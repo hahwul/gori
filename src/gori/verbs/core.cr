@@ -77,7 +77,8 @@ module Gori
       # ring's ↵ as the other two ways in — the chip is how the operator learns one is waiting.
       r.register Verb::Definition.new(
         "app.answer-agent", "Answer the agent…", "Open the oldest question an attached agent asked (the ask: chip)",
-        Verb::Scope::Global, category: Verb::Category::Action) { |ctx| ctx.answer_agent_question; nil }
+        Verb::Scope::Global, category: Verb::Category::Action,
+        keywords: %w[approve approval deny allow permission]) { |ctx| ctx.answer_agent_question; nil }
 
       # The ACTIVE session slot — which identity the next Repeater/Fuzzer/intercept-forward
       # send goes out as. Global and palette-only, with the `session:NAME` chip as the other
@@ -86,11 +87,11 @@ module Gori
       # picks the one pointer, which is memory-only and never persisted).
       r.register Verb::Definition.new(
         "session.slot", "Session slot", "Choose the identity every send goes out as (header overlay + binding table)",
-        Verb::Scope::Global, category: Verb::Category::Action, keywords: ["session handling", "macros"]) { |ctx| ctx.open_session_slots; nil }
+        Verb::Scope::Global, category: Verb::Category::Action, keywords: ["session handling", "macros", "identity", "identities", "switch user"]) { |ctx| ctx.open_session_slots; nil }
 
       r.register Verb::Definition.new(
         "capture.toggle", "Toggle capture", "Start/stop capturing traffic", Verb::Scope::Global,
-        [Verb::Chord.new("c")]) { |ctx| ctx.toggle_capture; nil }
+        [Verb::Chord.new("c")], keywords: ["stop capture", "start capture", "pause capture"]) { |ctx| ctx.toggle_capture; nil }
 
       r.register Verb::Definition.new(
         "view.reveal-ws", "Reveal whitespace", "Show whitespace/CR/LF as glyphs (·→␍␊) in req/res — for smuggling tests",

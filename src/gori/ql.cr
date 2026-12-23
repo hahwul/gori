@@ -831,6 +831,18 @@ module Gori
       searched_as_text_hint(query, own) || split_value_hint(query)
     end
 
+    # `card`: a bare word searches the method, host and target, never a header or body, so a word
+    # seen in a response finds nothing and the empty answer reads as "no such traffic". Asked
+    # LAST, once no other reason explains the empty answer. nil for a word that spells an address
+    # or a path, which is what a bare word is for.
+    def self.bare_word_hint(query : String) : String?
+      term = FilterAst.terms(FilterAst.parse(query)).find do |t|
+        !t.negate? && split_field(t.text).nil? && t.text.each_char.any?(&.letter?) &&
+          t.text.each_char.all? { |c| c.letter? || c.number? || c.in?('_', '-', ' ') }
+      end
+      term.try { |t| "`#{t.source}` searches method, host and path — `body:#{t.source}` searches bodies" }
+    end
+
     # Is this dropped term a known field written with no value (`path~`, `-host:`)? Such a term
     # may be the front half of a split value, the one drop that does not broaden. A surface
     # that can see the whole query uses `broadening_drops`, which tells the two apart.

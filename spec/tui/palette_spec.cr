@@ -64,6 +64,21 @@ describe Gori::Tui::PaletteState do
     end
   end
 
+  # The job's own word, which the row does not spell.
+  it "finds an action by the word for the job" do
+    ctx = FakeExecContext.new
+    palette = PaletteState.new(Gori::Verbs.registry)
+    {"stop capture" => "capture.toggle", "approve" => "app.answer-agent", "identity" => "session.slot"}.each do |q, id|
+      palette.reset(ctx)
+      q.each_char { |c| palette.append(c, ctx) }
+      palette.selected_verb.try(&.id).should eq(id), q
+    end
+    # The Repeater has no "Add issue" row; Link… opens the card that files one.
+    %w[link.repeater.attach link.fuzzer.attach link.miner.attach].each do |id|
+      Gori::Verb::Registry.strong?(Gori::Verbs.registry[id], "issue").should be_true
+    end
+  end
+
   # Someone arriving from Burp, ZAP or Caido types THEIR tool's word for the job. Every one of
   # these found nothing while the tab that does it sat one row away under another name.
   it "finds a tab by what other tools call it" do

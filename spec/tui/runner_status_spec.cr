@@ -224,6 +224,16 @@ describe "Runner.import_done_line" do
     Runner.import_done_line(Gori::Import::Result.new(3), "HAR", "/tmp/s.har", false)
       .should eq({"imported 3 flows from HAR · /tmp/s.har", false})
   end
+
+  # The strip puts "✓ " ahead of the message, so the budget is two cells short of the row's.
+  it "says the flows are hidden inside an 80-column row, and by which view where there is room" do
+    note = Runner.hidden_import_segments("v:history+repeater", "v")
+    note.should eq(" · hidden in History · by v:history+repeater · v there picks All")
+    msg, _ = Runner.import_done_line(Gori::Import::Result.new(500), "OpenAPI", "/tmp/s.yaml", false, note)
+    msg.should eq("imported 500 flows from OpenAPI#{note} · /tmp/s.yaml")
+    Chrome.fit_hints("✓ #{msg}", 59).should eq("✓ imported 500 flows from OpenAPI · hidden in History …")
+    Chrome.fit_hints("✓ #{msg}", 110).should contain("v there picks All")
+  end
 end
 
 # While the strip's `/` bar takes keys its letters type, so the footer must not keep

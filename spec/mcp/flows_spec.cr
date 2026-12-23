@@ -1092,6 +1092,27 @@ describe Gori::MCP::Server do
       end
     end
 
+    # `subtab` counts from 0, and an agent that read it as `tui_index` acted on the next tab.
+    it "names the open Repeater tab the way every repeater tool does" do
+      with_store do |store|
+        ids = %w[one two].map_with_index do |name, i|
+          id = store.insert_repeater("https://ex.test", "GET /#{name} HTTP/1.1\r\n\r\n".to_slice, false, true, nil, i)
+          store.set_repeater_name(id, name)
+          id
+        end
+        ui = ->(tab : String, id : Int64) {
+          %({"active_tab":"#{tab}","subtab":1,"repeater":{"active":{"subtab":1,"db_id":#{id}}}})
+        }
+        store.set_setting(Gori::Store::UI_STATE_KEY, ui.call("repeater", ids[1]))
+        active = mcp_tool_payload(mcp_drive(store, CONTEXT_CALL)[0])["active_repeater"]
+        {active["id"].as_i64, active["tui_index"].as_i, active["name"].as_s}.should eq({ids[1], 2, "two"})
+        {ui.call("history", ids[1]), ui.call("repeater", 999_i64), %({"active_tab":"repeater","repeater":3})}.each do |state|
+          store.set_setting(Gori::Store::UI_STATE_KEY, state)
+          mcp_tool_payload(mcp_drive(store, CONTEXT_CALL)[0])["active_repeater"]?.should be_nil
+        end
+      end
+    end
+
     # The operator's selection (#1091). The TUI owns this schema and the tool relays it
     # verbatim, so these examples seed the row by hand — which is also how the read side gets
     # covered without a TUI process in the loop.

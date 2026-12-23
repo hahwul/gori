@@ -1245,13 +1245,14 @@ module Gori::Tui
       @clusters.add(r)
       # The window keeps index order, so a concurrent run's late result lands ABOVE rows
       # already drawn (#1432). In the identity view that shifts every row below it by one;
-      # follow the selected row, and the viewport when the row lands above it. Eviction then
+      # follow the selected row, unless the cursor is still resting at the top, and the viewport
+      # when the row lands above it. Eviction then
       # shifts all of them back by what left the front — a late row older than a full
       # window's first lands at 0 and is evicted at once, which nets to no move.
       identity = @sort == :index && !@matched_only && !@grouped
       if identity
         at = @result_window.insertion_point(r.index)
-        @sel += 1 if at <= @sel && @sel < @results.size
+        @sel += 1 if cursor_follows?(at)
         @scroll += 1 if at < @scroll
       end
       evicted = @result_window.append(r)
@@ -1260,6 +1261,10 @@ module Gori::Tui
         @scroll = {@scroll - evicted, 0}.max
       end
       @results_rev += 1
+    end
+
+    private def cursor_follows?(inserted_at : Int32) : Bool
+      inserted_at <= @sel && @sel < @results.size && !cursor_resting?
     end
 
     def matched_count : Int64
@@ -2340,7 +2345,9 @@ module Gori::Tui
       end
       order = [:index, :status, :length, :words, :time]
       i = order.index(@sort) || 0
-      held = selected_result
+      # Following a resting cursor's row left the list scrolled to wherever that row sorted, with
+      # the new top row off the screen.
+      held = cursor_resting? ? nil : selected_result
       @sort = order[(i + 1) % order.size]
       reselect(held)
       "sort: #{sort_label}"
@@ -2805,6 +2812,13 @@ module Gori::Tui
       sorted
     end
 
+    # A cursor still on the first row has picked nothing: it stays at the top, where a
+    # largest-first order puts the row worth reading. Held to its row, it sank with it and took
+    # the viewport along. An open detail has picked its row.
+    private def cursor_resting? : Bool
+      @sel == 0 && @focus != :detail
+    end
+
     # A copied view is rebuilt under the cursor while a run streams: a late hit lands above it
     # in index order (#1432), and every other order reshuffles as rows arrive. `@sel` is a
     # position, so the cursor, and an open detail with it, moved to whatever row took that
@@ -2812,10 +2826,7 @@ module Gori::Tui
     # has this same shape, for the rebuild to find again: a grouped header by its cluster (its
     # representative row can change), any other row by its result index.
     private def held_row : {Int64?, Int64}?
-      # A cursor still on the first row has picked nothing: it stays at the top, where a
-      # largest-first order puts the row worth reading. Held there, it sank with its row and
-      # took the viewport along.
-      return nil if @sel == 0 && @focus != :detail
+      return nil if cursor_resting?
       return nil unless (cache = @sorted_cache) && (row = cache[@sel]?)
       return nil unless @sorted_cache_sort == @sort && @sorted_cache_matched == @matched_only && @sorted_cache_group == group_key
       line = @grouped ? @group_lines[@sel]? : nil
@@ -3111,8 +3122,24 @@ module Gori::Tui
       when :template then template_copy_all_text
       when :target   then @target
       when :detail   then detail_copy_all_text
+      when :results  then result_copy_text
       else                ""
       end
+    end
+
+    # The selected RESULTS row as one line, for `y`: its number, payload, status, and size or
+    # the error, the way the Miner's finding copies. Full text, where the row on screen is cut.
+    def result_copy_text : String
+      return "" unless r = selected_result
+      parts = ["##{r.index}", r.payloads.join(", ")]
+      parts << (r.status.try(&.to_s) || (r.error ? "ERR" : "no response"))
+      if err = r.error
+        parts << err
+      else
+        parts << "#{r.length}b" << Gori.plural(r.words, "word") << Fmt.dur(r.duration_us)
+      end
+      parts.reject!(&.empty?)
+      parts.join(" · ")
     end
 
     def pane_selection? : Bool

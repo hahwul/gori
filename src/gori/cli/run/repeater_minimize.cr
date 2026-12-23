@@ -36,7 +36,7 @@ module Gori
 
         abort "gori run repeater minimize: too many arguments (expected one <repeater-id>, got: #{positional.join(" ")})" if positional.size > 1
         id_s = positional.first? || abort("gori run repeater minimize: <repeater-id> is required")
-        id = id_s.to_i64? || abort("gori run repeater minimize: invalid repeater id #{id_s.inspect}")
+        id = id_value(id_s) || abort("gori run repeater minimize: invalid repeater id #{id_s.inspect}")
 
         # Resolved ONCE and reused by the `--apply` write below. `resolve_read_project` with no
         # --project/--db falls through to `registry.list.first`, and that list is sorted by

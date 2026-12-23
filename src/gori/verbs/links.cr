@@ -2,6 +2,10 @@ require "../verb"
 
 module Gori
   module Verbs
+    # What an operator types for "Link…" on a tab with no "Add issue" row of its own: the card
+    # it opens is where a new issue is filed.
+    LINK_KEYWORDS = ["issue", "add issue", "new issue", "create issue", "note"]
+
     # ONE "Link…" verb per scope, not the `to-issue` / `to-note` pair it replaces: the
     # owner kind is now a row in the picker (LinkPicker), so choosing it is no longer a
     # choice of VERB made before you can see what exists — and each list's "+ New …" row
@@ -53,7 +57,8 @@ module Gori
       # not one exchange (`Evidence.freezable?`), so the picker's hint says "link".
       r.register Verb::Definition.new(
         "link.miner.attach", "Link…", "Attach this miner session to an issue or note — or create one",
-        Verb::Scope::Miner, available: miner_linkable, intent: :link) { |ctx| ctx.link_attach; nil }
+        Verb::Scope::Miner, available: miner_linkable, intent: :link,
+        keywords: LINK_KEYWORDS) { |ctx| ctx.link_attach; nil }
     end
   end
 end

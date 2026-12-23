@@ -54,6 +54,40 @@ describe "unknown options and subcommands (#1389)" do
     Gori::CLI.nearest_flag("--projct=a", ["--project"]).should eq("--project")
   end
 
+  it "reads the habits other tools leave: one dash, a flag's first half, a filter field" do
+    message = ""
+    parse = ->(args : Array(String), query : String) {
+      OptionParser.new do |p|
+        p.on("--mc=SPEC", "Match status") { }
+        p.on("--sort=FIELD", "Sort") { }
+        p.on("--request-file=FILE", "Raw request") { }
+        p.on("--request-stdin", "Raw request") { }
+        p.on("-qX", query, "Filter") { }
+        p.invalid_option { |f| message = Gori::CLI.unknown_option_message("gori run demo", f, p) }
+      end.parse(args)
+      message.lines.first
+    }
+    parse.call(["-mc", "200"], "--query=QL").should end_with("— did you mean --mc?")
+    parse.call(["--request", "x"], "--query=QL").should end_with("— did you mean --request-file or --request-stdin?")
+    parse.call(["--status", "200"], "--query=QL").should end_with("— filter with -q 'status:…'")
+    parse.call(["--host=a.test"], "--query=QL").should end_with("— filter with -q 'host:a.test'")
+    # A command whose -q is not QL is not told to write QL.
+    parse.call(["--status", "200"], "--query=TEXT").should_not contain("filter with")
+  end
+
+  it "says the order when an override's IP and host are swapped" do
+    hint = Gori::CLI::Run.override_order_hint("127.0.0.1", "a.test", flag: nil)
+    hint.should eq(" — the order is IP HOST: `add 127.0.0.1 a.test`")
+    Gori::CLI::Run.override_order_hint("127.0.0.1", "a.test", flag: "127.0.0.1").should be_nil
+    Gori::CLI::Run.override_order_hint("b.test", "a.test", flag: nil).should be_nil
+  end
+
+  it "reads an id as gori prints it" do
+    Gori::CLI::Run.id_value("#58").should eq(58)
+    Gori::CLI::Run.id_value("58").should eq(58)
+    {"##58", "#", "x", ""}.each { |v| Gori::CLI::Run.id_value(v).should be_nil }
+  end
+
   it "suggests the nearest subcommand" do
     msg = Gori::CLI::Run.unknown_verb_message("gori run", "histroy", ["history", "fuzz", "mine"])
     msg.should start_with("gori run: unknown subcommand 'histroy' — did you mean 'history'?")

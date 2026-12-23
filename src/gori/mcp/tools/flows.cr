@@ -346,7 +346,7 @@ module Gori
 
       # The CLI's empty listing names this too; an empty answer alone reads as "no such traffic".
       private def emit_query_hint(j : JSON::Builder, query : String?, own : Enumerable(String) = [] of String) : Nil
-        if hint = query.try { |q| QL.query_hint(q, own) }
+        if hint = query.try { |q| QL.query_hint(q, own) || QL.bare_word_hint(q) }
           j.field "query_hint", hint
         end
       end

@@ -92,6 +92,16 @@ describe "Runner.undo_key_note" do
     Gori::Hotkeys.expand(Gori::Verbs.registry, read).size.should be <= 59
   end
 
+  # It stood over the row naming forward and drop once the first message was held.
+  it "is over once a message waits on the Intercept tab, and no other toast is" do
+    on = Runner.undo_key_note(InterceptController::ON_NOTICE, "i", "turns it off")
+    Runner.intercept_notice_over?(on, :intercept, 1).should be_true
+    Runner.intercept_notice_over?(on, :intercept, 0).should be_false
+    Runner.intercept_notice_over?(on, :history, 1).should be_false
+    Runner.intercept_notice_over?("copied 12b to clipboard", :intercept, 1).should be_false
+    Runner.intercept_notice_over?(nil, :intercept, 1).should be_false
+  end
+
   it "keeps navigation, palette and help at 59 cells before adding Projects" do
     row = NavigationHints.tabs(Gori::Verbs.registry, more: false)
     backend = MemoryBackend.new(59, 1)

@@ -179,7 +179,8 @@ module Gori
     # falls through to the normal picker below, so navigating elsewhere afterward
     # still works. `settings_warning` is anything Settings.load has to say about the
     # file it loaded: it was written to STDERR, which the alt screen is about to wipe.
-    def run_tui(open_db_path : String? = nil, settings_warning : String? = nil) : Nil
+    # `open_project` (`--project=NAME`) does the same for a project the registry already names.
+    def run_tui(open_db_path : String? = nil, settings_warning : String? = nil, open_project : Project? = nil) : Nil
       Tui.bind_log_file                # gori.log, and OFF the screen — see Tui.bind_log_file
       Tui::Theme.load_custom           # register user themes from <GORI_HOME>/themes/*.json
       Tui::Theme.apply(Settings.theme) # honour the persisted theme from the first frame (picker included)
@@ -237,7 +238,8 @@ module Gori
         # flag deliberately no longer touches (Settings.cli_bind_host). That separation is what
         # keeps the wizard from writing a one-run override into settings.json as the permanent
         # default, while this session still binds where the flag said.
-        handoff = open_db_path ? Tui::Tutorial::Handoff::Direct : Tui::Tutorial::Handoff::Picker
+        target = open_project || open_db_path.try { |path| project_for_db_path(path) }
+        handoff = target ? Tui::Tutorial::Handoff::Direct : Tui::Tutorial::Handoff::Picker
         wizard_error = File.exists?(Settings.path) ? nil : Tui::SetupWizard.new(term, handoff, first_run: true).run
         # `notice` is the picker's one-line "here is why you are looking at this screen".
         # A failed open used to fall through to the picker in SILENCE, its reason reachable
@@ -255,8 +257,8 @@ module Gori
         # retry, so what reaches here is "settings.json could not be materialised at all", whose
         # only other symptom is the wizard silently re-opening on every launch.
         notice = wizard_error.try { |e| "setup wizard: #{e}" } || settings_warning
-        if open_db_path
-          outcome, db_error = open_and_run(project_for_db_path(open_db_path), term, notice: notice)
+        if target
+          outcome, db_error = open_and_run(target, term, notice: notice)
           return if outcome == :quit
           notice = db_error || notice
         end

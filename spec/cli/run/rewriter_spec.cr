@@ -624,6 +624,6 @@ end
 describe "gori run rewriter extract rule ids" do
   it "reads the listing's #3 spelling" do
     src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "rewriter.cr"))
-    src.scan("rest.first?.try(&.lchop('#').to_i64?)").size.should eq(2)
+    src.scan("rest.first?.try { |v| id_value(v) }").size.should eq(2)
   end
 end

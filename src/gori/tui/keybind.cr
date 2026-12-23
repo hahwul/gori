@@ -28,10 +28,27 @@ module Gori::Tui
     def self.dealias(ev : Termisu::Event::Key) : Termisu::Event::Key
       return ev unless ev.alt? && !ev.ctrl?
       c = ev.char || ev.key.to_char
+      if step = word_arrow(c)
+        return Termisu::Event::Key.new(step, ev.modifiers, nil)
+      end
       return ev unless c && Hotkeys.alt_alias?(c.downcase.to_s)
       mods = (ev.modifiers & ~Termisu::Input::Modifier::Alt & ~Termisu::Input::Modifier::Shift) |
              Termisu::Input::Modifier::Ctrl
       Termisu::Event::Key.new(Termisu::Input::Key.from_char(c.downcase), mods, nil)
+    end
+
+    # `ESC b` / `ESC f`, readline's word keys, are what Terminal.app and Ghostty send for ⌥← / ⌥→
+    # out of the box; read here as the arrows they stand for, so every editor and field steps
+    # by a word. Not under "Command modifier = ⌥", where those two are ⌥B and ⌥F, and not for
+    # a chord the operator bound to one of them.
+    private def self.word_arrow(c : Char?) : Termisu::Input::Key?
+      arrow = case c
+              when 'b' then Termisu::Input::Key::Left
+              when 'f' then Termisu::Input::Key::Right
+              end
+      return nil if arrow.nil? || Hotkeys.alt_alias?(c.to_s)
+      chord = Verb::Chord.new(c.to_s, alt: true)
+      Hotkeys.chord_overrides.any? { |(_, chords)| chords.includes?(chord) } ? nil : arrow
     end
 
     # #dealias lifted to the `case ev = poll_event` shape used by the standalone loops

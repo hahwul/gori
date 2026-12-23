@@ -8,6 +8,15 @@
 - The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).
 - A query takes `request.` and `response.` prefixes, so `response.status:404` works, and `status_code:200` points to `status:`. Both used to find nothing without a word (#2327).
 - `gori run` says when the path in `--target` is not used, and when it is waiting for a request on stdin (#2327).
+- On an 80-column screen the Intercept queue shows each request's path instead of the same host on every row, and the forward and drop keys come back as soon as something is held (#2330).
+- In the Fuzzer results, `y` copies the selected row, and a cursor you have not moved stays on the first row, so a new sort shows its top result (#2330).
+- `Option-←` and `Option-→` move by word in Terminal.app and Ghostty with their default settings (#2330).
+- When a bare word finds nothing, History, the Sitemap, `gori run` and MCP say that it searches the method, host and path, and point to `body:` (#2330).
+- After an import, gori says when the current History view hides the imported flows (#2330).
+- The palette finds Link… by `issue`, Toggle capture by `stop capture`, Session slot by `identity` and Answer the agent… by `approve` (#2330).
+- `gori tui --project NAME` opens a project directly. `gori run` accepts an id the way it prints it (`#58`), and an unknown flag gets a better hint: `-mc` points to `--mc`, and `--status` on a command that takes a query points to `-q 'status:…'` (#2330).
+- Probe explains its boolean and time-based SQL injection findings and gives them CWE-89 (#2330).
+- MCP `get_current_context` names the open Repeater tab as `active_repeater`, with the `id` and `tui_index` the other tools take (#2330).
 - Mark two or more Repeater sub-tabs and press `Ctrl-R`: one card asks whether to send them separately, on one connection, at once as a race, or as a timing comparison of two. Each answer lands in its own tab, with its status beside the tab name. This replaces Send group, Race marked sub-tabs and Timing analysis in the space menu and the `%%%` separator; a tab saved with `%%%` offers to open each request in its own sub-tab (#2326).
 - History and Activity use far less CPU in a project with a lot of traffic. A filtered History no longer searches the whole project again after each of gori's own writes, which it did even while idle, and Activity reads only the events added since its last refresh (#2323).
 - Authorize reports a bypass only when an identity got exactly the baseline's response. A similar one, such as another user's own order list, now reads `review` and says how many values differ, and the summary counts it as `to review`. A leaked page that carries a fresh token on each load also reads `review`. A row also says how many identities were not sent (`enforced · 1 not tested`), and a drop header written with its value is refused instead of dropping nothing (#2324).

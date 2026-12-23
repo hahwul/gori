@@ -457,6 +457,9 @@ module Gori::Tui
       end
       # Same note History carries, for the same reason: an empty tree cannot say WHY it is empty.
       return "no scope rules — nothing is in scope" if QL.uses_scope?(residual) && !lens.try(&.configured?)
+      if hint = QL.bare_word_hint(residual)
+        return hint
+      end
       return static_hidden_note if @hide_static
       nil
     end

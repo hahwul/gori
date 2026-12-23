@@ -1293,13 +1293,58 @@ module Gori::Tui
     # A WebSocket row keeps its own tail: `Item#label` ends a WS
     # message with its byte count, and here the PAYLOAD PREVIEW is the only thing that tells
     # two messages on one socket apart.
-    private def row_label(it : Interceptor::Item) : String
+    private def row_label(it : Interceptor::Item, width : Int32) : String
+      full = full_row_label(it)
+      Screen.draw_width(full) <= width ? full : narrow_row_label(it, width)
+    end
+
+    private def full_row_label(it : Interceptor::Item) : String
       method, raw_target = effective_method_target(it) # edited values for the loaded item
       case it.kind
       in .request?         then it.label(method, raw_target)
       in .response?        then "#{raw_target.split.first? || raw_target} #{method} #{it.authority}#{it.request_target.try { |t| Url.origin_path(t) }}"
       in .ws_out?, .ws_in? then "#{it.authority}#{Url.origin_path(raw_target)}  #{ws_preview(it)}"
       end
+    end
+
+    # The label for a queue too narrow for all of it. At 80 columns it has 18 cells, which the
+    # method and the host filled, so every request to one host drew the same row. The host gives
+    # way first and the path keeps its END; the open message names the host in full.
+    private def narrow_row_label(it : Interceptor::Item, width : Int32) : String
+      method, raw_target = effective_method_target(it)
+      case it.kind
+      in .request?
+        head, path, tail = "#{method} ", Url.origin_path(raw_target), ""
+      in .response?
+        status = raw_target.split.first? || raw_target
+        head, path, tail = "#{status} #{method} ", it.request_target.try { |t| Url.origin_path(t) } || "", ""
+      in .ws_out?, .ws_in?
+        # The payload is what tells two messages on one socket apart, so it keeps half the row.
+        path = InterceptView.cut_path(Url.origin_path(raw_target), width // 2)
+        head, tail = "", "  #{ws_preview(it)}"
+      end
+      room = {width - Screen.draw_width(head), 0}.max
+      left = room - Screen.draw_width(path) - Screen.draw_width(tail)
+      host = left >= MIN_HOST_CELLS ? Screen.fit(it.authority, left) : ""
+      path = InterceptView.cut_path(path, room) if tail.empty?
+      "#{head}#{host}#{path}#{tail}"
+    end
+
+    # Fewer cells than this name no host, so the path takes them.
+    MIN_HOST_CELLS = 4
+
+    # A request target cut to `width` cells. Its query goes first, then its FRONT: the last
+    # segment is what tells `/api/v1/users/41` from `/api/v1/users/42`.
+    def self.cut_path(target : String, width : Int32) : String
+      return target if Screen.draw_width(target) <= width
+      bare = target.partition('?')[0]
+      return Screen.fit(target, width) if Screen.draw_width(bare) <= width
+      return Screen.fit(target, width) if width < 2
+      kept = bare[-{bare.size, width}.min..]
+      while !kept.empty? && Screen.draw_width(kept) > width - 1
+        kept = kept[1..]
+      end
+      "…#{kept}"
     end
 
     private def detail_title(it : Interceptor::Item) : String
@@ -1346,8 +1391,8 @@ module Gori::Tui
         bg = row_band(screen, inner, y, selected: selected, marked: marked, focused: focused)
         badge, bcolor = kind_badge(it.kind)
         screen.text(inner.x + 1, y, badge, bcolor, bg, Attribute::Bold)
-        label = row_label(it)
         width = {inner.w - 6, 1}.max
+        label = row_label(it, width)
         # `selected || marked`, the SAME test the label uses one line down: a marked row paints
         # its host+target bright, and keying the clock on `selected` alone left it muted beside
         # a bright label, reading as a different row.

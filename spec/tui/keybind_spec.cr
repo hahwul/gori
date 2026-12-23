@@ -389,6 +389,34 @@ describe Gori::Tui::Keybind do
       end
     end
 
+    # Terminal.app and Ghostty send ESC b / ESC f for ⌥← / ⌥→ out of the box.
+    it "reads ESC b and ESC f as ⌥← and ⌥→" do
+      with_modifier("ctrl") do
+        back = Gori::Tui::Keybind.dealias(key_event(Key::LowerB, Mod::Alt, 'b'))
+        {back.key.left?, back.alt?, back.char}.should eq({true, true, nil})
+        ahead = Gori::Tui::Keybind.dealias(key_event(Key::LowerF, Mod::Alt, 'f'))
+        {ahead.key.right?, ahead.alt?, ahead.char}.should eq({true, true, nil})
+        plain = Gori::Tui::Keybind.dealias(key_event(Key::LowerB, Mod::None, 'b'))
+        plain.char.should eq('b')
+      end
+    end
+
+    it "leaves them alone where ⌥B or ⌥F means something" do
+      with_modifier("alt") do
+        Gori::Tui::Keybind.dealias(key_event(Key::LowerF, Mod::Alt, 'f')).ctrl?.should be_true # ^F
+      end
+      with_modifier("ctrl") do
+        saved = Gori::Settings.keymap_overrides
+        Gori::Settings.keymap_overrides = {"history.query" => ["alt-b"]}
+        begin
+          Gori::Tui::Keybind.dealias(key_event(Key::LowerB, Mod::Alt, 'b')).key.lower_b?.should be_true
+          Gori::Tui::Keybind.dealias(key_event(Key::LowerF, Mod::Alt, 'f')).key.right?.should be_true
+        ensure
+          Gori::Settings.keymap_overrides = saved
+        end
+      end
+    end
+
     it "passes Resize/nil through #dealias_event untouched" do
       with_modifier("alt") do
         Gori::Tui::Keybind.dealias_event(nil).should be_nil

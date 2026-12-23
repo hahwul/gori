@@ -78,17 +78,13 @@ module Gori::Tui
     def copy : Nil
       v = current_view
       return unless v
-      text = v.pane_copy_text
-      return if text.empty?
-      copy_text(text)
+      copy_text(v.pane_copy_text)
     end
 
     def copy_all : Nil
       v = current_view
       return unless v
-      text = v.pane_copy_all_text
-      return if text.empty?
-      copy_text(text, "all")
+      copy_text(v.pane_copy_all_text, "all")
     end
 
     # The focused pane's selection (or current line) text without copying — for the

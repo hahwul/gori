@@ -1343,7 +1343,7 @@ describe "Intercept queue waiting age" do
   end
 
   # The message's identity outranks its clock: the age rides the row's SLACK, so a pane too
-  # narrow to carry both keeps the host+target whole and simply shows no clock. A fixed column
+  # narrow to carry both keeps the target whole and simply shows no clock. A fixed column
   # would have cost every label four cells on a pane that is already `body.w // 3`.
   it "drops the age before it eats the label on a narrow pane" do
     tmp_interceptor do |ic|
@@ -1352,9 +1352,48 @@ describe "Intercept queue waiting age" do
       view.reload(ic)
       backend = MemoryBackend.new(56, 8) # left pane is w//3 → ~16 cells of interior
       view.render(Screen.new(backend), Rect.new(0, 0, 56, 8))
-      row = (0...8).find { |y| backend.row(y).includes?("GET acme") }.not_nil!
+      row = (0...8).find { |y| backend.row(y).includes?("GET /login") }.not_nil!
       backend.row(row).should_not match(/\d+s/) # no clock, and the label kept its cells
     end
+  end
+end
+
+# At 80 columns the queue label has 18 cells, which the method and host filled: every request to
+# one host drew the same row.
+describe "Intercept queue labels on a narrow pane" do
+  it "gives the host's cells to the path, so two requests to one host read apart" do
+    tmp_interceptor do |ic|
+      %w[/api/v1/users/41 /api/v1/users/42 /cart].each do |path|
+        hold_req(ic, "shop.acme.test", path, "GET #{path} HTTP/1.1\r\nHost: shop.acme.test\r\n\r\n")
+      end
+      view = InterceptView.new
+      view.reload(ic)
+      backend = MemoryBackend.new(80, 10)
+      view.render(Screen.new(backend), Rect.new(0, 0, 80, 10))
+      queue = (0...10).map { |y| backend.row(y)[0, 26] }.join('\n')
+      queue.should contain("GET …i/v1/users/41")
+      queue.should contain("GET …i/v1/users/42")
+      queue.should contain("GET shop.acm…/cart")
+    end
+  end
+
+  it "keeps the whole label where it fits" do
+    tmp_interceptor do |ic|
+      hold_req(ic, "shop.acme.test", "/api/v1/users/41", "GET /api/v1/users/41 HTTP/1.1\r\nHost: shop.acme.test\r\n\r\n")
+      view = InterceptView.new
+      view.reload(ic)
+      backend = MemoryBackend.new(200, 10)
+      view.render(Screen.new(backend), Rect.new(0, 0, 200, 10))
+      (0...10).join('\n') { |y| backend.row(y) }.should contain("GET shop.acme.test/api/v1/users/41")
+    end
+  end
+
+  it "cuts a target's query first, then its front" do
+    InterceptView.cut_path("/search?q=abcdef", 20).should eq("/search?q=abcdef")
+    InterceptView.cut_path("/search?q=abcdef", 10).should eq("/search?q…")
+    InterceptView.cut_path("/api/v1/users/42?x=1", 9).should eq("…users/42")
+    InterceptView.cut_path("/검색/결과", 6).should eq("…/결과")
+    InterceptView.cut_path("/abc", 0).should eq("")
   end
 end
 

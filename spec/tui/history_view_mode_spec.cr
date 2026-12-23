@@ -169,6 +169,19 @@ describe "HistoryView — view mode" do
     end
   end
 
+  it "names the view that hides an import, and nothing when the import shows" do
+    with_store do |store|
+      3.times { add_flow(store, Gori::FlowSource::Kind::Import, "har.test") }
+      view = HistoryView.new
+      view.view_hiding_import(store, 3).should be_nil # no view
+      view.set_view(Gori::SavedViews.default_view(store))
+      view.view_hiding_import(store, 3).should eq("v:history+repeater")
+      view.view_hiding_import(store, 0).should be_nil
+      view.set_view(Gori::SavedViews::View.new("1", "Har", "host:har.test", "project"))
+      view.view_hiding_import(store, 3).should be_nil
+    end
+  end
+
   it "says why a src: view is empty on a project captured before provenance was recorded" do
     with_store do |store|
       # A pre-V17 row: inserted with a source, then blanked, which is what those rows look like.

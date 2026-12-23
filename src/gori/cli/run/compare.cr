@@ -44,8 +44,8 @@ module Gori
 
         abort "gori run compare: need two flow ids\n#{parser}" if positional.size < 2
         abort "gori run compare: too many arguments (expected two flow ids, got: #{positional.join(" ")})" if positional.size > 2
-        id_a = positional[0].to_i64? || abort("gori run compare: invalid flow id '#{positional[0]}'")
-        id_b = positional[1].to_i64? || abort("gori run compare: invalid flow id '#{positional[1]}'")
+        id_a = id_value(positional[0]) || abort("gori run compare: invalid flow id '#{positional[0]}'")
+        id_b = id_value(positional[1]) || abort("gori run compare: invalid flow id '#{positional[1]}'")
 
         project = resolve_read_project(proj.name, proj.db)
         detail_a, detail_b, choice = with_store(project, read_only: true) do |store|

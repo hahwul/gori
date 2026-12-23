@@ -439,7 +439,7 @@ module Gori
 
       private def self.parse_note_id(value : String, previous : Int64?, cmd : String) : Int64
         usage_abort("#{cmd}: --id is given twice — pass it once") if previous
-        value.to_i64? || usage_abort("#{cmd}: invalid --id #{value.inspect} (expected an integer)")
+        id_value(value) || usage_abort("#{cmd}: invalid --id #{value.inspect} (expected an integer)")
       end
 
       private def self.parse_note_index(arg : String?, previous : Int32? = nil) : Int32?

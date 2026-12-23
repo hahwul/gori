@@ -516,7 +516,7 @@ module Gori
         parser.parse(args)
 
         id_s = positional.first? || abort("gori run repeater move: <repeater-id> is required\n#{parser}")
-        id = id_s.to_i64? || abort("gori run repeater move: invalid repeater id '#{id_s}'")
+        id = id_value(id_s) || abort("gori run repeater move: invalid repeater id '#{id_s}'")
 
         # Two answers to one question. Choosing one silently is how a tab lands somewhere
         # nobody asked for — the same refusal MCP's `move_repeater` makes.
@@ -585,7 +585,7 @@ module Gori
 
         abort "gori run repeater delete: at least one <repeater-id> is required\n#{parser}" if positional.empty?
         ids = positional.map do |tok|
-          tok.to_i64? || abort("gori run repeater delete: invalid repeater id '#{tok}'")
+          id_value(tok) || abort("gori run repeater delete: invalid repeater id '#{tok}'")
         end
         ids = ids.uniq
 
@@ -1109,7 +1109,7 @@ module Gori
           format_flag(p, [:text, :json], "Output: text (default) | json — the session as `repeater list --format json` prints it") { |v| format = v }
         end
         raw_id || abort "#{cmd}: missing <repeater-id>"
-        id = raw_id.to_i64? || abort "#{cmd}: invalid repeater id '#{raw_id}'"
+        id = id_value(raw_id) || abort "#{cmd}: invalid repeater id '#{raw_id}'"
 
         # Every argv-only refusal above the read, as on `create`: `--request-stdin` blocks to EOF.
         sources = f.sources
@@ -1579,7 +1579,7 @@ module Gori
         unless positional.size == 2
           abort "gori run repeater timing: needs exactly two <repeater-id>s — timing analysis compares a pair (A vs B)\n#{parser}"
         end
-        positional.map { |s| s.to_i64? || abort("gori run repeater timing: invalid repeater id '#{s}'") }
+        positional.map { |s| id_value(s) || abort("gori run repeater timing: invalid repeater id '#{s}'") }
       end
 
       # Load a race or timing group (read-only), refusing a live §…§ marker unless verbatim, and
@@ -1639,7 +1639,7 @@ module Gori
         if positional.size < 2
           abort "gori run repeater race: needs at least two <repeater-id>s (a race of one proves nothing)\n#{parser}"
         end
-        ids = positional.map { |s| s.to_i64? || abort("gori run repeater race: invalid repeater id '#{s}'") }
+        ids = positional.map { |s| id_value(s) || abort("gori run repeater race: invalid repeater id '#{s}'") }
         if (cap = max_requests) && ids.size > cap
           abort "gori run repeater race: #{ids.size} members exceeds --max-requests=#{cap} (a race is sent whole, never split)"
         end
@@ -1870,7 +1870,7 @@ module Gori
         refresh_verify_upstream(!insecure)
         usage_abort("gori run repeater send: missing <repeater-id>\n#{parser}") if positional.empty?
         usage_abort("gori run repeater send: too many arguments (expected one <repeater-id>, got: #{positional.join(" ")})") if positional.size > 1
-        id = positional[0].to_i64? || usage_abort("gori run repeater send: invalid repeater id '#{positional[0]}'")
+        id = id_value(positional[0]) || usage_abort("gori run repeater send: invalid repeater id '#{positional[0]}'")
         cap = body_cap(headers_only, max_body, "gori run repeater send")
         if err = output_diff_error(cap, do_diff, raw_lines)
           usage_abort("gori run repeater send: #{err}")
@@ -2234,7 +2234,7 @@ module Gori
         refresh_verify_upstream(!insecure)
         usage_abort("gori run repeater ws: missing <repeater-id>\n#{parser}") if positional.empty?
         usage_abort("gori run repeater ws: too many arguments (expected one <repeater-id>, got: #{positional.join(" ")})") if positional.size > 1
-        id = positional[0].to_i64? || usage_abort("gori run repeater ws: invalid repeater id '#{positional[0]}'")
+        id = id_value(positional[0]) || usage_abort("gori run repeater ws: invalid repeater id '#{positional[0]}'")
         auto_replies << Repeater::WsSession::ENGINE_IO_HEARTBEAT if engine_io
 
         project = resolve_read_project(proj.name, proj.db)
