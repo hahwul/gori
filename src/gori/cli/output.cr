@@ -277,11 +277,9 @@ module Gori
             # instead of the four an inline test produced — the emit was written twice with
             # only the value expression differing.
             #
-            # `SENSITIVE_HEADERS` directly rather than `sensitive_header?`, which re-runs
-            # `strip.downcase` on a key this loop already downcased: `String#downcase` always
-            # allocates, and this is a per-header, per-row loop on a streaming listing. The
-            # predicate stays for its un-normalized callers.
-            sensitive = !include_sensitive && Redact::SENSITIVE_HEADERS.includes?(name.downcase)
+            # The predicate, not a lookup in its list: it also strips, and `Cookie : x` is a
+            # credential whose name was captured with the space.
+            sensitive = !include_sensitive && Redact.sensitive_header?(name)
             redacted ||= sensitive
             if values.size == 1
               j.field name.scrub, sensitive ? "[REDACTED]" : values[0].scrub
