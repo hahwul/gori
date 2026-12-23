@@ -110,7 +110,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. 새 쿼리 파라미터를 붙여 공유 캐시에 프로브 응답이 남지 않게 합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
 | `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-13 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 같은 트릭으로 받는 페이지와 다른 2xx로 우회되면 표시합니다. 이 control 요청은 트릭이 통했을 때만 보냅니다. |
-| `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 1-3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
+| `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 1-5 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
 | `ssti` | Server-side template injection | `active` | 1-2 |  | 템플릿 산술 폴리글롯(Jinja2, Twig, FreeMarker, ERB, Razor 등)을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. 쿠키가 분석용이나 CDN용뿐인 요청은 검사하지 않습니다. |
 | `nextjs_middleware_bypass` | Next.js middleware bypass (CVE-2025-29927) | `active` | 1-3 |  | 미들웨어가 거절한 GET(401 또는 403, 또는 로그인 경로나 요청 경로를 되돌려 주는 리다이렉트)을 캡처 그대로, `x-middleware-subrequest`에 미들웨어 이름(`middleware`, `src/middleware` 각 다섯 번과 `pages/_middleware`)을 넣어, 무작위 값을 넣어 차례로 다시 보냅니다. 이름을 넣은 요청이 거절 페이지가 아닌 2xx로 응답하고 그 뒤에 보낸 무작위 값은 여전히 거절되면 표시합니다. 거절이 재현되지 않거나 이름을 넣어도 통과하지 못하면 거기서 멈춥니다. |
@@ -124,7 +124,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `ratelimit_bypass` | Rate-limit bypass (spoofed client IP) | `active` | 1-5 |  | 레이트리밋에 걸린(429) 요청을 캡처 그대로, 이어서 위조한 클라이언트 IP 헤더와 함께 재전송합니다. 위조한 요청은 두 번 처리되고 원래 요청은 그 앞뒤로 계속 제한되면 표시합니다. |
 | `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 1-9 |  | 거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. 일반 `POST`나 `PUT`만 처리되면 다른 공개 동작일 수 있어 Low이고, 오버라이드는 헤더 없는 같은 메서드가 처리되지 않을 때만 인정합니다. |
 | `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. |
-| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-5 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
+| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-6 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
 | `nosql_operator_injection` | NoSQL operator injection | `active` | 4-17 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. 8개가 넘는 요청은 후보를 확인할 때만 보냅니다. |
 | `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록되며, `server-status`는 `ops_endpoint_exposed`로 기록됩니다. |
 | `ops_endpoints_active` | Operations endpoints (active) | `infoleak` | 4 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/metrics`, `/actuator`, `/debug/pprof/`를 요청합니다. 각 응답은 출력 형식으로 확인하고, 무작위 경로 control과 비교합니다. `ops_endpoint_exposed`로 기록됩니다. |
