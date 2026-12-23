@@ -1,4 +1,5 @@
 require "./types"
+require "./differential"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
@@ -19,21 +20,20 @@ module Gori
       #   probe    = `GET /` + X-Original-URL/X-Rewrite-URL naming the original (gated) path
       #   control  = plain `GET /` (no rewrite headers)
       #   control2 = plain `GET /` again
-      # and flags Medium "possible bypass" when the probe is 2xx AND its {status, body-size}
-      # fingerprint differs from the control's. `GET /` usually 200s regardless, so a bare "probe
+      # and flags Medium "possible bypass" when the probe is 2xx AND another page than the
+      # control's (`Differential::Page`). `GET /` usually 200s regardless, so a bare "probe
       # 200" is meaningless — only a probe response that DIFFERS from the plain-root control shows
       # the rewrite header actually selected the gated resource.
       #
       # The SECOND control is what makes that difference trustworthy. With one control, any root
-      # page whose body length moves between two requests — a CSRF token of varying length, a
-      # timestamp, a rotating ad slot, a served-in-N-ms footer — read as "differs from the control"
+      # page whose content moves between two requests (a rotating ad slot) read as "differs from the control"
       # and fired a bypass finding on EVERY 401/403/404 path on the site. Sending the plain root
       # twice measures that jitter directly: if the two controls disagree, the root is not stable
-      # enough for a size comparison to mean anything and the rule declines to report rather than
+      # enough for a comparison to mean anything and the rule declines to report rather than
       # guess. A stable root costs nothing and behaves exactly as before.
       #
-      # Still Medium/"possible": the fingerprint is coarse, so a gated page that happens to match
-      # the root's status AND length is a miss. Gated to body-comparable methods (GET by default,
+      # Still Medium/"possible": the comparison is coarse, so a gated page that shares most of the
+      # root's text is a miss. Gated to body-comparable methods (GET by default,
       # HEAD out; Options#allow_unsafe widens).
       class UrlRewriteBypass < Rule
         def info : RuleInfo
@@ -52,8 +52,7 @@ module Gori
           probe = results.first
           return true unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
           control = results[1]? || return false
-          !Evidence.complete?(control) ||
-            (probe_status(control) == probe_status(probe) && body_size(control) == body_size(probe))
+          !Evidence.complete?(control) || page(control).same?(page(probe))
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -75,15 +74,14 @@ module Gori
           probe = results[0]?
           return [] of Detection unless probe && Evidence.complete?(probe)
           # A TRUNCATED probe (origin closed early, or the capture ceiling) is `ok?` but its body
-          # is short of what the origin framed, so `body_size` below is not the real size. The
-          # whole finding is "the probe body differs from the root", and a truncation makes it
-          # differ for a reason that is not a bypass — decline rather than report on a body the
-          # origin never finished. (Mirrors NextjsActionNoAuth's incomplete guard.)
+          # is short of what the origin framed. The whole finding is "the probe body differs from
+          # the root", and a truncation makes it differ for a reason that is not a bypass.
           ps = probe_status(probe)
           return [] of Detection unless (200..299).includes?(ps)
-          cs, csize = stable_root(results) || return [] of Detection
-          # Header ignored ⇒ the probe is just the plain-root response (same status + size) ⇒ no bypass.
-          return [] of Detection if ps == cs && body_size(probe) == csize
+          roots = stable_root(results) || return [] of Detection
+          # Header ignored ⇒ the probe is just the plain-root response ⇒ no bypass.
+          served = page(probe)
+          return [] of Detection if roots.any?(&.same?(served))
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via URL-rewrite header", Store::Severity::Medium,
             "#{detail.row.status} → #{ps} via X-Original-URL/X-Rewrite-URL (differs from a root that answered identically twice)"[0, 120],
@@ -111,19 +109,15 @@ module Gori
           {method_up, path, orig_full}
         end
 
-        # The plain-root {status, body-size} fingerprint — but only when the root reproduced it on a
-        # SECOND identical request (results[1] and results[2]). nil when either control is missing or
-        # failed to send, or when the two disagree: this whole finding is "the probe differs from the
-        # root", so a root whose own size moves between requests (a varying CSRF token, a timestamp)
-        # makes every difference meaningless. Returning nil makes the rule decline rather than guess.
-        private def stable_root(results : Array(Repeater::Result)) : {Int32, Int32}?
+        # The two plain-root answers, when they are one page; nil when either is missing or cut
+        # short, or when they differ. The whole finding is "the probe differs from the root", so a
+        # root that differs from itself makes every difference meaningless.
+        private def stable_root(results : Array(Repeater::Result)) : {Differential::Page, Differential::Page}?
           a = results[1]?
           b = results[2]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          # A truncated control (ok? but short-bodied) has an unreliable size; comparing the probe
-          # against it would judge a bypass on a body the origin never finished. Decline.
-          fp = {probe_status(a), body_size(a)}
-          fp == {probe_status(b), body_size(b)} ? fp : nil
+          first, second = page(a), page(b)
+          first.same?(second) ? {first, second} : nil
         end
 
         # Rebuild the request as `<method> / <version>`: drop any X-Original-URL/X-Rewrite-URL the
@@ -144,8 +138,8 @@ module Gori
           Fuzz::ContentLength.sync(request, false)
         end
 
-        private def body_size(result : Repeater::Result) : Int32
-          decoded_body(result.head, result.body).try(&.size) || 0
+        private def page(result : Repeater::Result) : Differential::Page
+          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
         end
       end
     end

@@ -1,4 +1,7 @@
 require "./types"
+require "./evidence"
+require "./differential"
+require "./path_normalization_bypass"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 
@@ -27,8 +30,10 @@ module Gori
       # is the login).
       # A CONTROL (the request exactly as captured, sent LAST) makes any 2xx flip attributable: a
       # transient/rate-limited 403 that cleared answers 2xx there too and the finding is suppressed
-      # (the ForbiddenBypass / PathNormalizationBypass discipline). One grouped Detection per host,
-      # naming which legs worked.
+      # (the ForbiddenBypass / PathNormalizationBypass discipline). A 2xx with no body served
+      # nothing (a script's `switch` over the methods it knows), and one that an unknown path gets
+      # too is a catch-all page: each served leg is repeated on a path that does not exist. One
+      # grouped Detection per host, naming which legs worked.
       class ForbiddenMethodBypass < Rule
         # Method-override headers a backend may honor over the wire method the front-end ACL saw.
         OVERRIDE_HEADERS = %w[X-HTTP-Method-Override X-HTTP-Method X-Method-Override]
@@ -41,14 +46,21 @@ module Gori
             Category::ACTIVE)
         end
 
-        # case leg + control (safe); + POST/PUT + override leg + control (allow_unsafe).
-        # The control goes out only when a leg was served.
+        # case leg (safe); + POST/PUT + override leg (allow_unsafe). The control and each leg on an
+        # unknown path go out only when a leg was served.
         def requests_per_flow : Range(Int32, Int32)
-          1..5
+          1..9
         end
 
+        # After the legs when none was served, after the control when the gate is open, and after
+        # the unknown path of the last served leg.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == plan.params.size && served_legs(plan, results).empty?
+          legs = plan.params.size
+          return false if results.size < legs
+          last = served_legs(plan, results).last? || return true
+          return false if results.size == legs
+          return !denied_status?(probe_status(results[legs])) if results.size == legs + 1
+          results.size > legs + 1 + plan.params.index! { |p| p.name == last }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -59,30 +71,38 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
           method_up, path = g
-          legs = [] of {String, Bytes}
-
-          cv = case_variant(method_up)
-          legs << {"case", rebuild_method(detail.request_head, detail.request_body, cv)} if cv != method_up
-
-          if opts.allow_unsafe
-            %w[POST PUT].each do |m|
-              legs << {m, rebuild_method(detail.request_head, detail.request_body, m)} unless m == method_up
-            end
-            # The real method-override probe: an allowed wire verb carrying the DENIED method
-            # in the override headers, so a backend that honors the override serves it.
-            legs << {"override", rebuild_override(detail.request_head, detail.request_body, override_wire(method_up), method_up)}
-          end
-
+          _, raw, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          target = Active.origin_form(raw)
+          legs = legs(detail, method_up, target, opts)
           return nil if legs.empty?
           params = legs.map { |(label, _)| Param.new("method", label, "") }
           requests = legs.map { |(_, bytes)| bytes }
-          # The control is the request EXACTLY as captured, appended LAST: it lands at
-          # results[params.size].
-          requests << rebuild_method(detail.request_head, detail.request_body, method_up)
+          # The control is the request EXACTLY as captured: it lands at results[params.size].
+          requests << rebuild_method(detail.request_head, detail.request_body, method_up, target)
+          # Then each leg on an unknown path, from results[params.size + 1].
+          unknown = "#{path}#{PathNormalizationBypass::SOFT_404_SUFFIX}#{target[path.size..]}"
+          legs(detail, method_up, unknown, opts).each { |(_, bytes)| requests << bytes }
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
-        # results = [leg…, control]. Flag when a leg flipped the denied status to 2xx AND the
+        # {label, request} per leg, on `target`.
+        private def legs(detail : Store::FlowDetail, method_up : String, target : String, opts : Options) : Array({String, Bytes})
+          head, body = detail.request_head, detail.request_body
+          legs = [] of {String, Bytes}
+          cv = case_variant(method_up)
+          legs << {"case", rebuild_method(head, body, cv, target)} if cv != method_up
+          if opts.allow_unsafe
+            %w[POST PUT].each do |m|
+              legs << {m, rebuild_method(head, body, m, target)} unless m == method_up
+            end
+            # The real method-override probe: an allowed wire verb carrying the DENIED method
+            # in the override headers, so a backend that honors the override serves it.
+            legs << {"override", rebuild_override(head, body, override_wire(method_up), method_up, target)}
+          end
+          legs
+        end
+
+        # results = [leg…, control, unknown path per leg…]. Flag when a leg flipped the denied status to 2xx AND the
         # control (captured request) is still denied.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
@@ -93,6 +113,7 @@ module Gori
           return [] of Detection unless denied_status?(probe_status(control))
           orig = detail.row.status
           hits = served_legs(plan, results)
+          hits.reject! { |name| catch_all?(plan, results, name) }
           hits.delete("override") unless override_attributable?(plan, results, hits, detail)
           return [] of Detection if hits.empty?
           # Only a leg that asked for the denied operation itself is a bypass of its gate.
@@ -110,12 +131,31 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # Names of the legs that answered 2xx.
+        # Names of the legs that answered 2xx with a body. The answer to a HEAD never has one.
         private def served_legs(plan : Plan, results : Array(Repeater::Result)) : Array(String)
           plan.params.each_with_index.compact_map do |param, i|
             r = results[i]?
-            param.name if r && r.ok? && (200..299).includes?(probe_status(r))
+            next unless r && r.ok? && (200..299).includes?(probe_status(r))
+            param.name if (body = r.body) && !body.empty? || head_leg?(plan, i)
           end.to_a
+        end
+
+        private def head_leg?(plan : Plan, i : Int32) : Bool
+          request = i == 0 ? plan.request : plan.followups[i - 1]
+          Proxy::Codec::Http1.parse_request_line(request)[0].compare("HEAD", case_insensitive: true) == 0
+        end
+
+        # Whether leg `name` got the page that the same request gets on an unknown path, or a
+        # limiter answered there. Not sent, or cut short, it explains nothing.
+        private def catch_all?(plan : Plan, results : Array(Repeater::Result), name : String) : Bool
+          i = plan.params.index! { |p| p.name == name }
+          unknown = results[plan.params.size + 1 + i]?
+          return false unless unknown && Evidence.complete?(unknown)
+          !Evidence.answered?(unknown) || page(unknown).same?(page(results[i]))
+        end
+
+        private def page(result : Repeater::Result) : Differential::Page
+          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
         end
 
         # Was the override leg's wire verb refused when sent without the header?
@@ -163,21 +203,22 @@ module Gori
           endpoint_key(detail, method_upcase, path, tag: opts.allow_unsafe ? "unsafe" : nil)
         end
 
-        # Rebuild with a new request-line method (headers/body untouched), origin-form target.
-        private def rebuild_method(head : Bytes, body : Bytes?, method_up : String) : Bytes
+        # Rebuild with a new request-line method and target (headers/body untouched).
+        private def rebuild_method(head : Bytes, body : Bytes?, method_up : String, target : String) : Bytes
           rebuild(head, body) do |lines|
             rl = lines[0].split(' ')
-            lines[0] = "#{method_up} #{Active.origin_form(rl[1])} #{rl[2]}" if rl.size == 3
+            lines[0] = "#{method_up} #{target} #{rl[2]}" if rl.size == 3
           end
         end
 
         # Rebuild with `wire` on the request line and the override headers valued at `override_method`
         # (dropping any override copies the browser sent, so exactly one authoritative copy remains).
-        private def rebuild_override(head : Bytes, body : Bytes?, wire : String, override_method : String) : Bytes
+        private def rebuild_override(head : Bytes, body : Bytes?, wire : String, override_method : String,
+                                     target : String) : Bytes
           rebuild(head, body) do |lines|
             drop_headers!(lines, OVERRIDE_DROP)
             rl = lines[0].split(' ')
-            lines[0] = "#{wire} #{Active.origin_form(rl[1])} #{rl[2]}" if rl.size == 3
+            lines[0] = "#{wire} #{target} #{rl[2]}" if rl.size == 3
             OVERRIDE_HEADERS.each_with_index { |name, i| lines.insert(1 + i, "#{name}: #{override_method}") }
           end
         end

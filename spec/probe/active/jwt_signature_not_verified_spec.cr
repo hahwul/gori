@@ -274,4 +274,57 @@ describe A::JwtSignatureNotVerified do
       rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n")).should be_nil
     end
   end
+
+  # A visitor of a public page has a JWT cookie. The page never reads it, and moves by itself.
+  it "stays silent on a public page with generated or rotating content" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/", req_headers: "Cookie: access_token=#{PROBE_JWT}\r\n")
+      tokens = ->(_req : String) {
+        {"200 OK", "", %(<html><script nonce="#{Random::Secure.urlsafe_base64(16)}" src="/a.js"></script><input name="csrf" value="#{Random::Secure.urlsafe_base64(32)}"></html>)}
+      }
+      probe_run_only(ID, flow, ProbeSimOrigin.new(tokens)).should be_empty
+      # Near its other copies by SimHash, never word for word: a different page is no refusal.
+      words = PROBE_JWT.split('.')[0].chars.map { |c| "word#{c}" }
+      n = 0
+      turn = ->(_req : String) { {"200 OK", "", "#{(words * 8).join(' ')} quote #{%w[one two three four five][(n += 1) % 5]}"} }
+      probe_run_only(ID, flow, ProbeSimOrigin.new(turn)).should be_empty
+    end
+  end
+
+  it "judges a short JSON answer that carries a request id and a clock" do
+    with_store do |store|
+      json = ->(body : String) { %({#{body},"requestId":"#{Random::Secure.urlsafe_base64(12)}","ts":"#{Time.utc.to_rfc3339(fraction_digits: 3)}"}) }
+      origin = ProbeSimOrigin.new(->(req : String) {
+        token_in(req) ? {"200 OK", "", json.call(%("id":7,"name":"Ada"))} : {"200 OK", "", json.call(%("error":"sign in"))}
+      })
+      hit = probe_run_only(ID, bearer_flow(store), origin)
+      hit.map(&.evidence).should eq(["Authorization bearer: corrupted signature and alg=none accepted like the original; token removed → 200"])
+    end
+  end
+
+  it "finds the token in a token header and behind a stored `Bearer ` prefix" do
+    with_store do |store|
+      { {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"}, {"X-Auth-Token: Bearer #{PROBE_JWT}", "header x-auth-token"},
+       {"Cookie: a=1; tok=\"Bearer #{PROBE_JWT}\"", "cookie tok"}, {"Cookie: tok=Bearer%20#{PROBE_JWT}", "cookie tok"} }.each do |(line, where)|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "#{line}\r\n")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.includes?(PROBE_JWT.split('.')[1]) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"}
+        })
+        probe_run_only(ID, flow, origin).first.evidence.not_nil!.should start_with("#{where}: ")
+        rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key)
+        origin.wire[2].should_not contain("eyJ")
+      end
+    end
+  end
+
+  # Left valid, the second copy would answer for the tampered one.
+  it "tampers every cookie that holds the token" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+        req_headers: "Cookie: legacy=#{PROBE_JWT}; access_token=#{PROBE_JWT}\r\n")
+      either = ProbeSimOrigin.new(->(req : String) { req.includes?(PROBE_JWT) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"} })
+      probe_run_only(ID, flow, either).should be_empty
+      either.wire[3].should_not contain(PROBE_JWT)
+    end
+  end
 end

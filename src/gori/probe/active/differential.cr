@@ -29,6 +29,12 @@ module Gori
           def same_shape?(other : Page) : Bool
             status == other.status && shape == other.shape
           end
+
+          # Either measure. On a short page one new token moves the SimHash past the radius while
+          # the shape, which folds ids, stays; on a long page an edit changes the shape alone.
+          def same?(other : Page) : Bool
+            near?(other) || same_shape?(other)
+          end
         end
 
         # `exact`: both baselines had this shape.
@@ -44,6 +50,17 @@ module Gori
         def self.page(status : Int32, body : Bytes, text : Bytes = body) : Page
           Page.new(status, Discover::Fingerprint.simhash(body, skip_mixed_tokens: false),
             Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, text, Fuzz::Shape::NO_NEEDLES, Int32::MAX))
+        end
+
+        # A quoted value that is one generated token: a CSP nonce, a CSRF token, a request id. In
+        # base64url a `-` or `_` splits the token at another place every time, so neither measure
+        # folds it, and on a short page it outweighs the text.
+        GENERATED = /(["'])(?=[A-Za-z0-9+\/_=-]*[0-9A-Z])[A-Za-z0-9+\/_=-]{16,}\1/
+
+        # `body` without those values, for a comparison that asks whether two requests got one page
+        # rather than which rows it holds.
+        def self.steady(body : Bytes) : Bytes
+          String.new(body).scrub.gsub(GENERATED, "''").to_slice
         end
 
         # nil when the endpoint does not answer the same request the same way twice: a page that

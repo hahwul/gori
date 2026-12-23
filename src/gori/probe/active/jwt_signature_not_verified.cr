@@ -2,7 +2,8 @@ require "./types"
 require "./evidence"
 require "../../jwt"
 require "../../proxy/codec/http1"
-require "../../discover/fingerprint"
+require "./differential"
+require "../passive/jwt"
 
 module Gori
   module Probe
@@ -11,8 +12,8 @@ module Gori
       # (another user's `sub`, `role: admin`). Passive analysis sees only the token; it cannot tell
       # a verifying server from one that merely base64-decodes.
       #
-      # For a request that authenticated with a JWT (an `Authorization: Bearer` value or one Cookie
-      # crumb) this sends, in order:
+      # For a request that authenticated with a JWT (an `Authorization: Bearer` value, a token header
+      # such as `X-Access-Token`, or one Cookie crumb) this sends, in order:
       #   [0] the request as captured        — the live baseline, which must be 2xx
       #   [1] the same request again         — stability: an endpoint that answers itself
       #                                         differently cannot support a difference test
@@ -31,7 +32,9 @@ module Gori
       # control is sent before the tampered legs so a rate limiter tripping mid-sequence can only
       # spoil the tampered legs (decline), never manufacture a rejected control. A control counts as
       # rejected only on an auth-shaped answer: 400/401/403, a 3xx, or the baseline status with a
-      # different page. A 429, 404 or 5xx proves nothing about authentication and declines.
+      # different page. The last one needs a page that answered itself word for word (one
+      # `Fuzz::Shape`), or a public page with rotating content reads as a refusal. A 429, 404 or 5xx
+      # proves nothing about authentication and declines.
       #
       # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
       # under allow_unsafe (`diff_method_allowed?`).
@@ -40,14 +43,14 @@ module Gori
         # already-unsigned token has nothing to strip; a five-part JWE never matches.
         JWS = /\AeyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\z/
 
-        # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
-        SIMHASH_DISTANCE = 3
-
         # A revalidating capture answered 304 would decline at the baseline, which must be a 2xx.
         VALIDATORS = {"if-none-match", "if-modified-since"}
 
-        # Where the token rides. `cookie` is nil for a bearer token, else the crumb name.
-        record Slot, token : String, cookie : String?
+        # Some apps store the header value in the cookie: `"Bearer eyJ…"`, `Bearer%20eyJ…`.
+        COOKIE_PREFIX = /\A"?(?:Bearer(?:\s|%20|\+))?/i
+
+        # Where the token rides: the header's lower-case name, and for a cookie its crumb's name.
+        record Slot, token : String, header : String, cookie : String? = nil
 
         def info : RuleInfo
           RuleInfo.new("jwt_signature_not_verified", "JWT signature not verified",
@@ -102,12 +105,12 @@ module Gori
           return [] of Detection unless control && Evidence.complete?(control)
           control_fp = fingerprint(control)
           return [] of Detection unless rejected?(control_fp, base)
-          hits = TAMPERED.keys.select { |i| accepted?(plan, results, i, base) }
+          hits = TAMPERED.keys.select { |i| accepted?(plan, results, i, base, control_fp) }
           return [] of Detection if hits.empty?
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
-            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
+            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{control_fp.status}"[0, 120],
             detail.row.id, leg: hits.first)]
         rescue
           [] of Detection
@@ -120,9 +123,14 @@ module Gori
         # The tampered legs by their index in `results`.
         TAMPERED = {3 => "corrupted signature", 4 => "alg=none"}
 
-        private def accepted?(plan : Plan, results : Array(Repeater::Result), i : Int32, base : {Int32, UInt64}) : Bool
+        private def accepted?(plan : Plan, results : Array(Repeater::Result), i : Int32,
+                              base : Differential::Baseline, control : Differential::Page) : Bool
           r = results[i]? || return false
-          Evidence.complete?(r) && same?(fingerprint(r), base) && !token_reissued?(plan, r, results[0])
+          return false unless Evidence.complete?(r)
+          page = fingerprint(r)
+          # A control told apart by its page alone was told apart by the shape, so the leg is too.
+          like = control.status == base.page.status ? page.same_shape?(base.page) : same?(page, base)
+          like && !token_reissued?(plan, r, results[0])
         end
 
         # The server answered a tampered cookie by SETTING that cookie, which it did not do for the
@@ -149,7 +157,7 @@ module Gori
           return nil unless diff_method_allowed?(method_up, opts)
           # A browser attaches the session cookie to every script and image, and none of those checks
           # it. A bearer on a file was put there by the page, so that one is probed.
-          slot = bearer_slot(req) || (cookie_slot(req) unless static_file?(detail)) || return nil
+          slot = bearer_slot(req) || header_slot(req) || (cookie_slot(req) unless static_file?(detail)) || return nil
           alg = Jwt.token_alg(slot.token) || return nil
           return nil if alg.downcase == "none"
           {method_up, path_only(Active.origin_form(req.target)), slot}
@@ -166,7 +174,18 @@ module Gori
           # `dedup_key` report an error for the flow instead of probing it. A JWS is pure ASCII, so
           # an invalid-encoding value is never one.
           return nil unless token.valid_encoding?
-          JWS.matches?(token) ? Slot.new(token, nil) : nil
+          JWS.matches?(token) ? Slot.new(token, "authorization") : nil
+        end
+
+        # A header that is there to carry a token, sent once.
+        private def header_slot(req : Proxy::Codec::RawRequest) : Slot?
+          req.headers.each do |header|
+            name = Passive::JwtWeaknesses.token_header(header.name) || next
+            next unless req.headers.get_all(name).size == 1 && header.value.valid_encoding?
+            token = header.value.strip.sub(/\ABearer\s+/i, "")
+            return Slot.new(token, name) if JWS.matches?(token)
+          end
+          nil
         end
 
         # The crumb of a single Cookie header whose value is a JWS, the likeliest access token
@@ -179,12 +198,19 @@ module Gori
           return nil unless values.size == 1
           pairs = values.first.split(';').compact_map do |crumb|
             name, eq, value = crumb.partition('=')
-            {name.strip, value.strip} unless eq.empty?
+            {name.strip, cookie_token(value.strip)} unless eq.empty?
           end
-          found = pairs.select do |(name, value)|
-            value.valid_encoding? && JWS.matches?(value) && pairs.count { |(other, _)| other == name } == 1
+          found = pairs.select do |(name, token)|
+            token && pairs.count { |(other, _)| other == name } == 1
           end
-          found.min_by? { |(name, _)| cookie_rank(name) }.try { |(name, value)| Slot.new(value, name) }
+          name, token = found.min_by? { |(crumb, _)| cookie_rank(crumb) } || return nil
+          Slot.new(token, "cookie", name) if token
+        end
+
+        private def cookie_token(value : String) : String?
+          return nil unless value.valid_encoding?
+          token = value.sub(COOKIE_PREFIX, "").rchop('"')
+          token if JWS.matches?(token)
         end
 
         # An app often sets several JWTs. The page is served by the access token; removing the id,
@@ -198,12 +224,17 @@ module Gori
         end
 
         private def location(slot : Slot) : String
-          (c = slot.cookie) ? "cookie #{c}" : "Authorization bearer"
+          return "cookie #{slot.cookie}" if slot.cookie
+          slot.header == "authorization" ? "Authorization bearer" : "header #{slot.header}"
         end
 
         private def key_string(detail : Store::FlowDetail, method_up : String, path : String, slot : Slot) : String
-          crumb = slot.cookie
-          endpoint_key(detail, method_up, path, tag: crumb ? "cookie:#{crumb}" : "bearer")
+          tag = if crumb = slot.cookie
+                  "cookie:#{crumb}"
+                else
+                  slot.header == "authorization" ? "bearer" : "header:#{slot.header}"
+                end
+          endpoint_key(detail, method_up, path, tag: tag)
         end
 
         # Change the signature's first character to another base64url character.
@@ -213,21 +244,23 @@ module Gori
           "#{token[0..dot]}#{c == 'A' ? 'B' : 'A'}#{token[(dot + 2)..]}"
         end
 
-        # The request with the token replaced by `token`, or removed when nil: a bearer drops the
-        # Authorization line, a cookie drops its crumb (and the Cookie line if nothing is left).
+        # The request with the token replaced by `token`, or removed when nil: a header drops its
+        # line, a cookie drops its crumb (and the Cookie line if nothing is left). A second cookie
+        # that holds the same token goes with it: left valid, it would answer for the tampered one.
         # Every other byte is the captured one; the body is untouched, so no Content-Length resync.
         private def with_token(head : Bytes, body : Bytes?, slot : Slot, token : String?) : Bytes
-          name = slot.cookie ? "cookie" : "authorization"
           rebuild(head, body) do |lines|
             origin_form_request_line!(lines)
             (1...lines.size).reverse_each { |i| lines.delete_at(i) if VALIDATORS.includes?(header_name(lines[i])) }
-            idx = (1...lines.size).find { |i| header_name(lines[i]) == name } || next
+            idx = (1...lines.size).find { |i| header_name(lines[i]) == slot.header } || next
             line = lines[idx]
             if token
-              lines[idx] = line.sub(slot.token, token)
+              lines[idx] = line.gsub(slot.token, token)
             elsif crumb = slot.cookie
               colon = line.index!(':')
-              rest = line[(colon + 1)..].split(';').reject { |c| c.partition('=')[0].strip == crumb }
+              rest = line[(colon + 1)..].split(';').reject do |c|
+                c.partition('=')[0].strip == crumb || c.includes?(slot.token)
+              end
               rest.empty? ? lines.delete_at(idx) : (lines[idx] = "#{line[0..colon]}#{rest.join(';')}")
             else
               lines.delete_at(idx)
@@ -235,27 +268,27 @@ module Gori
           end
         end
 
-        # The baseline fingerprint when [0] and [1] are complete, 2xx and the same page; else nil.
-        private def stable_baseline(results : Array(Repeater::Result)) : {Int32, UInt64}?
+        # The baseline when [0] and [1] are complete, 2xx and the same page; else nil.
+        private def stable_baseline(results : Array(Repeater::Result)) : Differential::Baseline?
           a, b = results[0]?, results[1]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          fa = fingerprint(a)
-          return nil unless (200..299).includes?(fa[0])
-          same?(fa, fingerprint(b)) ? fa : nil
+          first, second = fingerprint(a), fingerprint(b)
+          return nil unless (200..299).includes?(first.status) && first.same?(second)
+          Differential::Baseline.new(first, first.same_shape?(second))
         end
 
-        private def rejected?(control : {Int32, UInt64}, base : {Int32, UInt64}) : Bool
-          status = control[0]
+        private def rejected?(control : Differential::Page, base : Differential::Baseline) : Bool
+          status = control.status
           return true if {400, 401, 403}.includes?(status) || (300..399).includes?(status)
-          status == base[0] && !same?(control, base)
+          status == base.page.status && base.exact && !control.same_shape?(base.page)
         end
 
-        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty, skip_mixed_tokens: false)}
+        private def fingerprint(result : Repeater::Result) : Differential::Page
+          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
         end
 
-        private def same?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
-          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
+        private def same?(page : Differential::Page, base : Differential::Baseline) : Bool
+          page.near?(base.page) || (base.exact && page.same_shape?(base.page))
         end
       end
     end

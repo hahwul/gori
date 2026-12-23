@@ -642,12 +642,14 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
       # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
-      # Four default rules reach past 8 only when a probe already looks like a hit: backslash_powered
+      # Five default rules reach past 8 only when a probe already looks like a hit: backslash_powered
       # repeats a leg per param, sqli_boolean_based and nosql_operator_injection repeat the pairs,
-      # path_normalization_bypass adds its controls.
+      # path_normalization_bypass and forbidden_method_bypass add their controls.
       cap = {"request_smuggling" => 17, "backslash_powered" => 11, "sqli_boolean_based" => 14,
-             "nosql_operator_injection" => 14}[rule.info.id]? ||
-            (rule.info.id.in?("sqli_time_based", "path_normalization_bypass") ? 10 : 8)
+             "nosql_operator_injection" => 14, "path_normalization_bypass" => 13, "forbidden_method_bypass" => 9,
+             "sqli_time_based" => 10,
+             # Fixed paths, asked once per origin.
+             "api_docs_active" => 9}[rule.info.id]? || 8
       r.end.should be <= cap
     end
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
@@ -664,15 +666,15 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 (the controls go
     # out only once the probe was served),
-    # path_normalization_bypass 5-6 variants, + up to four controls once a variant is served.
+    # path_normalization_bypass 6-7 variants, + up to six controls once a variant is served.
     by_id["forbidden_bypass"].should eq(1..2)
     by_id["url_rewrite_bypass"].should eq(1..3)
-    by_id["forbidden_method_bypass"].should eq(1..5)
+    by_id["forbidden_method_bypass"].should eq(1..9)
     by_id["jwt_signature_not_verified"].should eq(1..5)
     by_id["lfi_param_traversal"].should eq(2..5)
     by_id["ssti"].should eq(1..2)
     by_id["cmd_injection"].should eq(1..2)
-    by_id["path_normalization_bypass"].should eq(5..10)
+    by_id["path_normalization_bypass"].should eq(6..13)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
@@ -703,8 +705,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤11) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤14) + insecure_http_methods (2) + nosql_operator_injection (≤14) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) + cmd_injection (2) = 74
-      est.sum(&.requests.end).should eq(74)
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤11) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤14) + insecure_http_methods (2) + nosql_operator_injection (≤14) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (2) = 77
+      est.sum(&.requests.end).should eq(77)
     end
   end
 
@@ -862,7 +864,8 @@ describe "Gori::Probe::Active early stops" do
     {"forbidden_bypass", 403, "/admin", [denied], 1},
     {"forbidden_bypass", 403, "/admin", [ok, denied], 2},
     {"forbidden_method_bypass", 403, "/admin", [denied], 1},
-    {"forbidden_method_bypass", 403, "/admin", [ok, denied], 2},
+    {"forbidden_method_bypass", 403, "/admin", [ok, denied], 3}, # then the leg on an unknown path
+    {"forbidden_method_bypass", 403, "/admin", [ok], 2},         # the gate is open
     {"url_rewrite_bypass", 403, "/admin", [denied], 1},
     {"url_rewrite_bypass", 403, "/admin", [root], 2}, # the header was ignored
     {"url_rewrite_bypass", 403, "/admin", [ok, root], 3},

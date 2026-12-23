@@ -71,4 +71,20 @@ describe Gori::Probe::Active::InsecureHttpMethods do
       probe.detections_all(plan, [options, trace], flow).should be_empty
     end
   end
+
+  # Tomcat, WebDAV handlers and API gateways list TRACE and refuse it.
+  it "does not call TRACE allowed when the TRACE request was refused" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/files/", content_type: nil)
+      run = ->(allow : String, trace : String) {
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.starts_with?("TRACE ") ? {trace, "", "refused"} : {"200 OK", "Allow: #{allow}\r\n", ""}
+        })
+        probe_run_only("insecure_http_methods", flow, origin).map(&.evidence)
+      }
+      run.call("GET, TRACE", "405 Method Not Allowed").should be_empty
+      run.call("GET, PUT, TRACE", "405 Method Not Allowed").should eq(["Allow: PUT"])
+      run.call("GET, TRACE", "503 Service Unavailable").should eq(["Allow: TRACE"])
+    end
+  end
 end

@@ -46,6 +46,8 @@ module Gori
 
         class_getter version_3 : Regex { /"version"\s*:\s*3(?![0-9.eE])/ }
         class_getter map_key : Regex { /"(?:sources|mappings|sections)"\s*:/ }
+        # Parcel writes `mappings` first and `version` last, past any prefix. Segments of base64 VLQ.
+        class_getter mappings_first : Regex { /\A\{\s*"mappings"\s*:\s*"[A-Za-z0-9+\/;,]*[;,][A-Za-z0-9+\/;,]{8}/ }
         class_getter sources_content : Regex { /"sourcesContent"\s*:/ }
 
         def info : RuleInfo
@@ -90,7 +92,7 @@ module Gori
         def self.map?(text : String) : Bool
           t = text.lchop('\uFEFF').lstrip
           t = t.lchop(XSSI).lstrip if t.starts_with?(XSSI)
-          t.starts_with?('{') && version_3.matches?(t) && map_key.matches?(t)
+          t.starts_with?('{') && ((version_3.matches?(t) && map_key.matches?(t)) || mappings_first.matches?(t))
         end
 
         # The header form, then the comment in the body's tail. Not the passive rule's prefix
