@@ -7680,8 +7680,9 @@ server), attacks that do more than show the flaw, and a script engine.
 
 ### 2026-12-23: captured bytes keep their provenance when they change tools
 
-Refines P7's provenance axis and the 2026-10-21 evidence entry (#1670). A security review of gori
-itself found roads that carried a capture into another tool as text alone: a frozen Evidence row,
+Refines P7's provenance axis and the 2026-10-21 evidence entry (#1670). PR #2343.
+
+A security review of gori itself found roads that carried a capture into another tool as text alone: a frozen Evidence row,
 a Fuzzer or Miner result, a JavaScript endpoint in the Sitemap, and the Repeater's send to the
 Fuzzer, the Miner and the Sequencer. The receiving tab read it as a draft, so a page's own
 `$ENV.X` was filled in, and its own `§…¦exec:…§` ran, on the operator's next `^R`.
@@ -7691,12 +7692,25 @@ Fuzzer, the Miner and the Sequencer. The receiving tab read it as a draft, so a 
   operator typed into the source tab resolves in the next one as it did before.
 - In a source-map fetch the page wrote the URL, so it takes no `$ENV` or `$BIND`, and a slot's
   headers go along only when the map is on the flow's own origin.
-- Provenance is still kept for the session only. A reopened tab reads it off `flow_id`, which a
-  deleted flow clears and these tabs never had, so it comes back as a draft. Left as is until it
-  is decided whether to store it.
+- A reopened tab reads its provenance off the row, and a deleted flow used to clear it. The row of
+  a capture with no flow now holds `flow_id` 0 (`Store::CAPTURED`): no schema change, and an older
+  gori reads it as a capture whose flow is missing. It is written only when a draft would send the
+  captured bytes differently (a token, a `§`, a bare LF in the head), and only while the tab holds
+  no name or `§` the capture did not bring (`Store.typed_over?`). Which names were typed is not
+  stored, so a mark would leave the operator's own `$ENV.TOKEN` unfilled after a restart, with
+  nothing on the screen to say so. A tab with both is a draft once its flow is gone, as before.
 
 The same review closed roads around decisions already made here. MCP asks `exec` on every call
 that stores a command chain (`create_steps`, `save_as_repeater`, each part of a `%%%` text). An
 env var is part of what an armed refresh step sends and of what an approval card showed, so
-changing one disarms the slot or asks again: `set_env_var` itself stays ungated. And QUIC follows
-the 2026-11-29 rule that an `:undecided` host is not contacted before a request is judged.
+changing one disarms the slot or asks again: `set_env_var` itself stays ungated. A rule that
+answers with a local file or folder reads the operator's disk for whoever asks the proxy, so MCP
+asks `exec` to write or enable one, and `list_rules` masks credentials as every other MCP read
+does (`gori run rewriter` prints them: its reader owns the project). And QUIC follows the
+2026-11-29 rule that an `:undecided` host is not contacted before a request is judged.
+
+On Windows the system looks for a bare program name in the current directory before `PATH`, so a
+project folder could supply the `code` or `python` gori runs. `ProgramPath` resolves every bare
+name from `PATH` first, and refuses one that only the current directory has. A name found in
+neither place still goes to Windows, which can start a Microsoft Store alias that a `PATH` walk
+cannot open. A name with a path in it is run as written.
