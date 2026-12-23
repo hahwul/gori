@@ -718,3 +718,46 @@ describe "Help's notation legend" do
     legend.b.should contain("Ctrl+key")
   end
 end
+
+describe "Help search over the actions" do
+  registry = Gori::Verbs.registry
+  view = HelpView.new(registry)
+  found = ->(query : String, preferred : String?) do
+    rows = HelpView.search_rows(view.rows, query, shortcuts: true, preferred: preferred, actions: view.actions)
+    at = rows.index { |r| r.kind == :head && r.a == HelpView::ACTIONS_HEAD }
+    at ? rows[(at + 1)..] : [] of HelpView::Row
+  end
+
+  it "finds an action by its other names" do
+    found.call("macro", nil).map(&.b).should contain("Session slot")
+    found.call("url encode", nil).map(&.b).should contain("Encode selection… (Repeater)")
+  end
+
+  it "says how a palette-only action is reached" do
+    row = found.call("encode selection", nil).find(&.b.includes?("(Fuzzer)")) || fail "not found"
+    row.a.should end_with("→")
+    row.a.should_not contain("Encode") # the title is in the other column
+  end
+
+  it "leads with the actions of the tab the popup was opened from" do
+    found.call("mark", "FUZZER").first.b.should end_with("(Fuzzer)")
+    found.call("mark", "REPEATER").first.b.should end_with("(Repeater)")
+  end
+
+  it "does not repeat an action one of the sheet's own hits already names" do
+    rows = HelpView.search_rows(view.rows, "auto-mark", shortcuts: true, actions: view.actions)
+    rows.any?(&.b.includes?("auto-mark params")).should be_true
+    rows.any?(&.b.==("Auto-mark params (Repeater)")).should be_false
+  end
+
+  it "stays out of a search for a key, a tab name or one letter" do
+    found.call("ctrl-r", nil).should be_empty
+    found.call("repeater", nil).should be_empty
+    found.call("g", nil).should be_empty
+  end
+
+  it "never lists a row with no way to reach it, and never lists one twice" do
+    view.actions.any?(&.a.empty?).should be_false
+    view.actions.uniq { |r| {r.a, r.b} }.size.should eq(view.actions.size)
+  end
+end

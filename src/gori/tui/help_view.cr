@@ -497,13 +497,24 @@ module Gori::Tui
 
     getter search_query : String
 
-    def initialize(registry : Verb::Registry? = nil)
-      @rows = HelpView.shortcut_rows(registry)
+    def initialize(@registry : Verb::Registry? = nil)
+      @rows = HelpView.shortcut_rows(@registry)
+    end
+
+    # Built by the first search: at rest neither Help surface shows them. The popup reads the
+    # same list, so `/ race` answers alike on both.
+    @actions : Array(Row)?
+
+    def actions : Array(Row)
+      @actions ||= HelpView.action_rows(@registry)
     end
 
     # Rebuild from the live registry (call after a hotkeys save so Help stays honest).
     def reload(registry : Verb::Registry) : Nil
       cancel_search
+      @registry = registry
+      @actions = nil
+      @matches = nil
       @rows = HelpView.shortcut_rows(registry)
       @popup_lines = ShortcutLines.new
       @scroll = 0
@@ -557,7 +568,58 @@ module Gori::Tui
       if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
         full = Shortcut.guide(registry, id).try(&.full) || full
       end
-      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id, item.aliases)
+      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id, item.aliases, named_ids(item))
+    end
+
+    # The verbs a row already names, so a search does not list one of them again as an action.
+    private def self.named_ids(item : Item) : Array(String)
+      ids = [item.verb_id].compact
+      {item.key, item.desc}.each do |text|
+        {Hotkeys::SPACE_TOKEN_RE, Hotkeys::VERB_TOKEN_RE}.each do |token|
+          text.scan(token) { |m| ids << m[1] }
+        end
+      end
+      ids
+    end
+
+    ACTIONS_HEAD = "ACTIONS"
+
+    # Where an action runs, when that is not its scope's own name.
+    private ACTION_PLACE = {
+      Verb::Scope::Sidebar         => "tab bar",
+      Verb::Scope::Body            => "History",
+      Verb::Scope::HistoryDetail   => "flow detail",
+      Verb::Scope::IssuesDetail    => "issue detail",
+      Verb::Scope::ProbeDetail     => "Probe detail",
+      Verb::Scope::OastCallbacks   => "OAST",
+      Verb::Scope::Jwt             => "JWT",
+      Verb::Scope::Diff            => "Retest diff",
+      Verb::Scope::ProjectDesc     => "Project",
+      Verb::Scope::HostOverrides   => "Project",
+      Verb::Scope::Env             => "Project",
+      Verb::Scope::ProjectActivity => "Activity",
+      Verb::Scope::Editor          => "text editor",
+    }
+
+    # Every action of every tab as a row: its keys, its title and the tab it runs in. The sheet
+    # above is written by hand and names the keys worth learning, which is a fraction of the
+    # registry, so an action it does not name used to read as one gori does not have.
+    def self.action_rows(registry : Verb::Registry?) : Array(Row)
+      return [] of Row unless registry
+      palette = Shortcut.guide(registry, "app.palette").try do |key|
+        arrow = ConsoleGlyphs.ascii? ? " ->" : " →"
+        Shortcut.new(key.full + arrow, key.compact + arrow)
+      end
+      rows = registry.to_a.compact_map do |verb|
+        next if verb.hidden? || verb.scope.palette_open?
+        keys = Hotkeys.binding_for(registry, verb.id) || registry.menu_keys(verb.id) ? Shortcut.guide(registry, verb.id) : palette
+        next unless keys
+        place = ACTION_PLACE[verb.scope]? || verb.scope.to_s unless verb.scope.global?
+        desc = place ? "#{verb.title} (#{place})" : verb.title
+        lookup = Lookup.new(keys, verb.title, nil, verb.keywords, [verb.id], place)
+        Row.new(:item, keys.compact, desc, keys, keys.fit(KEY_W), lookup)
+      end
+      rows.uniq { |row| {row.a, row.b} }
     end
 
     # INS handles Ctrl+Z before the keymap. READ can use a different key,
@@ -607,7 +669,7 @@ module Gori::Tui
 
     # For long palette routes keep the complete key on the left and move
     # the searchable action title to the description, just as in GLOBAL.
-    private def self.shortcut_row(keys : Shortcut, desc : String, registry, id, aliases = nil) : Row
+    private def self.shortcut_row(keys : Shortcut, desc : String, registry, id, aliases = nil, ids = [] of String) : Row
       label = keys.fit(KEY_W)
       if !label && registry && id && (verb = registry[id]?) && verb.palette_only?
         if palette = Shortcut.guide(registry, "app.palette")
@@ -617,13 +679,23 @@ module Gori::Tui
       end
       # The words the palette finds the same action by ("csrf poc" for Copy as…).
       keywords = registry && id ? registry[id]?.try(&.keywords) : nil
-      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc, aliases, keywords))
+      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc, aliases, keywords, ids))
     end
 
     # Fold only when searched. The two Help surfaces share the same rows;
     # a keymap reload replaces them and their cached spellings together.
     class Lookup
-      def initialize(@shortcut : Shortcut, @desc : String, @aliases : Array(String)? = nil, @keywords : Array(String)? = nil)
+      getter ids : Array(String) # the verbs the row names
+      getter place : String?     # an ACTIONS row: the tab its verb runs in
+
+      def initialize(@shortcut : Shortcut, @desc : String, @aliases : Array(String)? = nil, @keywords : Array(String)? = nil,
+                     @ids : Array(String) = [] of String, @place : String? = nil)
+      end
+
+      # An ACTIONS row is found by what the action is called, never by its keys or its tab: those
+      # would put most of a tab's rows under any short word.
+      getter action_text : String do
+        "#{@desc} #{@keywords.try(&.join(' '))}".downcase
       end
 
       def_equals_and_hash @shortcut, @desc, @aliases, @keywords
@@ -724,6 +796,20 @@ module Gori::Tui
         result
       end
 
+      # The actions the query names, for the end of the results: the sheet's own rows explain
+      # more. None for a key or a section name, which those rows answer completely.
+      def actions(rows : Array(Row), shown : Array(Row)) : Array(Row)
+        return [] of Row if @key || @section || @needle.strip.size < 2
+        words = @needle.split
+        named = shown.flat_map { |row| row.lookup.try(&.ids) || [] of String }.to_set
+        found = rows.select do |row|
+          next unless lookup = row.lookup
+          words.all? { |word| lookup.action_text.includes?(word) } && !lookup.ids.any? { |id| named.includes?(id) }
+        end
+        here, elsewhere = found.partition { |row| row.lookup.try(&.place).try(&.upcase) == @preferred }
+        here + elsewhere
+      end
+
       private def rank(row, section)
         return 0 if section == @section
         return unless lookup = row.lookup
@@ -744,12 +830,17 @@ module Gori::Tui
       end
     end
 
-    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
+    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil,
+                         actions : Array(Row) = [] of Row) : Array(Row)
       return rows if query.empty?
       if shortcuts
         title = query.upcase
         section = title if rows.any? { |row| row.kind == :head && row.a == title }
-        return Search.new(query, preferred, section).select(rows)
+        search = Search.new(query, preferred, section)
+        shown = search.select(rows)
+        more = search.actions(actions, shown)
+        shown << Row.new(:head, ACTIONS_HEAD, "") unless more.empty?
+        return shown.concat(more)
       end
 
       # The Query reference is literal text, even for a field that looks
@@ -1108,7 +1199,9 @@ module Gori::Tui
       if (hit = @matches) && rows.same?(hit[0]) && @search_query == hit[1]
         return hit[2]
       end
-      matches = HelpView.search_rows(rows, @search_query, shortcuts: page == :shortcuts)
+      shortcuts = page == :shortcuts
+      matches = HelpView.search_rows(rows, @search_query, shortcuts: shortcuts,
+        actions: shortcuts ? actions : [] of Row)
       @matches = {rows, @search_query, matches}
       matches
     end

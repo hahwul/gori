@@ -293,8 +293,30 @@ describe Gori::Tui::HelpPopupOverlay do
       h = OverlayHarness.new(ov)
       begin_search(h)
       h.type("hex")
-      matched = ov.rows.count { |r| r.kind == :item }
+      sheet = ov.rows.take_while { |r| r.a != HelpView::ACTIONS_HEAD }
+      matched = sheet.count { |r| r.kind == :item }
+      matched.should be > 0
       OverlayHarness.new(ov).rendered?("#{matched} of #{total}").should be_true
+    end
+
+    it "lists the actions a query names after the sheet's own rows, counted apart" do
+      ov = shortcuts(:repeater)
+      h = OverlayHarness.new(ov)
+      begin_search(h)
+      ov.rows.any? { |r| r.a == HelpView::ACTIONS_HEAD }.should be_false # at rest: unchanged
+      h.type("race")
+      at = ov.rows.index { |r| r.a == HelpView::ACTIONS_HEAD } || fail "no ACTIONS"
+      ov.rows[at + 1].b.should eq("Race marked sub-tabs (Repeater)")
+      ov.rows[at + 1].key_label.should eq("Space → G")
+      OverlayHarness.new(ov).rendered?(" of #{HelpView.shortcut_rows(registry).count { |r| r.kind == :item }} · 1 action").should be_true
+    end
+
+    it "keeps the QL reference to its own rows" do
+      ov = HelpPopupOverlay.query_reference
+      h = OverlayHarness.new(ov)
+      begin_search(h)
+      h.type("race")
+      ov.rows.any? { |r| r.a == HelpView::ACTIONS_HEAD }.should be_false
     end
 
     it "owns the caret only while search is active, including IME preedit" do
