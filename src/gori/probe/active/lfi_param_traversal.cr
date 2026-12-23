@@ -332,7 +332,7 @@ module Gori
             next false if slot.raw_value.empty?
             v = slot.value.scrub
             next false if v.includes?("..") # already-traversing / degenerate
-            path_like?(slot.name.scrub, v)
+            path_like?(slot.key.scrub, v)
           end
           return nil unless found
           {s, found.copy_with(name: found.name.scrub)}

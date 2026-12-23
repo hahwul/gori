@@ -88,17 +88,30 @@ describe Gori::Probe::Active::SsrfOast do
     end
   end
 
-  it "declines non-string, nested, malformed and non-URL body values without minting" do
+  it "declines non-string, malformed and non-URL body values without minting" do
     with_store do |store|
       minter = BodyMinter.new
       opts = Gori::Probe::Active::Options.new(allow_unsafe: true, oob: minter)
-      [%({"url":123}), %({"url":"123"}), %({"q":"internal.test"}),
-       %({"nested":{"url":"https://good.test/"}}), %(["https://good.test/"]), "{"].each do |body|
+      [%({"url":123}), %({"url":"123"}), %({"q":"internal.test"}), %({"hook":{"q":"internal.test"}}), "{"].each do |body|
         detail = body_flow(store, body)
         rule.plan(detail, opts).should be_nil
         rule.dedup_key(detail, opts).should be_nil
       end
       minter.minted.should eq(0)
+    end
+  end
+
+  it "reaches a URL below the JSON root, by its value or by the name it sits under" do
+    with_store do |store|
+      opts = Gori::Probe::Active::Options.new(allow_unsafe: true, oob: BodyMinter.new)
+      [{ %({"id":7,"hook":{"to":"https://good.test/"}}), "hook.to" },
+       { %({"hook":{"url":"internal.test"}}), "hook.url" },
+       { %(["https://good.test/"]), "[0]" }].each do |body, name|
+        plan = rule.plan(body_flow(store, body), opts).not_nil!
+        plan.params.map(&.name).should eq([name])
+        plan.followups.should be_empty
+        String.new(plan.request).should contain("https://oast.example/")
+      end
     end
   end
 

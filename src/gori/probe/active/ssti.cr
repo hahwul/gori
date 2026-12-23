@@ -57,66 +57,60 @@ module Gori
           1..2 # product-49 probe, then the product-56 probe once 49 came back
         end
 
-        # No parameter evaluated the first product, so the second has nothing to confirm.
+        # No parameter evaluated the first product, so the second has nothing to confirm. The first
+        # half of a plan asks for the first product, one request per group of parameters.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          a = results.first
-          return true unless a.ok?
-          body = decoded_text(a)
-          plan.params.none? { |p| evaluated?(p.canary, body, PRODUCT_A) }
+          groups = (plan.followups.size + 1) // 2
+          return false if results.size < groups
+          bodies = answers(results.first(groups))
+          plan.params.none? { |p| bodies.any? { |body| evaluated?(p.canary, body, PRODUCT_A) } }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, detail, opts) || return nil
-          InsertionPoints.dedup_key("ssti", detail, s.method, s.path, slots)
+          groups = batch_groups(s, detail, opts) || return nil
+          InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts) || return nil
 
-          params = [] of Param
-          changes_a = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          changes_b = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          slots.each do |slot|
-            canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
-            changes_a << {slot, InsertionPoints::Change.new(replace: polyglot(canary, EXPR_A))}
-            changes_b << {slot, InsertionPoints::Change.new(replace: polyglot(canary, EXPR_B))}
+          canaries = groups.map(&.map { Miner::Canary.fresh })
+          params = groups.flatten.zip(canaries.flatten).map { |slot, canary| Param.new(slot.loc.label, slot.name, canary, minted: true) }
+          requests = {EXPR_A, EXPR_B}.to_a.flat_map do |expr|
+            groups.zip(canaries).map do |slots, marks|
+              InsertionPoints.build(detail, slots.zip(marks).map { |slot, canary| {slot, InsertionPoints::Change.new(replace: polyglot(canary, expr))} })
+            end
           end
-          probe_a = InsertionPoints.build(detail, changes_a)
-          probe_b = InsertionPoints.build(detail, changes_b)
-          key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, slots)
-          Plan.new(probe_a, params, key, [probe_b])
+          key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)
+          Plan.new(requests[0], params, key, requests[1..])
         end
 
         # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          a = results[0]?
-          b = results[1]?
-          return [] of Detection unless a && a.ok? && b && b.ok?
-          a_body = decoded_text(a)
-          b_body = decoded_text(b)
-          return [] of Detection if a_body.empty? || b_body.empty?
-          hits = evaluated_params(plan.params, a_body, b_body)
+          groups = (plan.followups.size + 1) // 2
+          return [] of Detection if groups == 0 || results.size <= groups
+          a_bodies = answers(results.first(groups))
+          b_bodies = answers(results[groups..])
+          # Any copy of the value counts: a page may print it raw in an attribute and render it elsewhere.
+          hits = plan.params.compact_map do |p|
+            leg = a_bodies.index { |body| evaluated?(p.canary, body, PRODUCT_A) } || next
+            {p.name, leg} if b_bodies.any? { |body| evaluated?(p.canary, body, PRODUCT_B) }
+          end
           return [] of Detection if hits.empty?
           [Detection.new("ssti", Category::ACTIVE, detail.row.host, detail.row.url,
             "Server-side template injection (arithmetic evaluated)", Store::Severity::High,
-            hits.join(", ")[0, 120], detail.row.id)]
+            hits.map(&.[0]).uniq!.join(", ")[0, 120], detail.row.id, leg: hits.first[1])]
         rescue
           [] of Detection
         end
 
-        # Names of the params with a region that evaluated BOTH products (49 in A, 56 in B), deduped.
-        # Any copy of the value counts: a page may print it raw in an attribute and render it elsewhere.
-        private def evaluated_params(params : Array(Param), a_body : String, b_body : String) : Array(String)
-          hits = [] of String
-          params.each do |p|
-            hits << p.name if evaluated?(p.canary, a_body, PRODUCT_A) && evaluated?(p.canary, b_body, PRODUCT_B)
-          end
-          hits.uniq
+        # The answers' text, "" for one that failed so an index still names its request.
+        private def answers(results : Array(Repeater::Result)) : Array(String)
+          results.map { |r| r.ok? ? decoded_text(r) : "" }
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)

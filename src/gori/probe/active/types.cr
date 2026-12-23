@@ -214,11 +214,19 @@ module Gori
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
           cap = opts.aggressive ? max_params_aggressive : max_params
-          slots = probe_slots(s, detail, opts)
+          slots = single_slots(s, detail, opts)
           # Stable, so the enumeration order still decides among the rest.
-          slots = slots.reject { |slot| inert_name?(slot.name) } + slots.select { |slot| inert_name?(slot.name) } if slots.size > cap
+          slots = (0..2).flat_map { |rank| slots.select { |slot| probe_rank(slot.key) == rank } } if slots.size > cap
           return nil if slots.empty?
           {s, slots.first(cap)}
+        end
+
+        # Every slot a rule that sends one request per parameter may use: JSON numbers as well, and
+        # the values below the root after the root's own.
+        private def single_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
+                                 opts : Options) : Array(InsertionPoints::Slot)
+          nested, flat = InsertionPoints.application_slots(surface.slots + surface.numbers).partition(&.nested)
+          probe_slots(flat + nested, detail, opts)
         end
 
         # The slots a probe may change. An anti-CSRF token stays as captured: the server refuses a
@@ -227,9 +235,9 @@ module Gori
         #
         # Nor does the cache buster of a file (`/app.js?v=3`): the web server that hands the file
         # out reads no parameter, and a page load brings dozens of them. AGGRESSIVE probes those too.
-        protected def probe_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
+        protected def probe_slots(slots : Array(InsertionPoints::Slot), detail : Store::FlowDetail,
                                   opts : Options) : Array(InsertionPoints::Slot)
-          slots = surface.slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
+          slots = slots.reject { |slot| SecretParams.anti_csrf?(slot.name) || SecretParams.anti_csrf?(slot.key) }
           return slots if opts.aggressive || slots.none? { |slot| inert_name?(slot.name) } || !static_file?(detail)
           slots.reject { |slot| slot.loc.query? && inert_name?(slot.name) }
         end
@@ -252,12 +260,37 @@ module Gori
         end
 
         # `probe_slots` for a rule that changes every parameter in one request, nil when there are
-        # none or more than it may touch.
-        protected def batch_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
-                                  opts : Options) : Array(InsertionPoints::Slot)?
-          slots = probe_slots(surface, detail, opts)
-          slots unless slots.empty? || slots.size > opts.max_params
+        # none or more than it may touch. One group per request: the JSON values below the root go
+        # in a second one, since a validator that refuses one of them (an enum, a date) answers for
+        # the whole request, and would hide what the first group shows on its own.
+        protected def batch_groups(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
+                                   opts : Options) : Array(Array(InsertionPoints::Slot))?
+          slots = probe_slots(InsertionPoints.application_slots(surface.slots), detail, opts)
+          nested, flat = slots.partition(&.nested)
+          return nil if slots.empty? || flat.size > opts.max_params
+          [flat, nested.first(opts.max_params)].reject(&.empty?)
         end
+
+        # The finding of a one-probe rule whose plan carries a second group (`batch_groups`): each
+        # answer is read on its own, and the strongest one is reported with the request behind it.
+        protected def strongest(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          found = results.each_with_index.flat_map { |r, i| detections(plan, r, detail).map(&.copy_with(leg: i)) }.to_a
+          best = found.max_by?(&.severity.value)
+          best ? [best] : found
+        end
+
+        # Which parameters give way when there are more than the cap: the application's own first,
+        # then paging and display settings, then the names it never reads.
+        private def probe_rank(name : String) : Int32
+          return 2 if inert_name?(name)
+          DISPLAY_NAMES.includes?(name.downcase) ? 1 : 0
+        end
+
+        # `sort` and `order` are not here: a column name cannot be a bound parameter, so they are
+        # concatenated more often than most.
+        DISPLAY_NAMES = Set{"page", "page_no", "pageno", "pagenumber", "page_number", "pageindex", "page_index",
+                            "per_page", "perpage", "page_size", "pagesize", "size", "limit", "offset", "start",
+                            "rows", "lang", "language", "locale", "hl", "tz", "timezone", "format", "theme", "currency"}
 
         # Names the application itself never reads: campaign tags, click ids and cache busters.
         # Probed last, so three of them in front of `id` no longer use up the per-flow cap.
@@ -424,8 +457,8 @@ module Gori
           (cut = url.index('/', start)) ? url[0...cut] : url
         end
 
-        # The request with the given slots' shape changed and every other byte verbatim: each query
-        # or form key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), and when a JSON slot is among
+        # The request with the given slots' shape changed and every other byte verbatim: each query,
+        # form or multipart key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), and when a JSON slot is among
         # them every top-level member the block accepts is wrapped in `json_open`…`json_close`.
         # Content-Length re-synced for a body change.
         protected def reshaped(detail : Store::FlowDetail, path : String, slots : Array(InsertionPoints::Slot),
@@ -438,13 +471,15 @@ module Gori
           in_form = slots.select(&.loc.form?)
           query = renamed_pairs(query, in_query, key_suffix) unless in_query.empty?
           body = renamed_pairs(String.new(body), in_form, key_suffix).to_slice unless in_form.empty?
+          in_parts = slots.select(&.loc.multipart?)
+          body = InsertionPoints.rename_parts(detail.request_head, body, in_parts, URI.decode(key_suffix)) unless in_parts.empty?
           json = slots.any?(&.loc.json?)
           if json
             original = body
             body = wrapped_json(original, json_open, json_close) { |m| yield m, original }
           end
           bytes = rebuild_query(detail.request_head, body, path, query)
-          in_form.empty? && !json ? bytes : Fuzz::ContentLength.sync(bytes, true)
+          in_form.empty? && in_parts.empty? && !json ? bytes : Fuzz::ContentLength.sync(bytes, true)
         end
 
         private def renamed_pairs(pairs : String, slots : Array(InsertionPoints::Slot), key_suffix : String) : String
@@ -543,7 +578,7 @@ module Gori
                                       max_params_aggressive : Int32) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           cap = opts.aggressive ? max_params_aggressive : max_params
-          return nil if probe_slots(s, detail, opts).size <= cap
+          return nil if single_slots(s, detail, opts).size <= cap
           more = opts.aggressive ? "" : "; aggressive raises that to #{max_params_aggressive}"
           "only the first #{cap} parameters were probed#{more}"
         end

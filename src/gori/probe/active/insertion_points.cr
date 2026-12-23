@@ -1,5 +1,6 @@
 require "uri"
 require "json"
+require "mime/multipart"
 require "./types"
 require "../../miner/types"
 require "../../miner/inject"
@@ -37,20 +38,27 @@ module Gori
         #
         #   loc       — the insertion surface (query/form/json/headers/cookies).
         #   index     — position in that surface's ORDERED member list: the index into the FULL
-        #               `split('&')` list for query/form (so non-slot pairs pass through verbatim)
+        #               `split('&')` list for query/form (so non-slot pairs pass through verbatim),
+        #               the place among ALL parts for multipart
         #               and the head-line index for headers; -1 for json/cookies, which `build`
-        #               re-addresses by `name` (JSON top-level key / cookie crumb name).
-        #   name      — DECODED name. Becomes `Param.name` and the dedup token. UNSCRUBBED.
-        #   raw_name  — on-wire name, spliced back verbatim.
+        #               re-addresses by `raw_name` (JSON pointer / cookie crumb name).
+        #   name      — DECODED name. Becomes `Param.name` and the dedup token. UNSCRUBBED. A JSON
+        #               value below the root is named by its path (`filter.ids[0]`).
+        #   raw_name  — on-wire name, spliced back verbatim; the JSON pointer for a json slot.
         #   value     — DECODED current value. UNSCRUBBED — inspection/gating only, never re-sent.
         #   raw_value — on-wire value substring, for byte-preserving RAW prefix/suffix.
+        #   key       — what the application calls the field: `name`, or the last member name of a
+        #               JSON path. A rule that judges a parameter by its name reads this one.
+        #   nested    — a JSON value below the root object.
         record Slot,
           loc : Miner::Location,
           index : Int32,
           name : String,
           raw_name : String,
           value : String,
-          raw_value : String
+          raw_value : String,
+          key : String = name,
+          nested : Bool = false
 
         # What a rule does to ONE slot's value. Exactly one strategy per change:
         #   REPLACE — `replace` is a DECODED value; `build` encodes it for the slot's location
@@ -59,15 +67,22 @@ module Gori
         #   RAW     — `prefix`/`suffix` are WIRE-READY text wrapped around the slot's raw_value with
         #             NO decode/re-encode, so bytes are preserved exactly (`42` + `%27%22` stays
         #             `42%27%22`, never double-encoded). Used by error_based_sqli / backslash_powered
-        #             (suffix) and lfi_param_traversal (prefix). JSON honours REPLACE only.
-        record Change, replace : String? = nil, prefix : String = "", suffix : String = ""
+        #             (suffix) and lfi_param_traversal (prefix).
+        #   WRAP    — JSON only: `wrap` is {text before, text after} the value as it is spelled, so
+        #             `3` becomes `{"$ne":3}`. Used by nosql_operator_injection.
+        #   RENAME  — multipart only: `rename` is added to the field's name (`q` → `q[]`).
+        # A JSON number that RAW adds anything to is sent as a string, which is what a server that
+        # builds its query from the value concatenates.
+        record Change, replace : String? = nil, prefix : String = "", suffix : String = "",
+          wrap : {String, String}? = nil, rename : String = ""
 
-        # The insertion surfaces the value-injection rules inject by default: the parameter-bearing
-        # bodies. Headers/Cookies are NOT here — mutating an existing header/cookie value in the
+        # The insertion surfaces the value-injection rules inject by default: the query and the
+        # parameter-bearing bodies. Headers/Cookies are NOT here — mutating an existing header/cookie value in the
         # single batched request a rule builds today can clobber Authorization/Content-Type/session
         # and break every OTHER param's probe, so header/cookie injection needs a per-slot multi-probe
         # rule model (a future rule passes an explicit `[..., Headers, Cookies]` list).
-        DEFAULT_LOCATIONS = [Miner::Location::Query, Miner::Location::Form, Miner::Location::Json]
+        DEFAULT_LOCATIONS = [Miner::Location::Query, Miner::Location::Form, Miner::Location::Multipart,
+                             Miner::Location::Json]
 
         # The empty change-set: `build(detail, NO_CHANGES)` reproduces the original request (a
         # differential rule's baseline). A shared constant so the differential rules don't each
@@ -84,7 +99,17 @@ module Gori
         # ordered injectable slots. Slot order is stable — query, then form/json body, then
         # headers, then cookies — so a rule's `.first(cap)` is deterministic and identical between
         # dedup_key and plan.
-        record Surface, method : String, path : String, slots : Array(Slot)
+        #
+        # `numbers` are the JSON body's numeric values, apart from `slots` because a rule that
+        # changes every slot in ONE request must leave them alone: a string where a typed API wants
+        # a number refuses the whole request, and every other parameter's probe with it. A rule
+        # that sends one request per parameter takes them too (`Rule#injectables`).
+        record Surface, method : String, path : String, slots : Array(Slot), numbers : Array(Slot) = [] of Slot
+
+        # Past this a JSON body gives its root's own values only: the tree below is not built.
+        NESTED_JSON_CAP = 64 * 1024
+        # Values read out of one JSON body.
+        MAX_JSON_VALUES = 256
 
         # Enumerate the injectable slots of `detail` across the requested `locations`. Returns nil
         # ONLY when the request line is malformed (the single case every rule declines on). Applies
@@ -140,6 +165,7 @@ module Gori
           return nil unless opts.allow_unsafe || SAFE_METHODS.includes?(method_up)
           path, query = split_target(Active.origin_form(target))
           slots = [] of Slot
+          numbers = [] of Slot
 
           if locations.includes?(Miner::Location::Query)
             each_pair(query) do |idx, raw_name, raw_value|
@@ -150,8 +176,9 @@ module Gori
 
           want_form = locations.includes?(Miner::Location::Form)
           want_json = locations.includes?(Miner::Location::Json)
+          want_parts = locations.includes?(Miner::Location::Multipart)
           body = detail.request_body
-          if (want_form || want_json) && body && body_rebuildable?(detail)
+          if (want_form || want_json || want_parts) && body && body_rebuildable?(detail)
             # Full head parse ONLY when a body exists — reuse HeaderList#get? so the Content-Type
             # last-match / case-insensitive semantics stay identical to the old per-rule reads. A
             # bodyless query-only GET/HEAD never reaches here, so its dedup key never allocates the
@@ -164,10 +191,10 @@ module Gori
                 slots << Slot.new(Miner::Location::Form, idx, decode(raw_name), raw_name,
                   decode(raw_value), raw_value)
               end
+            elsif want_parts && ct.starts_with?("multipart/form-data")
+              each_part(detail.request_head, body) { |part| slots << part.slot unless part.file }
             elsif want_json && ct.includes?("json")
-              each_json_string_key(body) do |k, v|
-                slots << Slot.new(Miner::Location::Json, -1, k, k, v, v)
-              end
+              each_json_value(body) { |slot, number| (number ? numbers : slots) << slot }
             end
           end
 
@@ -179,8 +206,28 @@ module Gori
             end
           end
 
-          Surface.new(method_up, path, slots)
+          Surface.new(method_up, path, slots, numbers)
         end
+
+        # `slots` without the members a GraphQL or JSON-RPC envelope is read by. Changing `query`,
+        # `operationName`, `jsonrpc` or `method` breaks the call before any resolver or handler
+        # runs, so a batch probe that touched them tested none of the real arguments beside them.
+        def self.application_slots(slots : Array(Slot)) : Array(Slot)
+          protocol = [] of String
+          slots.each do |slot|
+            next unless slot.loc.json?
+            at = slot.raw_name.rpartition('/')[0]
+            if slot.key == "query" && GRAPHQL_DOCUMENT.matches?(slot.value.scrub)
+              protocol << slot.raw_name << "#{at}/operationName" << "#{at}/extensions/"
+            elsif slot.key == "jsonrpc"
+              protocol << slot.raw_name << "#{at}/method" << "#{at}/id"
+            end
+          end
+          return slots if protocol.empty?
+          slots.reject { |s| s.loc.json? && protocol.any? { |p| p.ends_with?('/') ? s.raw_name.starts_with?(p) : s.raw_name == p } }
+        end
+
+        GRAPHQL_DOCUMENT = /\A[\s,]*+(?:#[^\n]*+\n[\s,]*+)*+(?:\{|(?:query|mutation|subscription|fragment)\b[^{]*+\{)/
 
         # The dedup key for `slots` — rule + host:PORT + METHOD + path + sorted, length-prefixed
         # `name@location` tokens. Length-prefixing stops a name containing '@'/','/':' from
@@ -220,7 +267,10 @@ module Gori
             new_body = pairs.join('&').to_slice
           end
 
-          # JSON body: the top-level object with chosen keys' values spliced, every other byte kept.
+          p_changes = changes.select { |(s, _)| s.loc.multipart? }
+          new_body = rebuild_parts(detail.request_head, body, p_changes) if !p_changes.empty? && body
+
+          # JSON body: the chosen values spliced, every other byte kept.
           j_changes = changes.select { |(s, _)| s.loc.json? }
           if !j_changes.empty? && body && !body.empty?
             rebuilt = rebuild_json(body, j_changes)
@@ -263,34 +313,113 @@ module Gori
           end
         end
 
-        # The JSON object body with the chosen top-level fields mutated IN PLACE, every other byte
-        # the captured one. nil unless the root is an object (matching each_json_string_key, so
-        # build never gets a json change on a body that yielded no json slot). REPLACE substitutes
-        # the decoded value; RAW wraps the string value with the payload URL-DECODED first — the
-        # rules' RAW payloads are URL-wire form (`%27%22`, `%5C`) for the query/form layer, so in a
-        # JSON string the decoded character (`'"`, `\`) is what a server actually concatenates
-        # into its SQL/template. The wrap goes inside the value's own quotes, so its original
-        # escapes are kept as spelled.
+        # One part of a multipart body: its slot, whether it is a file, and the byte spans of its
+        # name and content.
+        private record Part, slot : Slot, file : Bool, name_at : {Int32, Int32}, content_at : {Int32, Int32}
+
+        # A body past this is an upload; its fields are not read.
+        MULTIPART_CAP = 1024 * 1024
+        # Parts read out of one body.
+        MAX_PARTS = 128
+
+        # Every named part of a multipart/form-data body, files included. Only CRLF-framed parts
+        # count, which is what RFC 7578 asks for and every client writes. Walked as bytes: a file
+        # part is rarely text.
+        private def self.each_part(head : Bytes, body : Bytes, & : Part ->) : Nil
+          return if body.size > MULTIPART_CAP
+          type = Proxy::Codec::Http1.parse_request_head(head).headers.get?("Content-Type") || return
+          boundary = MIME::Multipart.parse_boundary(type).presence || return
+          text = String.new(body)
+          delimiter = "--#{boundary}"
+          at = text.starts_with?(delimiter) ? 0 : (text.byte_index("\r\n#{delimiter}").try(&.+(2)) || return)
+          MAX_PARTS.times do |index|
+            open = at + delimiter.bytesize
+            return unless text.byte_slice?(open, 2) == "\r\n"
+            blank = text.byte_index("\r\n\r\n", open) || return
+            close = text.byte_index("\r\n#{delimiter}", blank + 2) || return
+            if close >= blank + 4 && (part = part_at(body, index, open + 2, blank, blank + 4, close))
+              yield part
+            end
+            at = close + 2
+          end
+        end
+
+        # `name="…"` as an attribute of its own, so `filename="…"` is not read as one.
+        PART_NAME = /^Content-Disposition:[^\r\n]*?[;\s]name="([^"\r\n]*)"/im
+        PART_FILE = /^Content-Disposition:[^\r\n]*?[;\s]filename\*?=/im
+
+        private def self.part_at(body : Bytes, index : Int32, from : Int32, to : Int32, content : Int32, close : Int32) : Part?
+          headers = String.new(body[from, to - from])
+          return nil unless headers.valid_encoding? && (m = PART_NAME.match(headers)) && !m[1].empty?
+          name_at = from + m.byte_begin(1)
+          value = String.new(body[content, close - content])
+          Part.new(Slot.new(Miner::Location::Multipart, index, m[1], m[1], value, value),
+            PART_FILE.matches?(headers), {name_at, name_at + m[1].bytesize}, {content, close})
+        end
+
+        # `body` with `suffix` added to the names of the given multipart slots.
+        def self.rename_parts(head : Bytes, body : Bytes, slots : Array(Slot), suffix : String) : Bytes
+          rebuild_parts(head, body, slots.map { |slot| {slot, Change.new(rename: suffix)} })
+        end
+
+        # The multipart body with the chosen parts' names or values changed, every other byte kept.
+        # A part's content is the value as it is, so a RAW payload is percent-decoded first.
+        private def self.rebuild_parts(head : Bytes, body : Bytes, changes : Array({Slot, Change})) : Bytes
+          by_index = {} of Int32 => Change
+          changes.each { |(s, c)| by_index[s.index] = c }
+          io = IO::Memory.new(body.size + 256)
+          pos = 0
+          each_part(head, body) do |part|
+            next unless c = by_index[part.slot.index]?
+            io.write(body[pos, part.name_at[1] - pos])
+            io << c.rename
+            pos = part.name_at[1]
+            from, to = part.content_at
+            io.write(body[pos, from - pos])
+            if r = c.replace
+              io << r
+            else
+              io << decode(c.prefix)
+              io.write(body[from, to - from])
+              io << decode(c.suffix)
+            end
+            pos = to
+          end
+          io.write(body[pos, body.size - pos])
+          io.to_slice
+        end
+
+        # The JSON body with the chosen values mutated IN PLACE, every other byte the captured one.
+        # nil when the body has none of them. REPLACE substitutes the decoded value; RAW wraps the
+        # value with the payload URL-DECODED first — the rules' RAW payloads are URL-wire form
+        # (`%27%22`, `%5C`) for the query/form layer, so in a JSON string the decoded character
+        # (`'"`, `\`) is what a server actually concatenates into its SQL/template. In a string the
+        # wrap goes inside the value's own quotes, so its original escapes are kept as spelled.
         #
         # Spliced, not re-serialized (#1183): `JSON.parse` + `to_json` folded a duplicated member
         # to its last value and re-spelled every number and escape in the body. A duplicated key
         # is mutated at EVERY occurrence, so the payload reaches a first-wins and a last-wins
         # parser alike.
         private def self.rebuild_json(body : Bytes, changes : Array({Slot, Change})) : Bytes?
-          root = JsonSpans.root_object(body)
-          return nil unless root
-          by_name = {} of String => Change
-          changes.each { |(s, c)| by_name[s.name] = c }
+          by_pointer = {} of String => Change
+          changes.each { |(s, c)| by_pointer[s.raw_name] = c }
           edits = [] of {Int32, Int32, String}
-          root.members.each do |m|
-            next unless c = by_name[m.key]?
-            if r = c.replace
-              edits << {m.value_start, m.value_end, r.to_json}
-            elsif m.string?(body)
-              edits << {m.value_start + 1, m.value_start + 1, json_inner(decode(c.prefix))}
-              edits << {m.value_end - 1, m.value_end - 1, json_inner(decode(c.suffix))}
+          (json_leaves(body) || return nil).each do |leaf|
+            next unless c = by_pointer[leaf.pointer]?
+            from, to = leaf.value_start, leaf.value_end
+            if w = c.wrap
+              edits << {from, from, w[0]} << {to, to, w[1]}
+            elsif r = c.replace
+              edits << {from, to, r.to_json}
+            elsif body[from] == '"'.ord
+              edits << {from + 1, from + 1, json_inner(decode(c.prefix))}
+              edits << {to - 1, to - 1, json_inner(decode(c.suffix))}
+            elsif !(c.prefix.empty? && c.suffix.empty?)
+              edits << {from, to, "#{decode(c.prefix)}#{String.new(body[from, to - from])}#{decode(c.suffix)}".to_json}
             end
           end
+          # Leaves come level by level, the splice below runs front to back.
+          edits.sort_by!(&.[0])
           io = IO::Memory.new(body.size + edits.sum(&.[2].bytesize))
           pos = 0
           edits.each do |(a, b, text)|
@@ -322,19 +451,30 @@ module Gori
           end
         end
 
-        # Yield {key, string value} for every top-level JSON object field with a string value —
-        # the fields reflected_param#canary_json canaries. Once per key, in first-appearance order,
-        # reading the LAST occurrence's value: what `JSON.parse(..).as_h` reported, minus its
-        # failure on a number past Int64/Float64 elsewhere in the body. Not `.scrub`: must read
-        # the same bytes build splices into, and a string value may carry non-UTF-8 bytes.
-        private def self.each_json_string_key(body : Bytes, & : String, String ->)
-          root = JsonSpans.root_object(body)
-          return unless root
-          last = {} of String => JsonSpans::Member
-          root.members.each { |m| last[m.key] = m }
-          last.each_value do |m|
-            next unless m.string?(body)
-            yield m.key, JsonSpans.decode_string(String.new(body[m.value_start, m.value_end - m.value_start]))
+        # The body's scalar values: all of them, or past NESTED_JSON_CAP the root object's own.
+        private def self.json_leaves(body : Bytes) : Array(JsonSpans::Leaf)?
+          return JsonSpans.leaves(body, MAX_JSON_VALUES) if body.size <= NESTED_JSON_CAP
+          JsonSpans.root_object(body).try &.members.compact_map do |m|
+            next if body[m.value_start] == '{'.ord || body[m.value_start] == '['.ord
+            JsonSpans::Leaf.new("/#{m.key.gsub('~', "~0").gsub('/', "~1")}", m.key, m.key, 1, m.value_start, m.value_end)
+          end
+        end
+
+        # Yield {slot, is a number} for every string and number of a JSON body, the root's own
+        # first. Once per address, in first-appearance order, reading the LAST occurrence's value:
+        # what `JSON.parse(..)` reports, minus its failure on a number past Int64/Float64. Not
+        # `.scrub`: must read the same bytes build splices into, and a string value may carry
+        # non-UTF-8 bytes. `true`, `false` and `null` are no slots.
+        private def self.each_json_value(body : Bytes, & : Slot, Bool ->) : Nil
+          last = {} of String => JsonSpans::Leaf
+          (json_leaves(body) || return).each { |leaf| last[leaf.pointer] = leaf }
+          last.each_value do |leaf|
+            raw = String.new(body[leaf.value_start, leaf.value_end - leaf.value_start])
+            string = raw.starts_with?('"')
+            next unless string || raw.starts_with?('-') || raw[0]?.try(&.ascii_number?)
+            value = string ? JsonSpans.decode_string(raw) : raw
+            yield Slot.new(Miner::Location::Json, -1, leaf.label, leaf.pointer, value, value,
+              leaf.key, nested: leaf.depth > 1), !string
           end
         end
 

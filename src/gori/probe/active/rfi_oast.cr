@@ -98,7 +98,7 @@ module Gori
           locations = InsertionPoints.body_eligible?(detail) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
           slot = surface.slots.first(opts.max_params).find do |candidate|
-            rfi_shaped?(candidate.name.scrub, candidate.value.scrub)
+            rfi_shaped?(candidate.key.scrub, candidate.value.scrub)
           end
           slot ? {surface, slot} : nil
         end

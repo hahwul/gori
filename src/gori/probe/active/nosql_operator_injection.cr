@@ -128,7 +128,12 @@ module Gori
         # `"name":{"$op":value}` (JSON), every other byte the captured one.
         private def with_operator(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
                                   op : String) : Bytes
-          reshaped(detail, path, [slot], "%5B%24#{op}%5D", %({"\\u0024#{op}":), "}") { |m, body| m.key == slot.name && m.string?(body) }
+          if slot.loc.json?
+            opening = %({"\\u0024#{op}":)
+            change = InsertionPoints::Change.new(wrap: {opening, "}"})
+            return Fuzz::ContentLength.sync(InsertionPoints.build(detail, [{slot, change}]), true)
+          end
+          reshaped(detail, path, [slot], "%5B%24#{op}%5D", "", "") { false }
         end
 
         private def baseline(results : Array(Repeater::Result)) : Differential::Baseline?
