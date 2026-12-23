@@ -176,24 +176,73 @@ module Gori
         callbacks.each { |cb| watermark = cb.id if cb.id > watermark }
         pending = store.probe_oast_pending
         return {[] of Detection, watermark} if pending.empty?
-        # Lower-case both sides once. The token is already lower-case (payload_token guarantees
-        # it) and the haystack may not be: DNS 0x20 case randomization means the resolver echoes
-        # the payload host back in mixed case, and a byte-exact comparison would miss the one
-        # protocol an out-of-band check most often lands on.
-        haystacks = callbacks.map { |cb| "#{cb.full_id}\n#{String.new(cb.raw_request)}".downcase }
         matches = [] of {Int64, String, Detection}
-        pending.each do |p|
-          # A token is a unique-per-mint nonce, so the only callback that carries it is the one
-          # this probe drew. Guard against a pathologically short token (a mis-minted or truncated
-          # value) matching arbitrary callback bytes by coincidence: every real provider mints ≥ 8
-          # chars, so anything shorter is not a token we should trust to attribute a finding.
-          next if p.token.size < TOKEN_MIN
-          idx = haystacks.index(&.includes?(p.token))
-          next unless idx
-          matches << {p.id, p.token, detection_for(p, callbacks[idx])}
+        tokens = TokenIndex.new(pending)
+        callbacks.each do |cb|
+          {cb.full_id.to_slice, cb.raw_request}.each do |bytes|
+            tokens.take(bytes) { |p| matches << {p.id, p.token, detection_for(p, cb)} }
+          end
         end
         promoted = store.promote_probe_oast(matches)
         promoted ? {promoted, watermark} : {[] of Detection, since_id}
+      end
+
+      # The outstanding tokens, found in one pass over a callback however many are pending. The
+      # callback's bytes are whatever the far side sent, up to a poll's 16 MiB, and a scan per
+      # probe held the process for as long as the two multiplied.
+      #
+      # Compared without ASCII case. The token is already lower-case (payload_token guarantees it)
+      # and the callback may not be: DNS 0x20 case randomization means the resolver echoes the
+      # payload host back in mixed case, and a byte-exact comparison would miss the one protocol
+      # an out-of-band check most often lands on.
+      private class TokenIndex
+        TAIL_MASK   = (1_u64 << (TOKEN_MIN * 8)) - 1
+        YIELD_BYTES = 256 * 1024
+
+        # Keyed by the last TOKEN_MIN bytes: an interactsh token opens with the session's
+        # correlation id, so its head is the one part every pending token shares.
+        @by_tail = {} of UInt64 => Array(Store::ProbeOastRecord)
+        # Whether any token ends in these two bytes, asked before the hash is.
+        @ends = Bytes.new(0x10000)
+
+        def initialize(pending : Array(Store::ProbeOastRecord))
+          pending.each do |p|
+            # A token is a unique-per-mint nonce, so the only callback that carries it is the one
+            # this probe drew. Guard against a pathologically short token (a mis-minted or truncated
+            # value) matching arbitrary callback bytes by coincidence: every real provider mints ≥ 8
+            # chars, so anything shorter is not a token we should trust to attribute a finding.
+            next if p.token.bytesize < TOKEN_MIN
+            tail = p.token.to_slice[-TOKEN_MIN..].reduce(0_u64) { |acc, b| (acc << 8) | b }
+            (@by_tail[tail] ||= [] of Store::ProbeOastRecord) << p
+            @ends[tail & 0xffff] = 1_u8
+          end
+        end
+
+        # Every probe whose token is in `bytes`, each yielded once and then forgotten.
+        def take(bytes : Bytes, & : Store::ProbeOastRecord ->) : Nil
+          tail = 0_u64
+          bytes.each_with_index do |b, i|
+            Fiber.yield if i % YIELD_BYTES == YIELD_BYTES - 1
+            tail = ((tail << 8) | lower(b)) & TAIL_MASK
+            next if @ends[tail & 0xffff] == 0 || i + 1 < TOKEN_MIN
+            next unless probes = @by_tail[tail]?
+            next unless probes.any? { |p| ends_at?(bytes, i + 1, p.token.to_slice) }
+            found, rest = probes.partition { |p| ends_at?(bytes, i + 1, p.token.to_slice) }
+            @by_tail[tail] = rest
+            found.each { |p| yield p }
+          end
+        end
+
+        private def ends_at?(bytes : Bytes, stop : Int32, token : Bytes) : Bool
+          start = stop - token.size
+          return false if start < 0
+          token.each_with_index { |b, i| return false unless lower(bytes[start + i]) == b }
+          true
+        end
+
+        private def lower(b : UInt8) : UInt8
+          0x41_u8 <= b <= 0x5a_u8 ? b | 0x20_u8 : b
+        end
       end
 
       # The promoted finding. Evidence names the protocol and the source the callback came
