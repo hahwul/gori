@@ -7313,3 +7313,17 @@ application through the shared spec helper. Both modules use the same
 entry point and the smaller spec helpers load that definition directly.
 The helpers share the test home and syntax defaults so a mixed run initializes
 them once.
+
+### 2026-12-23 — A `flow_id` send takes the edits the call names
+
+#906 refused every request argument beside a stored source, because the stored
+request used to go out and the arguments were only reported as ignored. The
+refusal also stopped the most common agent test, "this request with bob's
+cookie", which `gori run repeater <flow-id> -H` always did. MCP
+`send_request{flow_id}` now merges `method`, `path`, `headers`,
+`remove_headers` and `body` through the merge the CLI uses
+(`Repeater::RequestEdit`), so what goes out is what the call describes. The
+capture's own tokens stay literal and only the caller's expand.
+
+`url` stays refused. It can name another origin, and the capture's cookies would
+go there. `repeater_id` stays refused too: a session has `update_repeater`.
