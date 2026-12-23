@@ -227,7 +227,7 @@ class Gori::Tui::RepeaterView
     return if Fuzz::Template.marker_bytes_in?(capture_head)
     return if (b = capture_body) && Fuzz::Template.marker_bytes_in?(b)
     return unless Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
-    capture = String.build { |io| io.write(capture_head); capture_body.try { |b| io.write(b) } }
+    capture = String.build { |io| io.write(capture_head); capture_body.try { |body| io.write(body) } }
     return if CapturedText.decoded?(@editor.text, capture, Fuzz::Template::MARKER)
     declare_markers
     @undeclared_text = nil # no edit declared them, so there is none to undo back to
