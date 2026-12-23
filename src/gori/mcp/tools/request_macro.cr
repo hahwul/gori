@@ -70,7 +70,7 @@ module Gori
         doc = "how often the macro runs: \"request\" (default, before every #{noun}), N (one value shared by N #{noun}s), " \
               "or \"off\" (steps kept, nothing run)."
         return doc unless race
-        doc + " With race_count, N must be at least the group size: the steps run once before the group."
+        doc + " With race_count, N must be at least the group size: the steps run before a group, which shares the value."
       end
 
       # The plan-time description of the stage, for the start reply — present only for a run

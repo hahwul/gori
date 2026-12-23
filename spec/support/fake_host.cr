@@ -128,6 +128,9 @@ class FakeHost
   def open_fuzz_advanced_editor : Nil
   end
 
+  def open_fuzz_together_prompt : Nil
+  end
+
   def open_authorize_identities : Nil
   end
 

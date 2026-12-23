@@ -270,10 +270,12 @@ module Gori::RequestMacro
     # The most requests the steps can put on the wire for `candidates` candidates: one run of every
     # step per epoch, so `ceil(candidates / every)` runs. What the huge-run gates add to the
     # candidate count they judge (`Fuzz.request_bound`), so a per-request macro's second request is
-    # not the one nobody counted.
-    def macro_requests(candidates : Int64?) : Int64
+    # not the one nobody counted. `group` candidates that go out together are never split
+    # between epochs, so an epoch holds whole groups only.
+    def macro_requests(candidates : Int64?, group : Int32 = 1) : Int64
       return 0_i64 unless candidates
-      runs = (candidates.to_i128 + @every - 1) // @every
+      per_epoch = Math.max(@every - @every % group, 1)
+      runs = (candidates.to_i128 + per_epoch - 1) // per_epoch
       (runs * @source.labels.size).clamp(0_i128, Int64::MAX.to_i128).to_i64
     end
 
@@ -291,9 +293,13 @@ module Gori::RequestMacro
 
     # The stage as the plan reports it. `race` is the race group size for a race run — its
     # members share one value by construction, and that is said rather than left to be inferred.
-    def info(concurrency : Int32, race : Int32? = nil) : Info
+    # `grouped` is a sweep sent in such groups, one after another.
+    def info(concurrency : Int32, race : Int32? = nil, grouped : Bool = false) : Info
       sharing, effective =
-        if race
+        if race && grouped
+          groups = Math.max(@every // race, 1)
+          {"fetched before #{groups == 1 ? "each group" : "every #{groups} groups"} of #{race}, whose members share it", 1}
+        elsif race
           {"fetched once, before the group is dialled — all #{race} members share it", 1}
         elsif @every == 1
           {"one #{@noun} at a time — a value is never shared", 1}
@@ -305,8 +311,9 @@ module Gori::RequestMacro
 
     # ── the gate ────────────────────────────────────────────────────────────────────
 
-    def around(& : Entry -> T) : T forall T
-      entry = enter
+    # `size` candidates that go out together enter as one: they share one value.
+    def around(size : Int32 = 1, & : Entry -> T) : T forall T
+      entry = enter(size)
       begin
         yield entry
       ensure
@@ -317,25 +324,25 @@ module Gori::RequestMacro
     # Admit one candidate, running the steps first when it opens an epoch. Serialised: the
     # candidates behind it wait on the gate, which is what they must do anyway — they belong to
     # the same epoch (and want its value) or to the next one (and want it not to exist yet).
-    def enter : Entry
+    def enter(size : Int32 = 1) : Entry
       @gate.synchronize do
         if @abort_reason
-          @skipped += 1
+          @skipped += size
           return Entry.new(nil, note: "an earlier failure ended the run")
         end
         return Entry.new(nil, nil, true) if cancelled?
-        if @left == 0
+        if @left < size
           wait_drained
           return Entry.new(nil, nil, true) if cancelled?
           outcome = execute
           unless outcome.ok
             return Entry.new(nil, nil, true) if outcome.stopped
-            @skipped += 1 unless outcome.budget_exhausted
+            @skipped += size unless outcome.budget_exhausted
             return Entry.new(nil, outcome)
           end
           @left = @every
         end
-        @left -= 1
+        @left -= size
         @inflight += 1
         Entry.new(self)
       end

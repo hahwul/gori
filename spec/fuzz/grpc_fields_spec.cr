@@ -592,12 +592,14 @@ describe "Fuzz::Plan with gRPC field positions" do
     end
   end
 
-  it "refuses --race beside a field position" do
+  it "refuses --race beside a field position with no payload to fill it" do
     with_demo_schema do
       expect_raises(Fuzz::GrpcFieldError, /--race/) do
-        build_plan(grpc_request(demo_request_bytes), ["name"],
+        build_plan(grpc_request(demo_request_bytes), ["name"], sources: [] of Fuzz::PayloadSource,
           config: Fuzz::Config.new(race_count: 4))
       end
+      build_plan(grpc_request(demo_request_bytes), ["name"],
+        config: Fuzz::Config.new(race_count: 4)).engine.grouped?.should be_true
     end
   end
 

@@ -270,6 +270,17 @@ describe "CLI fuzz row extracts" do
   end
 end
 
+describe "CLI fuzz row group" do
+  it "names the group a row went out in, and nothing for any other run" do
+    row = Gori::Fuzz::Result.new(4_i64, ["p"], nil, 200, 2_i64, 1, 1, 1000_i64, nil, true, false, nil, group: 3_i64)
+    Gori::CLI::Output.fuzz_row_text(row).should contain("g3")
+    JSON.parse(Gori::CLI::Output.fuzz_row_json(row))["group"].as_i.should eq(3)
+
+    plain = Gori::Fuzz::Result.new(4_i64, ["p"], nil, 200, 2_i64, 1, 1, 1000_i64, nil, true, false, nil)
+    JSON.parse(Gori::CLI::Output.fuzz_row_json(plain))["group"]?.should be_nil
+  end
+end
+
 # A bulk listing into a pipe is block-buffered (Crystal line-flushes a non-TTY STDOUT, one
 # `write(2)` per row), and flushed — line flushing back on — when the listing ends.
 describe "Gori::CLI::Output.bulk" do

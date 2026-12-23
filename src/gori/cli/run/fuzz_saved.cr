@@ -146,12 +146,13 @@ module Gori
                                            matched_only : Bool, format : Symbol) : Nil
         total = store.fuzz_result_count(run.id, matched_only)
         ex = Fuzz::Extractor.of_run(run.extractors)
+        size = Fuzz.group_size(run.mode)
         case format
         when :json
           output = JSON.build do |j|
             j.object do
               j.field("run") { fuzz_saved_run_json(j, run, store.fuzz_result_count(run.id)) }
-              j.field("results") { j.array { rows.each { |row| MCP::Serialize.fuzz_result(j, Fuzz::Persistence.result(row, ex), include_sensitive: true) } } }
+              j.field("results") { j.array { rows.each { |row| MCP::Serialize.fuzz_result(j, Fuzz::Persistence.result(row, ex, size), include_sensitive: true) } } }
               j.field "offset", offset
               j.field "returned", rows.size
               j.field "total_available", total
@@ -160,10 +161,10 @@ module Gori
           end
           puts output
         when :jsonl
-          rows.each { |row| puts CLI::Output.fuzz_row_json(Fuzz::Persistence.result(row, ex)) }
+          rows.each { |row| puts CLI::Output.fuzz_row_json(Fuzz::Persistence.result(row, ex, size)) }
         else
           puts fuzz_saved_run_header(run)
-          rows.each { |row| puts CLI::Output.fuzz_row_text(Fuzz::Persistence.result(row, ex)) }
+          rows.each { |row| puts CLI::Output.fuzz_row_text(Fuzz::Persistence.result(row, ex, size)) }
           STDERR.puts "showing #{offset + 1}-#{offset + rows.size} of #{total}" unless rows.empty?
         end
       end
@@ -183,7 +184,8 @@ module Gori
                                                 order : Fuzz::Clusters::Order, matched_only : Bool,
                                                 limit : Int32, offset : Int32, format : Symbol,
                                                 io : IO = STDOUT, err : IO = STDERR) : Nil
-        clusters = Fuzz::Persistence.clusters(store, run.id, Fuzz::Extractor.of_run(run.extractors))
+        clusters = Fuzz::Persistence.clusters(store, run.id, Fuzz::Extractor.of_run(run.extractors),
+          Fuzz.group_size(run.mode))
         list = clusters.sorted(order, matched_only)
         page = list[offset, limit]? || [] of Fuzz::Clusters::Cluster
         scrub = ->(t : String) { t.scrub }
@@ -226,8 +228,9 @@ module Gori
                                                        matched_only : Bool, limit : Int32, offset : Int32,
                                                        format : Symbol, io : IO = STDOUT, err : IO = STDERR) : Nil
         ex = Fuzz::Extractor.of_run(run.extractors)
-        clusters, records, seen = Fuzz::Persistence.cluster_members(store, run.id, id, matched_only, offset, limit, ex)
-        rows = records.map { |rec| Fuzz::Persistence.result(rec, ex) }
+        size = Fuzz.group_size(run.mode)
+        clusters, records, seen = Fuzz::Persistence.cluster_members(store, run.id, id, matched_only, offset, limit, ex, size)
+        rows = records.map { |rec| Fuzz::Persistence.result(rec, ex, size) }
         cluster = clusters[id]? || abort "gori run fuzz show: run ##{run.id} has no cluster #{Fuzz::Shape.hex(id)}"
         case format
         when :json
@@ -270,6 +273,7 @@ module Gori
                                                      format : Symbol) : Nil
         abort "gori run fuzz show: RESULT_INDEX detail supports text or json" if format == :jsonl
         ex = Fuzz::Extractor.of_run(run.extractors)
+        size = Fuzz.group_size(run.mode)
         if format == :json
           output = JSON.build do |j|
             j.object do
@@ -277,7 +281,7 @@ module Gori
               # The run's stop row (issue #1270), so a caller holding one result can tell
               # whether it is the one the run ended on without a second `fuzz show`.
               j.field "stop_index", run.stop_idx
-              j.field("result") { MCP::Serialize.fuzz_result(j, Fuzz::Persistence.result(row, ex), include_sensitive: true) }
+              j.field("result") { MCP::Serialize.fuzz_result(j, Fuzz::Persistence.result(row, ex, size), include_sensitive: true) }
               fuzz_saved_bytes_json(j, "request", row.request)
               fuzz_saved_bytes_json(j, "wire", row.wire)
               fuzz_saved_bytes_json(j, "response_head", row.response_head)
@@ -286,7 +290,7 @@ module Gori
           end
           puts output
         else
-          puts CLI::Output.fuzz_row_text(Fuzz::Persistence.result(row, ex))
+          puts CLI::Output.fuzz_row_text(Fuzz::Persistence.result(row, ex, size))
           puts "(the result run ##{run.id}'s stop_on tripped on)" if run.stop_idx == row.idx
           puts "\n── REQUEST ──"
           puts CLI::Output.term_safe_multiline(row.request.try { |b| String.new(b) } || "(not retained)")

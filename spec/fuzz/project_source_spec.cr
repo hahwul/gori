@@ -149,7 +149,7 @@ describe Gori::Fuzz::ProjectSource do
     end
   end
 
-  it "skips reading for a race, which draws from no set" do
+  it "skips reading for a race with no position, which draws from no set" do
     with_store do |store|
       seed(store, "/a?alpha=1")
       src = source("param-names")

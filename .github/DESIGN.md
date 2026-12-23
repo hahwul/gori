@@ -7569,3 +7569,29 @@ step does. The variants are not sent when the normal flow is refused with a 4xx 
 
 Left out: steps sent at the same instant (the race does that), dropping a parameter
 from a step, and suggesting the extract rules a flow needs.
+
+### 2026-12-23: a race takes the payloads, N at a time
+
+Refines: the 2026-08-16 entry "a race is a count on the plan, not a fifth attack Mode", and
+[P4](#p4). PR #2338.
+
+A race was N copies of one request and ignored the payload sets. The limits worth racing are
+often per value (a one-time code, a coupon list), so the copies answered only half the
+question, and `--race 20 -w codes.txt` sent the marker's default 20 times. A race now draws
+from `Mode` and `Generator` whenever there is something to place, and the count is the size of
+each group. It is still a count and not a Mode: what combines the payloads and how many leave
+together are separate choices. With nothing to place, a race is one group of copies as before.
+`Fuzz::Engine#grouped?` tells the two apart, from whether the plan gave the generator any set.
+
+A group is dialled whole, released, and answered in full before the next one goes. So what the
+sweep decides per request is decided per group here: a stop condition, the delay, the end of an
+unanswered run, and what `max_requests` still has room for. Redirects, retries and the 429 wait
+stay off, because a request sent again is not in its group any more.
+
+A row's group is `index / size + 1`, and the saved run's label (`sniper · 20 at once`) carries
+the size, so nothing new is stored. A macro's cadence must still be at least the group size.
+Running the steps once per group on our own would share one value between requests the cadence
+says get one each, and a one-time token spent 20 times reads as a guarded endpoint.
+
+Left out: several endpoints in one group (the Repeater's marked sub-tabs do that), WebSocket
+sessions, and a script engine.

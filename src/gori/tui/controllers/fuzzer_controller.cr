@@ -223,11 +223,14 @@ module Gori::Tui
       when :set  then row.enter("Edit set")
       when :add  then row.enter("Add")
       when :mode then row.add(ConsoleGlyphs.ascii? ? "Right/Enter" : "→/Enter", "Next mode", compact: "→")
-      else            row.enter("Advanced")
+      when :together
+        row.direction("right", "Next size")
+        row.enter("Type a size")
+      else row.enter("Advanced")
       end
       row.verb("fuzz.run", "Run")
       row.verb("fuzz.list-paste", "List", :secondary) if kind == :add
-      row.direction("left", "Template", :secondary) if kind == :mode
+      row.direction("left", "Template", :secondary) if kind.in?(:mode, :together)
       row.arrows("Row")
       row.add("Del", "Remove", :secondary) if kind == :set
       row.tab("Pane", :secondary)
@@ -656,7 +659,7 @@ module Gori::Tui
     # The CONFIG summary is a calm single-axis row list — no text entry (that drills into
     # the Set / Advanced overlays). TEMPLATE sits directly to CONFIG's left, so LEFT
     # focuses it (mirrors Shift-Tab) rather than adjusting a row — RIGHT still cycles
-    # Mode forward, and Enter (activate_config_row) reaches every row's editor,
+    # Mode and Together forward, and Enter (activate_config_row) reaches every row's editor,
     # including a forward-only re-cycle of Mode (cycle_mode_forward): with only 4
     # modes, forward-only cycling still reaches every value, it just costs up to 3
     # extra presses instead of a reverse step.
@@ -677,13 +680,14 @@ module Gori::Tui
       true
     end
 
-    # ↵ on a config row: drill into the Set / Advanced overlay, or cycle Mode. (Run is no
+    # ↵ on a config row: drill into its overlay or prompt, or cycle Mode. (Run is no
     # longer a config row — it's the TEMPLATE border's ^R:RUN badge / the rebindable ^R verb.)
     private def activate_config_row(v : FuzzerView) : Nil
       case v.config_row
       when :set      then @host.open_fuzz_set_editor(v.current_set_index)
       when :add      then @host.open_fuzz_set_editor(nil)
       when :mode     then v.cycle_mode_forward
+      when :together then @host.open_fuzz_together_prompt
       when :advanced then @host.open_fuzz_advanced_editor
       end
     end
@@ -1388,7 +1392,7 @@ module Gori::Tui
       unsaved = v.results_saveable? && v.results_have_findings? ? replace_unsaved_line(v) : nil
       # What makes this run not the one the tab looks set up for. It was said only on the
       # run-start line, after the first requests had gone, where the next keypress replaced it.
-      warned = run_warnings(v)
+      warned = run_warnings(v, engine, total)
       if bound.nil? || bound > CONFIRM_THRESHOLD
         e = engine
         # Name the archive policy: `keep: interesting` spools only the interesting rows, so the
@@ -1553,10 +1557,14 @@ module Gori::Tui
       lines.join
     end
 
-    # The two findings of the plan that cost a whole run, for the confirm card: a body the
-    # origin will read as empty, and payload sets the mode never draws from.
-    private def run_warnings(v : FuzzerView) : String?
+    # What the confirm card says before a run: how many groups go out, and the two findings of
+    # the plan that cost a whole run (a body the origin will read as empty, and payload sets the
+    # mode never draws from). One group asks nothing, as a race always went.
+    private def run_warnings(v : FuzzerView, engine : Fuzz::Engine, total : Int64?) : String?
       lines = [] of String
+      if engine.grouped? && total && (size = engine.race_count) && total > size
+        lines << "#{-(-total // size)} groups of #{size}, one after another."
+      end
       lines << "Warning: #{FuzzerView::UNFRAMED_BODY_NOTE}" if v.unframed_body?
       lines << "Note: #{v.unused_sets_note}" unless v.unused_payload_sets.zero?
       lines.empty? ? nil : lines.join("\n")

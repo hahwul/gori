@@ -10,7 +10,7 @@ end
 
 private def blank_snapshot : Gori::Tui::AdvancedSnapshot
   Gori::Tui::AdvancedSnapshot.new(
-    conc: "20", rate: "", timeout: "", retries: "0", max_requests: "", race: "",
+    conc: "20", rate: "", timeout: "", retries: "0", max_requests: "",
     follow: false, calibrate: false, keep_alive: true, update_cl: true, reframe_grpc: false,
     m_status: "", m_size: "", m_words: "", m_regex: "",
     f_status: "", f_size: "", f_words: "", f_regex: "")
@@ -280,7 +280,7 @@ describe Gori::Tui::FuzzAdvancedOverlay do
       {"filter", ["Filter status", "Filter size", "Filter words", "Filter time (ms)", "Filter header",
                   "Filter gRPC status", "Filter regex"]},
       {"stop", ["Stop after N hits", "Stop on (DIM:SPEC)", "Keep interesting only"]},
-      {"wire", ["Auto Content-Length", "TLS fingerprint", "Race (N conns)",
+      {"wire", ["Auto Content-Length", "TLS fingerprint",
                 "gRPC reframe (unary)", "gRPC field(s)"]},
       {"macro", ["Macro steps", "Macro cadence", "Macro must rebind", "Macro on failure"]},
       {"payload / transport options", ["Options (JSON)"]},

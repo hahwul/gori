@@ -12,7 +12,7 @@ module Gori::Tui
   # strings (compiled by the view's commit_buffers at build/persist time, unchanged).
   record AdvancedSnapshot,
     conc : String, rate : String, timeout : String, retries : String,
-    max_requests : String, race : String,
+    max_requests : String,
     follow : Bool, calibrate : Bool, keep_alive : Bool, update_cl : Bool,
     reframe_grpc : Bool,
     m_status : String, m_size : String, m_words : String, m_regex : String,
@@ -144,10 +144,6 @@ module Gori::Tui
       #
       # RUN-level, not per request: keep-alive parks a socket whose handshake is already done.
       {:tls_preset, "TLS fingerprint", :text},
-      # Race condition (last-byte-sync): N dedicated connections holding back
-      # the final byte, released together — bypasses Mode/payload sets entirely (see
-      # Fuzz::Config#race_count). Blank = off. A warm-up request is CLI/MCP-only for this phase.
-      {:race, "Race (N conns)", :text},
       # The SECOND length declaration a gRPC request carries — the 5-byte prefix in front of
       # the message — and deliberately the OPPOSITE default to Auto Content-Length (DESIGN.md
       # §7, the gRPC reframe entry): Content-Length is recomputed unless told not to, the gRPC
@@ -200,7 +196,6 @@ module Gori::Tui
         :timeout          => TextField.new(snap.timeout),
         :retries          => TextField.new(snap.retries),
         :max_requests     => TextField.new(snap.max_requests),
-        :race             => TextField.new(snap.race),
         :m_status         => TextField.new(snap.m_status),
         :m_size           => TextField.new(snap.m_size),
         :m_words          => TextField.new(snap.m_words),
@@ -334,7 +329,7 @@ module Gori::Tui
       AdvancedSnapshot.new(
         conc: @fields[:conc].value, rate: @fields[:rate].value,
         timeout: @fields[:timeout].value, retries: @fields[:retries].value,
-        max_requests: @fields[:max_requests].value, race: @fields[:race].value,
+        max_requests: @fields[:max_requests].value,
         follow: @follow, calibrate: @calibrate, keep_alive: @keep_alive,
         update_cl: @update_cl, reframe_grpc: @reframe_grpc,
         m_status: @fields[:m_status].value, m_size: @fields[:m_size].value,
