@@ -124,14 +124,20 @@ module Gori
           # it names where to dial.
           verbatim = verbatim?(args)
           # A text `body` expands inside `structured`, with the headers (one refusal for both).
-          body = base64_arg(args, "body_base64") ||
-                 wire_str(args, "body", "; stringify JSON yourself, or use body_base64 for exact octets")
+          body = body_arg(args)
           # …and the request-target before the headers are read: method, body, target, headers is
           # the order this has always refused two mistakes in.
           Repeater::UrlRequest.request_target_of(target)
           Repeater::UrlRequest.structured(target, method, RequestBuilder.header_pairs(args["headers"]?), body,
             expand: !verbatim)
         end
+      end
+
+      # `body_base64` as final bytes, or `body` as authored text; nil when neither names one.
+      # Shared with `send_request{flow_id}`'s edits.
+      def self.body_arg(args : Hash(String, JSON::Any)) : (Bytes | String)?
+        base64_arg(args, "body_base64") ||
+          wire_str(args, "body", "; stringify JSON yourself, or use body_base64 for exact octets")
       end
 
       # The dialed origin (scheme, host, port) from `url`, with every check `build` runs.

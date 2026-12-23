@@ -2972,234 +2972,20 @@ module Gori
         end
       end
 
-      # Build the final single-flow replay request wire from the captured head + body and the CLI
-      # overrides (-H headers, -b body, --target Host sync). PURE: no store, no network, no exit —
-      # the testable core of cmd_repeater_single's request mutation.
-      #
-      # Edits the head as RAW LINES so the request line and every header stay byte-exact except
-      # where a flag overrides them. The old path rebuilt the request line from split
-      # method/target/version tokens, which corrupted any line with a raw space in the target
-      # (fuzzer/smuggling captures split into >3 tokens: the version was dropped and the path
-      # truncated); it also re-emitted only parse_headers' output, silently dropping any colon-less
-      # header line. Both are exactly the payloads this tool exists to replay faithfully, so we
-      # never reconstruct them from parsed tokens.
-      #
-      # An explicit `-H "Content-Length: N"` is honored VERBATIM: a deliberately-wrong CL is the
-      # whole point of CL-mismatch / request-smuggling testing, so neither the auto-resync nor the
-      # post-expansion resync overwrites it (parity with `repeater create --no-auto-cl` + `send`,
-      # the only other path that could do this before).
-      #
-      # `$KEY` EXPANSION HAPPENS HERE, on the operator's overrides ALONE. `Repeater::Plan`
-      # used to run it over the whole merged wire, which meant a project var whose name
-      # collided with a token in the CAPTURE (`$filter`, `$top`, `$where`, `$token`, `$user`
-      # — ordinary names) rewrote the stored request and re-framed its Content-Length to
-      # match, silently. The captured bytes are evidence and are now passed through untouched
-      # (`PlanOptions#evidence?`), so the only place left that still knows which bytes the
-      # operator typed is this merge — hence the expansion moved here with them. An
-      # UNRESOLVED token in an override is refused before this runs
-      # (`refuse_unresolved_overrides`), so nothing reaches `Env.expand` that it would leave
-      # literal — except a DECLARED session binding, which `Env.expand` deliberately leaves
-      # for `Env.expand_bindings` at the send seam. An `$ENV.X` with no value is refused by the
-      # expansion itself (`UrlRequest.expand`, #1666), raised as the plan's `PlanError`.
-      #
-      # Returns the wire plus whether an explicit CL was pinned. `explicit_cl` is exactly the
-      # session store's `auto_content_length` toggle inverted, so both ways of pinning a CL
-      # reach the builder as one knob instead of two open-coded branches.
+      # The CLI's `-H 'Name: value'` strings over the shared merge (`Repeater::RequestEdit.apply`,
+      # which has the rules): split at the first colon, or refused by name.
       private def self.build_single_flow_request(head_bytes : Bytes, body_bytes : Bytes,
                                                  headers : Array(String), body_override : String?,
                                                  target_override : String?,
                                                  removed_headers : Array(String) = [] of String,
                                                  *, expand : Bool = true) : {Bytes, Bool}
-        # No flag edits the message: hand back the stored bytes untouched rather than take
-        # them apart and put them back. A captured head is EVIDENCE — it may be terminated
-        # with bare LFs (a front-end/back-end desync primitive gori stores byte-exact) or
-        # carry no terminating blank line at all, and a rebuild would quietly re-terminate it
-        # into a different request. Reassembly is only owed where an override asked for it.
-        if headers.empty? && removed_headers.empty? && body_override.nil? && target_override.nil?
-          return {combine_head_body(head_bytes, body_bytes), false}
-        end
-
-        head_str = String.new(head_bytes)
-        entries = head_lines(head_str)
-        request_line, request_eol = entries.first? || {head_str, "\r\n"}
-        # A line the head just ENDS on carries no terminator, and every line here is followed by
-        # another (at least the head terminator), so it takes the request line's spelling, or
-        # CRLF when the request line is itself unterminated. Left "", the next line was glued
-        # onto it: `Host: h` + `-H 'X: 1'` sent `Host: hX: 1`.
-        request_eol = "\r\n" if request_eol.empty?
-        # Header lines between the request line and the terminating blank line, each verbatim
-        # and each carrying the terminator IT arrived with.
-        raw_lines = entries[1..]?.try(&.reject { |(l, _)| l.empty? }.map { |(l, e)| {l, e.empty? ? request_eol : e} }) || [] of {String, String}
-        # The blank line that ends the head, with the terminator it arrived with. Falls back
-        # to the request line's spelling for a head that never had one.
-        head_terminator = entries.last?.try { |(l, e)| l.empty? ? e : nil } || request_eol
-
-        # -H overrides: lower-name → the values given for it, IN FLAG ORDER, plus the
-        # flag-cased name in flag order for appends.
-        #
-        # A LIST, not one value: repeating `-H "X: a" -H "X: b"` used to have the second
-        # silently overwrite the first, so `-H` could never produce two same-named header
-        # lines — and duplicate-header handling is itself a thing operators come here to
-        # test. Now n flags for one name emit n lines. A single `-H` still replaces (the
-        # common case is unchanged); only repeating it adds.
-        #
-        # The stored value is the operator's spelling of everything AFTER the first colon,
-        # verbatim. `--header`'s own help advertises an explicit Content-Length as honored
-        # verbatim for CL-mismatch testing, but `Content-Length:\t5`, `Content-Length: 5 ` and
-        # `Content-Length:0011` are the OWS-obfuscation half of that same probe class (RFC
-        # 9112 §5.1) — stripping the whitespace and re-inserting exactly one space after the
-        # colon made all three unreachable. Only the KEY is folded, so dedup/override still
-        # matches the captured header regardless of how either side spelled it.
-        custom_headers = {} of String => Array(String)
-        custom_order = [] of {String, String}
-        headers.each do |h_str|
+        pairs = headers.map do |h_str|
           name, sep, val = h_str.partition(':')
           abort "gori run repeater: header #{h_str.inspect} rejected — write it as 'Name: value'" if sep.empty? || name.strip.empty?
-          lname = name.strip.downcase
-          custom_order << {lname, name} unless custom_headers.has_key?(lname)
-          # The VALUE is the operator's draft, so it expands; the NAME is not (a `$` is not
-          # a tchar, so a token there could only ever be a typo, and folding it into the
-          # dedup key would make `-H '$H: a' -H 'X: b'` collide once `$H` resolved to `X`).
-          # `expand: false` is `--verbatim`: the operator's value goes out as typed.
-          (custom_headers[lname] ||= [] of String) << (expand ? Repeater::UrlRequest.expand(val) : val)
+          {name, val}
         end
-        # --rm-header: drop every line with this name. Distinct from `-H "X:"`, which sends
-        # X with an EMPTY value — both are real tests and neither can express the other.
-        dropped = removed_headers.map(&.strip.downcase).reject(&.empty?).to_set
-
-        # The header NAME of a raw line (bytes before the first colon), or "" for a
-        # colon-less line — those are kept verbatim, never treated as a header to edit.
-        line_name = ->(line : String) do
-          c = line.index(':')
-          c && c > 0 ? line[0, c] : ""
-        end
-
-        # Replace the FIRST occurrence of an overridden header (DROP later duplicates so an
-        # h2 request's repeated cookie:/set-cookie: lines aren't left half-overridden), and
-        # keep every other line — including colon-less ones — byte-exact.
-        applied = Set(String).new
-        new_lines = [] of {String, String}
-        raw_lines.each do |(line, eol)|
-          name = line_name.call(line)
-          lname = name.strip.downcase
-          if !lname.empty? && dropped.includes?(lname)
-            next
-          elsif !lname.empty? && (vals = custom_headers[lname]?)
-            next if applied.includes?(lname)
-            applied << lname
-            # The operator's own spelling, on the terminator the captured line used.
-            orig = custom_order.find { |(k, _)| k == lname }.try(&.[1]) || name
-            vals.each { |v| new_lines << {"#{orig}:#{v}", eol} }
-          else
-            new_lines << {line, eol}
-          end
-        end
-        custom_order.each do |(lname, orig)|
-          next if applied.includes?(lname)
-          custom_headers[lname].each { |v| new_lines << {"#{orig}:#{v}", request_eol} }
-        end
-
-        # `-d` is a draft too, and it expands BEFORE the Content-Length below is framed over
-        # it — which is why `Repeater::Plan`'s post-expansion resync is now a no-op on this
-        # path rather than the thing that quietly re-lengthed the CAPTURED body.
-        final_body = if b_over = body_override
-                       (expand ? Repeater::UrlRequest.expand(b_over) : b_over).to_slice
-                     else
-                       body_bytes
-                     end
-
-        has_te = new_lines.any? { |(l, _)| line_name.call(l).compare("Transfer-Encoding", case_insensitive: true) == 0 }
-        # RFC 7230 §3.3.3 forbids sending Transfer-Encoding and Content-Length together.
-        # When the original request was chunked (TE present, no override), keep its wire
-        # framing byte-exact and don't inject a Content-Length. When the body is replaced
-        # via -d, drop Transfer-Encoding and self-frame the new bytes with Content-Length.
-        if has_te && body_override
-          new_lines.reject! { |(l, _)| line_name.call(l).compare("Transfer-Encoding", case_insensitive: true) == 0 }
-          has_te = false
-        end
-        # An explicit `-H "Content-Length: N"` is an intentional CL, so it is honored VERBATIM.
-        # When present, skip BOTH the auto-resync below and the post-expansion resync so neither
-        # overwrites the user's value — the header the override loop already wrote into new_lines
-        # stands.
-        # `--rm-header Content-Length` counts as an intentional pin too: an operator asking for
-        # a body with NO Content-Length is testing exactly the framing gori would otherwise
-        # restore under them. Same for Host below — re-adding a header the operator just
-        # deleted makes the flag look like it did nothing.
-        explicit_cl = custom_headers.has_key?("content-length") || dropped.includes?("content-length")
-        # Re-frame ONLY the body the operator replaced. This used to fire on `has_cl ||
-        # final_body.size > 0` too, i.e. on every replay carrying a body — so a captured
-        # `Content-Length: 99` over 2 bytes, or a `Content-Length:  0004  ` written with
-        # obfuscating OWS, was rewritten to the "correct" value and the operator scored a
-        # verdict on a request gori never sent. A capture is evidence; only `-d` makes it a
-        # draft. (A capture TRUNCATED mid-body is re-framed earlier, by
-        # `FlowRequest.resync_truncated_head` — not here.)
-        if !explicit_cl && !has_te && body_override
-          cl_idx = new_lines.index { |(l, _)| line_name.call(l).compare("Content-Length", case_insensitive: true) == 0 }
-          if cl_idx
-            line, eol = new_lines[cl_idx]
-            new_lines[cl_idx] = {"#{line_name.call(line)}: #{final_body.size}", eol}
-          else
-            new_lines << {"Content-Length: #{final_body.size}", request_eol}
-          end
-        end
-
-        # Sync Host from --target, UNLESS the user set an explicit `-H "Host: …"` — a
-        # host-header-confusion / vhost test deliberately pairs --target (where to connect)
-        # with a different claimed Host, so that override must win.
-        if (override = target_override) && !custom_headers.has_key?("host") && !dropped.includes?("host")
-          # Expanded, like every other override here: `Repeater::Plan` expands `--target` for
-          # the DIAL, so a `$HOST` left literal in the derived `Host:` header would send a
-          # request whose claimed authority disagreed with the socket it went down.
-          scheme_part, host_part, port_part = Repeater::FlowRequest.parse_target(Env.expand(override))
-          # FlowRequest.authority, not a local formula: the two it replaced were both wrong.
-          # This one omitted `wss` from the default-port test, so a `wss://h` target — which
-          # parse_target resolves to port 443 — got `Host: h:443` while the TUI wrote `Host: h`
-          # for the same session. It also never re-bracketed an IPv6 literal (parse_target
-          # returns it bracket-free), emitting the malformed `Host: ::1:8443`.
-          host_hdr_val = Repeater::FlowRequest.authority(scheme_part, host_part, port_part)
-          host_idx = new_lines.index { |(l, _)| line_name.call(l).compare("Host", case_insensitive: true) == 0 }
-          if host_idx
-            line, eol = new_lines[host_idx]
-            new_lines[host_idx] = {"#{line_name.call(line)}: #{host_hdr_val}", eol}
-          else
-            new_lines << {"Host: #{host_hdr_val}", request_eol}
-          end
-        end
-
-        # Re-emit each line with ITS OWN terminator. Re-terminating everything as CRLF would
-        # promote a captured bare-LF head — the front-end/back-end desync primitive the store
-        # keeps byte-exact — into an ordinary conformant request, i.e. quietly stop being the
-        # test the operator asked to replay, on a path whose whole point is faithfulness.
-        new_head_str = String.build do |io|
-          io << request_line << request_eol
-          new_lines.each { |(l, eol)| io << l << eol }
-          io << head_terminator
-        end
-
-        # The post-expansion Content-Length resync (a `$KEY` in the body changes its length, and
-        # the CL above was framed over the pre-expansion bytes) happens in `Repeater::Plan`,
-        # gated by the `explicit_cl` flag returned here.
-        {new_head_str.to_slice + final_body, explicit_cl}
-      end
-
-      # A head split into {line, the terminator that followed it} pairs, so a rebuild can put
-      # every line back on the ending it arrived with. The captured head may be CRLF, bare-LF
-      # or MIXED (each is a real request-smuggling shape), and `String#split("\r\n")` — what
-      # this replaced — could see only the first of the three.
-      private def self.head_lines(head : String) : Array({String, String})
-        out = [] of {String, String}
-        pos = 0
-        while pos < head.size
-          nl = head.index('\n', pos)
-          unless nl
-            out << {head[pos..], ""} # no terminator at all — the head just ends
-            break
-          end
-          line = head[pos, nl - pos]
-          out << (line.ends_with?('\r') ? {line.rchop, "\r\n"} : {line, "\n"})
-          pos = nl + 1
-        end
-        out
+        Repeater::RequestEdit.apply(head_bytes, body_bytes, pairs, body_override, target_override,
+          removed_headers, expand: expand)
       end
 
       # Refuse a flow replay whose DIAL TUPLE still names a variable that resolves to nothing.
@@ -3352,10 +3138,6 @@ module Gori
         nil
       rescue ex : Gori::Error
         "-X/--method: #{ex.message}"
-      end
-
-      private def self.combine_head_body(head : Bytes, body : Bytes) : Bytes
-        body.empty? ? head : head + body
       end
 
       private def self.cmd_repeater_single(args : Array(String)) : Nil
