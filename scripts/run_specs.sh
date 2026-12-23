@@ -42,7 +42,13 @@ compile_specs() (
     exit 1
   fi
   if [[ -n $driver ]]; then
-    if (( count > 128 )); then divisor=22; fi
+    # Near the 128-file TUI limit the grouped specs retain more live
+    # compiler data. Collect sooner without taxing smaller selections.
+    if (( count > 128 )); then
+      divisor=22
+    elif (( count >= 120 )); then
+      divisor=16
+    fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
     export GC_MARKERS=${GC_MARKERS:-4}
     export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}

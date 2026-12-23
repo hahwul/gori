@@ -102,9 +102,9 @@ def weights(profiles, windows, output):
                 if row["seconds"]:
                     samples[row["file"]].append(float(row["seconds"]) / 4)
 
-    output.writerow(("file", "light_tui", "seconds"))
+    output.writerow(("file", "light", "seconds"))
     for name, row in sorted(latest.items()):
-        light = name.startswith("spec/tui/") and row["full_app"] == "0"
+        light = row["full_app"] == "0"
         duration = median(samples[name]) if samples[name] else 0
         # Short examples are noisy. Let source size account for those.
         seconds = int(duration + 0.5) if duration >= 2 else 0

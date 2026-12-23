@@ -77,6 +77,36 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         add(path, weight)
       }
     }
+    # A handful of regular specs over the file limit can force another
+    # application build. Move only that overflow into the light TUI batch,
+    # and only if the remaining full batches still fit their byte limit.
+    function fill_light(   need, room, i, path, move, packed, n, sum) {
+      need = other_count % max_files
+      if (!need || need + light_count > max_files / ui_weight ||
+          int(other_count / max_files) + ui_batches < total) return
+
+      room = max_bytes / ui_weight - light_bytes
+      for (i = other_count; i > 0 && need; i--) {
+        path = regular[i]
+        if (!(path in light) || sizes[path] > room) continue
+        move[path] = 1
+        room -= sizes[path]
+        need--
+      }
+      if (need) return
+
+      for (i = 1; i <= other_count; i++) {
+        path = regular[i]
+        if (path in move) continue
+        if (n % max_files == 0) sum = 0
+        sum += sizes[path]
+        if (sum > max_bytes) return
+        packed[++n] = path
+      }
+      for (i = 1; i <= n; i++) regular[i] = packed[i]
+      other_count = n
+      for (path in move) isolated[path] = 1
+    }
     # Equal counts (within one file) starting at a different path each time.
     function ui_slot(i, start, groups) {
       return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
@@ -85,11 +115,12 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     # compile without adding any batches. Try shifting the cuts around the
     # sorted paths to minimize the largest source footprint. Retain the
     # original require order inside each batch, including the one that wraps.
-    function split_ui(workers,   cap, groups, start, best, low, high, i, j, slot, bytes) {
+    function split_ui(   cap, groups, start, best, low, high, i, j, slot, bytes) {
       cap = max_files / ui_weight
       groups = int((heavy_count + cap - 1) / cap)
       if (!light_count || !groups || light_count > cap || light_bytes * ui_weight > max_bytes ||
-          groups + 1 != ui_batches || workers > ui_batches) return 0
+          groups + 1 != ui_batches ||
+          int((other_count + max_files - 1) / max_files) + ui_batches < total) return 0
 
       low = max_bytes + 1
       for (start = 0; start * groups < heavy_count; start++) {
@@ -104,6 +135,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       }
       if (low > max_bytes) return 0
 
+      fill_light()
+      pack(regular, other_count, 1, total - ui_batches)
+
       for (i = 0; i < heavy_count; i++)
         slot[i] = ui_slot(i, best, groups)
       for (j = 0; j < groups; j++) {
@@ -111,7 +145,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         for (i = 0; i < heavy_count; i++)
           if (slot[i] == j) add(heavy[i], ui_weight)
       }
-      pack(isolated, light_count, ui_weight, 1)
+      b++
+      for (i = 1; i <= NR; i++)
+        if (all[i] in isolated) add(all[i], ui_weight)
       return 1
     }
     {
@@ -123,7 +159,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       if ($0 ~ /^([.]\/)*spec\/tui\//) {
         tui[++ui_count] = $0
         if ($0 in light) {
-          isolated[++light_count] = $0
+          isolated[$0] = 1
+          light_count++
           light_bytes += size
         } else heavy[heavy_count++] = $0
       } else regular[++other_count] = $0
@@ -137,9 +174,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       } else {
         # Reserve enough groups to populate every requested shard.
         ui_batches = int((ui_count * ui_weight + max_files - 1) / max_files)
-        pack(regular, other_count, 1, total - ui_batches)
-        if (!split_ui(total - b - 1))
+        if (!split_ui()) {
+          pack(regular, other_count, 1, total - ui_batches)
           pack(tui, ui_count, ui_weight, total - b - 1)
+        }
       }
 
       # A typical 3 MiB weighted batch compiles in about 100 s. Apply

@@ -64,8 +64,8 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 `just test`, `just test AREA`, `just test-changed` and `just test-shard` use the same
 runner as CI. It expands directories, removes duplicate paths and groups
 neighbouring files by path. TUI specs compile more shared UI code, so larger
-selections build them separately. A mixed selection that fits the TUI limits
-still builds once.
+selections normally build them separately. A mixed selection that fits the TUI
+limits still builds once.
 
 | Spec paths | Maximum files per build | Maximum spec source per build |
 | --- | ---: | ---: |
@@ -98,8 +98,10 @@ Use `GORI_SPEC_COMPILER=0 just test` to use stock Crystal for comparison.
 Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
-The optional compiler uses `8` and `22` with four GC markers. An existing setting
-takes precedence. All compiler processes exit before the test starts. Batches run
+The optional compiler uses four GC markers. Its divisor is `8` below 120 files,
+`16` for 120–128 files and `22` above 128 files. This keeps the newly grouped
+TUI builds near the previous memory peak. An existing setting takes precedence.
+All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses four independent shards. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch.
@@ -110,10 +112,17 @@ application compile without adding a batch. It shifts the boundaries between
 neighbouring paths to reduce the largest TUI batch and keeps the paths in each
 batch sorted. It falls back to the usual packing if either limit would be exceeded.
 
+If regular specs just exceed a multiple of 256, the planner can save another
+build by moving that many regular specs without the application entry point
+into the light batch. It checks the combined batch against the stricter TUI
+limits, the remaining regular batches against their byte limit, and keeps
+enough batches for all requested runners.
+
 The planner assigns whole batches to runners using weighted source bytes
 (TUI bytes count twice) and measured example times. It estimates about 32 KiB
-of weighted source per second of compilation. Timing estimates only affect
-runner assignment. The on-disk file list determines which specs run.
+of weighted source per second of compilation. Mixed batches use the TUI weight.
+Timing estimates only affect runner assignment. The on-disk file list
+determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -233,8 +242,8 @@ python3 scripts/spec_profile.py --weights linux-{1,2,3}.tsv --windows windows.ts
 mv weights.tsv scripts/spec_weights.tsv
 ```
 
-The latest Linux inventory supplies file membership and the `light_tui`
-hints. The generator takes the median file duration, dividing Windows times
+The latest Linux inventory marks specs that avoid the application entry point
+with `light=1`. The generator takes the median file duration, dividing Windows times
 by four to account for its concurrent file workers. It rounds times of at
 least two seconds to whole seconds. Faster or unmeasured files use source
 size alone. New files follow the normal path and byte limits until the next

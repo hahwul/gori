@@ -467,6 +467,8 @@ grep -q 'Spec compiler changed' lookup-error
 [[ ! -s steps ]]
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
+for count in 119 120 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
+printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
 scripts/run_specs.sh ci "${many[@]:0:20}"
 CRYSTAL_OPTS=--error-trace scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -477,6 +479,13 @@ run
 driver 129 22
 run
 run
+driver 119 8
+run
+driver 120 16
+run
+driver 128 16
+run
+driver 125 13
 driver 21 8
 run
 build
@@ -531,11 +540,11 @@ cp scripts/{spec_shard.sh,spec_profile.py} measured/scripts/
 cd measured
 printf 'file\tfull_app\tseconds\n' > old.tsv
 printf 'spec/tui/z light_spec.cr\t1\t100\nspec/removed_spec.cr\t1\t90\n' >> old.tsv
-printf 'file\tfull_app\tseconds\n' > latest.tsv
+printf 'file\tfull_app\tseconds\nspec/other_spec.cr\t0\t0.7\n' > latest.tsv
 printf 'spec/tui/z light_spec.cr\t0\t2\nspec/tui/y_spec.cr\t0\t\nspec/tui/000_spec.cr\t1\t0.2\n' >> latest.tsv
 printf 'file\tfull_app\tseconds\nspec/tui/z light_spec.cr\t0\t12\n' > win.tsv
 python3 scripts/spec_profile.py --weights old.tsv latest.tsv --windows win.tsv > scripts/spec_weights.tsv
-diff -u <(printf 'file\tlight_tui\tseconds\nspec/tui/y_spec.cr\t1\t0\nspec/tui/z light_spec.cr\t1\t3\n') scripts/spec_weights.tsv
+diff -u <(printf 'file\tlight\tseconds\nspec/other_spec.cr\t1\t0\nspec/tui/y_spec.cr\t1\t0\nspec/tui/z light_spec.cr\t1\t3\n') scripts/spec_weights.tsv
 
 # Two large neighbours cannot share a 2 MiB TUI batch. Shift the cuts
 # without changing require order, dropping files or violating either cap.
@@ -568,3 +577,25 @@ diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
 # A light subset must not force an additional build for a small selection.
 diff -u <(printf '0\t%s\n' spec/tui/{000,y}_spec.cr) \
   <(scripts/spec_shard.sh --batches spec/tui/{000,y}_spec.cr)
+
+# Absorb only measured, light overflow. The 258 regular files otherwise
+# need two builds. Preserve the fifth batch if five runners were requested.
+mkdir spec/regular
+for i in {000..257}; do : > "spec/regular/${i}_spec.cr"; done
+printf '%s\t1\t0\n' spec/regular/{012,234}_spec.cr >> scripts/spec_weights.tsv
+scripts/spec_shard.sh --batches spec > shared
+diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 shared | sort)
+diff -u <(printf '3\t%s\n' spec/regular/{012,234}_spec.cr spec/tui/y_spec.cr 'spec/tui/z light_spec.cr') <(tail -4 shared)
+for i in 0 1 2 3 4; do
+  scripts/spec_shard.sh "$i" 5 > "worker-$i"
+  [[ -s worker-$i ]]
+done
+diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
+
+# Do not share if it would exceed the mixed cap or a regular byte limit.
+dd if=/dev/zero of=spec/regular/234_spec.cr bs=1048576 count=0 seek=3 2>/dev/null
+scripts/spec_shard.sh --batches spec > separate
+diff -u <(printf '4\t%s\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr') <(tail -2 separate)
+: > spec/regular/234_spec.cr
+for i in 001 222; do dd if=/dev/zero of="spec/regular/${i}_spec.cr" bs=1048576 count=0 seek=3 2>/dev/null; done
+diff -u separate <(scripts/spec_shard.sh --batches spec)
