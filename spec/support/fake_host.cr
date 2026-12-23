@@ -181,12 +181,14 @@ class FakeHost
   getter confirms = [] of {String, String}
   # Runs while the dialog is "up", before the action: a data_version tick under the modal.
   property under_modal : Proc(Nil)? = nil
+  # False leaves the dialog unanswered.
+  property? accept_confirms : Bool = true
 
   def confirm(title : String, message : String, *, confirm_label : String, danger : Bool,
               return_to : Symbol = :none, &action : -> Nil) : Nil
     @confirms << {title, message}
     @under_modal.try(&.call)
-    action.call
+    action.call if accept_confirms?
   end
 
   # The Repeater's send card, answered with `send_mode` (nil leaves it open), and the timing

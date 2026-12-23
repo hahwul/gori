@@ -36,6 +36,8 @@ abstract class Gori::Verb::ExecContext
   # expected request count, then runs the probes in the background.
   abstract def probe_active_selected : Nil      # active-scan History's selected (or open) flow
   abstract def probe_active_rescan : Nil        # re-active-scan the selected Probe issue's sample flow
+  abstract def probe_confirm_smuggling : Nil    # ask, then test whom the selected smuggling finding reaches
+  abstract def probe_smuggling_finding? : Bool  # the selected finding is a smuggling one that check can take
   abstract def probe_active_from_repeater : Nil # active-scan the current Repeater session's last send
   # A Probe issue's detail is open — the gate for its read panes' verbs. TRUE for either
   # pane: `x`/`v`/`S`/`y` act on whichever holds focus.

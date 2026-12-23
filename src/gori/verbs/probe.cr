@@ -110,6 +110,12 @@ module Gori
         "probe.active-rescan", "Run active scan", "Re-run the Probe active checks against the selected finding's sample flow",
         Verb::Scope::Probe, mnemonic: 'A', group: :send) { |ctx| ctx.probe_active_rescan; nil }
 
+      # Whom a request smuggling finding reaches. Asks before it sends (`SmugglingChecks`).
+      smuggling = ->(ctx : Verb::ExecContext) { ctx.probe_smuggling_finding? }
+      r.register Verb::Definition.new(
+        "probe.confirm-smuggling-selected", "Confirm smuggling…", "Test whether the selected request smuggling finding reaches other users",
+        Verb::Scope::Probe, mnemonic: 'C', group: :send, available: smuggling, keywords: ["desync"]) { |ctx| ctx.probe_confirm_smuggling; nil }
+
       r.register Verb::Definition.new(
         "probe.promote-selected", "Promote to issue", "Create an Issue from the selected finding",
         Verb::Scope::Probe, [Verb::Chord.new("p")], group: :triage) { |ctx| ctx.probe_promote; nil }
@@ -201,6 +207,10 @@ module Gori
       r.register Verb::Definition.new(
         "probe.fuzz-flow", "Send to Fuzzer", "Open the sample flow as a Fuzzer tab",
         Verb::Scope::ProbeDetail, intent: :to_fuzzer, keywords: ["evidence", "send to intruder", "send to automate"]) { |ctx| ctx.probe_fuzz_flow; nil }
+
+      r.register Verb::Definition.new(
+        "probe.confirm-smuggling", "Confirm smuggling…", "Test whether this request smuggling finding reaches other users",
+        Verb::Scope::ProbeDetail, mnemonic: 'C', available: smuggling, keywords: ["desync"]) { |ctx| ctx.probe_confirm_smuggling; nil }
 
       r.register Verb::Definition.new(
         "probe.promote", "Promote to issue", "Create an Issue from this finding", Verb::Scope::ProbeDetail,
