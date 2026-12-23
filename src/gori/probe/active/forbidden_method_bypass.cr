@@ -30,8 +30,9 @@ module Gori
       # is the login).
       # A CONTROL (the request exactly as captured, sent LAST) makes any 2xx flip attributable: a
       # transient/rate-limited 403 that cleared answers 2xx there too and the finding is suppressed
-      # (the ForbiddenBypass / PathNormalizationBypass discipline). A 2xx with no body served
-      # nothing (a script's `switch` over the methods it knows), and one that an unknown path gets
+      # (the ForbiddenBypass / PathNormalizationBypass discipline). A 200 with no body served
+      # nothing (a script's `switch` over the methods it knows), unlike a 204, which is how an API
+      # answers the DELETE or PUT it carried out, and one that an unknown path gets
       # too is a catch-all page: each served leg is repeated on a path that does not exist. One
       # grouped Detection per host, naming which legs worked.
       class ForbiddenMethodBypass < Rule
@@ -80,7 +81,7 @@ module Gori
           # The control is the request EXACTLY as captured: it lands at results[params.size].
           requests << rebuild_method(detail.request_head, detail.request_body, method_up, target)
           # Then each leg on an unknown path, from results[params.size + 1].
-          unknown = "#{path}#{PathNormalizationBypass::SOFT_404_SUFFIX}#{target[path.size..]}"
+          unknown = "#{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]}"
           legs(detail, method_up, unknown, opts).each { |(_, bytes)| requests << bytes }
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
@@ -131,12 +132,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # Names of the legs that answered 2xx with a body. The answer to a HEAD never has one.
+        # Names of the legs that answered 2xx with a body, or 204. The answer to a HEAD never has one.
         private def served_legs(plan : Plan, results : Array(Repeater::Result)) : Array(String)
           plan.params.each_with_index.compact_map do |param, i|
             r = results[i]?
             next unless r && r.ok? && (200..299).includes?(probe_status(r))
-            param.name if (body = r.body) && !body.empty? || head_leg?(plan, i)
+            param.name if probe_status(r) == 204 || (body = r.body) && !body.empty? || head_leg?(plan, i)
           end.to_a
         end
 

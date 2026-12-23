@@ -159,9 +159,10 @@ module Gori
         # larger token — without the `\b`, `aurora-12345` contains `ora-12345` and false-fires.
         # Run ONLY on the decoded+scrubbed String, so the regex can never see an invalid-UTF-8 byte.
         # Not the numbers about a value or a connection: an invalid number (01722), a date that does
-        # not parse (018xx), a value too large (12899), no session or a bad login (00018, 00020,
-        # 01017), and the listener's 12xxx.
-        ORA_SIGNATURE = /\bORA-(?!01722|018\d\d|12\d{3}|00018|00020|01017)\d{5}\b/i
+        # not parse (018xx), a value too large (12899), a PL/SQL value error with the line it names
+        # (06502, 06512), no row (01403), no session or a bad login (00018, 00020, 01017), and the
+        # listener's 12xxx.
+        ORA_SIGNATURE = /\bORA-(?!01722|018\d\d|12\d{3}|065[01]2|01403|00018|00020|01017)\d{5}\b/i
 
         # Whether a page holds any of the signatures above, in one pass: looking for each in turn
         # walks a page of 256 KiB some forty times.
@@ -291,7 +292,8 @@ module Gori
           if sig = new_signature(SYNTAX_SIGNATURES, probe_low, base_low)
             return sig
           end
-          if !DATA_ERROR.matches?(probe_body) && (sig = new_signature(DRIVER_SIGNATURES, probe_low, base_low))
+          refused = DATA_ERROR.matches?(probe_body) && !DATA_ERROR.matches?(base_body)
+          if !refused && (sig = new_signature(DRIVER_SIGNATURES, probe_low, base_low))
             return sig
           end
           if m = ORA_SIGNATURE.match(probe_body)

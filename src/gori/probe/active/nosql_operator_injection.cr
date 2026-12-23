@@ -64,11 +64,13 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          pairs = slots.flat_map { |slot| ["ne", "eq"].map { |op| with_operator(detail, s.path, slot, op) } }
+          first, again = {"%5B%24", "%5b%24"}.map do |opening|
+            slots.flat_map { |slot| {"ne", "eq"}.map { |op| with_operator(detail, s.path, slot, op, opening) }.to_a }
+          end
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots),
-            paired_followups(detail, pairs, pairs.map { |request| uncached(request) }))
+            paired_followups(detail, first, again))
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -93,15 +95,16 @@ module Gori
         end
 
         # The request with `slot` turned into `name[$op]=value` (query/form) or
-        # `"name":{"$op":value}` (JSON), every other byte the captured one.
+        # `"name":{"$op":value}` (JSON), every other byte the captured one. `opening` spells the `[$`:
+        # in another case for the repeated pairs, so that no cache answers them.
         private def with_operator(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
-                                  op : String) : Bytes
+                                  op : String, opening : String) : Bytes
           if slot.loc.json?
-            opening = %({"\\u0024#{op}":)
-            change = InsertionPoints::Change.new(wrap: {opening, "}"})
+            before = %({"\\u0024#{op}":)
+            change = InsertionPoints::Change.new(wrap: {before, "}"})
             return Fuzz::ContentLength.sync(InsertionPoints.build(detail, [{slot, change}]), true)
           end
-          reshaped(detail, path, [slot], "%5B%24#{op}%5D", "", "") { false }
+          reshaped(detail, path, [slot], "#{opening}#{op}%5D", "", "") { false }
         end
       end
     end

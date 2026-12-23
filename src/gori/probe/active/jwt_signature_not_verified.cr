@@ -32,9 +32,9 @@ module Gori
       # control is sent before the tampered legs so a rate limiter tripping mid-sequence can only
       # spoil the tampered legs (decline), never manufacture a rejected control. A control counts as
       # rejected only on an auth-shaped answer: 400/401/403, a 3xx, or the baseline status with a
-      # different page. The last one needs a page that answered itself word for word (one
-      # `Fuzz::Shape`), or a public page with rotating content reads as a refusal. A 429, 404 or 5xx
-      # proves nothing about authentication and declines.
+      # different page. The last one is asked for again at the end and must be the same page, or a
+      # public page with rotating content reads as a refusal. A 429, 404 or 5xx proves nothing about
+      # authentication and declines.
       #
       # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
       # under allow_unsafe (`diff_method_allowed?`).
@@ -59,9 +59,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # Two baselines, the token-less control, then the two tampered tokens.
+        # Two baselines, the token-less control, then the two tampered tokens, and the control again
+        # when its page alone told it apart.
         def requests_per_flow : Range(Int32, Int32)
-          1..5
+          1..6
         end
 
         # Stops at the first leg that rules a finding out: a baseline that is not a complete 2xx or
@@ -75,6 +76,9 @@ module Gori
           when 3
             base = stable_baseline(results)
             !(base && Evidence.complete?(results[2]) && rejected?(fingerprint(results[2]), base))
+          when 5
+            base = stable_baseline(results)
+            base.nil? || probe_status(results[2]) != base.page.status || accepted(plan, results, base).empty?
           else
             false
           end
@@ -94,6 +98,7 @@ module Gori
             with_token(head, body, slot, nil),
             with_token(head, body, slot, corrupted(slot.token)),
             with_token(head, body, slot, none.token),
+            with_token(head, body, slot, nil),
           ]
           Plan.new(with_token(head, body, slot, slot.token), [Param.new(location(slot), "jwt", "")],
             key_string(detail, method_up, path, slot), followups)
@@ -105,8 +110,12 @@ module Gori
           return [] of Detection unless control && Evidence.complete?(control)
           control_fp = fingerprint(control)
           return [] of Detection unless rejected?(control_fp, base)
-          hits = TAMPERED.keys.select { |i| accepted?(plan, results, i, base, control_fp) }
+          hits = accepted(plan, results, base)
           return [] of Detection if hits.empty?
+          if control_fp.status == base.page.status
+            again = results[5]?
+            return [] of Detection unless again && Evidence.complete?(again) && control_fp.same?(fingerprint(again))
+          end
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
@@ -123,14 +132,17 @@ module Gori
         # The tampered legs by their index in `results`.
         TAMPERED = {3 => "corrupted signature", 4 => "alg=none"}
 
-        private def accepted?(plan : Plan, results : Array(Repeater::Result), i : Int32,
-                              base : Differential::Baseline, control : Differential::Page) : Bool
-          r = results[i]? || return false
-          return false unless Evidence.complete?(r)
-          page = fingerprint(r)
-          # A control told apart by its page alone was told apart by the shape, so the leg is too.
-          like = control.status == base.page.status ? page.same_shape?(base.page) : same?(page, base)
-          like && !token_reissued?(plan, r, results[0])
+        # Those of them that got the original's page.
+        private def accepted(plan : Plan, results : Array(Repeater::Result), base : Differential::Baseline) : Array(Int32)
+          control = fingerprint(results[2])
+          TAMPERED.keys.select do |i|
+            r = results[i]?
+            next false unless r && Evidence.complete?(r)
+            page = fingerprint(r)
+            # A control told apart by its page alone: the leg is held to the measure that did it.
+            like = control.status == base.page.status && base.exact ? page.same_shape?(base.page) : same?(page, base)
+            like && !token_reissued?(plan, r, results[0])
+          end
         end
 
         # The server answered a tampered cookie by SETTING that cookie, which it did not do for the
@@ -280,7 +292,7 @@ module Gori
         private def rejected?(control : Differential::Page, base : Differential::Baseline) : Bool
           status = control.status
           return true if {400, 401, 403}.includes?(status) || (300..399).includes?(status)
-          status == base.page.status && base.exact && !control.same_shape?(base.page)
+          status == base.page.status && !(base.exact ? control.same_shape?(base.page) : control.near?(base.page))
         end
 
         private def fingerprint(result : Repeater::Result) : Differential::Page

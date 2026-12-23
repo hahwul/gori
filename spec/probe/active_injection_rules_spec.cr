@@ -41,7 +41,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       String.new(plan.followups[2]).should contain("q=hi%5C%5C ") # double: value\\
       # The captured request three times, then single again, each under a URL no cache has seen.
       targets = plan.followups[3..].map { |b| String.new(b).split(' ')[1] }
-      targets.map(&.partition("&__gori_cache_bust=")[0]).should eq(["/s?q=hi"] * 3 + ["/s?q=hi%5C"])
+      targets.map(&.partition("&__gori_cache_bust=")[0]).should eq(["/s?q=hi"] * 3 + ["/s?q=hi%5c"])
       targets.uniq.size.should eq(4)
     end
   end
@@ -254,6 +254,20 @@ describe "Gori::Probe::Active::BackslashPowered" do
       hit = probe_run_only("backslash_powered", detail, broken)
       hit.size.should eq(1)
       hit.first.evidence.should eq("r (200→500)")
+    end
+  end
+
+  it "confirms on a server that refuses a parameter it does not know" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      strict = ProbeSimOrigin.new(->(req : String) {
+        if req.lines.first.includes?("__gori_cache_bust")
+          {"400 Bad Request", "", "unknown parameter"}
+        else
+          query_value(req, "q").count('\\').odd? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", "ok"}
+        end
+      })
+      probe_run_only("backslash_powered", detail, strict).size.should eq(1)
     end
   end
 

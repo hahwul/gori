@@ -16,10 +16,11 @@ module Gori
       # were DELIBERATELY excluded from ForbiddenBypass (which forges a single flat client-IP value);
       # this is their dedicated probe.
       #
-      # For one in-scope flow whose captured response was 401/403/404, it sends THREE requests:
+      # For one in-scope flow whose captured response was 401/403/404, it sends up to FIVE requests:
       #   probe    = `GET /` + X-Original-URL/X-Rewrite-URL naming the original (gated) path
       #   control  = plain `GET /` (no rewrite headers)
       #   control2 = plain `GET /` again
+      #   probe and control once more, when the probe got another page
       # and flags Medium "possible bypass" when the probe is 2xx AND another page than the
       # control's (`Differential::Page`). `GET /` usually 200s regardless, so a bare "probe
       # 200" is meaningless — only a probe response that DIFFERS from the plain-root control shows
@@ -30,10 +31,13 @@ module Gori
       # and fired a bypass finding on EVERY 401/403/404 path on the site. Sending the plain root
       # twice measures that jitter directly: if the two controls disagree, the root is not stable
       # enough for a comparison to mean anything and the rule declines to report rather than
-      # guess. A stable root costs nothing and behaves exactly as before.
+      # guess. A difference is then asked for once more, the probe and the root: a root with two
+      # faces can show one twice and hand the probe the other, and rarely does it again.
       #
-      # Still Medium/"possible": the comparison is coarse, so a gated page that shares most of the
-      # root's text is a miss. Gated to body-comparable methods (GET by default,
+      # The gated page often shares the site's layout with the root, so a root that repeats itself
+      # exactly is compared by its shape, and only one that does not by the coarser SimHash.
+      #
+      # Still Medium/"possible". Gated to body-comparable methods (GET by default,
       # HEAD out; Options#allow_unsafe widens).
       class UrlRewriteBypass < Rule
         def info : RuleInfo
@@ -43,16 +47,18 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..3 # probe, then a control once it was served, then a second one (root-stability check)
+          1..5 # probe, a control once it was served, a second one (root-stability check), then both again
         end
 
         # Stops at a probe that was not served, or one that matches the plain root: `detections_all`
         # has nothing left to compare in either case.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          probe = results.first
-          return true unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
-          control = results[1]? || return false
-          !Evidence.complete?(control) || page(control).same?(page(probe))
+          return true unless served?(results.first)
+          case results.size
+          when 1 then false
+          when 2 then !Evidence.complete?(results[1]) || page(results[1]).same_shape?(page(results.first))
+          else        !rewritten?(results)
+          end
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -65,26 +71,16 @@ module Gori
           method_up, path, orig_full = g
           probe = rebuild_root(detail.request_head, detail.request_body, orig_full)
           control = rebuild_root(detail.request_head, detail.request_body, nil)
-          control2 = rebuild_root(detail.request_head, detail.request_body, nil)
-          Plan.new(probe, [] of Param, endpoint_key(detail, method_up, path), [control, control2])
+          Plan.new(probe, [] of Param, endpoint_key(detail, method_up, path), [control, control, probe, control])
         end
 
-        # results = [probe, control, control2].
+        # results = [probe, control, control, probe, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          probe = results[0]?
-          return [] of Detection unless probe && Evidence.complete?(probe)
-          # A TRUNCATED probe (origin closed early, or the capture ceiling) is `ok?` but its body
-          # is short of what the origin framed. The whole finding is "the probe body differs from
-          # the root", and a truncation makes it differ for a reason that is not a bypass.
-          ps = probe_status(probe)
-          return [] of Detection unless (200..299).includes?(ps)
-          roots = stable_root(results) || return [] of Detection
-          # Header ignored ⇒ the probe is just the plain-root response ⇒ no bypass.
-          served = page(probe)
-          return [] of Detection if roots.any?(&.same?(served))
+          return [] of Detection unless results.size == 5 && rewritten?(results)
+          ps = probe_status(results.first)
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via URL-rewrite header", Store::Severity::Medium,
-            "#{detail.row.status} → #{ps} via X-Original-URL/X-Rewrite-URL (differs from a root that answered identically twice)"[0, 120],
+            "#{detail.row.status} → #{ps} via X-Original-URL/X-Rewrite-URL (differs from a root that answered the same each time)"[0, 120],
             detail.row.id)]
         rescue
           [] of Detection
@@ -109,15 +105,22 @@ module Gori
           {method_up, path, orig_full}
         end
 
-        # The two plain-root answers, when they are one page; nil when either is missing or cut
-        # short, or when they differ. The whole finding is "the probe differs from the root", so a
-        # root that differs from itself makes every difference meaningless.
-        private def stable_root(results : Array(Repeater::Result)) : {Differential::Page, Differential::Page}?
-          a = results[1]?
-          b = results[2]?
-          return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          first, second = page(a), page(b)
-          first.same?(second) ? {first, second} : nil
+        # Every probe so far got a page that the root does not serve. A root that differs from itself
+        # makes the difference meaningless, and so does a cut answer: a TRUNCATED one (origin closed
+        # early, or the capture ceiling) is `ok?` but its body is short of what the origin framed.
+        # The header ignored ⇒ the probe is just the plain-root response.
+        private def rewritten?(results : Array(Repeater::Result)) : Bool
+          return false unless results.all? { |r| Evidence.complete?(r) }
+          probes, roots = results.each_with_index.partition { |(_, i)| i.divisible_by?(3) }
+          return false unless probes.all? { |(r, _)| served?(r) }
+          root, *others = roots.map { |(r, _)| page(r) }
+          exact = others.all?(&.same_shape?(root))
+          return false unless exact || others.all?(&.near?(root))
+          probes.none? { |(r, _)| exact ? page(r).same_shape?(root) : page(r).same?(root) }
+        end
+
+        private def served?(result : Repeater::Result) : Bool
+          Evidence.complete?(result) && (200..299).includes?(probe_status(result))
         end
 
         # Rebuild the request as `<method> / <version>`: drop any X-Original-URL/X-Rewrite-URL the

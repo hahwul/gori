@@ -259,8 +259,20 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
         "SQLSTATE[23000]: Integrity constraint violation: 1048 Column 'id' cannot be null",
         "ORA-01722: invalid number",
         "ORA-01858: a non-numeric character was found where a numeric was expected",
+        "ORA-06502: PL/SQL: numeric or value error: character to number conversion error\nORA-06512: at \"SHOP.GET_ITEM\", line 12",
         "ORA-12541: TNS:no listener",
       }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).should be_empty, err }
+    end
+  end
+
+  # A value error that the page prints either way says nothing about the quote.
+  it "reads a driver's error past a value error that the baseline prints too" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      noise = "Notice: Data too long for column 'note'"
+      results = [resp(noise), resp(noise), resp("#{noise} Warning: mysqli_query(): (1064)")]
+      rule.detections_all(plan, results, detail).size.should eq(1)
     end
   end
 

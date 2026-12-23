@@ -57,6 +57,17 @@ describe Lfi do
     end
   end
 
+  # No server percent-decodes a part of a form.
+  it "folds a multipart value by its text" do
+    with_store do |store|
+      body = "--B1\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\ndocs/a.pdf\r\n--B1--\r\n"
+      detail = flow(store, "/f", method: "POST", req_body: body,
+        req_headers: "Content-Type: multipart/form-data; boundary=B1\r\nContent-Length: #{body.bytesize}\r\n")
+      plan = Lfi.new.plan(detail, Options.new(allow_unsafe: true)).not_nil!
+      String.new(plan.request).should contain("\r\n\r\ndocs/../docs/a.pdf\r\n--B1--")
+    end
+  end
+
   it "asks for /etc/passwd under aggressive only, and reports it as a read outside the directory" do
     with_store do |store|
       detail = flow(store, "/f?file=a.pdf")

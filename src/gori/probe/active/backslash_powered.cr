@@ -55,6 +55,8 @@ module Gori
         # Appended (URL-encoded, wire-ready, so it decodes to a real backslash server-side).
         SINGLE = "%5C"    # one backslash  →  value\
         DOUBLE = "%5C%5C" # two backslashes →  value\\
+        # SINGLE as the repeat sends it: the same byte to every server, under a URL no cache has seen.
+        SINGLE_AGAIN = "%5c"
 
         # How often the captured request is sent again, uncached, once a parameter shows the asymmetry.
         CONTROLS = 3
@@ -105,7 +107,7 @@ module Gori
           end
           # The controls, then the repeated `\` leg per param, each under a URL of its own.
           CONTROLS.times { followups << uncached(baseline) }
-          slots.size.times { |i| followups << uncached(followups[1 + 2 * i]) }
+          slots.each { |slot| followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: SINGLE_AGAIN)}]) }
           key = InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots)
           Plan.new(baseline, params, key, followups)
         end

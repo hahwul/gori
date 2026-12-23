@@ -65,13 +65,14 @@ module Gori
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
           # LONG first: a throttle that slows every later request then makes the short leg the
           # slower one, which fails the increment instead of passing it.
-          pairs = slots.flat_map do |slot|
-            [TimingOracle::DELAY_LONG, TimingOracle::DELAY_SHORT].map do |seconds|
-              InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(seconds))}])
+          first, again = {false, true}.map do |repeat|
+            slots.flat_map do |slot|
+              [TimingOracle::DELAY_LONG, TimingOracle::DELAY_SHORT].map do |seconds|
+                InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(seconds, repeat))}])
+              end
             end
           end
-          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), pairs,
-            pairs.map { |request| uncached(request) })
+          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), first, again)
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
         end
@@ -95,12 +96,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        def self.payload(seconds : Int32) : String
+        def self.payload(seconds : Int32 | String) : String
           "$(sleep #{seconds}) #';sleep #{seconds};#"
         end
 
-        private def suffix(seconds : Int32) : String
-          URI.encode_www_form(CmdInjectionTimeBased.payload(seconds), space_to_plus: false)
+        private def suffix(seconds : Int32, repeat : Bool) : String
+          URI.encode_www_form(CmdInjectionTimeBased.payload(TimingOracle.digits(seconds, repeat)), space_to_plus: false)
         end
       end
     end

@@ -653,6 +653,16 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
       }
       vulnerable = serve.call("/static")
       probe_run_only("nginx_alias_traversal", flow, vulnerable).map(&.code).should eq(["nginx_alias_traversal"])
+      # `error_page 404` answered with the app shell, or a redirect home.
+      { {"200 OK", "", "<html><div id=root></div></html>"}, {"302 Found", "Location: /\r\n", ""} }.each do |fallback|
+        soft = ProbeSimOrigin.new(->(req : String) {
+          answer = vulnerable.send(req.to_slice)
+          String.new(answer.head).includes?(" 404 ") ? fallback : {"200 OK", "Content-Type: text/css\r\n", "body{color:red}"}
+        })
+        probe_run_only("nginx_alias_traversal", flow, soft).size.should eq(1), fallback[0]
+      end
+      vulnerable = serve.call("/static")
+      probe_run_only("nginx_alias_traversal", flow, vulnerable).size.should eq(1)
       vulnerable.wire.size.should eq(5)
       fixed = serve.call("/static/")
       probe_run_only("nginx_alias_traversal", flow, fixed).should be_empty
@@ -887,6 +897,38 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     end
   end
 
+  # A page for unknown paths that links to the gated page names it, whichever path was asked for.
+  it "does not read a page that links to the gated path as that page" do
+    with_store do |store|
+      page = %(<html><head><title>Acme</title><base href="/app/"></head><body><nav><a href="/app">Home</a>) +
+             %(<a href="/app/orders">Orders</a><a href="/login?next=/app">Sign in</a></nav><h1>Page not found</h1></body></html>)
+      {"401 Unauthorized", "403 Forbidden"}.each do |denied|
+        detail = probe_capture_flow(store, "HTTP/1.1 #{denied}\r\n\r\n", target: "/app", status: denied.to_i(strict: false))
+        [true, false].each do |exact|
+          origin = ProbeSimOrigin.new(->(req : String) {
+            path = req.split(' ')[1]
+            (exact ? path == "/app" : path.starts_with?("/app")) ? {denied, "", "no"} : {"200 OK", "", page}
+          })
+          probe_run_only("path_normalization_bypass", detail, origin).should be_empty
+        end
+      end
+    end
+  end
+
+  # `/orders/5-gori-nx` is order 5 to every parser that reads the leading digits.
+  it "asks for a path that no numeric id answers" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/orders/5", status: 403)
+      origin = ProbeSimOrigin.new(->(req : String) {
+        path = req.split(' ')[1]
+        id = path.lchop("/orders/").to_i?(strict: false)
+        path == "/orders/5" ? {"403 Forbidden", "", "denied"} : id == 5 ? {"200 OK", "", "Order 5: a desk lamp"} : {"404 Not Found", "", "no"}
+      })
+      probe_run_only("path_normalization_bypass", detail, origin).size.should eq(1)
+      origin.wire.any?(&.includes?("/orders/gori-nx-5")).should be_true
+    end
+  end
+
   it "keeps the captured query on the variants and the controls" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin/user?id=7", status: 403)
@@ -998,9 +1040,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       req.should contain("GET / ")
       req.should contain("X-Original-URL: /admin")
       req.should contain("X-Rewrite-URL: /admin")
-      plan.followups.size.should eq(2) # control + a second control (root-stability check)
-      plan.followups.each { |f| String.new(f).should_not contain("X-Original-URL") }
-      String.new(plan.followups[0]).should eq(String.new(plan.followups[1]))
+      # A control, a second one (root-stability check), then the probe and the control again.
+      control, control2, again, control3 = plan.followups.map { |f| String.new(f) }.to_a
+      again.should eq(req)
+      control.should_not contain("X-Original-URL")
+      {control2, control3}.each(&.should(eq(control)))
     end
   end
 
@@ -1009,8 +1053,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       dets = probe.detections_all(plan,
-        [resp.call(200, "ADMINPAGE"), resp.call(404, "nf"), resp.call(404, "nf")], detail)
+        [resp.call(200, "ADMINPAGE"), resp.call(404, "nf"), resp.call(404, "nf"), resp.call(200, "ADMINPAGE"), resp.call(404, "nf")], detail)
       dets.size.should eq(1)
+      # A root with two faces showed one of them twice, then the other.
+      probe.detections_all(plan,
+        [resp.call(200, "ADMINPAGE"), resp.call(200, "HOME"), resp.call(200, "HOME"), resp.call(200, "ADMINPAGE"), resp.call(200, "ADMINPAGE")], detail).should be_empty
       dets.first.code.should eq("url_rewrite_bypass")
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
     end
@@ -1081,6 +1128,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       probe_run_only("url_rewrite_bypass", flow, root.call(timed, nil)).should be_empty
       # A gated page of the root's exact size, behind a root that moves.
       probe_run_only("url_rewrite_bypass", flow, root.call(timed, "Admin console: 14 users")).size.should eq(1)
+      # Two pages of one site: the layout outweighs what is on them.
+      layout = "<nav>#{(1..400).map { |i| "<a href=/c/#{i}>#{text.split(' ')[i % 40]}</a>" }.join}</nav>"
+      steady = root.call(-> { "#{layout}<h1>Welcome</h1>" }, "#{layout}<h1>Users</h1><td>alice</td><td>admin</td>")
+      probe_run_only("url_rewrite_bypass", flow, steady).size.should eq(1)
+      steady.wire.size.should eq(5)
     end
   end
 end

@@ -40,7 +40,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       String.new(plan.followups[1]).should contain("id=42%20AND%20SLEEP%284%29--%20-")    #  AND SLEEP(4)
       String.new(plan.followups[2]).should contain("id=42%20AND%20SLEEP%282%29--%20-")    #  AND SLEEP(2)
       String.new(plan.followups[3]).should contain("id=42%27%20AND%20SLEEP%284%29--%20-") # ' AND SLEEP(4)
-      String.new(plan.followups[5]).should contain("SLEEP%284%29--%20-&__gori_cache_bust=")
+      String.new(plan.followups[5]).should contain("id=42%20AND%20SLEEP%2804%29--%20- ")  # again, spelled anew
     end
   end
 

@@ -25,7 +25,7 @@ module Gori
         SIMHASH_DISTANCE = 3
 
         # `names_buster`: the page prints the cache buster's own name (an API that echoes its query).
-        record Page, status : Int32, simhash : UInt64, shape : Int64, names_buster : Bool = false do
+        record Page, status : Int32, simhash : UInt64, shape : Int64, size : Int32, names_buster : Bool = false do
           def near?(other : Page) : Bool
             status == other.status && Discover::Fingerprint.hamming(simhash, other.simhash) <= SIMHASH_DISTANCE
           end
@@ -40,13 +40,12 @@ module Gori
             near?(other) || same_shape?(other)
           end
 
-          # Not the page, but "no" to a parameter or a signature the server does not know.
+          # Not `page`, and for a reason of its own: the server refused a parameter it does not know,
+          # redirected to the URL without it, or put it in the query and found nothing.
           def refused?(page : Page) : Bool
-            status != page.status && REFUSED.includes?(status)
+            status != page.status || size < page.size // 2
           end
         end
-
-        REFUSED = {400, 403, 404, 422}
 
         # `exact`: both baselines had this shape.
         record Baseline, page : Page, exact : Bool do
@@ -66,8 +65,8 @@ module Gori
           # Whether the captured request still gets this page under URLs no cache has seen. A cache
           # in front of a page that varies by itself hands both baselines one stored copy, so they
           # agree, while every probe, whose URL is new, gets a render of its own. A server that
-          # refuses the added parameter, or prints it, says nothing about that as long as all the
-          # answers are the same.
+          # answers the added parameter itself (`Page#refused?`), or prints it, says nothing about
+          # that as long as all the answers are the same.
           def held?(controls : Array(Page)) : Bool
             first = controls.first? || return false
             return false unless controls.all? { |other| alike?(first, other) }
@@ -81,11 +80,16 @@ module Gori
 
         def self.page(status : Int32, body : Bytes) : Page
           Page.new(status, Discover::Fingerprint.simhash(body, skip_mixed_tokens: false),
-            Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, body, Fuzz::Shape::NO_NEEDLES, Int32::MAX))
+            Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, body, Fuzz::Shape::NO_NEEDLES, Int32::MAX), body.size)
         end
 
-        # The cache buster as a page that prints its own address shows it.
-        BUSTER = Utf8.tolerant(/(?:[?&]|&amp;|&#0?38;|%3F|%26|\\u0026)#{Repeater::FlowRequest::CACHE_BUST_PARAM}(?:=|%3D|&#x3D;|\\u003d)[0-9a-f]{16}/i)
+        # The cache buster as a page that prints its own address shows it: with the separator
+        # behind it when there is one (a canonical link sorts it to the front), else the one before.
+        BUSTER = begin
+          separator = %q((?:&(?:amp;|#0?38;)?|%26|\\u0026))
+          pair = "#{Repeater::FlowRequest::CACHE_BUST_PARAM}(?:=|%3D|&#x3D;|\\\\u003d)[0-9a-f]{16}"
+          Utf8.tolerant(/#{pair}#{separator}|(?:[?]|%3F|#{separator})#{pair}(?!#{separator})/i)
+        end
 
         BUSTER_NAME = Utf8.tolerant(/#{Repeater::FlowRequest::CACHE_BUST_PARAM}/)
 

@@ -52,7 +52,11 @@ module Gori
         # context variants are separate families because the leading `'` that a string context needs
         # breaks a numeric one (and vice versa); a family that lands in the wrong context simply does
         # not delay and is skipped.
-        record Family, label : String, template : String
+        record Family, label : String, template : String do
+          def suffix(seconds : Int32, repeat : Bool) : String
+            template.gsub("{d}", TimingOracle.digits(seconds, repeat))
+          end
+        end
 
         # The full ordered family set. The default posture uses the first `DEFAULT_FAMILIES` (MySQL /
         # MariaDB `SLEEP`, the most common backend); AGGRESSIVE appends PostgreSQL `pg_sleep` and
@@ -105,15 +109,16 @@ module Gori
           # first: a throttle that slows every later request then makes the short leg the slower
           # one, which fails the increment check instead of passing for a delay that scaled with
           # the payload.
-          pairs = slots.flat_map do |slot|
-            families.flat_map do |f|
-              [DELAY_LONG, DELAY_SHORT].map do |seconds|
-                InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(f, seconds))}])
+          first, again = {false, true}.map do |repeat|
+            slots.flat_map do |slot|
+              families.flat_map do |f|
+                [DELAY_LONG, DELAY_SHORT].map do |seconds|
+                  InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: f.suffix(seconds, repeat))}])
+                end
               end
             end
           end
-          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), pairs,
-            pairs.map { |request| uncached(request) })
+          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), first, again)
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = key_string(detail, s.method, s.path, slots, opts)
           Plan.new(baseline, params, key, followups)
@@ -143,11 +148,6 @@ module Gori
         # detections_all with the full set.
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
-        end
-
-        # The wire-ready suffix for one family at `seconds` delay.
-        private def suffix(family : Family, seconds : Int32) : String
-          family.template.gsub("{d}", seconds.to_s)
         end
 
         # The family set for this scan: MySQL by default, all backends under AGGRESSIVE. The default

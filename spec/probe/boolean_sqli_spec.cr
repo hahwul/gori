@@ -343,6 +343,20 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
         "refuses it" => ->(req : String) {
           target.call(req).includes?("__gori_cache_bust") ? {"400 Bad Request", "", "unknown parameter"} : {"200 OK", "", page.call(req)}
         },
+        "fails on it" => ->(req : String) {
+          target.call(req).includes?("__gori_cache_bust") ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", page.call(req)}
+        },
+        "redirects to the URL without it" => ->(req : String) {
+          clean = target.call(req).partition("&__gori_cache_bust")[0]
+          clean == target.call(req) ? {"200 OK", "", page.call(req)} : {"301 Moved Permanently", "Location: #{clean}\r\n", ""}
+        },
+        "filters on it" => ->(req : String) {
+          target.call(req).includes?("__gori_cache_bust") ? {"200 OK", "", "<p>Nothing found.</p>"} : {"200 OK", "", page.call(req)}
+        },
+        "prints the parameters in order" => ->(req : String) {
+          sorted = target.call(req).partition('?')[2].split('&').sort!.join("&amp;")
+          {"200 OK", "", %(<link rel="canonical" href="/users?#{sorted}">#{page.call(req)})}
+        },
         "prints the URL" => ->(req : String) {
           {"200 OK", "", %(<link rel="canonical" href="#{HTML.escape(target.call(req))}">#{page.call(req)})}
         },

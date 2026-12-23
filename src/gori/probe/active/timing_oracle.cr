@@ -41,9 +41,16 @@ module Gori
 
         # The followups after the first baseline: the second one, a (long, short) pair per case, then
         # every pair again, which `stop_after?` keeps back without a candidate.
-        # `again` holds the repeated pairs, spelled so that no cache answers them.
+        # `again` holds the repeated pairs, spelled so that no cache answers them (`digits`).
         def self.followups(baseline : Bytes, pairs : Array(Bytes), again : Array(Bytes)) : Array(Bytes)
           [baseline] + pairs + again
+        end
+
+        # A delay as its payload spells it. The repeat of `4` is `04`: the same delay to every shell
+        # and database, under a URL no cache has seen. An added cache-buster parameter would do that
+        # too, but a server that refuses an unknown parameter then never runs the payload.
+        def self.digits(seconds : Int32, repeat : Bool) : String
+          repeat ? "0#{seconds}" : seconds.to_s
         end
 
         # At two baselines that disagree, after the first pairs when none scaled, and between two

@@ -683,13 +683,13 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["nosql_operator_injection"].should eq(4..17)
     by_id["sqli_time_based"].should eq(6..18)
     # The bypass family each carry a control leg, so none of them is a single request:
-    # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 (the controls go
-    # out only once the probe was served),
+    # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 and the first two
+    # again (each goes out only while the ones before it show another page),
     # path_normalization_bypass 6-7 variants, + up to six controls once a variant is served.
     by_id["forbidden_bypass"].should eq(1..2)
-    by_id["url_rewrite_bypass"].should eq(1..3)
+    by_id["url_rewrite_bypass"].should eq(1..5)
     by_id["forbidden_method_bypass"].should eq(1..9)
-    by_id["jwt_signature_not_verified"].should eq(1..5)
+    by_id["jwt_signature_not_verified"].should eq(1..6)
     by_id["lfi_param_traversal"].should eq(2..6)
     by_id["ssti"].should eq(1..2)
     by_id["cmd_injection"].should eq(1..2)
@@ -886,8 +886,9 @@ describe "Gori::Probe::Active early stops" do
     {"forbidden_method_bypass", 403, "/admin", [ok, denied], 3}, # then the leg on an unknown path
     {"forbidden_method_bypass", 403, "/admin", [ok], 2},         # the gate is open
     {"url_rewrite_bypass", 403, "/admin", [denied], 1},
-    {"url_rewrite_bypass", 403, "/admin", [root], 2}, # the header was ignored
-    {"url_rewrite_bypass", 403, "/admin", [ok, root], 3},
+    {"url_rewrite_bypass", 403, "/admin", [root], 2},         # the header was ignored
+    {"url_rewrite_bypass", 403, "/admin", [ok, root], 4},     # the second probe got the root
+    {"url_rewrite_bypass", 403, "/admin", [ok, root, ok], 3}, # the root moves
     {"ssti", 200, "/s?q=1", [ok], 1},
     {"backslash_powered", 200, "/s?q=1", [ok, denied], 2}, # the two baselines disagree
     {"backslash_powered", 200, "/s?q=1", [ok], 4},

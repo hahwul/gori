@@ -291,6 +291,24 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # The control is a login page on 200, and the page never answers twice word for word.
+  it "tells a login page from a dashboard that varies a little" do
+    with_store do |store|
+      rows = (1..40).map { |i| "<tr><td>#{%w[lamp desk chair pencil notebook][i % 5]} #{%w[red blue green][i % 3]}</td><td>shipped</td></tr>" }.join
+      login = "<form method=post action=/login><label>Email<input name=email></label><label>Password<input type=password></label></form>"
+      n = 0
+      seen = ["just now", "a minute ago", "moments ago"]
+      dashboard = ProbeSimOrigin.new(->(req : String) {
+        token_in(req) ? {"200 OK", "", "<h1>Hello alice</h1><p>Last login #{seen[(n += 1) % 3]}</p><table>#{rows}</table>"} : {"200 OK", "", login}
+      })
+      probe_run_only(ID, bearer_flow(store), dashboard).size.should eq(1)
+      verifying = ProbeSimOrigin.new(->(req : String) {
+        token_in(req) == PROBE_JWT ? {"200 OK", "", "<h1>Hello alice</h1><p>Last login #{seen[(n += 1) % 3]}</p><table>#{rows}</table>"} : {"200 OK", "", login}
+      })
+      probe_run_only(ID, bearer_flow(store), verifying).should be_empty
+    end
+  end
+
   it "judges a short JSON answer that carries a request id and a clock" do
     with_store do |store|
       json = ->(body : String) { %({#{body},"requestId":"#{Random::Secure.urlsafe_base64(12)}","ts":"#{Time.utc.to_rfc3339(fraction_digits: 3)}"}) }

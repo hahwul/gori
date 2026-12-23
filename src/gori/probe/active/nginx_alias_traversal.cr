@@ -152,10 +152,13 @@ module Gori
         end
 
         # The first fold that returned the capture, unless the control did too. No usable control
-        # answer means the match could be a host that serves this to any path.
+        # answer means the match could be a host that serves this to any path. Another page (an app
+        # shell, a redirect home) is as good a refusal as a 404, since the match was byte for byte;
+        # an error is not.
         private def folded_leg(results : Array(Repeater::Result), folds : Int32, base : Bytes) : Int32?
           control = results[folds * 2]?
-          return nil unless control && refused?(control)
+          return nil unless control && Evidence.answered?(control) && probe_status(control) < 500
+          return nil if confirmed?(control, base)
           (0...folds).find { |i| confirmed?(results[i], base) }
         end
 
@@ -166,7 +169,7 @@ module Gori
           (folds...folds * 2).find { |i| nginx_redirect?(results[i]) }
         end
 
-        # A control names nothing that exists, so what clears a match is a 4xx about the path. A
+        # A control names nothing that exists, so what clears a redirect is a 4xx about the path. A
         # catch-all answers 2xx, a slash-appending app 3xx, a limiter or an outage says nothing.
         private def refused?(control : Repeater::Result) : Bool
           Evidence.answered?(control) && (400..499).includes?(probe_status(control))

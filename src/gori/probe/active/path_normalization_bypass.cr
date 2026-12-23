@@ -47,6 +47,13 @@ module Gori
         # the gated resource, so whatever answers it is what the server serves an unknown path.
         SOFT_404_SUFFIX = "-gori-nx"
 
+        # `path` with that marker in its last segment. In front of a number: `/orders/5-gori-nx` is
+        # order 5 to every handler that reads the digits and stops (Rails, `intval`, `parseInt`).
+        def self.unknown_path(path : String) : String
+          at = (path.rindex('/') || -1) + 1
+          path[at]?.try(&.ascii_number?) ? "#{path[0...at]}gori-nx-#{path[at..]}" : "#{path}#{SOFT_404_SUFFIX}"
+        end
+
         # The tricks that change how the path BEGINS. A gate on a prefix (`/api/*`) no longer matches
         # them, so a catch-all page answers `/./api/users` while `/api/users-gori-nx` is still
         # denied and cannot show it. Each gets a soft-404 control of its own, the same trick on the
@@ -71,7 +78,7 @@ module Gori
           # `params` keeps indexing results 0..n-1 and the control lands at results[params.size].
           requests << at.call(path)
           # The soft-404 control rides after it, at results[params.size + 1].
-          unknown = "#{path}#{SOFT_404_SUFFIX}"
+          unknown = PathNormalizationBypass.unknown_path(path)
           requests << at.call(unknown)
           # Then one per PREFIX_TRICKS, in that order, from results[params.size + 2].
           variants(unknown, false).each do |(label, np)|
@@ -185,14 +192,17 @@ module Gori
         end
 
         # The page without the path it was asked for, as sent and as the server decoded it: a
-        # not-found page prints it, so on a short one no two requests would get the same page.
+        # not-found page prints it, so on a short one no two requests would get the same page. The
+        # gated path goes from every page, since a catch-all may link to it (`/app/main.js`), and only
+        # some of the tricks decode to it.
         private def fingerprint(plan : Plan, results : Array(Repeater::Result), index : Int32) : Differential::Page
           result = results[index]
           body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
           request = index == 0 ? plan.request : plan.followups[index - 1]
-          _, target, _ = Proxy::Codec::Http1.parse_request_line(request)
-          path = path_only(target)
-          {path, URI.decode(path)}.each { |p| body = body.gsub(p, "").gsub(p.gsub("/", "\\/"), "") }
+          own, gated = {request, plan.followups[plan.params.size - 1]}.map do |r|
+            path_only(Proxy::Codec::Http1.parse_request_line(r)[1])
+          end
+          {own, URI.decode(own), gated}.each { |p| body = body.gsub(p, "").gsub(p.gsub("/", "\\/"), "") }
           Differential.page(probe_status(result), body.to_slice)
         end
 

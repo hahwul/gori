@@ -102,6 +102,26 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
     end
   end
 
+  # The method is allowed by its exact name, and the REST handler behind it answers with no body.
+  it "counts a 204 as served when an unknown path is refused" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/users/5", status: 403,
+        method: "DELETE", content_type: nil)
+      origin = ProbeSimOrigin.new(->(req : String) {
+        method, path, _ = req.split(' ', 3)
+        if method.in?("DELETE", "PUT", "POST")
+          {"403 Forbidden", "", "denied"}
+        else
+          # Reads the leading digits of the id.
+          path.lchop("/users/").to_i?(strict: false) == 5 ? {"204 No Content", "", ""} : {"404 Not Found", "", "no such user"}
+        end
+      })
+      hit = probe_run_only("forbidden_method_bypass", denied, origin, opts: unsafe)
+      hit.map(&.evidence).should eq(["403 → 2xx via case; control still denied"])
+    end
+  end
+
   # A PHP `switch` on the method without a default, and an app that serves its shell for any
   # method it does not know.
   it "does not fire on an empty 2xx, or on the page an unknown path gets" do
@@ -112,8 +132,9 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
           req.starts_with?("GET ") ? {"401 Unauthorized", "", "denied"} : {status, "", body}
         })
         probe_run_only("forbidden_method_bypass", denied, origin).should be_empty
-        origin.wire.size.should eq(body.empty? ? 1 : 3)
-        origin.wire.last.should start_with("gET /admin-gori-nx?id=7 ") unless body.empty?
+        served = !body.empty? || status.starts_with?("204")
+        origin.wire.size.should eq(served ? 3 : 1)
+        origin.wire.last.should start_with("gET /admin-gori-nx?id=7 ") if served
       end
     end
   end

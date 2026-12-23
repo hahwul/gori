@@ -178,16 +178,21 @@ module Gori
           {"#{lead}#{dir}/..#{tail}", "#{lead}#{dir}/%2e%2e#{tail}", "#{lead}#{dir}/zzznope#{tail}", "#{lead}#{dir}/zzzgone#{tail}"}
         end
 
-        # The value behind `prefix`. JSON takes no raw prefix (`InsertionPoints::Change`), so there
-        # the whole value is replaced by its decoded text.
+        # A JSON string or a multipart part, which no server percent-decodes: `%2e%2e` stays as it is
+        # spelled, so the whole value is replaced by its text.
+        private def verbatim?(slot : InsertionPoints::Slot) : Bool
+          slot.loc.json? || slot.loc.multipart?
+        end
+
+        # The value behind `prefix`.
         private def with_prefix(detail : Store::FlowDetail, slot : InsertionPoints::Slot, prefix : String) : Bytes
-          change = slot.loc.json? ? InsertionPoints::Change.new(replace: prefix + slot.value) : InsertionPoints::Change.new(prefix: prefix)
+          change = verbatim?(slot) ? InsertionPoints::Change.new(replace: prefix + slot.value) : InsertionPoints::Change.new(prefix: prefix)
           InsertionPoints.build(detail, [{slot, change}])
         end
 
         # `path` in place of the value, wire-ready as spelled.
         private def replaced(detail : Store::FlowDetail, slot : InsertionPoints::Slot, path : String) : Bytes
-          return InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(replace: path)}]) if slot.loc.json?
+          return InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(replace: path)}]) if verbatim?(slot)
           InsertionPoints.build(detail, [{slot.copy_with(raw_value: ""), InsertionPoints::Change.new(prefix: path)}])
         end
 
@@ -282,14 +287,15 @@ module Gori
         # `legs` = [control, control2, captured value, captured value uncached]. Both controls got one
         # refusal, and the captured value still returns `capture`. A catch-all that serves the
         # capture for a control (a nonexistent subdir) has no traversal signal: the fold match would
-        # fire on everything. A server that refuses the cache buster itself is not held to it.
+        # fire on everything. A server that refuses the cache buster itself is not held to it, nor is
+        # one that got one status for it and another for the captured request.
         private def confirmed?(legs : Array(Repeater::Result), capture : {Int32?, Int64?}, needles : Array(Bytes)) : Bool
           controls = [legs[0]?, legs[1]?].map { |r| r && refusal(r, needles) }
           return false if controls.any? { |answer| answer.nil? || answer == capture } || controls.uniq.size > 1
           live, uncached = legs[2]?, legs[3]?
           return false unless live && uncached && Evidence.complete?(live) && page(live, needles) == capture
-          return true if Differential::REFUSED.includes?(probe_status(uncached))
-          Evidence.complete?(uncached) && page(uncached, needles) == capture
+          return false unless Evidence.answered?(uncached)
+          probe_status(uncached) != capture[0] || page(uncached, needles) == capture
         end
 
         # A control's answer as {status, shape}, or nil when it is no answer about the file.
