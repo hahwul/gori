@@ -42,10 +42,18 @@ module Gori
       # then confines the result (werkzeug `safe_join`, Go `http.Dir`) is reported, since the rule
       # proves `..` was folded, not that the read escaped.
       # Known misses: a control that differs from the capture only in numbers under the same
-      # status suppresses the finding; and a handler that opens BASE + value on a real filesystem
-      # answers `x/../doc` with ENOENT, because the kernel looks `x` up before applying `..`.
+      # status suppresses the finding; and on a real filesystem `x/../doc` answers ENOENT, because
+      # the kernel looks `x` up before applying `..`. So the fold goes through the value's OWN
+      # first directory when it has one (`docs/a.pdf` -> `docs/../docs/a.pdf`), which exists. A
+      # bare file name has no such directory: only the AGGRESSIVE legs below can test that on a
+      # real filesystem, and `limits` says so.
       #
-      # Non-intrusive: it re-reads a file the browser already fetched (no `/etc/passwd`). Gated hard:
+      # AGGRESSIVE adds three reads of /etc/passwd in place of the value: eight literal `../`, the
+      # same percent-encoded, and the absolute path (a handler that JOINS paths drops its base
+      # for one). They are judged on the file's own first line, not on a comparison, so a hit
+      # proves the read left its directory.
+      #
+      # Non-intrusive: it re-reads a file the browser already fetched (`/etc/passwd` under AGGRESSIVE only). Gated hard:
       #   * GET by default (the confirmation compares BODIES → HEAD out); Options#allow_unsafe widens
       #     to other body-bearing methods for a deliberate manual/AGGRESSIVE run.
       #   * 2xx captured status with a non-empty body — there must be a real served resource + baseline.
@@ -56,6 +64,18 @@ module Gori
         FOLD     = "x/../"      # value -> x/../value          (literal ..)
         ENC_FOLD = "x/%2e%2e/"  # value -> x/%2e%2e/value      (encoded .. — defeats a literal-".." filter)
         CONTROL  = "x/zzznope/" # value -> x/zzznope/value     (a real subdir that cannot normalize back)
+
+        # The AGGRESSIVE legs, by the wording their evidence uses. Each replaces the value.
+        PASSWD_LEGS = [
+          {"../ x8", "../" * 8 + "etc/passwd"},
+          {"encoded ../ x8", "%2e%2e%2f" * 8 + "etc%2fpasswd"},
+          {"absolute path", "/etc/passwd"},
+        ]
+        # results = [fold, enc-fold, control, one per PASSWD_LEGS entry].
+        PASSWD_START = 3
+        PASSWD_LINE  = /^root:[^:\r\n]{0,128}:0:0:/m
+        # A directory name safe to repeat in any location's encoding.
+        PLAIN_SEGMENT = /\A[A-Za-z0-9._~-]+\z/
 
         # Param names that conventionally carry a filesystem path/filename — and little else.
         # `name`, `url`, `view`, `page`, and `load` were dropped: `?name=John`, `?view=grid`, and
@@ -75,29 +95,72 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("lfi_param_traversal", "Parameter path traversal",
-            "Re-fetches a file parameter through a folded `..` (file=x/../doc) and flags the same content coming back.",
+            "Re-fetches a file parameter through a folded `..` (file=docs/../docs/a.pdf) and flags the same content coming back.",
             Category::ACTIVE)
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          3..3 # fold + encoded-fold + control
+          3..3 # fold + encoded-fold + control; AGGRESSIVE adds PASSWD_LEGS (the default posture is reported)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s, slot = gate(detail, opts) || return nil
-          InsertionPoints.dedup_key("lfi_param_traversal", detail, s.method, s.path, [slot])
+          key_string(detail, s, slot, opts)
+        end
+
+        # `|dir` for a value with a directory of its own: that fold tests what a bare file name
+        # cannot, so an earlier `?file=a.pdf` must not stand for a later `?file=docs/a.pdf`.
+        # `|aggr` as the sibling rules mark it: the backfill after a switch to AGGRESSIVE must
+        # not skip a surface whose passwd legs never ran.
+        private def key_string(detail : Store::FlowDetail, s : InsertionPoints::Surface,
+                               slot : InsertionPoints::Slot, opts : Options) : String
+          "#{InsertionPoints.dedup_key("lfi_param_traversal", detail, s.method, s.path, [slot])}" \
+          "#{folds(slot)[0] == FOLD ? "" : "|dir"}#{opts.aggressive ? "|aggr" : ""}"
+        end
+
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          return nil if opts.aggressive
+          _, slot = gate(detail, opts) || return nil
+          return nil unless folds(slot)[0] == FOLD
+          "a bare file name gives no directory to climb out of on a real filesystem; aggressive also asks for /etc/passwd"
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slot = gate(detail, opts) || return nil
-          fold = InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: FOLD)}])
-          followups = [
-            InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: ENC_FOLD)}]),
-            InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: CONTROL)}]),
-          ]
-          key = InsertionPoints.dedup_key("lfi_param_traversal", detail, s.method, s.path, [slot])
+          fold, enc_fold, control = folds(slot)
+          primary = with_prefix(detail, slot, fold)
+          followups = [with_prefix(detail, slot, enc_fold), with_prefix(detail, slot, control)]
+          PASSWD_LEGS.each { |(_, path)| followups << replaced(detail, slot, path) } if opts.aggressive
+          key = key_string(detail, s, slot, opts)
           # `canary` carries the captured raw value: detections_all masks it and the sent variants.
-          Plan.new(fold, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
+          Plan.new(primary, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
+        end
+
+        # The two folded prefixes for `slot` and their control: through the value's own first
+        # directory when it has a plain one, else through a made-up `x`. `/var/www/a` keeps its
+        # leading slash. All three share that first segment, so a router that picks its content by
+        # it (`?page=en/home`) answers the control like the fold and is not reported.
+        private def folds(slot : InsertionPoints::Slot) : {String, String, String}
+          value = slot.value.scrub
+          lead = value.starts_with?('/') ? "/" : ""
+          dir, slash, _ = value.lchop('/').partition('/')
+          return {FOLD, ENC_FOLD, CONTROL} if slash.empty? || !PLAIN_SEGMENT.matches?(dir) || dir == "."
+          # An absolute value brings its own separator after the `..`.
+          tail = lead.empty? ? "/" : ""
+          {"#{lead}#{dir}/..#{tail}", "#{lead}#{dir}/%2e%2e#{tail}", "#{lead}#{dir}/zzznope#{tail}"}
+        end
+
+        # The value behind `prefix`. JSON takes no raw prefix (`InsertionPoints::Change`), so there
+        # the whole value is replaced by its decoded text.
+        private def with_prefix(detail : Store::FlowDetail, slot : InsertionPoints::Slot, prefix : String) : Bytes
+          change = slot.loc.json? ? InsertionPoints::Change.new(replace: prefix + slot.value) : InsertionPoints::Change.new(prefix: prefix)
+          InsertionPoints.build(detail, [{slot, change}])
+        end
+
+        # `path` in place of the value, wire-ready as spelled.
+        private def replaced(detail : Store::FlowDetail, slot : InsertionPoints::Slot, path : String) : Bytes
+          return InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(replace: path)}]) if slot.loc.json?
+          InsertionPoints.build(detail, [{slot.copy_with(raw_value: ""), InsertionPoints::Change.new(prefix: path)}])
         end
 
         # The differential: flag High iff a folded variant (literal or encoded `..`) returned the
@@ -106,7 +169,23 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = decoded_body(detail.response_head, detail.response_body)
           return [] of Detection if base_body.nil? || base_body.empty?
-          needles = needles(plan.params.first?.try(&.canary) || "")
+          name = plan.params.first?.try(&.name) || "?"
+          passwd_detection(results, base_body, name, detail).try { |d| return [d] }
+          fold_detections(results, base_body, needles(plan.params.first?.try(&.canary) || ""), name, detail)
+        rescue
+          [] of Detection
+        end
+
+        private def passwd_detection(results : Array(Repeater::Result), base_body : Bytes, name : String,
+                                     detail : Store::FlowDetail) : Detection?
+          return nil unless i = passwd_leg(results, base_body)
+          Detection.new("lfi_param_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
+            "Parameter path traversal (read /etc/passwd)", Store::Severity::Critical,
+            "param `#{name}`: #{PASSWD_LEGS[i][0]} returned /etc/passwd"[0, 120], detail.row.id, leg: PASSWD_START + i)
+        end
+
+        private def fold_detections(results : Array(Repeater::Result), base_body : Bytes, needles : Array(Bytes),
+                                    name : String, detail : Store::FlowDetail) : Array(Detection)
           base = shape(base_body, needles) || return [] of Detection
           control = results[2]?
           return [] of Detection unless control && control.ok?
@@ -115,30 +194,44 @@ module Gori
           if probe_status(control) == detail.row.status
             return [] of Detection if shape(decoded_body(control.head, control.body), needles) == base
           end
-          hit = matching_fold(results, base, needles) || return [] of Detection
+          leg = matching_fold(results, base, needles) || return [] of Detection
+          hit = leg == 0 ? "literal" : "encoded"
 
-          name = plan.params.first?.try(&.name) || "?"
           [Detection.new("lfi_param_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
             "Parameter path traversal (file read via folded `..`)", Store::Severity::High,
             "param `#{name}`: folded `..` (#{hit}) returned the same content; control differs"[0, 120],
-            detail.row.id)]
-        rescue
-          [] of Detection
+            detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
         end
 
-        # The label of the first folded variant (literal or encoded `..`) whose 2xx response
+        # The index of the first folded variant (literal or encoded `..`) whose 2xx response
         # matches the captured baseline's shape, or nil if neither did.
-        private def matching_fold(results : Array(Repeater::Result), base : Int64, needles : Array(Bytes)) : String?
-          [{results[0]?, FOLD}, {results[1]?, ENC_FOLD}].each do |(r, label)|
-            next unless r && r.ok?
-            next unless (200..299).includes?(probe_status(r))
-            return label if shape(decoded_body(r.head, r.body), needles) == base
+        private def matching_fold(results : Array(Repeater::Result), base : Int64, needles : Array(Bytes)) : Int32?
+          (0..1).find do |i|
+            r = results[i]?
+            next false unless r && r.ok?
+            next false unless (200..299).includes?(probe_status(r))
+            shape(decoded_body(r.head, r.body), needles) == base
           end
-          nil
+        end
+
+        # The first `PASSWD_LEGS` entry answered with a passwd file, or nil. Not on an endpoint
+        # whose captured page already shows that line (a tutorial, a log viewer).
+        private def passwd_leg(results : Array(Repeater::Result), base_body : Bytes) : Int32?
+          return nil if results.size <= PASSWD_START || passwd?(base_body)
+          PASSWD_LEGS.each_index.find do |i|
+            r = results[PASSWD_START + i]?
+            next false unless r && r.ok?
+            body = decoded_body(r.head, r.body)
+            !body.nil? && passwd?(body)
+          end
+        end
+
+        private def passwd?(body : Bytes) : Bool
+          PASSWD_LINE.matches?(String.new(body).scrub)
         end
 
         # The body's shape alone, over all of it: status and head are held fixed, since only
@@ -153,7 +246,8 @@ module Gori
         # contains, so the left-to-right scan masks it as one span.
         private def needles(raw : String) : Array(Bytes)
           values = [raw, decode(raw)]
-          list = [FOLD, ENC_FOLD, CONTROL, ""].flat_map { |pre| values.map { |v| pre + v } }
+          own = decode(raw).scrub.lchop('/').partition('/')[0]
+          list = [FOLD, ENC_FOLD, CONTROL, "#{own}/../", "#{own}/%2e%2e/", "/#{own}/..", "/#{own}/%2e%2e", ""].flat_map { |pre| values.map { |v| pre + v } }
           list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
         end
 

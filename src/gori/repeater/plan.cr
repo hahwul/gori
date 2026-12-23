@@ -490,6 +490,15 @@ module Gori::Repeater
       wire
     end
 
+    # The request a one-shot send saves as a Repeater session, given its `wire_bytes`. With a
+    # session slot active that is the WIRE: the overlay (and the slot's own `$BIND` table) chose
+    # who the send was, and `bytes` still names the captured identity, so the row would hold one
+    # user's cookie beside another user's response. With none active it stays `bytes`, whose
+    # `$BIND.*` references a later resend resolves afresh.
+    def replay_request(wire : Bytes) : Bytes
+      Env.active_slot_name ? wire : bytes
+    end
+
     # Send bytes already taken from `wire_bytes`. Field-native ignores them, for the reason
     # `wire_bytes` states. `admitted`: the caller took the budget slot first (`admit`).
     def send_wire(wire : Bytes, cancel : Proc(Bool)? = nil, admitted : Bool = false) : Result

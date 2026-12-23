@@ -83,16 +83,19 @@ module Gori
           control_fp = fingerprint(control)
           return [] of Detection unless rejected?(control_fp, base)
           hits = [] of String
+          leg = nil.as(Int32?)
           {3 => "corrupted signature", 4 => "alg=none"}.each do |i, label|
             r = results[i]?
-            hits << label if r && Evidence.complete?(r) && same?(fingerprint(r), base)
+            next unless r && Evidence.complete?(r) && same?(fingerprint(r), base)
+            hits << label
+            leg ||= i
           end
           return [] of Detection if hits.empty?
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
             "#{where}: #{hits.join(" and ")} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
-            detail.row.id)]
+            detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end

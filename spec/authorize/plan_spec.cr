@@ -228,6 +228,20 @@ describe Gori::Authorize::Plan do
       end
     end
 
+    # Saved slots took the first one as baseline without a word, so `bob` and `anonymous` were
+    # compared with each other and an endpoint that served bob ALICE's order read `enforced`.
+    it "compares saved slots with the request as captured when none is the baseline" do
+      with_store do |store|
+        id = seed(store)
+        slots = Gori::SessionSlots.load(store)
+        slots.add(Gori::SessionSlot.new("bob", set_headers: [{"Cookie", "session=BOB"}])).should be_true
+        slots.add(Gori::SessionSlot.new("anon", remove_headers: ["Cookie"])).should be_true
+        plan = Plan.build(PlanOptions.new(store, flow_ids: [id]), ungated_outbound)
+        plan.identities.map(&.name).should eq(["as-captured", "bob", "anon"])
+        plan.identities.select(&.baseline?).map(&.name).should eq(["as-captured"])
+      end
+    end
+
     it "keeps the operator's own baseline when the JSON flags one" do
       with_store do |store|
         id = seed(store)

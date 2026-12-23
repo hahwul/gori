@@ -1,0 +1,89 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private alias Lfi = Gori::Probe::Active::LfiParamTraversal
+private alias Options = Gori::Probe::Active::Options
+
+private TEXT   = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+private PASSWD = "##\n# User Database\n##\nnobody:*:-2:-2::/var/empty:/usr/bin/false\nroot:*:0:0:System:/var/root:/bin/sh\n"
+
+private def flow(store, target : String, body = "the manual", **kw)
+  probe_capture_flow(store, TEXT, **kw, target: target, content_type: "text/plain", body: body)
+end
+
+private def reply(status : Int32, body : String) : Gori::Repeater::Result
+  Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
+end
+
+private def lines(plan) : Array(String)
+  ([plan.request] + plan.followups).map { |b| String.new(b).lines.first.split(' ')[1] }
+end
+
+describe Lfi do
+  # `open(BASE + "x/../docs/a.pdf")` is ENOENT on a real filesystem: `x` has to exist.
+  it "folds through the value's own first directory, which exists" do
+    with_store do |store|
+      rule = Lfi.new
+      lines(rule.plan(flow(store, "/f?file=docs/a.pdf")).not_nil!).should eq(
+        ["/f?file=docs/../docs/a.pdf", "/f?file=docs/%2e%2e/docs/a.pdf", "/f?file=docs/zzznope/docs/a.pdf"])
+      lines(rule.plan(flow(store, "/f?file=/srv/www/a.pdf")).not_nil!).first(2).should eq(
+        ["/f?file=/srv/../srv/www/a.pdf", "/f?file=/srv/%2e%2e/srv/www/a.pdf"])
+      lines(rule.plan(flow(store, "/f?file=a.pdf")).not_nil!)[0].should eq("/f?file=x/../a.pdf")
+    end
+  end
+
+  it "does not let a bare file name stand for a value with a directory" do
+    with_store do |store|
+      bare, dir = flow(store, "/f?file=a.pdf"), flow(store, "/f?file=docs/a.pdf")
+      rule = Lfi.new
+      rule.dedup_key(bare).should_not eq(rule.dedup_key(dir))
+      {bare, dir}.each { |d| rule.dedup_key(d).should eq(rule.plan(d).not_nil!.dedup_key) }
+      rule.limits(bare, Options::DEFAULT).not_nil!.should contain("/etc/passwd")
+      rule.limits(dir, Options::DEFAULT).should be_nil
+    end
+  end
+
+  it "folds a JSON value too, by replacing it" do
+    with_store do |store|
+      body = %({"file":"docs/a.pdf"})
+      detail = flow(store, "/f", method: "POST", req_body: body,
+        req_headers: "Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n")
+      plan = Lfi.new.plan(detail, Options.new(allow_unsafe: true)).not_nil!
+      sent = String.new(plan.request).partition("\r\n\r\n")[2]
+      JSON.parse(sent)["file"].as_s.should eq("docs/../docs/a.pdf")
+    end
+  end
+
+  it "asks for /etc/passwd under aggressive only, and reports it as a read outside the directory" do
+    with_store do |store|
+      detail = flow(store, "/f?file=a.pdf")
+      rule = Lfi.new
+      lines(rule.plan(detail).not_nil!).any?(&.includes?("passwd")).should be_false
+      plan = rule.plan(detail, Options.new(allow_unsafe: true, aggressive: true)).not_nil!
+      sent = lines(plan)
+      sent[3].should eq("/f?file=#{"../" * 8}etc/passwd")
+      sent[5].should eq("/f?file=/etc/passwd")
+      miss = reply(404, "no such file")
+      det = rule.detections_all(plan, [miss, miss, miss, miss, miss, reply(200, PASSWD)], detail)
+      det.map(&.severity).should eq([Gori::Store::Severity::Critical])
+      det[0].leg.should eq(5)
+      det[0].evidence.not_nil!.should contain("absolute path")
+      rule.detections_all(plan, [miss] * 6, detail).should be_empty
+      # A page that already shows such a line proves nothing by showing it again.
+      shown = flow(store, "/g?file=a.pdf", PASSWD)
+      rule.detections_all(plan, [miss, miss, miss, reply(200, PASSWD), miss, miss], shown).should be_empty
+    end
+  end
+
+  # `?page=en/home` picked by its first segment never touches a path. The control shares that
+  # segment, so it gets the same page and nothing is reported.
+  it "does not report a router that reads only the first segment" do
+    with_store do |store|
+      detail = flow(store, "/p?page=en/home", "welcome")
+      rule = Lfi.new
+      plan = rule.plan(detail).not_nil!
+      results = lines(plan).map { |line| line.partition("page=")[2].starts_with?("en/") ? reply(200, "welcome") : reply(404, "no") }
+      rule.detections_all(plan, results, detail).should be_empty
+    end
+  end
+end

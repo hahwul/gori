@@ -102,7 +102,7 @@ module Gori::Tui
       loaded = @identities_loaded
       return loaded if loaded
       stored = @host.session.slots.slots
-      list = stored.empty? ? AuthorizeView.default_identities : stored
+      list = stored.empty? ? AuthorizeView.default_identities : Gori::SessionSlot.with_captured_baseline(stored)
       @view.identities = list
       @identities_loaded = list
       # The PERSISTED names, not `list`: with an empty row `list` is the built-in pair, which
@@ -203,11 +203,10 @@ module Gori::Tui
       # as given — only the per-slot edits go through `with_one_baseline`.
       added = added.map(&.with_baseline(false)) if kept.any?(&.baseline?)
       merged = kept + added
-      # A peer's delete can take the baseline with it, and a set judged against no baseline is
-      # a run with no verdict. Promote the first survivor — the rule
-      # `AuthorizeIdentitiesOverlay#delete_selected` already applies to the card's own delete.
-      merged[0] = merged[0].with_baseline(true) if !merged.empty? && merged.none?(&.baseline?)
-      merged
+      # A peer's delete can take the baseline with it. The as-captured request anchors the set
+      # then, as it does for a stored set that names none — never the first survivor, which
+      # would then be judged against nobody.
+      merged.empty? ? merged : Gori::SessionSlot.with_captured_baseline(merged)
     end
 
     # Editing while a batch is in flight would change the set the running requests are being
@@ -970,10 +969,10 @@ module Gori::Tui
 
     def render_body(screen : Screen, rect : Rect, focus : Symbol) : Nil
       # Until a run or the card loads (and caches) the set, the header still names the live
-      # one: the view's built-in pair is only right on a project with no session slots.
+      # one, with the baseline a run would add: the view's built-in pair is only right on a project with no session slots.
       unless @identities_loaded
         stored = @host.session.slots.slots
-        @view.identities = stored.empty? ? AuthorizeView.default_identities : stored
+        @view.identities = stored.empty? ? AuthorizeView.default_identities : Gori::SessionSlot.with_captured_baseline(stored)
       end
       focused = focus == :body
       BodyChrome.framed(screen, rect, focused) do |inner|

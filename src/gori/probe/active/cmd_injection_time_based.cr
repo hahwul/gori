@@ -56,6 +56,10 @@ module Gori
           InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE)
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
@@ -76,13 +80,16 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           t0 = TimingOracle.stable_baseline(results) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            hits << "param `#{param.name}`" if TimingOracle.confirms?(t0, results[2 + i * 2]?, results[3 + i * 2]?)
+            next unless TimingOracle.confirms?(t0, results[2 + i * 2]?, results[3 + i * 2]?)
+            hits << "param `#{param.name}`"
+            leg ||= 2 + i * 2
           end
           return [] of Detection if hits.empty?
           [Detection.new("cmd_injection_time_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Time-based blind OS command injection (response delay scales with injected sleep)",
-            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id)]
+            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end

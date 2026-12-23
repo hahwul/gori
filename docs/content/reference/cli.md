@@ -920,7 +920,7 @@ gori run session refresh admin
 | ------ | --------- |
 | `list` (default) | `--show-values` (print header values instead of `[REDACTED]`), `--format text\|json` |
 | `show <name>` | `--show-values`, `--format text\|json` |
-| `add` | `--name`, `--set 'Name: value'` (repeatable), `--remove NAME` (repeatable), `--rule NAME` (repeatable), `--baseline` / `--no-baseline` (clear the flag; the first slot then inherits it), `--refresh ID,ID` (the Repeater sessions that re-authenticate the slot, in order), `--refresh-before off\|jwt-exp\|ttl=10m` |
+| `add` | `--name`, `--set 'Name: value'` (repeatable), `--remove NAME` (repeatable), `--rule NAME` (repeatable), `--baseline` / `--no-baseline` (clear the flag; runs then compare with the request as captured), `--refresh ID,ID` (the Repeater sessions that re-authenticate the slot, in order), `--refresh-before off\|jwt-exp\|ttl=10m` |
 | `from-flow <flow-id>` | `--name` (required), `--baseline`, `--show-values`. Build the overlay from a captured login exchange instead of typing it |
 | `from-request <flow-id>` | `--name` (required), `--copy-header NAME` (repeatable; at least one), `--baseline`, `--show-values`. Copy selected headers from a captured request |
 | `edit <name>` | The same flags, plus `--clear-set` / `--clear-remove` / `--clear-rules` / `--clear-refresh`. A collection flag REPLACES that whole collection; one you omit is left alone |

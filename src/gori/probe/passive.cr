@@ -139,7 +139,7 @@ module Gori
                        *, disabled : Set(String) = NO_DISABLED,
                        custom : Array(CustomRule) = NO_CUSTOM,
                        planted : Planted::Lookup? = nil) : Array(Detection)
-        return [] of Detection if detail.row.short_circuited?
+        return [] of Detection if detail.row.short_circuited? || detail.row.probe_proof?
         ctx = Context.new(detail, ws_messages, planted)
         acc = [] of Detection
         # Per-RULE containment, matching `Active.analyze`. Without it one rule raising on a

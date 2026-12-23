@@ -101,7 +101,7 @@ module Gori
           via = leg == 0 ? "" : " (scheme-relative)"
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
             "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{PROBE_HOST}#{via}"[0, 120], detail.row.id)]
+            "param `#{name}` redirected to #{PROBE_HOST}#{via}"[0, 120], detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)

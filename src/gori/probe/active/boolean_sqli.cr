@@ -74,6 +74,9 @@ module Gori
         # Statuses a limiter or an overloaded gateway answers with.
         TRANSIENT_STATUSES = {408, 429, 503, 504}
 
+        # A value that sits in SQL unquoted, where only `NUMERIC_CTX` lands (see `limits`).
+        NUMERIC_VALUE = /\A-?\d+(?:\.\d+)?\z/
+
         # A TRUE/FALSE breakout pair, URL-encoded (wire-ready) so `InsertionPoints::Change#suffix`
         # splices it onto the param's raw value with no re-encode (the RAW strategy). The two legs
         # differ ONLY in the trailing digit (`1` vs `2`), so a reflected pair moves the body by a
@@ -118,6 +121,13 @@ module Gori
           key_string(detail, s.method, s.path, slots, opts)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          _, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          numeric = !opts.aggressive && slots.any? { |s| NUMERIC_VALUE.matches?(s.value.scrub) }
+          context = "a numeric value was tested as a quoted string only; aggressive adds the numeric form" if numeric
+          [param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE), context].compact.join("; ").presence
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           breakouts = breakouts(opts)
@@ -148,13 +158,16 @@ module Gori
           base = stable_baseline(results) || return [] of Detection
           per = legs_per_param(plan) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            hits << "param `#{param.name}`" if oracle?(results, 2 + i * per, per, base)
+            at = oracle_leg(results, 2 + i * per, per, base) || next
+            hits << "param `#{param.name}`"
+            leg ||= at
           end
           return [] of Detection if hits.empty?
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Boolean-based blind SQL injection (true/false differential)", Store::Severity::Critical,
-            hits.join(", ")[0, 120], detail.row.id)]
+            hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end
@@ -166,12 +179,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # Whether the param whose (false, true) leg pairs occupy `results[start, per]` shows the
-        # boolean oracle in ANY of its breakouts: a leg pair where TRUE matches the baseline `base`
+        # The index of the FALSE leg that shows the boolean oracle for the param whose (false, true)
+        # pairs occupy `results[start, per]`, in ANY of its breakouts, or nil: a leg pair where TRUE matches the baseline `base`
         # and FALSE does not. A failed/truncated leg makes that breakout's comparison unreliable, so
         # it is skipped, not read.
-        private def oracle?(results : Array(Repeater::Result), start : Int32, per : Int32,
-                            base : {Int32, UInt64}) : Bool
+        private def oracle_leg(results : Array(Repeater::Result), start : Int32, per : Int32,
+                               base : {Int32, UInt64}) : Int32?
           j = 0
           while j < per
             falsy = results[start + j]?
@@ -179,9 +192,9 @@ module Gori
             j += 2
             next unless truthy && falsy && Evidence.complete?(truthy) && Evidence.complete?(falsy)
             next if TRANSIENT_STATUSES.includes?(probe_status(falsy))
-            return true if same?(fingerprint(truthy), base) && !same?(fingerprint(falsy), base)
+            return start + j - 2 if same?(fingerprint(truthy), base) && !same?(fingerprint(falsy), base)
           end
-          false
+          nil
         end
 
         # The baseline fingerprint, but only when the endpoint reproduced it on a SECOND identical
