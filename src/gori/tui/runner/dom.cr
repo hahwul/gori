@@ -49,7 +49,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "no DOM events to clear"
       return
     end
-    confirm("Clear DOM events", "Delete #{Gori.plural(count, "DOM event")} of this project? This can't be undone.",
+    confirm("CLEAR DOM EVENTS", "Delete #{Gori.plural(count, "DOM event")} of this project? This can't be undone.",
       confirm_label: "clear") do
       ok = @session.store.clear_dom_events
       dom_controller.reload
