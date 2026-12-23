@@ -2216,6 +2216,26 @@ module Gori
       end
     end
 
+    # `text` written so that the passes `owns` names put exactly `text` on the wire: a captured
+    # value copied into a field the operator types in. Unlike `escape_names` this takes no name
+    # list, and an escape the capture itself holds (`$$ENV.X`, a bare `$$`) survives as well.
+    def self.escape_all(text : String, owns : Owns = Owns::All, prefix : String = Settings.env_prefix,
+                        syntax : Syntax = Settings.env_syntax) : String
+      return text unless may_contain_tokens?(text, owns, prefix, syntax)
+      return text.gsub(prefix, prefix + prefix) if syntax.bare?
+      bytes = text.to_slice
+      plen = prefix.bytesize
+      String.build(bytes.size + plen) do |io|
+        i = 0
+        while i < bytes.size
+          sigil = prefix_at?(bytes, prefix, i)
+          io << prefix if sigil && (ref = read_ref(bytes, i + plen, bytes.size)) && owns.includes?(ref[0].owns)
+          io.write(bytes[i, sigil ? plen : 1])
+          i += sigil ? plen : 1
+        end
+      end
+    end
+
     # `url` — or a host bound for one — with every sigil percent-encoded when it holds token
     # text, for a URL a capture or a page supplied that lands where the operator's tokens resolve
     # (a TARGET, a Discover seed). `URI#host` decodes it, so the host dialled is the captured one.
