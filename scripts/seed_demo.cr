@@ -9,6 +9,8 @@
 #   Probe                                                             — passive scan + active findings + custom rules
 #   Decoder                                                           — pre-loaded conversion sub-tabs
 #   Authorize                                                         — the identities (session slots) to replay as
+#   Steps                                                             — a checkout run under four variants
+#   DOM                                                               — what the browser hook reported
 #   Project → Activity                                                — timestamped events and an agent handoff
 #   Env (bindings)                                                    — project env vars a Repeater tab uses
 #
@@ -41,6 +43,11 @@
 # a prompt injection in it), Connect RPC, a flow Match&Replace rewrote with its originals kept,
 # weak OAuth requests, an injected WebSocket frame, and a saved Fuzzer run with extractor columns.
 #
+# "Act eight" does the same for what came after: Steps, DOM, retest runs, the smuggling confirm
+# check, a marker that came back stored, endpoints read out of scripts, a gRPC schema, HTTP/3, and
+# one flow per newer format (A2A, SignalR, Phoenix, WAMP, passkeys, DPoP, Apple plists). The tools
+# that send run their real engine against a canned shop; see `seed_demo/tools.cr`.
+#
 #   crystal run scripts/seed_demo.cr
 #
 # Re-runnable: it wipes any existing "demo" project first, then recreates it.
@@ -52,6 +59,7 @@ require "uri"
 require "../src/gori"
 require "../src/gori/project_registry"
 require "./seed_demo/activity"
+require "./seed_demo/tools"
 
 include Gori
 
@@ -125,24 +133,33 @@ def raw_flow(store : S, created_at : Int64, *,
              resp_body_size : Int64? = nil, resp_truncated = false,
              advisory : String? = nil,
              source = FS::Kind::Proxy, source_surface : FS::Surface? = nil,
-             source_ref : String? = nil) : Int64
-  fid = store.insert_flow(S::CapturedRequest.new(
+             source_ref : String? = nil, client_tag : String? = nil,
+             interims : S::Interims? = nil, event_times : Array(Int64)? = nil,
+             req_original : Bytes? = nil, resp_original : Bytes? = nil) : Int64
+  req = S::CapturedRequest.new(
     created_at: created_at, scheme: scheme, host: host, port: port,
     method: method, target: target, http_version: http,
     head: req_head.to_slice, body: req_body,
     h2_conn_id: h2_conn_id, h2_stream_id: h2_stream_id,
     short_circuited: short_circuited, connect_protocol: connect_protocol,
-    source: source, source_surface: source_surface, source_ref: source_ref))
+    source: source, source_surface: source_surface, source_ref: source_ref,
+    intercept_original: req_original)
+  req.client_tag = client_tag
+  fid = store.insert_flow(req)
 
   # `resp_body_size` is the TRUE wire size, which is only ever DIFFERENT from the stored
   # body when the capture cap cut it — that pair (a small blob, a large declared size,
   # `body_truncated`) is what makes the detail pane draw its "body truncated at capture cap"
   # banner and the SIZE column report the bytes the origin really sent.
-  store.update_response(S::CapturedResponse.new(
+  resp = S::CapturedResponse.new(
     flow_id: fid, status: status, reason: reason, content_type: ctype,
     head: resp_head.to_slice, body: resp_body,
     body_truncated: resp_truncated, body_size: resp_body_size, advisory: advisory,
-    ttfb_us: dur_us // 2, duration_us: dur_us, state: state, error: error))
+    # Event times count from the head, so a stream that has them answered at once.
+    ttfb_us: event_times ? 5_000_i64 : dur_us // 2, duration_us: dur_us, state: state, error: error, interims: interims)
+  resp.event_times = event_times.try { |times| Sse::Arrivals.pack(times) }
+  resp.intercept_original = resp_original
+  store.update_response(resp)
   fid
 end
 
@@ -359,7 +376,8 @@ project = registry.create("demo",
   "double-width, zero-width, a 2.5 GB truncated body); Repeater (incl. a WS and a token-bound tab)/" \
   "Fuzzer/Miner/Sequencer sessions; Rewriter rules + session bindings; project env vars; " \
   "colormarker rules; an OAST listener with callbacks; passive AND active probe findings; " \
-  "MCP/JSON-RPC, LLM and Connect RPC calls; a rewritten flow; " \
+  "MCP/JSON-RPC, A2A, LLM and Connect RPC calls; HTTP/3; a rewritten flow and one edited at " \
+  "Intercept; a Steps run, DOM events and retest runs; " \
   "and the story of order A-1042 across History, Activity, Notes and Decoder.",
   tags: %w[demo storefront api])
 store = S.open(project.db_path)
@@ -682,9 +700,15 @@ saml_resp = String.build do |b|
   b << "Set-Cookie: session=demo-saml-9f3a; Path=/; HttpOnly; Secure\r\n"
   b << "Content-Length: 0\r\n\r\n"
 end
-raw_flow(store, t.call(62), host: "shop.demo.test", method: "POST", target: "/saml/acs",
+ids[:saml] = raw_flow(store, t.call(62), host: "shop.demo.test", method: "POST", target: "/saml/acs",
   req_head: saml_req, req_body: saml_form.to_slice,
   status: 302, reason: "Found", resp_head: saml_resp, dur_us: 64_000_i64)
+
+# --- A multi-step flow (the Steps tab) ---------------------------------------
+# Seeded here and not in act eight: the run records one History row per send, and two dozen of
+# them on top would push everything else off the first screen.
+tools = DemoTools.new(store, jwt)
+checkout_steps = tools.steps(8, t.call(63))
 
 puts "• inserted protocol showcase: websocket(#{ws_msgs.size} msgs) + grpc + sse + 3×graphql + saml"
 
@@ -2571,7 +2595,8 @@ store.set_sitemap_tag("auth.demo.test", "/oauth/token", "oauth")
 # --- Decoder sub-tabs (per project, pre-loaded with THIS project's material) --
 # The Decoder tab restores these on open, so the tool arrives with real work in it
 # rather than an empty input: run each chain (^R) and read the result.
-Tui::DecoderSessions.to_json([
+# Act eight adds the sign-in artifacts it builds, then stores the list.
+decoder_tabs = [
   {URI.encode_www_form(Base64.strict_encode(saml_xml)), "url-decode > base64-decode", "SAML assertion"},
   {Base64.strict_encode(receipt), "base64-decode", "Order A-1042 · receipt"},
   {URI.encode_www_form("배송 중 · Demo Parcel"), "url-decode", "A-1042 · 배송 상태"},
@@ -2579,13 +2604,13 @@ Tui::DecoderSessions.to_json([
   {flask_cookie, "cookie-decode", "Flask session cookie"},
   {"ZGVtbzptZXRyaWNzLXB3", "base64-decode", "Basic auth creds"},
   {"postgresql://demoshop:Sup3rS3cret-db-pw@db.internal.demo.test:5432/demoshop", "sha256", "leaked DSN → sha256"},
-]).try { |json| store.set_setting(S::DECODER_SESSIONS_KEY, json) }
+]
 
 # The Rewriter tab's live-preview sample: the request its rules are written against.
 store.set_setting(S::REWRITER_SAMPLE_KEY,
   replay_req("GET", "api.demo.test", "/v1/users/1",
     {"Authorization" => "Bearer #{jwt}", "User-Agent" => "gori-demo/1.0"}))
-puts "• inserted 7 decoder sub-tabs + a rewriter preview sample"
+puts "• inserted a rewriter preview sample"
 
 # --- Probe custom rules (project-scoped) — folded into the passive scan below --
 store.insert_probe_custom_rule("Framework version banner",
@@ -2891,7 +2916,7 @@ note_main = <<-NOTES
 
 ## Where these flows came from
 The SRC column says who put each request on the wire, and everything without a tag is
-`PROXY` — traffic this target's own client sent through gori. Five rows are not:
+`PROXY` — traffic this target's own client sent through gori. The rest:
 
 - `RPTR` twice — the same IDOR probe re-sent by hand from the Repeater tab and by an agent
   through MCP `send_request`. Same tool, different surface; open either and the request pane
@@ -2900,6 +2925,9 @@ The SRC column says who put each request on the wire, and everything without a t
   evidence. The `.env` it returns is real, but the PAYLOAD is gori's: reading this row without
   the SRC column would be reading your own request back as a finding.
 - `CRAWL` — a Discover fetch. Crawls have been persisted by default since the tab shipped.
+- `STEPS` — the 24 requests of the "Checkout" run. Each row names its variant and its step.
+- `RTEST` — the IDOR retest: a fresh token, then the probe under three checks.
+- `PROBE` — the two requests that confirmed the smuggling finding on legacy.demo.test.
 - `IMPRT` — read out of `partner-webhooks.har`, not sent by gori at all. That is why
   `src:gori` leaves it out while `-src:proxy` keeps it.
 
@@ -2922,11 +2950,13 @@ label the column can print is in here, cleartext spellings included.
     WebSocket; the FRAMES pane holds the h2 frames underneath.
   - `/mqtt` — MQTT, an application protocol that is not HTTP at all, tunnelled through a socket.
     Every frame is binary; the handshake's `Sec-WebSocket-Protocol: mqtt` is what names the bytes.
+  - live.demo.test — SignalR in MessagePack (`/hubs/orders`), Phoenix channels
+    (`/socket/websocket`) and WAMP (`/wamp`), each decoded in a pane beside MESSAGES.
   - `/graphql` (101) — a graphql-transport-ws SUBSCRIPTION. The document travels inside a frame,
     so this flow has no body to decode and still offers a GRAPHQL pane.
 - **gRPC** POST /demo.Greeter/SayHello (HTTP/2) — FRAMES pane shows the raw h2 frame log;
-  the application/grpc body deframes into length-prefixed protobuf messages (a schema-less
-  wire-format tree — `p` toggles it back to hex). Five more, each a different shape:
+  the application/grpc body deframes into length-prefixed protobuf messages, named by the schema
+  this host's reflection service gave (`p` toggles back to hex). Five more, each a different shape:
   - `/demo.Prices/Watch` — SERVER STREAMING: four messages on one stream. A second copy of the
     call was cut mid-frame, so the pane frames what it can and says the rest is short.
   - `/demo.Admin/GetStats` — HTTP 200, grpc-status **7 PERMISSION_DENIED**. The trailers carry the
@@ -2939,6 +2969,14 @@ label the column can print is in here, cleartext spellings included.
 - **SSE** GET /v1/stream/prices (text/event-stream) — captured as one streamed body; the EVENTS
   pane parses it. `http://legacy.demo.test:8080/internal/events` is the cleartext one (multi-line
   `data:`, an event with no type), and `/v1/stream/orders` was dropped mid-event (ABT).
+- **HTTP/3** edge.demo.test — a page that sent `103 Early Hints` before its 200, and a WebSocket
+  over an extended CONNECT (RFC 9220). Both share one QUIC connection.
+- **A2A** POST /a2a on agent.demo.test — an agent task streamed over SSE, each event with its
+  arrival time. `client:support-agent` finds the two calls that agent made.
+- **Passkey, DPoP, plist** — `/webauthn/login/finish`, `/v1/wallet` and `/mobile/v1/devices`. The
+  Decoder has a sub-tab for each.
+- **Edited at Intercept** — POST /v1/wallet/topup. The operator changed the amount on the way out
+  and the balance on the way back; the detail keeps both originals.
 - **GraphQL** POST /graphql — plain JSON (query / mutation / introspection). Introspection is ON (see Issues).
 - **SAML** POST /saml/acs — SAMLResponse is url-encoded base64 XML.
   Decode in the Decoder tab: url-decode → base64-decode (→ XML assertion for alice@demo.test).
@@ -2978,6 +3016,8 @@ Space → `l` (links) on this sub-tab opens the overlay; `↵`/`o` jumps to the 
 - **WS chat** repeater — a WebSocket session (upgrade handshake + 4 outbound frames)
 - **OAuth refresh** repeater — re-run the token exchange with a different client
 - **user id enum** fuzz — sweep /v1/users/{id} (positions marked §1§)
+- **SAML ACS** repeater — `Ctrl-P` → "SAML" builds signature-bypass variants of this assertion
+- **coupon race** fuzz — one coupon sent in groups of five, with its saved run
 - **login cluster bomb** fuzz — 3 usernames × 4 passwords, 401s filtered out
 - **path traversal** fuzz — `§app.js¦url-encode§`, a position with a decoder chain on it
 - **users path mine** — hidden-parameter probe on /v1/users/
@@ -3012,9 +3052,15 @@ Which tab does what on this demo (send a selection to a tool with Space → the 
 - **JWT** — two real HS256 tokens to try: the session token and the OIDC `id_token` from
   /oauth/token. Decode the claims, run the weak-secret attack (it recovers the key),
   then re-forge `{"role":"admin"}` or try alg:none.
-- **Decoder** — opens with 7 sub-tabs already loaded: the SAML assertion (url → base64),
+- **Steps** — "Checkout" is four Repeater tabs run in order, then again under four variants. The
+  one that skips payment still gets a confirmed order, filed as an issue. "Token refresh" has
+  not run yet.
+- **DOM** — what the browser hook reported: URL and message data reaching `innerHTML` and
+  friends, and `message` listeners with a missing or weak origin check.
+- **Decoder** — opens with 10 sub-tabs already loaded: the SAML assertion (url → base64),
   the session JWT, the Flask cookie (`cookie-decode` auto-detects the framework), the
-  Basic-auth credentials, a DSN hash, and the receipt and shipping label for A-1042.
+  Basic-auth credentials, a DSN hash, the receipt and shipping label for A-1042, a passkey
+  login, a DPoP proof and an iOS plist.
 - **Cookie workbench** — three signed cookies on legacy.demo.test: Flask (/admin/dashboard),
   Django (/py/portal), Rack (/rb/orders). Crack them with
   `gori run cookie --crack --secrets #{COOKIE_SECRET},dev,changeme <cookie>`; the Flask and
@@ -3023,8 +3069,11 @@ Which tab does what on this demo (send a selection to a tool with Space → the 
   or the two /v1/products pages).
 - **Probe** — passive findings over every seeded flow, plus 4 project custom rules and 4
   seeded ACTIVE findings (reflected param, open redirect, CORS, blind SSRF) with their
-  out-of-band probe records. Mode is Passive; live active probing needs live traffic.
-- **Target** — Sitemap (12 tagged paths, including order A-1042) + Discover.
+  out-of-band probe records. Two request smuggling findings sit beside them: legacy.demo.test
+  is confirmed to reach another connection, api.demo.test is a lead nobody has checked.
+  A review shows a marker planted on another page. Mode is Passive; live active probing needs live traffic.
+- **Target** — Sitemap (12 tagged paths, including order A-1042) + Discover. The tree also
+  lists endpoints that only a script mentions, such as /api/admin/users.
 - **Settings → network** — 5 hostname overrides point the fictional .test hosts at loopback.
 NOTES3
 
@@ -3037,24 +3086,25 @@ note_start = <<-NOTES4
    Look at the PROTO column: HTTP/HTTPS, WS/WSS, GRPC/GRPCS, SSE/SSES and one STUB row are
    all present. `proto:grpc` finds the cleartext AND the TLS gRPC calls; `proto:grpcs` only
    the TLS ones. See the "Protocols on this target" section of the recon note for the tour.
-   In the SRC column, four rows were sent by gori and one came from a HAR import.
-   Use `src:gori` for the four sends, `src:import` for the import and `src:proxy`
-   for captured traffic. See
+   The SRC column says who sent each row. Use `src:gori` for gori's own requests,
+   `src:import` for the HAR import and `src:proxy` for captured traffic. See
    "Where these flows came from" in the recon note.
 2. **A binary body** — open `GET /avatars/1.png` (cdn.demo.test): no text rendering, so
    the pane falls back to hex. `GET /ko/notice` is EUC-KR — bytes that are not UTF-8.
-3. **The Decoder** already has seven sub-tabs loaded. Run the SAML one, then the Flask
+3. **The Decoder** already has ten sub-tabs loaded. Run the SAML one, then the Flask
    cookie one (`cookie-decode` auto-detects Flask vs Rack vs Django).
 4. **JWT** — send the login token (Space → JWT), crack the secret, re-forge the payload.
 5. **Repeater** — "bound #{bind_token("token")}" is written in `#{env_token("API")}` /
    `#{bind_token("token")}`. Open the env overlay (^E)
    to see where those come from, then look at the "WS chat" tab: a WebSocket session with
    four outbound frames queued.
-6. **Issues** — 20 of them, deliberately across all four triage states. Look for the
+6. **Issues** — 21 of them, deliberately across all four triage states. Look for the
    cookie findings on legacy.demo.test and the Critical .env issue. Two more come from the
    protocol traffic: a session JWT on a cleartext WebSocket, and an unauthenticated gRPC
-   admin service on h2c.
-7. **Probe** — passive findings from the traffic plus four active ones. The list defaults
+   admin service on h2c. The IDOR issue has two retest runs: the first could not log in,
+   the second shows the bug is still there.
+7. **Probe** — passive findings from the traffic plus six active ones, led by a request
+   smuggling finding that a second connection confirmed. The list defaults
    to OPEN findings; press `a` to include the triaged ones — two are confirmed (the blind
    SSRF and the CORS reflection) and one header rule is muted project-wide. Follow the
    SSRF to the OAST tab, which holds the DNS + HTTP callbacks that proved it.
@@ -3064,6 +3114,10 @@ note_start = <<-NOTES4
    to the notes agent. Filter by source, level or actor. Open a bindings warning to
    see its History row, or a job completion to visit the corresponding tool.
    The "Order A-1042" note links to the receipt and the delayed tracking update.
+10. **Steps** — open "Checkout" and read the "no payment" variant: `paid` is false and the
+   order is still confirmed. That is the issue filed from this run.
+11. **DOM** — sources and sinks from the storefront, then **Fuzzer** → "coupon race": in the
+   saved run, two groups redeemed a single-use coupon more than once.
 NOTES4
 
 store.set_setting(Notes::DOCS_KEY, Notes.serialize(3, [
@@ -3209,6 +3263,204 @@ store.insert_fuzz_results(fuzz_run, rows)
 store.finish_fuzz_run(fuzz_run, 10_i64, users.size.to_i64, 0_i64, "done", t.call(178))
 puts "• act seven: MCP/JSON-RPC + LLM calls, Connect RPC, a rewritten flow, weak OAuth, an injected WS frame, a saved fuzz run with extractors"
 
+# --- Act eight: Steps, DOM and the decoders added since ----------------------
+# The tools that send left their results through `DemoTools`, which runs their engines against a
+# canned shop. What follows is the captured half: one flow per format gori has learned to read.
+
+# A2A over JSON-RPC: a streamed task whose events carry their arrival times, then its status.
+# Both came through the proxy as `HTTPS_PROXY=http://support-agent:x@…`, so `client:support-agent`
+# finds them.
+rpc_heads = ->(path : String, size : Int32, ctype : String) {
+  {"POST #{path} HTTP/1.1\r\nHost: agent.demo.test\r\nContent-Type: application/json\r\nContent-Length: #{size}\r\n\r\n",
+   "HTTP/1.1 200 OK\r\nServer: nginx/1.25.3\r\nContent-Type: #{ctype}\r\nCache-Control: no-store\r\n\r\n"}
+}
+a2a_send = %({"jsonrpc":"2.0","id":21,"method":"message/stream","params":{"message":{"role":"user","messageId":"m-1",) +
+           %("parts":[{"kind":"text","text":"Refund order A-1042"}]}}})
+a2a_events = [
+  %({"jsonrpc":"2.0","id":21,"result":{"kind":"task","id":"task-refund-1","contextId":"ctx-9","status":{"state":"submitted"}}}),
+  %({"jsonrpc":"2.0","id":21,"result":{"kind":"status-update","taskId":"task-refund-1","status":{"state":"working"},"final":false}}),
+  %({"jsonrpc":"2.0","id":21,"result":{"kind":"artifact-update","taskId":"task-refund-1","artifact":{"artifactId":"a-1","parts":[{"kind":"text","text":"Refund of $39.98 queued"}]}}}),
+  %({"jsonrpc":"2.0","id":21,"result":{"kind":"status-update","taskId":"task-refund-1","status":{"state":"completed"},"final":true}}),
+]
+a2a_req, a2a_resp = rpc_heads.call("/a2a", a2a_send.bytesize, "text/event-stream")
+raw_flow(store, t.call(178), host: "agent.demo.test", method: "POST", target: "/a2a",
+  req_head: a2a_req, req_body: a2a_send.to_slice, status: 200, reason: "OK", ctype: "text/event-stream",
+  resp_head: a2a_resp, resp_body: a2a_events.join { |e| "data: #{e}\n\n" }.to_slice, dur_us: 3_460_000_i64,
+  event_times: [12_000_i64, 840_000_i64, 2_910_000_i64, 3_455_000_i64], client_tag: "support-agent")
+a2a_get = %({"jsonrpc":"2.0","id":22,"method":"tasks/get","params":{"id":"task-refund-1"}})
+a2a_task = %({"jsonrpc":"2.0","id":22,"result":{"kind":"task","id":"task-refund-1","contextId":"ctx-9","status":{"state":"completed"}}})
+a2a_req, a2a_resp = rpc_heads.call("/a2a", a2a_get.bytesize, "application/json")
+raw_flow(store, t.call(178), host: "agent.demo.test", method: "POST", target: "/a2a",
+  req_head: a2a_req, req_body: a2a_get.to_slice, status: 200, reason: "OK", ctype: "application/json",
+  resp_head: a2a_resp, resp_body: a2a_task.to_slice, client_tag: "support-agent")
+
+# Three sockets, one per framing the detail decodes beside MQTT and graphql-ws.
+hub_send = Bytes[0x95, 0x01, 0x80, 0xa1, 0x31, 0xaa] + "TrackOrder".to_slice + Bytes[0x91, 0xa6] + "A-1042".to_slice
+hub_event = Bytes[0x95, 0x01, 0x80, 0xc0, 0xac] + "OrderChanged".to_slice + Bytes[0x92, 0xa6] + "A-1042".to_slice +
+            Bytes[0xaa] + "in transit".to_slice
+[
+  {"/hubs/orders", nil, [
+    {"out", 1, %({"protocol":"messagepack","version":1}\u001e).to_slice},
+    {"in", 1, "{}\u001e".to_slice},
+    {"out", 2, Bytes[hub_send.size.to_u8] + hub_send},
+    {"in", 2, Bytes[hub_event.size.to_u8] + hub_event},
+  ]},
+  {"/socket/websocket?vsn=2.0.0", nil, [
+    {"out", 1, %(["1","1","support:lobby","phx_join",{"token":"demo-support"}]).to_slice},
+    {"in", 1, %(["1","1","support:lobby","phx_reply",{"status":"ok","response":{"agents":3}}]).to_slice},
+    {"out", 1, %(["1","2","support:lobby","new_msg",{"body":"Where is A-1042?"}]).to_slice},
+    {"in", 1, %([null,null,"support:lobby","new_msg",{"from":"agent","body":"It is in transit."}]).to_slice},
+    {"out", 1, %([null,"3","phoenix","heartbeat",{}]).to_slice},
+  ]},
+  {"/wamp", "wamp.2.json", [
+    {"out", 1, %([1,"shop.demo",{"roles":{"caller":{},"subscriber":{}}}]).to_slice},
+    {"in", 1, %([2,9129137332,{"roles":{"broker":{},"dealer":{}}}]).to_slice},
+    {"out", 1, %([48,7814135,{},"shop.stock.get",["BW-0042"]]).to_slice},
+    {"in", 1, %([50,7814135,{},[16]]).to_slice},
+    {"out", 1, %([48,7814136,{},"shop.stock.set",["BW-0042",9999]]).to_slice},
+    {"in", 1, %([8,48,7814136,{},"wamp.error.not_authorized"]).to_slice},
+  ]},
+].each do |(path, subprotocol, messages)|
+  req_head, resp_head = ws_heads("live.demo.test", path, subprotocol: subprotocol)
+  id = raw_flow(store, t.call(178), host: "live.demo.test", method: "GET", target: path, req_head: req_head,
+    status: 101, reason: "Switching Protocols", resp_head: resp_head, dur_us: 9_300_000_i64)
+  messages.each { |(dir, opcode, payload)| store.insert_ws_message(id, dir, opcode, payload) }
+end
+
+# Sign-in artifacts: a passkey assertion, and a DPoP proof beside the token it binds. The Decoder
+# opens both; neither signature is checked.
+passkey_auth_data = Bytes.new(37, 0x5a_u8)
+passkey_auth_data[32] = 0x05_u8                                   # user present, user verified
+passkey_auth_data[33, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x2a]) # signature counter 42
+passkey_client = %({"type":"webauthn.get","challenge":"b3JkZXItQS0xMDQy","origin":"https://shop.demo.test","crossOrigin":false})
+passkey = %({"id":"cGFzc2tleS1hbGljZQ","rawId":"cGFzc2tleS1hbGljZQ","type":"public-key","response":{) +
+          %("clientDataJSON":"#{b64url(passkey_client)}","authenticatorData":"#{b64url(passkey_auth_data)}",) +
+          %("signature":"#{b64url(Bytes.new(64, 0x42_u8))}","userHandle":"#{b64url("alice")}"}})
+add_flow(store, t.call(178), host: "shop.demo.test", method: "POST", target: "/webauthn/login/finish",
+  req_body: passkey, status: 200, reason: "OK", ctype: "application/json", resp_body: %({"ok":true,"user_id":1}))
+dpop = [%({"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x":"ZGVtby14","y":"ZGVtby15"}}),
+        %({"htm":"GET","htu":"https://api.demo.test/v1/wallet","iat":1766534400,"jti":"demo-proof-1","ath":"ZGVtby1hdGg"}),
+        Bytes.new(64, 0x24_u8)].join('.') { |part| b64url(part) }
+add_flow(store, t.call(178), host: "api.demo.test", target: "/v1/wallet",
+  req_headers: {"Authorization" => "DPoP #{jwt}", "DPoP" => dpop},
+  status: 200, reason: "OK", ctype: "application/json", resp_body: %({"balance":12500,"currency":"USD"}))
+
+# What the iOS app posts: a binary property list.
+device_plist = Base64.decode("YnBsaXN0MDDWAQIDBAUGBwgJDA0OWGFwcEJ1aWxkWmRldmljZU5hbWVYZmVhdHVyZXNaamFpbGJyb2tlbllvc1ZlcnNp" \
+                             "b25ZcHVzaFRva2VuEQGcXEFsaWNlIGlQaG9uZaIKC1hwYXNza2V5c1RwdXNoCFQxOS4yRHrT8A0IFR4pMj1HUVRhZG1y" \
+                             "c3gAAAAAAAABAQAAAAAAAAAPAAAAAAAAAAAAAAAAAAAAfQ==")
+raw_flow(store, t.call(178), host: "api.demo.test", method: "POST", target: "/mobile/v1/devices",
+  req_head: "POST /mobile/v1/devices HTTP/1.1\r\nHost: api.demo.test\r\nUser-Agent: DemoShop/412 CFNetwork/3860\r\n" \
+            "Content-Type: application/x-apple-binary-plist\r\nContent-Length: #{device_plist.size}\r\n\r\n",
+  req_body: device_plist, status: 204, reason: "No Content",
+  resp_head: "HTTP/1.1 204 No Content\r\nServer: nginx/1.25.3\r\n\r\n")
+
+decoder_tabs << {passkey, "webauthn-decode", "passkey login"}
+decoder_tabs << {dpop, "dpop-decode", "DPoP proof"}
+decoder_tabs << {Base64.strict_encode(device_plist), "base64-decode > plist-decode", "iOS device plist"}
+Tui::DecoderSessions.to_json(decoder_tabs).try { |json| store.set_setting(S::DECODER_SESSIONS_KEY, json) }
+
+# HTTP/3: a page with a `103 Early Hints` before its answer, and a WebSocket over an RFC 9220
+# extended CONNECT. Both ride one QUIC connection, whose frames the FRAMES pane lists.
+h3_conn = store.insert_h2_connection("edge.demo.test", 443, "h3")
+h3_page = html.call("Demo Shop · Edge", "<h1>Served over HTTP/3</h1>")
+store.insert_h3_frame(h3_conn, "out", 0x4_u64, 2_i64, Bytes[0x01, 0x00, 0x06, 0x80, 0x01, 0x00, 0x00]) # SETTINGS
+store.insert_h3_frame(h3_conn, "in", 0x4_u64, 3_i64, Bytes[0x08, 0x01, 0x33, 0x01])                    # SETTINGS, CONNECT protocol on
+store.insert_h3_frame(h3_conn, "out", 0x1_u64, 0_i64, Bytes[0x00, 0x00, 0xd1, 0xd7, 0xc1])             # HEADERS
+store.insert_h3_frame(h3_conn, "in", 0x1_u64, 0_i64, Bytes[0x00, 0x00, 0xd9])                          # HEADERS
+store.insert_h3_frame(h3_conn, "in", 0x0_u64, 0_i64, h3_page.to_slice)                                 # DATA
+store.flush
+hints = S::Interims.new
+hints.add(103, "HTTP/3 103 Early Hints\r\nlink: </assets/app.css>; rel=preload; as=style\r\n\r\n".to_slice)
+raw_flow(store, t.call(179), host: "edge.demo.test", method: "GET", target: "/", http: "HTTP/3",
+  req_head: "GET / HTTP/3\r\nHost: edge.demo.test\r\naccept: text/html\r\n\r\n",
+  status: 200, reason: "OK", ctype: "text/html; charset=utf-8",
+  resp_head: "HTTP/3 200 OK\r\ncontent-type: text/html; charset=utf-8\r\nalt-svc: h3=\":443\"; ma=86400\r\n\r\n",
+  resp_body: h3_page.to_slice, dur_us: 11_000_i64, h2_conn_id: h3_conn, h2_stream_id: 0_i64, interims: hints)
+h3_ws = raw_flow(store, t.call(179), host: "edge.demo.test", method: "CONNECT", target: "/live", http: "HTTP/3",
+  req_head: "CONNECT /live HTTP/3\r\nHost: edge.demo.test\r\nX-Gori-Protocol: websocket\r\nsec-websocket-version: 13\r\n\r\n",
+  status: 200, reason: "OK", resp_head: "HTTP/3 200 OK\r\n\r\n", dur_us: 6_100_000_i64,
+  h2_conn_id: h3_conn, h2_stream_id: 4_i64, connect_protocol: "websocket")
+store.insert_ws_message(h3_ws, "out", 1, %({"op":"subscribe","topic":"stock"}).to_slice)
+store.insert_ws_message(h3_ws, "in", 1, %({"topic":"stock","sku":"BW-0042","stock":15}).to_slice)
+
+# An exchange the operator edited at Intercept, both ways: the price going out and the balance
+# coming back. The detail keeps what each side really sent.
+topup_head = "POST /v1/wallet/topup HTTP/1.1\r\nHost: api.demo.test\r\nAuthorization: Bearer #{jwt}\r\nContent-Type: application/json\r\n"
+topup_sent, topup_was = %({"amount":1,"credit":5000}), %({"amount":5000,"credit":5000})
+topup_resp = "HTTP/1.1 200 OK\r\nServer: nginx/1.25.3\r\nContent-Type: application/json\r\n"
+topup_shown, topup_got = %({"balance":99999,"charged":1}), %({"balance":17500,"charged":1})
+framed = ->(head : String, body : String) { "#{head}Content-Length: #{body.bytesize}\r\n\r\n" }
+raw_flow(store, t.call(179), host: "api.demo.test", method: "POST", target: "/v1/wallet/topup",
+  req_head: framed.call(topup_head, topup_sent), req_body: topup_sent.to_slice,
+  req_original: (framed.call(topup_head, topup_was) + topup_was).to_slice,
+  status: 200, reason: "OK", ctype: "application/json",
+  resp_head: framed.call(topup_resp, topup_shown), resp_body: topup_shown.to_slice,
+  resp_original: (framed.call(topup_resp, topup_got) + topup_got).to_slice, dur_us: 4_800_000_i64)
+
+# The scripts behind the DOM tab's rows and the Sitemap's unrequested endpoints: the shop's own
+# two, and an admin bundle whose routes nobody has opened.
+DemoTools::SCRIPTS.each do |name, body|
+  add_flow(store, t.call(179), host: "shop.demo.test", target: "/assets/#{name}",
+    req_headers: {"Referer" => "https://shop.demo.test/search?q=widgets"},
+    status: 200, reason: "OK", ctype: "application/javascript", resp_body: body)
+end
+add_flow(store, t.call(179), host: "shop.demo.test", target: "/assets/admin.chunk.js",
+  req_headers: {"Referer" => "https://shop.demo.test/admin"},
+  status: 200, reason: "OK", ctype: "application/javascript", resp_body: <<-JS)
+    const api = {
+      users: () => fetch("/api/admin/users?limit=50"),
+      refund: (id) => fetch(`/api/admin/orders/${id}/refund`, { method: "POST" }),
+      flags: () => fetch("/api/internal/feature-flags"),
+      audit: () => fetch("https://api.demo.test/v1/internal/audit-log"),
+    };
+    // TODO remove before launch: fetch("/api/debug/impersonate?user=1")
+
+    JS
+
+# A coupon meant to work once, redeemed in groups of five that arrive together. The saved run's
+# `group` column shows two groups where more than one request got through.
+coupon_req = ->(code : String) {
+  replay_req("POST", "api.demo.test", "/v1/coupons/redeem",
+    {"Authorization" => "Bearer #{jwt}", "Content-Type" => "application/json"}, %({"code":"#{code}"}))
+}
+ids[:fuzz_coupon] = store.insert_fuzz_session("https://api.demo.test", coupon_req.call("§WELCOME10§"), false, nil,
+  %({"mode":"sniper","race_count":5,"sets":[{"kind":"list","value":"#{(["WELCOME10"] * 5 + ["SPRING25"] * 5 + ["VIP50"] * 5).join("\\n")}"}],"match_status":"200"}),
+  nil, 3, "coupon race")
+coupon_run = store.insert_fuzz_run(ids[:fuzz_coupon], "https://api.demo.test",
+  Fuzz.run_label(Fuzz::Mode::Sniper, 5, true), 15_i64, created_at: t.call(179), match_rules: true)
+redeemed = Set{0, 2, 3, 6, 10, 14}
+coupon_rows = (0...15).map do |n|
+  hit = redeemed.includes?(n)
+  code = {"WELCOME10", "SPRING25", "VIP50"}[n // 5]
+  body = hit ? %({"code":"#{code}","applied":true}) : %({"error":"coupon already used"})
+  S::FuzzResultWrite.new(n.to_i64, [code].to_json, 0, hit ? 200 : 409, body.bytesize.to_i64,
+    body.split.size, 1, 41_000_i64 + n * 370, nil, hit, false, nil,
+    request: coupon_req.call(code).to_slice, response_body: body.to_slice)
+end
+store.insert_fuzz_results(coupon_run, coupon_rows)
+store.finish_fuzz_run(coupon_run, 15_i64, redeemed.size.to_i64, 0_i64, "done", t.call(179))
+
+# The SAML response again, as a Repeater tab: its DECODED pane is where `^P` → SAML:
+# signature-bypass variants works.
+ids[:repeater_saml] = store.insert_repeater("https://shop.demo.test", (saml_req + saml_form).to_slice,
+  false, true, ids[:saml], 12)
+store.set_repeater_name(ids[:repeater_saml], "SAML ACS")
+store.set_repeater_tags(ids[:repeater_saml], "saml auth")
+
+# What the tools left behind. The retest runs belong to the IDOR issue, and the unpaid order is
+# filed from the Steps run the way the tab files it.
+tools.unrun_scenario("Token refresh", [ids[:repeater_token], ids[:repeater_idor]], t.call(179))
+unpaid_order = tools.file_unpaid_order(checkout_steps)
+tools.retest_runs(f2, t.call(120), t.call(179))
+dom_rows = tools.dom(t.call(150), t.call(170))
+tools.stored_marker(t.call(179) + 10_000_000)
+tools.grpc_schema(t.call(52))
+js_scan = JsRefs.scan(store)
+puts "• act eight: a Steps run (filed as issue ##{unpaid_order}) + 1 unrun scenario, #{dom_rows} DOM events, 2 retest runs, " \
+     "a coupon race, #{js_scan.new_endpoints} endpoints read out of scripts, a gRPC schema, A2A, SignalR, Phoenix, WAMP, " \
+     "HTTP/3, passkey, DPoP and plist flows, one exchange edited at Intercept, and #{decoder_tabs.size} decoder sub-tabs"
+
 # --- Scope (seed patterns, left OFF so History shows everything) ------------
 # Both halves of the model are represented: the include list is the engagement, and the
 # exclude rule is the CDN noise you never want an active tool to touch even though its
@@ -3227,9 +3479,10 @@ store.add_scope_rule("exclude", "string", "/logout")
 # traffic — no extra requests. MODE is left at the safe default (Passive); active
 # reflected-param probing needs live traffic.
 custom_rules = Probe.custom_rules(store)
+planted = Probe::Planted.lookup(store)
 store.recent_flows(1000).each do |row|
   if detail = store.get_flow(row.id)
-    Probe::Passive.analyze(detail, custom: custom_rules).each { |d| store.upsert_probe_issue(d) }
+    Probe::Passive.analyze(detail, custom: custom_rules, planted: planted).each { |d| store.upsert_probe_issue(d) }
   end
 end
 store.set_probe_mode(Probe::Mode::Passive)
@@ -3255,6 +3508,8 @@ store.set_probe_mode(Probe::Mode::Passive)
     evidence: "Origin: https://evil.example → Access-Control-Allow-Origin: https://evil.example; Allow-Credentials: true",
     flow_id: ids[:cors]),
 ].each { |d| store.upsert_probe_issue(d) }
+
+tools.smuggling(ids[:flask], ids[:cart])
 
 # The durable half of an out-of-band check: what was planted, where, and whether it ever
 # called home. The first row was promoted by the callbacks in the OAST tab; the second is
