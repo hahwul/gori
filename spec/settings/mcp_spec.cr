@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `Settings.mcp_channels` — whether `gori mcp` declares the `claude/channel` capability and

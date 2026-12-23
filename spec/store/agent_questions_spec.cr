@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # `ask_operator` questions (#1324): a feed row that stays open until ONE `agent_message` with
 # `in_reply_to` closes it — the operator's answer or dismissal, or the asking server's expiry.

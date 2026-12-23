@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/import/xml_text"
 
 describe Gori::Import::XmlText do
   describe ".unescape" do

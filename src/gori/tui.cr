@@ -1,4 +1,5 @@
 require "termisu"
+require "./tui/cell_style"
 
 module Gori
   # The terminal UI, built directly on termisu's cell buffer. termisu provides
@@ -6,9 +7,6 @@ module Gori
   # layer (Screen) and redraw from state each frame. Rendering goes through a
   # Backend so views can be unit-tested without a real TTY.
   module Tui
-    alias Color = Termisu::Color
-    alias Attribute = Termisu::Attribute
-
     # Construct the terminal, turning the "no controlling terminal" failure into a clean
     # message instead of a raw backtrace. Termisu opens /dev/tty directly (independent of
     # STDIN/STDOUT redirection), and raises when there is none — CI, or a detached /

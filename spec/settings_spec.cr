@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/settings"
+require "../src/gori/hotkeys"
 require "file_utils"
 
 private def reset_net

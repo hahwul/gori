@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 private def with_config_home(&)

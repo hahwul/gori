@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def fu_store(&)
   path = File.tempname("gori-flowurl", ".db")

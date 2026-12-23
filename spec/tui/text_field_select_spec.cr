@@ -143,30 +143,16 @@ describe Gori::Tui::TextField do
       f.selection?.should be_false
     end
 
-    it "⌫ takes the whole selection, not one character" do
-      f = TextField.new("hello world")
-      f.home
-      6.times { f.handle_edit_key(field_key(Termisu::Input::Key::Right, shift: true)) }
-      f.handle_edit_key(field_key(Termisu::Input::Key::Backspace))
-      f.value.should eq("world")
-    end
-
-    it "Del takes the whole selection too" do
-      f = TextField.new("hello world")
-      f.home
-      6.times { f.handle_edit_key(field_key(Termisu::Input::Key::Right, shift: true)) }
-      f.handle_edit_key(field_key(Termisu::Input::Key::Delete))
-      f.value.should eq("world")
-    end
-
-    it "^Z after deleting a selection restores the run, not the already-cut buffer" do
-      f = TextField.new("hello world")
-      f.home
-      6.times { f.handle_edit_key(field_key(Termisu::Input::Key::Right, shift: true)) }
-      f.handle_edit_key(field_key(Termisu::Input::Key::Backspace))
-      f.value.should eq("world")
-      f.undo
-      f.value.should eq("hello world")
+    it "deletes the whole selection with Backspace or Delete and restores it with undo" do
+      [Termisu::Input::Key::Backspace, Termisu::Input::Key::Delete].each do |key|
+        f = TextField.new("hello world")
+        f.home
+        6.times { f.handle_edit_key(field_key(Termisu::Input::Key::Right, shift: true)) }
+        f.handle_edit_key(field_key(key))
+        f.value.should eq("world"), "#{key} should remove the whole selection"
+        f.undo
+        f.value.should eq("hello world"), "#{key} should undo in one step"
+      end
     end
 
     it "replacing the value drops the anchor — it indexed a string that is gone" do

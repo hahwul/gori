@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 require "file_utils"
 
 private def fi_request(target : String) : Gori::Store::CapturedRequest

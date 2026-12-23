@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # `esc tabs` is a PROMISE about where escape lands, and on nine surfaces it was wrong.
 #

@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # Two flag-definition shapes that compile, print in `--help`, and then misbehave on every run.
 # Asserted over the SOURCE, like the missing_option guard beside this file, because a new

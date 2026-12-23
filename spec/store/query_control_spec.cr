@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private class ObservedQueryControl < Gori::Store::QueryControl
   getter started = Channel(Nil).new(1)

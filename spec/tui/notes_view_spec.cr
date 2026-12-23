@@ -189,27 +189,16 @@ describe Gori::Tui::NotesView do
     end
   end
 
-  it "shows the scratchpad guide on a blank note" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      backend = render_text(view, 80, 14)
-      backend.contains?("This note is blank").should be_true
-      backend.contains?("The first line becomes the title.").should be_true
-    end
-  end
+  it "shows the blank note guide until the editor enters INSERT" do
+    view = NotesView.new
+    guide = render_text(view, 80, 14)
+    guide.contains?("This note is blank").should be_true
+    guide.contains?("The first line becomes the title.").should be_true
 
-  # The card's first row is how to start writing; in INS that has happened, and a card
-  # under the caret still reading "i/↵ start writing" named a key that now types a letter.
-  it "steps the guide aside while a blank note is being typed into" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      view.enter_insert!
-      backend = render_text(view, 80, 14)
-      backend.contains?("This note is blank").should be_false
-      backend.contains?("Start writing").should be_false
-    end
+    view.enter_insert!
+    editing = render_text(view, 80, 14)
+    editing.contains?("This note is blank").should be_false
+    editing.contains?("Start writing").should be_false
   end
 
   it "loads, edits inline, and persists the note set as JSON" do
@@ -694,16 +683,24 @@ describe Gori::Tui::NotesView do
     end
   end
 
-  it "switches the active note with switch_note" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      type(view, "one")
-      view.new_note
-      type(view, "two")
-      view.switch_note(0)
-      render_text(view).contains?("one").should be_true
-    end
+  it "switches the active note by index and by id" do
+    view = NotesView.new
+    type(view, "one")
+    first = view.current_note_id
+    view.current_index.should eq(0)
+    view.new_note
+    type(view, "two")
+    second = view.current_note_id
+    view.current_index.should eq(1)
+
+    view.switch_note(0)
+    view.current_index.should eq(0)
+    render_text(view).contains?("one").should be_true
+    view.switch_note_by_id(second).should be_true
+    view.current_text.should eq("two")
+    view.switch_note_by_id(first).should be_true
+    view.current_text.should eq("one")
+    view.switch_note_by_id(999_999_i64).should be_false
   end
 
   # A switch is not an edit: `dirty?` blocks `reload`, so marking it hid a peer's new note
@@ -748,63 +745,27 @@ describe Gori::Tui::NotesView do
     end
   end
 
-  it "switch_note_by_id selects the matching note" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      type(view, "one")
-      view.new_note
-      type(view, "two")
-      id0 = view.current_note_id # still on "two" after new_note
-      view.switch_note(0)
-      id_one = view.current_note_id
-      view.switch_note_by_id(id0).should be_true
-      view.current_text.should eq("two")
-      view.switch_note_by_id(id_one).should be_true
-      view.current_text.should eq("one")
-      view.switch_note_by_id(999_999_i64).should be_false
-    end
-  end
-
   it "duplicate_current clones the active note's text into a new sibling (new id)" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      type(view, "shared body")
-      src_id = view.current_note_id
-      view.duplicate_current
-      view.count.should eq(2)
-      view.current_index.should eq(1)
-      view.current_note_id.should_not eq(src_id)
-      view.current_text.should eq("shared body")
-      view.switch_note(0)
-      view.current_text.should eq("shared body")
-    end
-  end
-
-  it "exposes current_index for arrow-key sub-tab navigation" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      view.current_index.should eq(0)
-      view.new_note # appends + makes it current
-      view.current_index.should eq(1)
-      view.switch_note(0)
-      view.current_index.should eq(0)
-    end
+    view = NotesView.new
+    type(view, "shared body")
+    src_id = view.current_note_id
+    view.duplicate_current
+    view.count.should eq(2)
+    view.current_index.should eq(1)
+    view.current_note_id.should_not eq(src_id)
+    view.current_text.should eq("shared body")
+    view.switch_note(0)
+    view.current_text.should eq("shared body")
   end
 
   it "always keeps at least one note open on close" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      view.count.should eq(1)
-      id_before = view.current_note_id
-      closed_id = view.close_note_at(view.current_index)
-      view.count.should eq(1)                       # closing the last note leaves a fresh empty one
-      closed_id.should eq(id_before)                # the closed note's stable id is returned for link cleanup
-      view.current_note_id.should_not eq(id_before) # the replacement is a distinct note
-    end
+    view = NotesView.new
+    view.count.should eq(1)
+    id_before = view.current_note_id
+    closed_id = view.close_note_at(view.current_index)
+    view.count.should eq(1)                       # closing the last note leaves a fresh empty one
+    closed_id.should eq(id_before)                # the closed note's stable id is returned for link cleanup
+    view.current_note_id.should_not eq(id_before) # the replacement is a distinct note
   end
 
   it "falls back to a single empty note on malformed JSON" do
@@ -888,19 +849,16 @@ describe Gori::Tui::NotesView do
   end
 
   it "a paste over a selection replaces it and reports how much" do
-    with_store do |store|
-      view = NotesView.new
-      view.reload(store)
-      view.enter_insert!
-      type(view, "alpha beta")
-      view.home
-      # ⇧→ ×5 selects "alpha" in the editor's own selection model.
-      5.times { view.motion_key(Termisu::Event::Key.new(Termisu::Input::Key::Right, Termisu::Input::Modifier::Shift)) }
-      view.selection?.should be_true
-      view.paste("omega").should be_true
-      view.current_text.should eq("omega beta")
-      view.last_replaced.should eq(5)
-    end
+    view = NotesView.new
+    view.enter_insert!
+    type(view, "alpha beta")
+    view.home
+    # ⇧→ ×5 selects "alpha" in the editor's own selection model.
+    5.times { view.motion_key(Termisu::Event::Key.new(Termisu::Input::Key::Right, Termisu::Input::Modifier::Shift)) }
+    view.selection?.should be_true
+    view.paste("omega").should be_true
+    view.current_text.should eq("omega beta")
+    view.last_replaced.should eq(5)
   end
 end
 
@@ -913,9 +871,8 @@ end
 describe "NotesView pointer gestures" do
   # The editor body sits one column inside `rect` (render's own inset), so screen column
   # `rect.x + 1 + n` is buffer column n and screen row `rect.y + n` is line n.
-  seeded = ->(store : Gori::Store) do
+  seeded = -> do
     view = NotesView.new
-    view.reload(store)
     view.replace_current("alpha beta\ngamma delta")
     rect = Rect.new(0, 0, 40, 6)
     view.render(Screen.new(MemoryBackend.new(40, 6)), rect)
@@ -923,56 +880,46 @@ describe "NotesView pointer gestures" do
   end
 
   it "places the caret without arming the editor" do
-    with_store do |store|
-      view, rect = seeded.call(store)
-      view.click_to_cursor(rect, rect.x + 3, rect.y + 1)
-      view.insert_mode?.should be_false
-      # READ's `y` with nothing selected copies the caret LINE — so this is where it landed.
-      view.copy_text.should eq("gamma delta")
-    end
+    view, rect = seeded.call
+    view.click_to_cursor(rect, rect.x + 3, rect.y + 1)
+    view.insert_mode?.should be_false
+    # READ's `y` with nothing selected copies the caret LINE — so this is where it landed.
+    view.copy_text.should eq("gamma delta")
   end
 
   it "takes the word under a double-click in READ, where `y` can reach it" do
-    with_store do |store|
-      view, rect = seeded.call(store)
-      view.select_word_at(rect, rect.x + 3, rect.y + 1).should be_true
-      view.insert_mode?.should be_false
-      view.selection?.should be_true
-      view.copy_text.should eq("gamma")
-    end
+    view, rect = seeded.call
+    view.select_word_at(rect, rect.x + 3, rect.y + 1).should be_true
+    view.insert_mode?.should be_false
+    view.selection?.should be_true
+    view.copy_text.should eq("gamma")
   end
 
   it "drags a READ band from the press, still without arming the editor" do
-    with_store do |store|
-      view, rect = seeded.call(store)
-      view.click_to_cursor(rect, rect.x + 1, rect.y)
-      view.drag_to_cursor(rect, rect.x + 6, rect.y)
-      view.insert_mode?.should be_false
-      view.copy_text.should eq("alpha")
-    end
+    view, rect = seeded.call
+    view.click_to_cursor(rect, rect.x + 1, rect.y)
+    view.drag_to_cursor(rect, rect.x + 6, rect.y)
+    view.insert_mode?.should be_false
+    view.copy_text.should eq("alpha")
   end
 
   it "collapses a standing READ selection on the next plain click" do
-    with_store do |store|
-      view, rect = seeded.call(store)
-      view.select_word_at(rect, rect.x + 1, rect.y).should be_true
-      view.selection?.should be_true
-      view.click_to_cursor(rect, rect.x + 8, rect.y)
-      view.selection?.should be_false
-      view.copy_text.should eq("alpha beta")
-    end
+    view, rect = seeded.call
+    view.select_word_at(rect, rect.x + 1, rect.y).should be_true
+    view.selection?.should be_true
+    view.click_to_cursor(rect, rect.x + 8, rect.y)
+    view.selection?.should be_false
+    view.copy_text.should eq("alpha beta")
   end
 
   it "keeps placing the EDITOR caret once INS is on" do
-    with_store do |store|
-      view, rect = seeded.call(store)
-      view.enter_insert!
-      view.click_to_cursor(rect, rect.x + 3, rect.y + 1)
-      view.insert_mode?.should be_true
-      view.select_word_at(rect, rect.x + 3, rect.y + 1).should be_true
-      view.insert_mode?.should be_true
-      view.copy_text.should eq("gamma")
-    end
+    view, rect = seeded.call
+    view.enter_insert!
+    view.click_to_cursor(rect, rect.x + 3, rect.y + 1)
+    view.insert_mode?.should be_true
+    view.select_word_at(rect, rect.x + 3, rect.y + 1).should be_true
+    view.insert_mode?.should be_true
+    view.copy_text.should eq("gamma")
   end
 end
 

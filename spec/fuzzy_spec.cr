@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/fuzzy"
 
 describe Gori::Fuzzy do
   it "scores an empty query as a neutral match" do

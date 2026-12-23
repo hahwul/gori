@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # A dozen `gori run … delete` commands require `--yes` and fourteen others refused it as an
 # unknown option, so a wrapper that always passes it broke on half of them. Every delete

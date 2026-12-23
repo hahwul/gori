@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../support/capturing_log"
 
 # `Store#prune` used to seek its cutoff arithmetically — `MAX(id) - @retention_flows` — which is
 # "the newest N flows" only on a GAP-FREE id space. `flows.id` is monotonic but not gapless:

@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/paste_newline"
 
 private def enter(char : Char) : Termisu::Event::Key
   Termisu::Event::Key.new(Termisu::Input::Key::Enter, char: char)

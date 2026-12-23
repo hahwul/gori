@@ -1,5 +1,6 @@
 require "json"
 require "../paths"
+require "./cell_style"
 
 module Gori::Tui
   # The TUI colour palette. gori ships thirty-two themes — GORIDARK (the default; a

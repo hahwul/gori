@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # The two halves of an interrupted sweep, as a CLASS.
 #

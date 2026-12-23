@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # `a` / `b` on the Comparer tab draw their rows THROUGH the active Scope lens, the way History
 # and the Sitemap already do. Runner owns a live terminal and is constructed nowhere under spec/,

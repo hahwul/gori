@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 describe "Store#setting_is?" do
   it "answers whether the key holds exactly the value, with nil meaning no row" do

@@ -2,7 +2,8 @@
 # console, `termisu/windows.cr`); the pins below run on every POSIX job.
 {% skip_file if flag?(:win32) %}
 
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/paste_end_marker_patch"
 
 # Guards the carried patch in `src/gori/tui/paste_end_marker_patch.cr` by asserting the
 # BEHAVIOUR, not the patch: a bracketed paste driven through the real `Termisu::Input::Parser`

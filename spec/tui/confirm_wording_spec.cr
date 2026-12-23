@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # How a confirm dialog is DRESSED, which had split into two conventions.
 #

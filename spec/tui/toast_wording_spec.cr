@@ -1,6 +1,4 @@
-require "../spec_helper"
-
-include Gori::Tui
+require "../support/unit"
 
 # What gori SAYS back, held to the same standard as what it draws.
 #

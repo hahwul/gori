@@ -27,8 +27,7 @@ private def build_pre_v39(& : DB::Connection ->) : String
   path = File.tempname("gori-v39", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...V38].each { |statements| statements.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = #{V38}")
+      install_legacy_schema(c, V38)
       yield c
     end
   end
@@ -76,9 +75,7 @@ private def open_and(path : String, read_only : Bool = false, &)
 end
 
 private def cleanup(path : String) : Nil
-  File.delete?(path)
-  File.delete?("#{path}-wal")
-  File.delete?("#{path}-shm")
+  delete_db_files(path)
 end
 
 private def seq_of(store : Gori::Store, table : String) : Int64?
@@ -388,8 +385,7 @@ describe "Store::Schema V39" do
     begin
       DB.open("sqlite3:#{project.db_path}?journal_mode=wal") do |db|
         db.using_connection do |c|
-          Gori::Store::Schema::MIGRATIONS[0...V38].each { |statements| statements.each { |sql| c.exec(sql) } }
-          c.exec("PRAGMA user_version = #{V38}")
+          install_legacy_schema(c, V38)
           plant_project(c)
         end
       end

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # `Store#endpoint_observations` — the grouped read the retest diff builds a snapshot from.
 # One row per (host, method, target, status, content-type), which is what lets the diff say

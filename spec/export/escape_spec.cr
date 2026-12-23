@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/export/escape"
 
 # `Gori::Export::Escape` — the one byte→literal escaper the code serializers share, plus the
 # URL rule every one of them now runs a captured URL through.

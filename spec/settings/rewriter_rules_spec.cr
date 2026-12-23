@@ -1,5 +1,7 @@
-require "../spec_helper"
-require "file_utils"
+require "../support/settings"
+require "../support/store"
+require "../../src/gori/rules"
+require "../../src/gori/bindings"
 
 # `Settings.rewriter_rules` — the GLOBAL half of the Match & Replace rule set, the library
 # every project reads. The parse is the boundary a HAND-EDITED settings.json crosses on its way

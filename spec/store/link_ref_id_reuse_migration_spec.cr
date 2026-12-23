@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Builds a database at the PRE-V10 shape by running V1..V9 exactly as a released gori would
 # have, plants what an operator's existing project already contains, and returns the path so
@@ -7,8 +7,7 @@ private def build_pre_v10(kind : String, sessions : Array(Int64), orphan_ref : I
   path = File.tempname("gori-v10", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...9].each { |statements| statements.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = 9")
+      install_legacy_schema(c, 9)
       sessions.each do |id|
         if kind == "fuzz"
           c.exec("INSERT INTO fuzz_sessions (id, created_at, updated_at, target, template, config, position) " \

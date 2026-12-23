@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def capture(i : Int32) : Gori::Store::CapturedRequest
   Gori::Store::CapturedRequest.new(

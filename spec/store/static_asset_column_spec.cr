@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # The hide-static lens's column (#1239, schema V31): decided once when a flow is written, and
 # backfilled for the flows a project already holds, so `static:` and the lens read a column

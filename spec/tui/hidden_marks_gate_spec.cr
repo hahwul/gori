@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # reports/loop #4: one History mark the filter hides (`1 marked ·1 hidden`) silently retargeted
 # a bare `^R`, `Space H`, `y` and every other batch verb from the visible cursor row to that

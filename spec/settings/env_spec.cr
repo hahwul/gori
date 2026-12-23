@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `Settings.reload_env_from_disk` / `reload_user_agents_from_disk` (#1217, #1218): a long-lived

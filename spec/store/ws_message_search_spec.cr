@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # #1588 — `Store#ws_messages(match:)` narrows one flow's transcript in SQL, with the QL `ws`
 # term's own per-message predicate, so the narrowed list reaches messages older than any

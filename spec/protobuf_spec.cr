@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/protobuf"
 require "base64"
 require "json"
 

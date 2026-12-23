@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `user_agents` (#1154) — the operator's own list for `$GEN.USER_AGENT`, replacing the

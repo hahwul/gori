@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 require "../support/memory_backend"
 
 include Gori::Tui

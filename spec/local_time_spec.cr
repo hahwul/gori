@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/local_time"
 
 # `Time#to_local` raises when the instant plus the local utc offset lands past `Time::MAX`, so a
 # stored `created_at` near the far end renders in `TZ=UTC` and raises in `TZ=Asia/Seoul`. Eight

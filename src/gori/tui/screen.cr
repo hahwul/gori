@@ -1,4 +1,5 @@
 require "termisu"
+require "./theme"
 require "../unicode_reveal"
 require "./console_glyphs"
 require "./scrollbars"

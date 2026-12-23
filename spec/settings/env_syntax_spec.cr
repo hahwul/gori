@@ -1,5 +1,5 @@
-require "../spec_helper"
-require "file_utils"
+require "../support/settings"
+require "../../src/gori/env_migration/store"
 
 # `env.syntax` — which token grammar an install reads and writes.
 #

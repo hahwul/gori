@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `-l` / `-p` (`gori tui`, `gori run capture`) are documented as a ONE-RUN override — by

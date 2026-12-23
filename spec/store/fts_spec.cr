@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def fts_store(retention = 0, prune_interval = Gori::Store::PRUNE_INTERVAL, &)
   path = File.tempname("gori-fts-spec", ".db")
