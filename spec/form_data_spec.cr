@@ -160,6 +160,15 @@ describe Gori::FormData do
   end
 
   describe ".from_flow — multipart parts" do
+    # Any page can send this one, and the pane reads it when the flow is opened. The stdlib parser
+    # searched the rest of the body for each of its lines: 47 s.
+    it "reads a part that is all header lines in one pass" do
+      body = ("--BND\r\n" + "a:b\r\n" * 100_000).to_slice
+      started = Time.instant
+      Gori::FormData.from_flow("/", multipart_head("BND"), body).should be_nil
+      (Time.instant - started).should be < 2.seconds
+    end
+
     it "inlines text and reports the filename and byte count for a file in the same form" do
       body = multipart_body("BND",
         %(Content-Disposition: form-data; name="title"\r\n\r\nHello),

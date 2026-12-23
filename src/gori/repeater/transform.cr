@@ -6,6 +6,7 @@ require "../ascii_bytes"
 require "../env"
 require "../form_data"
 require "../media_type"
+require "../multipart"
 require "../raw_json"
 require "../import/xml_mini"
 require "../proxy/codec/http1"
@@ -796,6 +797,7 @@ module Gori::Repeater
         raise Refused.new("only multipart/form-data converts, not #{MediaType.essence(ct)}")
       end
       boundary = MediaType.boundary(ct) || raise Refused.new("the multipart Content-Type has no boundary")
+      raise Refused.new("the multipart boundary is too long") if boundary.bytesize > Multipart::MAX_BOUNDARY
       # A typed body ends its lines in LF; the parser needs the CRLF a sent body will have
       # (`FlowRequest.normalize_multipart_body`, the send path's own rule for such a draft).
       data = body.includes?("\r\n") ? body.to_slice : Env.normalize_crlf(body.to_slice)
@@ -803,10 +805,10 @@ module Gori::Repeater
       members = [] of {String, Value}
       count = 0
       begin
-        MIME::Multipart.parse(IO::Memory.new(data), boundary) do |headers, io|
+        Multipart.each_part(data, boundary) do |headers, content|
           count += 1
           raise Refused.new("the body has more than #{FormData::MAX_PARTS} parts") if count > FormData::MAX_PARTS
-          members << multipart_part(headers, io.gets_to_end, count)
+          members << multipart_part(headers, String.new(content), count)
         end
       rescue ex : Refused
         raise ex

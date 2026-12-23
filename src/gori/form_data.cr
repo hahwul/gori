@@ -3,6 +3,7 @@ require "mime/multipart"
 require "./media_type"
 require "./entity"
 require "./ascii_bytes"
+require "./multipart"
 
 module Gori
   # Decodes a request's form parameters — an `application/x-www-form-urlencoded` or
@@ -100,11 +101,11 @@ module Gori
       return fields if boundary.nil? || boundary.empty?
       count = 0
       begin
-        MIME::Multipart.parse(IO::Memory.new(body), boundary) do |headers, io|
+        Multipart.each_part(body, boundary) do |headers, content|
           count += 1
           break if count > MAX_PARTS
           # Per part: one that will not read must not take the parts around it with it.
-          fields << (part_field(headers, io.gets_to_end) rescue next)
+          fields << (part_field(headers, content) rescue next)
         end
       rescue
         # tolerant: keep whatever parsed before a malformed part
@@ -112,15 +113,15 @@ module Gori
       fields
     end
 
-    private def part_field(headers : HTTP::Headers, content : String) : Field
+    private def part_field(headers : HTTP::Headers, content : Bytes) : Field
       cd = headers["Content-Disposition"]? || ""
       name = extract_param(cd, "name=") || "(unnamed)"
       if (filename = extract_param(cd, "filename=")) && !filename.empty?
-        Field.new(name, "", :body, "file: #{filename} (#{content.bytesize} bytes)")
-      elsif content.valid_encoding? && content.bytesize <= PART_MAX
-        Field.new(name, content, :body)
+        Field.new(name, "", :body, "file: #{filename} (#{content.size} bytes)")
+      elsif content.size <= PART_MAX && Unicode.valid?(content)
+        Field.new(name, String.new(content), :body)
       else
-        Field.new(name, "", :body, "binary, #{content.bytesize} bytes")
+        Field.new(name, "", :body, "binary, #{content.size} bytes")
       end
     end
   end
