@@ -19,6 +19,7 @@ on:
       - scripts/spec_batches.sh
       - scripts/spec_cache.py
       - scripts/spec_order.py
+      - scripts/spec_profile.py
       - scripts/windows_specs.sh
       - spec/scripts/spec_runners_spec.sh
       - scripts/bench_check.sh
@@ -420,7 +421,17 @@ jobs:
       - name: Run tests
         # spec/support/unit.cr loads linux_link.cr, which supplies the
         # --no-export-dynamic workaround for large Linux binaries.
+        env:
+          GORI_SPEC_TIMINGS_DIR: bin/timings/${{ matrix.shard }}
         run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" 4
+      - name: Save example timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: spec-times-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: bin/timings/${{ matrix.shard }}/*.tsv
+          retention-days: 7
+          if-no-files-found: ignore
 # No `build-docker` job here. It used to build packaging/docker/Dockerfile for amd64 and
 # arm64 on every PR, and those two builds — each compiling a static Crystal
 # binary from source, the arm64 one on a native runner because QEMU is far too

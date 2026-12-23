@@ -176,7 +176,7 @@ the runner can ask `crystal tool dependencies` which files each batch imports.
   stay the same. Application changes still invalidate all of these batches.
 - The isolated unit, store and settings groups in `test-batched` and
   `test-isolated` can reuse executables after edits to unrelated `src/**/*.cr`
-  files. They still track all specs.
+  and `*_spec.cr` files.
 
 Both paths check the full tree when the query fails or a macro may read
 other sources. Adding or removing a file can change wildcard imports and
@@ -187,6 +187,29 @@ CI bypasses this cache. To compare against a regular compile, run
 editing a toolchain in place, clear `${XDG_CACHE_HOME:-$HOME/.cache}/gori/spec`.
 The disk cache retains up to 640 MiB of compressed binaries and dependency lists.
 The runner unpacks one executable at a time and removes it after the run.
+
+### Spec dependencies and timings
+
+Run `python3 scripts/spec_profile.py` from the repo root to list each spec's
+direct and transitive imports under `src`, `spec` and `lib`. The report excludes
+the standard library. The `full_app` column flags imports of `src/gori.cr`.
+
+To include example timings, collect one run in a fresh directory.
+
+```sh
+out=$(mktemp -d)
+GORI_SPEC_TIMINGS_DIR="$out/batches" scripts/run_specs.sh ci spec/tui/text_field_spec.cr
+python3 scripts/spec_profile.py "$out"/batches/*.tsv > "$out/inventory.tsv"
+```
+
+Each full Linux CI shard also saves `spec-times-*` artifacts for seven days.
+Pass the TSVs from one run attempt to the same command at the matching
+revision. Keep each shard in its own directory since batch filenames repeat.
+The rows contain a spec path, source line and seconds from Crystal's JUnit
+report. Generated cases may share a line. Missing times stay blank. File
+totals exclude compilation and process startup. With timings enabled, a
+reported assertion failure still fails the shard after the remaining batches
+run. Other runs still stop at the first failed batch.
 
 ## Before you open a PR
 

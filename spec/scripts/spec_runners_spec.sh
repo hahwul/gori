@@ -5,9 +5,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
 cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
-cp scripts/spec_{cache,order}.py "$tmp/scripts/"
+cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
+unset GORI_SPEC_TIMINGS_DIR
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -165,6 +166,26 @@ echo changed >> src/added.cr
 ordered
 [[ $(wc -l < builds) == 11 && $(wc -l < executions) == 16 ]]
 
+# A change to a sibling spec preserves an isolated batch. A manifest
+# missing a selected spec must fall back to hashing all inputs.
+: > builds
+: > executions
+isolated_pair() {
+  GORI_SPEC_CACHE=1 python3 scripts/spec_cache.py --isolated spec/order/b_spec.cr spec/order/d_spec.cr
+}
+export XDG_CACHE_HOME="$tmp/isolated-cache" CRYSTAL_WORKERS=1
+isolated_pair
+echo edit >> spec/order/c_spec.cr
+isolated_pair
+[[ $(wc -l < builds) == 1 && $(wc -l < executions) == 2 ]]
+echo edit >> spec/order/b_spec.cr
+isolated_pair
+[[ $(wc -l < builds) == 2 ]]
+echo spec/order/b_spec.cr > "$XDG_CACHE_HOME"/gori/spec/*.deps
+isolated_pair
+[[ $(wc -l < builds) == 3 && $(wc -l < executions) == 4 ]]
+unset CRYSTAL_WORKERS
+
 cat > bin/runner <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -250,6 +271,21 @@ cat > bin/crystal <<'EOF_CRYSTAL'
 #!/usr/bin/env bash
 set -eu
 if [[ $1 == env ]]; then exit 0; fi
+if [[ $1 == tool && $2 == dependencies ]]; then
+  [[ $* == *--verbose* ]]
+  cat >/dev/null
+  cat <<'GRAPH'
+digraph G {
+  "spec/demo/a_spec.cr" -> "spec/support/unit.cr"
+  "spec/demo/nested/c d_spec.cr" -> "spec/support/unit.cr" [label="duplicate skipped"]
+  "spec/support/unit.cr" -> "src/gori.cr"
+  "src/gori.cr" -> "src/shared.cr"
+  "src/shared.cr" -> "src/gori.cr" [label="duplicate skipped"]
+  "spec/support/unit.cr" -> "../crystal/src/spec.cr" [label="filtered"]
+}
+GRAPH
+  exit 0
+fi
 [[ $* == 'build --no-debug --single-module --threads 1 --stdin-filename spec -o '* ]]
 echo build >> steps
 cat > "$9.files"
@@ -265,7 +301,18 @@ set -eu
 [[ -x $CRYSTAL_SPEC_COMPILER_BIN && -z ${GC_FREE_SPACE_DIVISOR:-} ]]
 echo run >> steps
 sed -e 's|^require "./||' -e 's|"$||' "$0.files" >> executed
-[[ -z ${TEST_FAIL:-} ]]
+if [[ ${1:-} == --junit_output ]]; then
+  mkdir -p "$2"
+  path=$(tail -1 executed)
+  cat > "$2/output.xml" <<XML
+<testsuite>
+  <testcase file="$PWD/$path" name="private" line="8" time="0.125"/>
+  <testcase file="/private/elsewhere.cr" line="10" time="0.25"/>
+  <testcase file="$PWD/$path" name="pending" line="9"><skipped/></testcase>
+</testsuite>
+XML
+fi
+if [[ -n ${TEST_FAIL:-} && ( $TEST_FAIL == 1 || $TEST_FAIL == "$path" ) ]]; then exit 1; fi
 RUN
 chmod +x "$9"
 EOF_CRYSTAL
@@ -287,6 +334,18 @@ if scripts/run_specs.sh local changed broken; then exit 1; fi
 if scripts/run_specs.sh ci shard 2 2; then exit 1; fi
 if scripts/run_specs.sh ci shard 99 100; then exit 1; fi
 [[ $(wc -l < steps) == 2 ]]
+
+# Preserve spaces, separate batches and leave unmeasured durations blank.
+GORI_SPEC_TIMINGS_DIR=timings GORI_SPEC_BATCH_FILES=1 scripts/run_specs.sh ci spec/demo
+[[ -f timings/0.tsv && -f timings/1.tsv ]]
+if grep -q 'private' timings/*.tsv; then exit 1; fi
+python3 scripts/spec_profile.py timings/*.tsv > profile
+for file in 'spec/demo/a_spec.cr' 'spec/demo/nested/c d_spec.cr'; do
+  grep -Fxq "$(printf '%s\t1\t3\t2\t1\t1\t0.125000000' "$file")" profile
+done
+grep -Fxq $'spec/order/a_spec.cr\t0\t0\t0\t0\t0\t' profile
+if GORI_SPEC_TIMINGS_DIR=failed GORI_SPEC_BATCH_FILES=1 TEST_FAIL=spec/demo/a_spec.cr scripts/run_specs.sh ci spec/demo; then exit 1; fi
+[[ -s failed/0.tsv && -s failed/1.tsv ]]
 
 # Oversized files each get a private build before the small files.
 for file in a b; do

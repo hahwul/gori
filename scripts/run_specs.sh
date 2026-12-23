@@ -127,12 +127,33 @@ run_batch() {
   else
     requires . | compile_specs "${#files[@]}" "$tmp/spec"
     if [[ -n $line ]]; then set -- -l "$line"; fi
-    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@"
+    local report="" status=0
+    if [[ $mode == ci && -n ${GORI_SPEC_TIMINGS_DIR:-} ]]; then
+      report="$tmp/junit-$batch"
+      set -- --junit_output "$report"
+    fi
+    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@" || status=$?
+    # Crystal writes output.xml per invocation. Export only the timings and
+    # preserve the test status even when an aborted run left no report.
+    if [[ -n $report && -f $report/output.xml ]]; then
+      if ! python3 scripts/spec_profile.py --junit "$report/output.xml" > "$report/times.tsv" ||
+         ! mkdir -p "$GORI_SPEC_TIMINGS_DIR" ||
+         ! mv "$report/times.tsv" "$GORI_SPEC_TIMINGS_DIR/$batch.tsv"; then
+        echo "Could not export timings for batch $((batch + 1))" >&2
+      elif (( status == 1 )); then
+        # Collect the remaining batches after a reported assertion failure.
+        # Fail the shard at the end. A build failure or crash still stops it.
+        profile_status=$status
+        return 0
+      fi
+    fi
+    return "$status"
   fi
 }
 
 files=()
 batch=0
+profile_status=0
 # Keep the plan off stdin so a spec reading stdin cannot consume the next batch.
 while IFS=$'\t' read -r index path <&3; do
   if [[ $index != "$batch" ]]; then
@@ -143,3 +164,4 @@ while IFS=$'\t' read -r index path <&3; do
   files+=("$path")
 done 3<<< "$plan"
 run_batch
+exit "$profile_status"
