@@ -103,4 +103,11 @@ describe "Gori::Jwt.from_flow" do
     Gori::Jwt.from_flow("/", head, nil, nil, nil).map(&.token).should eq([TOKEN])
     Gori::Jwt.from_flow("/cb?auth=Bearer%20#{TOKEN}", nil, nil, nil, nil).map(&.token).should eq([TOKEN])
   end
+
+  # One request to `/?x=%ff` made the flow unreadable, and opening it three times ended the TUI.
+  it "reads past a value that is not UTF-8, and still finds the token beside it" do
+    head = "GET / HTTP/1.1\r\nAuthorization: x \xff\r\nCookie: a=\xff; s=\"#{TOKEN}\xff\"\r\nDPoP: \xff;\r\n\r\n".to_slice
+    Gori::Jwt.from_flow("/?x=%ff%20", head, nil, head, nil).map(&.token).should eq([TOKEN, TOKEN].uniq)
+    Gori::Jwt.locate("Bearer \xff").should eq("Bearer \xff")
+  end
 end
