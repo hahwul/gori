@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # A finished differential-timing run (#1246) opens `TimingReportOverlay` from the Runner's
 # tick. The gate excluded modals, menus, pickers and prompts but not TEXT ENTRY, so the card

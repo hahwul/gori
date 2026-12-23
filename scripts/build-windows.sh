@@ -6,14 +6,14 @@
 # vcpkg leaves out by default.
 #
 # usage: scripts/build-windows.sh SOURCE.cr OUT.exe [crystal build flags...]
+#        scripts/build-windows.sh --specs (changed BASE | shard INDEX TOTAL)
 #
 # ngtcp2's OpenSSL adapter and Crystal must use one libssl. Crystal's Windows
 # bindings read openssl_VERSION and link ssl.lib/crypto.lib from the first
 # library path; the overlay below makes those names point to vcpkg's OpenSSL.
 set -euo pipefail
-src=${1:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
-out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
-shift 2
+src=${1:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...] | --specs SELECTOR ...}
+out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...] | --specs SELECTOR ...}
 
 triplet=x64-windows-static
 # Classic mode cannot pin a port (`sqlite3@3.53.4` is rejected: versioning is
@@ -81,5 +81,12 @@ if [[ "$actual" != "$openssl_version" ]]; then
   exit 1
 fi
 shards install --production
+if [[ $src == --specs ]]; then
+  # Reuse this checkout, library overlay and dependency install for every
+  # sequential build on the runner. Each batch still gets its own executable.
+  shift
+  exec scripts/run_specs.sh windows "$@"
+fi
+shift 2
 mkdir -p "$(dirname "$out")"
 crystal build "$src" -o "$out" --static "$@"

@@ -4,9 +4,7 @@
 #
 # Usage: scripts/spec_for_changes.sh [BASE_REF]   (default origin/main)
 #
-# Why: `crystal spec` on the whole suite compiles for ~35 s no matter what changed (the
-# per-unit object cache saves ~2 s of that), while the specs for one change compile in
-# 3–9 s. The tree mirrors `src/gori/<dir>/<name>.cr` as `spec/<dir>/<name>_spec.cr`
+# The tree mirrors `src/gori/<dir>/<name>.cr` as `spec/<dir>/<name>_spec.cr`
 # (AGENTS.md, Repo map), so the mapping is a walk, not a list nobody maintains:
 #
 #   src/gori/a/b/c.cr  →  spec/a/b/c_spec.cr and its facet siblings spec/a/b/c_*_spec.cr,

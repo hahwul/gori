@@ -13,32 +13,22 @@ require "../support/unit"
 describe "confirm dialog wording" do
   root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
 
-  it "gives every dialog an UPPERCASE heading" do
+  it "uses uppercase headings and lowercase button verbs" do
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
-        next unless m = line.match(/\bconfirm\("([^"]+)"/)
-        heading = m[1]
-        # Interpolated headings are built at runtime; only literal prose is checkable here.
-        next if heading.includes?("\#{")
-        next if heading == heading.upcase
-        offenders << "#{File.basename(path)}:#{i + 1} — #{heading}"
-      end
-    end
-    offenders.should be_empty
-  end
-
-  it "gives every dialog lowercase button verbs" do
-    # Both buttons, because the pair is what an operator reads at once: `confirm_label` is
-    # per-site and `cancel_label` defaults to `cancel`, so a capitalised confirm verb is the
-    # one that breaks the pair.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
-        line.scan(/(?:confirm|cancel)_label: "([^"]+)"/) do |m|
-          label = m[1]
-          next if label == label.downcase
-          offenders << "#{File.basename(path)}:#{i + 1} — #{label}"
+      File.open(path) do |file|
+        file.each_line.with_index(1) do |line, n|
+          if m = line.match(/\bconfirm\("([^"]+)"/)
+            heading = m[1]
+            # Only literal headings are checkable here.
+            unless heading.includes?("\#{") || heading == heading.upcase
+              offenders << "#{path}:#{n} — heading: #{heading}"
+            end
+          end
+          line.scan(/(?:confirm|cancel)_label: "([^"]+)"/) do |match|
+            label = match[1]
+            offenders << "#{path}:#{n} — button: #{label}" unless label == label.downcase
+          end
         end
       end
     end
