@@ -15,6 +15,9 @@
 - `--save-as-repeater` and MCP `save_as_repeater` under a session slot save the request that slot sent. They used to save the original identity's headers beside the slot's response (#2315).
 - MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. It used to refuse them.
 - `gori run compare`, `gori run repeater … --diff` and MCP `compare_flows` re-indent one-line JSON bodies before comparing, so one changed field is one changed line. Duplicate keys, key order and `1` against `1.0` still show, and `--raw-lines` (MCP `raw_lines`) compares the lines as they are.
+- Fuzzer auto-calibration (`--ac`) keeps a row whose HTML, XML or SVG response gives a payload's `<` or `"` back unescaped. It used to drop reflected XSS as the target's noise. The run summary and MCP say how many rows it dropped and kept.
+- `gori run fuzz` and MCP `fuzz_status` / `fuzz_results` name the slowest row when it is far slower than the rest of the run, including a send that timed out.
+- Grouping fuzz results by shape keeps identical responses together when a payload such as `admin` is also a word of the page. That row used to head the rarest-first list.
 - A query with a lowercase `or`, `and` or `not` that finds nothing says the word was searched as text. `gori run probe show ID` shows one Probe finding, and `gori run probe 4` points there instead of searching for "4".
 - `X-Amz-Security-Token` is redacted like `Authorization`, and is not sent when a redirect leads to another origin.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.

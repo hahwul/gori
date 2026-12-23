@@ -7342,3 +7342,31 @@ the raw lines fit. Every surface says which happened (`json_layout`), and
 `--raw-lines` / `raw_lines` turns it off. Redaction runs before the re-indent, on
 the body its rules were written for, and the count and the verdict still come
 from the captured bytes.
+
+### 2026-12-23 — Auto-calibration keeps a raw markup echo
+
+`--ac` masks the payload's echo so its own words are not an anomaly, which made a
+page that reflects `<script>` unescaped equal to one that reflects a nonce. A row
+it is about to drop now stays when a payload holding `<` or `"` comes back byte
+for byte in a response a browser parses as markup. A payload the row's own
+calibration pages already hold, or one under three bytes, is no evidence. A lone
+`'` and an echo in JSON or plain text stay noise. The run says how many rows went
+and how many stayed, counting only rows its other rules had accepted.
+
+### 2026-12-23 — A shape is one response or one echo, never both
+
+Masking a payload also masks the page's own copy of the word, so `admin` got a
+shape of its own on a page that echoes nothing. A row now joins the rows whose
+response was the same unmasked (`Shape::Ids`). Passing ids along both relations
+would merge different answers: "Welcome admin" for `admin` is the same response
+as for `foo` and the same echo as "Welcome guest" for `guest`. So a cluster keeps
+to one relation. The cost is that an id can depend on arrival order, so it names
+a cluster within its run only.
+
+### 2026-12-23 — The slowest row is a fact, not a finding
+
+One 25 s answer among 40 ms ones was on a line nobody reads. `Fuzz::Timing` names
+the slowest row when it is a second and five times over the run's median, from a
+fixed histogram, so a long run keeps nothing per row. A timed-out send counts; a
+refused one does not. The line gives numbers and the payload and no verdict,
+since a slow hop looks the same.
