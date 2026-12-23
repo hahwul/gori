@@ -95,9 +95,9 @@ end
 # Columns a LATER migration adds to one of these tables, which the post-upgrade snapshot leaves
 # out: what V40 must keep is the table it was handed.
 private ADDED_AFTER_V40 = {
-  "fuzz_runs"    => ["extractors", "http3"], # V48 (#1592), V56 (#825)
-  "repeaters"    => ["http3"],               # V56 (#825)
-  "probe_issues" => ["proof_flow_id"],       # V58
+  "fuzz_runs"    => ["extractors", "http3", "match_rules"], # V48 (#1592), V56 (#825), V60
+  "repeaters"    => ["http3"],                              # V56 (#825)
+  "probe_issues" => ["proof_flow_id"],                      # V58
 }
 
 private def snapshot(c : DB::Connection, table : String) : {Array(String), Array(String), Array(String)}

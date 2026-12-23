@@ -63,10 +63,11 @@ end
 
 private def saved_run(snapshot : Int32 = 1, http2 : Bool = false, websocket : Bool = false,
                       finished : Int64? = 1_700_000_002_500_000_i64,
-                      status : String = "done", stop_idx : Int64? = nil) : Gori::Store::FuzzRunRecord
+                      status : String = "done", stop_idx : Int64? = nil,
+                      match_rules : Bool? = nil) : Gori::Store::FuzzRunRecord
   Gori::Store::FuzzRunRecord.new(7_i64, 3_i64, 1_700_000_001_250_000_i64, finished,
     "https://h.test", "sniper", 4_i64, 4_i64, 2_i64, 0_i64, status, http2,
-    nil, nil, websocket, "tui", "tui:3:1", snapshot, stop_idx: stop_idx)
+    nil, nil, websocket, "tui", "tui:3:1", snapshot, stop_idx: stop_idx, match_rules: match_rules)
 end
 
 describe "gori run fuzz saved runs" do
@@ -194,6 +195,18 @@ describe "gori run fuzz saved runs" do
   # transport chip off them, and only the TUI picker checked this — the CLI printed `[H1]`,
   # asserting HTTP/1.1 about a run whose protocol was never recorded, on the very command
   # the picker's refusal points the operator at.
+  # A run no rule judged matched every response: a tally of them is not a tally of hits.
+  it "says a run had no match rule instead of counting hits" do
+    ruleless = saved_run(match_rules: false)
+    Gori::CLI::Run.fuzz_saved_run_line_for_spec(ruleless, 4_i64).should contain("4 sent, no match rule")
+    Gori::CLI::Run.fuzz_saved_run_header_for_spec(ruleless).should contain("4 sent · no match rule · 0 errors")
+    JSON.parse(Gori::CLI::Run.fuzz_saved_run_json_for_spec(ruleless, 4_i64))["match_rules"].as_bool.should be_false
+    {true, nil}.each do |rules|
+      Gori::CLI::Run.fuzz_saved_run_line_for_spec(saved_run(match_rules: rules), 4_i64).should contain("2/4 hit")
+      Gori::CLI::Run.fuzz_saved_run_header_for_spec(saved_run(match_rules: rules)).should contain("4 sent · 2 hit")
+    end
+  end
+
   it "labels a legacy snapshot's transport as LEGACY rather than asserting H1" do
     saved_run(snapshot: 0).proto_label.should eq("LEGACY")
     saved_run(snapshot: 0, http2: true).proto_label.should eq("LEGACY")

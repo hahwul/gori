@@ -2409,10 +2409,17 @@ module Gori
         "CREATE INDEX IF NOT EXISTS idx_dom_events_last ON dom_events (last_at)",
       ]
 
+      # V60 — whether a saved fuzz run carried a match or filter rule (or auto-calibration): 1,
+      # 0, or NULL for a run saved before the column. Without a rule every response passes, so
+      # `matched` equals `sent` and counts nothing; a reopened run read that as all hits. NULL
+      # is "not recorded" and is never filled in: a rule that every response met leaves the
+      # same counters.
+      V60 = ["ALTER TABLE fuzz_runs ADD COLUMN match_rules INTEGER"]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|
@@ -2483,7 +2490,7 @@ module Gori
       end
 
       # The statements one MIGRATIONS entry actually runs. V39–V41 and V46 do their table move in code
-      # first and leave only their seeds; V42, V47, V48 and V51 are skipped when their column is already there.
+      # first and leave only their seeds; those in ADDED_COLUMNS are skipped when their column is there.
       private def self.run_statements(conn : DB::Connection, statements : Array(String)) : Array(String)
         if statements.same?(V39)
           rebuild_v39(conn) unless autoincrement_in_place(conn.as(SQLite3::Connection))
@@ -2513,7 +2520,8 @@ module Gori
       # The replay-safe ADD COLUMN migrations, by the column each one adds.
       private ADDED_COLUMNS = { {V42, "fuzz_results", "shape"}, {V47, "events", "actor_label"},
                                {V48, "fuzz_results", "extracts"}, {V51, "ws_messages", "origin"},
-                               {V58, "probe_issues", "proof_flow_id"} }
+                               {V58, "probe_issues", "proof_flow_id"},
+                               {V60, "fuzz_runs", "match_rules"} }
 
       private def self.column?(conn : DB::Connection, table : String, column : String) : Bool
         !conn.query_one?("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, column,

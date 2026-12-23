@@ -25,7 +25,9 @@ module Gori
       # Recorded on the run row so a filtered archive is legible as one, not a lost run.
       keep : String = "all",
       # The run's extractors as `Extractor.to_json` writes them (#1592); nil for none.
-      extractors : String? = nil
+      extractors : String? = nil,
+      # `Matcher#selective?` of the run: whether `matched` counts anything. nil when unknown.
+      match_rules : Bool? = nil
 
     # Bounded asynchronous writer shared by permanent saves and the temporary result spool.
     # Live Result appends only serialize and offer a batch to this four-slot queue; they never
@@ -93,7 +95,7 @@ module Gori
             http3: meta.http3,
             sni: meta.sni, tls_preset: meta.tls_preset, websocket: meta.websocket,
             surface: meta.surface, source_ref: meta.source_ref, keep: meta.keep,
-            extractors: meta.extractors)
+            extractors: meta.extractors, match_rules: meta.match_rules)
           if @run_id > 0
             @worker_started = true
             @worker_stopped = false

@@ -2188,10 +2188,21 @@ module Gori
                      @total, @sent, @matched, @errors, @status, @http2 = false,
                      @sni = nil, @tls_preset = nil, @websocket = false,
                      @surface = nil, @source_ref = nil, @snapshot_version = 0,
-                     @keep = "all", @stop_idx = nil, @extractors = nil, @http3 = false)
+                     @keep = "all", @stop_idx = nil, @extractors = nil, @http3 = false,
+                     @match_rules = nil)
       end
 
       getter? http3 : Bool # V56
+
+      # Did the run carry a match/filter rule or calibration (V60)? nil is "not recorded", a run
+      # saved before the column, and keeps reading `matched` as hits. `false` means every
+      # response passed because nothing judged it.
+      getter match_rules : Bool?
+
+      # What the listings say was found: the hits, or that there was no rule to count them.
+      def hit_label : String
+        @match_rules == false ? "#{@sent} sent, no match rule" : "#{@matched}/#{@sent} hit"
+      end
 
       # Was this run's archive filtered — i.e. not every row was kept? Read by the listings to
       # add a "N of M kept" note rather than let a filtered run read as a lost one.

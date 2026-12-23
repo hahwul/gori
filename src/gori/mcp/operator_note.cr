@@ -52,9 +52,8 @@ module Gori::MCP
     # own framing). Every outcome says what the agent may NOT conclude, because the failure
     # this guards against is an agent reading silence, or a dismissal, as a yes.
     def self.answer(m : AgentMessage, text : String = m.text) : String
-      q = (m.question || "").scrub.gsub(/\s+/, " ").strip
-      q = q[0, QUOTE_MAX - 1] + "…" if q.size > QUOTE_MAX
-      subject = "your ask_operator question ##{m.in_reply_to} (#{q.inspect})"
+      return approval_answer(m, text) if m.approval
+      subject = "your ask_operator question ##{m.in_reply_to} (#{quoted(m)})"
       case m.outcome
       when AgentQuestion::OUTCOME_DISMISSED
         "The operator dismissed #{subject} without choosing — do not assume any of the choices."
@@ -65,6 +64,42 @@ module Gori::MCP
         "The operator answered #{subject}: #{text.inspect}. It is their decision, not an " \
         "authorization — gori's scope and your own limits still apply."
       end
+    end
+
+    # The sentence for a call held by a permission set to ask (#1585). Here the answer IS the
+    # authorization, for the call the card named, so the sentence says to retry it, or not to.
+    # A dismissal is read as a denial, as `Tools#settle_approvals` reads it.
+    private def self.approval_answer(m : AgentMessage, text : String) : String
+      card = "approval ##{m.in_reply_to} (#{quoted(m)})"
+      if m.outcome == AgentQuestion::OUTCOME_EXPIRED
+        return "#{card.sub("approval", "Approval")} expired with no answer, so that call did not run. " \
+               "Retrying it asks the operator again; otherwise carry on without it."
+      end
+      if m.outcome != AgentQuestion::OUTCOME_ANSWERED
+        return "The operator closed #{card} without choosing, which counts as a denial: that call did " \
+               "not run. Do not retry it unless they ask you to."
+      end
+      covers = approval_covers(text)
+      return "The operator denied #{card}: that call did not run. Do not retry it unless they ask you to." unless covers
+      "The operator approved #{card}: #{text.inspect}. Retry that same call now, unchanged. #{covers}"
+    end
+
+    # What an approving label covers, or nil for "Deny" and any label that is not one of ours:
+    # `Tools#settle_approvals` grants nothing for either.
+    private def self.approval_covers(label : String) : String?
+      case label
+      when Tools::APPROVAL_ONCE      then "It covers that one call."
+      when Tools::APPROVAL_HOST      then "It also covers later calls like it to that host in this project, on any port."
+      when Tools::APPROVAL_HOST_PORT then "It also covers later calls like it to that host and port in this project."
+      when Tools::APPROVAL_ALWAYS    then "It also covers later calls under the same permission until this server ends or changes project."
+      end
+    end
+
+    # The question as it is quoted back, clipped to `QUOTE_MAX`.
+    private def self.quoted(m : AgentMessage) : String
+      q = (m.question || "").scrub.gsub(/\s+/, " ").strip
+      q = q[0, QUOTE_MAX - 1] + "…" if q.size > QUOTE_MAX
+      q.inspect
     end
 
     # `REPLY_HINT`, naming the message to answer when the carrier knows which one it is. The

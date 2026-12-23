@@ -1653,13 +1653,13 @@ module Gori
       # validates its target / env), assert one origin across the group, and build ONE plan over
       # every member's request from the first session's send context. Aborts (closing `outbound`)
       # on a per-member builder refusal or a cross-origin group.
-      # `cmd_label`'s refusal for a race or timing group mixing untouched seeds (`seeds`) and drafts,
-      # or nil: one plan, one provenance (#1670, `DraftMarkers.mixed_group_refusal`).
+      # `cmd_label`'s refusal for a race or timing group holding an untouched seed (`seeds`) that a
+      # draft beside it would change, or nil (#1670, `DraftMarkers.mixed_group_refusal`).
       def self.race_provenance_refusal(loaded : Array({Int64, Store::RepeaterRecord}), seeds : Set(Int64),
                                        verbatim : Bool, cmd_label : String) : String?
-        captured = loaded.map { |(id, _)| seeds.includes?(id) }
+        group = loaded.map { |(id, rec)| Repeater::DraftMarkers::GroupMember.new(id, rec.request, seeds.includes?(id)) }
         what = cmd_label.ends_with?("timing") ? "a timing run" : "a race"
-        Repeater::DraftMarkers.mixed_group_refusal(captured, verbatim, what).try { |why| "#{cmd_label}: #{why}" }
+        Repeater::DraftMarkers.mixed_group_refusal(group, verbatim, what).try { |why| "#{cmd_label}: #{why}" }
       end
 
       private def self.build_cli_race_plan(loaded : Array({Int64, Store::RepeaterRecord}), mode : {Bool, Bool},
