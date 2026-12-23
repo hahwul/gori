@@ -291,4 +291,11 @@ describe Gori::MediaType do
       Gori::MediaType.cbor?("application/cbor-seq").should be_false
     end
   end
+
+  it "calls HTML, every XML type and an undeclared one markup, and nothing else" do
+    ["text/html; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", nil, ""].each do |ct|
+      MT.markup?(ct).should be_true, ct.inspect
+    end
+    %w[text/plain application/json text/css image/png application/xml-dtd].each { |ct| MT.markup?(ct).should be_false, ct }
+  end
 end

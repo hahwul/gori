@@ -6,6 +6,7 @@ require "../ascii_bytes"
 require "../utf8"
 require "../llm_call"
 require "./shape"
+require "./raw_echo"
 require "./extractor"
 
 module Gori::Fuzz
@@ -206,8 +207,10 @@ module Gori::Fuzz
   # only such a sample may call a row noise, see `Matcher#calibrated_out?`.
   # `position` is the sniper position the sample filled, nil when it filled every position.
   # `masked` is {length, words} with the sample's nonce masked (`Shape.masked_metrics`).
+  # `body` is the decoded page, kept when it is markup (`Matcher#keep_sample_body`): what the
+  # page says without any payload, which `RawEcho` holds an echo against.
   record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true,
-    position : Int32? = nil, masked : {Int64, Int32}? = nil
+    position : Int32? = nil, masked : {Int64, Int32}? = nil, body : Bytes? = nil
 
   # Apply one `stop_on` term to a condition matcher, returning an error SENTENCE or nil — the
   # one home for the `DIM:SPEC` grammar the CLI (`--stop-on`) and the TUI Advanced row share
@@ -442,7 +445,7 @@ module Gori::Fuzz
     # samples filled, or nil for samples that filled every position. A sniper row is compared
     # with its own position's samples only: a 403 sampled with a nonce in the CSRF position says
     # nothing about a 403 on another one. No set = no calibration collected (auto-calibration
-    # off, or every calibration send failed), which `calibrated_out?` treats as off.
+    # off, or every calibration send failed), which `verdict` treats as off.
     @calibrations = {} of Int32? => Calibration
     property? auto_calibrate : Bool
     property keep_bodies : Symbol # :none | :matched | :all
@@ -480,7 +483,12 @@ module Gori::Fuzz
     # Rows the origin answered as a rate limit (`Fuzz::Progress#limited`). Counted here because
     # `build` is the one place every row's raw response passes.
     getter limited : Int64 = 0_i64
+    # Rows that passed the run's own rules and that `--ac` dropped as the target's noise, and
+    # rows it would have dropped but for the payload's own markup in them (`RawEcho`).
+    getter calibrated_out : Int64 = 0_i64
+    getter raw_echoes : Int64 = 0_i64
     @shape_ids = Shape::Ids.new
+    @sample_bytes = 0
 
     def initialize(@keep_bodies : Symbol = :matched, @auto_calibrate : Bool = false)
     end
@@ -666,7 +674,29 @@ module Gori::Fuzz
       passes = matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms(raw), text, reply)
       masked_length, masked_words, _ = Shape.masked_metrics(body, needles, words, lines)
       BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes,
-        position, {masked_length, masked_words})
+        position, {masked_length, masked_words}, keep_sample_body(raw, body))
+    end
+
+    # The most sample bytes a run holds, and the most of one page. Sniper positions take turns
+    # (`Generator#calibration_requests`), so a run of many positions keeps one page of each
+    # before a second of any. A sample without its page only makes `RawEcho` keep a row it
+    # could have called static.
+    SAMPLE_BYTES_MAX = 16 * 1024 * 1024
+    SAMPLE_BODY_MAX  = 2 * 1024 * 1024
+
+    private def keep_sample_body(raw : Repeater::Result, body : Bytes) : Bytes?
+      return nil unless RawEcho.markup?(raw.head, body)
+      size = Math.min(body.size, SAMPLE_BODY_MAX)
+      return nil if size > SAMPLE_BYTES_MAX - @sample_bytes
+      @sample_bytes += size
+      # A copy when cut, so the rest of a large page is not held with it.
+      size == body.size ? body : body[0, size].dup
+    end
+
+    # Drop the sample pages when the run is over: a finished engine is held for as long as its
+    # job or tab is.
+    def release_samples : Nil
+      @calibrations = @calibrations.transform_values { |c| Calibration.new(c.samples.map(&.copy_with(body: nil))) }
     end
 
     private def note_limited(raw : Repeater::Result) : Nil
@@ -761,12 +791,23 @@ module Gori::Fuzz
       !@match_regex.nil? || !@filter_regex.nil? || @extract_text
     end
 
-    # The run's own verdict: calibration noise for the row's position first, then `decide`.
+    # The run's own verdict: `decide`, then whether the row is calibration noise for its
+    # position. In that order so `calibrated_out` counts what `--ac` alone took away, not rows
+    # the run's filters had already refused.
     private def verdict(job : Job, raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
                         length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
                         text : String, reply : String?, body : Bytes, needles : Array(Bytes)) : Bool
-      !calibrated_out?(job.position, status, length, words, lines, body, needles) &&
-        decide(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
+      return false unless decide(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
+      return true unless @auto_calibrate && (cal = @calibrations[job.position]? || @calibrations[nil]?)
+      return true unless calibrated_out?(cal, status, length, words, lines, body, needles)
+      # Every comparison above is built to call an echo noise, and for a payload that carries
+      # markup the unescaped echo is the finding.
+      if RawEcho.in?(job, raw.head, body, cal.samples)
+        @raw_echoes += 1
+        return true
+      end
+      @calibrated_out += 1
+      false
     end
 
     # This matcher's verdict on metrics + text already decoded. PROTECTED, not private: a run's
@@ -820,10 +861,8 @@ module Gori::Fuzz
     # length, words and lines; a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg`
     # row carrying what no sample carried, differs on the very dimension the operator asked
     # about, and a time-based blind hit is otherwise a copy of the baseline.
-    private def calibrated_out?(position : Int32?, status : Int32?, length : Int64, words : Int32,
+    private def calibrated_out?(cal : Calibration, status : Int32?, length : Int64, words : Int32,
                                 lines : Int32, body : Bytes, needles : Array(Bytes)) : Bool
-      return false unless @auto_calibrate
-      return false unless cal = @calibrations[position]? || @calibrations[nil]?
       return true if cal.samples.any? { |b| b.passes && baseline_matches?(cal, b.metrics, status, length, words, lines) }
       # Then once more with the echo masked: the row's payload and each sample's nonce count as
       # one byte. A page that echoes `1 OR 1=1` has two words more than one that echoed a
