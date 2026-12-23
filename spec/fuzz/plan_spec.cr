@@ -381,15 +381,16 @@ describe Gori::Fuzz::Plan do
       end
     end
 
-    it "leaves a race's unused-set count as it was" do
-      plan = F::Plan.build(F::PlanOptions.new(raw, target: "http://t.test", sources: nulls,
+    it "counts the set of a race with no position as unused" do
+      list = [F::InlineList.new(%w[a b])] of F::PayloadSource
+      plan = F::Plan.build(F::PlanOptions.new(raw, target: "http://t.test", sources: list,
         config: F::Config.new(race_count: 2), verify: false), ungated_outbound)
       plan.unused_payload_sets.should eq(1)
     end
   end
 
-  # `Config#race_count` bypasses the NoPositions/NoPayloads guards entirely — a race group
-  # is N copies of one request, not a §…§/payload-set sweep. See `Fuzz::Engine#run_race`.
+  # Without payloads, `Config#race_count` bypasses the NoPositions/NoPayloads guards: the race is
+  # N copies of one request. With them it is a sweep in groups (`grouped_race_spec.cr`).
   describe "race_count" do
     it "builds with no §…§ markers and no payload sources at all" do
       plan = F::Plan.build(F::PlanOptions.new("GET / HTTP/1.1\r\nHost: t.test\r\n\r\n",
@@ -437,7 +438,7 @@ describe Gori::Fuzz::Plan do
           config: F::Config.new(race_count: 3, max_requests: 5_i64, race_warmup: raw.to_slice)), ungated_outbound)
       end
       ex.detail.should eq("6")
-      # Under h2 the race degrades to independent sends and no warm-up goes out.
+      # Over h2 the group shares one connection and no warm-up goes out.
       F::Plan.build(F::PlanOptions.new(raw, target: "http://t.test", http2: true,
         config: F::Config.new(race_count: 3, max_requests: 3_i64, race_warmup: raw.to_slice)), ungated_outbound)
 

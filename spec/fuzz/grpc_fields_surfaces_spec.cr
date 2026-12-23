@@ -249,7 +249,7 @@ describe "gRPC field positions reach every fuzz surface" do
       snap = view.advanced_snapshot
       view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -275,7 +275,7 @@ describe "gRPC field positions reach every fuzz surface" do
       snap = view.advanced_snapshot
       view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -298,7 +298,7 @@ describe "gRPC field positions reach every fuzz surface" do
         snap = view.advanced_snapshot
         view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
           conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-          max_requests: snap.max_requests, race: snap.race,
+          max_requests: snap.max_requests,
           follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
           update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
           m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -330,7 +330,7 @@ describe "gRPC field positions reach every fuzz surface" do
       snap = view.advanced_snapshot
       view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,

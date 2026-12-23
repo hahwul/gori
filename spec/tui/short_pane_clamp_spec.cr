@@ -36,7 +36,7 @@ describe "FuzzerView CONFIG pane on a short pane" do
     (10..20).each do |h|
       rows = rows_of(fuzzer_with_set, 120, h)
       rows.any?(&.includes?(" 1 list one,two,three")).should be_true # (h=#{h})
-      rows.any?(&.includes?("Mode   ‹ sniper ›")).should be_true     # (h=#{h})
+      rows.any?(&.includes?("Mode     ‹ sniper ›")).should be_true   # (h=#{h})
       rows.any?(&.includes?("Modeist")).should be_false              # (h=#{h})
     end
   end
@@ -55,13 +55,15 @@ describe "FuzzerView CONFIG pane on a short pane" do
     end
   end
 
-  # The tail gives up rows from the bottom (run read-out, then Advanced, then Mode) instead
+  # The tail gives up rows (Together, then the run read-out, then Advanced, then Mode) instead
   # of climbing — so the sets keep their row and nothing is ever double-written.
   it "drops the tail's lowest rows rather than overlapping, as the pane shrinks" do
+    rows_of(fuzzer_with_set, 120, 30).any?(&.includes?("Together")).should be_true
     tall = rows_of(fuzzer_with_set, 120, 20)
     tall.any?(&.includes?("Advanced")).should be_true
+    tall.any?(&.includes?("Together")).should be_false # the first to go
     short = rows_of(fuzzer_with_set, 120, 10)
-    short.any?(&.includes?("Mode   ‹ sniper ›")).should be_true # Mode is the last to go
+    short.any?(&.includes?("Mode     ‹ sniper ›")).should be_true # Mode is the last to go
     short.any?(&.includes?(" 1 list one,two,three")).should be_true
   end
 end

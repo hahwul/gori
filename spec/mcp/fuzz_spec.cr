@@ -613,6 +613,30 @@ describe "MCP fuzz tools" do
     end
   end
 
+  it "sends payloads race_count at a time and numbers each row's group, live and saved" do
+    port = start_origin
+    with_store do |store|
+      tools = tools_for(store)
+      start = call_json(tools, "fuzz_start", {
+        "template"       => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "url"            => "http://127.0.0.1:#{port}",
+        "payloads"       => [{"list" => ["a", "b", "c", "d", "e"]}],
+        "race_count"     => 2,
+        "save_results"   => true,
+        "allow_unscoped" => true,
+      }.to_json)
+      start["total"].as_i.should eq(5)
+      wait_fuzz_done(tools, start["job_id"].as_s)["sent"].as_i.should eq(5)
+
+      groups = ->(rows : JSON::Any) { rows.as_a.sort_by(&.["index"].as_i).map(&.["group"].as_i) }
+      live = call_json(tools, "fuzz_results", {job_id: start["job_id"].as_s}.to_json)
+      groups.call(live["results"]).should eq([1, 1, 2, 2, 3])
+      saved = call_json(tools, "get_fuzz_run", {run_id: start["run_id"].as_i64}.to_json)
+      saved["run"]["mode"].as_s.should eq("sniper · 2 at once")
+      groups.call(saved["results"]).should eq([1, 1, 2, 2, 3])
+    end
+  end
+
   it "accepts payloads as a JSON array (not only a JSON string)" do
     port = start_origin
     with_store do |store|

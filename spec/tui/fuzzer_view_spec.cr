@@ -584,7 +584,7 @@ describe Gori::Tui::FuzzerView do
       view.run_step.should eq(Gori::Tui::TrafficEmptyState::FuzzStep::Run)
     end
 
-    it "is nil for a race, which draws from no position and no set" do
+    it "is nil for a Together run, which needs no position and no set" do
       view = loaded_fuzzer
       view.config.race_count = 2
       view.run_step.should be_nil
@@ -807,6 +807,7 @@ describe Gori::Tui::FuzzerView do
       view.current_set_index.should eq(0)
       view.form_move(1); view.config_row.should eq(:add)
       view.form_move(1); view.config_row.should eq(:mode)
+      view.form_move(1); view.config_row.should eq(:together)
       view.form_move(1); view.config_row.should eq(:advanced)
       view.form_move(1); view.config_row.should eq(:advanced) # clamped at the last row (Run moved to the TEMPLATE border)
     end
@@ -872,7 +873,7 @@ describe Gori::Tui::FuzzerView do
       snap = view.advanced_snapshot
       edited = Gori::Tui::AdvancedSnapshot.new(
         conc: "50", rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: true, calibrate: snap.calibrate, keep_alive: false, update_cl: snap.update_cl,
         reframe_grpc: snap.reframe_grpc,
         m_status: "200,500", m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -899,7 +900,7 @@ describe Gori::Tui::FuzzerView do
       snap = view.advanced_snapshot
       view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: true,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -926,7 +927,7 @@ describe Gori::Tui::FuzzerView do
       snap = view.advanced_snapshot
       view.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: "5", rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -943,7 +944,7 @@ describe Gori::Tui::FuzzerView do
       snap = src.advanced_snapshot
       src.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: true,
         m_status: snap.m_status, m_size: snap.m_size, m_words: snap.m_words, m_regex: snap.m_regex,
@@ -969,7 +970,7 @@ describe Gori::Tui::FuzzerView do
       snap = src.advanced_snapshot
       src.apply_advanced(Gori::Tui::AdvancedSnapshot.new(
         conc: snap.conc, rate: snap.rate, timeout: snap.timeout, retries: snap.retries,
-        max_requests: snap.max_requests, race: snap.race,
+        max_requests: snap.max_requests,
         follow: snap.follow, calibrate: snap.calibrate, keep_alive: snap.keep_alive,
         update_cl: snap.update_cl, reframe_grpc: snap.reframe_grpc,
         m_status: snap.m_status, m_size: snap.m_size, m_words: "42", m_regex: snap.m_regex,
@@ -2257,11 +2258,10 @@ describe "Gori::Tui::FuzzerView durable run state" do
   it "clamps Advanced numbers past Int32 rather than dropping them" do
     view = loaded_fuzzer
     view.apply_advanced(view.advanced_snapshot.copy_with(
-      conc: "99999999999", retries: "99999999999", race: "3000000000", timeout: "2147483648"))
+      conc: "99999999999", retries: "99999999999", timeout: "2147483648"))
     view.config_json
     view.config.concurrency.should eq(1000)
     view.config.retries.should eq(1000)
-    view.config.race_count.should eq(Gori::Fuzz::Engine::MAX_RACE_SIZE)
     view.config.timeout.should eq(Int32::MAX.seconds)
   end
 
@@ -2826,8 +2826,8 @@ describe "FuzzerView short CONFIG card" do
     view.apply_set(nil, Gori::Tui::SetSpec.list(["alpha"]))
     view.apply_set(nil, Gori::Tui::SetSpec.list(["beta"]))
     view.focus_config
-    labels = {set: "beta", add: "+ Add payload set", mode: "Mode", advanced: "Advanced"}
-    5.times do |i|
+    labels = {set: "beta", add: "+ Add payload set", mode: "Mode", together: "Together", advanced: "Advanced"}
+    6.times do |i|
       view.form_move(1) if i > 0
       backend = MemoryBackend.new(80, 16)
       view.render(Screen.new(backend), Rect.new(0, 0, 80, 16))
@@ -2835,6 +2835,81 @@ describe "FuzzerView short CONFIG card" do
       backend.contains?(want).should be_true
     end
     view.config_row.should eq(:advanced)
+  end
+end
+
+describe "FuzzerView sending in groups" do
+  draw = ->(view : Gori::Tui::FuzzerView, w : Int32) do
+    backend = MemoryBackend.new(w, 30)
+    view.render(Screen.new(backend), Rect.new(0, 0, w, 30))
+    backend
+  end
+
+  # Six payloads on one mark, with the CONFIG cursor on the Together row.
+  ready = -> do
+    view = loaded_fuzzer
+    view.auto_mark
+    view.apply_set(nil, Gori::Tui::SetSpec.list(%w[1 2 3 4 5 6]))
+    view.focus_config
+    6.times { view.form_move(1) unless view.config_row == :together }
+    view
+  end
+
+  it "steps the common sizes and says what the run will send" do
+    view = ready.call
+    draw.call(view, 160).contains?("‹ off ›").should be_true
+    {"‹ 2 at once ›" => "3 groups of 2 · last-byte sync", "‹ 5 at once ›" => "2 groups of 5",
+     "‹ 10 at once ›" => "6 requests · all at once"}.each do |value, summary|
+      view.form_adjust(1)
+      shown = draw.call(view, 160)
+      shown.contains?(value).should be_true
+      shown.contains?(summary).should be_true
+    end
+    view.form_adjust(-1)
+    view.config.race_count.should eq(5)
+    view.together = 100
+    view.form_adjust(1)
+    view.config.race_count.should be_nil
+  end
+
+  it "says a run with nothing marked sends copies" do
+    view = loaded_fuzzer
+    view.together = 20
+    view.grouped_run?.should be_false
+    draw.call(view, 160).contains?("20 copies at once").should be_true
+    view.apply_set(nil, Gori::Tui::SetSpec.list(%w[a b]))
+    draw.call(view, 200).contains?("no § mark, sets unused").should be_true
+  end
+
+  it "numbers each row's group, live and in a saved run" do
+    view = ready.call
+    view.together = 2
+    view.begin_run(6_i64)
+    view.saved_run_meta(7_i64).mode.should eq("sniper · 2 at once")
+    3.times { |i| view.append_result(fuzz_result(i, 200, 10)) }
+    view.results_count_label.should contain("group 1 of 3")
+    view.apply_progress(Gori::Fuzz::Progress.new(4_i64, 6_i64, 0_i64, 0_i64))
+    view.results_count_label.should contain("group 3 of 3")
+    shown = draw.call(view, 120)
+    shown.contains?("#   group payload").should be_true
+    shown.contains?("2    2     p2").should be_true
+    view.finish_run("done")
+    view.results_count_label.should_not contain("group")
+  end
+
+  it "keeps an ordinary run's list as it was" do
+    view = ready.call
+    view.begin_run(6_i64)
+    view.append_result(fuzz_result(0, 200, 10))
+    draw.call(view, 120).contains?("#   payload").should be_true
+  end
+
+  it "badges a size changed under a running sweep as the next run's" do
+    view = ready.call
+    view.begin_run(6_i64)
+    view.edited_since_run_start?.should be_false
+    view.together = 5
+    view.edited_since_run_start?.should be_true
   end
 end
 

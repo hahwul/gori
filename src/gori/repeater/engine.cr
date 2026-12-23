@@ -294,12 +294,20 @@ module Gori
         sockets = Array(IO?).new(n) { nil }
 
         # ── assemble: dial, optionally warm up, write everything but the final byte ─────────
+        # All at once. Dialled one by one, the first members of a big group held a half-sent
+        # request through every handshake after theirs, seconds on a slow link.
+        assembled = WaitGroup.new(n)
         n.times do |i|
-          socket, error = assemble_race_conn(wires[i], scheme, host, port, verify_upstream, sni,
-            timeout, overrides, tls_preset, warmup, on_warmup)
-          sockets[i] = socket
-          results[i] = error if error
+          spawn do
+            sockets[i], results[i] = assemble_race_conn(wires[i], scheme, host, port, verify_upstream, sni,
+              timeout, overrides, tls_preset, warmup, on_warmup)
+          rescue ex
+            results[i] = Result.new(Bytes.new(0), nil, nil, 0_i64, "race: dial failed — #{ex.message}")
+          ensure
+            assembled.done
+          end
         end
+        assembled.wait
 
         live = (0...n).select { |i| sockets[i] }
         if live.size < 2

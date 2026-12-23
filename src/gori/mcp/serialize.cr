@@ -600,6 +600,8 @@ module Gori
       def self.fuzz_result_fields(j : JSON::Builder, r : Fuzz::Result,
                                   flow_id : Int64? = nil, include_sensitive : Bool = false) : Nil
         j.field "index", r.index
+        # Which group of a grouped race this row went out in. Absent on every other run.
+        j.field "group", r.group if r.group
         # Did the MATCHER accept this row? Always emitted, unlike the exception flags below,
         # because the stored set is not matched-only: `store_fuzz_result` also keeps a row
         # that FAILED — an errored send, a `¦chain` that could not run, a re-send, a retry or
@@ -796,18 +798,19 @@ module Gori
       # retained BLOB, including the indexed result_index path.
       def self.saved_fuzz_result(j : JSON::Builder, row : Store::FuzzResultRecord,
                                  extractors : Array(Fuzz::Extractor)? = nil,
-                                 include_sensitive : Bool = false) : Nil
-        j.object { fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors), nil, include_sensitive) }
+                                 include_sensitive : Bool = false, group_size : Int32? = nil) : Nil
+        j.object { fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive) }
       end
 
       # Bounded saved content. Prefix bytes and their full nullable SQL lengths travel together,
       # so output caps never require fetching the remainder and X'' remains distinct from NULL.
       def self.saved_fuzz_result(j : JSON::Builder, preview : Store::FuzzResultPreview,
                                  include_sensitive : Bool, body_cap : Int32,
-                                 head_cap : Int32, extractors : Array(Fuzz::Extractor)? = nil) : Nil
+                                 head_cap : Int32, extractors : Array(Fuzz::Extractor)? = nil,
+                                 group_size : Int32? = nil) : Nil
         row = preview.row
         j.object do
-          fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors), nil, include_sensitive)
+          fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive)
           emit_saved_message(j, "request", row.request, preview.request_size,
             include_sensitive, body_cap, head_cap)
           emit_saved_message(j, "wire", row.wire, preview.wire_size,

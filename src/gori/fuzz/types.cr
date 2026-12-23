@@ -57,6 +57,25 @@ module Gori
       end
     end
 
+    # What a run is called on every surface and saved under. A race of copies draws from no
+    # attack mode, so it is named alone; a grouped sweep is its mode, sent N at a time.
+    def self.run_label(mode : Mode, race_count : Int32?, grouped : Bool) : String
+      return mode.label unless race_count
+      grouped ? "#{mode.label} · #{race_count} at once" : "race ×#{race_count}"
+    end
+
+    # The group size a `run_label` names, or nil for a run that is not a grouped sweep. A saved
+    # run keeps the label and not the config, and its rows are read in groups again.
+    def self.group_size(label : String) : Int32?
+      label.match(/ · (\d+) at once\z/).try(&.[1].to_i?).try { |n| n if n > 0 }
+    end
+
+    # The group a grouped sweep sent row `index` in, from 1. Groups are cut in index order and
+    # only the last can be short.
+    def self.group_of(index : Int64, size : Int32) : Int64
+      index // size + 1
+    end
+
     # One outbound WebSocket frame as a SURFACE hands it in — before marking and before the
     # template parse. `payload` is marked TEXT and may carry `§…§`, exactly as
     # `PlanOptions#template` does: a Crystal String holds arbitrary bytes and the whole marking
@@ -267,6 +286,10 @@ module Gori
       # a reopened run's rows read nil.
       getter bounded : String?
 
+      # The group a grouped sweep sent this row in, from 1 (`Fuzz.group_of`); nil for every
+      # other run. Not stored: a saved run's label names the size it is derived from.
+      property group : Int64?
+
       # KEYWORD-ONLY, for the reason `Repeater::Result`'s tail is (see its comment): three
       # same-typed nilable scalars appended by three different fixers is exactly how `retried`
       # and `timed_out` got written into each other's field twice.
@@ -278,7 +301,7 @@ module Gori
                      @ws_close_code : Int32? = nil, @ws_frames_in : Int32? = nil,
                      @stop_hit : Bool = false, @shape : Int64? = nil,
                      @extracts : Array(String?)? = nil, @extractors : Array(Extractor)? = nil,
-                     @bounded : String? = nil)
+                     @bounded : String? = nil, @group : Int64? = nil)
       end
 
       # `label → value` for each extractor this row carries, nil for a miss. Empty when the row
@@ -511,7 +534,7 @@ module Gori
       # A busy project database that would not lease a slot spent nothing: that is an error.
       if r = progress.blocked_reason
         return Terminal::Error if r == Gori::Outbound::BUDGET_UNAVAILABLE_ERROR
-        return Terminal::BudgetExhausted if Gori::Outbound.budget_refusal?(r)
+        return Terminal::BudgetExhausted if Gori::Outbound.budget_refusal?(r) || r == Gori::RequestMacro::BUDGET_ERROR
       end
       incomplete = if total = progress.total
                      progress.sent < total
@@ -671,10 +694,11 @@ module Gori
       # each, then release every held-back byte in one tight write loop so the target receives
       # all N as close to simultaneously as gori's single-threaded fiber scheduler allows. Over
       # HTTP/2 and HTTP/3 the N requests are streams of one connection whose final frames leave in
-      # a single packet instead. This
-      # bypasses `Mode`/`Generator` entirely (see `Fuzz::Engine#run_race`) — a race group is N
-      # copies of ONE request, not a payload-substitution sweep, so it does not fit the
-      # Sniper/BatteringRam/Pitchfork/ClusterBomb combinatorial model at all.
+      # a single packet instead.
+      #
+      # With payloads to place, `Mode`/`Generator` build the sweep as always and it goes out N
+      # requests at a time, one group after another (`Fuzz::Engine#grouped?`). With none, the
+      # race is ONE group of N copies of the request and `Mode` plays no part.
       property race_count : Int32?
       # Exact raw wire bytes sent (and fully read) on each race connection BEFORE the held-back
       # race request is queued — equalizes per-connection TLS-handshake/accept latency, which

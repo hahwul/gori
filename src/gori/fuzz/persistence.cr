@@ -278,9 +278,10 @@ module Gori
 
       # Store record -> the exact engine row the existing TUI/CLI serializers consume.
       # `extractors` are the run's (`Extractor.of_run`): without them the row keeps its values
-      # but no surface can label them, so it draws none.
+      # but no surface can label them, so it draws none. `group_size` is the run's too
+      # (`Fuzz.group_size` of its label), and numbers the row's group.
       def self.result(record : Store::FuzzResultRecord,
-                      extractors : Array(Extractor)? = nil) : Result
+                      extractors : Array(Extractor)? = nil, group_size : Int32? = nil) : Result
         values = extracts_of(record)
         payloads = begin
           JSON.parse(record.payloads).as_a.map do |item|
@@ -302,7 +303,8 @@ module Gori
           record.request, record.retried?, record.chain_error, record.grpc_status,
           record.grpc_message, record.timed_out?, record.resent_count, record.wire,
           ws_close_code: record.ws_close_code, ws_frames_in: record.ws_frames_in,
-          shape: record.shape, extracts: values, extractors: values ? extractors : nil)
+          shape: record.shape, extracts: values, extractors: values ? extractors : nil,
+          group: group_size.try { |n| Fuzz.group_of(record.idx, n) })
       end
 
       # A saved run's response-shape clusters (#1351), from the keyset-paged scalar stream so
@@ -310,17 +312,18 @@ module Gori
       # runs once per row — a surface's cancellation check and fiber yield. The one saved-run
       # aggregation MCP, the CLI and the TUI restore share.
       def self.clusters(store : Store, run_id : Int64, extractors : Array(Extractor)? = nil,
-                        &each : -> Nil) : Clusters
+                        group_size : Int32? = nil, &each : -> Nil) : Clusters
         clusters = Clusters.new
         store.each_fuzz_result_summary(run_id) do |record|
           each.call
-          clusters.add(result(record, extractors))
+          clusters.add(result(record, extractors, group_size))
         end
         clusters
       end
 
-      def self.clusters(store : Store, run_id : Int64, extractors : Array(Extractor)? = nil) : Clusters
-        clusters(store, run_id, extractors) { }
+      def self.clusters(store : Store, run_id : Int64, extractors : Array(Extractor)? = nil,
+                        group_size : Int32? = nil) : Clusters
+        clusters(store, run_id, extractors, group_size) { }
       end
 
       # One page of one cluster's member rows, in index order, with the run's clusters (for the
@@ -328,12 +331,13 @@ module Gori
       # aggregates and pages, so nothing past one page of rows is held.
       def self.cluster_members(store : Store, run_id : Int64, id : Int64, matched_only : Bool,
                                offset : Int32, limit : Int32,
-                               extractors : Array(Extractor)? = nil) : {Clusters, Array(Store::FuzzResultRecord), Int32}
+                               extractors : Array(Extractor)? = nil,
+                               group_size : Int32? = nil) : {Clusters, Array(Store::FuzzResultRecord), Int32}
         clusters = Clusters.new
         page = [] of Store::FuzzResultRecord
         seen = 0
         store.each_fuzz_result_summary(run_id) do |record|
-          row = result(record, extractors)
+          row = result(record, extractors, group_size)
           clusters.add(row)
           next unless Clusters.key(row)[0] == id
           next if matched_only && !row.matched?
