@@ -340,6 +340,7 @@ module H2FlowRig
     def initialize(rules : Gori::Rules, ic : Gori::Interceptor, host : String = "127.0.0.1",
                    origin_window : Int64 = 65_535_i64, lag : Time::Span? = nil,
                    client_window : Int64 = 65_535_i64, opened : Proc(UInt32, Peer, Nil)? = nil,
+                   extractor : Gori::Bindings? = nil,
                    &answer : UInt32, Peer -> Answer)
       origin_srv = TCPServer.new("127.0.0.1", 0)
       front = TCPServer.new("127.0.0.1", 0)
@@ -364,7 +365,7 @@ module H2FlowRig
       spawn do
         next unless conn = front.accept?
         upstream = TCPSocket.new("127.0.0.1", origin_port)
-        Gori::Proxy::H2::Relay.run(conn, upstream, host, origin_port, sink, rewriter: rules, interceptor: ic)
+        Gori::Proxy::H2::Relay.run(conn, upstream, host, origin_port, sink, rewriter: rules, interceptor: ic, extractor: extractor)
       end
       socket = TCPSocket.new("127.0.0.1", front.local_address.port)
       socket.read_timeout = 15.seconds

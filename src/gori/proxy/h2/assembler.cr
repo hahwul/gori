@@ -6,6 +6,7 @@ require "../codec/body"
 require "../upstream"
 require "../sink"
 require "../live_capture"
+require "../page_hook"
 require "../../flow_mapper"
 require "../../sse"
 require "../../store/models"
@@ -232,6 +233,8 @@ module Gori::Proxy::H2
       property stub_ref : String? = nil
       # Why that stub could not answer as authored (gori's 502), h1's flow error for it.
       property stub_error : String? = nil
+      # The DOM hooks' hold on this page (`StreamGate#page`); its note joins the advisories.
+      property page : PageHook::Page? = nil
 
       # Record an advisory once; the same sentence from two producers is one line.
       def advise(text : String) : Nil
@@ -349,6 +352,29 @@ module Gori::Proxy::H2
           stream = @streams[stream_id] = Stream.new
         end
         stream.advise(text)
+      end
+    end
+
+    # The DOM hooks' hold on `stream_id`'s page, kept here because the response gate reads what
+    # the request gate wrote. False when the stream is not one this assembler tracks.
+    def note_page(stream_id : UInt32, page : PageHook::Page) : Bool
+      @mutex.synchronize do
+        next false unless stream = open_entry(stream_id)
+        stream.page = page
+        true
+      end
+    end
+
+    def page(stream_id : UInt32) : PageHook::Page?
+      @mutex.synchronize { @streams[stream_id]?.try(&.page) }
+    end
+
+    # A stream that is not to be recorded at all: a page report, or one a new connection will
+    # carry instead.
+    def forget_stream(stream_id : UInt32) : Nil
+      @mutex.synchronize do
+        @streams.delete(stream_id)
+        note_closed(stream_id)
       end
     end
 
@@ -1065,7 +1091,8 @@ module Gori::Proxy::H2
     # the column outright (nil leaves it alone), so a response-direction advisory that carried
     # only its own line would erase what `emit_request` already stored.
     private def advisory_of(stream : Stream) : String?
-      stream.advisory
+      note = stream.page.try(&.note) || return stream.advisory
+      [stream.advisory, note].compact.join('\n')
     end
 
     # Flush a stream that ended abnormally (RST_STREAM or the connection closed at a

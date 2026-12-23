@@ -1320,6 +1320,7 @@ module Gori
       register_sitemap(r)
       register_discover(r)
       register_oast(r)
+      register_dom(r)
       register_links(r)
       register_issues(r)
       register_evidence(r)

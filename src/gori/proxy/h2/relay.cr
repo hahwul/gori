@@ -104,20 +104,23 @@ module Gori::Proxy::H2
     # exactly the frame path (and the zero locking) it has today.
     #
     # A body or short-circuit rule live for this host turns on the gates' rule path
-    # (`body_rule.cr`, `stub.cr`): both make gori a sender of DATA, which needs the flow-control
-    # accounting. Asked ONCE, here, on the CONNECT host — the question the HTTP/1.1 downgrade
+    # (`body_rule.cr`, `stub.cr`), and so do the DOM hooks (`page_hook.cr`): all three make gori
+    # a sender of DATA, which needs the flow-control accounting. Asked ONCE, here, on the CONNECT host — the question the HTTP/1.1 downgrade
     # used to ask (`Tls::Tunnel#h2_downgrade_reason`) — so a connection no such rule matched
     # keeps the frame path it always had, and a rule enabled later reaches the next connection
-    # (`HeadRewrite` says so). Every `Session` wires an Interceptor; a relay built without one
+    # (`HeadRewrite` says so). The hooks do not wait for one: they retire the connection. Every
+    # `Session` wires an Interceptor; a relay built without one
     # has no gates to carry the path, and neither rule reaches it.
     private def gates(conn_id : Int64, assembler : Assembler) : {StreamGate?, StreamGate?}
       ic = @interceptor
       return {nil, nil} unless ic
-      body = @rewriter if @rewriter.try { |rw| rw.rewrites_body_for_host?(@host) || rw.short_circuits_for_host?(@host) }
+      hook = @rewriter.try(&.page_hook)
+      body = @rewriter if hook.try(&.active_for_host?(@host)) ||
+                          @rewriter.try { |rw| rw.rewrites_body_for_host?(@host) || rw.short_circuits_for_host?(@host) }
       out_gate = StreamGate.new("out", @upstream, conn_id, @sink, assembler, @host, @port, ic,
-        HeadRewrite.new("out", @rewriter, assembler, @host, !body.nil?), body_rewriter: body, scheme: @scheme, stop: @stop)
+        HeadRewrite.new("out", @rewriter, assembler, @host, !body.nil?), body_rewriter: body, scheme: @scheme, stop: @stop, page_hook: hook)
       in_gate = StreamGate.new("in", @client, conn_id, @sink, assembler, @host, @port, ic,
-        HeadRewrite.new("in", @rewriter, assembler, @host, !body.nil?), extract_for(assembler), body, @scheme, stop: @stop)
+        HeadRewrite.new("in", @rewriter, assembler, @host, !body.nil?), extract_for(assembler), body, @scheme, stop: @stop, page_hook: hook)
       out_gate.peer = in_gate
       in_gate.peer = out_gate
       {out_gate, in_gate}

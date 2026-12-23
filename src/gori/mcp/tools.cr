@@ -56,6 +56,7 @@ require "./tools/jobs"
 require "./tools/ws_session"
 require "./tools/links"
 require "./tools/evidence"
+require "./tools/dom"
 require "./tools/retest"
 require "./tools/mine"
 require "./tools/minimize"
@@ -1811,6 +1812,7 @@ module Gori
           list_js_refs_tools j
           list_issues_tools j
           list_probe_tools j
+          list_dom_tools j
           list_oast_providers_tools j
           list_oast_sessions_tools j
           list_links_tools j

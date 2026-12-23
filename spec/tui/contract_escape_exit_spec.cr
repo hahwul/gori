@@ -38,6 +38,7 @@ private HANDLED_BY_CONTROLLER = {
   Gori::Verb::Scope::Sequencer,       # SequencerController#handle_escape
   Gori::Verb::Scope::OastCallbacks,   # OastController#handle_callbacks_key → :subtabs
   Gori::Verb::Scope::OastProviders,   # OastController#handle_providers_key → :subtabs
+  Gori::Verb::Scope::Dom,             # DomController#list_key → :subtabs, #detail_key → the list
   Gori::Verb::Scope::Evidence,        # EvidenceController#handle_body_key
   Gori::Verb::Scope::Intercept,       # InterceptController — esc also clears the queue mark set
   Gori::Verb::Scope::Rewriter,        # RewriterController#handle_body_key

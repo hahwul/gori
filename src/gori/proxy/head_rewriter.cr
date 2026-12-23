@@ -1,4 +1,5 @@
 require "../store/models"
+require "./page_hook"
 
 module Gori::Proxy
   # The seam where the Match&Replace lens rewrites messages in flight. Kept abstract
@@ -48,6 +49,11 @@ module Gori::Proxy
 
     abstract def rewrite_request(head : Bytes, host : String) : Bytes
     abstract def rewrite_response(head : Bytes, host : String) : Bytes
+
+    # The project's DOM hooks (`PageHook`), or nil where nothing hooks pages. Not a rule and not
+    # part of `active?`: it rides here because the rewriter is the one per-project object that
+    # every transport and every listener already holds.
+    property page_hook : PageHook? = nil
 
     # Does a short-circuit rule answer this request? Non-nil means ClientConn must write the
     # stub and NEVER dial. Called once per request head, after the head rewrite (so the

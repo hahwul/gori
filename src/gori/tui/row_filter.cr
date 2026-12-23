@@ -27,6 +27,12 @@ module Gori::Tui
       @field.end_of_line
     end
 
+    # Stop typing and keep the filter.
+    def keep : Nil
+      @editing = false
+      @field.set_preedit("")
+    end
+
     # The bar captures keys (the shell routes them here ahead of the focus ring).
     def editing? : Bool
       @editing
@@ -61,8 +67,7 @@ module Gori::Tui
     def handle_key(ev : Termisu::Event::Key) : Bool
       key = ev.key
       if key.enter?
-        @editing = false
-        @field.set_preedit("")
+        keep
       elsif key.escape?
         clear
       else

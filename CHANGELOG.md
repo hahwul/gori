@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New DOM tab. Turn its hooks on and gori records what in-scope pages write to dangerous sinks such as `innerHTML`, where each value came from, and how `message` listeners check the sender. `gori run dom`, `gori run capture --dom-hooks` and MCP `list_dom_events` cover the same data (#2322).
 - History and Activity use far less CPU in a project with a lot of traffic. A filtered History no longer searches the whole project again after each of gori's own writes, which it did even while idle, and Activity reads only the events added since its last refresh (#2323).
 - Authorize reports a bypass only when an identity got exactly the baseline's response. A similar one, such as another user's own order list, now reads `review` and says how many values differ, and the summary counts it as `to review`. A leaked page that carries a fresh token on each load also reads `review`. A row also says how many identities were not sent (`enforced · 1 not tested`), and a drop header written with its value is refused instead of dropping nothing (#2324).
 - The approval card for an agent's send shows the method, the path and what the call changes, with header names only. It used to look the same for a `GET` and a `DELETE`. Rewriting the saved session before the retry, its WebSocket messages included, asks again (#2324).

@@ -8,6 +8,7 @@ require "../field_sandbox"
 require "../../flow_mapper"
 require "../head_rewriter"
 require "../live_capture"
+require "../page_hook"
 require "../sink"
 require "../upstream"
 require "../h2/ws_capture"
@@ -216,6 +217,10 @@ require "../../url"
       @ws_candidate = false
       @ws_accepted = false
       @ws_slot = false
+      # The DOM hooks' hold on this request (`PageHook`), and whether the client is being sent
+      # the hooked page in place of the one recorded.
+      @page : PageHook::Page?
+      @hooked = false
 
       def initialize(@relay : Relay, @client : RequestStream)
         @created_at = (Time.utc - Time::UNIX_EPOCH).total_microseconds.to_i64
@@ -339,6 +344,7 @@ require "../../url"
       # fields to send, or nil when gori answered or refused it here.
       private def admit(opening : Headers) : Array(Qpack::Field)?
         peer = opening.fields
+        return nil if page_report?(peer)
         fields = peer
         @req.fields = fields
         removed = nil.as(Array(String)?)
@@ -350,8 +356,12 @@ require "../../url"
           fields = changed
           head = request_head(fields)
         end
-        @req.fields = fields
         note_dictionary_strip(removed, fields) if removed
+        if asked = page_fields(peer, fields)
+          fields = asked
+          head = request_head(fields)
+        end
+        @req.fields = fields
         return nil if sandbox_refuses?(fields, head)
         return nil if head && stubbed?(fields, head)
         return fields unless head
@@ -774,9 +784,7 @@ require "../../url"
         leg.rewrite = Store::Rewrite.new(prior ? prior.hits + hits : hits, prior.try(&.head) || head, kept)
         # The length describes the body gori sends now; a message that declared none still
         # declares none.
-        fields.map do |field|
-          field.name == "content-length" ? Qpack::Field.new(field.name, rewritten.size.to_s, field.never_indexed?) : field
-        end
+        with_length(fields, rewritten.size)
       end
 
       # One `content-length`, and a number: anything else is not a length gori acts on.
@@ -917,8 +925,7 @@ require "../../url"
               return unless final_head(event)
             end
           in Data
-            @resp.body.write(event.bytes)
-            copy_for_extract(event.bytes)
+            record_body(event.bytes) unless @hooked
             from_client { @client.write_data(event.bytes) }
             @ws.try { |ws| ws.push("in", event.bytes) if ws.active? }
           in Other
@@ -974,9 +981,10 @@ require "../../url"
           end
           fields = rewrite_response_body(fields, head)
           @resp.fields = fields
+          hooked = hook_page(fields)
         end
         arm_live_capture(fields, status)
-        from_client { write_head(@client, event, fields) }
+        from_client { write_head(@client, event, hooked.try(&.[0]) || fields) }
         if @ws_candidate && status >= 200 && status < 300
           @ws_accepted = true
           if ws = @ws
@@ -995,7 +1003,82 @@ require "../../url"
           end
         end
         start_extract(fields, status)
+        hooked.try { |(_, page)| record_body(page) }
         true
+      end
+
+      # ---- DOM hooks (`PageHook`) ----------------------------------------------------------------
+
+      # A report from a hooked page is gori's own traffic: answered here, whether or not the
+      # hooks are still on, and left out of History and the frame log. True when it was one.
+      private def page_report?(fields : Array(Qpack::Field)) : Bool
+        hook = @relay.rewriter.try(&.page_hook) || return false
+        target = pseudo(fields, ":path")
+        return false unless target && hook.report?(target)
+        @client.tap = nil
+        body = IO::Memory.new
+        while event = from_client { @req.next_event }
+          body.write(event.bytes) if event.is_a?(Data) && body.size + event.bytes.size <= PageHook::MAX_REPORT
+        end
+        from_client do
+          @client.write_headers([Qpack::Field.new(":status", "204"), Qpack::Field.new("cache-control", "no-store")])
+          @client.finish
+        end
+        host, port = authority_of(fields)
+        hook.report(target, SCHEME, host, port, body.to_slice)
+        true
+      end
+
+      # The request fields for a page the DOM hooks took, or nil to leave `fields` alone. Whether
+      # it is a page is read off `peer`, the client's own fields.
+      private def page_fields(peer : Array(Qpack::Field), fields : Array(Qpack::Field)) : Array(Qpack::Field)?
+        hook = @relay.rewriter.try(&.page_hook)
+        return nil unless hook && hook.active? && H2::HeadCodec.h1_unfaithful_reason(fields, true).nil?
+        own = request_head(peer) || return nil
+        head = request_head(fields) || return nil
+        host, port = authority_of(fields)
+        @page = page = hook.page(own, SCHEME, host, port) || return nil
+        H2::HeadCodec.parse_request(page.request_head(head), fields)
+      end
+
+      # The hooked page's head, with its body queued in place of the origin's, and the origin's
+      # body for the record. nil when the page goes out as it is.
+      private def hook_page(fields : Array(Qpack::Field)) : {Array(Qpack::Field), Bytes}?
+        page = @page || return nil
+        head = response_head(fields)
+        return nil unless head && page.takes?(head)
+        why = if @resp.intercept_original
+                "it was edited at Intercept, and an edit is sent exactly as written"
+              elsif @resp.at_end?
+                "it has no body"
+              elsif reason = H2::HeadCodec.h1_unfaithful_reason(fields, false)
+                "its header fields have no HTTP/1.1 text form (#{reason})"
+              end
+        return page.give_up(why) if why
+        wait = ClientConn.stream_body_wait if declared_length(fields).nil?
+        body = from_origin { @resp.buffer(MAX_RULE_BODY, wait) }
+        unless body
+          late = "it had not ended after #{wait.total_seconds.round(1)} s, or " if wait
+          return page.give_up("#{late}it is larger than #{MAX_RULE_BODY} bytes")
+        end
+        page_body = page.response_body(head, body)
+        return nil unless page.taken?
+        served = H2::HeadCodec.parse_response(page.response_head(head), fields)
+        return page.give_up("gori could not edit its header fields") unless served
+        @resp.replace_body(page_body)
+        @hooked = true
+        {with_length(served, page_body.size), body}
+      end
+
+      private def with_length(fields : Array(Qpack::Field), size : Int32) : Array(Qpack::Field)
+        fields.map do |field|
+          field.name == "content-length" ? Qpack::Field.new(field.name, size.to_s, field.never_indexed?) : field
+        end
+      end
+
+      private def record_body(bytes : Bytes) : Nil
+        @resp.body.write(bytes)
+        copy_for_extract(bytes)
       end
 
       private def open_ws_capture(fields : Array(Qpack::Field)) : Nil
@@ -1096,7 +1179,9 @@ require "../../url"
       end
 
       private def advisory : String?
-        @advisories.empty? ? nil : @advisories.join("\n")
+        note = @page.try(&.note)
+        return @advisories.empty? ? nil : @advisories.join("\n") unless note
+        (@advisories + [note]).join("\n")
       end
 
       private def emitted? : Bool

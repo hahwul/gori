@@ -152,28 +152,53 @@ class Gori::Proxy::H2::StreamGate
     property owed = 0_i64
     # Trailers, written once `sends` has drained.
     getter after = [] of {Frame::Header, Assembler::HeadBlock?}
+    # The DOM hooks' hold on this response, and whether a body rule wants it too (`page_hook.cr`).
+    getter page : PageHook::Page?
+    getter? rule : Bool
+    # The page as the client would have got it without the hooks, for the projection. nil unless
+    # `sends` carries a hooked one in its place. `ends` is whether its DATA ended the stream.
+    property record : Array({Frame::Header, Assembler::HeadBlock?})?
+    property? ends = false
 
-    def initialize(@stream_id, @host, @request, @head, @declares_length, @window, @grpc)
+    def initialize(@stream_id, @host, @request, @head, @declares_length, @window, @grpc, *,
+                   @page = nil, @rule = true)
       @sender = @window
+    end
+
+    # Whether its head waits for its body: a length to keep true, or a page's head to edit.
+    def waits? : Bool
+      declares_length? || !page.nil?
+    end
+
+    # What its body is buffered for, as a flow that ends early says it.
+    def purpose : String
+      page ? "the DOM hooks" : "a Match&Replace body rule"
     end
   end
 
-  # The stream this head opens, as one this gate will send itself, or nil to relay it as ever.
-  # Same questions h1 asks before buffering (`ClientConn#rewrite_request_body?`,
-  # `#buffer_response_body?`), on the stream's own host.
-  private def plan_body(block : HeadRewrite::Block, pre_credit : Int64) : Owned?
-    rw = @body_rewriter
+  # The stream this head opens, as one this gate will send itself, or nil to relay it as ever:
+  # a body rule could apply to it, or it is a page the DOM hooks took (`page_hook.cr`).
+  private def plan_body(block : HeadRewrite::Block, pre_credit : Int64, held : Bool) : Owned?
     fc = @flow
     head = block.head
-    return nil unless rw && fc && head
-    return nil if block.first.end_stream? || block.first.frame_type != Frame::Type::Headers
+    return nil unless fc && head && block.first.frame_type == Frame::Type::Headers
+    page = response_page(block, head, held)
+    return nil if block.first.end_stream?
     host = @heads.host_of(block)
-    return nil unless body_rule_for?(rw, block.fields, host, block.stream_id)
     grpc = grpc?(block.fields)
-    return nil if (!grpc && left_streaming?(block)) || unbufferable?(block, head)
-    len = declared_body_length(block.fields)
-    return nil if @ordered && unholdable_request?(block, len, grpc)
-    Owned.new(block.stream_id, host, @ordered, head, !len.nil?, fc.initial + pre_credit, grpc)
+    rule = rule_owns?(block, head, host, grpc)
+    return nil unless rule || page
+    Owned.new(block.stream_id, host, @ordered, head, !declared_body_length(block.fields).nil?,
+      fc.initial + pre_credit, grpc, page: page, rule: rule)
+  end
+
+  # Whether a body rule could apply to this body. Same questions h1 asks before buffering
+  # (`ClientConn#rewrite_request_body?`, `#buffer_response_body?`), on the stream's own host.
+  private def rule_owns?(block : HeadRewrite::Block, head : Bytes, host : String, grpc : Bool) : Bool
+    rw = @body_rewriter
+    return false unless rw && body_rule_for?(rw, block.fields, host, block.stream_id)
+    return false if (!grpc && left_streaming?(block)) || unbufferable?(block, head)
+    !(@ordered && unholdable_request?(block, declared_body_length(block.fields), grpc))
   end
 
   # A request whose head this gate cannot hold for its body. With no declared length it may be
@@ -228,7 +253,7 @@ class Gori::Proxy::H2::StreamGate
   # Whether a body rule's head waits for its body: it declares the length the rewrite must keep
   # true, and no intercept hold owns the stream (that one runs the rule itself).
   private def waits_for_body?(own : Owned?, held : Held?) : Bool
-    !held && !!own.try(&.declares_length?)
+    !held && !!own.try(&.waits?)
   end
 
   # A held stream's body, once the hold has buffered it whole, with the body rule run over it
@@ -383,14 +408,15 @@ class Gori::Proxy::H2::StreamGate
   # Take a stream on, after `defer?` has decided whether its head waits. A REQUEST head that
   # waits for a declared length gets `HOLD_WAIT_DEADLINE` as a stall bound (`held_since`), and
   # as a wall once a later open waits on it (`start_wall_locked`). A held response head blocks
-  # no other stream, so it waits for its body however slowly the body comes, as on h1.
+  # no other stream, so it waits for its body however slowly the body comes, as on h1. Only a
+  # page held for the DOM hooks with no declared length is bounded, since it may never end.
   private def adopt_locked(own : Owned?, slot : Slot?) : Nil
     fc = @flow
     return unless own && fc
     own.slot = slot
     own.head_out = slot.nil?
     fc.owned[own.stream_id] = own
-    return unless slot && own.declares_length? && @ordered
+    return unless slot && (@ordered ? own.declares_length? : !own.declares_length?)
     own.held_since = Time.instant
     arm_stall_timer
   end
@@ -480,6 +506,10 @@ class Gori::Proxy::H2::StreamGate
         spill_locked(fc, own, "its stream had not ended #{GRPC_END_GRACE.total_milliseconds.to_i} ms after one whole gRPC message, so it may be a streaming call")
         next
       end
+      if own.page
+        spill_locked(fc, own, "it had not ended after #{secs} s")
+        next
+      end
       why = late?(own, now) ? "stopped arriving for #{secs} s while later requests waited behind it" : "was still arriving #{secs} s after a later request began waiting on it"
       spill_locked(fc, own, "its body #{why}, so its head went out with the length it declared")
     end
@@ -565,7 +595,8 @@ class Gori::Proxy::H2::StreamGate
     own.arrived << f
     own.size += f.payload.size
     fc.buffered += f.payload.size
-    own.held_since = Time.instant if own.held_since # a body still arriving has not stalled
+    # A body still arriving has not stalled, but a page of no declared length may arrive for ever.
+    own.held_since = Time.instant if own.held_since && own.declares_length?
     refund_locked(fc, own, f.payload.size, f.end_stream?)
     # A PADDED frame carries bytes only `Assembler#data_block` knows how to strip, so the body
     # is one gori will not rewrite — the same call `note_body_frame` makes for a hold.
@@ -629,7 +660,8 @@ class Gori::Proxy::H2::StreamGate
     own.held_since = nil
     own.whole_since = nil
     own.blocked_since = nil
-    skip_body(own.stream_id, why)
+    own.page.try(&.give_up(why))
+    skip_body(own.stream_id, why) if own.rule?
     own.spilled = true
     own.complete = true if own.arrived.last?.try(&.end_stream?)
     own.arrived.each { |f| own.sends << {f, 0} }
@@ -650,10 +682,9 @@ class Gori::Proxy::H2::StreamGate
     # Done arriving: it may still wait behind a lower stream, but it has not stalled.
     own.held_since = nil
     own.whole_since = nil
-    rw = @body_rewriter
-    return unless rw
     entity = entity_of(own)
-    rewritten, hits = run_body_rule(rw, own, entity)
+    rw = @body_rewriter
+    rewritten, hits = rw && own.rule? ? run_body_rule(rw, own, entity) : {entity, [] of Store::RuleRef}
     if rewritten == entity
       own.arrived.each { |f| own.sends << {f, 0} }
     else
@@ -663,6 +694,7 @@ class Gori::Proxy::H2::StreamGate
       fc.buffered += rewritten.size - entity.size
       note_rewrite(own, own.slot, hits, entity, rewritten)
     end
+    hook_page_locked(fc, own, rewritten)
     own.arrived.clear
     if slot = own.slot
       slot.ready = true
@@ -700,7 +732,8 @@ class Gori::Proxy::H2::StreamGate
     return unless own && own.slot.same?(slot)
     own.slot = nil
     own.head_out = true
-    if !own.complete? && !own.spilled? && own.declares_length?
+    feed_record_locked(own)
+    if !own.complete? && !own.spilled? && own.waits?
       spill_locked(fc, own, "its head had to go out before the body was in, so the length it declared could not change")
     else
       pump_owned_locked(fc, own)
@@ -726,7 +759,8 @@ class Gori::Proxy::H2::StreamGate
       else
         own.sends.shift
       end
-      write(f, nil)
+      # A hooked page's record already fed the projection and the extract rules (`feed_record_locked`).
+      write(f, nil, observe: own.record.nil?, project: own.record.nil?)
       own.window -= f.payload.size
       fc.debt += f.payload.size
       fc.buffered -= f.payload.size if credit == 0
@@ -735,6 +769,7 @@ class Gori::Proxy::H2::StreamGate
       refund_locked(fc, own, credit, f.end_stream?) if credit > 0
     end
     return unless own.sends.empty? && own.complete?
+    end_record_locked(own)
     own.after.each { |(f, pre)| write(f, pre) }
     fc.owned.delete(own.stream_id)
   end
@@ -755,7 +790,7 @@ class Gori::Proxy::H2::StreamGate
       remove(slot)
       if slot.pending
         project_held(slot)
-        @assembler.drop_stream(own.stream_id, "stream reset by the peer while its body was buffered for a Match&Replace body rule")
+        @assembler.drop_stream(own.stream_id, "stream reset by the peer while its body was buffered for #{own.purpose}")
       end
       forget_owned(fc, own)
       write(rst, nil, project: project_reset) unless @ordered
@@ -971,7 +1006,7 @@ class Gori::Proxy::H2::StreamGate
     if slot = own.slot
       remove(slot)
       slot.pending.try { |b| project(b) }
-      @assembler.drop_stream(own.stream_id, "stream reset by the peer while its body was buffered for a Match&Replace body rule")
+      @assembler.drop_stream(own.stream_id, "stream reset by the peer while its body was buffered for #{own.purpose}")
     end
     nil
   end
