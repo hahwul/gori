@@ -117,6 +117,30 @@ describe Gori::CaptureStatus, ".live_at" do
     end
   end
 
+  # A spec cannot make another user's file without root, so it asks as another user instead.
+  {% unless flag?(:win32) %}
+    it "ignores a lock or marker another user owns" do
+      with_root do |root|
+        lock_path = Gori::CaptureLock.path(root)
+        marker = Gori::CaptureStatus.path(root)
+        lock = Gori::CaptureLock.try_at(lock_path).not_nil!
+        Gori::CaptureStatus.write_at(marker, "203.0.113.9", 45_999, true)
+        begin
+          other = (LibC.getuid.to_i64 + 1).to_s
+          Gori::CaptureStatus.live_at(lock_path, marker, other).should be_nil
+          Gori::CaptureStatus.read_at(marker, other).should be_nil
+          Gori::CaptureStatus.read_at(marker, Gori::CaptureStatus.uid).not_nil!.port.should eq(45_999)
+          Gori::CaptureStatus.foreign_file(lock_path, marker, other).should eq(lock_path)
+          Gori::CaptureStatus.foreign_file("#{lock_path}.none", marker, other).should eq(marker)
+          Gori::CaptureStatus.foreign_file(lock_path, marker).should be_nil
+          Gori::CaptureStatus.foreign_file("#{lock_path}.none", "#{marker}.none", other).should be_nil
+        ensure
+          lock.close
+        end
+      end
+    end
+  {% end %}
+
   # The probe takes the lock to answer, so a project with no marker must not be probed: a
   # capture that starts in that instant would find its own lock taken.
   it "does not touch the lock of a project that has no marker" do

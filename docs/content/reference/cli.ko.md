@@ -205,7 +205,7 @@ eval "$(gori run shell --print)"          # 지금 쓰는 셸에 적용할 expor
 gori run shell --print --shell fish | source
 ```
 
-주소는 프로젝트를 캡처 중인 gori에서 가져오고(포트 폴백 뒤에도 실제 포트), CA는 그 gori가 서명에 쓰는 것을 씁니다. 프로젝트를 캡처하는 gori가 없으면 `--proxy`로 주소를 주지 않는 한 거부합니다. 캡처가 일시정지 상태면 경고하고 진행합니다. 루트 CA에 Python 3.13+ 같은 엄격한 클라이언트가 요구하는 subjectKeyIdentifier나 keyUsage 확장이 없을 때도 경고하며 `gori ca regenerate`를 알려 줍니다.
+주소는 프로젝트를 캡처 중인 gori에서 가져오고(포트 폴백 뒤에도 실제 포트), CA는 그 gori가 서명에 쓰는 것을 씁니다. 프로젝트를 캡처하는 gori가 없으면 `--proxy`로 주소를 주지 않는 한 거부합니다. 프로젝트의 캡처 파일이 다른 사용자의 것일 때도 이유를 밝히고 거부합니다. 그 파일이 셸이 신뢰할 프록시와 CA를 정하기 때문입니다. 캡처가 일시정지 상태면 경고하고 진행합니다. 루트 CA에 Python 3.13+ 같은 엄격한 클라이언트가 요구하는 subjectKeyIdentifier나 keyUsage 확장이 없을 때도 경고하며 `gori ca regenerate`를 알려 줍니다.
 
 | Option | Description |
 |--------|-------------|

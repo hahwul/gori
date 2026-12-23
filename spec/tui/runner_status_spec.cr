@@ -117,6 +117,7 @@ describe "Runner.capture_off_note" do
 
   it "offers c for this window's own capture, and not for another instance's" do
     Runner.capture_off_note(endpoint.call(false, false)).should contain("start it with c")
+    Runner.capture_off_note(endpoint.call(false, false).copy_with(foreign: true)).should contain("another user's")
     peer = Runner.capture_off_note(endpoint.call(false, true))
     peer.should contain("the gori that holds this project")
     peer.should_not contain("with c")
@@ -152,6 +153,7 @@ describe "Runner.browser_proxy_problem" do
     peer = own.copy_with(peer: true)
     Runner.browser_proxy_problem(own).not_nil!.should contain("start capture with c")
     Runner.browser_proxy_problem(peer).not_nil!.should contain("other gori")
+    Runner.browser_proxy_problem(own.copy_with(foreign: true)).not_nil!.should contain("another user's")
     Runner.browser_proxy_problem(own.copy_with(listening: true)).should be_nil
     Runner.browser_proxy_problem(peer.copy_with(listening: true)).should be_nil
   end

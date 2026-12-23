@@ -212,7 +212,7 @@ eval "$(gori run shell --print)"          # export lines for the shell you are a
 gori run shell --print --shell fish | source
 ```
 
-The address comes from the gori capturing the project (its live port, even after a port fallback), and the CA from the one that gori signs with. When nothing is capturing the project, the command refuses unless `--proxy` names an address. When capture is paused, it warns and continues. It also warns when the root CA lacks the subjectKeyIdentifier or keyUsage extension that strict clients such as Python 3.13+ require, and names `gori ca regenerate`.
+The address comes from the gori capturing the project (its live port, even after a port fallback), and the CA from the one that gori signs with. When nothing is capturing the project, the command refuses unless `--proxy` names an address. It also refuses, and says so, when the project's capture files belong to another user, because they name the proxy and the CA the shell would trust. When capture is paused, it warns and continues. It also warns when the root CA lacks the subjectKeyIdentifier or keyUsage extension that strict clients such as Python 3.13+ require, and names `gori ca regenerate`.
 
 | Option | Description |
 | -------- | ------------- |

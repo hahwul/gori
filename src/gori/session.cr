@@ -574,9 +574,10 @@ module Gori
 
     # Where a client reaches this project's proxy: the address to dial, whether anything
     # answers there, and the root CA that proxy signs with. `peer?` says the proxy is another
-    # instance's, which this window watches but cannot stop.
+    # instance's, which this window watches but cannot stop. `foreign` says another user's capture
+    # files are in the way, so a holder there may be is not reported (`CaptureStatus.foreign_file`).
     record CaptureEndpoint, host : String, port : Int32, listening : Bool,
-      ca_cert_path : String, peer : Bool do
+      ca_cert_path : String, peer : Bool, foreign : Bool = false do
       def peer? : Bool
         peer
       end
@@ -603,10 +604,12 @@ module Gori
             status.ca_cert_path || @ca.ca_cert_path, peer: true)
         end
       end
-      CaptureEndpoint.new(@proxy.host, @proxy.port, capturing?, @ca.ca_cert_path, peer: false)
+      CaptureEndpoint.new(@proxy.host, @proxy.port, capturing?, @ca.ca_cert_path, peer: false,
+        foreign: !capturing_lock_held? && @peer_foreign)
     end
 
     @peer_capture : {Time::Instant, CaptureStatus::Status?}? = nil
+    @peer_foreign = false
     # The marker last found with nobody holding its lock: what a killed capture leaves.
     @dead_marker : File::Info? = nil
 
@@ -627,6 +630,7 @@ module Gori
         status = CaptureStatus.live_at(@project.capture_lock_path, @project.capture_status_path)
         @dead_marker = status ? nil : marker
       end
+      @peer_foreign = !CaptureStatus.foreign_file(@project.capture_lock_path, @project.capture_status_path).nil?
       @peer_capture = {now, status}
       status
     end

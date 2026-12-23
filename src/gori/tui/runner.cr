@@ -8196,6 +8196,7 @@ module Gori::Tui
     # proxy another instance holds.
     def self.capture_off_note(endpoint : Session::CaptureEndpoint) : String
       return "" if endpoint.listening
+      return " (another user's capture is not used)" if endpoint.foreign
       endpoint.peer? ? " (capture is off in the gori that holds this project)" : " (capture is off — start it with c)"
     end
 
@@ -8217,6 +8218,7 @@ module Gori::Tui
     # can restart it, and we never start capture as a side effect of opening a browser.
     def self.browser_proxy_problem(endpoint : Session::CaptureEndpoint) : String?
       return nil if endpoint.listening
+      return "the capture files here are another user's — not using them" if endpoint.foreign
       endpoint.peer? ? "proxy stopped — start it in the other gori window" : "proxy stopped — start capture with c, then retry"
     end
 
