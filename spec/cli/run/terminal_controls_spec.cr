@@ -81,15 +81,15 @@ describe "gori run — engine events on a terminal" do
   end
 end
 
+# The teardown stays out of an `ensure`, as in `with_store`: on Windows `stdout_captured` goes
+# pending inside it.
 private def with_db(&)
   db = File.tempname("gori-term-controls", ".db")
   store = Gori::Store.open(db)
-  begin
-    yield store, db
-  ensure
-    store.close
-    delete_db_files(db)
-  end
+  raised = run_capturing { yield store, db }
+  store.close
+  delete_db_files(db)
+  raise raised if raised
 end
 
 # A capture, an import or another project's archive wrote these.
