@@ -120,11 +120,11 @@ module Gori
             return [if names.empty?
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
                 "OAuth authorization endpoint redirects to an unregistered redirect_uri", Store::Severity::High,
-                "redirected to #{where} without a code or token", row.id)
+                "redirected to #{where} without a code or token", row.id, leg: i)
             else
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
                 "OAuth credential sent to an unregistered redirect_uri", Store::Severity::High,
-                "#{names.join(" + ")} sent to #{where}", row.id)
+                "#{names.join(" + ")} sent to #{where}", row.id, leg: i)
             end]
           end
           [] of Detection

@@ -195,6 +195,26 @@ module Gori
       new(name, baseline: baseline)
     end
 
+    # `list` with an as-captured baseline in front when no row claims one — the anchor an
+    # Authorize run uses unless the operator named another.
+    def self.with_captured_baseline(list : Array(SessionSlot)) : Array(SessionSlot)
+      return list if list.any?(&.baseline?)
+      [as_captured(captured_name(list))] + list
+    end
+
+    # A name for that row the operator's own set has not already used. Without it, a set
+    # containing a non-baseline slot called "as-captured" would collide with the row gori adds
+    # — a duplicate gori created, reported as the operator's mistake.
+    private def self.captured_name(list : Array(SessionSlot)) : String
+      taken = list.map(&.name.downcase).to_set
+      return "as-captured" unless taken.includes?("as-captured")
+      n = 2
+      while taken.includes?("as-captured #{n}")
+        n += 1
+      end
+      "as-captured #{n}"
+    end
+
     # True when this slot changes nothing — the request is sent verbatim.
     def passthrough? : Bool
       @set_headers.empty? && @remove_headers.empty?

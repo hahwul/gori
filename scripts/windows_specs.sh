@@ -11,6 +11,9 @@ set -euo pipefail
 runner=${1:?usage: windows_specs.sh RUNNER.exe SPEC_FILE...}
 shift
 export RUNNER=$runner
+# The workflow passes the list as arguments from an env var of this name. Windows xargs counts the
+# environment against its exec limit and refuses to start under a long list.
+unset FILES
 
 # Scan the shard once. Pass only line numbers to each worker so even a
 # large file fits comfortably in the Windows command line. Feeding paths

@@ -71,7 +71,8 @@ module Gori
             r = results[i + 1]?
             next unless r && spec?(r)
             out << Detection.new("api_docs_exposed", Category::INFOLEAK, detail.row.host, base + path,
-              "API documentation or schema exposed", Store::Severity::Low, "OpenAPI/Swagger specification", detail.row.id)
+              "API documentation or schema exposed", Store::Severity::Low, "OpenAPI/Swagger specification", detail.row.id,
+              leg: i + 1)
           end
           out
         rescue

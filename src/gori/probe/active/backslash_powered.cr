@@ -69,6 +69,10 @@ module Gori
           InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE)
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
@@ -100,6 +104,7 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base, with_size = stable_baseline(results) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
             single = results[2 + 2 * i]?
             double = results[3 + 2 * i]?
@@ -114,12 +119,14 @@ module Gori
             da = attrs(double, with_size)
             # The asymmetry that marks an escape being interpreted. A reflecting/echoing endpoint
             # changes for BOTH the `\` and `\\` forms (no asymmetry) and is never flagged here.
-            hits << "#{param.name}#{describe_break(base, sa)}" if sa != base && da == base
+            next unless sa != base && da == base
+            hits << "#{param.name}#{describe_break(base, sa)}"
+            leg ||= 2 + 2 * i
           end
           return [] of Detection if hits.empty?
           [Detection.new("backslash_powered", Category::ACTIVE, detail.row.host, detail.row.url,
             "Server-side string interpretation (backslash escaping)", Store::Severity::Medium,
-            hits.join(", ")[0, 120], detail.row.id)]
+            hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end

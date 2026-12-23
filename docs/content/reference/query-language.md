@@ -84,7 +84,8 @@ capture read out of somebody else's file.
 | `retest` | One step of an Issue's retest (`gori run retest run`, MCP `run_retest`, the TUI's RETEST card). Kept apart from `repeater`, which is a request an operator sent by hand |
 | `refresh` | One step of a session slot's [refresh](/guide/authorize/#refreshing-a-slot), by hand or before a send (`source_ref` names `slot NAME step N`). Shown as `RFRSH` |
 | `macro` | One step of a Fuzzer or Miner run's [request-time macro](/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro), replayed before a candidate (`source_ref` names `macro step N`). Shown as `MACRO` |
-| `miner`, `sequencer`, `authorize`, `probe` | Reserved. Those tools do not record flows yet |
+| `probe` | The request that proved a finding of an active check (`source_ref` is the finding's code) |
+| `miner`, `sequencer`, `authorize` | Reserved. Those tools do not record flows yet |
 | `import` | Read in from a HAR, Burp export, `--urls`, an OpenAPI document |
 | `gori` | Every source gori SENT. The union of the middle rows, and **not** `import` |
 

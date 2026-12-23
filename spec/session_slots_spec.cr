@@ -231,16 +231,16 @@ describe Gori::SessionSlots do
   end
 
   # The list-edit methods the CLI and MCP surfaces share (PR #10). The invariant they exist to
-  # own is "exactly one baseline" — three surfaces each rebuilding the list would each have to
-  # remember it, and the one that forgot would leave an Authorize run judged against nothing.
+  # own is "at most one baseline" — three surfaces each rebuilding the list would each have to
+  # remember it. With none, a run compares against the request as captured.
   describe "list edits" do
-    it "appends, and the first slot inherits the baseline" do
+    it "appends, and never makes a slot the baseline on its own" do
       with_store do |store|
         slots = Gori::SessionSlots.load(store)
         slots.add(Slot.new("admin")).should be_true
         slots.add(Slot.new("anonymous", remove_headers: ["Cookie"])).should be_true
         slots.slots.map(&.name).should eq(["admin", "anonymous"])
-        slots.slots.map(&.baseline?).should eq([true, false])
+        slots.slots.map(&.baseline?).should eq([false, false])
         # It persisted, not merely landed in memory.
         Gori::SessionSlots.load(store).slots.map(&.name).should eq(["admin", "anonymous"])
       end
@@ -272,20 +272,19 @@ describe Gori::SessionSlots do
       end
     end
 
-    it "hands the baseline to the first survivor when an edit or a delete drops it" do
+    # Promoting a survivor judged every other identity against whichever slot was left first,
+    # so a real IDOR between two of them read as `enforced`.
+    it "leaves no baseline when an edit or a delete drops it" do
       with_store do |store|
         slots = Gori::SessionSlots.load(store)
-        slots.add(Slot.new("a"))
+        slots.add(Slot.new("a", baseline: true))
         slots.add(Slot.new("b"))
-        slots.slots.first.baseline?.should be_true
-        # Editing the baseline row into a non-baseline one must not leave the set anchorless.
         slots.update("a", Slot.new("a", baseline: false)).should be_true
-        slots.slots.count(&.baseline?).should eq(1)
-        # Nor must deleting it.
+        slots.slots.none?(&.baseline?).should be_true
         slots.set_baseline("a")
         slots.remove("a").should be_true
         slots.slots.map(&.name).should eq(["b"])
-        slots.slots.first.baseline?.should be_true
+        slots.slots.none?(&.baseline?).should be_true
         slots.remove("a").should be_false
       end
     end

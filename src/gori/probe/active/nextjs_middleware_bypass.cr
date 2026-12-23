@@ -99,7 +99,7 @@ module Gori
           [Detection.new("nextjs_middleware_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Next.js middleware bypassed with x-middleware-subrequest", Store::Severity::High,
             "#{detail.row.status} → #{probe_status(probe)} with x-middleware-subrequest; a random value is still refused",
-            detail.row.id)]
+            detail.row.id, leg: 1)]
         rescue
           [] of Detection
         end

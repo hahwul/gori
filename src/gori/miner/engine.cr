@@ -4,6 +4,8 @@ require "./inject"
 require "./fingerprint"
 require "./baseline"
 require "./limit_backend"
+require "./read_back"
+require "../proxy/h2/grpc"
 require "../fuzz/engine"
 require "../fuzz/matcher"
 require "../request_macro/lane"
@@ -149,6 +151,20 @@ module Gori::Miner
     getter request_macro : Gori::RequestMacro::Lane?
     @macro_abort_sent = false
 
+    # The values a state-changing run sends, and what a read of the target found of them; nil
+    # for a request that writes nothing.
+    @read_back : ReadBack?
+
+    # The method this run writes with, or nil — see `Miner.write_method`.
+    def write_method : String?
+      Miner.write_method(@base)
+    end
+
+    # The read-back's outcome, once the run is over — see `ReadBack#note`.
+    def read_back_note : String?
+      @read_back.try(&.note)
+    end
+
     def initialize(@base : Bytes, @http2 : Bool, @names : Array(String),
                    backend : Fuzz::Backend, @config : Config,
                    @inapplicable : Array(Location) = [] of Location,
@@ -178,6 +194,9 @@ module Gori::Miner
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
       limiter.stopped = -> { @stopped }
+      # A gRPC method answers nothing to a GET, so there is no read-back to make there.
+      @read_back = ReadBack.new if Miner.write_method(@base) &&
+                                   !Proxy::H2::Grpc.grpc?(Inject.header_value(@base, "content-type"))
     end
 
     # The worker count the engine actually runs at, after the deepest-point clamp — what a
@@ -236,7 +255,7 @@ module Gori::Miner
       widths = Hash(Location, Int32).new
       @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
       report = Baseline.new(@backend, @base, @config, -> { @stopped },
-        -> { pace(pace_interval) }).calibrate(@config.locations, widths)
+        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) }).calibrate(@config.locations, widths)
       # A stop that landed DURING calibration, which the check above cannot catch: the predicate
       # handed to `Baseline` kept the remaining probes off the wire, so `report` describes a wave
       # that never finished. Publishing it would claim a baseline was established.
@@ -245,6 +264,7 @@ module Gori::Miner
       # fresh value describes nothing, and the macro's own sentence is the reason.
       note_macro_abort
       if @stopped
+        read_back
         @events.send(DoneEvent.new(snapshot, true))
         return
       end
@@ -280,6 +300,7 @@ module Gori::Miner
       work = Deque(Task).new
       @config.locations.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |t| work << t } }
       drain(work)
+      read_back
       @events.send(DoneEvent.new(snapshot, @stopped))
     rescue ex
       @events.send(ErrorEvent.new(ex.message || "miner error"))
@@ -410,7 +431,7 @@ module Gori::Miner
       # to the live credential and leaves gori for the target, the run reporting `0 errors`.
       # Resolved ONCE for the send: the padding, the byte delta and the decision all need it.
       ref = report.reference_for(task.location)
-      bytes, spans = Inject.apply_with_spans(@base, task.location, pad_pairs(pairs, ref))
+      bytes, spans = inject(task.location, pairs, ref)
       # Nothing was injected, so this location cannot carry candidates in THIS request — e.g.
       # a request line that is not METHOD SP TARGET SP VERSION, which `inject_query` bails on
       # unmodified rather than rewrite the operator's bytes (P7, and it is right to). Sending
@@ -593,7 +614,7 @@ module Gori::Miner
     # the target answers it. A stop during the wait for its rate slot reads as a stop.
     private def control_error(loc : Location) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
-      probe_names(loc, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
+      probe_names(loc, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN), control: true).error
     end
 
     @isolation_off = false
@@ -648,9 +669,9 @@ module Gori::Miner
     end
 
     # One padded probe carrying `names`, as `process_bucket` sends it.
-    private def probe_names(location : Location, names : Array(String)) : Repeater::Result
+    private def probe_names(location : Location, names : Array(String), control : Bool = false) : Repeater::Result
       pairs = names.zip(Canary.fresh_batch(names.size))
-      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pairs, report.reference_for(location)))
+      bytes, spans = inject(location, pairs, report.reference_for(location), control)
       send_with_retries(bytes, spans)
     end
 
@@ -872,7 +893,7 @@ module Gori::Miner
     private def learn_jitter(location : Location, ref : Baseline::Reference?) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).zip(Canary.fresh_batch(1))
-      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(bogus, ref))
+      bytes, spans = inject(location, bogus, ref, control: true)
       raw = send_with_retries(bytes, spans)
       if err = raw.error
         return err
@@ -961,7 +982,7 @@ module Gori::Miner
     private def learn_from_control(location : Location) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)
-      raw = probe_names(location, bogus)
+      raw = probe_names(location, bogus, control: true)
       if err = raw.error
         return err
       end
@@ -1073,7 +1094,7 @@ module Gori::Miner
       r = report
       ref = r.reference_for(location)
       pair = [{name, Canary.fresh}]
-      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      bytes, spans = inject(location, pair, ref)
       raw = send_with_retries(bytes, spans)
       if err = raw.error
         return err
@@ -1126,7 +1147,7 @@ module Gori::Miner
                               evidence : Evidence) : {Repeater::Result, Probe, Decision} | String
       pair = [{name, canary}]
       # Same span-protection as the main loop — the confirm re-send injects the same name.
-      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      bytes, spans = inject(location, pair, ref)
       raw = send_with_retries(bytes, spans)
       if err = raw.error
         return err
@@ -1241,6 +1262,74 @@ module Gori::Miner
       padded.concat(pairs)
       extra.times { |i| padded << {names[i], values[i]} }
       padded
+    end
+
+    # `@base` carrying `pairs`, padded to `ref`'s width — every candidate probe is built here,
+    # so a run that writes knows which value it sent under which name (`ReadBack`).
+    private def inject(location : Location, pairs : Array({String, String}), ref : Baseline::Reference?,
+                       control : Bool = false) : {Bytes, Array({Int32, Int32})}
+      padded = pad_pairs(pairs, ref)
+      if ledger = @read_back
+        control ? ledger.record_control(pairs) : ledger.record(location, pairs)
+        ledger.record_control(padded[pairs.size..])
+      end
+      Inject.apply_with_spans(@base, location, padded)
+    end
+
+    # What this run left in the target, asked once after the last probe — see `ReadBack`. A
+    # stopped run sends nothing more, and says so.
+    private def read_back : Nil
+      return unless ledger = @read_back
+      if @stopped
+        return if @backend.sent == 0
+        ledger.note = "accepted fields may still hold a gori value: the run was stopped before the target was read back"
+        return
+      end
+      return unless @successful_sends > 0 && (request = ReadBack.request(@base))
+      seen = read_back_canaries(request)
+      if seen.is_a?(String)
+        ledger.note = "fields stored without an echo were not looked for: the GET that reads the target back #{seen}"
+        return
+      end
+      judge_read_back(ledger, request, *seen)
+    end
+
+    private def judge_read_back(ledger : ReadBack, request : Bytes, status : Int32, canaries : Set(String)) : Nil
+      hits = ledger.hits(canaries)
+      if hits.empty? && !ledger.stores_anything?(canaries)
+        ledger.note = "none of gori's values are in a GET of the same URL"
+        return
+      end
+      after = ledger.stores_anything?(canaries) ? canaries : read_back_control(request, hits)
+      if after && ledger.stores_anything?(after)
+        ledger.note = "restore the object: the target keeps any field it is sent, made-up names included"
+        return
+      end
+      confidence = after ? Confidence::Confirmed : Confidence::Tentative
+      hits.each do |hit|
+        record_finding(Finding.new(hit.name, hit.location, Evidence::Stored, confidence, hit.canary, status, 0_i64))
+      end
+      ledger.note = "restore #{hits.map(&.name).join(", ")}: the target stored gori's value there"
+    end
+
+    # What the target holds after one more write that carries only a made-up name. An endpoint
+    # that replaces the object on every write no longer holds the calibration's control, so
+    # without this every name of the last bucket read as stored. nil when it could not be asked.
+    private def read_back_control(request : Bytes, hits : Array(ReadBack::Hit)) : Set(String)?
+      hits.map(&.location).uniq!.each { |loc| return nil if control_error(loc) }
+      seen = read_back_canaries(request)
+      seen.is_a?(String) ? nil : seen[1]
+    end
+
+    # The read-back's status and the canaries in it, or why it cannot be judged. No verbatim
+    # span, like the baseline: a draft's `$SESSION` has to resolve here as it did in the probes.
+    private def read_back_canaries(request : Bytes) : {Int32, Set(String)} | String
+      raw = pace(pace_interval) ? send_with_retries(request, nil) : nil
+      return "failed (#{raw.try(&.error) || LimitBackend::STOPPED_ERROR})" if raw.nil? || raw.error
+      probe = Fingerprint.probe(raw)
+      status = probe.metrics.status
+      return "failed (no status line)" unless status
+      200 <= status < 300 ? {status, probe.canaries} : "answered HTTP #{status}"
     end
 
     # How many more (or fewer) bytes of parameter NAME this probe carries than the location's

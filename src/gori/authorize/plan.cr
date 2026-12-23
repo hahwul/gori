@@ -393,7 +393,7 @@ module Gori::Authorize
       list = SessionSlot.parse_json(raw)
       reject_duplicate_names(list)
       reject_multiple_baselines(list)
-      list = [Identity.as_captured(baseline_name(list))] + list unless list.any?(&.baseline?)
+      list = SessionSlot.with_captured_baseline(list)
       if list.size < 2
         raise PlanError.new(PlanError::Reason::NoIdentities,
           "need at least one identity besides the baseline to compare against", source)
@@ -429,20 +429,6 @@ module Gori::Authorize
       names = claimed.map(&.name.inspect).join(", ")
       raise PlanError.new(PlanError::Reason::MultipleBaselines,
         "#{claimed.size} identities claim the baseline (#{names})", names)
-    end
-
-    # A name for the prepended baseline that the operator's own set has not already used.
-    # Without it, a set containing a non-baseline identity called "as-captured" would collide
-    # with the row gori adds — a duplicate gori created, which the check above would then
-    # report as the operator's mistake.
-    private def self.baseline_name(list : Array(Identity)) : String
-      taken = list.map(&.name.downcase).to_set
-      return "as-captured" unless taken.includes?("as-captured")
-      n = 2
-      while taken.includes?("as-captured #{n}")
-        n += 1
-      end
-      "as-captured #{n}"
     end
 
     # The selection, resolved to flows in the order the operator expressed it: explicit ids

@@ -289,14 +289,27 @@ describe AuthorizeIdentitiesOverlay do
     end
   end
 
-  it "promotes a survivor when the baseline row is deleted" do
+  it "falls back to the captured request when the baseline row is deleted, never to a survivor" do
+    admin = Identity.new("admin", set_headers: [{"Cookie", "session=SECRET"}], baseline: true)
+    bob = Identity.new("bob", set_headers: [{"Cookie", "session=BOB"}])
+    { {[admin, bob], 0}, {[Identity.as_captured(baseline: false), admin, bob], 1} }.each do |(ids, cursor)|
+      ov = AuthorizeIdentitiesOverlay.new(ids, cursor)
+      saved = nil.as(Array(Identity)?)
+      ov.on_change = ->(list : Array(Identity)) { saved = list; true }
+      ov.handle_key(okey(Termisu::Input::Key::LowerD, 'd'))
+      list = saved.not_nil!
+      list.map(&.name).should eq(["as-captured", "bob"])
+      list.select(&.baseline?).map(&.name).should eq(["as-captured"])
+    end
+  end
+
+  it "keeps the captured request while it is the baseline" do
     ov = AuthorizeIdentitiesOverlay.new(private_ids, 0) # cursor on the baseline
-    saved = nil.as(Array(Identity)?)
-    ov.on_change = ->(list : Array(Identity)) { saved = list; true }
+    called = false
+    ov.on_change = ->(_l : Array(Identity)) { called = true; true }
     ov.handle_key(okey(Termisu::Input::Key::LowerD, 'd'))
-    list = saved.not_nil!
-    list.size.should eq(2)
-    list.count(&.baseline?).should eq(1) # never left without an anchor
+    ov.identities.size.should eq(3)
+    called.should be_false
   end
 
   it "refuses to delete the last identity" do

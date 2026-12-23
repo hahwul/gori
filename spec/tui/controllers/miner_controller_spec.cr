@@ -86,6 +86,21 @@ end
 # lands on the popup through `drain_seed_names`. The names themselves are pinned in
 # spec/param_inventory_spec.cr (`.seed_names`).
 describe MinerController do
+  # The write note was set first and the "mining …" line replaced it in the same tick.
+  it "says a PUT mine writes to the target in the line that stays on screen" do
+    with_miner_controller do |_, session|
+      body = %({"email":"a"})
+      session.store.insert_miner_session("http://127.0.0.1:1",
+        "PUT /me HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}".to_slice,
+        false, nil, "{}", nil, 0).should be > 0
+      host = FakeHost.new(session)
+      ctl = MinerController.new(host)
+      ctl.mine_run
+      host.statuses.last.should start_with("PUT mine started: accepted fields keep a gori value")
+      ctl.mine_stop
+    end
+  end
+
   describe "PgUp/PgDn/Home/End over FINDINGS (#1443)" do
     it "moves the selection on the Runner's page route" do
       with_findings do |ctl, view|

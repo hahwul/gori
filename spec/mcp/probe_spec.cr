@@ -638,6 +638,39 @@ describe "MCP probe_delete guards" do
   end
 end
 
+# --- probe_scan must say what an active scan did not test ----------------------------------
+describe "MCP probe_scan — coverage" do
+  it "names the checks that did not run, and is absent from a passive scan" do
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.local_address.port
+    spawn do
+      while conn = server.accept?
+        Gori::Proxy::Codec::Http1.read_head(conn) rescue nil
+        conn << "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok" rescue nil
+        conn.close rescue nil
+      end
+    end
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "http",
+        host: "127.0.0.1", port: port, method: "GET", target: "/p?id=1", http_version: "HTTP/1.1",
+        head: "GET /p?id=1 HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice, body: "ok".to_slice,
+        content_type: "text/plain", duration_us: 1_i64))
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools = tools_for(store)
+      coverage = call_json(tools, "probe_scan", %({"active":true}))["coverage"]
+      off = coverage["not_run"].as_a.select(&.["why"].as_s.includes?("off by default")).map(&.["rule"].as_s)
+      off.should contain("sqli_time_based")
+      coverage["partly_tested"].as_a.map(&.["rule"].as_s).should contain("sqli_boolean_based")
+      call_json(tools, "probe_scan", "{}")["coverage"]?.should be_nil
+    end
+  ensure
+    server.try &.close
+  end
+end
+
 # --- probe_scan must say when the out-of-band rules were inert ---------------------------
 #
 # An OOB rule closes its loop through a third-party interaction server, not on the sending

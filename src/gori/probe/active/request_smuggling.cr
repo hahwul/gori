@@ -223,20 +223,27 @@ module Gori
             # The Expect (0.CL-by-Expect) leads are a DIFFERENT class from the CL.TE differential, so
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
-            confirmed = expect_variant?(code) ? false : clte_confirmed
-            out << detection(detail, code, label, combo, t_base, confirmed)
+            confirmed = clte_confirmed && !expect_variant?(code)
+            out << detection(detail, code, label, combo, t_base, confirmed,
+              leg: proof_leg(confirmed, i))
           end
           # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison (Critical).
-          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, true, timing: false) if cl0_confirmed
+          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, true, timing: false,
+            leg: CL0_SMUGGLE_IDX) if cl0_confirmed
           # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
           # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
           if clte_confirmed && out.none? { |d| d.code == H1_VARIANTS[0][0] }
             c, l, combo = H1_VARIANTS[0]
-            out << detection(detail, c, l, combo, t_base, true)
+            out << detection(detail, c, l, combo, t_base, true, leg: DIFF_SMUGGLE_IDX)
           end
           out
         rescue
           [] of Detection
+        end
+
+        # The probe that shows variant `i`: the confirmed poison, else the first of its two hangs.
+        private def proof_leg(confirmed : Bool, i : Int32) : Int32
+          confirmed ? DIFF_SMUGGLE_IDX : BASELINE_COUNT + i * 2
         end
 
         # Single-response fallback (module facade / one-shot caller): the timing test needs the
@@ -408,7 +415,8 @@ module Gori
         end
 
         private def detection(detail : Store::FlowDetail, code : String, label : String, combo : String,
-                              t_base : Int64, confirmed : Bool, timing : Bool = true) : Detection
+                              t_base : Int64, confirmed : Bool, timing : Bool = true,
+                              *, leg : Int32) : Detection
           base_ms = (t_base / 1000).to_i
           ev = if timing
                  e = "#{label}: #{combo}; baseline #{base_ms}ms → probe hung >#{DELAY_THRESHOLD // 1_000_000}s, 2/2"
@@ -421,7 +429,7 @@ module Gori
           Detection.new(code, Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible HTTP request smuggling / desync (#{label})",
             confirmed ? Store::Severity::Critical : Store::Severity::High,
-            ev[0, 120], detail.row.id)
+            ev[0, 120], detail.row.id, leg: leg)
         end
 
         # ── craft ────────────────────────────────────────────────────────────────────

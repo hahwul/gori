@@ -143,9 +143,10 @@ module Gori
       #
       # Everything else is `false` because a `grep` for `scan_detail` / `Passive.analyze` finds
       # NO caller for it. `Proxy` never had one (it is the feed's whole reason to exist) and
-      # `Import` never sent anything at all; `Discover`, `Miner`, `Sequencer`, `Authorize` and
-      # `Probe` record flows — or will, the moment they learn to — with nothing else scanning
-      # them, so the feed is their ONLY passive coverage.
+      # `Import` never sent anything at all; `Discover`, `Miner`, `Sequencer` and
+      # `Authorize` record flows — or will, the moment they learn to — with nothing else scanning
+      # them, so the feed is their ONLY passive coverage. `Probe` is a finding's proof, which
+      # the feed skips on its own (`Probe::Proof`).
       #
       # The residue this does not claim to cover, deliberately, because each is a pre-existing
       # narrowness of the explicit call rather than something the feed guard created: the TUI

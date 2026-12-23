@@ -104,6 +104,8 @@ module Gori
         affected_fields(j, i.affected, affected_limit)
         j.field "evidence", i.evidence
         j.field "sample_flow_id", i.sample_flow_id
+        # Absent, not null, for a finding no probe proved (every passive one).
+        i.proof_flow_id.try { |id| j.field "proof_flow_id", id }
         j.field "sample_repeater_id", i.sample_repeater_id
         j.field "first_seen", i.first_seen
         j.field "last_seen", i.last_seen

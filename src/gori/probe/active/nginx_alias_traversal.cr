@@ -97,7 +97,7 @@ module Gori
             return [Detection.new("nginx_alias_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
               "NGINX alias traversal (path normalization)", Store::Severity::High,
               "#{path_only(origin_target)} also served via #{tt} (byte-identical) — `location` prefix lacks a trailing slash",
-              detail.row.id)]
+              detail.row.id, leg: i)]
           end
           [] of Detection
         rescue

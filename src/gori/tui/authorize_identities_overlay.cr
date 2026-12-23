@@ -127,14 +127,28 @@ module Gori::Tui
         @note = "the last identity cannot be deleted — edit it instead"
         return
       end
-      dropped = @identities.delete_at(@selected)
-      @selected = @selected.clamp(0, @identities.size - 1)
-      # The baseline is what every other identity is read against, so it cannot simply vanish
-      # with the row: promote the first survivor rather than leaving a set with no anchor.
-      if dropped.baseline? && @identities.none?(&.baseline?)
-        @identities[0] = @identities[0].with_baseline(true)
+      # The request as captured anchors a set that names no baseline, so deleting that row would
+      # only bring it back.
+      dropped = @identities[@selected]
+      if dropped.baseline? && dropped.passthrough?
+        @note = "this is the baseline — press b on another identity first"
+        return
       end
-      publish("removed #{dropped.name}")
+      @identities.delete_at(@selected)
+      # Never the first survivor: the others would be judged against it, and it against nobody.
+      if dropped.baseline? && (i = @identities.index(&.passthrough?))
+        @identities[i] = @identities[i].with_baseline(true)
+        return publish_removed(dropped, moved: true)
+      end
+      anchored = Gori::SessionSlot.with_captured_baseline(@identities)
+      moved = anchored.size > @identities.size
+      @identities = anchored
+      publish_removed(dropped, moved)
+    end
+
+    private def publish_removed(dropped : Authorize::Identity, moved : Bool) : Nil
+      @selected = @selected.clamp(0, @identities.size - 1)
+      publish(moved ? "removed #{dropped.name} — the captured request is the baseline" : "removed #{dropped.name}")
     end
 
     private def promote_selected : Nil

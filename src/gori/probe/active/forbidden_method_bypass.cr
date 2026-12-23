@@ -84,16 +84,18 @@ module Gori
           return [] of Detection unless denied_status?(probe_status(control))
           orig = detail.row.status
           hits = [] of String
+          first = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
             r = results[i]?
             next unless r && r.ok?
             next unless (200..299).includes?(probe_status(r))
             hits << param.name
+            first ||= i
           end
-          return [] of Detection if hits.empty?
+          return [] of Detection unless first
           [Detection.new("forbidden_method_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via HTTP method", Store::Severity::Medium,
-            "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id)]
+            "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id, leg: first)]
         rescue
           [] of Detection
         end

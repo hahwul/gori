@@ -122,7 +122,7 @@ describe "whole-document settings rows under concurrent writers" do
             # freshly-read list cannot make a two-statement write safe, and that the
             # transactional one does not need it to.
             slots.reload
-            one = Gori::SessionSlot.new("#{tag}#{i}", set_headers: [{"X-Who", "#{tag}#{i}"}])
+            one = Gori::SessionSlot.new("#{tag}#{i}", set_headers: [{"X-Who", "#{tag}#{i}"}], baseline: true)
             raise "session add reported a busy store" unless slots.add(one)
           end
         end
@@ -131,7 +131,7 @@ describe "whole-document settings rows under concurrent writers" do
         names.size.should eq(2 * n)
         names.count(&.starts_with?("A")).should eq(n)
         names.count(&.starts_with?("B")).should eq(n)
-        # `with_one_baseline` still holds across the interleave: exactly one anchor.
+        # Every add claimed the baseline, and across the interleave exactly one holds it.
         Gori::SessionSlots.load(a).slots.count(&.baseline?).should eq(1)
       end
     end

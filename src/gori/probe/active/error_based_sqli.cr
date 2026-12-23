@@ -144,6 +144,10 @@ module Gori
           InsertionPoints.dedup_key("sqli_error_based", detail, s.method, s.path, slots)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE)
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           # Baseline: the ORIGINAL request, unchanged (results[0]).
@@ -176,6 +180,7 @@ module Gori
           base_low = base_body.downcase
           sql = [] of String
           xpath = [] of String
+          sql_leg = xpath_leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
             probe = results[2 + i]?
             next unless probe && Evidence.complete?(probe)
@@ -183,20 +188,22 @@ module Gori
             next if probe_body.empty?
             if sig = new_db_error(probe_body, base_body, base_low)
               sql << "param `#{param.name}`: #{sig.inspect}"
+              sql_leg ||= 2 + i
             elsif sig = new_signature(XPATH_SIGNATURES, probe_body.downcase, base_low)
               xpath << "param `#{param.name}`: #{sig.inspect}"
+              xpath_leg ||= 2 + i
             end
           end
           out = [] of Detection
           unless sql.empty?
             out << Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
               "Error-based SQL injection (database error induced)", Store::Severity::High,
-              sql.join(", ")[0, 120], detail.row.id)
+              sql.join(", ")[0, 120], detail.row.id, leg: sql_leg || 0)
           end
           unless xpath.empty?
             out << Detection.new("xpath_injection_error", Category::ACTIVE, detail.row.host, detail.row.url,
               "Error-based XPath injection (XPath engine error induced)", Store::Severity::High,
-              xpath.join(", ")[0, 120], detail.row.id)
+              xpath.join(", ")[0, 120], detail.row.id, leg: xpath_leg || 0)
           end
           out
         rescue

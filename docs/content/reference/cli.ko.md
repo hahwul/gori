@@ -898,7 +898,7 @@ gori run session refresh admin
 |------|------|
 | `list`(기본) | `--show-values`(`[REDACTED]` 대신 헤더 값 출력), `--format text\|json` |
 | `show <name>` | `--show-values`, `--format text\|json` |
-| `add` | `--name`, `--set 'Name: value'`(반복 가능), `--remove NAME`(반복 가능), `--rule NAME`(반복 가능), `--baseline` / `--no-baseline`(플래그 해제. 그러면 첫 슬롯이 기준선을 물려받습니다), `--refresh ID,ID`(슬롯을 다시 인증하는 Repeater 세션, 실행 순서대로), `--refresh-before off\|jwt-exp\|ttl=10m` |
+| `add` | `--name`, `--set 'Name: value'`(반복 가능), `--remove NAME`(반복 가능), `--rule NAME`(반복 가능), `--baseline` / `--no-baseline`(플래그 해제. 그러면 캡처된 요청이 기준선이 됩니다), `--refresh ID,ID`(슬롯을 다시 인증하는 Repeater 세션, 실행 순서대로), `--refresh-before off\|jwt-exp\|ttl=10m` |
 | `from-flow <flow-id>` | `--name`(필수), `--baseline`, `--show-values`. 오버레이를 직접 타이핑하는 대신 캡처된 로그인 교환에서 만듭니다 |
 | `from-request <flow-id>` | `--name`(필수), `--copy-header NAME`(반복 가능, 하나 이상 필요), `--baseline`, `--show-values`. 캡처된 요청에서 지정한 헤더를 복사합니다 |
 | `edit <name>` | 같은 플래그에 `--clear-set` / `--clear-remove` / `--clear-rules` / `--clear-refresh` 추가. 컬렉션 플래그는 그 컬렉션 **전체를 교체**하고, 생략한 것은 그대로 둡니다 |

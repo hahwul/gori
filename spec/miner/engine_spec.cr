@@ -886,8 +886,10 @@ describe Gori::Miner::Engine do
       engine.run { }
       engine.total_names.should eq(1_i64)
       engine.present_names.should eq([{M::Location::Json, 1}])
-      # Every probe of the run kept the operator's own value.
-      backend.wire.each(&.should(contain(%("user":"alice"))))
+      # Every probe of the run kept the operator's own value. The one GET is the read-back.
+      reads, probes = backend.wire.partition(&.starts_with?("GET "))
+      reads.size.should eq(1)
+      probes.each(&.should(contain(%("user":"alice"))))
     end
 
     it "matches a header name case-insensitively, and a query/cookie name exactly" do

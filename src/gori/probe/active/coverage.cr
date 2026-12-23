@@ -1,0 +1,188 @@
+require "json"
+require "../issue"
+require "../../plural"
+require "../../repeater/engine"
+require "./types"
+
+module Gori
+  module Probe
+    module Active
+      # What an active scan did NOT establish. An empty result reads as "nothing is there", and
+      # three quite different things used to look exactly like it:
+      #
+      #   * a check that applied to a captured endpoint and never ran, because it ships switched
+      #     off, the operator switched it off, or its method needs the unsafe opt-in;
+      #   * a check that ran and got no usable answer (a timeout, a dropped connection), so its
+      #     comparison was never made;
+      #   * a check that ran a narrower test than its name says (`Rule#limits`).
+      #
+      # Caller-owned and optional, like `Scan::Persist`: a surface hands one in and prints it.
+      # Endpoints are counted, not flows, so 200 captures of one URL are one gap.
+      class Coverage
+        enum Gap
+          OffByDefault
+          SwitchedOff
+          NeedsUnsafe
+
+          def text : String
+            case self
+            in OffByDefault then "off by default"
+            in SwitchedOff  then "switched off in this project"
+            in NeedsUnsafe  then "needs the unsafe-methods option"
+            end
+          end
+        end
+
+        # One failure reason and the checks it cost.
+        class Unjudged
+          getter reason : String
+          getter url : String
+          getter rules = Set(String).new
+          getter probes = 0
+
+          def initialize(@reason, @url)
+          end
+
+          def add(rule : String, probes : Int32) : Nil
+            @rules << rule
+            @probes += probes
+          end
+        end
+
+        # Distinct failure reasons kept; the rest are only counted.
+        MAX_REASONS = 10
+
+        # {gap, rule id} and {rule id, limit} → endpoints.
+        getter not_run = {} of {Gap, String} => Int32
+        getter limits = {} of {String, String} => Int32
+        getter unjudged = {} of String => Unjudged
+        getter dropped_reasons = 0
+        @endpoints = Set(UInt64).new
+
+        def empty? : Bool
+          @not_run.empty? && @limits.empty? && @unjudged.empty?
+        end
+
+        # Which checks apply to `detail` and will not run, or will run narrowed. Request-free:
+        # it asks each rule for its `dedup_key`, once per endpoint.
+        def consider(detail : Store::FlowDetail, opts : Options, disabled : Set(String)) : Nil
+          row = detail.row
+          return if Active.refused_flow?(row)
+          target = Active.origin_form(row.target).partition('?')[0]
+          return unless @endpoints.add?({row.method, row.scheme, row.host, row.port, target}.hash)
+          unsafe = opts.allow_unsafe ? nil : Options.new(allow_unsafe: true, aggressive: opts.aggressive, oob: opts.oob)
+          RULES.each do |rule|
+            id = rule.info.id
+            only_unsafe = rule.dedup_key(detail, opts).nil?
+            next if only_unsafe && (unsafe.nil? || rule.dedup_key(detail, unsafe).nil?)
+            if Probe.rule_disabled?(id, disabled)
+              count(@not_run, {DEFAULT_DISABLED_RULES.includes?(id) ? Gap::OffByDefault : Gap::SwitchedOff, id})
+            elsif only_unsafe
+              count(@not_run, {Gap::NeedsUnsafe, id})
+            elsif limit = rule.limits(detail, opts)
+              count(@limits, {id, limit})
+            end
+          rescue
+            next # a rule that raises is `Active.analyze`'s to isolate and report
+          end
+        end
+
+        # One rule's results. A rule that reported something was judged; so was one whose every
+        # probe was answered. `results` excludes a pipeline group, whose dropped legs are what
+        # that technique looks for.
+        def judged(rule : Rule, detail : Store::FlowDetail, results : Array(Repeater::Result), found : Bool) : Nil
+          return if found
+          lost = results.reject { |r| Evidence.complete?(r) }
+          return if lost.empty?
+          reason = Coverage.reason(lost.first)
+          entry = @unjudged[reason]?
+          unless entry
+            return @dropped_reasons += 1 if @unjudged.size >= MAX_REASONS
+            entry = @unjudged[reason] = Unjudged.new(reason, detail.row.url)
+          end
+          entry.add(rule.info.id, lost.size)
+        end
+
+        def self.reason(result : Repeater::Result) : String
+          return "timed out" if result.timed_out?
+          (result.error || "the response was cut short").scrub[0, 160]
+        end
+
+        # One sentence per gap, for a text surface. `unsafe` is how that surface spells the
+        # opt-in, `enable` how it turns a rule on.
+        def lines(*, unsafe : String, enable : String) : Array(String)
+          out = [] of String
+          Gap.each do |gap|
+            rules = @not_run.select { |(g, _), _| g == gap }
+            next if rules.empty?
+            ids = rules.map { |(_, id), n| "#{id} (#{Gori.plural(n, "endpoint")})" }.join(", ")
+            how = gap.needs_unsafe? ? "add #{unsafe} to include" : "turn on with #{enable}:"
+            out << (gap.needs_unsafe? ? "not run, unsafe method — #{how}: #{ids}" : "not run, #{gap.text} — #{how} #{ids}")
+          end
+          @limits.each { |(id, limit), n| out << "partly tested: #{id} on #{Gori.plural(n, "endpoint")} — #{limit}" }
+          @unjudged.each_value do |u|
+            out << "NOT judged: #{Gori.plural(u.probes, "probe")} got no complete answer (#{u.reason}), " \
+                   "so #{u.rules.join(", ")} decided nothing there — first: #{u.url}"
+          end
+          out << "NOT judged: #{Gori.plural(@dropped_reasons, "more check")} failed for other reasons" if @dropped_reasons > 0
+          out
+        end
+
+        # The same gaps by rule id alone, for the one-line verdict of a one-flow scan. The end of
+        # that line gets cut, so what this request lost comes first and what every scan leaves out
+        # comes last.
+        def summary : Array(String)
+          parts = @unjudged.values.map { |u| "no complete answer (#{u.reason}): #{u.rules.join(", ")}" }
+          parts << "partly tested: #{@limits.keys.map(&.[0]).join(", ")}" unless @limits.empty?
+          {Gap::NeedsUnsafe, Gap::SwitchedOff, Gap::OffByDefault}.each do |gap|
+            ids = @not_run.keys.select(&.[0].==(gap)).map(&.[1])
+            parts << "not run (#{gap.text}): #{ids.join(", ")}" unless ids.empty?
+          end
+          parts
+        end
+
+        def to_json(j : JSON::Builder) : Nil
+          j.object do
+            unless @not_run.empty?
+              j.field("not_run") do
+                j.array do
+                  @not_run.each do |(gap, id), n|
+                    j.object { j.field "rule", id; j.field "why", gap.text; j.field "endpoints", n }
+                  end
+                end
+              end
+            end
+            unless @limits.empty?
+              j.field("partly_tested") do
+                j.array do
+                  @limits.each do |(id, limit), n|
+                    j.object { j.field "rule", id; j.field "limit", limit; j.field "endpoints", n }
+                  end
+                end
+              end
+            end
+            unless @unjudged.empty?
+              j.field("not_judged") do
+                j.array do
+                  @unjudged.each_value do |u|
+                    j.object do
+                      j.field "reason", u.reason
+                      j.field("rules") { j.array { u.rules.each { |id| j.string id } } }
+                      j.field "unanswered_probes", u.probes
+                      j.field "first_url", u.url
+                    end
+                  end
+                end
+              end
+            end
+            j.field "not_judged_other", @dropped_reasons if @dropped_reasons > 0
+          end
+        end
+
+        private def count(into : Hash(K, Int32), key : K) : Nil forall K
+          into[key] = (into[key]? || 0) + 1
+        end
+      end
+    end
+  end
+end

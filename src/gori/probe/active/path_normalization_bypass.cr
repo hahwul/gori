@@ -87,11 +87,11 @@ module Gori
           return [] of Detection unless {401, 403}.includes?(probe_status(control))
           orig = detail.row.status
           hits = bypass_hits(plan, results)
-          return [] of Detection if hits.empty?
+          return [] of Detection unless first = hits.first?
           [Detection.new("path_normalization_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via path normalization", Store::Severity::Medium,
-            "#{orig} → 2xx via #{hits.join(", ")}; canonical path still denied"[0, 120],
-            detail.row.id)]
+            "#{orig} → 2xx via #{hits.join(", ") { |i| plan.params[i].name }}; canonical path still denied"[0, 120],
+            detail.row.id, leg: first)]
         rescue
           [] of Detection
         end
@@ -124,16 +124,17 @@ module Gori
         end
 
         # Names of the variants that answered 2xx with something other than the soft-404 page.
-        private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
+        # The indexes of the variants that got through.
+        private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
           soft = results[plan.params.size + 1]?
           soft_fp = soft && Evidence.complete?(soft) ? fingerprint(soft) : nil
-          hits = [] of String
-          plan.params.each_with_index do |param, i|
+          hits = [] of Int32
+          plan.params.each_index do |i|
             r = results[i]?
             next unless r && Evidence.complete?(r)
             next unless (200..299).includes?(probe_status(r))
             next if soft_fp && same_page?(fingerprint(r), soft_fp)
-            hits << param.name
+            hits << i
           end
           hits
         end

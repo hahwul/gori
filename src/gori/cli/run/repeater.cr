@@ -3646,7 +3646,7 @@ module Gori
         repeater_response_write = nil.as(WriteOutcome?)
         saved_repeater_id = nil.as(Int64?)
         if save_as_repeater
-          saved = save_send_as_repeater(plan, plan.bytes, result, id, project, "gori run repeater")
+          saved = save_send_as_repeater(plan, plan.replay_request(wire_sent), result, id, project, "gori run repeater")
           saved_repeater_id = saved.id
           repeater_write = saved.save_write
           repeater_response_write = saved.response_write

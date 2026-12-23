@@ -84,7 +84,7 @@ Each refresh step lands in History with source `refresh` (`src:refresh`, SRC `RF
 
 ## The Baseline
 
-Exactly one identity in a run is the **baseline**, the response every other identity is judged against. Unless an identity claims it (`b` in the card, `"baseline":true` in JSON), the request as captured is the baseline. It goes out with its original session.
+Exactly one identity in a run is the **baseline**, the response every other identity is judged against. Unless an identity claims it (`b` in the card, `"baseline":true` in JSON), the request as captured is the baseline. It goes out with its original session. Saving a slot never makes it the baseline: if the capture was made as `admin` and you also saved an `admin` slot, mark that slot, or its answer matches the capture and reads as a bypass.
 
 A run needs at least one identity besides the baseline, and all three surfaces refuse one that does not have it. With a single identity, the run would only compare the baseline against itself.
 

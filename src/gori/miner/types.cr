@@ -53,6 +53,9 @@ module Gori
       Error
       # The response gains or loses a HEADER (by name) while its status and body stay put.
       ResponseHeaders
+      # The value sent under this name is in the target afterwards, seen by a GET of the same
+      # URL (`Miner::ReadBack`). Only for a request that writes.
+      Stored
 
       def label : String
         to_s.underscore

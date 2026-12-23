@@ -7259,6 +7259,52 @@ Undo sends the captured parameter value, not an encoding of the same XML: two
 DEFLATE encoders, or base64 in lines, give other bytes for one document. The
 value is kept only where gori's encoder would write a different one.
 
+### 2026-12-23 — Authorize never picks a baseline for the operator
+
+`SessionSlots` used to flag the first saved slot, and to promote the first
+survivor when the flagged one was deleted. With `bob` and `anon` saved, `bob`
+became the baseline, so an endpoint that served bob alice's order compared bob
+with anon and read `enforced`. A set that names no baseline is now anchored by
+the request as captured (`SessionSlot.with_captured_baseline`), on every
+surface. The cost is the safe direction: a slot for the identity that made the
+capture reads `same` until it is marked.
+
+### 2026-12-23 — A mine that writes reads the target back
+
+Mining a `PUT` judged each probe on its own answer, so mass assignment on an
+endpoint that answers `{"ok":true}` read `0 found` while gori's value sat in the
+account. After the run a `GET` of the same URL looks for the canaries, which are
+unique per name. When one is there, a last write carries only a made-up name and
+a second `GET` follows: an endpoint that keeps that keeps anything, and no name
+is reported. The calibration's own made-up names cannot stand in for it, since
+an endpoint that replaces the object has dropped them by then.
+
+Writing is said, not gated: the operator picked the request, and mass assignment
+can only be mined by writing. The read comes after the run and not after each
+bucket, so an endpoint that replaces the whole object keeps only the last
+probe's names. That miss is documented rather than paid for on every run.
+
+### 2026-12-23 — A clean scan says what it did not test
+
+"No issues" from an active scan read as "safe" while the time-based rules were
+off and a number had only been tested as a string. `Active::Coverage` collects
+the gaps in the engine and each surface prints them. A rule states its own limits
+in `Rule#limits`, next to the code that has them. A rule that does not apply to a
+request is left out, because naming it would bury the gaps that matter.
+
+### 2026-12-23 — An active finding keeps the exchange that proved it
+
+A finding pointed at the captured flow, whose request does not hold the payload.
+Its probe is now filed as a History flow (`src:probe`) and named by
+`probe_issues.proof_flow_id` (V58), beside `sample_flow_id`, which still names
+the request to test again. A flow, not a new table: every surface can already
+open, send and link one.
+
+One proof per finding, written only when a scan persists and replaced only when
+the severity rises, so rescans do not grow History. Neither the passive feed nor
+an active scan reads a proof: a probe built from one would grow a proof per
+proof.
+
 ### 2026-12-23 — Store and Settings specs can load the library in parts
 
 A test of a database fixture or a settings file used to compile the entire

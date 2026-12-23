@@ -70,6 +70,29 @@ describe Gori::Repeater::HistoryRecord do
     end
   end
 
+  # A saved session holds the draft, so the slot still applies per send; but its response is the
+  # one THIS send got. Under an active slot the draft names another identity, so the row that
+  # keeps the answer keeps the bytes that earned it.
+  it "saves the sent bytes as the session's request only under an active slot" do
+    with_store do |store|
+      slots = Gori::SessionSlots.load(store)
+      slots.save([Gori::SessionSlot.new("bob", set_headers: [{"Cookie", "s=BOB"}])])
+      previous = Gori::Env.layer
+      Gori::Env.layer = Gori::Bindings.load(store, slots)
+      begin
+        plan = plan_for("GET /me HTTP/1.1\r\nHost: t.test\r\nCookie: s=ALICE\r\n\r\n")
+        plan.replay_request(plan.wire_bytes).should eq(plan.bytes)
+        slots.activate("bob")
+        saved = String.new(plan.replay_request(plan.wire_bytes))
+        saved.should contain("Cookie: s=BOB")
+        saved.should_not contain("ALICE")
+      ensure
+        slots.activate(nil)
+        Gori::Env.layer = previous
+      end
+    end
+  end
+
   # #1423: a line `split(' ')` cannot frame is filed the way the proxy files it — the verbatim
   # line as the target, no version — not as a plausible `/a` and a version of `b`.
   it "files an unframable request line as the verbatim line with no version" do

@@ -628,6 +628,9 @@ module Gori::Tui
       # The request-time macro, when the run has one (#1350): said up front, because a per-request
       # macro serialises the mine and an operator otherwise learns that from the stopwatch.
       macro_line = (info = view.macro_info) ? " · #{info.line}" : ""
+      if method = engine.write_method
+        return @host.status("#{method} mine started: accepted fields keep a gori value#{macro_line}", :warn)
+      end
       @host.status("mining #{view.target_origin} in the background — watch the bottom bar / notifications#{macro_line}")
     end
 
@@ -690,7 +693,7 @@ module Gori::Tui
       @host.jobs.finish(v.job_id, ev.stopped ? :stopped : :done, "#{n} found")
       tail = !ev.stopped && v.budget_exhausted? ? " — #{v.budget_note}" : ""
       found = finish_verdict(v, ev, n)
-      msg = "Miner: #{found} on #{v.summary}#{tail}#{macro_failure_note(ev.progress)}"
+      msg = "Miner: #{found} on #{v.summary}#{tail}#{macro_failure_note(ev.progress)}#{v.engine.try(&.read_back_note).try { |note| " — #{note}" }}"
       level = finish_level(n, ev.progress)
       log_event(v, level, msg)
       push_mine_notification(v, level, msg, found: n)
