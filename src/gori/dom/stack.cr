@@ -16,11 +16,14 @@ module Gori
 
     module Stack
       # `    at render (https://a.test/app.js:4:58)`, `    at https://a.test/app.js:4:58`, and
-      # `render@https://a.test/app.js:4:58`. The URL is greedy up to the last two numbers, since
-      # one holds colons of its own.
-      private CHROMIUM = /\A\s*at (?:(.*?) \()?((?:https?|blob|data|file|chrome-extension|moz-extension|webpack[\w-]*):.*):(\d{1,9}):(\d{1,9})\)?\s*\z/
-      private GECKO    = /\A([^@]*)@((?:https?|blob|data|file|moz-extension|webpack[\w-]*):.*):(\d{1,9}):(\d{1,9})\s*\z/
-      private STORED   = /\A([^\t]*)\t(.*):(\d{1,9}):(\d{1,9})\z/
+      # `render@https://a.test/app.js:4:58`. The URL runs up to the last two numbers, since one
+      # holds colons of its own. Chromium's numbers are matched first and on their own: a page
+      # writes these lines, and one pattern for the whole line went back to the start of the URL
+      # for every ` (http:` in it.
+      private CHROMIUM      = /\A\s*at (?:(.*?) \()?((?:https?|blob|data|file|chrome-extension|moz-extension|webpack[\w-]*):)/
+      private CHROMIUM_TAIL = /:(\d{1,9}):(\d{1,9})\)?\s*\z/
+      private GECKO         = /\A([^@]*)@((?:https?|blob|data|file|moz-extension|webpack[\w-]*):.*):(\d{1,9}):(\d{1,9})\s*\z/
+      private STORED        = /\A([^\t]*)\t(.*):(\d{1,9}):(\d{1,9})\z/
 
       # The frames of `text` that name a script, in call order. A native or anonymous frame has
       # no place to open, so it is left out.
@@ -29,9 +32,19 @@ module Gori
       end
 
       private def self.frame(line : String) : Frame?
-        m = STORED.match(line) || CHROMIUM.match(line) || GECKO.match(line) || return nil
-        function = (m[1]? || "").gsub('\t', ' ').strip
-        Frame.new(function, m[2], m[3].to_i, m[4].to_i)
+        if m = STORED.match(line)
+          return build(m[1], m[2], m[3], m[4])
+        end
+        if at = CHROMIUM_TAIL.match(line)
+          m = CHROMIUM.match(at.pre_match)
+          return build(m[1]?, m[2] + m.post_match, at[1], at[2]) if m
+        end
+        m = GECKO.match(line) || return nil
+        build(m[1], m[2], m[3], m[4])
+      end
+
+      private def self.build(function : String?, url : String, line : String, column : String) : Frame
+        Frame.new((function || "").gsub('\t', ' ').strip, url, line.to_i, column.to_i)
       end
     end
   end
