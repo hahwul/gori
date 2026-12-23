@@ -627,12 +627,22 @@ module Gori
         end
         destination = ProjectArchive::ExportDestination.new(target)
         destination.check_source!(source)
-        if destination.info && (refusal = openapi_replace_refusal(target, overwrite))
-          return refusal
+        if destination.info
+          refusal = openapi_replace_refusal(target, overwrite)
+          return refusal if refusal
+        elsif !openapi_file_name?(target)
+          # The agent picks the name and a target wrote much of the text, so a new file may only
+          # be one that is read as a document: the same YAML saved as `~/.zshenv` is a script.
+          return err("output_path must end in .json, .yaml or .yml and not be a hidden file: #{target}",
+            "INVALID_ARGUMENT", field: "output_path")
         end
         destination
       rescue ex : IO::Error
         err("could not inspect output_path: #{ex.message}", "INVALID_ARGUMENT", field: "output_path")
+      end
+
+      private def openapi_file_name?(target : String) : Bool
+        !File.basename(target).starts_with?('.') && File.extname(target).downcase.in?(".json", ".yaml", ".yml")
       end
 
       # Why `overwrite:true` may not replace the existing *target*, or nil.
