@@ -10,6 +10,10 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/ci_test_scope.sh
+      - scripts/spec_for_changes.sh
+      - scripts/spec_shard.sh
+      - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
       - shard.lock
@@ -23,6 +27,10 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/ci_test_scope.sh
+      - scripts/spec_for_changes.sh
+      - scripts/spec_shard.sh
+      - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
       - shard.lock
@@ -47,7 +55,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
-      files: ${{ steps.scope.outputs.files }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -69,14 +76,8 @@ jobs:
               mode=full
             fi
           fi
-          files=""
-          if [ "$mode" = "changed" ]; then
-            files=$(scripts/spec_for_changes.sh "$BASE_REF" | xargs -I{} find {} -name '*_spec.cr' | sort -u | tr '\n' ' ')
-            if [ -z "$files" ]; then echo "changed test mode selected no specs" >&2; exit 1; fi
-          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "files=$files" >> "$GITHUB_OUTPUT"
-          echo "Windows spec scope: $mode $files"
+          echo "Windows spec scope: $mode"
 
   # The application and spec runner have independent inputs after scope.
   # Build them on separate runners so neither waits for the other.
@@ -223,9 +224,15 @@ jobs:
           print(f"exit status {p.exitstatus}")
           sys.exit(0 if p.exitstatus == 0 else 1)
 
-  spec-runner:
+  specs:
     needs: scope
     if: needs.scope.outputs.mode != 'none'
+    # Compiling all specs together spikes memory before sharding can help.
+    # Each runner builds just the files that it will execute.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[0,1,2,3]' || '[0]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -233,6 +240,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ needs.scope.outputs.mode == 'changed' && 2 || 1 }}
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
@@ -241,92 +250,35 @@ jobs:
         with:
           path: C:/vcpkg/installed
           key: vcpkg-${{ hashFiles('scripts/build-windows.sh', 'packaging/windows/vcpkg.json') }}
-      - name: Build specs
-        # `crystal spec` would pass --static to the runner instead of the linker.
+      - name: Build and run selected specs
         env:
           MODE: ${{ needs.scope.outputs.mode }}
-          FILES: ${{ needs.scope.outputs.files }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
+          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
         run: |
           if [ "$MODE" = "full" ]; then
-            echo 'require "./spec/**"' > all_specs.cr
+            scripts/build-windows.sh --specs shard "${{ matrix.shard }}" 4
           else
-            for f in $FILES; do echo "require \"./$f\""; done > all_specs.cr
+            scripts/build-windows.sh --specs changed "$BASE_REF"
           fi
-          start=$SECONDS
-          scripts/build-windows.sh all_specs.cr bin/specs.exe --no-debug
-          echo "spec runner built in $((SECONDS - start))s"
-      - name: Specs
-        if: ${{ needs.scope.outputs.mode == 'changed' }}
-        env:
-          # A hang is a failure to see, not five minutes to wait out.
-          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
-          FILES: ${{ needs.scope.outputs.files }}
-        run: |
-          # shellcheck disable=SC2086 # one argument per spec file
-          scripts/windows_specs.sh bin/specs.exe $FILES
-      - name: Hand the spec runner to the shards
-        if: ${{ needs.scope.outputs.mode == 'full' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-specs
-          path: bin/specs.exe
-          if-no-files-found: error
-          retention-days: 1
-
-  specs:
-    # All four shards use the same static runner, even if a smoke test fails.
-    needs: [scope, spec-runner]
-    if: needs.scope.outputs.mode == 'full'
-    name: specs (${{ matrix.shard }}/4)
-    runs-on: windows-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-      - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: 1.22.0
-      - name: Install shards
-        # Some specs read a shard's source (termisu's input loop), so `lib/` must exist.
-        run: shards install --production
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-specs
-          path: bin
-      - name: Specs
-        env:
-          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
-        run: |
-          shard=$(scripts/spec_shard.sh "${{ matrix.shard }}" 4)
-          if [ -z "$shard" ]; then echo "empty spec shard" >&2; exit 1; fi
-          mapfile -t files <<< "$shard"
-          scripts/windows_specs.sh bin/specs.exe "${files[@]}"
 
   # Keep the build check as the combined verdict. A skipped job is only
   # expected when the selected scope explicitly excludes it.
   build:
-    needs: [scope, smoke, spec-runner, specs]
+    needs: [scope, smoke, specs]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Check Windows results
         env:
           MODE: ${{ needs.scope.outputs.mode }}
-          SPEC_RESULT: ${{ needs.spec-runner.result }}
-          SHARDS_RESULT: ${{ needs.specs.result }}
+          SPEC_RESULT: ${{ needs.specs.result }}
         run: |
-          echo "Windows mode=$MODE smoke=${{ needs.smoke.result }} runner=$SPEC_RESULT shards=$SHARDS_RESULT"
+          echo "Windows mode=$MODE smoke=${{ needs.smoke.result }} specs=$SPEC_RESULT"
           test "${{ needs.scope.result }}" = success
           test "${{ needs.smoke.result }}" = success
           case "$MODE" in
-            none)    test "$SPEC_RESULT/$SHARDS_RESULT" = skipped/skipped ;;
-            changed) test "$SPEC_RESULT/$SHARDS_RESULT" = success/skipped ;;
-            full)    test "$SPEC_RESULT/$SHARDS_RESULT" = success/success ;;
+            none)         test "$SPEC_RESULT" = skipped ;;
+            changed|full) test "$SPEC_RESULT" = success ;;
             *) exit 1 ;;
           esac

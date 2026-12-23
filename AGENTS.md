@@ -212,7 +212,7 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | --- | --- |
 | Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
 | QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `just build` or `just test` sees it) |
-| Full suite | `just test` (`crystal spec --no-debug`; a crashing example's backtrace then lacks file:line — rerun that file with `just test-file`) |
+| Full suite | `just test` uses sequential batches. Rerun a crashing file with `just test-file` for a line-numbered backtrace. |
 | Local iteration with limited memory | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted edits or `just test-light spec/local_time_spec.cr` for one file. |
 | Isolated specs only | `just test-isolated store`, `just test-isolated settings` or `just test-isolated all` selects specs that directly require a unit, store or settings helper. |
 | Include integration specs in batches | `just test-batched tui 10` runs up to 10 files at a time. Use `root` for top-level specs or `all` for the whole tree. |
@@ -235,13 +235,20 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Version consistency | `just vc` |
 | packaging/nix/shards.nix drift | `just nix-shards-check` (`scripts/nix_shards_check.cr`) |
 
+`just test`, `just test-changed` and `just test-shard` use the CI runner.
+Builds under `spec/tui/` take up to 128 files or 2 MiB of spec source.
+Other builds take up to 256 files or 4 MiB. Oversized files build alone.
+Use `GORI_SPEC_BATCH_FILES=64 just test` to reduce compiler load further.
+Each batch builds with `--no-debug --single-module --threads 1`.
+The compiler exits before the tests run. A direct `crystal spec` bypasses these limits.
+
 On memory-constrained machines, start with `just test-light`. It stops before compilation
 if more than 20 files match. Narrow the path or use `test-isolated` or `test-batched`.
 Both batch commands run sequentially with one compiler thread and accept a batch size
 of 1–20 files (default 20). Smaller batches can save memory but repeat compilation.
 Even one integration spec can load the full application.
 With Python 3, batches group shared dependencies and run lighter groups first.
-Locally, `test-light`, `test-isolated` and `test-batched` reuse compiled binaries
+Locally, all test commands except `test-file` can reuse compiled binaries
 and execute every selected example on each run. For repeated edits under `src/`,
 keep the same area and batch size. Isolated batches use Crystal's dependency list
 to reuse binaries unaffected by a source edit. Use `GORI_SPEC_CACHE=0` to bypass
@@ -253,14 +260,14 @@ Open a new database directly when testing initial creation or schema migration.
 
 What CI gates, and what it does not:
 
-- **Gated:** `shards build`, `crystal spec`, `crystal tool format --check src spec bench scripts eval`,
+- **Gated:** `shards build`, `scripts/run_specs.sh`, `crystal tool format --check src spec bench scripts eval`,
   `scripts/bench_check.sh` and `scripts/script_check.sh` (both run by `just typecheck`),
   `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
-  shard.lock), and the native Windows build in `windows.yml`. On a pull request `crystal spec`
+  shard.lock), and the native Windows build in `windows.yml`. On a pull request CI
   runs only the specs mirroring your change (`test-scope` → `changed-tests`) unless the change
   touches the selector, shard machinery, dependency set or a shared file; the full four-shard
   suite runs on push to `main`. `windows.yml` scopes its specs the same way (plus its own
-  workflow and scripts), and runs a full suite as four shards over one prebuilt runner.
+  workflow and scripts). Each Windows shard builds one static runner per batch.
   `ci.yml` and `windows.yml` have `paths:` filters, so a
   docs-only PR may get no checks at all.
   Format, bench, scripts and the shards gate are real gates — `just test` touches none of them, so a green

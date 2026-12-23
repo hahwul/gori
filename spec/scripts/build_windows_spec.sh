@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the Windows baseline checkout with a disposable git repo. Stop at
-# the install boundary so this runs on the Linux scope runner without vcpkg.
+# Exercise the Windows baseline checkout with a disposable git repo. Stand-ins
+# for the native tools let the Linux scope runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
 tmp=$(mktemp -d)
@@ -48,3 +48,34 @@ run_build
 rm "$VCPKG_ROOT/extra"
 run_build
 [[ $status == 42 && $(git -C "$VCPKG_ROOT" rev-parse HEAD) == "$baseline" ]]
+
+# A shard installs dependencies and checks the overlay once across builds.
+mkdir -p scripts spec 'C:/vcpkg/installed/x64-windows-static/lib'
+cp "$(dirname "$script")"/{run_specs,spec_shard}.sh scripts/
+printf '{\n  "builtin-baseline": "%s",\n  "overrides": [{ "name": "openssl",\n    "version": "3.5.4" }]\n}\n' \
+  "$baseline" >packaging/windows/vcpkg.json
+for name in ssl crypto; do echo stub >"C:/vcpkg/installed/x64-windows-static/lib/$name.lib"; done
+touch spec/{a,b}_spec.cr
+printf '#!/bin/sh\necho vcpkg >> steps\n' >bin/vcpkg
+printf '#!/bin/sh\necho shards >> steps\n' >bin/shards
+printf "#!/bin/sh\necho \"\$2\"\n" >bin/cygpath
+printf '#!/bin/sh\necho run >> steps\n' >scripts/windows_specs.sh
+cat >bin/crystal <<'EOF'
+#!/usr/bin/env bash
+set -eu
+case "$1" in
+  env) echo libs ;;
+  eval) echo check >> steps; echo 3.5.4 ;;
+  build)
+    [[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
+    [[ $3 == -o && $5 == --static ]]
+    echo "build ${6:-}" >> steps ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x bin/* scripts/windows_specs.sh
+GORI_SPEC_BATCH_FILES=1 bash "$script" --specs shard 0 1
+diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\nrun\nbuild --no-debug\nrun\n') steps
+: >steps
+bash "$script" dummy.cr bin/dummy.exe --release
+diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --release\n') steps
