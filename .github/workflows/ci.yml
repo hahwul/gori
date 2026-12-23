@@ -243,8 +243,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          # The PR merge commit already has the event's base as its first parent.
-          # Two levels suffice for both git merge-base and git archive.
+          # Compare the checked-out merge with its actual first parent.
+          # The event can name an older base outside this shallow checkout.
           fetch-depth: 2
       - name: Refresh apt index
         # install-crystal apt-installs its build deps without an update, so a stale
@@ -256,7 +256,7 @@ jobs:
       - name: Install dependencies (with ameba)
         run: shards install
       - name: No changed file may gain ameba findings
-        run: scripts/ameba_gate.sh "${{ github.event.pull_request.base.sha }}"
+        run: scripts/ameba_gate.sh 'HEAD^1'
   test-scope:
     # Pull requests use the existing source-to-spec mirror for a fast feedback path.
     # Changes to the selector, shard machinery, dependency set or a shared source file
@@ -274,14 +274,13 @@ jobs:
         name: Select test scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "mode=full" >> "$GITHUB_OUTPUT"
             echo "CI test scope: full ($EVENT_NAME)"
             exit 0
           fi
-          mode=$(scripts/ci_test_scope.sh "$BASE_REF")
+          mode=$(scripts/ci_test_scope.sh 'HEAD^1')
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "CI test scope: $mode"
 
@@ -316,9 +315,7 @@ jobs:
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Run selected tests
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
-        run: scripts/run_specs.sh ci changed "$BASE_REF"
+        run: scripts/run_specs.sh ci changed 'HEAD^1'
 
   # Prepare one compiler for all four runners. Its cache contains no application
   # sources, test binaries or Crystal build cache. Small PRs skip this job.
