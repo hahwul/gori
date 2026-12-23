@@ -1,4 +1,5 @@
 require "../store"
+require "../captured_text"
 require "../fuzz/template"
 require "./flow_request"
 
@@ -56,7 +57,7 @@ module Gori::Repeater
       return false if Fuzz::Template.marked_spans(String.new(request)).empty?
       fid = rec.flow_id
       return !rec.captured? unless fid
-      operator_marked?(store, fid)
+      operator_marked?(store, fid, request)
     end
 
     # Whether the session is still EVIDENCE: seeded from a flow (`flow_id`) and still holding exactly
@@ -116,12 +117,13 @@ module Gori::Repeater
     # `§` in either is one gori cannot attribute — and the seed read these same stored bytes,
     # truncation included, so the two sides are comparable even for a capture whose body was
     # cut at the cap.
-    private def self.operator_marked?(store : Store, flow_id : Int64) : Bool
+    private def self.operator_marked?(store : Store, flow_id : Int64, request : Bytes) : Bool
       detail = store.get_flow(flow_id)
       return false unless detail # seed lost → the tab is inert too
       return false if Fuzz::Template.marker_bytes_in?(detail.request_head)
       return false if (body = detail.request_body) && Fuzz::Template.marker_bytes_in?(body)
-      true
+      capture = String.build { |io| io.write(detail.request_head); body.try { |b| io.write(b) } }
+      !CapturedText.decoded?(String.new(request), capture, Fuzz::Template::MARKER)
     end
 
     # The refusal: what this path would have sent, and why that is not what the operator wrote.

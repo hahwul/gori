@@ -1,5 +1,6 @@
 require "../ascii_bytes"
 require "../env"
+require "../captured_text"
 
 module Gori
   class Store
@@ -44,10 +45,13 @@ module Gori
     # typed it. A row says one thing for all of its text, and what they typed has to keep working:
     # such a session is a draft once its flow is gone. `markers: false` for a Fuzzer template, whose
     # `§` are its positions. `captured` is "" where that part is unknown, and a `§` may then be its.
+    # A character the capture had behind an escape is not typed either (`CapturedText`).
     def self.typed_over?(text : String, captured : String, *, markers : Bool = true) : Bool
-      return true if markers && !captured.empty? && marker?(text.to_slice) && !marker?(captured.to_slice)
+      return true if markers && !captured.empty? && marker?(text.to_slice) && !marker?(captured.to_slice) &&
+                     !CapturedText.decoded?(text, captured, '§')
       names = Env.literal_keys(text)
-      !names.empty? && !names.subset_of?(Env.literal_keys(captured))
+      return false if names.empty? || names.subset_of?(Env.literal_keys(captured))
+      Settings.env_prefix[0]?.try { |c| !CapturedText.decoded?(text, captured, c) } || false
     end
 
     # Before the flows in `ids` (nil: all of them) go, mark the sessions that still hold only what

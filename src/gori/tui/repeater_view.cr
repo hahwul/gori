@@ -26,6 +26,7 @@ require "../repeater/legacy_group"
 require "../repeater/subtab_filter"
 require "./comparer_slot" # a send can be handed to the Comparer as one side of a diff
 require "../fuzz"
+require "../captured_text"
 require "../decoder"
 require "./chain_pane"
 require "./chain_overlay"
