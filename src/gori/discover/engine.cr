@@ -271,12 +271,11 @@ module Gori::Discover
     # already warns about; announcing the identity while sending none is that failure with a
     # receipt on top.
     def request_head(scheme : String, host : String, port : Int32, target : String) : Bytes
-      wire = build_get(scheme, host, port, target, binding_headers)
       # ONE generation across both passes (see `Repeater::Sender#wire`): a `$GEN.UUID` in a
       # `--header` and one in the active slot's overlay are the same fetch. Discover has no
       # per-send TLS preset, so the destination rule decides the UA family (#1153).
       gen = Gori::Env::Generation.for_dial(host, scheme)
-      wire = Gori::Env.expand_bindings(wire, resolve: Gori::Env::Owns::Gen, generation: gen) if @header_generators
+      wire = build_get(scheme, host, port, target, header_block(gen))
       Gori::Env.client_hints(Gori::Env.overlay_slot(wire, gen), gen)
     end
 
@@ -335,6 +334,16 @@ module Gori::Discover
       @resend_gate = gate # pools are made per origin on first use, and take it then
     end
 
+    # The operator's headers for one fetch. Resolved here and never over the built request: its
+    # target and `Host` came out of a page, where `$GEN.TOTP` in a link is the page's text.
+    #
+    # `$GEN` is minted per fetch, in the same pass as `$BIND`, so a `$GEN` spelled inside a value
+    # the target supplied stays that value.
+    private def header_block(generation : Gori::Env::Generation) : String
+      return binding_headers unless @header_generators
+      Gori::Env.expand_bindings(@header_block, resolve: Gori::Env::SEND_OWNS, generation: generation)
+    end
+
     # The header block with session bindings (#501) resolved, or nil when one of them is
     # declared and unbound (the caller then refuses, naming it).
     #
@@ -364,8 +373,8 @@ module Gori::Discover
         # A declared-but-unbound `$NAME` used to make this nil and refuse the fetch. It now
         # resolves to the literal token, `Env.unbound`'s policy everywhere: a `--header`
         # block is operator-authored text and `$` is a legal byte in one.
-        # GEN is deliberately excluded from this cache: it must be minted by `request_head`
-        # for every fetch, even when the same header block also contains a BIND token.
+        # GEN is deliberately excluded from this cache: `header_block` mints it for every fetch
+        # and does not come here when the block holds one.
         cached = Gori::Env.expand_bindings(@header_block, resolve: Gori::Env::Owns::Bind)
         @header_resolved = cached
       end

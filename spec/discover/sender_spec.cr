@@ -116,6 +116,20 @@ describe Gori::Discover::Sender do
     end
   end
 
+  # A crawl's target and host are the page's. One `$GEN` in the operator's headers turned the
+  # generator pass on for the whole request, and a link to `/$GEN.TOTP` then sent a live code.
+  it "generates in the operator's headers and never in a crawled link" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      sender = D::Sender.new(verify: false, headers: [{"X-Request-ID", "$GEN.UUID"}])
+      heads = Array.new(2) { String.new(sender.request_head("http", "$GEN.UUID.test", 80, "/$GEN.UUID?t=$GEN.TOTP&u=$$GEN.UUID")) }
+      heads.each do |head|
+        head.should start_with("GET /$GEN.UUID?t=$GEN.TOTP&u=$$GEN.UUID HTTP/1.1\r\nHost: $GEN.UUID.test\r\n")
+      end
+      ids = heads.map(&.match(/X-Request-ID: ([0-9a-f-]{36})\r\n/).not_nil![1])
+      ids.uniq.size.should eq(2) # minted per fetch
+    end
+  end
+
   it "sends nothing at all when the target carries a raw CRLF (request splicing)" do
     # The exact shape #390 captured off a real socket: the second request is complete and
     # entirely attacker-chosen — method, absolute-form request line, and Host. With
