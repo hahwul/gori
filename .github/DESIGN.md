@@ -7529,15 +7529,22 @@ above). Steps is a tab of its own (`Gori::Steps`), and the group send stays as i
 
 The normal flow goes out twice. What differs between those two runs (an order
 number, a clock) is left out of every comparison and listed, so a `≠` is about the
-variant. It is still a lead: the same mark is a flaw in one flow and a correct error
-in another, and only the operator knows what the target promised (P4). So there is no
-pass or fail, `gori run steps run` exits 0 whatever differed, and an Issue is filed by
-hand from one cell, with a retest that carries the expectation.
+variant. What was learnt about a value holds for that value alone, its JSON path or its
+line: an order total must not pass for another order number. It is still a lead: the same
+mark is a flaw in one flow and a correct error in another, and only the operator knows
+what the target promised (P4). So there is no pass or fail, `gori run steps run` exits 0
+whatever differed, and an Issue is filed by hand from one cell, with a retest that carries
+the expectation. A cell equal to the normal run can be filed as well, since "the same
+answer without paying" is the usual form of the flaw. Where a retest would send something
+else (a step as another slot, a flow without the session it logs in to), the Issue says so
+and has none.
 
-Each pass starts from the bindings the run began with, less the names the flow itself
-sets. Without that, the variant that skips the login would go out with the session of
-the pass before it and look like a bypass. The run writes to a table of its own, so
-the project's live bindings are the same after it.
+Each pass starts from the bindings the run began with, less the names the flow sets
+before it first uses them. Without that, the variant that skips the login would go out
+with the project's live session and look like a bypass. A name the flow only renews, such
+as a sliding session cookie, starts from its old value in every pass, and a variant that
+goes on with it says so. The run writes to a table of its own, so the project's live
+bindings are the same after it.
 
 A step points at a Repeater session and sends what it holds at run time, as a retest
 step does. The variants are not sent when the normal flow is refused with a 4xx or

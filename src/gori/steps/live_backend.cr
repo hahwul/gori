@@ -26,6 +26,8 @@ module Gori::Steps
     @scenario : String
     # Every identity a variant sends as, beside the run's own.
     @slots : Array(String)
+    # Whether a step's request is still the capture it was made from, by session.
+    @evidence = {} of Int64 => Bool
 
     def initialize(@store : Store, @outbound : Gori::Outbound, plan : Plan, *,
                    @surface : FlowSource::Surface, @overrides : HostOverrides? = nil, @verify : Bool = true,
@@ -55,19 +57,30 @@ module Gori::Steps
       if refusal = send_as(shot.slot)
         return Answer.new(blocked: refusal)
       end
+      evidence = @evidence.put_if_absent(rec.id) { Repeater::DraftMarkers.evidence?(@store, rec) }
       plan = begin
-        Repeater::Plan.build(options(rec, shot.step.evidence), @outbound)
+        Repeater::Plan.build(options(rec, evidence), @outbound)
       rescue ex : Repeater::PlanError
         return Answer.new(blocked: Steps.clip("the request could not be built: #{ex.message}"))
       end
       verdict = @outbound.check_request(plan.scheme, plan.host, Outbound.request_target(plan.scope_requests.first), plan.port)
       return Answer.new(blocked: Steps.clip(@outbound.refusal(verdict))) if verdict.blocked?
+      reads = shot.step.reads(@table.try(&.slots).try(&.active), evidence)
+      held = held(reads, shot.slot)
       wire = admitted_wire(plan)
       return Answer.new(blocked: Steps.clip(wire)) if wire.is_a?(String)
       sent_at = Time.utc.to_unix_ms * 1000_i64
       result = plan.send_wire(wire, admitted: true)
       flow_id, note = record(plan, result, sent_at, wire, shot, pass)
-      answer(plan, result, flow_id, note)
+      answer(plan, result, flow_id, note).copy_with(reads: reads, held: held)
+    end
+
+    # The names in `reads` that still have the value they had as the run started.
+    private def held(reads : Array(String), slot : String?) : Array(String)
+      seed, table = @seed, @table
+      return [] of String unless seed && table && !reads.empty?
+      now, before = table.values, slot ? seed.slot_values(slot) : seed.values
+      reads.select { |name| now[name]? && now[name]? == before[name]? }.map { |name| Env.spell(name, Env::Namespace::Bind) }
     end
 
     # The pass's table answers as `slot`, or as the identity the run started with.

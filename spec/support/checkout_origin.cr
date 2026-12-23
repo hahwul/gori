@@ -8,6 +8,8 @@ class CheckoutOrigin
   # `METHOD path user`, in arrival order. A request without a session shows `-`.
   getter seen = [] of String
   property login_status = 200
+  # Answer every request that had a session with a new one, as a sliding session does.
+  property? renews = false
 
   def initialize
     @server = TCPServer.new("127.0.0.1", 0)
@@ -50,6 +52,7 @@ class CheckoutOrigin
     @seen << "#{method} #{path} #{user || "-"}"
     fields = JSON.parse(length > 0 ? String.new(body) : "{}")
     status, headers, answer = answer(path, user, fields)
+    headers = "Set-Cookie: sid=#{session_for(user)}\r\n" if user && renews?
     conn << "HTTP/1.1 #{status} X\r\nContent-Type: application/json\r\n#{headers}Content-Length: #{answer.bytesize}\r\nConnection: close\r\n\r\n#{answer}"
     conn.flush
   rescue

@@ -74,6 +74,33 @@ describe "MCP steps tools" do
     end
   end
 
+  it "shows the variants on the approval card, and asks again when one changed" do
+    with_checkout do |origin, store, scenario, steps|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      variant = store.add_steps_variants(scenario, [{"", [Gori::Steps::Edit.repeat(steps["pay"], 3)]}]).first
+      tools = Gori::MCP::Tools.new(store, allow_actions: true, verify_upstream: false, asked_permissions: Set{"send"})
+      ask = -> { tools.call("run_steps", JSON.parse(%({"id":#{scenario},"confirm":true}))) }
+      first = ask.call
+      first.error_code.should eq("APPROVAL_PENDING")
+      card = store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).first
+      card.detail.to_s.should contain("17 requests: the normal run twice, then 1 variant. All of them change state. Variants: pay ×3")
+      ask.call.details.should eq(first.details)
+      store.delete_steps_variant(variant)
+      store.add_steps_variants(scenario, [{"", [Gori::Steps::Edit.repeat(steps["pay"], 20)]}])
+      ask.call.details.should_not eq(first.details)
+      origin.seen.should be_empty
+    end
+  end
+
+  it "says once why a run ended" do
+    with_checkout do |origin, store, scenario, _|
+      origin.login_status = 403
+      ran = JSON.parse(tools_for(store).call("run_steps", JSON.parse(%({"id":#{scenario},"confirm":true,"allow_unscoped":true}))).text)
+      ran["normal_run"]["run"]["note"].as_s.should contain("answered 403 at login")
+      ran["normal_run"]["results"].as_a.map(&.["outcome"]?).should eq([nil] + ["not_sent"] * 4)
+    end
+  end
+
   it "stops with the call" do
     with_checkout do |origin, store, scenario, _|
       cut = tools_for(store).call("run_steps", JSON.parse(%({"id":#{scenario},"confirm":true,"allow_unscoped":true})), cancelled: -> { origin.seen.size >= 2 })

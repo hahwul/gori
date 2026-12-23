@@ -17,7 +17,7 @@ module Gori
         {"steps vary <id>", "Add a variant: a step skipped, repeated, moved or sent as another slot"},
         {"steps run <id>", "Send the normal flow twice, then every variant, and report what changed"},
         {"steps runs <id>", "List its kept runs"},
-        {"steps issue <id>", "File one difference as an Issue with a retest"},
+        {"steps issue <id>", "File one variant's answer as an Issue with a retest"},
         {"steps delete <id>", "Delete a scenario, its variants and its runs"},
       ])]
       private def self.cmd_steps(args : Array(String)) : Nil
@@ -367,10 +367,10 @@ module Gori
           activate_slot(slot, cmd)
           backend = Gori::Steps::LiveBackend.new(store, project_outbound(project, allow_unscoped), plan,
             surface: Gori::FlowSource::Surface::Cli, overrides: Gori::HostOverrides.load(store), verify: !insecure, timeout: timeout)
-          run, _ = Gori::Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Cli, keep_going: keep_going)
+          run, cells = Gori::Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Cli, keep_going: keep_going)
           report_unbound_slot_overlay(cmd)
           STDERR.puts "#{cmd}: the results were not saved (project busy or unwritable)" if run.id == 0
-          grid = Gori::Steps::Grid.load(store, scenario, steps_slots, run)
+          grid = Gori::Steps::Grid.load(store, scenario, steps_slots, run, cells)
           steps_report(grid, format, steps_matcher(store, include_sensitive))
           run.id > 0 && run.requests >= plan.requests
         end
@@ -426,8 +426,10 @@ module Gori
         format = :text
         positional = parse_args(args, cmd) do |p|
           p.banner = "Usage: #{cmd} ID --variant=V --step=N [--expect=EXPR] [--title=TEXT] [--severity=LEVEL]\n\n" \
-                     "Files a difference as an Issue. Its retest sends the variant up to that step and\n" \
-                     "expects the answer a fixed target gives (`gori run retest run --issue=…`).\n\n" \
+                     "Files what a variant answered at one step as an Issue. Its retest sends the variant\n" \
+                     "up to that step and expects the answer a fixed target gives (`gori run retest run\n" \
+                     "--issue=…`). A variant that sends as another slot, or without a session the flow logs\n" \
+                     "in to, is filed without a retest: one could not send the same requests.\n\n" \
                      "Without --expect: a repeated step expects the normal run's value, any other change\n" \
                      "expects a refusal (status:4xx)."
           project_options(p, proj, "update")
@@ -450,7 +452,8 @@ module Gori
           if format == :json
             puts(JSON.build { |j| j.object { MCP::Serialize.steps_filed(j, filed) } })
           else
-            puts "Issue ##{filed.issue} filed with #{Gori.plural(filed.steps, "retest step")}, expecting #{CLI::Output.term_line(filed.expect)}."
+            told = filed.no_retest.try { |why| "without a retest: #{CLI::Output.term_line(why)}" }
+            puts "Issue ##{filed.issue} filed #{told || "with #{Gori.plural(filed.steps, "retest step")}, expecting #{CLI::Output.term_line(filed.expect)}"}."
           end
           filed.problem.try { |why| busy_abort(cmd, "issue ##{filed.issue} was filed, but #{why}", store) }
         end

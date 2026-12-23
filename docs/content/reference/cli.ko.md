@@ -1595,7 +1595,7 @@ gori run steps delete 1                                # Repeater 세션과 Hist
 | `-k`, `--insecure-upstream` | `run`: 업스트림 TLS 인증서를 검증하지 않습니다 |
 | `--timeout=SEC` | `run`: 단계별 연결 + 유휴 타임아웃 |
 | `--run=N` | `show`: 최근 실행 대신 이 실행 |
-| `--variant=V` · `--step=N` | `issue`: 등록할 차이 |
+| `--variant=V` · `--step=N` | `issue`: 응답을 등록할 변형과 단계. 리테스트가 같은 요청을 보낼 수 없는 경우에는 리테스트 없이 등록합니다 |
 | `--expect=EXPR` | `issue`: 고친 서버가 돌려줄 응답. `retest add --assert`와 같은 형식입니다 |
 | `--title=TEXT` · `--severity=LEVEL` | `issue`: 제목과 심각도(기본값 `info`) |
 | `--include-sensitive` | `show`, `run`: 리댁션 프로필이 기본으로 켜져 있어도 달라진 값을 기록된 그대로 출력 |

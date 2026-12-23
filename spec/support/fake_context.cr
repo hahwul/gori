@@ -381,7 +381,7 @@ class FakeExecContext < Gori::Verb::ExecContext
   property? steps_step : Bool = false
   property? steps_variant : Bool = false
   property? steps_flow : Bool = false
-  property? steps_differs : Bool = false
+  property? steps_answered : Bool = false
   property? steps_has_runs : Bool = false
   property? steps_detail_readable : Bool = false
 

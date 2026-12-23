@@ -1617,7 +1617,7 @@ gori run steps delete 1                                # its Repeater sessions a
 | `-k`, `--insecure-upstream` | `run`: do not verify the upstream TLS certificate |
 | `--timeout=SEC` | `run`: per-step connect + idle timeout |
 | `--run=N` | `show`: one run instead of the newest |
-| `--variant=V` · `--step=N` | `issue`: the difference to file |
+| `--variant=V` · `--step=N` | `issue`: the variant and step whose answer to file. The issue has no retest when one could not send the same requests |
 | `--expect=EXPR` | `issue`: what a fixed server answers there, in the form `retest add --assert` takes |
 | `--title=TEXT` · `--severity=LEVEL` | `issue`: its title and severity (default `info`) |
 | `--include-sensitive` | `show`, `run`: print changed values as recorded, even when a redaction profile is on by default |

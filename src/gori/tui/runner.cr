@@ -5257,7 +5257,7 @@ module Gori::Tui
 
     private def render_rename_prompt(screen : Screen, rect : Rect) : Nil
       render_status_prompt(screen, rect, "rename tab: ", "Save",
-        @rename_buffer, @rename_cx, @rename_preedit, note: "empty: auto")
+        @rename_buffer, @rename_cx, @rename_preedit, note: @rename_view.is_a?(StepsView) ? nil : "empty: auto")
     end
 
     # --- Repeater sub-tab TAG editor (issue #121) ---------------------------------

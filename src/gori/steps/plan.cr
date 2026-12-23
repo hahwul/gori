@@ -5,6 +5,7 @@ require "../proxy/codec/http1"
 require "../repeater/draft_markers"
 require "../repeater/ws_engine"
 require "../retest"
+require "../session_slot"
 require "../store"
 require "./edit"
 
@@ -14,7 +15,6 @@ module Gori::Steps
   record Step,
     item : Store::StepsItem,
     session : Store::RepeaterRecord?,
-    evidence : Bool,
     label : String,
     method : String,
     url : String,
@@ -26,6 +26,14 @@ module Gori::Steps
 
     def state_changing? : Bool
       !Retest::SAFE_METHODS.includes?(method.upcase)
+    end
+
+    # The binding names its request and the identity it is sent as (`slot`) refer to. In a
+    # request that is still a capture (`evidence`) a `$NAME` is the capture's own text.
+    def reads(slot : SessionSlot?, evidence : Bool = false) : Array(String)
+      texts = slot ? slot.set_headers.map(&.[1]) : [] of String
+      session.try { |rec| texts << String.new(rec.request) } unless evidence
+      texts.flat_map { |text| Env.token_refs(text).select { |ref| Settings.env_syntax.bare? || ref.ns.bind? }.map(&.name) }.uniq!
     end
   end
 
@@ -62,7 +70,7 @@ module Gori::Steps
     def self.resolve(store : Store, item : Store::StepsItem) : Step
       rec = store.get_repeater(item.repeater_id)
       unless rec
-        return Step.new(item, nil, false, "repeater ##{item.repeater_id}", "?", "?",
+        return Step.new(item, nil, "repeater ##{item.repeater_id}", "?", "?",
           "Repeater session ##{item.repeater_id} no longer exists")
       end
       head = rec.request[0, Env.head_body_boundary(rec.request)]
@@ -76,8 +84,8 @@ module Gori::Steps
         elsif Repeater::WsEngine.replayable?(String.new(head).scrub)
           "it is a WebSocket handshake; a step is one request and one response"
         end
-      Step.new(item, rec, Repeater::DraftMarkers.evidence?(store, rec), label,
-        method.presence || "?", Evidence.repeater_url(rec.target, target), problem)
+      Step.new(item, rec, label, method.presence || "?",
+        Evidence.repeater_url(rec.target, target), problem)
     end
 
     # A variant as the sends it makes.
@@ -129,6 +137,15 @@ module Gori::Steps
       bad = @steps.find(&.problem) || return nil
       n = @steps.index!(bad) + 1
       "step #{n} (#{bad.label}) cannot be sent: #{bad.problem}"
+    end
+
+    # What each pass sends, one text per pass: the same text is the same requests to the same
+    # places in the same order. For a surface that asks before it sends something new.
+    def sends : Array(String)
+      base = Pass.new(0_i64, "", @steps.map { |s| Shot.new(s) })
+      [base, *runnable].map do |p|
+        "#{p.id}\n" + p.shots.join('\n') { |s| "#{s.step.id} #{s.slot} #{s.nth} #{s.step.method} #{s.step.url}" }
+      end
     end
 
     # Requests a full run puts on the wire.

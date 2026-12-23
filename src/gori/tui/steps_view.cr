@@ -35,11 +35,12 @@ module Gori::Tui
     getter shown_run : Store::StepsRun?
     # The operator chose to run the variants although the normal run is refused.
     property? keep_going : Bool = false
-    # What the last accepted run card said: the same run is not asked about twice.
-    property confirmed : String? = nil
+    # What the operator accepted on a run card, as `Plan#sends` spells it.
+    getter accepted = Set(String).new
 
     def initialize(@scenario : Store::StepsScenario, @registry : Verb::Registry? = nil)
       @scroll = 0
+      @grid_h = 0
       @first = 1 # the first variant drawn, as an index into the grid's columns
       @live = nil.as(Hash(Int64, Cells)?)
       @sent = 0
@@ -118,17 +119,6 @@ module Gori::Tui
     end
 
     getter sent : Int32
-
-    # The step the normal run was refused at, when that ended the run before its variants.
-    def refused_base : Store::StepsCell?
-      grid = @grid || return nil
-      run = grid.columns.first?.try(&.run) || return nil
-      return nil if run.note.nil? || grid.columns.any? { |c| !c.base? && c.run.try(&.id) == run.id }
-      grid.columns.first.cells.each_value do |cells|
-        cells.each { |c| return c if (c.status || 0) >= 400 }
-      end
-      nil
-    end
 
     # --- cursor -------------------------------------------------------------
 
@@ -366,8 +356,14 @@ module Gori::Tui
       return nil unless area.contains?(mx, my)
       row = @scroll + my - area.y
       return nil if row >= steps.size
-      span = @spans.find { |s| s.x - 1 <= mx < s.x + s.w }
-      {row, span.try(&.column) || STEP}
+      # The gap after a column belongs to it, and the room past the last one to none.
+      span = @spans.find { |s| s.x - 1 <= mx <= s.x + s.w }
+      {row, span.try(&.column) || @column}
+    end
+
+    # A page of the pane with focus, as it was last drawn.
+    def page_rows : Int32
+      {(detail_focused? ? @detail.last_h : @grid_h) - 1, 1}.max
     end
 
     def detail_rect(card : Rect) : Rect
@@ -394,6 +390,7 @@ module Gori::Tui
       return render_empty(screen, inner) if steps.empty?
       area = rows_rect(card)
       @spans = lay_out(area)
+      @grid_h = area.h
       Frame.border_meta(screen, card, title || "", hidden_label)
       @spans.each { |s| draw_head(screen, inner.y, s) }
       @scroll = Viewport.scroll_to_show(@row, @scroll, area.h, steps.size)
@@ -410,7 +407,7 @@ module Gori::Tui
 
     # The variants the width leaves out, on either side.
     private def hidden_label : String
-      shown = @spans.count(&.part.==(:cell)) - 1
+      shown = {@spans.count(&.part.==(:cell)) - 1, 0}.max
       total = columns.size - 1
       return Gori.plural(total, "variant") if shown >= total
       "#{"‹ " if @first > 1}#{shown} of #{total} variants#{" ›" if @first + shown <= total}"
@@ -428,13 +425,13 @@ module Gori::Tui
         x += w + 2
       end
       widths = columns.map { |c| cell_width(c) }
-      spans << Span.new(x, widths[0], :cell, BASE)
+      spans << Span.new(x, {widths[0], area.right - x}.min, :cell, BASE) if x < area.right
       x += widths[0] + 2
       scroll_variants(widths, area.right - x)
       (@first...widths.size).each do |i|
-        w = widths[i]
         # A column that does not fit is not drawn cut, unless it is the only one.
-        break if x + w > area.right && i > @first
+        w = i > @first ? widths[i] : {widths[i], area.right - x}.min
+        break if w <= 0 || x + w > area.right
         spans << Span.new(x, w, :cell, i + 1)
         x += w + 2
       end

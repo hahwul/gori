@@ -35,7 +35,7 @@ describe "Gori::Verbs.register_steps" do
     r["steps.run"].available?(ctx).should be_true
     r["steps.add-variant"].available?(ctx).should be_true
     r["steps.run-variant"].available?(ctx).should be_false
-    ctx.steps_differs = true
+    ctx.steps_answered = true
     r["steps.issue"].available?(ctx).should be_true
   end
 end

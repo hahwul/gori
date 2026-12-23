@@ -307,7 +307,7 @@ module Gori::Tui
         Item.new("{steps.add-step} · {steps.request}", "add a Repeater sub-tab as a step · go to the step's request there"),
         Item.new("{steps.move-up} · {steps.move-down}", "move the step in the normal flow"),
         Item.new("{steps.open} · {steps.runs}", "open the cell's request in History · show one past run"),
-        Item.new("{steps.issue}", "file the difference as an Issue whose retest repeats it", "steps.issue"),
+        Item.new("{steps.issue}", "file this answer as an Issue whose retest repeats it", "steps.issue"),
         Item.new("{steps.delete}", "delete the variant under the cursor, or remove the step", "steps.delete"),
       ]},
       {"SEQUENCER", [

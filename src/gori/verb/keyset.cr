@@ -41,7 +41,7 @@ module Gori
         notes.select-line repeater.select-line decoder.select-line fuzzer.select-line
         jwt.select-line cookie.select-line issue.select-line project.select-line
         rewriter.select-line comparer.select-line oast.select-line probe.select-line
-        sequence.select-line mine.select-line detail.select-line
+        sequence.select-line mine.select-line detail.select-line steps.select-line
       ]
 
       # `helix` IS today's keys, so its table is empty — the default keyset must be a no-op,
@@ -51,7 +51,7 @@ module Gori
 
       # The `vim` table. Every row respells a verb that already exists:
       #   • SELECT LINE `x` → `⇧V`. The one gesture that actually trips a vim hand, and the
-      #     reason this feature exists. `V` is free in all fifteen scopes (only Scope::Diff
+      #     reason this feature exists. `V` is free in all sixteen scopes (only Scope::Diff
       #     binds it, and Diff has no select-line); `validate_chords!` sweeps every keyset on
       #     every OS profile at boot, so a future clash is a startup failure, not a shadow.
       #   • COPY stays `y`. It is already vim's letter, and `yy` is a chord SEQUENCE the

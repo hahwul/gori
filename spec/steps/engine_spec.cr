@@ -74,6 +74,27 @@ describe Gori::Steps::Engine do
     end
   end
 
+  # The flow begins logged in and every answer renews the cookie. That cookie is not the flow's.
+  it "starts every pass with a session the flow only renews" do
+    with_checkout do |origin, store, scenario, steps|
+      origin.renews = true
+      bindings = Gori::Env.layer.as(Gori::Bindings)
+      bindings.observe_response("HTTP/1.1 200 X\r\nSet-Cookie: sid=#{origin.session_for("alice")}\r\n\r\n".to_slice, Bytes.empty,
+        method: "POST", host: "127.0.0.1", target: "/login", scheme: "http", status: 200)
+      before = bindings.values
+      store.remove_steps_item(steps["login"])
+      twice, no_cart = store.add_steps_variants(scenario, [{"", [S::Edit.repeat(steps["coupon"], 2)]}, {"", [S::Edit.skip(steps["cart"])]}])
+      result, cells = run(store, scenario)
+      result.note.should be_nil
+      origin.seen.none?(&.ends_with?(" -")).should be_true
+      told(cells, twice).last.should eq("confirm 200 [total: 90 → 80]")
+      # Without the step that renews it, the next one goes out with the old one, and says so.
+      cells.find!(&.variant_id.==(no_cart)).detail.to_s.should contain("sent with $BIND.SID from before the run")
+      cells.select(&.variant_id.==(twice)).compact_map(&.detail).should be_empty
+      bindings.values.should eq(before)
+    end
+  end
+
   it "sends one step as another session slot, and the steps around it as the run's own" do
     with_checkout do |origin, store, scenario, steps|
       bindings = Gori::Env.layer.as(Gori::Bindings)
@@ -166,14 +187,27 @@ describe Gori::Steps::Grid do
     end
   end
 
+  it "shows a run that could not be saved" do
+    with_checkout do |_, store, scenario, _|
+      row = store.get_steps_scenario(scenario).not_nil!
+      result, cells = run(store, scenario)
+      store.delete_steps_run(result.id)
+      grid = S::Grid.load(store, row, [] of String, result.copy_with(id: 0_i64), cells)
+      grid.plan.steps.map { |s| grid.mark(grid.columns.first, s.id).to_s }.should eq(["200"] * 5)
+    end
+  end
+
   it "hides what the project's redaction names, by the name of the value" do
     cell = Gori::Store::StepsCell.new(1_i64, "v", 1_i64, "login", "POST", "https://a.test/", nil, 1, 1, S::Outcome::Sent, 200, nil, 0_i64,
-      [S::Change.new("data[0].access_token", %("s3cret-one"), %("s3cret-two")), S::Change.new("paid", "true", "false")], 2,
+      [S::Change.new("data[0].access_token", %("s3cret-one"), %("s3cret-two")), S::Change.new("password.old[0]", nil, %("s3cret")),
+       S::Change.new("$[0].owner[\"tax id\"]", nil, %("s3cret")), S::Change.new("Location", "/a?x=1&access_token=s3cret#b", "/a?x=1"),
+       S::Change.new("paid", "true", "false")], 5,
       [] of String, [] of String, nil, nil)
     before, Gori::Redact.salt = Gori::Redact.salt, "steps-spec"
-    profile = Gori::Redact::Policy.profiles(nil).first
+    profile = Gori::Redact::Profile.new("p", json_fields: ["access_token", "password"], json_pointers: ["/-/owner"])
     hidden = S.redact(cell, Gori::Redact::Matcher.new(profile))
-    hidden.changes.first.summary.should_not contain("s3cret")
+    hidden.changes.map(&.summary).join(' ').should_not contain("s3cret")
+    hidden.changes[3].was.to_s.should match(/\A\/a\?x=1&access_token=\[REDACTED.*#b\z/)
     hidden.changes.last.should eq(cell.changes.last)
   ensure
     Gori::Redact.salt = before || ""
@@ -199,9 +233,31 @@ describe Gori::Steps::Finding do
 
       # A step sent too often should leave what the normal run leaves.
       S::Finding.file(store, grid, thrice, steps["confirm"]).as(S::Finding::Filed).expect.should eq("json:total=90")
-      S::Finding.file(store, grid, bob, steps["confirm"]).to_s.should contain("confirm goes out as bob")
-      S::Finding.file(store, grid, no_pay, steps["cart"]).should eq("cart answered as in the normal run")
       S::Finding.file(store, grid, no_pay, steps["confirm"], expect: "nonsense").should be_a(String)
+      # What answers the same without the step before it can be the flaw itself.
+      same = S::Finding.file(store, grid, no_pay, steps["cart"]).as(S::Finding::Filed)
+      {same.title, same.expect, same.steps}.should eq({ %(checkout: cart answers the same with "no pay"), "status:4xx", 2 })
+      store.get_issue(same.issue).not_nil!.notes.should contain("/cart answered as in the normal run.")
+
+      # A retest could not send these as the variant did, so they have none.
+      other = S::Finding.file(store, grid, bob, steps["confirm"]).as(S::Finding::Filed)
+      other.no_retest.to_s.should contain("confirm goes out as bob")
+      {other.steps, other.problem, store.retest_steps(other.issue)}.should eq({0, nil, [] of Gori::Store::RetestStep})
+
+      store.move_steps_item(steps["coupon"], 5)
+      moved = S::Grid.load(store, store.get_steps_scenario(scenario).not_nil!, ["bob"])
+      S::Finding.file(store, moved, no_pay, steps["confirm"]).should eq("the steps changed after no pay was run: run it again first")
+    end
+  end
+
+  it "adds no retest to a variant that goes out without the session the flow logs in to" do
+    with_checkout do |_, store, scenario, steps|
+      no_login = store.add_steps_variants(scenario, [{"", [S::Edit.skip(steps["login"])]}]).first
+      run(store, scenario)
+      grid = S::Grid.load(store, store.get_steps_scenario(scenario).not_nil!, [] of String)
+      filed = S::Finding.file(store, grid, no_login, steps["cart"]).as(S::Finding::Filed)
+      filed.no_retest.should eq("cart goes out without $BIND.SID here, and a retest would send the project's value")
+      store.get_issue(filed.issue).should_not be_nil
     end
   end
 end
@@ -231,6 +287,11 @@ describe "Gori::Steps typed input" do
       rec = store.get_repeater(ids.first).not_nil!
       {rec.target, rec.flow_id, String.new(rec.request).ends_with?("\r\n\r\n{}")}.should eq({"https://app.test", flow, true})
       S.sessions_from(store, [flow, 99_i64]).should eq("no flow with id 99")
+      ws = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "app.test", port: 443,
+        method: "GET", target: "/ws", http_version: "HTTP/1.1", head: "GET /ws HTTP/1.1\r\nHost: app.test\r\nUpgrade: websocket\r\n" \
+                                                                      "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_slice,
+        body: nil, source: Gori::FlowSource::Kind::Proxy))
+      S.sessions_from(store, [flow, ws]).to_s.should start_with("flow ##{ws} is a WebSocket handshake")
       store.repeaters.size.should eq(2)
     end
   end

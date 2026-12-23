@@ -15,13 +15,16 @@ module Gori::Steps
     # The binding names its response set, and the `$BIND` tokens that went out as text.
     bound : Array(String) = [] of String,
     unset : Array(String) = [] of String,
+    # The binding names it refers to, and those that still had the value from before the run.
+    reads : Array(String) = [] of String,
+    held : Array(String) = [] of String,
     note : String? = nil
 
   # Where a run's sends come from. The live one dials; a spec's answers from a table.
   abstract class Backend
     # A new pass begins. It starts from the bindings the run started with, less `forget`: the
-    # names the flow itself sets, so a pass that skips the login does not go out logged in by
-    # the one before.
+    # names the flow sets for itself (`Steps.own_names`), so a pass that skips the login does not
+    # go out as whoever was logged in before the run.
     abstract def begin_pass(forget : Set(String)) : Nil
     abstract def send(shot : Shot, pass : String) : Answer
 
@@ -52,6 +55,19 @@ module Gori::Steps
     # What differed between the two normal runs, per step: left out of every comparison.
     unsteady : Hash(Int64, Array(String))
 
+  # The names a flow sets before any of its requests refers to them, from what each request, in
+  # order, `{refers to, sets}`. Only these are the flow's own. A cookie the first request already
+  # sends came from before the flow, even if every answer renews it.
+  def self.own_names(sends : Array({Array(String), Array(String)})) : Set(String)
+    seen = Set(String).new
+    own = Set(String).new
+    sends.each do |(reads, sets)|
+      seen.concat(reads)
+      own.concat(sets.reject { |name| seen.includes?(name) })
+    end
+    own
+  end
+
   # Sends the normal flow twice, then each variant, one request after another, and compares every
   # answer with the normal run's answer to the same step.
   #
@@ -78,7 +94,7 @@ module Gori::Steps
       @note = nil.as(String?)
       @warning = nil.as(String?)
       @unsteady = {} of Int64 => Array(String)
-      @base_notes = {} of Int64 => String?
+      @base_answers = {} of Int64 => Answer
     end
 
     def run : Report
@@ -97,7 +113,7 @@ module Gori::Steps
       began = Time.instant
       first = pass(BASE, "base", shots, Set(String).new, nil)
       return unless ready_for_variants?(first)
-      own = first.flat_map(&.answer.bound).to_set
+      own = Steps.own_names(first.map { |c| {c.answer.reads, c.answer.bound} })
       wait_for_second(began)
       second = pass(SECOND, "base", shots, own, nil)
       return if @note
@@ -202,10 +218,17 @@ module Gori::Steps
       return Cell.new(id, label, shot, Outcome::Error, answer, detail: answer.error || "no response") unless reply
       comparison = references.try(&.[shot.step.id]?).try(&.compare(reply))
       # What the normal run did too is said once, there.
-      said = answer.note unless id != BASE && answer.note == @base_notes[shot.step.id]?
-      @base_notes[shot.step.id] = answer.note if id == BASE
-      notes = [said, answer.error, comparison.try(&.note)].compact
+      @base_answers[shot.step.id] = answer if id == BASE
+      base = @base_answers[shot.step.id]? unless id == BASE
+      said = answer.note unless base && base.note == answer.note
+      notes = [said, base.try { |b| held_note(b, answer) }, answer.error, comparison.try(&.note)].compact
       Cell.new(id, label, shot, Outcome::Sent, answer, comparison, notes.empty? ? nil : notes.join(" · "))
+    end
+
+    # A variant that leaves out what renews a value goes on with the one from before the run.
+    private def held_note(base : Answer, answer : Answer) : String?
+      held = answer.held - base.held
+      "sent with #{held.join(", ")} from before the run" unless held.empty?
     end
 
     private def emit(cell : Cell) : Cell

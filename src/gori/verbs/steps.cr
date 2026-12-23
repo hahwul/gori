@@ -96,9 +96,9 @@ module Gori
         Verb::Scope::Steps, [Verb::Chord.new("p")], group: :view, mnemonic: 'p',
         available: ->(ctx : Verb::ExecContext) { ctx.steps_has_runs? }) { |ctx| ctx.steps_runs; nil }
       r.register Verb::Definition.new(
-        "steps.issue", "Add issue", "File the difference under the cursor as an Issue with a retest that repeats it",
+        "steps.issue", "Add issue", "File this variant's answer as an Issue, with a retest that sends the variant again",
         Verb::Scope::Steps, [Verb::Chord.new("f", shift: true)], group: :triage, intent: :file_issue,
-        available: ->(ctx : Verb::ExecContext) { ctx.steps_differs? }) { |ctx| ctx.steps_issue; nil }
+        available: ->(ctx : Verb::ExecContext) { ctx.steps_answered? }) { |ctx| ctx.steps_issue; nil }
       r.register Verb::Definition.new(
         "steps.copy", "Copy", "Copy the changes of this cell, or in the detail the selected text or all of it",
         Verb::Scope::Steps, [Verb::Chord.new("y")], group: :copy, intent: :copy,

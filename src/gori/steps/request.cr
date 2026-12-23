@@ -1,5 +1,6 @@
 require "../plural"
 require "../repeater/flow_request"
+require "../repeater/ws_engine"
 require "./plan"
 
 # What the headless surfaces take from their callers: steps by position, edits as text, and
@@ -61,6 +62,10 @@ module Gori::Steps
       Repeater::FlowRequest.build(detail)
     rescue ex : Gori::Error
       return "flow ##{flow_ids[i]} cannot be sent again: #{ex.message}"
+    end
+    # The tab for it would be a WebSocket session, which no step can send.
+    if at = built.index { |b| Repeater::WsEngine.replayable?(String.new(b.bytes).scrub) }
+      return "flow ##{flow_ids[at]} is a WebSocket handshake, and a step is one request and one response"
     end
     position = store.next_repeater_position
     built.map_with_index do |b, i|

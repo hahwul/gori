@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- New Steps tab for flaws that span several requests, such as an order confirmed without a payment. Send a checkout, signup or approval flow in order, then again with a step skipped, repeated, moved or sent as another user, and see which answers changed. One key files a difference as an issue with a retest. `gori run steps` and MCP `run_steps` do the same (#2333).
+- New Steps tab for flaws that span several requests, such as an order confirmed without a payment. Send a checkout, signup or approval flow in order, then again with a step skipped, repeated, moved or sent as another user, and see which answers changed. One key files an answer as an issue with a retest. `gori run steps` and MCP `run_steps` do the same (#2333).
 - New DOM tab. Turn its hooks on and gori records what in-scope pages write to dangerous sinks such as `innerHTML`, where each value came from, and how `message` listeners check the sender. `gori run dom`, `gori run capture --dom-hooks` and MCP `list_dom_events` cover the same data (#2322).
 - MCP `send_request` says what the project's rules did: `extracted` names each value an extract rule found, or why it found none, `skipped_rules` gives the reason a Match & Replace rule did not apply, and `sent_as_text` lists a `$BIND` name nothing filled in. `gori run` prints the last two on STDERR (#2327).
 - The Repeater keeps its place in the response when you send again, and `Ctrl-F` opens with your last search (#2327).

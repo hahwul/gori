@@ -61,16 +61,20 @@ module Gori::Steps
     def initialize(@plan : Plan, @columns : Array(Column), @runs : Array(Store::StepsRun))
     end
 
-    # `run` shows that run alone; nil takes the newest for each column.
-    def self.load(store : Store, scenario : Store::StepsScenario, slots : Array(String), run : Store::StepsRun? = nil) : Grid
+    # `run` shows that run alone, with `cells` when its caller has them (a run that could not be
+    # saved has them nowhere else). nil takes the newest for each column.
+    def self.load(store : Store, scenario : Store::StepsScenario, slots : Array(String), run : Store::StepsRun? = nil,
+                  cells : Array(Store::StepsCell)? = nil) : Grid
       plan = Plan.build(store, scenario, slots)
       runs = store.steps_runs(scenario.id)
-      wanted = plan.passes.map(&.id).to_set << Engine::BASE
       found = {} of Int64 => {Store::StepsRun, Array(Store::StepsCell)}
-      (run ? [run] : runs).each do |r|
-        break if wanted.empty?
-        store.steps_cells(r.id).group_by(&.variant_id).each do |id, cells|
-          found[id] = {r, cells} if wanted.delete(id)
+      if run
+        (cells || store.steps_cells(run.id)).group_by(&.variant_id).each { |id, its| found[id] = {run, its} }
+      else
+        newest = store.steps_newest_runs(scenario.id)
+        runs.each do |r|
+          next unless newest.has_value?(r.id)
+          store.steps_cells(r.id).group_by(&.variant_id).each { |id, its| found[id] = {r, its} if newest[id]? == r.id }
         end
       end
       columns = [column(Engine::BASE, "base", found)]

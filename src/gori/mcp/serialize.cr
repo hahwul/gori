@@ -1545,13 +1545,13 @@ module Gori
         j.field("results") do
           j.array do
             grid.plan.steps.each do |s|
-              c.cells(s.id).each { |cell| j.object { steps_cell(j, s, matcher ? Gori::Steps.redact(cell, matcher) : cell) } }
+              c.cells(s.id).each { |cell| j.object { steps_cell(j, s, matcher ? Gori::Steps.redact(cell, matcher) : cell, c.run.try(&.note)) } }
             end
           end
         end
       end
 
-      private def self.steps_cell(j : JSON::Builder, s : Gori::Steps::Step, cell : Store::StepsCell) : Nil
+      private def self.steps_cell(j : JSON::Builder, s : Gori::Steps::Step, cell : Store::StepsCell, run_note : String?) : Nil
         j.field "step", s.item.position
         j.field "repeat", cell.nth if cell.times > 1
         cell.slot.try { |slot| j.field "slot", slot }
@@ -1560,7 +1560,8 @@ module Gori
         j.field "differs", true if cell.changed > 0
         j.field("changes") { j.array { cell.changes.each { |ch| steps_change(j, ch) } } } unless cell.changes.empty?
         j.field "changes_total", cell.changed if cell.changed > cell.changes.size
-        cell.detail.try { |d| j.field "detail", d }
+        # Why the run ended is on the run, not once more on every step it did not get to.
+        cell.detail.try { |d| j.field "detail", d unless d == run_note }
         cell.flow_id.try { |id| j.field "flow_id", id }
       end
 
@@ -1576,7 +1577,8 @@ module Gori
         j.field "issue_id", f.issue
         j.field "title", f.title
         j.field "retest_steps", f.steps
-        j.field "expects", f.expect
+        j.field "expects", f.expect unless f.no_retest
+        f.no_retest.try { |why| j.field "no_retest", why }
         f.problem.try { |why| j.field "problem", why }
       end
 

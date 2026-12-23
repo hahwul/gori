@@ -239,6 +239,12 @@ module Gori
       list
     end
 
+    # The newest run that has each variant, by variant id (0 is the normal run).
+    def steps_newest_runs(scenario_id : Int64) : Hash(Int64, Int64)
+      @db.query_all("SELECT variant_id, MAX(run_id) FROM steps_cells WHERE run_id IN " \
+                    "(SELECT id FROM steps_runs WHERE scenario_id = ?) GROUP BY variant_id", scenario_id, as: {Int64, Int64}).to_h
+    end
+
     def delete_steps_run(id : Int64) : Bool
       exec_task_ok ->(c : DB::Connection) {
         c.exec("DELETE FROM steps_cells WHERE run_id = ?", id)

@@ -19,6 +19,9 @@ module Gori::Tui
 
     DRAIN_CAP = 256
 
+    # Between the two normal runs (`Steps::Engine::GAP`). A spec has no clock to wait for.
+    property gap : Time::Span = Steps::Engine::GAP
+
     def initialize(host : Host)
       super(host)
       @views = [] of StepsView
@@ -93,11 +96,24 @@ module Gori::Tui
       load_current
     end
 
+    # By scenario: the strip follows the project while the picker is open. Not through
+    # `subtab_ref`, which would give this strip marks.
+    def subtab_search_pick(rows : Array(SubtabPicker::Row)) : Proc(Int32, Int32?)
+      views = rows.to_h { |r| {r.index, view_at(r.index)} }
+      ->(idx : Int32) { views[idx]?.try { |view| @views.index(&.same?(view)) } }
+    end
+
     def apply_rename(view : StepsView, name : String) : Nil
       name = name.strip
       return @host.status("a scenario needs a name") if name.empty?
-      return @host.status("NOT renamed (project busy)") unless store.rename_steps_scenario(view.scenario.id, name)
+      ok = store.rename_steps_scenario(view.scenario.id, name)
       reload
+      @host.status(refusal(view.scenario.id, "NOT renamed")) unless ok
+    end
+
+    # Why a write to a scenario did not go in.
+    private def refusal(scenario : Int64, what : String) : String
+      store.get_steps_scenario(scenario) ? "#{what} (project busy)" : "that scenario was deleted"
     end
 
     def reveal_session(id : Int64, activate : Proc(Nil)) : Bool
@@ -210,7 +226,7 @@ module Gori::Tui
       row.arrows("Select")
       row.enter("Detail", :secondary)
       cell = view.selected_cell
-      row.verb("steps.issue", "Add issue", :secondary) if cell && cell.changed > 0
+      row.verb("steps.issue", "Add issue", :secondary) if cell && cell.changed > 0 && !view.running?
       row.verb("steps.open", "Open flow", :secondary) if cell.try(&.flow_id)
       row.verb("steps.add-step", "Add step", :secondary)
     end
@@ -274,6 +290,10 @@ module Gori::Tui
       view = current || return false
       view.detail_focused? ? view.detail.scroll_view(delta) : view.move(delta)
       true
+    end
+
+    def page_rows : Int32?
+      current.try(&.page_rows)
     end
 
     # --- mouse ---
@@ -432,8 +452,9 @@ module Gori::Tui
       step = view.selected_step || return
       to = step.item.position + delta
       return if to < 1 || to > view.steps.size
-      return @host.status("NOT moved (project busy)") unless store.move_steps_item(step.id, to).ok?
+      wrote = store.move_steps_item(step.id, to)
       reload
+      @host.status(wrote.gone? ? "that step was removed" : "NOT moved (project busy)") unless wrote.ok?
     end
 
     # The variant under the cursor, or the step on its own columns.
@@ -450,20 +471,21 @@ module Gori::Tui
         broken = used.empty? ? "" : " It leaves #{used.map { |name| "“#{name}”" }.join(", ")} unable to run."
         @host.confirm("REMOVE STEP", "Remove “#{step.label}” from the scenario?\nIts Repeater sub-tab stays.#{broken}",
           confirm_label: "remove", danger: true) do
-          ok = store.remove_steps_item(step.id).ok?
+          wrote = store.remove_steps_item(step.id)
           reload
-          @host.status(ok ? "removed step “#{step.label}”" : "NOT removed (project busy)")
+          # Gone already is what was asked for.
+          @host.status(wrote.ok? || wrote.gone? ? "removed step “#{step.label}”" : "NOT removed (project busy)")
         end
       end
     end
 
-    # Add these variants, or say why one cannot be sent.
-    def add_variants(edits : Array(Array(Steps::Edit))) : Nil
-      view = current || return
+    # Add these variants to `scenario`, with the cursor on the first.
+    def add_variants(scenario : Int64, edits : Array(Array(Steps::Edit))) : Nil
       return @host.status("every step already has a variant without it") if edits.empty?
-      ids = store.add_steps_variants(view.scenario.id, edits.map { |e| {"", e} })
-      return @host.status("NOT added (project busy)") if ids.empty?
-      reload
+      ids = store.add_steps_variants(scenario, edits.map { |e| {"", e} })
+      return @host.status(refusal(scenario, "NOT added")) if ids.empty?
+      open_scenario(scenario)
+      view = current || return
       view.select_variant(ids.first)
       label = view.selected_variant.try(&.label) || "variant"
       what = ids.size == 1 ? "added “#{label}”" : "added #{ids.size} variants"
@@ -492,28 +514,39 @@ module Gori::Tui
       view.selected_variant.try { |v| steps_run([v.id]) }
     end
 
-    # Ask once per run that differs from the last one accepted: a card on every press is one
-    # nobody reads.
+    # Ask when the run sends something not accepted before: a card on every press is one nobody
+    # reads.
     private def ask(view : StepsView, plan : Steps::Plan) : Nil
       left_out = plan.passes.compact_map { |p| p.problem.try { |why| "#{p.label}: #{why}" } }
-      note = plan.confirm_note
-      note += "\nLeft out: #{left_out.join("; ")}." unless left_out.empty?
-      refused = view.refused_base unless view.keep_going? || plan.runnable.empty?
-      return start(view, plan) if refused.nil? && view.confirmed == note
-      body = "#{note}\nThey go out one at a time."
+      refused = refused_base(view.scenario.id) unless view.keep_going? || plan.runnable.empty?
+      return start(view, plan) if refused.nil? && plan.sends.all? { |sends| view.accepted.includes?(sends) }
+      body = "#{plan.confirm_note}#{"\nLeft out: #{left_out.join("; ")}." unless left_out.empty?}\nThey go out one at a time."
       if refused
         body = "The normal run answered #{refused.status} at #{refused.step} last time, so no variant was sent.\n\n#{body}"
       end
       @host.confirm_or_alt("RUN SCENARIO", body, confirm_label: "run", alt_label: refused ? "run variants anyway" : nil,
         danger: plan.state_changing > 0) do |anyway|
         view.keep_going = true if anyway
-        view.confirmed = note
+        view.accepted.concat(plan.sends)
         start(view, plan)
       end
     end
 
+    # The step the newest run was refused at, when that ended it before its variants. Read from
+    # the project: an older run may be the one on screen.
+    private def refused_base(scenario : Int64) : Store::StepsCell?
+      run = store.steps_runs(scenario, 1).first? || return
+      cells = run.note ? store.steps_cells(run.id) : return
+      return if cells.any? { |c| c.variant_id > Steps::Engine::BASE }
+      cells.find { |c| (c.status || 0) >= 400 }
+    end
+
     private def start(view : StepsView, plan : Steps::Plan) : Nil
       return if running?
+      if store.get_steps_scenario(view.scenario.id).nil?
+        reload
+        return @host.status("that scenario was deleted, nothing sent")
+      end
       session = @host.session
       # The operator's own flow, authored here: the up-front allowlist is waived as for a Repeater
       # send, and sandbox still refuses each request.
@@ -525,24 +558,34 @@ module Gori::Tui
       job = @host.jobs.start(:steps, view.scenario.name, Jobs::Goto.new(:steps, view.scenario.id))
       @active = Active.new(view, gen, job, plan.requests)
       view.begin_run(plan)
-      @host.status("steps: sending #{Gori.plural(plan.requests, "request")}…")
+      left_out = plan.passes.size - plan.runnable.size
+      @host.status("steps: sending #{Gori.plural(plan.requests, "request")}…" \
+                   "#{" · #{Gori.plural(left_out, "variant")} cannot be sent" if left_out > 0}")
       launch(plan, backend, gen, view.keep_going?)
     end
 
     private def launch(plan : Steps::Plan, backend : Steps::LiveBackend, gen : Int32, keep_going : Bool) : Nil
       store = self.store
       events = @events
+      gap = @gap
       stop = -> { @stop || gen != @gen }
       spawn(name: "steps-run") do
-        result = Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Tui, keep_going: keep_going, stop: stop,
-          on_cell: ->(c : Store::StepsCell) { events.send(RunEvent.new(gen, cell: c)); nil })
-        events.send(RunEvent.new(gen, result: result))
+        result = Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Tui, keep_going: keep_going, stop: stop, gap: gap,
+          on_cell: ->(c : Store::StepsCell) { StepsController.tell(events, RunEvent.new(gen, cell: c)) })
+        StepsController.tell(events, RunEvent.new(gen, result: result))
       rescue ex
-        events.send(RunEvent.new(gen, error: ex.message || "the run failed"))
+        StepsController.tell(events, RunEvent.new(gen, error: ex.message || "the run failed"))
       ensure
         # Always last: this, not a count, ends the run.
-        events.send(RunEvent.new(gen, done: true))
+        StepsController.tell(events, RunEvent.new(gen, done: true))
       end
+    end
+
+    # Nobody reads a closed channel (`stop_all`), and the run still has to end and let go of its
+    # connections.
+    protected def self.tell(events : Channel(RunEvent), event : RunEvent) : Nil
+      events.send(event)
+    rescue Channel::ClosedError
     end
 
     def steps_stop : Nil
@@ -557,6 +600,8 @@ module Gori::Tui
       @stop = true
       @host.jobs.finish(active.job, :stopped, "project closed")
       @active = nil
+      @events.close
+      @events = Channel(RunEvent).new(64)
     end
 
     def drain_events : Bool
@@ -576,6 +621,9 @@ module Gori::Tui
         active.view.add_cell(cell)
         @host.jobs.progress(active.job, active.view.sent, active.requests)
       elsif result = ev.result
+        # "Run variants anyway" was about a normal run that is refused, and holds while it is.
+        base = result[1].select { |c| c.variant_id == Steps::Engine::BASE }
+        active.view.keep_going = false if base.all? { |c| (c.status || 400) < 400 }
         finish(active, summary(*result), stopped: @stop)
       elsif error = ev.error
         finish(active, "steps: #{error}", failed: true)

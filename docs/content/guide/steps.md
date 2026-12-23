@@ -53,11 +53,13 @@ ignored  order (different on every run)
 A `≠` is a lead, not a verdict. Here the order was confirmed with no payment, which is a flaw. In another flow the same mark may be a correct error message.
 
 - gori sends the normal flow twice. What differs between those two runs, such as an order number or a time, is left out of every comparison and listed as `ignored`.
-- Every pass starts without the session the one before it logged in to, so a variant that skips the login really has no session.
+- Every pass starts without the session the one before it logged in to, so a variant that skips the login really has no session. A flow that begins already logged in keeps that session in every pass.
 - When the normal flow itself is answered with a 4xx or 5xx, the variants are not sent. The next run offers to send them anyway.
 - Press `p` for past runs. gori keeps the newest 20 of a scenario.
 
-Press `⇧F` on a cell to file it as an issue. gori fills in the answer a fixed server should give, which you can change. The issue gets a [retest](/guide/scanning/#retest-the-check-a-finding-carries) that sends the variant again up to that step.
+Press `⇧F` on a variant's cell to file it as an issue. A cell without a `≠` can be filed too: another user getting the normal answer is often the flaw itself. gori fills in the answer a fixed server should give, which you can change.
+
+The issue gets a [retest](/guide/scanning/#retest-the-check-a-finding-carries) that sends the variant again up to that step. A variant that sends a step as another session slot, or that runs without the session the flow logs in to, gets no retest, because a retest always sends as the project's own session.
 
 ## Keys {#keys}
 
@@ -70,13 +72,15 @@ Press `⇧F` on a cell to file it as an issue. gori fills in the answer a fixed 
 | `⇧K` · `⇧J` | Move the step up · down |
 | `g` · `o` | Go to the step's request · open the flow this cell sent |
 | `p` | Show a past run |
-| `⇧F` | File the difference as an issue |
+| `⇧F` | File this answer as an issue |
 | `d` | Delete the variant, or on the step's own columns remove the step |
 | `Ctrl-N` · `Ctrl-W` | New scenario · delete this one |
 
 ## What a Step Can Be {#limits}
 
-A step is an HTTP request saved as a Repeater sub-tab. A sub-tab that is not saved with the project, such as a split request or an HTTP/2 field list, cannot be a step. Neither can a WebSocket or gRPC session, or a request that still holds `§…§` markers.
+A step is an HTTP request saved as a Repeater sub-tab. A sub-tab that is not saved with the project, such as a split request or an HTTP/2 field list, cannot be a step. Neither can a WebSocket session, or a request that still holds `§…§` markers.
+
+JSON answers are compared value by value and pages line by line. A binary answer, a gRPC message or a body over 512 KB is compared as a whole. When such a body changes on every run, only its size is compared.
 
 Requests go out one at a time. To send several at the same instant, mark them in the Repeater and press `Ctrl-R` for a race.
 
@@ -92,7 +96,7 @@ gori run steps run 1 --yes
 gori run steps issue 1 --variant=2 --step=5
 ```
 
-See [`gori run steps`](/reference/cli/#run-steps) for every option. Over MCP, `create_steps`, `update_steps` and `run_steps` do the same, and `create_steps_issue` files a difference. Every request is scope-gated and kept in History as `src:steps`.
+See [`gori run steps`](/reference/cli/#run-steps) for every option. Over MCP, `create_steps`, `update_steps` and `run_steps` do the same, and `create_steps_issue` files an answer as an issue. Every request is scope-gated and kept in History as `src:steps`.
 
 ## Next Steps {#next-steps}
 

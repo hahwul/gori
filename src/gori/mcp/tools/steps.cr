@@ -100,9 +100,9 @@ module Gori
           verify: bool_arg(h, "verify", true) && @verify_upstream,
           timeout: bounded_int_arg(h, "timeout_ms", Steps::LiveBackend::DEFAULT_TIMEOUT.total_milliseconds.to_i64,
             min: 100_i64, max: 120_000_i64).milliseconds)
-        run, _ = Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Mcp,
+        run, cells = Steps.execute(store, plan, backend, surface: Gori::FlowSource::Surface::Mcp,
           keep_going: bool_arg(h, "keep_going", false), stop: cancel_signal)
-        steps_reply(h, scenario, run, is_error: run.requests < plan.requests) do |j|
+        steps_reply(h, scenario, run, cells, is_error: run.requests < plan.requests) do |j|
           j.field "complete", run.requests >= plan.requests
           j.field "saved", run.id > 0
         end
@@ -137,14 +137,14 @@ module Gori
         items.find(&.position.==(position)) || not_found("no step #{position} (this scenario has #{Gori.plural(items.size, "step")})")
       end
 
-      private def steps_reply(h, scenario : Store::StepsScenario, run : Store::StepsRun? = nil, is_error : Bool = false) : Result
-        steps_reply(h, scenario, run, is_error) { }
+      private def steps_reply(h, scenario : Store::StepsScenario, run : Store::StepsRun? = nil) : Result
+        steps_reply(h, scenario, run) { }
       end
 
-      private def steps_reply(h, scenario : Store::StepsScenario, run : Store::StepsRun? = nil, is_error : Bool = false,
-                              & : JSON::Builder ->) : Result
+      private def steps_reply(h, scenario : Store::StepsScenario, run : Store::StepsRun?,
+                              cells : Array(Store::StepsCell)? = nil, is_error : Bool = false, & : JSON::Builder ->) : Result
         matcher = bool_arg(h, "include_sensitive", false) ? nil : Redact::Policy.ambient(store)
-        grid = Steps::Grid.load(store, scenario, steps_slots, run)
+        grid = Steps::Grid.load(store, scenario, steps_slots, run, cells)
         Result.new(JSON.build do |j|
           j.object do
             Serialize.steps_grid(j, grid, matcher)
@@ -292,8 +292,8 @@ module Gori
         end
 
         tool j, "create_steps_issue",
-          "File one difference as an Issue whose retest sends the variant up to that step " \
-          "(run_retest). Read the change first: file only what you judged to be a flaw." do |s|
+          "File one variant's answer as an Issue whose retest sends the variant up to that step " \
+          "(run_retest); `no_retest` says why it has none. Read the answer first: file only what you judged to be a flaw." do |s|
           s.field "id", intprop("scenario id"), required: true
           s.field "variant_id", intprop("variant that differs"), required: true
           s.field "step", intprop("position of the step whose answer is wrong"), required: true

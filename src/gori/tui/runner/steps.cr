@@ -50,8 +50,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     !steps_controller.current.try(&.selected_cell).try(&.flow_id).nil?
   end
 
-  def steps_differs? : Bool
-    (steps_controller.current.try(&.selected_cell).try(&.changed) || 0) > 0
+  def steps_answered? : Bool
+    steps_variant? && (steps_controller.current.try(&.selected_cell).try(&.outcome.sent?) || false)
   end
 
   def steps_has_runs? : Bool
@@ -111,6 +111,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     picker = ChoicePicker.new("SEND #{Gori.plural(count, "request").upcase} TO", choices, -1, :steps_scenario)
     open_choice_picker(picker) do |p|
       into = p.selected_value == 0 ? nil : scenarios[p.selected_value - 1]
+      if into && @session.store.get_steps_scenario(into.id).nil?
+        @toast = "“#{into.name}” was deleted, nothing added"
+        next
+      end
       sessions.call.try do |ids|
         into ? steps_controller.add_steps(into.id, ids) : steps_controller.create(ids)
       end
@@ -162,28 +166,30 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     open_overlay(picker)
   end
 
+  # Every card names the scenario it was opened for: the strip follows the project under it.
   private def add_variant(view : StepsView, step : Gori::Steps::Step, value : Int32) : Nil
+    scenario = view.scenario.id
     case value
     when 0
       return (@toast = "a scenario of one step has nothing left without it") if view.steps.size < 2
-      steps_controller.add_variants([[Gori::Steps::Edit.skip(step.id)]])
-    when 1 then prompt_repeat(step)
+      steps_controller.add_variants(scenario, [[Gori::Steps::Edit.skip(step.id)]])
+    when 1 then prompt_repeat(scenario, step)
     when 2 then pick_position(view, step)
-    when 3 then pick_step_slot(step)
+    when 3 then pick_step_slot(scenario, step)
     else
-      existing = @session.store.steps_variants(view.scenario.id)
-      steps_controller.add_variants(Gori::Steps.skip_each(view.steps, existing).map(&.[1]))
+      existing = @session.store.steps_variants(scenario)
+      steps_controller.add_variants(scenario, Gori::Steps.skip_each(view.steps, existing).map(&.[1]))
     end
   end
 
-  private def prompt_repeat(step : Gori::Steps::Step) : Nil
+  private def prompt_repeat(scenario : Int64, step : Gori::Steps::Step) : Nil
     max = Gori::Steps::Edit::MAX_REPEAT
     prompt = NamePromptOverlay.new("REPEAT “#{step.label}”", "How many times it is sent in a row, 2 to #{max}", "2",
       action: "add", noun: "number")
     prompt.on_commit = -> {
       n = prompt.name.to_i? || 0
       if 2 <= n <= max
-        steps_controller.add_variants([[Gori::Steps::Edit.repeat(step.id, n)]])
+        steps_controller.add_variants(scenario, [[Gori::Steps::Edit.repeat(step.id, n)]])
         true
       else
         prompt.error = "enter a number from 2 to #{max}"
@@ -195,6 +201,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   private def pick_position(view : StepsView, step : Gori::Steps::Step) : Nil
     return (@toast = "the scenario has one step, so there is nowhere to move it") if view.steps.size < 2
+    scenario = view.scenario.id
     rest = view.steps.reject { |s| s.id == step.id }
     choices = [] of ChoicePicker::Choice
     (1..view.steps.size).each do |to|
@@ -203,15 +210,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       choices << ChoicePicker::Choice.new(where, SCENARIO_KEYS[to - 1]?, Theme.text, to)
     end
     picker = ChoicePicker.new("MOVE “#{step.label}”", choices, -1, :steps_variant)
-    open_choice_picker(picker) { |p| steps_controller.add_variants([[Gori::Steps::Edit.move(step.id, p.selected_value)]]) }
+    open_choice_picker(picker) { |p| steps_controller.add_variants(scenario, [[Gori::Steps::Edit.move(step.id, p.selected_value)]]) }
   end
 
-  private def pick_step_slot(step : Gori::Steps::Step) : Nil
+  private def pick_step_slot(scenario : Int64, step : Gori::Steps::Step) : Nil
     slots = @session.slots.slots.map(&.name)
     return (@toast = "no session slot in this project: #{Hotkeys.route(@session.registry, "session.slot")} adds one") if slots.empty?
     choices = slots.map_with_index { |name, i| ChoicePicker::Choice.new(name, SCENARIO_KEYS[i]?, Theme.text, i) }
     picker = ChoicePicker.new("SEND “#{step.label}” AS", choices, -1, :steps_variant)
-    open_choice_picker(picker) { |p| steps_controller.add_variants([[Gori::Steps::Edit.send_as(step.id, slots[p.selected_value])]]) }
+    open_choice_picker(picker) { |p| steps_controller.add_variants(scenario, [[Gori::Steps::Edit.send_as(step.id, slots[p.selected_value])]]) }
   end
 
   # --- results ----------------------------------------------------------------
@@ -238,21 +245,34 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
-  # File the difference under the cursor. What a fixed target answers is the operator's to say,
-  # so the card opens on a guess they can correct.
+  # File the answer under the cursor. What a fixed target answers is the operator's to say, so
+  # the card opens on a guess they can correct.
   def steps_issue : Nil
     view = steps_controller.current || return
-    grid = view.grid || return
-    step, variant, cell = view.selected_step, view.selected_variant, view.selected_cell
-    unless step && variant && cell && cell.changed > 0
-      @toast = "nothing to file: pick a cell that differs (≠)"
-      return
+    grid, step, variant = view.grid, view.selected_step, view.selected_variant
+    return (@toast = "nothing to file: pick a variant's answer") unless grid && step && variant
+    # The cells on screen are the running ones, and the grid is still the run before.
+    return (@toast = "the run is going: file once it has ended") if view.running?
+    found = Gori::Steps::Finding.at(grid, variant.id, step.id)
+    return (@toast = found) if found.is_a?(String)
+    found.no_retest.try { |why| return confirm_issue(view.scenario.name, found, why) }
+    prompt_issue(view.scenario.name, found)
+  end
+
+  # Without a retest there is no answer to ask for.
+  private def confirm_issue(scenario : String, found : Gori::Steps::Finding::Case, why : String) : Nil
+    confirm("FILE AS ISSUE", "File what “#{found.step.label}” answered with “#{found.pass.label}”?\nIt gets no retest: #{why}.",
+      confirm_label: "file", danger: false) do
+      filed = Gori::Steps::Finding.file(@session.store, scenario, found)
+      @toast = filed.is_a?(String) ? filed : "issue ##{filed.issue} filed without a retest#{open_filed_issue(filed.issue)}"
     end
-    edits = grid.plan.passes.find(&.id.==(variant.id)).try(&.edits) || [] of Gori::Steps::Edit
-    prompt = NamePromptOverlay.new("FILE AS ISSUE", "What “#{step.label}” answers once fixed: status:4xx, json:key=value",
-      Gori::Steps::Finding.expected(edits, cell.changes), action: "file", noun: "answer")
+  end
+
+  private def prompt_issue(scenario : String, found : Gori::Steps::Finding::Case) : Nil
+    prompt = NamePromptOverlay.new("FILE AS ISSUE", "What “#{found.step.label}” answers once fixed: status:4xx, json:key=value",
+      found.expect, action: "file", noun: "fixed answer")
     prompt.on_commit = -> {
-      filed = Gori::Steps::Finding.file(@session.store, grid, variant.id, step.id, expect: prompt.value)
+      filed = Gori::Steps::Finding.file(@session.store, scenario, found, expect: prompt.value)
       if filed.is_a?(String)
         prompt.error = filed.lines.first.strip
         false
