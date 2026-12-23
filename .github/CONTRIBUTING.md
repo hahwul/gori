@@ -82,12 +82,24 @@ in shard 2. The runner applies the lower limit after assigning batches to CI.
 To inspect the plan without compiling, run `scripts/spec_shard.sh --batches spec`
 or `scripts/spec_shard.sh --plan 2 4` for that shard.
 
-Crystal builds one LLVM module per batch with `--single-module --threads 1`.
-This avoids generating thousands of separate object files. The runner sets
-`GC_FREE_SPACE_DIVISOR=8` for the compiler and raises it to `16` above 128
-files to collect unused memory more frequently in larger builds.
-An existing setting takes precedence. The compiler exits before the test
-binary starts, so their heaps never overlap. Batches run
+On x86-64 Debian or Ubuntu with Crystal 1.22.0, install `llvm-19` and
+`libjemalloc2`, then run `just spec-compiler` once. This builds a tool from
+the installed Crystal sources. The first setup takes several minutes and
+doesn't compile any project code. Run the same command again after changing
+the tool or upgrading its dependencies. Full Linux CI prepares and caches
+one copy for all four runners.
+
+With the tool installed, batches over 20 files use up to four LLVM modules.
+The compiler exits after writing bitcode, so LLVM can compile the modules in
+parallel without retaining the typed program. Allow extra temporary disk
+space for the bitcode and objects. The runner cleans them up on exit.
+Use `GORI_SPEC_COMPILER=0 just test` to use stock Crystal for comparison.
+
+Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
+without a matching installation use `--single-module --threads 1`. Stock
+builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
+The optional compiler uses `8` and `22` with four GC markers. An existing setting
+takes precedence. All compiler processes exit before the test starts. Batches run
 sequentially on each machine and stop on the first failure. CI runs four
 independent shards for a full suite. It assigns whole batches to balance source
 bytes across runners, counting TUI bytes twice. Windows prepares native

@@ -4,19 +4,44 @@
 # Usage: run_specs.sh local|debug|ci (PATH... | changed BASE | shard INDEX TOTAL)
 #        run_specs.sh windows ...     (internal, called by build-windows.sh --specs)
 #        run_specs.sh batch FILE...   (internal, already ordered, uncached)
-#        run_specs.sh compile N OUT   (internal, cache miss with source on stdin)
+#        run_specs.sh compile N OUT [EXPECTED_DRIVER] (internal, source on stdin)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=${1:?expected a spec runner mode}
 shift
 
+# Locate the optional Linux compiler without ever building it on a test run.
+# The small-batch commands promise a single compiler thread.
+spec_compiler() {
+  if (( $1 > 20 )) && [[ -d bin/spec-compiler && ${GORI_SPEC_COMPILER:-1} == 1 &&
+                        -z ${CRYSTAL_OPTS:-} && $mode != debug && $mode != windows ]]; then
+    scripts/spec_compiler/build.sh --path
+  fi
+}
+
 # Keep the compiler flags and GC policy identical on cache misses and CI.
-# One LLVM module avoids generating thousands of separate object files.
-# Collect more frequently in larger builds, only for the compiler process.
+# Set GC and allocator options only on the compiler process.
 compile_specs() (
-  local count=$1 output=$2 divisor=8
+  local count=$1 output=$2 divisor=8 driver
   local flags=(--single-module --threads 1)
+  driver=$(spec_compiler "$count")
+  # A concurrent tool installation must not populate a cache entry for
+  # a different compiler. The empty string identifies stock Crystal.
+  if [[ $# == 3 && $3 != "$driver" ]]; then
+    echo "Spec compiler changed after cache lookup. Rerun the specs." >&2
+    exit 1
+  fi
+  if [[ -n $driver ]]; then
+    if (( count > 128 )); then divisor=22; fi
+    export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
+    export GC_MARKERS=${GC_MARKERS:-4}
+    export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}
+    CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
+    CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
+    export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
+    exec "$driver" "$output"
+  fi
   if (( count > 128 )); then divisor=16; fi
   export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
   if [[ $mode != debug ]]; then flags=(--no-debug "${flags[@]}"); fi
@@ -29,8 +54,8 @@ compile_specs() (
 line=
 case $mode in
   compile)
-    [[ $# == 2 && $1 =~ ^[1-9][0-9]*$ ]] || exit 2
-    compile_specs "$1" "$2"
+    [[ ( $# == 2 || $# == 3 ) && $1 =~ ^[1-9][0-9]*$ ]] || exit 2
+    compile_specs "$@"
     exit ;;
   batch)
     # The small-batch planner or a cache fallback already selected and
@@ -96,7 +121,9 @@ run_batch() {
   elif [[ $mode == local && ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
     # Pay for a dependency query only when there are other batches to reuse.
     if [[ $plan == *$'\n1\t'* ]]; then set -- --batch; fi
-    python3 scripts/spec_cache.py "$@" "${files[@]}"
+    local driver
+    driver=$(spec_compiler "${#files[@]}")
+    GORI_SPEC_COMPILER_KEY="$driver" python3 scripts/spec_cache.py "$@" "${files[@]}"
   else
     requires . | compile_specs "${#files[@]}" "$tmp/spec"
     if [[ -n $line ]]; then set -- -l "$line"; fi

@@ -239,7 +239,10 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 Builds under `spec/tui/` take up to 128 files or 2 MiB of spec source.
 Other builds take up to 256 files or 4 MiB. Oversized files build alone.
 Use `GORI_SPEC_BATCH_FILES=64 just test` to reduce compiler load further.
-Each batch builds with `--no-debug --single-module --threads 1`.
+Stock builds use `--no-debug --single-module --threads 1`. Full Linux CI
+and x86-64 Linux checkouts prepared with `just spec-compiler` use up to four
+LLVM workers for batches over 20 files. See `.github/CONTRIBUTING.md` for
+setup and use `GORI_SPEC_COMPILER=0` to compare with stock Crystal.
 The compiler exits before the tests run. A direct `crystal spec` bypasses these limits.
 
 On memory-constrained machines, start with `just test-light`. It stops before compilation
