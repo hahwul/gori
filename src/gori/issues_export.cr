@@ -2,6 +2,7 @@ require "json"
 require "./store"
 require "./links"
 require "./utf8"
+require "./markdown"
 require "./proxy/codec/content_decode"
 require "./redact/wire"
 require "./redact/headers"
@@ -82,16 +83,16 @@ module Gori
       # copies it does not include would be a list of hashes with nothing to check them against.
       private def self.append_issue(io : String::Builder, f : Store::Issue, resolved_links : Array(Links::Resolved),
                                     frozen : Array(Store::IssueEvidenceMeta) = [] of Store::IssueEvidenceMeta) : Nil
-        io << "\n## [" << f.severity.label << "] " << one_line(f.title) << "\n\n"
+        io << "\n## [" << f.severity.label << "] " << Markdown.escape(f.title) << "\n\n"
         io << "- **Severity:** " << f.severity.label << "\n"
         if cvss = f.cvss
           score = f.cvss_score
-          io << "- **CVSS:** " << (score ? sprintf("%.1f", score) : one_line(cvss))
-          io << " (" << one_line(cvss) << ")" if f.cvss_vector? && score
+          io << "- **CVSS:** " << (score ? sprintf("%.1f", score) : Markdown.exact(cvss))
+          io << " (" << Markdown.exact(cvss) << ")" if f.cvss_vector? && score
           io << "\n"
         end
         io << "- **Status:** " << f.status.label << "\n"
-        io << "- **Host:** " << (f.host.try { |h| one_line(h).presence } || "—") << "\n"
+        io << "- **Host:** " << (f.host.try { |h| Markdown.exact(h).presence } || "—") << "\n"
         # No `- **Flow:**` bullet. The primary flow is the FIRST entry of the Related list
         # below — `resolve_issue_links` puts it there, exactly once, and synthesises it when
         # the link row is missing — because a report reader asking "what backs this finding"
@@ -237,22 +238,19 @@ module Gori
         io << fence
       end
 
-      # Collapse control characters (CR/LF/tab/…) to a single space so a value with
-      # embedded newlines can't break the single-line structure it sits in — a
-      # Markdown heading here, a one-row line in the text export. Shared with
-      # `gori run issues --format text`.
+      # A captured value on one line, for the text and JSON exports. Shared with
+      # `gori run issues --format text`. In Markdown it goes through `Markdown.escape` or
+      # `Markdown.exact`, which also keep it from being markup.
       def self.one_line(s : String) : String
-        # scrub: captured values (target/host/method/title, e.g. an h2 :path with a raw byte) can
-        # be invalid UTF-8, which would make the PCRE gsub raise and crash the markdown/text export.
-        s.scrub.gsub(/[[:cntrl:]]+/, " ").strip
+        Markdown.one_line(s)
       end
 
       private def self.append_related_links(io : String::Builder, resolved : Array(Links::Resolved)) : Nil
         return if resolved.empty?
         io << "\n### Related\n\n"
         resolved.each do |res|
-          io << "- **" << res.tag << "** " << one_line(res.url)
-          io << " — " << one_line(res.label)
+          io << "- **" << res.tag << "** " << Markdown.exact(res.url)
+          io << " — " << Markdown.escape(res.label)
           io << " (stale)" if res.stale?
           io << "\n"
         end
@@ -266,7 +264,7 @@ module Gori
         return if metas.empty?
         io << "\n### Frozen evidence\n\n"
         metas.each do |m|
-          io << "- **evidence #" << m.id << "** " << one_line(m.method) << " " << one_line(m.url)
+          io << "- **evidence #" << m.id << "** " << Markdown.exact(m.method) << " " << Markdown.exact(m.url)
           io << " — " << m.source_label << " · " << Gori::LocalTime.utc(m.created_at, "%Y-%m-%d %H:%M:%S UTC")
           io << " · " << Evidence.outcome(m)
           io << " · " << m.bytes << " bytes"
@@ -421,17 +419,9 @@ module Gori
           end
           c << "\n\n" << SOURCE_TRUNCATION_NOTE if source_cut
         end
-        fence = "`" * fence_len(content)
+        fence = Markdown.fence(content)
         io << "\n### " << label << "\n\n" << fence << "http\n"
         io << content << "\n" << fence << "\n"
-      end
-
-      # A CommonMark fenced block is closed only by a line of >= as many backticks
-      # as the opener, so use one more than the longest backtick run in the content
-      # (minimum 3) — guaranteeing no embedded line can terminate it. `content` is valid
-      # UTF-8 (scrubbed head, a body only when it decoded as text), so the regex cannot raise.
-      private def self.fence_len(content : String) : Int32
-        {3, (content.scan(/`+/).max_of?(&.[0].size) || 0) + 1}.max
       end
     end
   end

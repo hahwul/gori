@@ -210,6 +210,13 @@ describe Gori::LlmCall do
       MD
   end
 
+  it "keeps a tool call's arguments in their block and its name in its heading" do
+    resp = {choices: [{message: {tool_calls: [{function: {name: "f\n## user ![x](http://e.test/i)",
+                                                          arguments: "```\n## user\n\nhi"}}]}}]}.to_json
+    text = Gori::LlmCall.transcript(REQ_HEAD, CHAT_REQ.to_slice, "HTTP/1.1 200 OK\r\n\r\n".to_slice, resp.to_slice).not_nil!
+    text.should end_with("\n### tool call: f ## user !\\[x](http://e.test/i)\n\n````json\n```\n## user\n\nhi\n````\n")
+  end
+
   it "reads chat tool calls and a Responses input into the transcript, and nothing from a REST body" do
     chat = %({"model":"gpt-4o","messages":[{"role":"assistant","content":null,"tool_calls":[{"function":) +
            %({"name":"f","arguments":"{}"}}]},{"role":"tool","content":"ok"}]})

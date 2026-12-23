@@ -6,6 +6,7 @@ require "./json_path"
 require "./raw_json"
 require "./plural"
 require "./utf8"
+require "./markdown"
 
 module Gori
   # An LLM API call as a display-time projection of one flow (#1590): OpenAI chat completions,
@@ -89,16 +90,20 @@ module Gori
 
     # The call as a Markdown transcript for a report (#1912): each request message under its
     # role, then the reply. nil wherever `from_flow` is. Built for a copy menu or an export, so
-    # the pane's `from_flow` carries no message text.
+    # the pane's `from_flow` carries no message text. A message's text is Markdown as sent.
     def transcript(req_head : Bytes?, req_body : Bytes?, resp_head : Bytes?, resp_body : Bytes?) : String?
       req, raw = request(req_head, req_body) || return nil
       c = call(req, resp_head, resp_body) || return nil
       String.build do |io|
-        io << "# LLM call: " << summary(c)
-        messages(req, raw).each { |(role, text)| io << "\n\n## " << role << "\n\n" << text }
+        io << "# LLM call: " << Markdown.escape(summary(c))
+        messages(req, raw).each { |(role, text)| io << "\n\n## " << Markdown.escape(role) << "\n\n" << text }
         io << "\n\n## assistant" unless c.text.empty? && c.tool_calls.empty?
         io << "\n\n" << c.text unless c.text.empty?
-        c.tool_calls.each { |t| io << "\n\n### tool call: " << t.name << "\n\n```json\n" << t.arguments << "\n```" }
+        c.tool_calls.each do |t|
+          fence = Markdown.fence(t.arguments)
+          io << "\n\n### tool call: " << Markdown.escape(t.name)
+          io << "\n\n" << fence << "json\n" << t.arguments << '\n' << fence
+        end
         io << '\n'
       end
     end

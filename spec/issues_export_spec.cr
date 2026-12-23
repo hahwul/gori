@@ -114,6 +114,30 @@ describe Gori::Issues::Export do
   end
 
   describe ".markdown" do
+    it "keeps captured titles, hosts and URLs from being markup, and the operator's notes as written" do
+      with_store do |store|
+        target = "/a?q=![x](http://e.test/i.png)"
+        flow = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "http", host: "h.test", port: 80, method: "GET", target: target,
+          http_version: "HTTP/1.1", head: "GET #{target} HTTP/1.1\r\n\r\n".to_slice, body: nil,
+          source: Gori::FlowSource::Kind::Proxy))
+        issue = store.insert_issue("Server: <img src=//e.test>", Gori::Store::Severity::Low, "<b>.test", flow,
+          notes: "See [the ticket](https://t.test/1).")
+        store.freeze_evidence(issue, Gori::Evidence.from_flow(store.get_flow(flow).not_nil!))
+        issues = store.issues
+        md = Gori::Issues::Export.markdown(issues, store, "proj")
+        md.should contain("## [low] Server: \\<img src=//e.test>\n")
+        md.should contain("- **Host:** `<b>.test`\n")
+        md.should contain("- **hist** `http://h.test#{target}` — GET h.test/a?q=!\\[x](http://e.test/i.png)")
+        md.should contain("** GET `http://h.test#{target}` — hist")
+        md.should contain("See [the ticket](https://t.test/1).")
+        sarif = JSON.parse(Gori::Issues::Export.sarif(issues, store, "proj"))
+        block = sarif["runs"][0]["results"][0]["message"]["markdown"].as_s
+        block.should start_with("\n## [low] Server: \\<img src=//e.test>\n")
+        block.should contain("`http://h.test#{target}`")
+      end
+    end
+
     it "redacts request and response credentials in reports and single-issue views" do
       with_store do |store|
         request = "GET / HTTP/1.1\r\nAuthorization: Bearer request-secret\r\n\tfolded-secret\nX-Api-Key: key-secret\rHost: example.test\r\n\r\n"
@@ -378,7 +402,7 @@ describe Gori::Issues::Export do
         # the "## INJECTED" never becomes a heading.
         md.lines.count { |l| l.strip == "```" }.should eq(0)
         md.lines.any? { |l| l.starts_with?("## INJECTED") }.should be_false
-        md.should contain("- **Host:** evil.test ``` ## INJECTED VIA HOST")
+        md.should contain("- **Host:** ````evil.test ``` ## INJECTED VIA HOST````")
       end
     end
 

@@ -3,6 +3,7 @@ require "./record"
 require "./report"
 require "../plural"
 require "../local_time"
+require "../markdown"
 
 module Gori::Diff
   # The three shapes a diff report is read in: a terminal listing, a Markdown section an
@@ -193,23 +194,9 @@ module Gori::Diff
     # An endpoint as a CODE SPAN. A path comes off the wire, so it can hold a backtick —
     # `/search?q=%60id%60` decoded, or a literal one in a query value — which would close
     # the span and spill the rest of the row into prose in the deliverable an operator was
-    # told to paste. CommonMark's own rule for that: fence with a longer run than any run
-    # inside, and pad with spaces so a leading/trailing backtick survives.
+    # told to paste.
     private def self.code(text : String) : String
-      body = text.delete { |c| c == '\n' || c == '\r' }
-      fence = "`" * (longest_backtick_run(body) + 1)
-      pad = (body.starts_with?('`') || body.ends_with?('`')) ? " " : ""
-      "#{fence}#{pad}#{body}#{pad}#{fence}"
-    end
-
-    private def self.longest_backtick_run(s : String) : Int32
-      best = 0
-      run = 0
-      s.each_char do |c|
-        run = c == '`' ? run + 1 : 0
-        best = run if run > best
-      end
-      best
+      Markdown.code(text.delete { |c| c == '\n' || c == '\r' })
     end
 
     # ── json ────────────────────────────────────────────────────────────────────
