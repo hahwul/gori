@@ -7628,6 +7628,22 @@ so the tab is evidence, linked to that capture: `$NAME` and `§` in it stay lite
 Add issue takes the lexicon's `a`, so Run all moves to `A` in the space menu. `⇧R` is
 unchanged. Send to Repeater is in the family only: `r` and `⇧R` both run this tab.
 
+### 2026-12-23: a smuggling confirm on one connection is High
+
+Refines: the 2026-11-19 entry on CL.0 and the downgrade classes (#1931). PR #2340.
+
+The differential sent a smuggle and a `GET /` on one connection and called an odd answer to the
+second one Critical. Two things were wrong with that. It judged the answer without knowing the
+normal one, so a follow-up that plainly got the smuggled path's 404 did not count. The rule
+now asks for `/` and for a canary path on their own first, and confirms when the follow-up
+gets the canary path's status in place of its own. A site that answers every path alike
+cannot show it.
+
+And one connection cannot tell a back-end shared by every client from one held per client. The
+first is an attack on other users, the second reaches only the sender. The rule therefore says
+"confirmed on one connection" and stays High. Asking on a second connection is a separate,
+operator-started check, because a hit there may land on someone else.
+
 ### 2026-12-23 — Link… in the Fuzzer means the selected result
 
 Extends the Authorize entry above to the Fuzzer, whose results are not History rows either.

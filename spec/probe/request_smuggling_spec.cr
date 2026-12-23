@@ -133,6 +133,10 @@ private def r_ok_complete(body : String = "ok") : Gori::Repeater::Result
   r_answer("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n", body)
 end
 
+private def r_status(status : Int32, body : String = "no") : Gori::Repeater::Result
+  r_answer("HTTP/1.1 #{status} X\r\nContent-Length: #{body.bytesize}\r\n\r\n", body)
+end
+
 # A complete answer as the engine returns it: the parsed head too, which says whether the
 # connection outlived it.
 private def r_answer(head : String, body : String) : Gori::Repeater::Result
@@ -155,8 +159,7 @@ end
 
 # A full timing-layer result list: two fast baselines followed by the FIVE h1 variants' probe
 # pairs (each `pair` is a {a, b} tuple), then an optional differential {smuggle, benign}. The two
-# Expect pairs default to fast (a conformant server answers the complete POST promptly), so the
-# existing CL/TE tests read unchanged and the differential members still land at [12],[13].
+# Expect pairs default to fast (a conformant server answers the complete POST promptly).
 private def results_for(clte : {Gori::Repeater::Result, Gori::Repeater::Result},
                         tecl : {Gori::Repeater::Result, Gori::Repeater::Result},
                         tete : {Gori::Repeater::Result, Gori::Repeater::Result},
@@ -165,13 +168,16 @@ private def results_for(clte : {Gori::Repeater::Result, Gori::Repeater::Result},
                         expect_control : Gori::Repeater::Result = r_fast,
                         baseline : Gori::Repeater::Result = r_fast,
                         baseline2 : Gori::Repeater::Result = r_fast,
-                        diff : {Gori::Repeater::Result, Gori::Repeater::Result}? = nil) : Array(Gori::Repeater::Result)
-  # The no-Expect control sits at [12], right after the five variants' probe pairs, so the
-  # differential members still land at [13],[14] and an appended CL.0 pair at [15],[16].
+                        diff : {Gori::Repeater::Result, Gori::Repeater::Result}? = nil,
+                        home : Gori::Repeater::Result = r_ok_complete,
+                        canary : Gori::Repeater::Result = r_status(404)) : Array(Gori::Repeater::Result)
+  # The no-Expect control sits at [12], right after the five variants' probe pairs. With a
+  # differential, `/` and a canary path on their own land at [13],[14], the CL.TE pair at
+  # [15],[16] and an appended CL.0 pair at [17],[18].
   out = [baseline, baseline2, clte[0], clte[1], tecl[0], tecl[1], tete[0], tete[1],
          expect[0], expect[1], expect_obf[0], expect_obf[1], expect_control]
   if d = diff
-    out << d[0] << d[1]
+    out << home << canary << d[0] << d[1]
   end
   out
 end
@@ -280,20 +286,30 @@ describe Gori::Probe::Active::RequestSmuggling do
       plan = rule.plan(frontended_detail, UNSAFE).not_nil!
       plan.pipeline.should be_empty
       plan.probe_timeout.should be_nil
+      plan.followups.none? { |f| String.new(f).starts_with?("GET ") }.should be_true
 
       # Aggressive+unsafe: [CL.TE smuggle+canary, benign GET /, CL.0 smuggle+canary, benign GET /].
       aplan = rule.plan(frontended_detail, AGGRESSIVE).not_nil!
       aplan.pipeline.size.should eq(4)
       String.new(aplan.pipeline[0]).should contain("gori-smuggle-") # CL.TE smuggle canary
       String.new(aplan.pipeline[0]).should contain("Transfer-Encoding: chunked")
-      String.new(aplan.pipeline[1]).should start_with("GET / HTTP/1.1")
+      # The open last line swallows the follow-up's request line; a CRLF here would make that a
+      # header line with no colon, which a strict back-end refuses.
+      String.new(aplan.pipeline[0]).should end_with("X-Gori-Smuggle: 1")
+      String.new(aplan.pipeline[1]).should start_with("GET /?gori-cb=")
+      # What the follow-up and the smuggled path answer on their own, each off the shared socket.
+      String.new(aplan.followups[-2]).should start_with("GET /?gori-cb=")
+      # A key of its own each, so no cache files the wrong answer under `/`.
+      [aplan.followups[-2], aplan.pipeline[1], aplan.pipeline[3]].uniq.size.should eq(3)
+      String.new(aplan.followups[-1]).should start_with("GET /gori-smuggle-")
+      (aplan.followups.size + 1).should eq(P::Active::RequestSmuggling::DIFF_SMUGGLE_IDX)
       # CL.0 smuggle: a plain Content-Length POST whose body IS a self-contained GET /canary —
       # NO Transfer-Encoding (the desync is behavioural, not a framing conflict).
       s = String.new(aplan.pipeline[2])
       s.should contain("gori-smuggle-")
       s.should_not contain("Transfer-Encoding")
       s.should contain("Content-Length:")
-      String.new(aplan.pipeline[3]).should start_with("GET / HTTP/1.1")
+      String.new(aplan.pipeline[3]).should start_with("GET /?gori-cb=")
       aplan.probe_timeout.should_not be_nil
     end
 
@@ -459,7 +475,7 @@ describe Gori::Probe::Active::RequestSmuggling do
     end
 
     it "keeps the Expect lead High and UNconfirmed even when the CL.TE differential confirms" do
-      # A confirmed CL.TE poison escalates the CL.TE finding to Critical, but the Expect lead is a
+      # A confirmed CL.TE poison is said on the CL.TE finding only: the Expect lead is a
       # different class: it must stay High and its evidence must NOT claim a differential it never ran.
       res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
         expect: {r_hung, r_hung}, diff: {r_ok_complete, r_reflects_canary})
@@ -467,8 +483,8 @@ describe Gori::Probe::Active::RequestSmuggling do
       expect_det = dets.find { |d| d.code == "request_smuggling_expect" }.not_nil!
       expect_det.severity.should eq(S::Severity::High)
       expect_det.evidence.not_nil!.should_not contain("differential confirmed")
-      # The CL.TE leg still confirms independently (Critical), proving the two did not merge.
-      dets.find { |d| d.code == "request_smuggling_clte" }.not_nil!.severity.should eq(S::Severity::Critical)
+      # The CL.TE leg still confirms on its own, proving the two did not merge.
+      dets.find { |d| d.code == "request_smuggling_clte" }.not_nil!.evidence.not_nil!.should contain("differential confirmed")
     end
 
     it "DECLINES the whole flow on a slow/unstable baseline (a hang is not attributable)" do
@@ -484,25 +500,46 @@ describe Gori::Probe::Active::RequestSmuggling do
       rule.detections_all(plan, res, detail).should be_empty
     end
 
-    it "escalates to Critical when the differential confirm fires (benign follow-up incomplete)" do
+    it "says so when the differential confirm fires, and stays High: one connection is our own" do
       res = results_for(clte: {r_hung, r_hung}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
         diff: {r_ok_complete, r_incomplete})
       dets = rule.detections_all(plan, res, detail)
       dets.size.should eq(1)
-      dets[0].severity.should eq(S::Severity::Critical)
-      dets[0].evidence.not_nil!.should contain("differential confirmed")
+      dets[0].severity.should eq(S::Severity::High)
+      dets[0].evidence.not_nil!.should end_with("differential confirmed on one connection")
+    end
+
+    it "confirms via a follow-up that gets the smuggled path's answer" do
+      fast = {r_fast, r_fast}
+      ev = ->(home : Gori::Repeater::Result, canary : Gori::Repeater::Result, benign : Gori::Repeater::Result) do
+        res = results_for(clte: fast, tecl: fast, tete: fast, home: home, canary: canary,
+          diff: {r_ok_complete, benign}) << r_ok_complete << home
+        rule.detections_all(plan, res, detail).map(&.evidence)
+      end
+      ok = r_ok_complete
+      missing = r_status(404)
+      ev.call(ok, missing, missing).should eq(
+        ["CL.TE: CL + TE:chunked; differential confirmed — follow-up got the smuggled path's 404, not 200"])
+      # Neither answer: a rate limit or an overloaded origin.
+      ev.call(ok, missing, r_status(429)).should be_empty
+      ev.call(ok, missing, r_status(503)).should be_empty
+      # A site that answers both alike shows nothing, and neither does a control that failed.
+      ev.call(missing, missing, missing).should be_empty
+      ev.call(r_error, missing, missing).should be_empty
+      ev.call(ok, r_timed_out, missing).should be_empty
+      ev.call(ok, missing, ok).should be_empty
     end
 
     it "confirms via a benign follow-up that REFLECTS the smuggled canary" do
       res = results_for(clte: {r_hung, r_hung}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
         diff: {r_ok_complete, r_reflects_canary})
       dets = rule.detections_all(plan, res, detail)
-      dets[0].severity.should eq(S::Severity::Critical)
+      dets[0].evidence.not_nil!.should contain("differential confirmed")
     end
 
     # What RFC 9112 §6.1 asks for: refuse the ambiguous request and close. `send_pipeline` writes
     # the follow-up into that socket anyway, so it fails on every such server.
-    it "does NOT escalate when the origin closed the connection after the smuggle" do
+    it "does NOT confirm when the origin closed the connection after the smuggle" do
       closing = r_answer("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 3\r\n\r\n", "bad")
       http10 = r_answer("HTTP/1.0 400 Bad Request\r\nContent-Length: 3\r\n\r\n", "bad")
       to_eof = r_answer("HTTP/1.1 400 Bad Request\r\n\r\n", "bad")
@@ -530,15 +567,15 @@ describe Gori::Probe::Active::RequestSmuggling do
 
     it "does NOT count a differential confirm when the smuggle itself errored (follow-up was skipped)" do
       # smuggle errored ⇒ send_pipeline retired the socket ⇒ benign is a 'skipped' Result whose
-      # error says nothing about a poison. Timing still fires (High), but never escalates.
+      # error says nothing about a poison. Timing still fires, unconfirmed.
       res = results_for(clte: {r_hung, r_hung}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
         diff: {r_error, r_error("skipped — the connection closed earlier in the group")})
       dets = rule.detections_all(plan, res, detail)
       dets.size.should eq(1)
-      dets[0].severity.should eq(S::Severity::High)
+      dets[0].evidence.not_nil!.should_not contain("differential")
     end
 
-    it "never escalates on a differential leg gori framed off a bare-LF head" do
+    it "never confirms on a differential leg gori framed off a bare-LF head" do
       # The smuggle's head ended on `\n\n`, so gori framed it by the lenient reading: an odd
       # benign response behind it may be gori's own misframe, not a poisoned back-end.
       lf_smuggle = Gori::Repeater::Result.new("HTTP/1.1 200 OK\nContent-Length: 2\n\n".to_slice,
@@ -547,7 +584,7 @@ describe Gori::Probe::Active::RequestSmuggling do
         diff: {lf_smuggle, r_incomplete})
       dets = rule.detections_all(plan, res, detail)
       dets.size.should eq(1)
-      dets[0].severity.should eq(S::Severity::High)
+      dets[0].evidence.not_nil!.should_not contain("differential")
       lf_benign = Gori::Repeater::Result.new("HTTP/1.1 200 OK\n\n".to_slice, nil, nil, 100_000_i64,
         nil, true, lf_framed: true)
       res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
@@ -560,7 +597,7 @@ describe Gori::Probe::Active::RequestSmuggling do
         diff: {r_ok_complete, r_reflects_canary})
       dets = rule.detections_all(plan, res, detail)
       dets.map(&.code).should eq(["request_smuggling_clte"])
-      dets[0].severity.should eq(S::Severity::Critical)
+      dets[0].severity.should eq(S::Severity::High)
     end
 
     # nginx before 1.21.1 alone: it reads CL+TE by Transfer-Encoding and keeps the connection, so
@@ -579,14 +616,14 @@ describe Gori::Probe::Active::RequestSmuggling do
       rule.detections_all(plan, res, detail).size.should eq(1)
     end
 
-    # ── CL.0 (differential-only; pipeline indices [10],[11]) ──────────────────────────────
-    it "fires a CL.0 Critical when its differential confirms (benign reflects the CL.0 canary)" do
-      # [smuggle8, benign9, cl0_smuggle10, cl0_benign11]: CL.TE leg clean, CL.0 leg confirmed.
+    # ── CL.0 (differential-only) ──────────────────────────────
+    it "fires CL.0 when its differential confirms (benign reflects the CL.0 canary)" do
+      # CL.TE leg clean, CL.0 leg confirmed.
       res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
         diff: {r_ok_complete, r_ok_complete}) << r_ok_complete << r_reflects_canary
       dets = rule.detections_all(plan, res, detail)
       dets.map(&.code).should eq(["request_smuggling_cl0"])
-      dets[0].severity.should eq(S::Severity::Critical)
+      dets[0].severity.should eq(S::Severity::High)
       dets[0].evidence.not_nil!.should contain("differential confirmed")
     end
 
@@ -620,7 +657,7 @@ describe Gori::Probe::Active::RequestSmuggling do
     it "fires H2.CL (High) when both its probes hang against a fast baseline" do
       dets = rule.detections_all(h2_plan, h2_results(h2cl: {r_hung, r_hung}, h2te: {r_fast, r_fast}), h2_detail)
       dets.map(&.code).should eq(["request_smuggling_h2cl"])
-      dets[0].severity.should eq(S::Severity::High) # no differential over h2 ⇒ never Critical
+      dets[0].severity.should eq(S::Severity::High)
     end
 
     it "fires H2.TE (High) on a timed_out probe pair" do

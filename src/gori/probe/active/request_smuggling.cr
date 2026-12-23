@@ -36,9 +36,9 @@ module Gori
       #     automatic SAFE-method sweep is a strict no-op regardless of the toggle.
       #
       # VERDICT: High for a timing-only lead (a confirmed desync PRIMITIVE — one tier blocks on an
-      # incomplete body the other considered complete — but exploitation is unproven); Critical when
-      # the differential confirm fires (a smuggled canary demonstrably poisoned a neighbouring
-      # request). Two independent repeats per variant plus a fast, reproducible baseline turn
+      # incomplete body the other considered complete — but exploitation is unproven). The
+      # differential confirm stays High too: the follow-up it poisons is our own, on our own
+      # connection, which says nothing about another client's. Two independent repeats per variant plus a fast, reproducible baseline turn
       # endpoint jitter into a DECLINE rather than a finding (the backslash_powered discipline).
       class RequestSmuggling < Rule
         # µs thresholds for the timing verdict. A probe is "hung" when it runs at least
@@ -120,18 +120,22 @@ module Gori
         #   [2],[3] CL.TE   [4],[5] TE.CL   [6],[7] TE.TE   [8],[9] Expect   [10],[11] Expect-obf
         #   [12] Expect CONTROL (the same complete POST WITHOUT the Expect header — the Expect leads'
         #        own control, so a target merely slow on a body-bearing POST cannot read as a desync)
-        #   [13] CL.TE smuggle  [14] CL.TE benign   [15] CL.0 smuggle   [16] CL.0 benign
+        #   [13] GET / alone    [14] GET <a canary path> alone — what the follow-up answers when it
+        #        is NOT poisoned, and what the smuggled request answers
+        #   [15] CL.TE smuggle  [16] CL.TE benign   [17] CL.0 smuggle   [18] CL.0 benign
         # The EXPECT_CONTROL_IDX / DIFF_* / CL0_* offsets are DERIVED from H1_VARIANTS.size, so adding a
-        # timing variant shifts the control and the four pipeline members with it; the pipeline is present
-        # under aggressive+unsafe only, the control on every h1 plan. An h2 flow lays out [0],[1] baselines
+        # timing variant shifts everything behind it. [13] and up are present under aggressive+unsafe
+        # only, the Expect control on every h1 plan. An h2 flow lays out [0],[1] baselines
         # then [2..5] H2.CL / H2.TE probes and sends NO control and NO pipeline (no Expect variants there;
         # a same-socket differential needs h1 keep-alive and the h2 engine sends each member fresh).
         BASELINE_COUNT     = 2
         EXPECT_CONTROL_IDX = BASELINE_COUNT + H1_VARIANTS.size * 2 # 12 — no-Expect control (h1 only)
-        DIFF_SMUGGLE_IDX   = EXPECT_CONTROL_IDX + 1                # 13 — CL.TE smuggle
-        DIFF_BENIGN_IDX    = DIFF_SMUGGLE_IDX + 1                  # 14 — CL.TE benign
-        CL0_SMUGGLE_IDX    = DIFF_BENIGN_IDX + 1                   # 15 — CL.0 smuggle
-        CL0_BENIGN_IDX     = CL0_SMUGGLE_IDX + 1                   # 16 — CL.0 benign
+        DIFF_HOME_IDX      = EXPECT_CONTROL_IDX + 1                # 13 — GET / on its own
+        DIFF_CANARY_IDX    = DIFF_HOME_IDX + 1                     # 14 — GET <canary> on its own
+        DIFF_SMUGGLE_IDX   = DIFF_CANARY_IDX + 1                   # 15 — CL.TE smuggle
+        DIFF_BENIGN_IDX    = DIFF_SMUGGLE_IDX + 1                  # 16 — CL.TE benign
+        CL0_SMUGGLE_IDX    = DIFF_BENIGN_IDX + 1                   # 17 — CL.0 smuggle
+        CL0_BENIGN_IDX     = CL0_SMUGGLE_IDX + 1                   # 18 — CL.0 benign
 
         def info : RuleInfo
           RuleInfo.new("request_smuggling", "HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE)",
@@ -143,8 +147,8 @@ module Gori
 
         # The widest per-flow send count for the Rules sub-tab + manual-run estimate: an h2 flow is
         # 2 baselines + 2×2 timing probes (6); an h1 aggressive flow is 2 baselines + 5×2 timing
-        # probes (CL.TE/TE.CL/TE.TE/Expect/Expect-obf) + 1 Expect control + a 4-member differential
-        # pipeline (17).
+        # probes (CL.TE/TE.CL/TE.TE/Expect/Expect-obf) + 1 Expect control + the differential's 2
+        # controls and 4-member pipeline (19).
         def requests_per_flow : Range(Int32, Int32)
           (BASELINE_COUNT + H2_VARIANTS.size * 2)..(CL0_BENIGN_IDX + 1)
         end
@@ -195,17 +199,18 @@ module Gori
           # smuggle's OWN response must come back complete (so `send_pipeline` does not retire the
           # socket first) — `detections_all` only counts a confirm when it did.
           if !h2 && differential_armed?(opts)
-            pipeline = [diff_smuggle(hdr, "/gori-smuggle-#{Random::Secure.hex(6)}"), diff_benign(hdr),
-                        cl0_smuggle(hdr, "/gori-smuggle-#{Random::Secure.hex(6)}"), cl0_benign(hdr)]
+            followups << diff_benign(hdr) << plain_get(hdr, canary_path)
+            pipeline = [diff_smuggle(hdr, canary_path), diff_benign(hdr),
+                        cl0_smuggle(hdr, canary_path), cl0_benign(hdr)]
             timeout = PROBE_TIMEOUT
           end
           Plan.new(baseline, canary_params(opts), key_string(host, port, opts, h2), followups,
             pipeline: pipeline, probe_timeout: timeout)
         end
 
-        # results = [baseline1, baseline2, clte×2, tecl×2, tete×2, (smuggle, benign)?]. Fire a
-        # variant when BOTH its probes hung against a fast, reproducible baseline; escalate to
-        # Critical when the differential leg confirms a real poison. One Detection per fired variant.
+        # `results` as laid out above. Fire a variant when BOTH its probes hung against a fast,
+        # reproducible baseline, and say so in the evidence when the differential leg confirmed a
+        # poison. One Detection per fired variant.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           t_base = stable_baseline(results) || return [] of Detection
           # Per-family differential confirms (h1 only; absent/empty pipeline ⇒ false everywhere).
@@ -227,7 +232,7 @@ module Gori
             poison = expect_variant?(code) ? nil : clte_poison
             found << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
           end
-          # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison (Critical).
+          # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison.
           found << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
             leg: CL0_SMUGGLE_IDX) if cl0_poison
           pin_clte_poison(found, detail, t_base, clte_poison) if clte_poison
@@ -403,14 +408,14 @@ module Gori
           return nil unless smuggle && benign
           # A leg whose head ended on a bare-LF blank line was framed off gori's LENIENT reading,
           # so an odd benign response behind it may be gori's own misframe rather than the
-          # back-end's — inconclusive, never a Critical.
+          # back-end's — inconclusive, never a confirm.
           return nil if smuggle.lf_framed? || benign.lf_framed?
           # The connection must have survived the smuggle, or `benign` says nothing about a poison.
           # `send_pipeline` keeps writing after a `Connection: close`, and closing is what RFC 9112
           # §6.1 asks of a server that was sent both framings: a 400 and a dead socket is the
           # CORRECT answer, and the follow-up then fails on every such server.
           return nil unless Repeater::ConnPool.reusable_response?(smuggle, "POST")
-          benign_anomaly(benign)
+          benign_anomaly(benign) || canary_answer(results, benign)
         rescue
           nil
         end
@@ -434,6 +439,23 @@ module Gori
           nil
         end
 
+        # The follow-up asked for `/` and got the answer the canary path gets: the back-end served the
+        # smuggled request in its place. Both answers are measured on their own first, so a 429 or a
+        # 503 that is neither proves nothing, and a site that answers every path alike cannot show it.
+        private def canary_answer(results : Array(Repeater::Result), benign : Repeater::Result) : String?
+          home = clean_status(results[DIFF_HOME_IDX]?) || return nil
+          canary = clean_status(results[DIFF_CANARY_IDX]?) || return nil
+          return nil if home == canary
+          "follow-up got the smuggled path's #{canary}, not #{home}" if clean_status(benign) == canary
+        end
+
+        # The status of a complete answer, nil for anything else.
+        private def clean_status(result : Repeater::Result?) : Int32?
+          return nil unless result && result.ok? && !result.incomplete?
+          status = probe_status(result)
+          status if status > 0
+        end
+
         # `poison` is what the differential leg saw (nil ⇒ a timing lead only); `timing` whether both
         # probes hung. The evidence states only what this scan observed.
         private def detection(detail : Store::FlowDetail, code : String, label : String, combo : String,
@@ -442,7 +464,7 @@ module Gori
           base_ms = (t_base / 1000).to_i
           ev = if timing
                  e = "#{label}: #{combo}; baseline #{base_ms}ms → probe hung >#{DELAY_THRESHOLD // 1_000_000}s, 2/2"
-                 e += "; differential confirmed" if poison
+                 e += "; differential confirmed on one connection" if poison
                  e
                else
                  # No timing signal — the finding IS the confirmed poison.
@@ -450,7 +472,7 @@ module Gori
                end
           Detection.new(code, Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible HTTP request smuggling / desync (#{label})",
-            poison ? Store::Severity::Critical : Store::Severity::High,
+            Store::Severity::High,
             ev[0, 120], detail.row.id, leg: leg)
         end
 
@@ -529,16 +551,29 @@ module Gori
         # Content-Length spans the ENTIRE buffer (so a CL front-end forwards all of it and the outer
         # request gets a normal, complete response), while a TE back-end ends the outer request at
         # the `0`-chunk and leaves the trailing `GET /<canary>` buffered as the START of the next
-        # request — poisoning whatever rides the socket next (our benign GET).
+        # request — poisoning whatever rides the socket next (our benign GET). The last line is left
+        # OPEN, so the follow-up's request line becomes the rest of that header's value. Ended with a
+        # CRLF, it would be a header line without a colon, which a strict back-end answers with 400.
         private def diff_smuggle(hdr : String, canary : String) : Bytes
-          smuggled = "0\r\n\r\nGET #{canary} HTTP/1.1\r\nX-Gori-Smuggle: 1\r\n"
+          smuggled = "0\r\n\r\nGET #{canary} HTTP/1.1\r\nX-Gori-Smuggle: 1"
           "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: #{smuggled.bytesize}\r\nTransfer-Encoding: chunked\r\n\r\n#{smuggled}".to_slice
+        end
+
+        private def canary_path : String
+          "/gori-smuggle-#{Random::Secure.hex(6)}"
+        end
+
+        private def plain_get(hdr : String, path : String) : Bytes
+          "GET #{path} HTTP/1.1\r\nHost: #{hdr}\r\n\r\n".to_slice
         end
 
         # The benign follow-up that rides the socket right behind the smuggle. On a desyncing
         # back-end it is prefixed by the buffered `GET /<canary>` and answers anomalously.
+        #
+        # Its query is its own, so a cache in front files the wrong answer under a key nobody else
+        # asks for, and cannot answer it from a copy of `/`.
         private def diff_benign(hdr : String) : Bytes
-          "GET / HTTP/1.1\r\nHost: #{hdr}\r\n\r\n".to_slice
+          plain_get(hdr, "/?gori-cb=#{Random::Secure.hex(4)}")
         end
 
         # CL.0 differential smuggle (aggressive+unsafe only, h1): a COMPLETE POST whose
@@ -558,7 +593,7 @@ module Gori
         # `diff_benign` (a bare `GET /`). Kept separate so the two differential pairs read back at
         # distinct offsets.
         private def cl0_benign(hdr : String) : Bytes
-          "GET / HTTP/1.1\r\nHost: #{hdr}\r\n\r\n".to_slice
+          diff_benign(hdr)
         end
 
         # H2.CL downgrade probe: an h2 request whose Content-Length (6) EXCEEDS the DATA body it
