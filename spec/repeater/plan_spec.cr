@@ -328,7 +328,7 @@ describe Gori::Repeater::Plan do
       ex.reason.should eq(R::PlanError::Reason::BadTarget)
     end
 
-    it "reports NoRequest for an empty request list (the TUI's empty `%%%` split)" do
+    it "reports NoRequest for an empty request list" do
       ex = expect_raises(R::PlanError) do
         R::Plan.build(R::PlanOptions.new(default_target: "http://t.test"), ungated_outbound)
       end

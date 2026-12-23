@@ -201,7 +201,7 @@ describe Gori::MCP::Server do
       end
     end
 
-    # Sibling parity: send_request's repeater_id replay and send-group both refuse a session
+    # Sibling parity: send_request's repeater_id replay and the TUI's group both refuse a session
     # whose request still holds live §…§ markers — the race must too, or it would put the literal
     # § bytes on the wire. verbatim waives it.
     it "refuses a member whose stored request holds live §…§ markers (waived by verbatim)" do

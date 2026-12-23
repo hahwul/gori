@@ -267,12 +267,6 @@ class Gori::Tui::RepeaterView
       render_grpc_chrome(screen, rect)
       return
     end
-    if group_mode?
-      g = @group_results.not_nil!
-      total = g.sum(&.[1].duration_us)
-      render_transcript(screen, rect, focused, "GROUP · #{g.size} req", group_transcript_lines, total)
-      return
-    end
     Frame.card(screen, rect, "RESPONSE", bg: Theme.bg, border: Frame.pane_border(focused))
     render_response_chrome(screen, rect)
     body = rect.inset(1, 1)
@@ -305,11 +299,11 @@ class Gori::Tui::RepeaterView
     end
   end
 
-  # Shared windowed renderer for the WS / gRPC / group transcript panes (a list of
+  # Shared windowed renderer for the WS / gRPC transcript panes (a list of
   # {text, colour} rows, scrolled by @scroll). `dur_us` rides the top border.
   #
   # `active` is only ever false for the WS transcript while the HANDSHAKE RESPONSE card above
-  # it owns the cursor — gRPC and a pipelined group fill the whole column and are always
+  # it owns the cursor — gRPC fills the whole column and is always
   # active. It gates the same two things it gates on the handshake card: the shared anchor +
   # published metrics, and the caret/selection chrome. Both cards render every frame, so
   # whichever one wrote the metrics LAST would otherwise win regardless of which one the
@@ -320,7 +314,7 @@ class Gori::Tui::RepeaterView
     lit = focused && active
     Frame.card(screen, rect, title, bg: Theme.bg, border: Frame.pane_border(lit))
     # The frozen-copy marker (#1038) shares the one read-out row with the latency, as it does
-    # on the handshake card: a gRPC or group tab can be frozen too, and the branch that draws
+    # on the handshake card: a gRPC tab can be frozen too, and the branch that draws
     # it must say so.
     parts = [] of String
     frozen_marker.try { |m| parts << m }

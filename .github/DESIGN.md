@@ -7498,3 +7498,23 @@ only pulled back inside a shorter answer. An error or an event stream is a new
 document and still opens at its top. `Ctrl-F` reopens with the last query selected.
 It highlights and does not move, since in an editor a jump would take the caret away
 before anything was typed.
+
+### 2026-12-23 — A group is marked sub-tabs, and `^R` asks how
+
+The Repeater had three ways to send several requests and two ways to say which
+ones: `%%%` lines inside a pane for one connection, marked sub-tabs for a race and
+a timing run. Each had a menu letter of its own, and the answers were stacked in
+one pane while the tabs that sent them read "not sent yet".
+
+Marks are now the only way to say which. `^R` on two or more opens one card with
+the four ways to send, and a way the set cannot use is dimmed with its reason. One
+tab or none sends as before, with no card. Every answer goes to the tab that sent
+it, so its diff, Probe scan and stored response work as for a single send, and the
+strip shows the statuses side by side. The transcript of all answers in one pane is
+gone, which is the price.
+
+`repeater.send-group`, `repeater.send-race` and `repeater.timing-analysis` are not
+aliased: they took no keys of their own, and an old binding would skip the card.
+The engines are unchanged, and so are `gori run repeater race|timing` and their MCP
+tools. `%%%` is recognized only to split an old session (`Repeater::LegacyGroup`):
+a request line must follow it, so a body that holds the line stays one request.

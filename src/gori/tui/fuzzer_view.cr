@@ -175,7 +175,7 @@ module Gori::Tui
       @evidence_override = nil.as(Bool?)
       @evidence = false
       # The `$NAME`s the SEEDED template arrived with — see `operator_env_vars`, and
-      # `RepeaterView#seed_draft_baselines` for the model. Empty on a draft, where every `$`
+      # `RepeaterView#adopt_evidence_env_seed` for the model. Empty on a draft, where every `$`
       # is the operator's by definition.
       @evidence_env_names = Set(String).new
       # The bytes that set was derived from, and the grammar revision it was derived under.
@@ -2111,7 +2111,7 @@ module Gori::Tui
       # BARE names in the ENV namespace for the baseline (it subtracts from a bare-keyed
       # table), the SEED BYTES for the editor (it paints what the grammar spells — a qualified
       # `ENV.id` namespaced, a bare `id` otherwise — and re-derives its own set from them).
-      # See `RepeaterView::Group#adopt_evidence_env_seed`, whose pair this mirrors, for why the
+      # See `RepeaterView#adopt_evidence_env_seed`, whose pair this mirrors, for why the
       # bytes and not the two derived sets: the operator can flip `env.syntax` mid-session, and a
       # set computed at seed time then answers the wrong grammar's question.
       @evidence_env_names = derive_evidence_env_names(wire)

@@ -41,6 +41,10 @@ module Gori::Tui
   # session on every step, so ⇧arrow over twelve chips is twelve persists. `t` per chip
   # plus `⇧T` is the whole gesture set.
   class SubtabMarks
+    # Moves whenever the marked set changes, so a caller can tell "the same marks, untouched"
+    # from a set that was cleared and rebuilt.
+    getter revision = 0
+
     def initialize
       @marks = {} of UInt64 => SubtabRef
     end
@@ -63,6 +67,7 @@ module Gori::Tui
     # owns its own indices).
     def toggle(ref : SubtabRef) : Nil
       id = ref.object_id
+      @revision &+= 1
       @marks.has_key?(id) ? @marks.delete(id) : (@marks[id] = ref)
     end
 
@@ -70,10 +75,12 @@ module Gori::Tui
     # marked, so narrowing the `/` query twice accumulates rather than replaces (the rule
     # `ProjectMarks#mark_all` states for its own filter).
     def mark_all(refs : Enumerable(SubtabRef)) : Nil
+      @revision &+= 1
       refs.each { |r| @marks[r.object_id] = r }
     end
 
     def clear : Nil
+      @revision &+= 1
       @marks.clear
     end
 
@@ -82,6 +89,7 @@ module Gori::Tui
     # RESETS its last session in place instead of deleting it, so the view object (and with
     # it the mark) survives a close that the operator watched happen.
     def unmark(refs : Enumerable(SubtabRef)) : Nil
+      @revision &+= 1
       refs.each { |r| @marks.delete(r.object_id) }
     end
 
@@ -90,7 +98,9 @@ module Gori::Tui
     # references a closed sub-tab would otherwise be held by.
     def retain(refs : Enumerable(SubtabRef)) : Nil
       live = refs.map(&.object_id).to_set
+      before = @marks.size
       @marks.reject! { |id, _| !live.includes?(id) }
+      @revision &+= 1 if @marks.size != before
     end
   end
 end

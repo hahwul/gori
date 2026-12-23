@@ -452,12 +452,6 @@ module Gori::Tui
       wire_text.to_slice
     end
 
-    # The buffer as {line, terminator} pairs — for a consumer that has to cut the buffer on
-    # line boundaries and still reassemble wire bytes (the Repeater's `%%%` send-group).
-    def wire_lines : Array({String, String})
-      @lines.map_with_index { |l, i| {l, eol_at(i)} }
-    end
-
     # Plain text (LF-joined) for non-wire uses (e.g. the Notes document).
     def text : String
       return @lines[0] if @lines.size == 1

@@ -1167,262 +1167,6 @@ describe Gori::Tui::RepeaterView do
     end
   end
 
-  # The `%%%` twin of the block above, and the reason one flag would not have covered it:
-  # `%%%` is draft syntax too — it means "split here" only because the operator typed it.
-  # A capture whose body holds a lone `%%%` line was split anyway, which produced the same
-  # three harms: the pane showed chunk 1's Content-Length over a whole-buffer send, `^X`
-  # snapshotted that head (a CL/body desync invented out of ordinary traffic), and
-  # `space ▸ g` manufactured a second request whose REQUEST LINE was the capture's own text.
-  # See `RepeaterView#pipeline_live?`.
-  describe "%%% in a CAPTURED body is data, not a group separator" do
-    body = "line1\r\n%%%\r\nline2" # 17 bytes; the middle line is the capture's, not a split
-    head = "POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: #{body.bytesize}\r\n\r\n"
-    wire = head + body
-
-    seed = ->(store : Gori::Store) do
-      id = store.insert_flow(Gori::Store::CapturedRequest.new(
-        created_at: 1_i64, scheme: "http", host: "h.test", port: 80,
-        method: "POST", target: "/p", http_version: "HTTP/1.1",
-        head: head.to_slice, body: body.to_slice, source: Gori::FlowSource::Kind::Proxy))
-      store.get_flow(id).not_nil!
-    end
-
-    it "reflects the WHOLE buffer's Content-Length, so the pane, ^X and ^R agree" do
-      repeater_tmp_store do |store|
-        view = RepeaterView.new
-        view.load(seed.call(store))
-        # Was `Content-Length: 5` (the pre-`%%%` chunk) in a pane whose ^R sent 17.
-        view.request_text.should contain("Content-Length: 17")
-        view.request_text.should_not contain("Content-Length: 5")
-        String.new(view.request_bytes).should eq(wire)
-
-        view.focus_pane(:request)
-        view.toggle_request_hex.should be_true # ^X snapshots the editor buffer
-        String.new(view.request_bytes).should eq(wire)
-      end
-    end
-
-    it "does not split a capture into a request the operator never authored" do
-      repeater_tmp_store do |store|
-        view = RepeaterView.new
-        view.load(seed.call(store))
-        reqs = view.pipeline_requests
-        reqs.size.should eq(1) # was 2 — the second's request LINE was the body's `line2`
-        reqs.first[0].should eq("POST /p HTTP/1.1")
-        String.new(reqs.first[1]).should eq(wire)
-      end
-    end
-
-    # The baseline counted with `strip(" \t\r")` and the live count with a bare `strip`, which
-    # also drops \f, so a captured `%%%\f` line read as an operator's separator.
-    it "counts a `%%%` line with trailing form feed the same at load and live" do
-      repeater_tmp_store do |store|
-        ff_body = "line1\r\n%%%\f\r\nline2"
-        ff_head = "POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: #{ff_body.bytesize}\r\n\r\n"
-        id = store.insert_flow(Gori::Store::CapturedRequest.new(
-          created_at: 1_i64, scheme: "http", host: "h.test", port: 80,
-          method: "POST", target: "/p", http_version: "HTTP/1.1",
-          head: ff_head.to_slice, body: ff_body.to_slice, source: Gori::FlowSource::Kind::Proxy))
-        view = RepeaterView.new
-        view.load(store.get_flow(id).not_nil!)
-        view.request_text.should contain("Content-Length: #{ff_body.bytesize}")
-        view.pipeline_requests.size.should eq(1)
-        String.new(view.request_bytes).should eq(ff_head + ff_body)
-      end
-    end
-
-    it "DOES split once the operator adds a separator of their own" do
-      repeater_tmp_store do |store|
-        view = RepeaterView.new
-        view.load(seed.call(store))
-        # The capture brought one `%%%`; a second one is the operator's, and from then on the
-        # buffer is a group draft — captured separator included, which the per-chunk
-        # Content-Lengths make visible.
-        view.replace_request(wire + "\r\n%%%\r\nGET /second HTTP/1.1\r\nHost: h.test\r\n\r\n")
-        reqs = view.pipeline_requests
-        reqs.size.should eq(3)
-        reqs.last[0].should eq("GET /second HTTP/1.1")
-      end
-    end
-
-    it "COMPLEMENT: an operator-typed %%% on a DRAFT still splits and still group-sends" do
-      view = RepeaterView.new
-      view.restore("http://h.test",
-        "POST /a HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nx=1\n%%%\nGET /b HTTP/1.1\nHost: h.test\n\n",
-        false, true) # evidence: false — the operator typed the separator
-      reqs = view.pipeline_requests
-      reqs.size.should eq(2)
-      reqs[0][0].should eq("POST /a HTTP/1.1")
-      reqs[1][0].should eq("GET /b HTTP/1.1")
-      String.new(reqs[0][1]).should contain("Content-Length: 3") # per-CHUNK, as before
-      view.request_text.should contain("Content-Length: 3")      # …and reflected in the pane
-    end
-
-    # The third face, on a DRAFT the operator wrote correctly. `reflect_content_length_in_editor`
-    # writes a CHUNK-scoped Content-Length into a buffer that `request_bytes` and the `^X`
-    # snapshot both read WHOLE, and one number cannot be right for both framings:
-    #
-    #   pane        Content-Length: 3    ← chunk 1's body, "AAA"; what Send group sends
-    #   ^R          Content-Length: 60   ← re-synced whole; self-consistent, but the pane never
-    #                                      said 60 and the operator authored TWO requests
-    #   ^X then ^R  Content-Length: 3 over a 60-byte body — a desync gori INVENTED
-    #
-    # So the whole-buffer framing is refused by name. Reflecting the whole-buffer number
-    # instead would only move the lie onto `g`, which `reflect_content_length_in_editor`'s own
-    # comment calls the worse way round. See `RepeaterView#group_framing_refusal`.
-    describe "a %%% buffer is a GROUP — the whole-buffer send is refused, not guessed" do
-      draft = "POST /g1 HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nAAA\n" \
-              "%%%\nPOST /g2 HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nBB"
-
-      it "refuses ^R by name and names both remedies" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, true) # auto-CL ON
-        view.request_text.should contain("Content-Length: 3")
-        ex = expect_raises(Gori::Fuzz::ChainError, /%%% separator/) { view.request_bytes }
-        # Send group by its token, never a typed letter: the controller expands it (#1282).
-        ex.message.not_nil!.should contain("{space:repeater.send-group}")
-        Gori::Hotkeys.expand_menu_paths(Gori::Verbs.registry, ex.message.not_nil!)
-          .should contain(Gori::Hotkeys.route(Gori::Verbs.registry, "repeater.send-group").not_nil!)
-        ex.message.not_nil!.should contain("^L")
-      end
-
-      it "refuses the ^X snapshot too — the sharp face, an invented CL/body desync" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, true)
-        view.focus_pane(:request)
-        view.toggle_request_hex.should be_true
-        # Was: 110 bytes of `Content-Length: 3` over a 60-byte body, sent verbatim.
-        expect_raises(Gori::Fuzz::ChainError, /%%% separator/) { view.request_bytes }
-      end
-
-      it "refuses a TRAILING %%% too — where `g` sees only ONE chunk" do
-        view = RepeaterView.new
-        # The row that rules out any "more than one chunk" predicate: pipeline_requests is 1,
-        # yet the pane says 3 and a whole-buffer ^R would frame 7.
-        view.restore("http://h.test",
-          "POST /g1 HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nAAA\n%%%", false, true)
-        view.pipeline_requests.size.should eq(1)
-        view.request_text.should contain("Content-Length: 3")
-        expect_raises(Gori::Fuzz::ChainError, /%%% separator/) { view.request_bytes }
-      end
-
-      it "COMPLEMENT: `space ▸ g` still splits and still sends per-chunk lengths" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, true)
-        reqs = view.pipeline_requests # does NOT go through request_bytes — unrefused
-        reqs.size.should eq(2)
-        String.new(reqs[0][1]).should contain("Content-Length: 3")
-        String.new(reqs[1][1]).should contain("Content-Length: 2")
-      end
-
-      it "COMPLEMENT: auto-CL OFF sends whole, unrefused — gori wrote no number" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, false) # ^L off
-        # Pane, ^R and g all carry the operator's own 99. Nothing invented ⇒ nothing to refuse,
-        # and a literal `%%%` line in a body stays expressible.
-        view.request_text.should contain("Content-Length: 99")
-        String.new(view.request_bytes).should contain("Content-Length: 99")
-        view.request_text.should_not contain("Content-Length: 3")
-      end
-
-      it "COMPLEMENT: a draft with NO %%% is byte-identical and never refused" do
-        view = RepeaterView.new
-        view.restore("http://h.test",
-          "POST /g1 HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nAAA", false, true)
-        view.request_text.should contain("Content-Length: 3")
-        String.new(view.request_bytes).should eq(
-          "POST /g1 HTTP/1.1\r\nHost: h.test\r\nContent-Length: 3\r\n\r\nAAA")
-      end
-
-      # The THIRD whole-buffer reader. `repeater_minimize` never calls `request_bytes` — it
-      # snapshots `request_text` and re-syncs Content-Length over the whole buffer in its own
-      # `resolve` — so the framing `^R` refuses ONCE, a minimize did up to SEND_CAP times in
-      # one keypress. See `RepeaterView#minimize_refusal`.
-      it "refuses MINIMIZE, whose one keypress carries that framing hundreds of times" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, true)
-        view.minimize_refusal.not_nil!.should contain("%%% separator")
-        view.minimize_refusal.not_nil!.should contain("several requests as one")
-      end
-
-      it "refuses MINIMIZE with auto-CL OFF too — unlike ^R, which stays allowed there" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, false, false)
-        # `Minimize.run` reads base_text STRUCTURALLY as one request, so on a group buffer it
-        # strips lines out of the operator's SECOND request whatever the Content-Length says.
-        # A whole-buffer `^R` with ^L off is a legitimate byte-exact send; this is not.
-        view.minimize_refusal.should_not be_nil
-        String.new(view.request_bytes).should contain("Content-Length: 99") # ^R still allowed
-      end
-
-      it "COMPLEMENT: minimize still runs on an ordinary request, and names its other refusals" do
-        plain = RepeaterView.new
-        plain.restore("http://h.test", "GET /a?x=1 HTTP/1.1\nHost: h.test\n\n", false, true)
-        plain.minimize_refusal.should be_nil
-
-        marked = RepeaterView.new
-        marked.restore("http://h.test", "GET /a?x=§1§ HTTP/1.1\nHost: h.test\n\n", false, true)
-        marked.minimize_refusal.not_nil!.should contain("§…§")
-
-        hex = RepeaterView.new
-        hex.restore("http://h.test", "GET /a HTTP/1.1\nHost: h.test\n\n", false, true)
-        hex.focus_pane(:request)
-        hex.toggle_request_hex
-        hex.minimize_refusal.not_nil!.should contain("plain HTTP text")
-      end
-
-      it "COMPLEMENT: h2 minimizes and sends whole — %%% is not a separator there" do
-        view = RepeaterView.new
-        view.restore("http://h.test", draft, true, true) # http2: true
-        view.minimize_refusal.should be_nil              # send_pipeline is an h1 primitive
-        # 61, not the 60 of the auto-CL-ON group: with no chunking the SECOND request's own
-        # `Content-Length: 99` is left as body text rather than resynced to 2.
-        view.request_text.should contain("Content-Length: 61")              # pane reads whole-buffer
-        String.new(view.request_bytes).should contain("Content-Length: 61") # …and the wire agrees
-      end
-
-      # Four surfaces now split or refuse on this separator (TUI group send, TUI minimize,
-      # `gori run repeater minimize`, MCP minimize). Two spellings of it was the last drift
-      # left in that set, and a separator the TUI and the engine disagreed about would be
-      # precisely the "two places decide the split" failure the seam exists to prevent.
-      it "shares ONE spelling of the separator with the engine the headless surfaces use" do
-        RepeaterView::PIPELINE_SEP.should eq(Gori::Repeater::Minimize::GROUP_SEP)
-        # …and they agree on a real buffer, trimming included.
-        text = "POST /a HTTP/1.1\nHost: h.test\nContent-Length: 9\n\nx\n  %%%\t\nPOST /b HTTP/1.1\nHost: h.test\n\n"
-        Gori::Repeater::Minimize.group_document?(text).should be_true
-        view = RepeaterView.new
-        view.restore("http://h.test", text, false, true)
-        view.pipeline_requests.size.should eq(2)
-        view.minimize_refusal.should_not be_nil
-      end
-
-      it "COMPLEMENT: a CAPTURED %%% is inert, so it reflects and sends WHOLE, unrefused" do
-        repeater_tmp_store do |store|
-          view = RepeaterView.new
-          view.load(seed.call(store)) # the capture from the describe above: `line1\r\n%%%\r\nline2`
-          view.request_text.should contain("Content-Length: 17")
-          String.new(view.request_bytes).should eq(wire) # no refusal — the separator is not live
-        end
-      end
-    end
-
-    it "COMPLEMENT: a capture with NO %%% is byte-identical to before the gate" do
-      repeater_tmp_store do |store|
-        plain = "line1\r\nline2"
-        h = "POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: #{plain.bytesize}\r\n\r\n"
-        id = store.insert_flow(Gori::Store::CapturedRequest.new(
-          created_at: 1_i64, scheme: "http", host: "h.test", port: 80,
-          method: "POST", target: "/p", http_version: "HTTP/1.1",
-          head: h.to_slice, body: plain.to_slice, source: Gori::FlowSource::Kind::Proxy))
-        view = RepeaterView.new
-        view.load(store.get_flow(id).not_nil!)
-        String.new(view.request_bytes).should eq(h + plain)
-        view.request_text.should contain("Content-Length: 12")
-        view.pipeline_requests.size.should eq(1)
-      end
-    end
-  end
-
   it "CHAIN pane: focus a marker, type a chain, commit writes it back" do
     view = RepeaterView.new
     # marker at offset 0 → set_text zeroes the cursor, so it sits inside §v§
@@ -1698,58 +1442,9 @@ describe Gori::Tui::RepeaterView do
     end
   end
 
-  it "pipeline_requests splits the editor on lone %%% lines and labels each request" do
-    view = RepeaterView.new
-    req = "GET /a HTTP/1.1\nHost: h\n\n%%%\nGET /b HTTP/1.1\nHost: h\n\n"
-    view.restore("http://127.0.0.1", req, false, false)
-    reqs = view.pipeline_requests
-    reqs.size.should eq(2)
-    reqs[0][0].should eq("GET /a HTTP/1.1") # label = the request line
-    reqs[1][0].should eq("GET /b HTTP/1.1")
-    # a bodyless head gets its CRLFCRLF terminator (the blank line is consumed by the split)
-    String.new(reqs[0][1]).should eq("GET /a HTTP/1.1\r\nHost: h\r\n\r\n")
-    String.new(reqs[1][1]).should eq("GET /b HTTP/1.1\r\nHost: h\r\n\r\n")
-  end
-
-  # The group split cuts the buffer on line boundaries, so it has to carry each line's own
-  # terminator across the cut — otherwise a chunk's BODY came out LF-joined and its
-  # Content-Length was resynced down, exactly like the single send did.
-  it "pipeline_requests keeps each chunk's body terminators" do
-    view = RepeaterView.new
-    # The newline before `%%%` belongs to the separator, so the chunk body is `b1\r\nb2` — 6
-    # bytes, and auto-CL must agree with that rather than with the 4 an LF-joined body had.
-    req = "POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 6\r\n\r\nb1\r\nb2\r\n" \
-          "%%%\r\nGET /b HTTP/1.1\r\nHost: h\r\n\r\n"
-    view.restore("http://127.0.0.1", req, false, true) # auto-CL on: it must not shrink
-    reqs = view.pipeline_requests
-    reqs.size.should eq(2)
-    String.new(reqs[0][1]).should eq("POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 6\r\n\r\nb1\r\nb2")
-    String.new(reqs[1][1]).should eq("GET /b HTTP/1.1\r\nHost: h\r\n\r\n")
-  end
-
-  # N1: auto-Content-Length reflected over the WHOLE buffer, so on a `%%%` send-group the
-  # first request's VISIBLE Content-Length covered its body, the separator and the entire
-  # second request (3 → 62). `pipeline_requests` framed each chunk correctly, so the wire was
-  # right and the editor lied — and chunk 2 onwards was never reflected at all.
-  it "reflects auto-Content-Length per %%% chunk, not over the whole buffer" do
-    view = RepeaterView.new
-    view.restore("http://127.0.0.1",
-      "POST /g1 HTTP/1.1\nHost: h\nContent-Length: 99\n\nAAA\n" \
-      "%%%\n" \
-      "POST /g2 HTTP/1.1\nHost: h\nContent-Length: 7\n\nBB\n",
-      false, true) # auto-CL ON → restore reflects
-    lines = view.request_text.split('\n')
-    lines.should contain("Content-Length: 3") # "AAA", not 62
-    lines.should contain("Content-Length: 2") # "BB" — the second chunk is reflected too
-    reqs = view.pipeline_requests
-    String.new(reqs[0][1]).should end_with("Content-Length: 3\r\n\r\nAAA")
-    String.new(reqs[1][1]).should end_with("Content-Length: 2\r\n\r\nBB")
-  end
-
-  # The other side of that: WITHOUT a separator, ^R sends the whole buffer including a
-  # trailing newline, so the reflection must not borrow the group split's blank-edge trim.
-  # It read 32 for a body of 34 while the send framed 34 — the same lie, reversed.
-  it "reflects auto-Content-Length over the whole buffer when there is no %%% separator" do
+  # ^R sends the whole buffer including a trailing newline, so the reflection counts it too:
+  # it once read 32 for a body of 34 while the send framed 34.
+  it "reflects auto-Content-Length over the whole buffer, trailing newline included" do
     view = RepeaterView.new
     body = "line1\r\nline2\r\n\r\ntail-after-blank\r\n" # 34 bytes, ENDS in a newline
     req = "POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 99\r\n\r\n#{body}"
@@ -1933,45 +1628,6 @@ describe Gori::Tui::RepeaterView do
     hex_mode.should eq(text_mode)
     head, body = hex_mode.split("\r\n\r\n", limit: 2)
     head.should contain("Content-Length: #{body.bytesize}")
-  end
-
-  it "pipeline_requests keeps a bodied request's separator (no double terminator)" do
-    view = RepeaterView.new
-    req = "POST /a HTTP/1.1\nHost: h\nContent-Length: 4\n\ndata\n%%%\nGET /b HTTP/1.1\nHost: h\n"
-    view.restore("http://127.0.0.1", req, false, false)
-    reqs = view.pipeline_requests
-    reqs.size.should eq(2)
-    String.new(reqs[0][1]).should eq("POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\ndata")
-    String.new(reqs[1][1]).should eq("GET /b HTTP/1.1\r\nHost: h\r\n\r\n")
-  end
-
-  it "group_sendable? is false in h2 / hex / gRPC modes" do
-    view = RepeaterView.new
-    view.load_blank
-    view.group_sendable?.should be_true
-    view.toggle_http2 # h2 → send_pipeline is an h1 primitive
-    view.group_sendable?.should be_false
-  end
-
-  it "apply_group shows a per-response transcript and a single ^R send reclaims the pane" do
-    view = RepeaterView.new
-    view.load_blank
-    head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n".to_slice
-    resp = Gori::Proxy::Codec::Http1.parse_response_head(head)
-    r1 = Gori::Repeater::Result.new(head, "hi".to_slice, resp, 1_000_i64)
-    r2 = Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connect failed")
-    view.apply_group([{"GET /a HTTP/1.1", r1}, {"GET /b HTTP/1.1", r2}])
-
-    view.group_mode?.should be_true
-    lines = resp_lines(view)
-    lines.any?(&.includes?("req 1 · GET /a HTTP/1.1")).should be_true
-    lines.any?(&.includes?("HTTP 200")).should be_true
-    lines.any?(&.includes?("req 2 · GET /b HTTP/1.1")).should be_true
-    lines.any?(&.includes?("connect failed")).should be_true
-
-    # a normal single send takes the response pane back from the group transcript
-    view.apply(Gori::Repeater::Result.new(head, "hi".to_slice, resp, 1_000_i64))
-    view.group_mode?.should be_false
   end
 
   it "does not reframe a multi-message gRPC body — verbatim, hex refused" do
@@ -2738,7 +2394,7 @@ describe Gori::Tui::RepeaterView do
       view = RepeaterView.new
       view.restore("https://h.test", "GET /x HTTP/2\nHost: h.test\n\n", false, true)
 
-      view.downgrade_h2_request_lines(group: false).should be_true
+      view.downgrade_h2_request_line.should be_true
       view.request_text.lines.first.should eq("GET /x HTTP/1.1") # display agrees with the wire
       String.new(view.request_bytes).should start_with("GET /x HTTP/1.1\r\n")
     end
@@ -2750,7 +2406,7 @@ describe Gori::Tui::RepeaterView do
         view = RepeaterView.new
         view.restore("https://h.test", "#{line}\nHost: h.test\n\n", false, true)
 
-        view.downgrade_h2_request_lines(group: false).should be_false
+        view.downgrade_h2_request_line.should be_false
         view.request_text.lines.first.should eq(line)
       end
     end
@@ -2759,25 +2415,17 @@ describe Gori::Tui::RepeaterView do
       view = RepeaterView.new
       view.restore("https://h.test", "GET /x HTTP/2\nHost: h.test\n\n", true, true)
 
-      view.downgrade_h2_request_lines(group: false).should be_false
+      view.downgrade_h2_request_line.should be_false
       view.request_text.lines.first.should eq("GET /x HTTP/2")
     end
 
-    # A `%%%` means "next request" only for a send group. For a single ^R the whole buffer
-    # is ONE request, so the lines under it are body text and must not be touched.
-    it "downgrades every chunk of a send group, but only the first line of a single send" do
-      text = "GET /a HTTP/2\nHost: h.test\n\n%%%\nGET /b HTTP/2\nHost: h.test\n"
-
-      grouped = RepeaterView.new
-      grouped.restore("https://h.test", text, false, true)
-      grouped.downgrade_h2_request_lines(group: true).should be_true
-      grouped.request_text.should_not contain("HTTP/2")
-
-      single = RepeaterView.new
-      single.restore("https://h.test", text, false, true)
-      single.downgrade_h2_request_lines(group: false).should be_true
-      single.request_text.lines.first.should eq("GET /a HTTP/1.1")
-      single.request_text.should contain("GET /b HTTP/2") # body text — left alone
+    # The whole buffer is ONE request: a request line further down is body text.
+    it "downgrades only the first line" do
+      view = RepeaterView.new
+      view.restore("https://h.test", "GET /a HTTP/2\nHost: h.test\n\nGET /b HTTP/2\nHost: h.test\n", false, true)
+      view.downgrade_h2_request_line.should be_true
+      view.request_text.lines.first.should eq("GET /a HTTP/1.1")
+      view.request_text.should contain("GET /b HTTP/2")
     end
   end
 
@@ -2912,7 +2560,7 @@ describe Gori::Tui::RepeaterView do
       view.request_text.should eq(get_request)
     end
 
-    it "refuses a %%% send group rather than drop every request after the first" do
+    it "refuses an old %%% tab rather than drop every request after the first" do
       group = "GET /graphql HTTP/1.1\nHost: a\n\n%%%\nGET /b HTTP/1.1\nHost: a\n\n"
       view = RepeaterView.new
       view.restore("https://a", group, false, true)
@@ -3177,10 +2825,6 @@ describe "RepeaterView#request_bytes — an unresolved $ENV token" do
       escaped = RepeaterView.new
       escaped.restore("http://h.test", "GET / HTTP/1.1\nHost: h.test\nX: $$ENV.NOPE\n\n", false, false)
       String.new(escaped.request_bytes).should contain("X: $ENV.NOPE\r\n")
-      # The `%%%` send group asks the same question before it pipelines its chunks.
-      group = RepeaterView.new
-      group.restore("http://h.test", "GET /a HTTP/1.1\nHost: h.test\n\n%%%\nGET /b HTTP/1.1\nX: $ENV.NOPE\n\n", false, false)
-      group.env_refusal.not_nil!.should contain("unresolved env $ENV.NOPE")
       evidence = RepeaterView.new
       evidence.restore("http://h.test", "GET / HTTP/1.1\nHost: h.test\nX: $ENV.NOPE\n\n", false, false, evidence: true)
       String.new(evidence.request_bytes).should contain("X: $ENV.NOPE")

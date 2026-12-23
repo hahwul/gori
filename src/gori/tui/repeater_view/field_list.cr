@@ -87,8 +87,7 @@ class Gori::Tui::RepeaterView
     return "hex mode active — leave it first" if request_hex?
     return "a WebSocket tab sends frames after its handshake — switch it to HTTP first" if ws_mode?
     return "not on a gRPC tab" if @grpc_mode
-    return "request holds a %%% separator — open each request in its own tab" if group_document?(@editor.wire_lines)
-    nil
+    legacy_group_refusal("the list would hold only the first")
   end
 
   # Why an action that reads the tab as HTTP/1.1 request text cannot run here, or nil. ONE

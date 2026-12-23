@@ -7,6 +7,7 @@ require "./selection_edit"
 require "./keybind"
 require "../repeater/subtab_filter"
 require "./subtab_marks"
+require "./repeater_send_card"
 require "./selection_ident"
 require "./controllers/tab_close"
 require "./editor_pane"
@@ -128,6 +129,15 @@ module Gori::Tui
     # "do nothing" is the body every one of them already writes for `request_overlay` and its
     # neighbours. The Runner's own `open_history_view_picker` (runner/views.cr) overrides it.
     def open_history_view_picker : Nil
+    end
+
+    # The Repeater's send card: how the marked sub-tabs go out. The block gets the picked mode
+    # once the card has closed. Concrete and a no-op, as above.
+    def open_repeater_send(card : RepeaterSendCard, &_action : RepeaterSendCard::Mode -> Nil) : Nil
+    end
+
+    # How many A/B pairs a timing run sends. The block gets the number; cancelling runs nothing.
+    def prompt_timing_pairs(subject : String, &_action : Int32 -> Nil) : Nil
     end
 
     # Flip the hide-static lens (#1239) from a `static:hidden` chip. Same seam, and same reason,
@@ -713,8 +723,10 @@ module Gori::Tui
       extras = subtab_search_extras
       (subtab_labels || [] of String).map_with_index do |label, i|
         # Drop the leading "N:" — the picker draws the index in a column of its own, so the
-        # label would otherwise read "3   3:login".
+        # label would otherwise read "3   3:login". A chip's answer status goes too: it is about
+        # the last marked send, not what the session is called.
         num_end, _ = Chrome.chip_zones(label)
+        label = label[0, Chrome.chip_status_start(label)]
         detail = (s = subjects[i]?) ? search_detail(s) : ""
         SubtabPicker::Row.new(i, label[num_end..], detail, extras[i]? || "")
       end

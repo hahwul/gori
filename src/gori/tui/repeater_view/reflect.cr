@@ -15,43 +15,49 @@ class Gori::Tui::RepeaterView
 
   # Mirror the auto-Content-Length resync into the visible REQUEST editor (^L on) so
   # the pane shows the same header `request_bytes` will send — not only at ^R time.
-  #
-  # PER CHUNK, because a `%%%` send-group is several requests and `pipeline_requests` frames
-  # each one separately. Reflecting over the whole buffer made the FIRST request's visible
-  # `Content-Length` cover the body, the `%%%` line and the entire second request (`3` → `62`
-  # in the reported case). The wire was right and the editor was not, which is the worse way
-  # round for a tool whose whole job is telling the operator what it sent. Chunk 2 onwards
-  # was never reflected at all.
-  #
-  # Only a REAL `%%%` group is chunked, though. Without a separator ^R sends the whole
-  # buffer, trailing newline and all, and `chunk_line_spans` trims blank edges + drops the
-  # last line's terminator — correct around a separator, wrong for a body that legitimately
-  # ends in one. Reflecting through it made a captured `…tail-after-blank\r\n` read as 32
-  # where the send framed 34: the same display-vs-wire lie in the other direction.
   private def reflect_content_length_in_editor(allow_hooks : Bool = false) : Nil
-    return unless @auto_content_length
-    return if @req_hex_edit || @grpc_mode || ws_mode?
-    return if @decode_kind && @req_pane == :decoded
-    # Asked ONCE for the whole buffer, not once per `%%%` chunk: the answer is a property of
-    # the marker set, and `reflect_chunk_content_length` below parses the template again for
-    # every chunk it renders — asking there doubled the parse count on the busiest editor in
-    # the app. `allow_hooks` is what an explicit gesture (`^L`) passes; see the method below.
-    return if !allow_hooks && marker_chain_runs_command?
+    return unless reflects_length?
+    # `allow_hooks` is what an explicit gesture (`^L`) passes; see `marker_chain_runs_command?`.
     # Not even on `^L` when the send would refuse the buffer's env splice (an env-supplied
-    # command among them). Without `allow_hooks` the line above has declined any command.
-    return if allow_hooks && env_splice_refused?
+    # command among them): without `allow_hooks` any command has been declined already.
+    return if allow_hooks ? env_splice_refused? : marker_chain_runs_command?
 
-    wl = @editor.wire_lines
-    # `chunked_reflection?`, not "is there a `%%%` anywhere". A separator the CAPTURE brought
-    # is not live, and a mode that cannot group-send has no chunks — in both cases chunking
-    # would put chunk 1's length in the visible head while ^R (and the `^X` snapshot of that
-    # head) frame the whole buffer. Where it IS chunked, `group_framing_refusal` reads the
-    # same predicate and stops the whole-buffer send rather than let the two disagree.
-    if chunked_reflection?(wl)
-      chunk_line_spans(wl).each { |sp| reflect_chunk_content_length(chunk_text(wl, sp), wl, sp) }
-    else
-      reflect_chunk_content_length(@editor.wire_text, wl, 0...wl.size)
-    end
+    new_line = synced_length_line || return
+    lines = @editor.lines_snapshot
+    head_end = lines.index(&.empty?) || return
+    # Locate the Content-Length line in the RAW editor head by CONTENT, not by transplanting
+    # the expanded-space index — a multi-line $KEY expansion earlier can shift the line count,
+    # so the index would otherwise point at (and overwrite) an unrelated raw header line.
+    idx = (0...head_end).find { |i| lines[i].lstrip.downcase.starts_with?("content-length:") } || return
+    return if lines[idx] == new_line || !plain_numeric_header?(lines[idx])
+
+    # Folded into the edit's undo step (`TextArea#replace_line`): as a step of its own it left
+    # a snapshot between a keystroke and its reflection, so every other ⌃Z showed a length
+    # neither body would send (#1417).
+    @editor.replace_line(idx, new_line, fold: true)
+  end
+
+  # Whether the pane on screen is request TEXT whose length gori keeps.
+  private def reflects_length? : Bool
+    return false if !@auto_content_length || @req_hex_edit || @grpc_mode || ws_mode?
+    !(@decode_kind && @req_pane == :decoded)
+  end
+
+  # The `Content-Length` line `^R` would send, or nil when the send leaves the header as it is.
+  private def synced_length_line : String?
+    # Expand env tokens first (like the send path's expanded_editor_bytes) — a `$KEY`
+    # whose expansion changes the body length must reflect the SENT Content-Length, or
+    # the visible header goes stale and, once Auto-CL is toggled off, is sent mismatched.
+    # With §…§ markers present the CL that ^R actually sends is computed from the
+    # RENDERED template (markers stripped, chains applied), not the raw marked text —
+    # reflect THAT value so the visible header matches request_bytes.
+    text = @editor.wire_text
+    source = marker_regions.empty? ? expanded_text_to_bytes(text) : render_marked(expanded_text_to_bytes(text, marked: true))
+    synced = sync_content_length(source)
+    return if synced == source
+
+    synced_head = String.new(synced).split("\r\n\r\n", limit: 2).first
+    synced_head.split("\r\n").find { |l| l.lstrip.downcase.starts_with?("content-length:") }
   end
 
   # Whether any `§value¦chain§` in this buffer would run an EXTERNAL COMMAND (#818) — the one
@@ -86,44 +92,6 @@ class Gori::Tui::RepeaterView
     !marker_env_refusal(marked_editor_bytes).nil?
   end
 
-  # The reflection for ONE request: `text` is exactly the bytes that request will be built
-  # from. `wl` is the pre-edit line snapshot; a replace_line here swaps a line in place
-  # without changing the line COUNT, so the spans and indices taken from it stay valid
-  # across the loop above.
-  private def reflect_chunk_content_length(text : String, wl : Array({String, String}),
-                                           sp : Range(Int32, Int32)) : Nil
-    # Expand env tokens first (like the send path's expanded_editor_bytes) — a `$KEY`
-    # whose expansion changes the body length must reflect the SENT Content-Length, or
-    # the visible header goes stale and, once Auto-CL is toggled off, is sent mismatched.
-    # With §…§ markers present the CL that ^R actually sends is computed from the
-    # RENDERED template (markers stripped, chains applied), not the raw marked text —
-    # reflect THAT value so the visible header matches request_bytes.
-    source = marker_regions.empty? ? expanded_text_to_bytes(text) : render_marked(expanded_text_to_bytes(text, marked: true))
-    synced = sync_content_length(source)
-    return if synced == source
-
-    synced_head = String.new(synced).split("\r\n\r\n", limit: 2).first
-    return unless synced_head
-    new_line = synced_head.split("\r\n").find { |l| l.lstrip.downcase.starts_with?("content-length:") }
-    return unless new_line
-
-    # This chunk's HEAD is its lines up to the first blank one (the LF-space `\n\n` the old
-    # whole-buffer scan looked for, scoped to the chunk).
-    head_end = (sp.begin...sp.end).find { |i| wl[i][0].empty? } || return
-    # Locate the Content-Length line in the RAW editor head by CONTENT, not by transplanting
-    # the expanded-space index — a multi-line $KEY expansion earlier can shift the line count,
-    # so the index would otherwise point at (and overwrite) an unrelated raw header line.
-    idx = (sp.begin...head_end).find { |i| wl[i][0].lstrip.downcase.starts_with?("content-length:") }
-    return unless idx
-    return if wl[idx][0] == new_line
-    return unless plain_numeric_header?(wl[idx][0])
-
-    # Folded into the edit's undo step (`TextArea#replace_line`): as a step of its own it left
-    # a snapshot between a keystroke and its reflection, so every other ⌃Z showed a length
-    # neither body would send (#1417).
-    @editor.replace_line(idx, new_line, fold: true)
-  end
-
   # Whether a `Content-Length:` line carries a plain decimal value and nothing else — the
   # ONLY shape the reflection is allowed to rewrite, because the rewrite replaces the WHOLE
   # line and anything else on it would be destroyed.
@@ -147,7 +115,7 @@ class Gori::Tui::RepeaterView
   #
   # A DUPLICATED Content-Length is deliberate too, and it is guarded one level down rather
   # than here: `resync_content_length` refuses the whole message when it finds two, so
-  # `reflect_chunk_content_length`'s `synced == source` early return means this predicate is
+  # `synced_length_line`'s `synced == source` early return means this predicate is
   # never even reached for one.
   #
   # THE predicate lives in `Proxy::Codec::Http1`, because the WIRE has to apply the same

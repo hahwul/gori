@@ -201,8 +201,8 @@ module Gori
       end
 
       # Sends several requests back-to-back on ONE keep-alive connection, capturing each
-      # response in order — the primitive behind Repeater's "send group". Active HTTP request
-      # smuggling (CL.TE / TE.CL desync) and keep-alive-reuse probes NEED this: a desync
+      # response in order — the primitive behind Repeater's "One connection" send. Active HTTP
+      # request smuggling (CL.TE / TE.CL desync) and keep-alive-reuse probes NEED this: a desync
       # induced by request N surfaces only as a corrupted/misaligned response to request N+1
       # on the SAME socket, which the fresh-connection-per-send path can never reveal.
       #

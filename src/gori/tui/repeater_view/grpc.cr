@@ -90,7 +90,7 @@ class Gori::Tui::RepeaterView
     @grpc_sent_target = "" # no send yet on this tab; the transcript has nothing to describe
     seed_target(detail)
     @editor.set_text(origin_head_text(detail))
-    seed_draft_baselines
+    adopt_evidence_env_seed
     @original = nil
     fresh_panes(:request, diffable: false)
   end
