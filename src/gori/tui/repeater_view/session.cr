@@ -216,7 +216,7 @@ class Gori::Tui::RepeaterView
     @result_times = nil
     @group_results = nil
     reset_result_caches
-    @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline_lines
+    @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline
     @scroll = 0
     resp_wrap_reset
     nil
@@ -266,7 +266,7 @@ class Gori::Tui::RepeaterView
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
     seed_draft_baselines
-    @original_lines = message_lines(detail.response_head, display_body(detail.response_head, detail.response_body))
+    @original = Repeater::MessageDiff::Side.decoded(detail.response_head, detail.response_body)
 
     fresh_panes(:request, diffable: true)
     reflect_content_length_in_editor if @auto_content_length
@@ -307,7 +307,7 @@ class Gori::Tui::RepeaterView
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
       tls_preset, http3)
 
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:target, diffable: false)
     # Rebuild the persisted result: a head (success) or an error (failed send)
     # marks a real stored response; both nil → never sent → empty pane.
@@ -356,7 +356,7 @@ class Gori::Tui::RepeaterView
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
       tls_preset, http3)
     @req_hex_edit = nil
-    # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original_lines alone.
+    # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original alone.
     reflect_row_content_length(request)
   end
 
@@ -506,7 +506,7 @@ class Gori::Tui::RepeaterView
   # source flow captured no response (nothing to diff against).
   def seed_original(head : Bytes?, body : Bytes?) : Nil
     return unless head
-    @original_lines = message_lines(head, display_body(head, body))
+    @original = Repeater::MessageDiff::Side.decoded(head, body)
     @diffable = true
     @diff_lines_cache = nil # the baseline changed → drop any memoized diff
   end
@@ -530,7 +530,7 @@ class Gori::Tui::RepeaterView
     @target_field = :url
     @editor.set_text(BLANK_REQUEST)
     @evidence_pipeline_seps = 0 # a draft: every `%%%` in it is the operator's
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:target, diffable: false)
   end
 
@@ -622,7 +622,7 @@ class Gori::Tui::RepeaterView
     @result_stopped = src.@result_stopped
     @result_times = src.@result_times.try(&.dup)
     @prev_result = nil
-    @original_lines = [] of String
+    @original = nil
     @diffable = false
     reset_result_caches
 

@@ -401,7 +401,7 @@ describe "ComparerView row cursor" do
       flow("GET", "/a", body: %({"role":"admin"})))
     b = MemoryBackend.new(100, 20)
     v.render(Screen.new(b), Rect.new(0, 0, 100, 20), true)
-    y = (0...20).find { |i| b.row(i).includes?("\"role\":\"user\"") }.not_nil!
+    y = (0...20).find { |i| b.row(i).includes?("\"role\": \"user\"") }.not_nil!
     row = b.row(y)
     shared = row.index("\"role\"").not_nil! # the run both sides hold
     diff = row.index("user").not_nil!       # the run only A holds
@@ -579,6 +579,50 @@ describe "ComparerView meta readout" do
     v.render(Screen.new(b), Rect.new(0, 0, 34, 12), true)
     b.row(0).should contain("A:")
     b.row(0).should_not contain("31 ms")
+  end
+end
+
+# An API answers in one line of JSON: diffed as it is, the whole body is one changed row.
+describe "Comparer JSON bodies" do
+  json_pair = ->(a : String, b : String) do
+    v = ComparerView.new
+    v.set_pair(flow("GET", "/orders/1", body: a), flow("GET", "/orders/2", body: b))
+    v
+  end
+  drawn = ->(v : ComparerView) do
+    b = MemoryBackend.new(120, 24)
+    v.render(Screen.new(b), Rect.new(0, 0, 120, 24), true)
+    b
+  end
+
+  it "lays out one-line JSON, marks only the members that changed and says so" do
+    v = json_pair.call(%({"id":1,"item":"mug","total":1.0}), %({"id":2,"item":"mug","total":1.0}))
+    copy = v.copy_all
+    copy.should contain(%(~   "id": 1,  →    "id": 2,))
+    copy.should contain(%(    "item": "mug",))
+    copy.should contain(%(    "total": 1.0))
+    b = drawn.call(v)
+    b.contains?("1 changed line · JSON re-indented").should be_true
+    # An unchanged row is drawn from the laid-out lines the rows index, not the captured line.
+    b.contains?(%("item": "mug",)).should be_true
+    b.contains?(%({"id":1)).should be_false
+  end
+
+  it "keeps what a parse would erase: key order, a repeated key, 1 against 1.0" do
+    json_pair.call(%({"a":1,"b":2}), %({"b":2,"a":1})).copy_all.lines.count(&.starts_with?(/[-+~] /)).should be > 0
+    json_pair.call(%({"a":1,"a":2}), %({"a":2})).copy_all.should contain(%("a": 1))
+    json_pair.call(%({"a":1}), %({"a":1.0})).copy_all.should contain(%("a": 1  →    "a": 1.0))
+  end
+
+  it "compares bodies that differ only in whitespace as they are" do
+    v = json_pair.call(%({"a":1}), %({"a": 1}))
+    v.copy_all.should contain(%(~ {"a":1}  →  {"a": 1}))
+    drawn.call(v).contains?("JSON differs only in whitespace").should be_true
+  end
+
+  it "says nothing for a body it did not touch" do
+    drawn.call(json_pair.call("one", "two")).contains?("JSON").should be_false
+    drawn.call(json_pair.call(%({"a":1}), %({"a":1}))).contains?("JSON").should be_false
   end
 end
 

@@ -167,7 +167,7 @@ module Gori::Tui
       @reveal = false             # 'w' shows whitespace/CR/LF as glyphs (response from raw bytes, request via @editor)
       @reveal_lines = nil.as(Array(String)?)
       @reveal_lines_src = Pointer(UInt8).null
-      @original_lines = [] of String
+      @original = nil.as(Repeater::MessageDiff::Side?) # the captured response, the first diff's baseline
       @result = nil.as(Repeater::Result?)
       @prev_result = nil.as(Repeater::Result?) # the previous send's result — the diff baseline
       # Per-result render caches (rebuilt only when @result/@prev_result change, not

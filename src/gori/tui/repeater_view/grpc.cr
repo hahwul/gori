@@ -91,7 +91,7 @@ class Gori::Tui::RepeaterView
     seed_target(detail)
     @editor.set_text(origin_head_text(detail))
     seed_draft_baselines
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:request, diffable: false)
   end
 

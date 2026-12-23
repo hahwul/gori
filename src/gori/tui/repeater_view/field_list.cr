@@ -29,7 +29,7 @@ class Gori::Tui::RepeaterView
     @tls_preset = src.tls_preset
     enter_field_list_mode
     @editor.set_text(list.to_document)
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:request, diffable: false)
   end
 

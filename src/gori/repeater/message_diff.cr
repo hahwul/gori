@@ -82,6 +82,16 @@ module Gori
           end
         end
 
+        # `note` for a row or a footer the TUI draws, where there is no switch to name.
+        def short_note : String?
+          case layout
+          in .raw?             then nil
+          in .reindented?      then "JSON re-indented"
+          in .whitespace_only? then "JSON differs only in whitespace"
+          in .too_long?        then "JSON too long to re-indent"
+          end
+        end
+
         # The same fact as JSON fields, absent when there is nothing to say.
         def emit_layout(j : JSON::Builder, opt_out : String) : Nil
           return unless text = note(opt_out)

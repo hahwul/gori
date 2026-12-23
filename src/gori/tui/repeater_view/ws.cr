@@ -143,7 +143,7 @@ class Gori::Tui::RepeaterView
     @editor.set_text(origin_form_text(detail))
     seed_draft_baselines
     seed_ws_out(out_messages)
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:request, diffable: false)
     @req_pane = :decoded
   end

@@ -1,7 +1,7 @@
 # `gori run compare` — diff two flows' request or response (the CLI counterpart of
 # the TUI's Comparer tab). `Repeater::MessageDiff` builds the lines and the rows. The Comparer
-# shares its line split and LCS diff but not yet its JSON re-indent, so a one-line JSON body is
-# one row there and one row per member here (`--raw-lines` gives the Comparer's lines).
+# builds its own through the same module, so a one-line JSON body is one row per member on both.
+# `--raw-lines` has no counterpart there.
 module Gori
   module CLI
     module Run

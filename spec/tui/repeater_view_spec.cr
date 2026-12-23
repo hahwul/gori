@@ -423,6 +423,31 @@ describe Gori::Tui::RepeaterView do
     backend.contains?("+ TWO").should be_true # current response body added
   end
 
+  it "lays out one-line JSON before the diff, against the previous send and the captured original" do
+    head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice
+    answer = ->(id : Int32) { %({"id":#{id},"item":"mug"}).to_slice }
+    view = RepeaterView.new
+    view.restore("https://api.test", "GET / HTTP/1.1\n\n", false, true)
+    view.seed_original(head, answer.call(1))
+    view.apply(Gori::Repeater::Result.new(head, answer.call(2), nil, 1000_i64))
+    view.toggle_resp_mode # response → diff
+    drawn = -> do
+      backend = MemoryBackend.new(120, 24)
+      view.render(Screen.new(backend), Rect.new(0, 0, 120, 24))
+      backend
+    end
+    backend = drawn.call
+    backend.contains?("— JSON re-indented —").should be_true
+    backend.contains?(%(-   "id": 1,)).should be_true
+    backend.contains?(%(+   "id": 2,)).should be_true
+    backend.contains?(%(-   "item")).should be_false
+
+    view.apply(Gori::Repeater::Result.new(head, answer.call(3), nil, 1000_i64))
+    backend = drawn.call
+    backend.contains?(%(-   "id": 2,)).should be_true
+    backend.contains?(%(+   "id": 3,)).should be_true
+  end
+
   it "keeps the last-open response tab on send (does not auto-jump to diff)" do
     repeater_tmp_store do |store|
       # A History-loaded flow is diffable from the very first send (baseline = the

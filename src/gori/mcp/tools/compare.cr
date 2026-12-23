@@ -9,8 +9,8 @@ module Gori
     class Tools
       # Diff two flows' request or response — the MCP counterpart of the TUI's
       # Comparer tab (src/gori/tui/comparer_view.cr). `Repeater::MessageDiff` builds the lines
-      # and the rows, as for `gori run compare`. The Comparer tab shares its line split, LCS
-      # diff and MAX_LINES cap but does not re-indent JSON yet: `raw_lines` gives its lines.
+      # and the rows, as for `gori run compare`. The Comparer tab goes through the same
+      # module, JSON re-indent included; `raw_lines` has no counterpart there.
       @[Tool("compare_flows", feature: "comparer")]
       private def compare_flows(h) : Result
         id_a = required_id(h, "flow_id_a")

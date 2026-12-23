@@ -1,7 +1,7 @@
 require "../url"
 require "./theme"
 require "../store/models"
-require "../repeater/message_lines"
+require "../repeater/message_diff"
 require "../repeater/exchange_meta"
 
 module Gori::Tui
@@ -113,6 +113,17 @@ module Gori::Tui
         @req_lines ||= Repeater::MessageLines.of(@request_head, @request_body, decode: false)
       else
         @resp_lines ||= Repeater::MessageLines.of(@response_head, @response_body, decode: true, error: @error)
+      end
+    end
+
+    # The requested half as the diff engine takes it: the response's body already decoded, the
+    # request's as it is on the wire. nil for a slot that holds only text.
+    def side(pane : Symbol) : Repeater::MessageDiff::Side?
+      return nil if @text
+      if pane == :request
+        Repeater::MessageDiff::Side.new(@request_head, @request_body)
+      else
+        Repeater::MessageDiff::Side.decoded(@response_head, @response_body, @error)
       end
     end
 
