@@ -43,10 +43,28 @@ describe Gori::Probe::Passive::ExposedConfig do
     end
   end
 
+  # The stock Laravel `.env.example`, and a value read across a line break.
+  it "wants a value on the key's own line before calling a body a .env file" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: private_plain, content_type: "text/plain", body: body))
+      }
+      {"APP_KEY=\nAPP_DEBUG=true\n",
+       "APP_KEY=\r\nAPP_DEBUG=true\r\n",
+       "APP_KEY=\nREDIS_PASSWORD=null\nMAIL_PASSWORD=null\n",
+       "DB_PASSWORD=\"\"\nMAIL_PASSWORD='' # none\n",
+       "DB_PASSWORD= # set me\n",
+       "MAIL_PASSWORD=null"}.each { |body| codes.call(body).should_not contain("exposed_config"), body }
+      {"APP_KEY=base64:c2VjcmV0\n", "DB_PASSWORD = \"hunter2\"\n", "DB_PASSWORD=nullable-1\n",
+       "APP_KEY=\nDB_PASSWORD=hunter2"}.each { |body| codes.call(body).should contain("exposed_config"), body }
+    end
+  end
+
   it "flags phpinfo(), .htpasswd, wp-config credentials, and actuator env" do
     with_store do |store|
       [
         {"<html><head><title>phpinfo()</title></head><body>PHP Version 8.2.1</body></html>", "text/html", "phpinfo() output"},
+        {"<html><head><title>PHP 8.2.12 - phpinfo()</title></head><body></body></html>", "text/html", "phpinfo() output"},
         {"admin:$apr1$abcd1234$0123456789abcdefghijkl\n", "text/plain", ".htpasswd credentials"},
         {"<?php define('DB_PASSWORD', 'p4ssw0rd'); ?>", "text/plain", "wp-config.php credentials"},
         {"{\"activeProfiles\":[\"prod\"],\"propertySources\":[{\"name\":\"systemEnvironment\"}]}",
@@ -64,6 +82,7 @@ describe Gori::Probe::Passive::ExposedConfig do
   it "does not flag documentation that merely names these artifacts" do
     with_store do |store|
       [
+        "<title>phpinfo() - Manual</title>",
         "Run phpinfo() to inspect your build; see the phpinfo() docs for details.",
         "Edit the [core] section of your repository configuration to set autocrlf.",
         "Generate a .htpasswd with htpasswd -c, then point AuthUserFile at it.",
@@ -243,11 +262,28 @@ describe Gori::Probe::Passive::DebugModeExposed do
   # is: a case-sensitive gate silently drops uppercased markup and loses a High RCE finding.
   it "flags a Rails web-console page whose markup is uppercased" do
     with_store do |store|
-      body = %(<HTML><BODY><DIV ID="CONSOLE-9F2A"></DIV></BODY></HTML>)
+      body = %(<HTML><BODY><DIV ID="CONSOLE" DATA-MOUNT-POINT='/__WEB_CONSOLE' DATA-SESSION-ID='9F2A'></DIV></BODY></HTML>)
       hit = probe_analyze(store, resp_head: "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n\r\n",
         status: 500, body: body).find(&.code.==("debug_mode_exposed")).not_nil!
       hit.severity.should eq(Gori::Store::Severity::High)
       hit.evidence.not_nil!.should eq("Rails web-console")
+    end
+  end
+
+  # The template the gem ships (web_console/templates/_markup.html.erb).
+  it "flags the web-console mount tag as the gem renders it, not any id that starts with console-" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: body))
+      }
+      codes.call(%(<div id="console"\n  data-mount-point='/__web_console'\n  data-session-id='9f2a'\n  data-prompt-label='>> '>\n</div>))
+        .should contain("debug_mode_exposed")
+      [
+        %(<li id="console-tab">Console</li><div id="console-output"></div>),
+        %(<div id="console"></div><div id="app" data-mount-point="/x"></div>),
+      ].each do |body|
+        codes.call(body).should_not contain("debug_mode_exposed")
+      end
     end
   end
 
@@ -269,6 +305,19 @@ describe Gori::Probe::Passive::DebugModeExposed do
     end
   end
 
+  # What a forum post or a bug report quotes is the text, not the page's markup.
+  it "wants the framework's own markup around a Django or Rails marker" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: body))
+      }
+      codes.call("<pre>Django Version: 4.2.1\nTraceback (most recent call last):</pre>").should_not contain("debug_mode_exposed")
+      codes.call("<p>I get Extracted source (around line #4): after the upgrade</p>").should_not contain("debug_mode_exposed")
+      codes.call(%(<tr><th scope="row">Django Version:</th><td>5.2</td></tr>)).should contain("debug_mode_exposed")
+      codes.call(%(<div class="info">Extracted source (around line <strong>#4</strong>):</div>)).should contain("debug_mode_exposed")
+    end
+  end
+
   it "flags an ASP.NET DETAILED error but not the safe remote page that hides them" do
     with_store do |store|
       detailed = "<html><body><h2>Server Error in '/' Application.</h2>Stack Trace: at App.Foo()</body></html>"
@@ -286,6 +335,9 @@ describe Gori::Probe::Passive::DebugModeExposed do
     with_store do |store|
       prose = "<html><body>We build on the Werkzeug library and the Django framework.</body></html>"
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: prose))
+        .should_not contain("debug_mode_exposed")
+      docs = "<html><head><title>Debugging - Werkzeug</title></head><body>The Werkzeug Debugger can be enabled.</body></html>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: docs))
         .should_not contain("debug_mode_exposed")
       # A JSON API body carrying the same string is not a rendered debug page.
       json = %({"note":"Django Version: 4.2 required"})

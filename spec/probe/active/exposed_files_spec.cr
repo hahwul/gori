@@ -56,6 +56,24 @@ describe A::ExposedFiles do
     end
   end
 
+  it "confirms a .env by its structure when no well-known key is in it" do
+    with_store do |store|
+      {"# app\nNODE_ENV=production\nexport SENDGRID_TOKEN='abc123'\n" => true,
+       "PORT=3000\nMONGO_URI=mongodb://db/app\n"                      => true,
+       "PORT=3000\nDEBUG=false\n"                                     => false,
+       "API_TOKEN=\nMAIL_SECRET=null\nPORT=1\n"                       => false,
+       "API_TOKEN=abc123\n"                                           => false,
+       "PORT=3000\nAPI_TOKEN=abc123\nThis page was not found.\n"      => false,
+       %({"API_TOKEN": "a=b",\n"x": "y=z"}\n)                         => false,
+      }.each do |body, hit|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          path_of(req) == "/.env" ? {"200 OK", "Content-Type: application/octet-stream\r\n", body} : {"404 Not Found", "", "no"}
+        })
+        probe_run_only(ID, page_flow(store), origin).map(&.evidence).should eq(hit ? [".env file"] : [] of String), body
+      end
+    end
+  end
+
   it "drops every hit on an origin whose random-path control already carries a signature" do
     with_store do |store|
       everywhere = ProbeSimOrigin.new(->(req : String) {

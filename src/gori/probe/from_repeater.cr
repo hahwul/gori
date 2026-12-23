@@ -28,6 +28,12 @@ module Gori
       detail.websocket? || detail.row.status == 101
     end
 
+    # The same question of the row alone, for a caller deciding whether to load the detail: true
+    # for every flow the other overload says yes to, and for an ordinary CONNECT besides.
+    def self.ws_transcript_possible?(row : Store::FlowRow) : Bool
+      row.status == 101 || row.method == "CONNECT"
+    end
+
     # Project a Repeater WebSocket send's captured frames onto the `Store::WsMessage` rows the
     # passive WS rule reads, so a socket driven from a Repeater tab is scanned exactly as one
     # the proxy captured. Ids are unused by the rule (nothing reads them back), so they are 0.

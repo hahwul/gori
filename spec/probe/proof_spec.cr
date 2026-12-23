@@ -115,6 +115,13 @@ describe Gori::Probe::Proof do
         Active.with_proof(dets, plan, results, denied)[0].proof.not_nil!.request.should eq(plan.followups[0])
       end
 
+      # Its first request is the control that was still refused.
+      limited = probe_capture_flow(store, "HTTP/1.1 429 X\r\n\r\n", target: "/otp", status: 429)
+      rate = Active::RateLimitBypass.new
+      plan = rate.plan(limited, opts).not_nil!
+      results = [429, 200, 429, 200].map { |status| reply.call(status, "") }
+      rate.detections_all(plan, results, limited).map(&.leg).should eq([1])
+
       rule = Active::InsecureHttpMethods.new
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/")
       plan = rule.plan(flow).not_nil!

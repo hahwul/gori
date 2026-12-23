@@ -12,20 +12,28 @@ module Gori
       # scraping, brute force). Passive analysis cannot tell a header-keyed limiter apart from any
       # other 429: re-sending the SAME request with a spoofed IP surfaces the header-controllable case.
       #
-      # For one in-scope flow whose captured response was 429, it sends TWO requests:
-      #   probe   = the same request + the client-IP spoofing header set (ForbiddenBypass's set)
-      #   control = the same request, UNCHANGED
-      # and flags a Medium bypass only when the probe was SERVED (2xx/3xx) AND the control is still
-      # 429. The control — sent AFTER the probe — is what makes the finding attributable: judging
-      # the probe against the captured 429 alone could not tell "the header reset the bucket" from
-      # "the window simply elapsed between capture and probe". If the limit cleared on its own, the
-      # control answers non-429 too and the finding is suppressed.
+      # For one in-scope flow whose captured response was 429, it sends up to five requests:
+      #   control  the same request, UNCHANGED
+      #   probe    the same request + the client-IP spoofing header set (ForbiddenBypass's set)
+      #   control  again
+      #   probe    again with the same claimed IP, and if that is limited, with a fresh one
+      # and flags a Medium bypass only when both controls are 429 and both probes were SERVED
+      # (2xx/3xx). The controls make the finding attributable: a window that elapsed since the
+      # capture serves the first one, and the rule stops there.
       #
-      # Still Medium: two adjacent requests cannot rule out a limiter whose window happened to roll
-      # over between them, so this is a lead to confirm — just no longer one that fires on ordinary
-      # window expiry. Gated to safe methods (GET/HEAD) so an automatic probe never mutates state.
-      # The IP-header list is ForbiddenBypass's (one source of truth for "spoofable client-IP
-      # headers"); the two rules differ only in trigger status and success condition.
+      # The first control goes out BEFORE the probe, and one served probe is not enough, because of
+      # the ordinary limiter that admits one request per interval (nginx `limit_req` with no
+      # `burst`) and ignores the header. Whatever is sent first takes the free slot, and what
+      # follows is limited: a probe-then-control pair read that as a bypass every time. The second
+      # probe asks twice because the two real cases answer differently: a limiter that EXEMPTS
+      # loopback serves the same IP again, one that BUCKETS by the claimed IP may already have
+      # spent that bucket and serves only a new one.
+      #
+      # Still Medium: a limiter that refills between adjacent requests twice in a row looks the
+      # same, so this is a lead to confirm. Gated to safe methods (GET/HEAD) so an automatic probe
+      # never mutates state. The IP-header list is ForbiddenBypass's (one source of truth for
+      # "spoofable client-IP headers"); the two rules differ only in trigger status and success
+      # condition.
       class RateLimitBypass < Rule
         def info : RuleInfo
           RuleInfo.new("ratelimit_bypass", "Rate-limit bypass (spoofed client IP)",
@@ -33,9 +41,13 @@ module Gori
             Category::ACTIVE)
         end
 
-        # probe (spoofed headers) + control (the request UNCHANGED).
+        # A second claimed IP, for a bucket the first probe has not touched.
+        FRESH_VALUE = "127.0.0.2"
+
+        # control, probe, control, probe again, probe from a fresh IP. A limit that cleared stops at
+        # the first; one that ignores the headers stops at the second.
         def requests_per_flow : Range(Int32, Int32)
-          2..2
+          1..5
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -51,35 +63,51 @@ module Gori
           return nil if req.malformed?
           return nil unless method_allowed?(req.method.upcase, opts)
           return nil unless detail.row.status == 429
-          request = rebuild_with_headers(detail.request_head, detail.request_body,
-            *ForbiddenBypass.bypass_edit(opts.aggressive, insert: true))
+          probe, fresh = {ForbiddenBypass::BYPASS_VALUE, FRESH_VALUE}.map do |value|
+            rebuild_with_headers(detail.request_head, detail.request_body,
+              *ForbiddenBypass.bypass_edit(opts.aggressive, insert: true, value: value))
+          end
           # CONTROL — the same rebuild without the forged values, so the two legs differ in exactly
           # one thing.
           control = rebuild_with_headers(detail.request_head, detail.request_body,
             *ForbiddenBypass.bypass_edit(opts.aggressive, insert: false))
-          Plan.new(request, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive), [control])
+          Plan.new(control, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive),
+            [probe, control, probe, fresh])
         end
 
-        # results = [probe, control]. Flag only when the spoofed request was SERVED (2xx/3xx) AND
-        # the control — the same request without the headers, sent right after — is still 429.
+        # As soon as the last answer rules a bypass out, or the second probe has proved it.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          last = results.last? || return true
+          case results.size
+          when 1, 3 then !limited?(last)
+          when 2    then !served?(last)
+          else           served?(last)
+          end
+        end
+
+        # results = [control, probe, control, probe again, fresh probe].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          probe = results[0]?
-          return [] of Detection unless probe && probe.ok?
-          status = probe_status(probe)
-          # A served response is any non-429 success/redirect. Another 4xx/5xx is ambiguous (the
-          # limiter may have changed its answer, not been bypassed) and is intentionally not flagged.
-          return [] of Detection unless (200..399).includes?(status)
-          control = results[1]?
+          return [] of Detection if results.size < 4
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status.
-          return [] of Detection unless control && control.ok?
-          # The control was served too ⇒ the window simply elapsed; the headers proved nothing.
-          return [] of Detection unless probe_status(control) == 429
+          return [] of Detection unless limited?(results[0]) && limited?(results[2])
+          return [] of Detection unless served?(results[1]) && results[3..].any? { |r| served?(r) }
+          status = probe_status(results[1])
           [Detection.new("ratelimit_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible rate-limit bypass via spoofed client-IP header", Store::Severity::Medium,
             "429 → #{status} with X-Forwarded-For=#{ForbiddenBypass::BYPASS_VALUE}; control without the headers still 429"[0, 120],
-            detail.row.id)]
+            detail.row.id, leg: 1)]
         rescue
           [] of Detection
+        end
+
+        # A served response is any success/redirect. Another 4xx/5xx is ambiguous (the limiter may
+        # have changed its answer, not been bypassed) and is intentionally not flagged.
+        private def served?(result : Repeater::Result) : Bool
+          result.ok? && (200..399).includes?(probe_status(result))
+        end
+
+        private def limited?(result : Repeater::Result) : Bool
+          result.ok? && probe_status(result) == 429
         end
 
         # Single-response fallback: the control leg makes this rule's finding attributable, so one

@@ -2,6 +2,7 @@ require "./types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/body"
 require "../../repeater/h2_engine"
+require "../../repeater/conn_pool"
 
 module Gori
   module Probe
@@ -208,8 +209,8 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           t_base = stable_baseline(results) || return [] of Detection
           # Per-family differential confirms (h1 only; absent/empty pipeline ⇒ false everywhere).
-          clte_confirmed = differential_confirmed?(results, DIFF_SMUGGLE_IDX, DIFF_BENIGN_IDX)
-          cl0_confirmed = differential_confirmed?(results, CL0_SMUGGLE_IDX, CL0_BENIGN_IDX)
+          clte_poison = differential_poison(results, DIFF_SMUGGLE_IDX, DIFF_BENIGN_IDX)
+          cl0_poison = differential_poison(results, CL0_SMUGGLE_IDX, CL0_BENIGN_IDX)
           # The Expect leads' EXACT control answered fast — so a hang is attributable to the Expect
           # header, not to a target slow on a body-bearing POST. False ⇒ both Expect variants decline.
           control_ok = expect_control_fast?(results, t_base)
@@ -223,18 +224,17 @@ module Gori
             # The Expect (0.CL-by-Expect) leads are a DIFFERENT class from the CL.TE differential, so
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
-            confirmed = clte_confirmed && !expect_variant?(code)
-            out << detection(detail, code, label, combo, t_base, confirmed,
-              leg: proof_leg(confirmed, i))
+            poison = expect_variant?(code) ? nil : clte_poison
+            out << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
           end
           # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison (Critical).
-          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, true, timing: false,
-            leg: CL0_SMUGGLE_IDX) if cl0_confirmed
+          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
+            leg: CL0_SMUGGLE_IDX) if cl0_poison
           # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
           # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
-          if clte_confirmed && out.none? { |d| d.code == H1_VARIANTS[0][0] }
+          if clte_poison && out.none? { |d| d.code == H1_VARIANTS[0][0] }
             c, l, combo = H1_VARIANTS[0]
-            out << detection(detail, c, l, combo, t_base, true, leg: DIFF_SMUGGLE_IDX)
+            out << detection(detail, c, l, combo, t_base, clte_poison, timing: false, leg: DIFF_SMUGGLE_IDX)
           end
           out
         rescue
@@ -375,60 +375,66 @@ module Gori
           ctl.ok? && !ctl.incomplete? && !hung?(ctl, t_base)
         end
 
-        # The differential leg confirmed a poison: the COMPLETE smuggle got its own complete
-        # response (so the socket was NOT retired and the benign follow-up really rode behind it),
-        # AND that benign follow-up came back ANOMALOUS — errored/incomplete after a live smuggle,
-        # a malformed/ambiguous head a lenient recipient would reframe, or a body reflecting our
-        # own smuggled canary path. Absent/empty pipeline (timing-only) ⇒ false.
-        private def differential_confirmed?(results : Array(Repeater::Result),
-                                            smuggle_idx : Int32, benign_idx : Int32) : Bool
+        # What the differential leg observed when it confirmed a poison, else nil: the COMPLETE
+        # smuggle got its own complete response on a connection the origin kept open (so the benign
+        # follow-up really rode behind it), AND that follow-up came back ANOMALOUS — silent, cut
+        # short, a malformed/ambiguous head a lenient recipient would reframe, or a body reflecting
+        # our own smuggled canary path. Absent/empty pipeline (timing-only) ⇒ nil.
+        private def differential_poison(results : Array(Repeater::Result),
+                                        smuggle_idx : Int32, benign_idx : Int32) : String?
           smuggle = results[smuggle_idx]?
           benign = results[benign_idx]?
-          return false unless smuggle && benign
+          return nil unless smuggle && benign
           # A leg whose head ended on a bare-LF blank line was framed off gori's LENIENT reading,
           # so an odd benign response behind it may be gori's own misframe rather than the
           # back-end's — inconclusive, never a Critical.
-          return false if smuggle.lf_framed? || benign.lf_framed?
-          # Socket must have survived the smuggle — otherwise `benign` is a "skipped" Result and its
-          # error says nothing about a poison.
-          return false unless smuggle.ok? && !smuggle.incomplete?
-          benign_anomalous?(benign)
+          return nil if smuggle.lf_framed? || benign.lf_framed?
+          # The connection must have survived the smuggle, or `benign` says nothing about a poison.
+          # `send_pipeline` keeps writing after a `Connection: close`, and closing is what RFC 9112
+          # §6.1 asks of a server that was sent both framings: a 400 and a dead socket is the
+          # CORRECT answer, and the follow-up then fails on every such server.
+          return nil unless Repeater::ConnPool.reusable_response?(smuggle, "POST")
+          benign_anomaly(benign)
         rescue
-          false
+          nil
         end
 
-        # The benign follow-up's half of `differential_confirmed?`: it came back errored or
-        # incomplete, with a malformed or ambiguous head, or reflecting the smuggled canary.
-        private def benign_anomalous?(benign : Repeater::Result) : Bool
-          return true if benign.error || benign.incomplete?
+        # The benign follow-up's half of `differential_poison`, as the evidence words. A follow-up
+        # that failed WITHOUT a byte of response is a closed connection (a server may drop one
+        # without announcing it), so only silence on an open one, the timeout, counts there.
+        private def benign_anomaly(benign : Repeater::Result) : String?
+          return "follow-up got no answer" if benign.timed_out?
           head = benign.head
-          return false if head.empty?
+          return nil if head.empty?
+          return "follow-up was cut short" if benign.error || benign.incomplete?
           resp = Proxy::Codec::Http1.parse_response_head(head)
-          return true if resp.malformed?
-          return true if Proxy::Codec::Http1.framing_ambiguous?(head, resp.headers)
+          return "follow-up head was malformed" if resp.malformed?
+          return "follow-up framing was ambiguous" if Proxy::Codec::Http1.framing_ambiguous?(head, resp.headers)
           # The benign GET was for `/`; our smuggled canary path surfacing in ITS response means the
           # back-end served the smuggled request instead — the clearest possible confirmation.
           if body = benign.body
-            return String.new(body).includes?("gori-smuggle-")
+            return "smuggled canary surfaced on the follow-up" if String.new(body).includes?("gori-smuggle-")
           end
-          false
+          nil
         end
 
+        # `poison` is what the differential leg saw (nil ⇒ a timing lead only); `timing` whether both
+        # probes hung. The evidence states only what this scan observed.
         private def detection(detail : Store::FlowDetail, code : String, label : String, combo : String,
-                              t_base : Int64, confirmed : Bool, timing : Bool = true,
+                              t_base : Int64, poison : String?, timing : Bool = true,
                               *, leg : Int32) : Detection
           base_ms = (t_base / 1000).to_i
           ev = if timing
                  e = "#{label}: #{combo}; baseline #{base_ms}ms → probe hung >#{DELAY_THRESHOLD // 1_000_000}s, 2/2"
-                 e += "; differential confirmed" if confirmed
+                 e += "; differential confirmed" if poison
                  e
                else
-                 # CL.0: no timing probe — the finding IS the confirmed poison.
-                 "#{label}: #{combo}; differential confirmed — smuggled canary surfaced on the follow-up"
+                 # No timing signal — the finding IS the confirmed poison.
+                 "#{label}: #{combo}; differential confirmed — #{poison}"
                end
           Detection.new(code, Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible HTTP request smuggling / desync (#{label})",
-            confirmed ? Store::Severity::Critical : Store::Severity::High,
+            poison ? Store::Severity::Critical : Store::Severity::High,
             ev[0, 120], detail.row.id, leg: leg)
         end
 

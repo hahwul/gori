@@ -2,7 +2,7 @@ require "./types"
 require "./insertion_points"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
-require "../../discover/fingerprint"
+require "./differential"
 
 module Gori
   module Probe
@@ -19,21 +19,13 @@ module Gori
       # / "not found"). The tell is that differential BETWEEN the two probe legs — not probe-vs-
       # baseline, which `error_based_sqli` already covers and which a blind injection never trips.
       #
-      # The "same page modulo dynamic tokens" question is answered with the 64-bit content SimHash
-      # from `discover/fingerprint.cr` — the same tool (and the same `simhash_distance` default of 3)
-      # the crawler uses to decide "is this body the soft-404 baseline again?". It ignores pure-
-      # numeric / long-hex / uuid tokens, so a timestamp or CSRF field jittering between requests
-      # does not move the hash. Two responses are treated as the SAME iff their HTTP status matches
-      # AND their SimHashes are within `SIMHASH_DISTANCE` hamming.
+      # "The same page" is `Differential`'s question: a SimHash within the crawler's radius, which
+      # tolerates a page that varies a little and sees "full vs empty", or an equal `Fuzz::Shape`
+      # when both baselines had one, which sees a single missing row on a page of any size. The
+      # payload's own echo (raw, HTML-escaped, percent-encoded or JSON-escaped) is taken out of the
+      # body before the second one, so a results page that prints the search term still compares.
       #
-      # That distance is also the rule's RECALL boundary, on purpose: it detects the "full vs empty /
-      # not-found" shape a blind boolean break usually produces. An injection whose FALSE leg drops
-      # only a row or two from a large listing can stay within `SIMHASH_DISTANCE` of the baseline and
-      # read as "same" — a missed detection, the safe direction. Tightening the radius to catch it
-      # would start reporting ordinary content jitter as an oracle, so the boundary stays where the
-      # crawler's calibration put it.
-      #
-      # Two false-positive guards stack (the shape `backslash_powered` uses):
+      # Four false-positive guards stack (the first two in the shape `backslash_powered` uses):
       #   * a SECOND identical baseline (results[1]) proves the endpoint answers the same request
       #     the same way twice. A self-varying page (an A/B split, a rotating backend, a rate
       #     limiter) whose two baselines already disagree cannot support a difference test, so the
@@ -48,9 +40,10 @@ module Gori
       #     502 stay signals: a handler that crashes on an empty result is a 502 behind API Gateway,
       #     an ALB or nginx in front of a dying worker.
       #
-      # Known false positive: a page that rotates between variants can hand both baselines and
-      # the TRUE leg one variant and the FALSE leg the other. Only re-sending the FALSE leg would
-      # tell the two apart, and that request does not fit the 8-request default budget.
+      #   * a candidate is asked again with other literals (`'3'='3` / `'3'='4`) and must answer the
+      #     same way. A page that rotates between variants can hand the FALSE leg alone the odd one
+      #     once, and a search engine can rank on the literal `2`. Those requests are sent only on
+      #     a candidate (`stop_after?`), so an ordinary parameter still costs one pair.
       #
       # A confirmed blind injection is a stronger, more directly exploitable result than a single
       # error echo, so this reports Critical — outranking `error_based_sqli`'s High. Insertion
@@ -60,16 +53,11 @@ module Gori
       class BooleanBlindSqli < Rule
         # Probe at most this many params per flow (enumeration order, across all locations). The
         # default keeps the automatic scan light-touch and — with the single default breakout —
-        # bounds a probed flow at 2 baselines + 2 legs × 3 params = 8 requests, the same ceiling
-        # the other default-ON differential rules hold to. AGGRESSIVE raises both the cap and the
-        # breakout set (below).
+        # bounds a flow without a candidate at 2 baselines + 2 legs × 3 params = 8 requests, the
+        # same ceiling the other default-ON differential rules hold to. AGGRESSIVE raises both the
+        # cap and the breakout set (below).
         MAX_PROBE_PARAMS            =  3
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
-
-        # Hamming radius under which two SimHashes are "the same body". The crawler's default
-        # (`Discover::Options#simhash_distance`), reused so the two calibrations agree on what a
-        # dynamic-token-insensitive "same page" means.
-        SIMHASH_DISTANCE = 3
 
         # Statuses a limiter or an overloaded gateway answers with.
         TRANSIENT_STATUSES = {408, 429, 503, 504}
@@ -82,7 +70,15 @@ module Gori
         # differ ONLY in the trailing digit (`1` vs `2`), so a reflected pair moves the body by a
         # single token in BOTH legs — which the TRUE-leg-matches-baseline guard rejects before the
         # legs are ever compared to each other.
-        record Breakout, label : String, truthy : String, falsy : String
+        # `confirm_*` ask the same question with other literals. `echo` matches the decoded
+        # payload in any of the four, as a page may print it.
+        record Breakout, label : String, truthy : String, falsy : String,
+          confirm_truthy : String, confirm_falsy : String, echo : Regex
+
+        # The spellings a page prints one payload byte in.
+        private QUOTE = %q((?:'|&#0?39;|&#x27;|&apos;|%27|\\u0027))
+        private GAP   = %q((?: |\+|%20|&nbsp;))
+        private EQUAL = %q((?:=|%3D|&#x3D;|\\u003d))
 
         # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Chosen as the sole default
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
@@ -92,14 +88,30 @@ module Gori
         # param declines — no false positive, just no coverage, which AGGRESSIVE's numeric breakout
         # fills.
         STRING_CTX = Breakout.new("string",
-          "%27%20AND%20%271%27%3D%271",         # ' AND '1'='1
-          "%27%20AND%20%271%27%3D%272"        ) # ' AND '1'='2
+          "%27%20AND%20%271%27%3D%271", # ' AND '1'='1
+          "%27%20AND%20%271%27%3D%272", # ' AND '1'='2
+          "%27%20AND%20%273%27%3D%273", # ' AND '3'='3
+          "%27%20AND%20%273%27%3D%274", # ' AND '3'='4
+          /#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13]#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i        )
 
-        # NUMERIC context: ` AND 1=1` / ` AND 1=2`. AGGRESSIVE-only (it doubles a flow's request
-        # count), for `id=42`-style numeric parameters where the string breakout above cannot land.
+        # LIKE '%…%' context: `%' AND '1%'='1` / `%' AND '1%'='2`. The usual shape of a search box,
+        # where STRING_CTX cannot land: the `%'` the query itself appends closes the last literal,
+        # so `'1'='1%'` is false and its TRUE leg returns nothing. AGGRESSIVE-only, for its cost.
+        LIKE_CTX = Breakout.new("like",
+          "%25%27%20AND%20%271%25%27%3D%271", # %' AND '1%'='1
+          "%25%27%20AND%20%271%25%27%3D%272", # %' AND '1%'='2
+          "%25%27%20AND%20%273%25%27%3D%273", # %' AND '3%'='3
+          "%25%27%20AND%20%273%25%27%3D%274", # %' AND '3%'='4
+          /(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i        )
+
+        # NUMERIC context: ` AND 1=1` / ` AND 1=2`. AGGRESSIVE-only (each breakout adds a pair per
+        # parameter), for `id=42`-style numeric parameters where the string breakout above cannot land.
         NUMERIC_CTX = Breakout.new("numeric",
-          "%20AND%201%3D1",         #  AND 1=1
-          "%20AND%201%3D2"        ) #  AND 1=2
+          "%20AND%201%3D1", #  AND 1=1
+          "%20AND%201%3D2", #  AND 1=2
+          "%20AND%203%3D3", #  AND 3=3
+          "%20AND%203%3D4", #  AND 3=4
+          /#{GAP}AND#{GAP}[13]#{EQUAL}[1-4]/i        )
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
@@ -109,11 +121,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a (false, true) pair per param per breakout. Default (one breakout, ≤3
-        # params) → 4..8; AGGRESSIVE sends more (two breakouts, ≤10 params) but the sub-tab
-        # annotation reports the default posture, like the sibling rules.
+        # 2 baselines + a (false, true) pair per param per breakout, and as much again to confirm a
+        # candidate. Default (one breakout, ≤3 params) → 4..8, up to 14 with a candidate; AGGRESSIVE
+        # sends more (three breakouts, ≤10 params) but the sub-tab annotation reports the default
+        # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2 + 2..(2 + 2 * MAX_PROBE_PARAMS)
+          2 + 2..(2 + 4 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -134,35 +147,53 @@ module Gori
           # results[0] = baseline; results[1] = a second identical baseline (the stability guard).
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
           followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          params = [] of Param
-          slots.each do |slot|
-            # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY so
-            # detections_all can read a param's legs as a run without knowing which breakout set
-            # was used (it derives the per-param leg count from the plan; see `legs_per_param`).
-            # FALSE goes first: a rate limiter or WAF that trips mid-sequence can then only make
-            # the LATER leg (TRUE) diverge, which declines, instead of forging the oracle.
-            breakouts.each do |b|
-              followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: b.falsy)}])
-              followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: b.truthy)}])
+          # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY so
+          # detections_all can read a param's legs as a run without knowing which breakout set
+          # was used (it derives the per-param leg count from the plan; see `layout`).
+          # FALSE goes first: a rate limiter or WAF that trips mid-sequence can then only make
+          # the LATER leg (TRUE) diverge, which declines, instead of forging the oracle.
+          # The confirming pairs follow all of them, in the same order.
+          {false, true}.each do |confirm|
+            slots.each do |slot|
+              breakouts.each do |b|
+                {confirm ? b.confirm_falsy : b.falsy, confirm ? b.confirm_truthy : b.truthy}.each do |suffix|
+                  followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix)}])
+                end
+              end
             end
-            params << Param.new(slot.loc.label, slot.name, slot.raw_value)
           end
+          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = key_string(detail, s.method, s.path, slots, opts)
           Plan.new(baseline, params, key, followups)
         end
 
+        # After the baselines when they disagree, after the first pairs when none is a candidate,
+        # and between two confirming pairs once no candidate is left to confirm.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false if results.size < 2
+          return baseline(results).nil? if results.size == 2
+          per = layout(plan) || return true
+          pairs = plan.params.size * per
+          sent = results.size - 2
+          return false if sent < 2 * pairs || sent.odd?
+          base = baseline(results) || return true
+          (sent // 2 - pairs...pairs).none? { |i| oracle?(results, i, per, base) }
+        end
+
         # results[0], results[1] are the two baselines; a param's legs follow contiguously as
-        # (false, true) pairs — one pair per breakout. Fire a param when ANY of its breakouts shows
-        # TRUE≈baseline AND FALSE≉baseline. One grouped Critical Detection per host.
+        # (false, true) pairs, one pair per breakout, then the confirming pairs in the same order.
+        # Fire a param when ANY of its breakouts shows TRUE≈baseline AND FALSE≉baseline both times.
+        # One grouped Critical Detection per host.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base = stable_baseline(results) || return [] of Detection
-          per = legs_per_param(plan) || return [] of Detection
+          base = baseline(results) || return [] of Detection
+          per = layout(plan) || return [] of Detection
+          pairs = plan.params.size * per
           hits = [] of String
           leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            at = oracle_leg(results, 2 + i * per, per, base) || next
+            at = (i * per...(i + 1) * per).find { |k| oracle?(results, k, per, base) && oracle?(results, pairs + k, per, base) } || next
             hits << "param `#{param.name}`"
-            leg ||= at
+            leg ||= 2 + 2 * at # the false leg of that pair
           end
           return [] of Detection if hits.empty?
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -179,59 +210,46 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # The index of the FALSE leg that shows the boolean oracle for the param whose (false, true)
-        # pairs occupy `results[start, per]`, in ANY of its breakouts, or nil: a leg pair where TRUE matches the baseline `base`
-        # and FALSE does not. A failed/truncated leg makes that breakout's comparison unreliable, so
-        # it is skipped, not read.
-        private def oracle_leg(results : Array(Repeater::Result), start : Int32, per : Int32,
-                               base : {Int32, UInt64}) : Int32?
-          j = 0
-          while j < per
-            falsy = results[start + j]?
-            truthy = results[start + j + 1]?
-            j += 2
-            next unless truthy && falsy && Evidence.complete?(truthy) && Evidence.complete?(falsy)
-            next if TRANSIENT_STATUSES.includes?(probe_status(falsy))
-            return start + j - 2 if same?(fingerprint(truthy), base) && !same?(fingerprint(falsy), base)
-          end
-          nil
+        # Breakouts per param: half its legs are pairs, and half of those are the confirming ones.
+        private def layout(plan : Plan) : Int32?
+          legs = legs_per_param(plan) || return nil
+          legs.divisible_by?(4) ? legs // 4 : nil
         end
 
-        # The baseline fingerprint, but only when the endpoint reproduced it on a SECOND identical
-        # request (results[0] and results[1]). nil to DECLINE the whole flow: a missing/failed/
-        # truncated baseline, or two baselines that disagree — a self-varying page where every
-        # boolean differential below would be a coin flip.
-        private def stable_baseline(results : Array(Repeater::Result)) : {Int32, UInt64}?
-          base1 = results[0]?
-          base2 = results[1]?
-          return nil unless base1 && base2 && Evidence.complete?(base1) && Evidence.complete?(base2)
-          fp1 = fingerprint(base1)
-          same?(fp1, fingerprint(base2)) ? fp1 : nil
+        # Whether pair `index` (counted from the first one after the baselines) shows the boolean
+        # oracle. A failed/truncated leg makes the comparison unreliable, so it is no oracle.
+        private def oracle?(results : Array(Repeater::Result), index : Int32, per : Int32,
+                            base : Differential::Baseline) : Bool
+          falsy = results[2 + index * 2]?
+          truthy = results[3 + index * 2]?
+          return false unless truthy && falsy && Evidence.complete?(truthy) && Evidence.complete?(falsy)
+          return false if TRANSIENT_STATUSES.includes?(probe_status(falsy))
+          echo = BREAKOUTS[index % per].echo
+          base.oracle?(page(truthy, echo), page(falsy, echo))
         end
 
-        # {HTTP status, 64-bit content SimHash} of a response. The SimHash is over the DECODED,
-        # capped body; `Fingerprint.simhash` is byte-level and skips dynamic tokens, so no scrub is
-        # needed and a jittering id/timestamp does not move it.
-        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result), skip_mixed_tokens: false)}
+        # nil to DECLINE the whole flow: a missing/failed/truncated baseline, or two baselines that
+        # disagree, where every boolean differential below would be a coin flip.
+        private def baseline(results : Array(Repeater::Result)) : Differential::Baseline?
+          a, b = results[0]?, results[1]?
+          return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
+          Differential.baseline(page(a), page(b))
         end
 
-        # Two responses are "the same page" iff their status matches and their SimHashes are within
-        # SIMHASH_DISTANCE hamming.
-        private def same?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
-          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
+        private def page(result : Repeater::Result, echo : Regex? = nil) : Differential::Page
+          body = decoded_body(result.head, result.body) || Bytes.empty
+          text = Utf8.text(body)
+          text = text.gsub(echo, "") if echo
+          Differential.page(probe_status(result), body, text.to_slice)
         end
 
-        # Decode + cap the response body to the bytes the SimHash reads, unscrubbed — SimHash is
-        # byte-level (reads only ASCII alnum), so it needs the raw bytes `Rule#decoded_body` returns.
-        private def decoded_body(result : Repeater::Result) : Bytes
-          decoded_body(result.head, result.body) || Bytes.empty
-        end
+        # The breakout set for this scan: the string-context pair by default, plus the numeric and
+        # LIKE ones under AGGRESSIVE. A default scan's is a prefix of BREAKOUTS, so a pair's place
+        # in its param's run names its breakout.
+        BREAKOUTS = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
 
-        # The breakout set for this scan: the string-context pair by default, plus the numeric one
-        # under AGGRESSIVE (which the higher param cap and doubled leg count are already gated by).
         private def breakouts(opts : Options) : Array(Breakout)
-          opts.aggressive ? [STRING_CTX, NUMERIC_CTX] : [STRING_CTX]
+          opts.aggressive ? BREAKOUTS : BREAKOUTS.first(1)
         end
 
         # Suffix with |aggr under aggressive opts: aggressive introduces numeric breakout

@@ -43,7 +43,17 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          3..3 # probe + control + a second control (root-stability check)
+          1..3 # probe, then a control once it was served, then a second one (root-stability check)
+        end
+
+        # Stops at a probe that was not served, or one that matches the plain root: `detections_all`
+        # has nothing left to compare in either case.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          probe = results.first
+          return true unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
+          control = results[1]? || return false
+          !Evidence.complete?(control) ||
+            (probe_status(control) == probe_status(probe) && body_size(control) == body_size(probe))
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?

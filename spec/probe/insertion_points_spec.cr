@@ -38,16 +38,27 @@ describe "Gori::Probe::Active::InsertionPoints" do
       end
     end
 
+    it "enumerates nothing for an unsafe method until it is allowed" do
+      with_store do |store|
+        form = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?a=1", method: "POST",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "u=bob")
+        IP.enumerate(form, Gori::Probe::Active::Options::DEFAULT, [Loc::Query, Loc::Form]).should be_nil
+        # The one-entry memo is keyed on the opt-in, so the answer above is not served here.
+        IP.enumerate(form, unsafe, [Loc::Query, Loc::Form]).not_nil!.slots.map(&.name).should eq(["a", "u"])
+        IP.enumerate(form, Gori::Probe::Active::Options::DEFAULT, [Loc::Query, Loc::Form]).should be_nil
+      end
+    end
+
     it "enumerates form + JSON body params on a body-bearing request" do
       with_store do |store|
         form = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "u=bob&pw=x")
-        IP.enumerate(form, Gori::Probe::Active::Options::DEFAULT, [Loc::Query, Loc::Form, Loc::Json])
+        IP.enumerate(form, unsafe, [Loc::Query, Loc::Form, Loc::Json])
           .not_nil!.slots.map { |s| {s.loc.label, s.name} }.should eq([{"form", "u"}, {"form", "pw"}])
 
         js = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/json\r\n", req_body: %({"id":"42","n":7}))
-        IP.enumerate(js, Gori::Probe::Active::Options::DEFAULT, [Loc::Query, Loc::Form, Loc::Json])
+        IP.enumerate(js, unsafe, [Loc::Query, Loc::Form, Loc::Json])
           .not_nil!.slots.map { |s| {s.loc.label, s.name} }.should eq([{"json", "id"}]) # only string field
       end
     end
@@ -58,15 +69,15 @@ describe "Gori::Probe::Active::InsertionPoints" do
         ["text/json", "application/x-json", "application/vnd.api+json; charset=utf-8"].each do |type|
           flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
             req_headers: "Content-Type: #{type}\r\n", req_body: %({"q":"x"}))
-          IP.enumerate(flow, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+          IP.enumerate(flow, unsafe, all).not_nil!.slots.map(&.name).should eq(["q"])
         end
         big = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/json\r\n",
           req_body: %({"q":"#{"x" * (Gori::Probe::Active::BODY_CAP + 1)}"}))
-        IP.enumerate(big, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+        IP.enumerate(big, unsafe, all).not_nil!.slots.map(&.name).should eq(["q"])
         doubled = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: text/plain\r\nContent-Type: application/json\r\n", req_body: %({"q":"x"}))
-        IP.enumerate(doubled, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+        IP.enumerate(doubled, unsafe, all).not_nil!.slots.map(&.name).should eq(["q"])
       end
     end
 
@@ -77,13 +88,13 @@ describe "Gori::Probe::Active::InsertionPoints" do
         ["Transfer-Encoding: chunked\r\n", "Content-Encoding: gzip\r\n"].each do |extra|
           flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?a=1", method: "POST",
             req_headers: json + extra, req_body: %({"q":"x"}))
-          IP.enumerate(flow, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["a"])
+          IP.enumerate(flow, unsafe, all).not_nil!.slots.map(&.name).should eq(["a"])
         end
         d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?a=1", method: "POST",
           req_headers: json, req_body: %({"q":"x"}))
         cut = Gori::Store::FlowDetail.new(d.row, d.http_version, d.request_head, d.request_body,
           d.response_head, d.response_body, request_body_truncated: true)
-        IP.enumerate(cut, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["a"])
+        IP.enumerate(cut, unsafe, all).not_nil!.slots.map(&.name).should eq(["a"])
       end
     end
 
@@ -94,7 +105,7 @@ describe "Gori::Probe::Active::InsertionPoints" do
                        "Content-Type: application/json\r\nCookie: sid=abc; theme=dark\r\n",
           req_body: %({"x":"y"}))
         locs = [Loc::Query, Loc::Headers, Loc::Cookies]
-        IP.enumerate(d, Gori::Probe::Active::Options::DEFAULT, locs).not_nil!.slots.should be_empty
+        IP.enumerate(d, unsafe, locs).not_nil!.slots.should be_empty
         got = IP.enumerate(d, aggressive, locs).not_nil!.slots.map { |s| {s.loc.label, s.name} }
         got.should contain({"headers", "User-Agent"})
         got.should contain({"cookies", "sid"})
@@ -194,7 +205,7 @@ describe "Gori::Probe::Active::InsertionPoints" do
         d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/json\r\nContent-Length: 17\r\n",
           req_body: %({"id":"42","n":7}))
-        s = IP.enumerate(d, Gori::Probe::Active::Options::DEFAULT, [Loc::Json]).not_nil!
+        s = IP.enumerate(d, unsafe, [Loc::Json]).not_nil!
         req = String.new(IP.build(d, [{s.slots[0], IP::Change.new(replace: "CANARY")}]))
         req.should contain(%("id":"CANARY"))
         req.should contain(%("n":7))                 # untouched field carried through
@@ -209,7 +220,7 @@ describe "Gori::Probe::Active::InsertionPoints" do
         body = %({"id":"4\\u0032", "id":"x","n":1.0e2,"big":18446744073709551615})
         d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/json\r\n", req_body: body)
-        s = IP.enumerate(d, Gori::Probe::Active::Options::DEFAULT, [Loc::Json]).not_nil!
+        s = IP.enumerate(d, unsafe, [Loc::Json]).not_nil!
         s.slots.map { |x| {x.name, x.value} }.should eq([{"id", "x"}]) # last occurrence, as before
         rep = String.new(IP.build(d, [{s.slots[0], IP::Change.new(replace: "C")}]))
         rep.should end_with(%({"id":"C", "id":"C","n":1.0e2,"big":18446744073709551615}))
@@ -263,7 +274,9 @@ describe "insertion-point coverage (body params)" do
       plan = rule.plan(detail, unsafe).not_nil!
       plan.params.map { |p| {p.location, p.name} }.should eq([{"json", "tpl"}])
       c = plan.params.first.canary
-      dets = rule.detections_all(plan, [resp("x#{c}49#{c}y"), resp("x#{c}56#{c}y")], detail)
+      # The closing canary, read off the wire: it is not the opening one.
+      e = String.new(plan.request)[/gq[0-9a-f]{8}(?="\})/]
+      dets = rule.detections_all(plan, [resp("x#{c}49#{e}y"), resp("x#{c}56#{e}y")], detail)
       dets.size.should eq(1)
       dets.first.code.should eq("ssti")
     end

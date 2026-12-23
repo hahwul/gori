@@ -76,6 +76,11 @@ module Gori
           Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
         end
 
+        # Two baselines whose latency disagrees decline the flow, so no delay is injected.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == 2 && TimingOracle.stable_baseline(results).nil?
+        end
+
         # results[0..1] are the baselines; parameter i's (long, short) pair follows at 2 + 2i.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           t0 = TimingOracle.stable_baseline(results) || return [] of Detection

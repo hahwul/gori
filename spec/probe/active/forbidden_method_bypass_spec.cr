@@ -1,5 +1,6 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
+require "../../support/probe_sim_origin"
 
 private def fm_result(status : String)
   Gori::Repeater::Result.new("HTTP/1.1 #{status}\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
@@ -57,6 +58,45 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       probe.detections_all(plan, [fm_result("200 OK"), fm_result("200 OK")], forbidden).should be_empty
       # No leg flipped → nothing.
       probe.detections_all(plan, [fm_result("403 Forbidden"), fm_result("403 Forbidden")], forbidden).should be_empty
+    end
+  end
+  # `GET /session` answers 401 to a signed-out client and `POST /session` is the public login.
+  it "does not call a served POST the override working, and reports the POST alone as Low" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/session", status: 401, content_type: nil)
+      login = ProbeSimOrigin.new(->(req : String) {
+        req.starts_with?("POST ") ? {"200 OK", "", "ok"} : {"401 Unauthorized", "", "denied"}
+      })
+      hit = probe_run_only("forbidden_method_bypass", denied, login, opts: unsafe)
+      hit.map { |d| {d.severity, d.evidence} }.should eq([
+        {Gori::Store::Severity::Low, "401 → 2xx via POST; control still denied"},
+      ])
+      # A backend that honors the header, behind a front end that only denies GET.
+      honored = ProbeSimOrigin.new(->(req : String) {
+        if req.starts_with?("GET ") || req.starts_with?("gET ")
+          {"401 Unauthorized", "", "denied"}
+        else
+          req.includes?("X-HTTP-Method-Override: GET") ? {"200 OK", "", "ok"} : {"405 Method Not Allowed", "", ""}
+        end
+      })
+      hit = probe_run_only("forbidden_method_bypass", denied, honored, opts: unsafe)
+      hit.map { |d| {d.severity, d.evidence} }.should eq([
+        {Gori::Store::Severity::Medium, "401 → 2xx via override; control still denied"},
+      ])
+    end
+  end
+
+  it "never sends the denied verb itself as the override's wire verb" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403,
+        method: "POST", content_type: nil)
+      plan = probe.plan(denied, unsafe).not_nil!
+      plan.params.map(&.name).should eq(["case", "PUT", "override"])
+      override = String.new(plan.followups[1])
+      override.should start_with("PUT /admin ")
+      override.should contain("X-HTTP-Method-Override: POST")
     end
   end
 end

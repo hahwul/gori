@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./evidence"
 require "./insertion_points"
 require "../../miner/types"
 require "../../proxy/codec/http1"
@@ -37,6 +38,13 @@ module Gori
       # such tokens, or that echoes the value, stays suppressed. A control answered with another
       # status than the capture's is a different answer whatever its body.
       #
+      # "The control differs" has to mean the server refused THAT value, not that something else got
+      # in the way of one request. So a control that was throttled, timed out or cut short proves
+      # nothing, and a candidate is confirmed by two more requests (`stop_after?` skips them
+      # otherwise): a second nonexistent directory that must be refused as well, and the captured
+      # value again, which must still return the capture. A page that ignores the parameter and
+      # changes between renders, or a limiter that trips mid-scan, fails one of them.
+      #
       # Known false positives: a fold refused with another document that differs from the
       # capture only in numbers reads as the same file; and a server that normalises `..` and
       # then confines the result (werkzeug `safe_join`, Go `http.Dir`) is reported, since the rule
@@ -64,6 +72,11 @@ module Gori
         FOLD     = "x/../"      # value -> x/../value          (literal ..)
         ENC_FOLD = "x/%2e%2e/"  # value -> x/%2e%2e/value      (encoded .. — defeats a literal-".." filter)
         CONTROL  = "x/zzznope/" # value -> x/zzznope/value     (a real subdir that cannot normalize back)
+        CONTROL2 = "x/zzzgone/" # the same question again, asked only to confirm a candidate
+
+        # Statuses that say "not now", never "no such file": timed out, throttled, or a front end
+        # with no backend. A 500 is not here, since an unhandled file-not-found answers exactly that.
+        NOT_AN_ANSWER = {408, 425, 429, 502, 503, 504}
 
         # The AGGRESSIVE legs, by the wording their evidence uses. Each replaces the value.
         PASSWD_LEGS = [
@@ -71,8 +84,9 @@ module Gori
           {"encoded ../ x8", "%2e%2e%2f" * 8 + "etc%2fpasswd"},
           {"absolute path", "/etc/passwd"},
         ]
-        # results = [fold, enc-fold, control, one per PASSWD_LEGS entry].
-        PASSWD_START = 3
+        # results = [fold, enc-fold, (under AGGRESSIVE) one per PASSWD_LEGS entry, control, control2,
+        # captured value]. The controls come last, so `stop_after?` can drop them alone.
+        PASSWD_START = 2
         PASSWD_LINE  = /^root:[^:\r\n]{0,128}:0:0:/m
         # A directory name safe to repeat in any location's encoding.
         PLAIN_SEGMENT = /\A[A-Za-z0-9._~-]+\z/
@@ -100,7 +114,9 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          3..3 # fold + encoded-fold + control; AGGRESSIVE adds PASSWD_LEGS (the default posture is reported)
+          # fold + encoded-fold, a control once one was served, then two confirming requests on a
+          # candidate. AGGRESSIVE adds PASSWD_LEGS (the default posture is reported).
+          2..5
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -127,27 +143,29 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slot = gate(detail, opts) || return nil
-          fold, enc_fold, control = folds(slot)
+          fold, enc_fold, control, control2 = folds(slot)
           primary = with_prefix(detail, slot, fold)
-          followups = [with_prefix(detail, slot, enc_fold), with_prefix(detail, slot, control)]
+          followups = [with_prefix(detail, slot, enc_fold)]
           PASSWD_LEGS.each { |(_, path)| followups << replaced(detail, slot, path) } if opts.aggressive
+          followups << with_prefix(detail, slot, control) << with_prefix(detail, slot, control2)
+          followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: "")}])
           key = key_string(detail, s, slot, opts)
           # `canary` carries the captured raw value: detections_all masks it and the sent variants.
           Plan.new(primary, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
         end
 
-        # The two folded prefixes for `slot` and their control: through the value's own first
+        # The two folded prefixes for `slot` and their two controls: through the value's own first
         # directory when it has a plain one, else through a made-up `x`. `/var/www/a` keeps its
-        # leading slash. All three share that first segment, so a router that picks its content by
+        # leading slash. All four share that first segment, so a router that picks its content by
         # it (`?page=en/home`) answers the control like the fold and is not reported.
-        private def folds(slot : InsertionPoints::Slot) : {String, String, String}
+        private def folds(slot : InsertionPoints::Slot) : {String, String, String, String}
           value = slot.value.scrub
           lead = value.starts_with?('/') ? "/" : ""
           dir, slash, _ = value.lchop('/').partition('/')
-          return {FOLD, ENC_FOLD, CONTROL} if slash.empty? || !PLAIN_SEGMENT.matches?(dir) || dir == "."
+          return {FOLD, ENC_FOLD, CONTROL, CONTROL2} if slash.empty? || !PLAIN_SEGMENT.matches?(dir) || dir == "."
           # An absolute value brings its own separator after the `..`.
           tail = lead.empty? ? "/" : ""
-          {"#{lead}#{dir}/..#{tail}", "#{lead}#{dir}/%2e%2e#{tail}", "#{lead}#{dir}/zzznope#{tail}"}
+          {"#{lead}#{dir}/..#{tail}", "#{lead}#{dir}/%2e%2e#{tail}", "#{lead}#{dir}/zzznope#{tail}", "#{lead}#{dir}/zzzgone#{tail}"}
         end
 
         # The value behind `prefix`. JSON takes no raw prefix (`InsertionPoints::Change`), so there
@@ -163,37 +181,56 @@ module Gori
           InsertionPoints.build(detail, [{slot.copy_with(raw_value: ""), InsertionPoints::Change.new(prefix: path)}])
         end
 
+        # Before the controls when neither fold was served. After the first control unless it was
+        # refused: the capture is not visible here, but a finding needs a fold that matches it and a
+        # control that does not, so a control that matches every served fold rules one out.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          control = control_index(plan)
+          return results.first(2).none? { |r| served?(r) } if results.size == control
+          return false unless results.size == control + 1
+          needles = needles(plan.params.first?.try(&.canary) || "")
+          refused = refusal(results[control], needles) || return true
+          results.first(2).none? do |r|
+            served?(r) && page(r, needles) != refused
+          end
+        end
+
+        # Where the first control sits: third from the end of the full set.
+        private def control_index(plan : Plan) : Int32
+          plan.followups.size - 2
+        end
+
+        private def served?(result : Repeater::Result) : Bool
+          result.ok? && (200..299).includes?(probe_status(result))
+        end
+
         # The differential: flag High iff a folded variant (literal or encoded `..`) returned the
-        # same content as the CAPTURED baseline AND the control did not. results = [fold,
-        # enc-fold, control].
+        # same content as the CAPTURED baseline, both controls did not, and the captured value still
+        # does. See PASSWD_START for the order of `results`.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = decoded_body(detail.response_head, detail.response_body)
           return [] of Detection if base_body.nil? || base_body.empty?
           name = plan.params.first?.try(&.name) || "?"
-          passwd_detection(results, base_body, name, detail).try { |d| return [d] }
-          fold_detections(results, base_body, needles(plan.params.first?.try(&.canary) || ""), name, detail)
+          control = control_index(plan)
+          passwd_detection(results[PASSWD_START...control]? || [] of Repeater::Result, base_body, name, detail).try { |d| return [d] }
+          fold_detections(results, results.skip(control), base_body, needles(plan.params.first?.try(&.canary) || ""), name, detail)
         rescue
           [] of Detection
         end
 
-        private def passwd_detection(results : Array(Repeater::Result), base_body : Bytes, name : String,
+        private def passwd_detection(legs : Array(Repeater::Result), base_body : Bytes, name : String,
                                      detail : Store::FlowDetail) : Detection?
-          return nil unless i = passwd_leg(results, base_body)
+          return nil unless i = passwd_leg(legs, base_body)
           Detection.new("lfi_param_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
             "Parameter path traversal (read /etc/passwd)", Store::Severity::Critical,
             "param `#{name}`: #{PASSWD_LEGS[i][0]} returned /etc/passwd"[0, 120], detail.row.id, leg: PASSWD_START + i)
         end
 
-        private def fold_detections(results : Array(Repeater::Result), base_body : Bytes, needles : Array(Bytes),
+        private def fold_detections(results : Array(Repeater::Result), controls : Array(Repeater::Result),
+                                    base_body : Bytes, needles : Array(Bytes),
                                     name : String, detail : Store::FlowDetail) : Array(Detection)
           base = shape(base_body, needles) || return [] of Detection
-          control = results[2]?
-          return [] of Detection unless control && control.ok?
-          # A catch-all that already serves the baseline for the control (a nonexistent subdir) has no
-          # traversal signal — the match below would fire on everything, so suppress it here.
-          if probe_status(control) == detail.row.status
-            return [] of Detection if shape(decoded_body(control.head, control.body), needles) == base
-          end
+          return [] of Detection unless confirmed?(controls, {detail.row.status, base}, needles)
           leg = matching_fold(results, base, needles) || return [] of Detection
           hit = leg == 0 ? "literal" : "encoded"
 
@@ -212,19 +249,17 @@ module Gori
         private def matching_fold(results : Array(Repeater::Result), base : Int64, needles : Array(Bytes)) : Int32?
           (0..1).find do |i|
             r = results[i]?
-            next false unless r && r.ok?
-            next false unless (200..299).includes?(probe_status(r))
+            next false unless r && served?(r)
             shape(decoded_body(r.head, r.body), needles) == base
           end
         end
 
         # The first `PASSWD_LEGS` entry answered with a passwd file, or nil. Not on an endpoint
         # whose captured page already shows that line (a tutorial, a log viewer).
-        private def passwd_leg(results : Array(Repeater::Result), base_body : Bytes) : Int32?
-          return nil if results.size <= PASSWD_START || passwd?(base_body)
-          PASSWD_LEGS.each_index.find do |i|
-            r = results[PASSWD_START + i]?
-            next false unless r && r.ok?
+        private def passwd_leg(legs : Array(Repeater::Result), base_body : Bytes) : Int32?
+          return nil if legs.empty? || passwd?(base_body)
+          legs.index do |r|
+            next false unless r.ok?
             body = decoded_body(r.head, r.body)
             !body.nil? && passwd?(body)
           end
@@ -232,6 +267,28 @@ module Gori
 
         private def passwd?(body : Bytes) : Bool
           PASSWD_LINE.matches?(String.new(body).scrub)
+        end
+
+        # `legs` = [control, control2, captured value]. Both controls were refused, and the captured
+        # value still returns `capture`. A catch-all that
+        # serves the capture for a control (a nonexistent subdir) has no traversal signal: the fold
+        # match would fire on everything.
+        private def confirmed?(legs : Array(Repeater::Result), capture : {Int32?, Int64?}, needles : Array(Bytes)) : Bool
+          controls = [legs[0]?, legs[1]?].map { |r| r && refusal(r, needles) }
+          return false if controls.any? { |answer| answer.nil? || answer == capture }
+          live = legs[2]?
+          !!live && Evidence.complete?(live) && page(live, needles) == capture
+        end
+
+        # A control's answer as {status, shape}, or nil when it is no answer about the file.
+        private def refusal(control : Repeater::Result, needles : Array(Bytes)) : {Int32, Int64?}?
+          return nil unless Evidence.complete?(control)
+          return nil if NOT_AN_ANSWER.includes?(probe_status(control))
+          page(control, needles)
+        end
+
+        private def page(result : Repeater::Result, needles : Array(Bytes)) : {Int32, Int64?}
+          {probe_status(result), shape(decoded_body(result.head, result.body), needles)}
         end
 
         # The body's shape alone, over all of it: status and head are held fixed, since only
@@ -247,7 +304,9 @@ module Gori
         private def needles(raw : String) : Array(Bytes)
           values = [raw, decode(raw)]
           own = decode(raw).scrub.lchop('/').partition('/')[0]
-          list = [FOLD, ENC_FOLD, CONTROL, "#{own}/../", "#{own}/%2e%2e/", "/#{own}/..", "/#{own}/%2e%2e", ""].flat_map { |pre| values.map { |v| pre + v } }
+          prefixes = [FOLD, ENC_FOLD, CONTROL, CONTROL2, ""]
+          {"..", "%2e%2e", "zzznope", "zzzgone"}.each { |up| prefixes << "#{own}/#{up}/" << "/#{own}/#{up}" }
+          list = prefixes.flat_map { |pre| values.map { |v| pre + v } }
           list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
         end
 

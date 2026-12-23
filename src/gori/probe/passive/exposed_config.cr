@@ -51,7 +51,8 @@ module Gori
              ".git/config", Store::Severity::High},
             # phpinfo() output. The <title> is emitted by the function itself and is not something
             # a page merely DISCUSSING phpinfo would carry; the PHP Version table row confirms it.
-            {/<title>phpinfo\(\)<\/title>/i,
+            # PHP 8 puts its version in front (`PHP 8.2.12 - phpinfo()`).
+            {/<title>(?:PHP [^<\s]{1,40} - )?phpinfo\(\)<\/title>/i,
              "phpinfo() output", Store::Severity::Medium},
             # An Apache/nginx password file: `user:$apr1$…` (or bcrypt / SHA-512 crypt). The hash
             # prefix is the anchor — a bare `user:password` line would match nothing here. This is
@@ -79,7 +80,11 @@ module Gori
         # essentially every response body, so one would cost a full byte scan and reject
         # nothing. The content-type gate below is the real filter, and after it PCRE's own
         # first-byte set (the key initials following a newline) does the skipping.
-        class_getter dotenv : Regex { Utf8.tolerant(/(?:\A|\n)(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD)\s*=\s*\S/) }
+        #
+        # The value is read on the key's OWN line and must be one: `\s` crossed the newline, so an
+        # empty `APP_KEY=` matched on the next line. Empty, `null`, an empty quoted string and a
+        # trailing comment are what a stock `.env.example` ships (Laravel's has all but the last).
+        class_getter dotenv : Regex { Utf8.tolerant(/(?:\A|\n)(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))[^\s#]/) }
 
         # Every artifact here DECLARES ITSELF in its opening bytes: `[core]` opens a git config,
         # `<title>phpinfo()</title>` is in the document head, an `.htpasswd` record is line one,

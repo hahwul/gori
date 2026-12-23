@@ -1,4 +1,5 @@
 require "./rule"
+require "./cspt"
 require "./js_scan"
 
 module Gori
@@ -10,6 +11,11 @@ module Gori
       # with an HTML/JS execution SINK (innerHTML, document.write, eval, …) that occur in the
       # SAME statement. This is a heuristic — not sound taint tracking — so it deliberately does
       # NOT flag a bare sink, and it can't follow a source through an intermediate variable.
+      #
+      # `e.data` counts only in a script that listens for messages (Cspt's gate): without a
+      # listener it is an AJAX response or an event payload. A source wrapped in
+      # `encodeURIComponent(…)` is Low in an HTML sink: only `'` survives the encoding, which breaks
+      # out of a JS string in an inline handler and of nothing else.
       class DomXss < Rule
         def info : RuleInfo
           RuleInfo.new("dom_xss", "DOM-based XSS (suspected)",
@@ -22,12 +28,17 @@ module Gori
           return if scripts.empty?
           seen = Set(String).new
           scripts.each_with_index do |code, i|
-            JsScan.source_sink_pairs(code, ctx.client_source_index[i]).each do |(src, sink)|
+            index = ctx.client_source_index[i]
+            unless Cspt.messages?(index, ctx.client_scripts_nocomment[i])
+              index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA }
+            end
+            JsScan.source_sink_pairs(code, index).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).
               next unless seen.add?("#{src} #{sink}")
               acc << Detection.new("dom_xss", Category::CLIENT, ctx.host, ctx.url,
-                "Possible DOM-based XSS (#{sink} sink)", Store::Severity::Medium,
+                "Possible DOM-based XSS (#{sink} sink)",
+                src.ends_with?(JsScan::ENCODED) ? Store::Severity::Low : Store::Severity::Medium,
                 "#{src} → #{sink}", ctx.fid)
             end
           end

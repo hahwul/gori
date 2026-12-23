@@ -199,7 +199,7 @@ module Gori
           slash = path.rindex('/')
           name = slash ? path[(slash + 1)..] : path
           VulnerableJsLibrary.libraries.each_with_index do |library, i|
-            next unless library.file.matches?(name)
+            next unless library.file.matches?(name) || package?(library, name)
             m = VulnerableJsLibrary.path_versions[i].match(path)
             if m.nil? && query && path.includes?("/wp-includes/")
               m = VulnerableJsLibrary.query_version.match(query)
@@ -208,6 +208,13 @@ module Gori
             return {library, m[1], advisory}
           end
           nil
+        end
+
+        # `https://cdn.jsdelivr.net/npm/jquery@3.4.1`: a package CDN serves the library's own build
+        # for the package name and version alone.
+        private def package?(library : Library, name : String) : Bool
+          package, at, _ = name.partition('@')
+          !at.empty? && library.aliases.includes?(package)
         end
 
         # The lowercased path and query of an absolute, scheme-relative or relative URL.

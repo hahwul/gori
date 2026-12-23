@@ -25,7 +25,8 @@ describe Lfi do
     with_store do |store|
       rule = Lfi.new
       lines(rule.plan(flow(store, "/f?file=docs/a.pdf")).not_nil!).should eq(
-        ["/f?file=docs/../docs/a.pdf", "/f?file=docs/%2e%2e/docs/a.pdf", "/f?file=docs/zzznope/docs/a.pdf"])
+        ["/f?file=docs/../docs/a.pdf", "/f?file=docs/%2e%2e/docs/a.pdf", "/f?file=docs/zzznope/docs/a.pdf",
+         "/f?file=docs/zzzgone/docs/a.pdf", "/f?file=docs/a.pdf"])
       lines(rule.plan(flow(store, "/f?file=/srv/www/a.pdf")).not_nil!).first(2).should eq(
         ["/f?file=/srv/../srv/www/a.pdf", "/f?file=/srv/%2e%2e/srv/www/a.pdf"])
       lines(rule.plan(flow(store, "/f?file=a.pdf")).not_nil!)[0].should eq("/f?file=x/../a.pdf")
@@ -61,17 +62,44 @@ describe Lfi do
       lines(rule.plan(detail).not_nil!).any?(&.includes?("passwd")).should be_false
       plan = rule.plan(detail, Options.new(allow_unsafe: true, aggressive: true)).not_nil!
       sent = lines(plan)
-      sent[3].should eq("/f?file=#{"../" * 8}etc/passwd")
-      sent[5].should eq("/f?file=/etc/passwd")
+      sent[2].should eq("/f?file=#{"../" * 8}etc/passwd")
+      sent[4].should eq("/f?file=/etc/passwd")
       miss = reply(404, "no such file")
-      det = rule.detections_all(plan, [miss, miss, miss, miss, miss, reply(200, PASSWD)], detail)
+      det = rule.detections_all(plan, [miss, miss, miss, miss, reply(200, PASSWD)], detail)
       det.map(&.severity).should eq([Gori::Store::Severity::Critical])
-      det[0].leg.should eq(5)
+      det[0].leg.should eq(4)
       det[0].evidence.not_nil!.should contain("absolute path")
-      rule.detections_all(plan, [miss] * 6, detail).should be_empty
+      rule.detections_all(plan, [miss] * 8, detail).should be_empty
       # A page that already shows such a line proves nothing by showing it again.
       shown = flow(store, "/g?file=a.pdf", PASSWD)
-      rule.detections_all(plan, [miss, miss, miss, reply(200, PASSWD), miss, miss], shown).should be_empty
+      rule.detections_all(plan, [miss, miss, miss, reply(200, PASSWD), miss], shown).should be_empty
+    end
+  end
+
+  # A refused fold drops the controls, never the passwd reads that sit before them.
+  it "stops before the controls when no fold was served, after the passwd reads under aggressive" do
+    with_store do |store|
+      detail = flow(store, "/f?file=a.pdf")
+      rule = Lfi.new
+      miss = reply(404, "no such file")
+      { {Options::DEFAULT, 2}, {Options.new(allow_unsafe: true, aggressive: true), 5} }.each do |opts, sent|
+        plan = rule.plan(detail, opts).not_nil!
+        (1..plan.followups.size).find { |n| rule.stop_after?(plan, [miss] * n) }.should eq(sent)
+      end
+      # The passwd reads belong to AGGRESSIVE: a control that prints the file is not one.
+      plan = rule.plan(detail).not_nil!
+      rule.detections_all(plan, [miss, miss, reply(200, PASSWD), miss, miss], detail).should be_empty
+    end
+  end
+
+  it "does not report a page that prints a value with a directory, whatever it is" do
+    with_store do |store|
+      page = ->(value : String) { reply(200, "<p>You asked for #{value}</p>") }
+      detail = flow(store, "/p?file=docs/a.pdf", "<p>You asked for docs/a.pdf</p>")
+      rule = Lfi.new
+      plan = rule.plan(detail).not_nil!
+      results = lines(plan).map { |line| page.call(URI.decode_www_form(line.partition("file=")[2])) }
+      rule.detections_all(plan, results, detail).should be_empty
     end
   end
 

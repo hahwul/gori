@@ -454,4 +454,29 @@ describe Gori::Probe::Passive::SecurityHeaders do
       c.should contain("csp_missing_base_uri")
     end
   end
+
+  it "lets frame-ancestors decide over X-Frame-Options, as a browser does" do
+    with_store do |store|
+      framed = ->(headers : String) do
+        sec(store, resp_head: "HTTP/1.1 200 OK\r\n#{headers}\r\n\r\n").select(&.code.==("missing_x_frame_options"))
+      end
+      {"*", "https:", "'self' https://*"}.each do |open|
+        hit = framed.call("X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: frame-ancestors #{open}")
+        hit.size.should eq(1), open
+        hit.first.evidence.not_nil!.should contain("frame-ancestors")
+      end
+      framed.call("X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: frame-ancestors 'self'").should be_empty
+      framed.call("X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: script-src 'self'").should be_empty
+      framed.call("X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy-Report-Only: frame-ancestors *").should be_empty
+      framed.call("Content-Security-Policy: frame-ancestors *\r\nContent-Security-Policy: frame-ancestors 'none'").should be_empty
+    end
+  end
+
+  it "reads `https://*` in script-src as any host" do
+    with_store do |store|
+      weak = ->(src : String) { codes(sec(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src #{src}\r\n\r\n")).includes?("weak_csp") }
+      weak.call("https://*").should be_true
+      weak.call("https://*.acme.test").should be_false
+    end
+  end
 end

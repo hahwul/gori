@@ -87,11 +87,18 @@ module Gori
           # transmitted password. A multipart login page is still caught by the response side.
           return if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
-          name = Gori::MediaType.json_document?(ct) ? json_password(body) : form_password(body)
+          name = json_body?(ct, body) ? json_password(body) : form_password(body)
           return if name.nil?
           acc << det(ctx, "cleartext_credentials",
             "Password submitted in a request body over cleartext HTTP",
             Store::Severity::High, name)
+        end
+
+        # JSON by its label, or by its first byte when the label says nothing: `fetch` sends a string
+        # body as `text/plain`, and some clients name no type at all.
+        private def json_body?(ct : String, body : String) : Bool
+          return true if Gori::MediaType.json_document?(ct)
+          (ct.empty? || MediaType.essence(ct) == "text/plain") && body.lstrip.starts_with?('{')
         end
 
         private def check_saml(ctx : Context, body : String, acc : Array(Detection)) : Nil

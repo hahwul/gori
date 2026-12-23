@@ -2,6 +2,7 @@ require "./types"
 require "../../media_type"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
+require "../../repeater/flow_request"
 require "../../proxy/codec/content_decode"
 
 module Gori
@@ -17,6 +18,12 @@ module Gori
       # `X-Forwarded-Host: gori-host-probe.example` and flags Medium only when that reserved host comes
       # back as the AUTHORITY of an absolute URL in the response `Location` or body. A server that uses
       # a configured canonical host ignores the header and never reflects it.
+      #
+      # The probe carries a fresh query parameter (`FlowRequest.cache_buster`), because the flows this
+      # rule picks are the cacheable ones. On the captured URL itself, a warm cache answers without
+      # asking the origin (a miss), and a cold one STORES the probe's response, handing the next real
+      # visitor links to the probe host. Under its own cache key neither can happen. A cache that
+      # leaves the query out of its key still behaves as before.
       #
       # Gated to keep it quiet and low-FP: only flows whose captured response is host-reflection-prone
       # — either cacheable (a `public` / positive `max-age` Cache-Control, not `no-store`/`private`) or
@@ -43,7 +50,9 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
           method_up, path = g
-          request = rebuild_with_xfh(detail.request_head, detail.request_body)
+          _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          busted = rebuild_target(detail.request_head, detail.request_body, cache_busted(Active.origin_form(target)))
+          request = rebuild_with_xfh(busted, nil)
           Plan.new(request, [] of Param, endpoint_key(detail, method_up, path))
         end
 
@@ -67,6 +76,7 @@ module Gori
           return nil if malformed
           method_up = method.upcase
           return nil unless method_allowed?(method_up, opts)
+          return nil if target == "*" # OPTIONS *: no path or query to probe
           return nil unless host_reflection_prone?(detail)
           {method_up, path_only(Active.origin_form(target))}
         end
@@ -138,6 +148,13 @@ module Gori
             end
           end
           false
+        end
+
+        # `target` with the cache buster as its last query parameter, ahead of any raw fragment.
+        private def cache_busted(target : String) : String
+          target, hash, fragment = target.partition('#')
+          separator = target.includes?('?') ? "&" : "?"
+          "#{target}#{separator}#{Repeater::FlowRequest.cache_buster}#{hash}#{fragment}"
         end
 
         # Rebuild the request with a single authoritative `X-Forwarded-Host: <probe>` after the request

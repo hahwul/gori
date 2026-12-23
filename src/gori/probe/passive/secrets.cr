@@ -14,6 +14,9 @@ module Gori
       module Secrets
         PLACEHOLDER_VALUES = Set{"true", "false", "0", "1", "on", "off", "yes", "no", "null", "undefined"}
 
+        # What separates the lines of a PEM block in a served page (see "private key block" below).
+        PEM_BREAK = %q((?:[\s"'`+,]|\\+[nr]|<br ?/?>|&#1[03];)++)
+
         class_getter patterns : Array({Regex, String}) do
           [
             # The two key ids AWS itself publishes as documentation placeholders are screened out.
@@ -25,8 +28,15 @@ module Gori
             # of world-known strings rather than a heuristic — a real key id is unscreened, and
             # the example SECRET beside them (`wJalrXUtnFEMI/…EXAMPLEKEY`) is a shapeless 40-char
             # blob that no pattern here ever matched.
-            {/\b(?:AKIA|ASIA)(?!IOSFODNN7EXAMPLE\b|I44QH8DHBEXAMPLE\b)[0-9A-Z]{16}\b/, "AWS access key id"},
-            {/\bAIza[0-9A-Za-z_\-]{35}\b/, "Google API key"},
+            #
+            # Nor does a SIGNATURE that names its key: a presigned S3 URL or an upload form carries
+            # the id so the bucket can look the key up, and the secret never leaves the server. That
+            # is the id followed by its SigV4 scope (`/20260101/us-east-1/…`, however the page
+            # escapes the slash), or the SigV2 query parameter. `AWSAccessKeyId=` at the start of a
+            # line is the downloaded `rootkey.csv`, so only the one inside a query is screened.
+            {/\b(?:AKIA|ASIA)(?!IOSFODNN7EXAMPLE\b|I44QH8DHBEXAMPLE\b)[0-9A-Z]{16}\b
+              (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
+              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})/x, "AWS access key id"},
             {/\bgh[pousr]_[0-9A-Za-z]{36}\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
@@ -43,7 +53,14 @@ module Gori
             {/\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/, "Stripe secret key"},
             {/\bSG\.[\w\-]{16,}\.[\w\-]{16,}\b/, "SendGrid API key"},
             {/\bnpm_[0-9A-Za-z]{36}\b/, "npm access token"},
-            {/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/, "private key block"},
+            # The header alone is not a key: crypto libraries carry it to parse or build a PEM, and
+            # docs print it around a placeholder. So key material must follow, 40 base64 characters
+            # where every real key's first line has 64. What may stand between is the line break as
+            # served (raw, `\n` in a JSON or JS string, `<br>`, a quoted string per line) and the
+            # RFC 1421 / OpenPGP header lines (`Proc-Type:`, `DEK-Info:`, `Version:`). JSON may
+            # escape a `/` inside the key. The repeats are possessive, so a header followed by blank
+            # space is walked once instead of being re-split in every way.
+            {/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----#{PEM_BREAK}(?:[A-Z][A-Za-z\-]{2,20}: [^\r\n\\<]*+#{PEM_BREAK})*+(?:[A-Za-z0-9+\/]|\\\/){40}/, "private key block"},
             # Client-side shapes — these routinely ship hard-coded in HTML/JS bundles, so each one
             # here has to clear the membership rule above on its own. Two shapes that used to sit
             # in this block did not, and were removed:
@@ -70,20 +87,25 @@ module Gori
             # these as `GOCSPX-` + 28 chars since 2021, so it is prefix-anchored and high-
             # confidence like the rest of this list, and a server has no business emitting one.
             {/\bGOCSPX-[A-Za-z0-9_\-]{28}\b/, "Google OAuth client secret"},
-            {/\bhttps:\/\/hooks\.slack\.com\/services\/T[0-9A-Za-z]+\/B[0-9A-Za-z]+\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
+            {/\bhttps:\\?\/\\?\/hooks\.slack\.com\\?\/services\\?\/T[0-9A-Za-z]+\\?\/B[0-9A-Za-z]+\\?\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
             {/\bSK[0-9a-f]{32}\b/, "Twilio api key"},
             # LLM provider keys. Both vendors' formats are prefix-anchored and long, so the
             # prefix alone is already the discriminator — the length floors just stop a prose
             # mention of the prefix ("keys start with sk-ant-") from matching.
-            {/\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_\-]{40,}/, "Anthropic API key"},
+            {/\bsk-ant-(?:api|admin|oat)\d{2}-[A-Za-z0-9_\-]{40,}/, "Anthropic API key"},
             {/\bsk-proj-[A-Za-z0-9_\-]{40,}/, "OpenAI project key"},
+            # OpenAI's service-account and admin keys, and the older user key, whose middle is the
+            # fixed `T3BlbkFJ`.
+            {/\bsk-(?:(?:svcacct|admin)-[A-Za-z0-9_\-]{40,}|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b)/, "OpenAI API key"},
             # Slack app-level token (`xapp-`), a shape the existing xox[baprs]- pattern does not
             # cover: different prefix, different body (version-counter, app id, 64 hex chars).
             {/\bxapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{64}\b/, "Slack app-level token"},
             {/\bshp(?:at|ss|ca|pa)_[0-9a-f]{32}\b/, "Shopify access token"},
             {/\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{20,}/, "Square access token"},
-            # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part.
-            {/\b\d{8,10}:AA[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
+            # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part. Anchored on
+            # its `:AA`, with the id looked back for: opening on `\d{8,10}` made every digit of a
+            # minified bundle a start to try, which was most of this whole list's time.
+            {/:AA(?<=\b\d{8}:AA|\b\d{9}:AA|\b\d{10}:AA)[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
             {/\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}/, "PyPI API token"},
             # Hugging Face user/org access token (`hf_` + 34 alphanumerics) and DigitalOcean
             # personal / OAuth / refresh tokens (`dop_v1_` / `doo_v1_` / `dor_v1_` + 64 hex). Both
@@ -103,13 +125,22 @@ module Gori
             # The placeholder words match in any case (`USER:PASSWORD@`), and a templated password
             # (`<password>`, `${DB_PASSWORD}`, `{{ db_pass }}`, `$DB_PASS`, `****`) is a slot for
             # one, not a credential: config templates and compose files print exactly those.
-            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|clickhouse):\/\/
-            [^\s:@\/]{1,64}:
+            # The user may be empty (`redis://:password@host`, Redis's usual form), the scheme may
+            # name a driver (SQLAlchemy's `postgresql+psycopg2`), and PHP's JSON escapes each `/`.
+            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse)(?:\+[a-z0-9_]{1,20})?:\\?\/\\?\/
+            [^\s:@\/]{0,64}:
             (?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}
             @(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/x,
              "database URI with inline credentials"},
           ].map { |(pat, label)| {Utf8.tolerant(pat), label} }
         end
+
+        # A Google API key, held OUT of PATTERNS for the reason a JWT is (below): Google issues
+        # `AIza…` to be put in the page. Maps, Firebase and YouTube embeds all carry one, so at High
+        # it fired on every site drawing a map. It is still worth a look, because a key with no
+        # referrer or API restriction can be used, and billed, from anywhere. So it is its own
+        # Low code (`google_api_key_in_body` / `google_api_key_in_ws`).
+        class_getter google_api_key : {Regex, String} { {Utf8.tolerant(/\bAIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])/), "Google API key"} }
 
         # A JSON Web Token, held OUT of PATTERNS on purpose.
         #

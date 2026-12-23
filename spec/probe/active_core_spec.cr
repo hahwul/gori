@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/probe_harness"
+require "../support/probe_sim_origin"
 
 # A Fuzz::Backend that never touches the network — it just counts sends and returns a
 # benign OK response — so a scope test can distinguish "blocked before the socket" (sent
@@ -641,24 +642,37 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
       # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
-      cap = rule.info.id == "request_smuggling" ? 17 : (rule.info.id == "sqli_time_based" ? 10 : 8)
+      # Four default rules reach past 8 only when a probe already looks like a hit: backslash_powered
+      # repeats a leg per param, sqli_boolean_based and nosql_operator_injection repeat the pairs,
+      # path_normalization_bypass adds its controls.
+      cap = {"request_smuggling" => 17, "backslash_powered" => 11, "sqli_boolean_based" => 14,
+             "nosql_operator_injection" => 14}[rule.info.id]? ||
+            (rule.info.id.in?("sqli_time_based", "path_normalization_bypass") ? 10 : 8)
       r.end.should be <= cap
     end
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
     # BackslashPowered: TWO baselines (the second proves the endpoint is stable enough to diff
-    # against) plus a `\`/`\\` pair per param, capped at 3 params → 4..8.
-    by_id["backslash_powered"].should eq(4..8)
+    # against) plus a `\`/`\\` pair per param, capped at 3 params, plus one repeated `\` per param
+    # when a pair looks like a hit → 4..11.
+    by_id["backslash_powered"].should eq(4..11)
     # BooleanBlindSqli: TWO baselines + a true/false pair per param (one default breakout), capped
-    # at 3 params → 4..8. TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2
+    # at 3 params → 4..8, plus the pairs again to confirm a candidate → 4..14. TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2
     # params → 6..10.
-    by_id["sqli_boolean_based"].should eq(4..8)
+    by_id["sqli_boolean_based"].should eq(4..14)
+    by_id["nosql_operator_injection"].should eq(4..14)
     by_id["sqli_time_based"].should eq(6..10)
     # The bypass family each carry a control leg, so none of them is a single request:
-    # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2,
-    # path_normalization_bypass 5-6 variants + the canonical-path and soft-404 controls.
-    by_id["forbidden_bypass"].should eq(2..2)
-    by_id["url_rewrite_bypass"].should eq(3..3)
-    by_id["path_normalization_bypass"].should eq(7..8)
+    # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 (the controls go
+    # out only once the probe was served),
+    # path_normalization_bypass 5-6 variants, + up to four controls once a variant is served.
+    by_id["forbidden_bypass"].should eq(1..2)
+    by_id["url_rewrite_bypass"].should eq(1..3)
+    by_id["forbidden_method_bypass"].should eq(1..5)
+    by_id["jwt_signature_not_verified"].should eq(1..5)
+    by_id["lfi_param_traversal"].should eq(2..5)
+    by_id["ssti"].should eq(1..2)
+    by_id["cmd_injection"].should eq(1..2)
+    by_id["path_normalization_bypass"].should eq(5..10)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
@@ -689,8 +703,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) + cmd_injection (2) = 59
-      est.sum(&.requests.end).should eq(59)
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤11) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤14) + insecure_http_methods (2) + nosql_operator_injection (≤14) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) + cmd_injection (2) = 74
+      est.sum(&.requests.end).should eq(74)
     end
   end
 
@@ -833,6 +847,81 @@ describe "Gori::Probe::Active::Rule#stop_after? (both send loops)" do
         end
         seen.size.should eq(expected)
       end
+    end
+  end
+end
+
+describe "Gori::Probe::Active early stops" do
+  html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+  ok = {"200 OK", "", "<p>account page</p>"}
+  denied = {"403 Forbidden", "", "no"}
+  root = {"200 OK", "", "home"}
+
+  # {rule, capture status, target, what the origin answers in order (the last one repeats), requests}
+  [
+    {"forbidden_bypass", 403, "/admin", [denied], 1},
+    {"forbidden_bypass", 403, "/admin", [ok, denied], 2},
+    {"forbidden_method_bypass", 403, "/admin", [denied], 1},
+    {"forbidden_method_bypass", 403, "/admin", [ok, denied], 2},
+    {"url_rewrite_bypass", 403, "/admin", [denied], 1},
+    {"url_rewrite_bypass", 403, "/admin", [root], 2}, # the header was ignored
+    {"url_rewrite_bypass", 403, "/admin", [ok, root], 3},
+    {"ssti", 200, "/s?q=1", [ok], 1},
+    {"backslash_powered", 200, "/s?q=1", [ok, denied], 2}, # the two baselines disagree
+    {"backslash_powered", 200, "/s?q=1", [ok], 4},
+  ].each do |id, status, target, answers, sent|
+    it "#{id} sends #{sent} when the origin answers #{answers.map(&.[0][0, 3]).join(", ")}" do
+      with_store do |store|
+        flow = probe_capture_flow(store, status == 200 ? html : "HTTP/1.1 403 Forbidden\r\n\r\n",
+          target: target, status: status, body: "x")
+        n = -1
+        origin = ProbeSimOrigin.new(->(_req : String) { answers[{n += 1, answers.size - 1}.min] })
+        probe_run_only(id, flow, origin)
+        origin.wire.size.should eq(sent)
+      end
+    end
+  end
+
+  # No sleep is injected, and no quote is sent, once a baseline has already declined the flow.
+  it "stops the timing and error rules at a baseline that was not read in full" do
+    with_store do |store|
+      flow = probe_capture_flow(store, html, target: "/s?id=1", body: "x")
+      head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+      whole = Gori::Repeater::Result.new(head, "x".to_slice, nil, 1_i64)
+      cut = Gori::Repeater::Result.new(head, "x".to_slice, nil, 1_i64, incomplete: true)
+      [Gori::Probe::Active::TimeBlindSqli.new, Gori::Probe::Active::CmdInjectionTimeBased.new,
+       Gori::Probe::Active::ErrorBasedSqli.new].each do |rule|
+        plan = rule.plan(flow).not_nil!
+        rule.stop_after?(plan, [whole]).should be_false
+        rule.stop_after?(plan, [whole, whole]).should be_false
+        rule.stop_after?(plan, [whole, cut]).should be_true
+      end
+    end
+  end
+end
+
+describe "Gori::Probe::Active cache busters on static files" do
+  rules = {Gori::Probe::Active::ReflectedParam.new, Gori::Probe::Active::BooleanBlindSqli.new, Gori::Probe::Active::CrlfInjection.new}
+  aggressive = Gori::Probe::Active::Options.new(allow_unsafe: true, aggressive: true)
+  probed = ->(store : Gori::Store, target : String, type : String, opts : Gori::Probe::Active::Options) {
+    flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", target: target,
+      content_type: type, body: "x")
+    keys = rules.map(&.dedup_key(flow, opts))
+    keys.should eq(rules.map(&.plan(flow, opts).try(&.dedup_key)))
+    keys.all?
+  }
+  default = Gori::Probe::Active::Options::DEFAULT
+
+  it "are not probed, and everything else still is" do
+    with_store do |store|
+      probed.call(store, "/app.js?v=3", "text/javascript", default).should be_false
+      probed.call(store, "/logo.png?v=3&utm_source=x", "image/png", default).should be_false
+      probed.call(store, "/app.js?v=3", "text/javascript", aggressive).should be_true
+      # A parameter with a name of its own, a handler with no extension, and one that answers HTML.
+      probed.call(store, "/app.js?v=3&lang=en", "text/javascript", default).should be_true
+      probed.call(store, "/image?v=3", "image/png", default).should be_true
+      probed.call(store, "/logo.png?v=3", "text/html", default).should be_true
+      probed.call(store, "/page?v=3", "text/html", default).should be_true
     end
   end
 end

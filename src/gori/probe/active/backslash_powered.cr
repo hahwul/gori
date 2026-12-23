@@ -31,6 +31,10 @@ module Gori
       # but not its `\\` leg reproduces this exact asymmetry, once per probed param. Measuring the
       # endpoint against itself turns "we cannot tell" into a decline instead of a finding.
       #
+      # A parameter that shows the asymmetry is then asked once more: its `\` leg is repeated and
+      # must differ from the baseline again. One stray 503, or a field that happened to change width,
+      # does not repeat.
+      #
       # This is the active scanner's first DIFFERENTIAL (multi-probe) rule: `plan` builds two
       # baselines plus a `\`/`\\` pair per param into `Plan.followups`, the analyzer sends them all,
       # and `detections_all` compares the responses. The differential compares BODIES, so HEAD is always
@@ -58,10 +62,11 @@ module Gori
         end
 
         # TWO baselines + a (`\`, `\\`) pair per probed param: 1 param → 4 requests,
-        # MAX_PROBE_PARAMS → 8. Static annotation for the Rules sub-tab + the manual-run estimate
+        # MAX_PROBE_PARAMS → 8, plus the repeated `\` legs when one of them shows the asymmetry
+        # (`stop_after?`). Static annotation for the Rules sub-tab + the manual-run estimate
         # (the analyzer sends the exact count for the flow at hand).
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 2 * MAX_PROBE_PARAMS)
+          4..(2 + 3 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -93,33 +98,35 @@ module Gori
             followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: DOUBLE)}])
             params << Param.new(slot.loc.label, slot.name, slot.raw_value)
           end
+          # The repeated `\` leg per param, at results[2 + 2*params.size + i].
+          slots.each { |slot| followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: SINGLE)}]) }
           key = InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots)
           Plan.new(baseline, params, key, followups)
         end
 
+        # At two baselines that disagree, which nothing can be measured against; then after the
+        # pairs, and after each repeated leg, unless a param still waits for its own.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return stable_baseline(results).nil? if results.size == 2
+          pairs = 2 + 2 * plan.params.size
+          return false if results.size < pairs
+          base, with_size = stable_baseline(results) || return true
+          (results.size - pairs...plan.params.size).none? { |i| broken_by_single(results, i, base, with_size) }
+        end
+
         # Compare the responses: for each probed param, fire when the lone `\` changed the response
-        # (status or a surfaced interpreter error) AND the doubled `\\` reverted to baseline. One
-        # grouped Detection per host, listing the affected params.
-        # results = [baseline, baseline2, single_0, double_0, single_1, double_1, …].
+        # (status, a surfaced interpreter error, or the body's length) AND the doubled `\\` reverted
+        # to baseline AND the repeated `\` changed it again. One grouped Detection per host, listing
+        # the affected params.
+        # results = [baseline, baseline2, single_0, double_0, single_1, double_1, …, again_0, again_1, …].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base, with_size = stable_baseline(results) || return [] of Detection
           hits = [] of String
           leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            single = results[2 + 2 * i]?
-            double = results[3 + 2 * i]?
-            next unless single && double
-            next unless Evidence.complete?(single) && Evidence.complete?(double)
-            # A TRUNCATED leg (origin closed early, or the capture ceiling) is `ok?` but carries
-            # a short body, so its length/error-class fingerprint is not the whole response. A
-            # flake landing on the `\` leg and not its `\\` twin reproduces this rule's exact
-            # asymmetry with no escaping involved — the false positive NextjsActionNoAuth guards
-            # against with the same completeness check. Skip the param rather than report it.
-            sa = attrs(single, with_size)
-            da = attrs(double, with_size)
-            # The asymmetry that marks an escape being interpreted. A reflecting/echoing endpoint
-            # changes for BOTH the `\` and `\\` forms (no asymmetry) and is never flagged here.
-            next unless sa != base && da == base
+            sa = broken_by_single(results, i, base, with_size) || next
+            again = results[2 + 2 * plan.params.size + i]?
+            next unless again && Evidence.complete?(again) && attrs(again, with_size) != base
             hits << "#{param.name}#{describe_break(base, sa)}"
             leg ||= 2 + 2 * i
           end
@@ -129,6 +136,22 @@ module Gori
             hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
+        end
+
+        # The `\` leg's fingerprint when param `i` shows the asymmetry that marks an escape being
+        # interpreted, else nil. A reflecting/echoing endpoint changes for BOTH the `\` and `\\`
+        # forms (no asymmetry) and is never flagged here.
+        #
+        # A TRUNCATED leg (origin closed early, or the capture ceiling) is `ok?` but carries a short
+        # body, so its fingerprint is not the whole response: a flake landing on the `\` leg and not
+        # its `\\` twin would reproduce the exact asymmetry with no escaping involved.
+        private def broken_by_single(results : Array(Repeater::Result), i : Int32,
+                                     base : {Int32, String?, Int32}, with_size : Bool) : {Int32, String?, Int32}?
+          single = results[2 + 2 * i]?
+          double = results[3 + 2 * i]?
+          return nil unless single && double && Evidence.complete?(single) && Evidence.complete?(double)
+          broken = attrs(single, with_size)
+          broken if broken != base && attrs(double, with_size) == base
         end
 
         # Single-response fallback (module facade / a one-shot caller): the differential needs the
@@ -165,13 +188,15 @@ module Gori
         end
 
         # A comparable response fingerprint: status code, a coarse interpreter-error class (nil when
-        # the body shows none), and — when `with_size` — the decoded body length. Two responses are
+        # the body shows none), and — when `with_size` — the decoded body length without its digits.
+        # A counter or a clock changes WIDTH (`"took":9` → `"took":12`), so with digits counted two
+        # baselines agree by luck and the next leg does not. Two responses are
         # "the same" iff all three match. Still not a byte diff: length moves only when the body
         # really changed shape, so ordinary same-length content jitter doesn't read as a difference.
         # `with_size: false` substitutes a constant, so a jittery endpoint compares on the other two.
         private def attrs(result : Repeater::Result, with_size : Bool) : {Int32, String?, Int32}
           body = decoded_text(result)
-          {probe_status(result), error_signature_of(body), with_size ? body.bytesize : -1}
+          {probe_status(result), error_signature_of(body), with_size ? body.to_slice.count { |b| !(0x30_u8..0x39_u8).includes?(b) } : -1}
         end
 
         # Known server-side interpreter/parser error fingerprints. Presence is a strong signal, but
@@ -204,7 +229,7 @@ module Gori
           elsif single[2] >= 0 && single[2] != base[2]
             # Same status, no recognised error string, but the body changed shape — the case the
             # old status-only fingerprint reported as "identical" and silently dropped.
-            " (body #{base[2]}→#{single[2]} bytes)"
+            " (body #{base[2]}→#{single[2]} bytes, digits aside)"
           else
             ""
           end

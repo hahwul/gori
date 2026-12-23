@@ -115,8 +115,8 @@ module Gori
           found = nil
           ctx.req.headers.each do |h|
             if h.name.compare("Authorization", case_insensitive: true) == 0
-              tok = h.value.strip.lchop?("Bearer ").try(&.strip)
-              found = add(found, Candidate.new("Authorization", tok, true)) if tok && jwt_shaped?(tok)
+              tok = bearer(h.value.strip)
+              found = add(found, Candidate.new("Authorization", tok, true)) if jwt_shaped?(tok)
             elsif h.name.compare("Cookie", case_insensitive: true) == 0 && candidate?(h.value)
               each_pair(h.value) do |name, val|
                 found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
@@ -124,6 +124,15 @@ module Gori
             end
           end
           found
+        end
+
+        # `value` without its scheme. The scheme is case-insensitive, some stacks spell it `JWT`, and
+        # some send the token alone or put the whole `Bearer …` in a cookie (FastAPI's tutorial).
+        private def bearer(value : String) : String
+          {"bearer ", "jwt ", "bearer%20"}.each do |scheme|
+            return value.byte_slice(scheme.bytesize).strip if value.size > scheme.size && value[0, scheme.size].compare(scheme, case_insensitive: true) == 0
+          end
+          value
         end
 
         # The response clears cookie `name`, so the server rejected it: an empty value, `Max-Age`
@@ -226,6 +235,7 @@ module Gori
             next if sep.empty?
             val = val.strip
             val = val[1...-1] if val.size >= 2 && val.starts_with?('"') && val.ends_with?('"')
+            val = bearer(val)
             next unless val.bytesize <= MAX_TOKEN && (json_payload?(val) || val.includes?("--"))
             yield name.strip, val
           end

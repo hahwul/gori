@@ -120,11 +120,33 @@ module Gori
           when ".env file"
             ct = response_content_type(result)
             !Gori::MediaType.html_document?(ct) && !Gori::MediaType.javascript?(ct) &&
-              Passive::ExposedConfig.dotenv.matches?(text(body))
+              dotenv_file?(text(body))
           else
             sig = Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }
             !sig.nil? && sig[0].matches?(text(body))
           end
+        end
+
+        # A line of a `.env`: a comment, or `KEY=value` with an optional `export`.
+        ENV_LINE   = /\A(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)\z/i
+        ENV_SECRET = /SECRET|PASSWORD|PASSWD|_PASS\z|TOKEN|_KEY\z|_URI\z|DATABASE_URL|_DSN\z/i
+
+        # The body answered to `/.env` itself, so its structure can speak where the passive rule,
+        # which sees every text response, needs one of a few well-known keys: at least two
+        # assignments, nothing that is not one, and one of them a secret that has a value.
+        private def dotenv_file?(text : String) : Bool
+          return true if Passive::ExposedConfig.dotenv.matches?(text)
+          lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') }
+          # The scan prefix may have cut the last line.
+          lines.pop if lines.size > 2 && text.bytesize >= Passive::ExposedConfig::SCAN_PREFIX
+          return false if lines.size < 2
+          secret = false
+          lines.each do |line|
+            m = ENV_LINE.match(line) || return false
+            value = m[2].strip(%q('" ))
+            secret ||= ENV_SECRET.matches?(m[1]) && !value.empty? && value != "null" && !value.starts_with?('#')
+          end
+          secret
         end
 
         # The format the body has when it is the one `t` expects. A kind may vary its severity

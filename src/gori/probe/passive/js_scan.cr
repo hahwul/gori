@@ -1,4 +1,3 @@
-require "bit_array"
 require "../../utf8"
 
 module Gori
@@ -36,6 +35,9 @@ module Gori
         # not bridge unrelated minified statements.
         WINDOW = 250
 
+        # The label of an `e.data` source, which only a script with a message listener makes tainted.
+        MESSAGE_DATA = "postMessage data"
+
         # DOM taint sources. Case-sensitive (JS identifiers are), each a fixed label used only
         # for a safe evidence string (never the tainted value itself).
         # The order of this list is SEMANTIC, not cosmetic: `source_in_window` walks it and
@@ -56,7 +58,7 @@ module Gori
             {/\bdocument\.location\b/, "document.location"},
             {/\bwindow\.name\b/, "window.name"},
             {/\bhistory\.state\b/, "history.state"},
-            {/\b(?:e|ev|evt|event|msg|message)\.data\b/, "postMessage data"},
+            {/\b(?:e|ev|evt|event|msg|message)\.data\b/, MESSAGE_DATA},
             {/\b(?:localStorage|sessionStorage)\.getItem\b/, "web storage"},
             # No `URLSearchParams` entry, deliberately. It was here and it is DOMINATED: the
             # source↔sink window is bounded by BOUNDS (';' '{' '}' '\n'), so a constructor in an
@@ -104,6 +106,12 @@ module Gori
         # Deriving it means the union always covers SOURCES by construction.
         class_getter solo_sources : Array(Int32) { (0...JsScan.sources.size).reject { |i| JsScan.source_scans.any? { |(_, slots)| slots.each_value.includes?(i) } } }
 
+        # The navigation sinks' labels. A source reaches these only where it can choose the URL's
+        # scheme or host; see `navigation_source`.
+        NAV_ASSIGN = "location assignment"
+        NAV_CALL   = "location.replace/assign"
+        NAV_OPEN   = "window.open"
+
         # HTML/JS execution sinks. Each keys on a distinctive identifier so PCRE's first-byte
         # optimisation skips clean code fast (like body_leaks' per-pattern loop). Sinks whose
         # payload is normally a string (setTimeout/eval) still work post-strip: a `foo+source`
@@ -117,7 +125,9 @@ module Gori
             {/\beval\s*\(/, "eval"},
             {/\bnew\s+Function\s*\(/, "Function"},
             {/\bset(?:Timeout|Interval)\s*\(/, "setTimeout/setInterval"},
-            {/\bdangerouslySetInnerHTML\b/, "dangerouslySetInnerHTML"},
+            # With the prop's own `:{__html:` / `={{__html:`: a `{` ends a statement here, so without
+            # it the value React code writes was outside the window.
+            {/\bdangerouslySetInnerHTML\b(?:\s*[:=]\s*\{{1,2}\s*__html\s*:)?/, "dangerouslySetInnerHTML"},
             # `(?!\))` keeps the ARGUMENT-LESS form out: `$(el).html()` READS the markup, it does not
             # write it — the same distinction the `(?!=)` guards above draw between `=` and `==`.
             # `\s*` before it so a newline-wrapped argument still counts as a sink.
@@ -126,9 +136,9 @@ module Gori
             # client-side open redirect both land, and neither is reachable through the HTML/eval
             # sinks above. The bare-`location` form deliberately also matches `document.location =`
             # and `window.location =` (the `\b` holds after the dot); `(?!=)` keeps `==`/`===` out.
-            {/\b(?:window\.)?location(?:\.href)?\s*=(?!=)/, "location assignment"},
-            {/\blocation\.(?:replace|assign)\s*\(/, "location.replace/assign"},
-            {/\bwindow\.open\s*\(/, "window.open"},
+            {/\blocation(?:\.href)?\s*=(?!=)/, NAV_ASSIGN},
+            {/\blocation\.(?:replace|assign)\s*\(/, NAV_CALL},
+            {/\bwindow\.open\s*\(/, NAV_OPEN},
             # HTML-parsing sinks: both turn a string into live nodes, which is the same capability
             # as innerHTML once the result is inserted.
             {/\.createContextualFragment\s*\(/, "createContextualFragment"},
@@ -136,24 +146,15 @@ module Gori
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
-        # A random-access `Char` view over ASCII bytes, used instead of `String#chars` on the
-        # (overwhelmingly common) all-ASCII script. `chars` builds an `Array(Char)` sized to the
-        # script — for a 256 KiB minified bundle that is a ~1 MiB heap allocation, and both strip
-        # and strip_comments used to build their own, on every HTML/JS flow, on the fiber the
-        # passive scan shares with the proxy.
+        # A random-access `Char` view over a script's bytes, so the lexer below reads in place.
+        # `String#chars` built an `Array(Char)` instead, ~1 MiB for a 256 KiB bundle, on the fiber
+        # the passive scan shares with the proxy.
         #
-        # This is a struct wrapping a borrowed slice, so it allocates nothing. For ASCII the two
-        # are isomorphic: byte index == char index and `unsafe_chr` on a byte < 0x80 is exactly
-        # the Char `chars` would have held, so the lexers below produce byte-identical output.
-        # A script with any non-ASCII byte still takes the `chars` path, which keeps this file's
-        # char-offset-preserving invariant exactly as documented (blanking a multi-byte char to a
-        # single space) rather than trading it for a byte-offset one.
-        private struct AsciiChars
+        # Every token the lexer looks for is ASCII, and no byte of a multi-byte UTF-8 character
+        # is, so a script with non-ASCII text lexes the same by byte as by character. This is a
+        # struct wrapping a borrowed slice, so it allocates nothing.
+        private struct ByteChars
           def initialize(@bytes : Bytes)
-          end
-
-          def size : Int32
-            @bytes.size
           end
 
           def [](index : Int32) : Char
@@ -194,44 +195,30 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source (for a non-ASCII script, as no marks over
-        # it), and the lexers can only blank one position in it: `blank` on both sides,
-        # `blank_code` on the code side alone. So "every offset in either view is the source's
-        # offset", the invariant this file rests on, is the shape rather than an argument, and a
-        # code char costs nothing at all. Writing every char into
-        # two `String::Builder`s instead was most of the lex on a 1 MiB bundle. `T` is the
-        # buffer `lex` picked: `Bytes` for an all-ASCII script, else a `BitArray` of blanked
-        # positions over its `Array(Char)`.
-        private struct Sink(T)
-          getter code : T?
-          getter kept : T?
-
-          def initialize(@code : T?, @kept : T?)
+        # Each side starts as a COPY of the source, and the lexer can only blank one byte of it:
+        # `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
+        # either view is the source's offset", the invariant this file and `JsRefs` rest on, is
+        # the shape rather than an argument, and a code char costs nothing at all. Writing every
+        # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
+        private struct Sink
+          def initialize(@code : Bytes?, @kept : Bytes?)
           end
 
           def blank(i : Int32) : Nil
             blank_code(i)
-            @kept.try { |side| space(side, i) }
+            @kept.try { |side| side[i] = 0x20_u8 }
           end
 
           def blank_code(i : Int32) : Nil
-            @code.try { |side| space(side, i) }
-          end
-
-          private def space(side : Bytes, i : Int32) : Nil
-            side[i] = 0x20_u8
-          end
-
-          private def space(side : BitArray, i : Int32) : Nil
-            side[i] = true
+            @code.try { |side| side[i] = 0x20_u8 }
           end
         end
 
         # Blank // line comments, /* */ block comments, and '…' / "…" / `…` string literals,
-        # replacing their CONTENTS with spaces so byte/char offsets are preserved. A single
+        # replacing their CONTENTS with spaces so byte offsets are preserved. A single
         # conservative left-to-right pass. Regex literals are consumed as one token but kept
         # verbatim (see `lex_regex`): a `"` or `//` inside one must not open a string or a
-        # comment. Every consumed char emits exactly one char, so indices stay aligned.
+        # comment. Every consumed byte emits exactly one byte, so indices stay aligned.
         def self.strip(js : String) : String
           return js if js.empty?
           lex(js, code: true, kept: false)[0]
@@ -255,9 +242,8 @@ module Gori
         # are blanked or copied). So a Context that needs both — every HTML or JS flow does, one
         # for the DOM-XSS/clobbering rules and one for the postMessage/prototype-pollution rules
         # — was lexing the same bytes twice. Fusing saves the walk: measured over the 256 KiB
-        # bundle in bench/probe_passive_bench, 1.75ms → 1.47ms, and on its non-ASCII variant,
-        # where `lex` falls back to `String#chars`, 2.92ms → 2.05ms, with one ~1 MiB
-        # `Array(Char)` built instead of two. (Both before `Sink` stopped copying char by char.)
+        # bundle in bench/probe_passive_bench, 1.75ms → 1.47ms (before `Sink` stopped copying char
+        # by char).
         #
         # Not a third lexer: `lex` below is the only one, and `strip`/`strip_comments` are it
         # with the other side's builder left nil. Keeping one walk is the point — a copy of this
@@ -278,30 +264,24 @@ module Gori
         # The single left-to-right lexer behind all three entry points above, building the
         # sides asked for ("" for a side it was not asked for).
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
-          if js.ascii_only?
-            src = js.to_slice
-            kept_s = ""
-            code_s = ascii_copy(src, code) do |code_buf|
-              kept_s = ascii_copy(src, kept) do |kept_buf|
-                lex(AsciiChars.new(src), src.size, Sink(Bytes).new(code_buf, kept_buf))
-              end
+          src = js.to_slice
+          chars = js.ascii_only? ? src.size : 0
+          kept_s = ""
+          code_s = blanked_copy(src, chars, code) do |code_buf|
+            kept_s = blanked_copy(src, chars, kept) do |kept_buf|
+              lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_buf))
             end
-            {code_s, kept_s}
-          else
-            chars = js.chars
-            sink = Sink(BitArray).new(code ? BitArray.new(chars.size) : nil, kept ? BitArray.new(chars.size) : nil)
-            lex(chars, chars.size, sink)
-            {sink.code.try { |c| chars_to_s(chars, c, js.bytesize) } || "",
-             sink.kept.try { |c| chars_to_s(chars, c, js.bytesize) } || ""}
           end
+          {code_s, kept_s}
         end
 
-        # A copy of the ASCII `src` that the block blanks in place, as the String it becomes (or
-        # "" and a nil side when `want` is false). The lexer writes straight into the String's
-        # own buffer: a `Bytes` side then `String.new(bytes)` copied every script twice per view,
-        # 1 MiB per 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`).
-        # Blanking writes only spaces, so the result is still ASCII and its length is its size.
-        private def self.ascii_copy(src : Bytes, want : Bool, & : Bytes? -> Nil) : String
+        # A copy of `src` that the block blanks in place, as the String it becomes (or "" and a nil
+        # side when `want` is false). The lexer writes straight into the String's own buffer: a
+        # `Bytes` side then `String.new(bytes)` copied every script twice per view, 1 MiB per
+        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). `chars` is the
+        # result's length when it is known, 0 when it is not: blanking writes only spaces, so an
+        # ASCII script stays one, while each blanked multi-byte character becomes several.
+        private def self.blanked_copy(src : Bytes, chars : Int32, want : Bool, & : Bytes? -> Nil) : String
           unless want
             yield nil
             return ""
@@ -309,22 +289,11 @@ module Gori
           String.new(src.size) do |buf|
             buf.copy_from(src.to_unsafe, src.size)
             yield Bytes.new(buf, src.size)
-            {src.size, src.size}
+            {src.size, chars}
           end
         end
 
-        # `chars` with every position `blanked` marks written as a space. A non-ASCII side is a
-        # bit per char rather than its own `Array(Char)` copy: 4 bytes per char per view was
-        # 2 MiB of the 4 MiB a 256 KiB non-ASCII bundle cost (bench/probe_passive_bench).
-        private def self.chars_to_s(chars : Array(Char), blanked : BitArray, capacity : Int32) : String
-          String.build(capacity) do |io|
-            chars.each_with_index { |ch, i| io << (blanked.unsafe_fetch(i) ? ' ' : ch) }
-          end
-        end
-
-        # Over `chars`, an AsciiChars view of an all-ASCII script (byte index == char index), else
-        # its `Array(Char)`; both have the same `size`/`[]` shape, so this is compiled for each.
-        private def self.lex(chars, n : Int32, out_to) : Nil
+        private def self.lex(chars : ByteChars, n : Int32, out_to : Sink) : Nil
           i = 0
           last = -1 # index of the last non-space CODE char, for `regex_start?`
           while i < n
@@ -361,7 +330,7 @@ module Gori
 
         # Can a `/` start a regex here? `last` is the index of the last non-space code char (-1
         # at the start of the fragment).
-        private def self.regex_start?(chars, last : Int32) : Bool
+        private def self.regex_start?(chars : ByteChars, last : Int32) : Bool
           return true if last < 0
           p = chars[last]
           if p == '+' || p == '-'
@@ -391,7 +360,7 @@ module Gori
         # classes (a `/` inside a class does not close it), or up to a newline if unterminated.
         # Emitted verbatim on both sides — a regex body is code, not string content — so neither
         # view's offsets move. The flags after it are ordinary identifier chars.
-        private def self.lex_regex(chars, i : Int32, n : Int32) : Int32
+        private def self.lex_regex(chars : ByteChars, i : Int32, n : Int32) : Int32
           i += 1
           in_class = false
           while i < n
@@ -430,10 +399,10 @@ module Gori
         # direction (a missed lead, never a false one).
         MAX_INTERP_DEPTH = 64
 
-        # Blank every remaining char of the fragment (one space each, offsets preserved) and
+        # Blank every remaining char of the fragment (one space per byte, offsets preserved) and
         # return the end index, so the caller's `while i < n` loop terminates immediately. Both
         # projections blank here — past the depth cap neither view is trustworthy.
-        private def self.blank_rest(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_rest(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           while i < n
             out_to.blank(i)
             i += 1
@@ -444,7 +413,7 @@ module Gori
         # If chars[i] starts a // or /* */ comment, blank it (→ spaces, offsets preserved) and
         # return the index just past it; else nil. A comment is blanked in BOTH projections —
         # that is the one thing they agree on — and never recurses, so there is no `depth`.
-        private def self.lex_comment_at(chars, i : Int32, n : Int32, out_to) : Int32?
+        private def self.lex_comment_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32?
           c = chars[i]
           if c == '/' && i + 1 < n && chars[i + 1] == '/'
             blank_line_comment(chars, i, n, out_to)
@@ -460,7 +429,7 @@ module Gori
         # content, so it is handed to lex_interpolation — which also keeps a NESTED template's
         # backtick from being mistaken for this template's closing delimiter (that would
         # terminate early and re-lex the real remainder, blanking a URL's // as a comment).
-        private def self.lex_string(chars, i : Int32, n : Int32, out_to, depth : Int32) : Int32
+        private def self.lex_string(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32) : Int32
           quote = chars[i]
           i += 1 # opening delimiter kept on both sides
           while i < n
@@ -491,31 +460,47 @@ module Gori
         # the window at the interpolation, while `kept` copies them. Nested strings and comments
         # recurse through lex_string / lex_comment_at, so each side gets its own treatment there
         # too. `i` points at `$`.
-        private def self.lex_interpolation(chars, i : Int32, n : Int32, out_to, depth : Int32) : Int32
+        private def self.lex_interpolation(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32) : Int32
           return blank_rest(chars, i, n, out_to) if depth >= MAX_INTERP_DEPTH
           out_to.blank_code(i) # blank the '${' delimiter on the code side (offset-preserved)
           out_to.blank_code(i + 1)
           i += 2
           braces = 1
+          last = i - 1 # the `{`: a `/` right after it opens a regex
           while i < n && braces > 0
             ch = chars[i]
             if ch == '{' || ch == '}'
               braces += ch == '{' ? 1 : -1
               out_to.blank_code(i) if ch == '}' && braces == 0 # blank the OUTER closing '}'
+              last = i
               i += 1
             elsif j = lex_comment_at(chars, i, n, out_to)
               i = j
-            elsif quote?(ch)
-              i = lex_string(chars, i, n, out_to, depth + 1)
+            elsif j = lex_literal_at(chars, i, n, out_to, depth, last)
+              i = j
+              last = i - 1
             else
+              last = i unless ch.ascii_whitespace?
               i += 1
             end
           end
           i
         end
 
+        # If chars[i] starts a string, a template or a regex literal inside an interpolation, consume
+        # it and return the index past it; else nil. The regex is what `${s.replace(/"/g,"&quot;")}`
+        # needs: read as code, its `"` opened a string and blanked the rest of the script (Vue's
+        # production build has one).
+        private def self.lex_literal_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32, last : Int32) : Int32?
+          if quote?(chars[i])
+            lex_string(chars, i, n, out_to, depth + 1)
+          elsif chars[i] == '/' && regex_start?(chars, last)
+            lex_regex(chars, i, n)
+          end
+        end
+
         # Blank a // comment through end-of-line (the terminating newline is left to the caller).
-        private def self.blank_line_comment(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_line_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           out_to.blank(i)
           out_to.blank(i + 1)
           i += 2
@@ -527,7 +512,7 @@ module Gori
         end
 
         # Blank a /* … */ comment, delimiters included.
-        private def self.blank_block_comment(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_block_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           out_to.blank(i)
           out_to.blank(i + 1)
           i += 2
@@ -568,13 +553,137 @@ module Gori
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
+            navigates = sink_label.in?(NAV_ASSIGN, NAV_CALL, NAV_OPEN)
             code.scan(sink_re) do |m|
-              if src = source_in_window(code, sources, m.byte_begin(0), m.byte_end(0))
-                pairs << {src, sink_label}
-              end
+              from, to = m.byte_begin(0), m.byte_end(0)
+              src = if navigates
+                      navigation_source(code, sources, from, to) if navigates?(code.to_slice, from, sink_label, m[0])
+                    else
+                      markup_source(code, sources, from, to, sink_label)
+                    end
+              pairs << {src, sink_label} if src
             end
           end
           pairs
+        end
+
+        # Appended to a source's label when every occurrence in the statement is wrapped in
+        # `encodeURIComponent(…)`.
+        ENCODED = " (URI-encoded)"
+
+        # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
+        # leave a single-quoted string and call something, so it is no defence there.
+        CODE_SINKS = {"eval", "Function", "setTimeout/setInterval"}
+
+        # The source an HTML or code sink's statement holds, marked when it is only there encoded.
+        private def self.markup_source(code : String, sources : SourceIndex, from : Int32, to : Int32, sink : String) : String?
+          src = source_in_window(code, sources, from, to) || return nil
+          return src if CODE_SINKS.includes?(sink)
+          lo, hi = statement_bounds(code.to_slice, from, to)
+          bytes = code.to_slice
+          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
+          return src if before.none?(&.encoder) && after.none?(&.encoder)
+          sources.each do |(spans, label)|
+            each_span_in(spans, lo, from) { |b, _| return label unless encoded_by?(before, b) }
+            each_span_in(spans, to, hi) { |b, _| return label unless encoded_by?(after, b) }
+          end
+          "#{src}#{ENCODED}"
+        end
+
+        # The source that can choose where a navigation sink's statement goes, or nil. Sending the
+        # page to its own URL (`location.href = location.href.split("?")[0]`), carrying the query
+        # along whole (`"/login" + location.search`) and an `encodeURIComponent(…)` value all stay
+        # on a URL the app wrote. A value taken OUT of the URL (`.slice(1)`, `.split("next=")[1]`)
+        # or handed to a call (`new URL(location.href).searchParams.get(…)`) does not.
+        private def self.navigation_source(code : String, sources : SourceIndex, from : Int32, to : Int32) : String?
+          bytes = code.to_slice
+          lo, hi = statement_bounds(bytes, from, to)
+          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
+          sources.each do |(spans, label)|
+            each_span_in(spans, lo, from) { |b, e| return label if steers?(bytes, before, label, b, e, from) }
+            each_span_in(spans, to, hi) { |b, e| return label if steers?(bytes, after, label, b, e, hi) }
+          end
+          nil
+        end
+
+        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
+        # `.substring(location.protocol.length)` of an http→https redirect.
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
+
+        URL_PART_WINDOW = 120
+
+        # Can the source at [b, e), in a side of the statement that ends at `hi` and holds `calls`,
+        # decide where a navigation goes?
+        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Bool
+          return false if encoded_by?(calls, b)
+          whole_url = WHOLE_URL.includes?(label)
+          return true unless whole_url || label.in?("location.search", "location.hash")
+          return true if calls.any?(&.holds?(b))
+          k = skip_space(bytes, e, hi)
+          return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
+          # A short copy, not a match at an offset: PCRE re-validates the whole script per call.
+          !whole_url || JsScan.url_part.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+        end
+
+        CONTROL_WORDS = {"if", "while", "for", "switch", "return"}.map(&.to_slice)
+
+        # A call's parentheses, as the byte offsets of `(` and `)`.
+        private record Call, open : Int32, close : Int32, encoder : Bool do
+          def holds?(pos : Int32) : Bool
+            open < pos < close
+          end
+        end
+
+        # The calls in [lo, hi), one never closed there running to `hi`. A condition
+        # (`if(location.hash)location.href=…`) and a plain group are not calls. One pass for the
+        # whole side: walking back from each source instead made a script that is one long
+        # comma-joined statement 16x slower.
+        private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
+          calls = [] of Call
+          opened = [] of {Int32, Bool?}
+          (lo...hi).each do |i|
+            case bytes[i]
+            when '('.ord then opened << {i, encoder_call?(bytes, lo, i)}
+            when ')'.ord then close_call(calls, opened.pop?, i)
+            end
+          end
+          opened.each { |entry| close_call(calls, entry, hi) }
+          calls
+        end
+
+        private def self.close_call(calls : Array(Call), entry : {Int32, Bool?}?, at : Int32) : Nil
+          return unless entry
+          encoder = entry[1]
+          calls << Call.new(entry[0], at, encoder) unless encoder.nil?
+        end
+
+        # Whether the `(` at `pos` calls `encodeURIComponent`, or nil when it is no call.
+        private def self.encoder_call?(bytes : Bytes, lo : Int32, pos : Int32) : Bool?
+          return true if word_before?(bytes, lo, pos, ENCODER)
+          return nil unless pos > lo && (bytes[pos - 1].unsafe_chr.ascii_alphanumeric? || bytes[pos - 1].in?(0x5F_u8, 0x24_u8))
+          CONTROL_WORDS.any? { |word| word_before?(bytes, lo, pos, word) } ? nil : false
+        end
+
+        private def self.encoded_by?(calls : Array(Call), pos : Int32) : Bool
+          calls.any? { |call| call.encoder && call.holds?(pos) }
+        end
+
+        DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
+        WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
+
+        # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
+        # property of some other object (`this.location = H.fromUrl(location.href)`, a router).
+        # `x.location.href =` and `.replace(` keep any receiver but `this`: only the bare
+        # assignment is a shape an ordinary object shares.
+        private def self.navigates?(bytes : Bytes, from : Int32, sink : String, text : String) : Bool
+          return true if sink == NAV_OPEN
+          floor = {from - WINDOW, 0}.max
+          if from > floor && bytes[from - 1] == '.'.ord
+            return true if from - 1 > floor && bytes[from - 2] == ']'.ord # `frames[0].location`
+            return !word_before?(bytes, floor, from - 1, "this".to_slice) if sink == NAV_CALL || text.includes?(".href")
+            return WINDOW_NAMES.any? { |name| word_before?(bytes, floor, from - 1, name) }
+          end
+          DECLARATIONS.none? { |word| word_before?(bytes, floor, from, word) }
         end
 
         # Request-building sinks for client-side path traversal (CSPT): a taint source in the URL
@@ -649,7 +758,7 @@ module Gori
               break if (hits += 1) > MAX_SINK_HITS
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
-              all ||= sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == "postMessage data") } +
+              all ||= sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
                       router_spans(code)
               return pairs if all.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
@@ -917,15 +1026,17 @@ module Gori
           spans[lo][1] <= b
         end
 
-        # The first taint source inside the statement window around [from, to), or nil.
-        # Offsets are BYTE offsets. Char-index slicing (`code[floor...from]`) is O(1) only while
-        # the script is all-ASCII; one non-ASCII byte anywhere makes every `String#[]` walk from
-        # the start, and this runs per sink occurrence — thousands of times in a minified bundle.
-        # A single accented char in a regex literal (kept intact by `strip`, by design) is enough:
-        # measured 9ms → 1765ms per flow, on the fiber the passive scan shares with the proxy.
-        private def self.source_in_window(code : String, sources : SourceIndex,
-                                          from : Int32, to : Int32) : String?
-          bytes = code.to_slice
+        # Yields the spans lying entirely within [a, z), in order.
+        private def self.each_span_in(spans : Array({Int32, Int32}), a : Int32, z : Int32, & : Int32, Int32 ->) : Nil
+          i = spans.bsearch_index { |(b, _)| b >= a } || return
+          while (span = spans[i]?) && span[1] <= z
+            yield span[0], span[1]
+            i += 1
+          end
+        end
+
+        # The statement around a sink matched at [from, to), as [start, end) byte offsets.
+        private def self.statement_bounds(bytes : Bytes, from : Int32, to : Int32) : {Int32, Int32}
           floor = from - WINDOW
           floor = 0 if floor < 0
           ceil = to + WINDOW
@@ -952,6 +1063,18 @@ module Gori
             end
             j += 1
           end
+          {lo, hi}
+        end
+
+        # The first taint source inside the statement window around [from, to), or nil.
+        # Offsets are BYTE offsets. Char-index slicing (`code[floor...from]`) is O(1) only while
+        # the script is all-ASCII; one non-ASCII byte anywhere makes every `String#[]` walk from
+        # the start, and this runs per sink occurrence — thousands of times in a minified bundle.
+        # A single accented char in a regex literal (kept intact by `strip`, by design) is enough:
+        # measured 9ms → 1765ms per flow, on the fiber the passive scan shares with the proxy.
+        private def self.source_in_window(code : String, sources : SourceIndex,
+                                          from : Int32, to : Int32) : String?
+          lo, hi = statement_bounds(code.to_slice, from, to)
           # The statement is searched as the two sides AROUND the sink — [lo, from) and [to, hi) —
           # never as one span covering the sink's own matched text. A sink whose pattern CONTAINS
           # a source spelling would otherwise pair with itself: `location.href =` is a navigation

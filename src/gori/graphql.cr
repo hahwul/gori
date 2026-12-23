@@ -4,6 +4,8 @@ require "uri"
 require "./media_type"
 require "./json_spans"
 require "./raw_json"
+require "./ascii_bytes"
+require "./utf8"
 require "./entity"
 require "./graphql/introspection"
 
@@ -335,6 +337,37 @@ module Gori
       h = json.as_h? || return nil
       single_op(h)
     end
+
+    # Whether a request target names a GraphQL endpoint: `/graphql` anywhere in it, or a `gql`
+    # path segment, the other common spelling.
+    def endpoint_path?(target : String) : Bool
+      bytes = target.to_slice
+      return true if AsciiBytes.contains_ci?(bytes, ENDPOINT_PATH)
+      return false unless AsciiBytes.contains_ci?(bytes, ENDPOINT_SHORT)
+      target.partition('?')[0].split('/').any? { |segment| segment.compare("gql", case_insensitive: true) == 0 }
+    end
+
+    # Whether a JSON request body is a GraphQL request, for the fingerprint and the active probes:
+    # one operation, a batch of them, or a persisted query. The object form needs only a `query`
+    # string that opens like a document, so a truncated one still counts; an Elasticsearch body,
+    # whose `query` is an object, does not. The byte test keeps the parse for bodies that can match.
+    def json_request?(body : Bytes) : Bool
+      return false unless AsciiBytes.contains_ci?(body, QUERY_KEY) || AsciiBytes.contains_ci?(body, PERSISTED_KEY)
+      json = RawJson.parse(Utf8.text(body)) # numbers of any size (#1200)
+      if q = json.as_h?.try(&.["query"]?).try(&.as_s?)
+        doc = q.lstrip
+        return true if DOCUMENT_OPENERS.any? { |opener| doc.starts_with?(opener) }
+      end
+      !from_json_any(json).nil?
+    rescue JSON::ParseException
+      false
+    end
+
+    ENDPOINT_PATH    = "/graphql".to_slice
+    ENDPOINT_SHORT   = "/gql".to_slice
+    QUERY_KEY        = "\"query\"".to_slice
+    PERSISTED_KEY    = "\"persistedquery\"".to_slice
+    DOCUMENT_OPENERS = {"{", "query", "mutation", "subscription", "fragment"}
 
     # One JSON envelope object → its op. Returns nil for an object that is neither a
     # document-bearing request nor a persisted query.

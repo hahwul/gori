@@ -29,6 +29,21 @@ private def gzip(s : String) : Bytes
 end
 
 describe Gori::Probe::Passive::SourceMap do
+  # style-loader's and css-loader's run-time code, as a bundler inlines it.
+  it "does not read code that builds a source map comment as an embedded map" do
+    with_store do |store|
+      minified = %q(n+="\n/*# sourceMappingURL=data:application/json;base64,".concat(btoa(x)," */");)
+      template = %q(css += `\n/*# sourceMappingURL=data:application/json;base64,${btoa(x)} */`;)
+      maps(store, body: minified.to_slice).should be_empty
+      maps(store, body: template.to_slice).should be_empty
+      # …nor does it hide the bundle's own reference.
+      maps(store, body: "#{minified}\n//# sourceMappingURL=main.3f2a.js.map".to_slice).map(&.evidence)
+        .should eq(["main.3f2a.js.map"])
+      maps(store, body: "x\n//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozfQ==".to_slice)
+        .map(&.evidence).should eq(["inline data: URI"])
+    end
+  end
+
   it "flags a sourceMappingURL comment in a JS bundle" do
     with_store do |store|
       dets = maps(store, body: "console.log(1)\n//# sourceMappingURL=app.9f2.js.map\n".to_slice)

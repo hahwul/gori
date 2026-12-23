@@ -66,38 +66,45 @@ module Gori
         #
         # Analytics and consent cookies do not count: a browser sends `_ga`/`_gid` with every
         # request to a site running Google Analytics, so a public JSON endpoint fetched by its own
-        # marketing page looked authenticated. Only a cookie outside that set (any session, CSRF or
-        # app cookie) makes the response one user's.
+        # marketing page looked authenticated. Nor do the cookies a CDN, bot manager or load
+        # balancer sets on every visitor (`__cf_bm`, `AWSALB`), in either direction. Only a cookie
+        # outside that set (any session, CSRF or app cookie) makes the response one user's.
         private def authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           req = ctx.req.headers
           return true if req.get?("Authorization").try { |v| !v.strip.empty? }
-          return true unless resp.headers.get_all("Set-Cookie").empty?
-          req.get_all("Cookie").any? { |line| app_cookie?(line.to_slice) }
+          return true if resp.headers.get_all("Set-Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice, first_only: true) }
+          req.get_all("Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice) }
         end
 
         TRACKING_COOKIES = {"_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_clck", "_clsk",
                             "_uetsid", "_uetvid", "_ttp", "ajs_anonymous_id", "ajs_user_id",
-                            "optanonconsent", "optanonalertboxclosed", "cookieconsent_status"}.map(&.to_slice)
-        TRACKING_PREFIXES = {"_ga_", "_gat_", "_hj", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_"}.map(&.to_slice)
-        MIXPANEL_PREFIX   = "mp_".to_slice
-        MIXPANEL_SUFFIX   = "_mixpanel".to_slice
+                            "optanonconsent", "optanonalertboxclosed", "cookieconsent_status",
+                            "__cf_bm", "__cflb", "_cfuvid", "cf_clearance", "awsalb", "awsalbcors",
+                            "awsalbtg", "awsalbtgcors", "awselb", "awselbcors", "arraffinity",
+                            "arraffinitysamesite", "_abck", "ak_bmsc", "bm_sz", "bm_sv", "bm_mi", "datadome"}.map(&.to_slice)
+        TRACKING_PREFIXES = {"_ga_", "_gat_", "_hj", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_",
+                             "bigipserver", "incap_ses_", "visid_incap_", "nlbi_"}.map(&.to_slice)
+        MIXPANEL_PREFIX = "mp_".to_slice
+        MIXPANEL_SUFFIX = "_mixpanel".to_slice
 
-        # Does one Cookie line carry a crumb that is not analytics or consent? Walks the bytes:
+        # Does one Cookie line carry a crumb that is not analytics, consent or the edge's own?
+        # `first_only` reads a Set-Cookie line, whose later crumbs are attributes. Walks the bytes:
         # this runs for every JSON response to a cookie-bearing request, and splitting the line
         # allocated a String per crumb (bench/probe_passive_bench --rules, `small JSON GET`).
-        private def app_cookie?(line : Bytes) : Bool
+        def self.app_cookie?(line : Bytes, first_only : Bool = false) : Bool
           i = 0
           while i < line.size
             stop = line.index(';'.ord.to_u8, i) || line.size
             eq = line.index('='.ord.to_u8, i)
             name = AsciiBytes.trim(line[i, {eq || stop, stop}.min - i])
             return true unless name.empty? || tracking?(name)
+            return false if first_only
             i = stop + 1
           end
           false
         end
 
-        private def tracking?(name : Bytes) : Bool
+        private def self.tracking?(name : Bytes) : Bool
           return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&

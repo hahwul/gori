@@ -1,4 +1,5 @@
 require "./types"
+require "../passive/cacheable_api"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -138,11 +139,11 @@ module Gori
         end
 
         # There must be a credential to strip: an already-unauthenticated invocation proves
-        # nothing (a public action answering an anonymous client is expected).
+        # nothing (a public action answering an anonymous client is expected). Analytics, consent
+        # and edge cookies are not one: a public contact form carries `_ga` too.
         private def has_credentials?(req : Proxy::Codec::RawRequest) : Bool
-          %w[Cookie Authorization].any? do |h|
-            (v = req.headers.get?(h)) && !v.strip.empty?
-          end
+          return true if req.headers.get?("Authorization").try { |v| !v.strip.empty? }
+          req.headers.get_all("Cookie").any? { |line| Passive::CacheableApi.app_cookie?(line.to_slice) }
         end
 
         # Only a request that SUCCEEDED with credentials is worth stripping: if the authenticated

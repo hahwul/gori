@@ -296,4 +296,16 @@ describe A::CorsNullOrigin do
       rule.plan(cors_flow(store, "HTTP/1.1 200 OK\r\n\r\n")).should be_nil
     end
   end
+
+  it "does not spend the host's null probe on an endpoint that answers every origin with *" do
+    rule = Gori::Probe::Active::CorsNullOrigin.new
+    with_store do |store|
+      star = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+      asked = probe_capture_flow(store, star, req_headers: "Origin: https://app.acme.com\r\n")
+      rule.plan(asked).should be_nil
+      rule.dedup_key(asked).should be_nil
+      # Without an Origin in the capture, `*` may be only the default answer.
+      rule.plan(probe_capture_flow(store, star)).should_not be_nil
+    end
+  end
 end

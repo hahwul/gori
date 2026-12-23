@@ -19,7 +19,7 @@ module Gori
         HIGH_PARAMS = Set{"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
                           "secret", "clientsecret", "secretkey", "password", "passwd", "pwd",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
-                          "privatetoken", "accesskey"}
+                          "privatetoken", "accesskey", "apitoken", "apisecret"}
         MED_PARAMS = Set{"session", "sessionid", "sid"} # session identifiers
         LOW_PARAMS = Set{"sig", "signature"}            # signed-URL params (frequently intentional)
 
@@ -34,6 +34,15 @@ module Gori
           {Store::Severity::Medium, MED_PARAMS},
           {Store::Severity::Low, LOW_PARAMS},
         ]
+
+        # Google Analytics' own `sid`, on the collect URL gtag calls: the time the visit started,
+        # next to the property it reports to. It opens nothing.
+        class_getter analytics_property : Regex { /\AG-[A-Z0-9]{4,}\z/ }
+
+        private def analytics_sid?(pairs : Array({String, String}), name : String, value : String) : Bool
+          name == "sid" && value.size == 10 && value.each_char.all?(&.ascii_number?) &&
+            pairs.any? { |(n, v)| n == "tid" && SecretInUrl.analytics_property.matches?(v) }
+        end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           pairs = query_pairs(ctx.req.target)
@@ -55,7 +64,9 @@ module Gori
           norms = pairs.map { |(n, _)| normalize(n) }
           TIERS.each do |(sev, names)|
             norms.each_with_index do |nm, idx|
-              return emit(acc, ctx, pairs[idx][0], sev) if names.includes?(nm) && !placeholder?(pairs[idx][1])
+              next unless names.includes?(nm) && !placeholder?(pairs[idx][1])
+              next if analytics_sid?(pairs, nm, pairs[idx][1])
+              return emit(acc, ctx, pairs[idx][0], sev)
             end
           end
         end

@@ -16,7 +16,7 @@ module Gori
       #   * the request is a GraphQL operation, as `Gori::Graphql` parses it;
       #   * the response is JSON with an `"errors"` array;
       #   * an error message carries the graphql-js validation wording (`Cannot query field`,
-      #     `Unknown argument`, `Unknown type`) followed in the same JSON string by `Did you mean`.
+      #     `Unknown argument`, `Unknown type`, or an input object's field, enum value or variable) followed in the same JSON string by `Did you mean`.
       #
       # Refused look-alikes: a search API's `"suggestion": "Did you mean \"shoes\"?"` (no errors
       # array, not a GraphQL request), a REST validator saying `Unknown parameter … Did you mean`
@@ -36,7 +36,7 @@ module Gori
         # `"message"` so the same sentence in a data field (an issue title quoting the error)
         # beside an unrelated error is not read as the server's own.
         class_getter suggestion : Regex do
-          Utf8.tolerant(/"message"\s*:\s*"(?:Cannot query field|Unknown argument|Unknown type) (?:[^"\\]|\\.){0,400}?Did you mean /)
+          Utf8.tolerant(/"message"\s*:\s*"(?:(?:Cannot query field|Unknown argument|Unknown type) |(?:Field|Value|Variable) \\")(?:[^"\\]|\\.){0,400}?Did you mean /)
         end
 
         class_getter errors : Regex { Utf8.tolerant(/"errors"\s*:\s*\[/) }

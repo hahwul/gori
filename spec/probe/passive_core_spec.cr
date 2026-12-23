@@ -32,9 +32,21 @@ describe Gori::Probe::Passive do
     end
   end
 
+  it "does not read Google Analytics' own sid as a session id" do
+    with_store do |store|
+      codes = ->(target : String) {
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 204 No Content\r\n\r\n", target: target, body: ""))
+      }
+      codes.call("/g/collect?v=2&tid=G-ABC123&cid=1.2&sid=1766400000&sct=1").should_not contain("secret_in_url")
+      codes.call("/x?sid=1766400000").should contain("secret_in_url")
+      codes.call("/x?tid=G-ABC123&sid=ab12cd34ef").should contain("secret_in_url")
+      codes.call("/g/collect?tid=G-ABC123&sid=1766400000&token=s3cr3t").should contain("secret_in_url")
+    end
+  end
+
   it "does not scan a PDF because its profile parameter mentions HTML" do
     with_store do |store|
-      body = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
+      body = "-----BEGIN PRIVATE KEY-----\n#{"MIIE" * 16}\n-----END PRIVATE KEY-----"
       pdf = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
         content_type: "application/pdf; profile=text/html", body: body)
       probe_codes_of(pdf).should_not contain("secret_in_body")
@@ -857,6 +869,15 @@ describe "Gori::Probe::Passive (new patterns)" do
         cased = "Cookie: _GA=GA1.1.1; mp_0123abcd_mixpanel=%7B%7D; __utmz=1.2.3; =orphan\r\n"
         probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
           body: %({"stores":[]}), req_headers: cased)).should_not contain("cacheable_json")
+        # What a CDN, a bot manager or a load balancer sets on every visitor, in either direction.
+        edge = "Cookie: __cf_bm=abc.1; cf_clearance=z; AWSALB=q; BIGipServerpool=1.2; visid_incap_1=x\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: edge)).should_not contain("cacheable_json")
+        set = ->(cookies : String) { "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{cookies}\r\n" }
+        probe_codes_of(probe_analyze(store, resp_head: set.call("Set-Cookie: __cf_bm=abc; path=/; HttpOnly\r\n"),
+          content_type: "application/json", body: %({"stores":[]}))).should_not contain("cacheable_json")
+        probe_codes_of(probe_analyze(store, resp_head: set.call("Set-Cookie: __cf_bm=abc; path=/\r\nSet-Cookie: sid=1\r\n"),
+          content_type: "application/json", body: %({"stores":[]}))).should contain("cacheable_json")
       end
     end
 
@@ -1292,10 +1313,10 @@ describe "Gori::Probe::Passive (Round-1 hardening)" do
   it "flags PGP and PKCS#8-encrypted private key blocks (not just RSA/EC)" do
     with_store do |store|
       pgp = probe_analyze(store, content_type: "text/html", resp_head: "HTTP/1.1 200 OK\r\n\r\n",
-        body: "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF...\n-----END PGP PRIVATE KEY BLOCK-----")
+        body: "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n#{"lQOY" * 16}\n-----END PGP PRIVATE KEY BLOCK-----")
       pgp.find(&.code.==("secret_in_body")).not_nil!.evidence.should eq("private key block")
       enc = probe_analyze(store, content_type: "text/html", resp_head: "HTTP/1.1 200 OK\r\n\r\n",
-        body: "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF...\n-----END ENCRYPTED PRIVATE KEY-----")
+        body: "-----BEGIN ENCRYPTED PRIVATE KEY-----\n#{"MIIF" * 16}\n-----END ENCRYPTED PRIVATE KEY-----")
       probe_codes_of(enc).should contain("secret_in_body")
     end
   end

@@ -134,7 +134,7 @@ module Gori
           path, query = split_target(Active.origin_form(target))
           return nil if query.empty?
           pairs = query.split('&')
-          found = first_driving_param(pairs, loc) || return nil
+          found = first_driving_param(pairs, loc, detail.row.host) || return nil
           {method_up, path, pairs, found[0], found[1]}
         end
 
@@ -150,11 +150,16 @@ module Gori
         #     already point off-site meant the rule mostly confirmed redirects that were external
         #     before we touched them.
         #
+        # A third is an absolute `Location` on the request's OWN host, which is what a framework
+        # that builds full URLs makes of `next=/dashboard`: its path is then read as the relative
+        # one would be.
+        #
         # Widening this widens only WHAT IS PROBED, never what is reported: `detections` still
         # fires solely when the probe response's `Location` parses to PROBE_HOST as its own
         # authority. So a wrong guess here costs one request, not a false finding.
-        private def first_driving_param(pairs : Array(String), loc : String) : {Int32, String}?
+        private def first_driving_param(pairs : Array(String), loc : String, own_host : String) : {Int32, String}?
           loc_auth = Active.url_authority(loc)
+          local = loc_auth.nil? ? loc.strip : own_path(loc.strip, loc_auth[0], own_host)
           pairs.each_with_index do |pair, i|
             next if pair.empty?
             eq = pair.index('=')
@@ -164,15 +169,20 @@ module Gori
             raw_value = pair[(eq + 1)..]
             next if raw_value.empty?
             value = decode(raw_value)
-            drives =
-              if host = loc_auth
-                Active.url_authority(value).try { |pa| pa[0] == host[0] } || false
-              else
-                relative_driver?(loc, value)
-              end
+            drives = loc_auth ? Active.url_authority(value).try(&.[0]) == loc_auth[0] : false
+            # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
+            drives ||= {value, raw_value}.any? { |v| relative_driver?(local, v) } if local
             return {i, decode(raw_name)} if drives
           end
           nil
+        end
+
+        # The path and query of an absolute `Location` on the request's own host, else nil.
+        private def own_path(loc : String, host : String, own_host : String) : String?
+          return nil unless host.compare(own_host, case_insensitive: true) == 0
+          from = loc.index("//") || return nil
+          slash = loc.index('/', from + 2) || return nil
+          loc[slash..]
         end
 
         # Does this DECODED parameter value account for a RELATIVE `Location`? Only a path-shaped
@@ -181,9 +191,14 @@ module Gori
         #   `next=/dashboard` → `Location: /dashboard?ok=1`   (app appended its own query)
         # The `size >= 2` floor keeps a bare `/` — which prefixes every relative Location there is
         # — from nominating whichever parameter happens to come first.
-        private def relative_driver?(loc : String, value : String) : Bool
-          return false unless value.size >= 2 && value.starts_with?('/')
-          target = loc.strip
+        #
+        # A value without the leading `/` (`url=home.php`, `next=app/home`) counts only as the whole
+        # target, and only when a `.` or a `/` in it says it is a file or a path.
+        private def relative_driver?(target : String, value : String) : Bool
+          return false unless value.size >= 2
+          unless value.starts_with?('/')
+            return (value.includes?('.') || value.includes?('/')) && target.lchop('/') == value
+          end
           return true if target == value
           return false unless target.starts_with?(value)
           nxt = target[value.size]?

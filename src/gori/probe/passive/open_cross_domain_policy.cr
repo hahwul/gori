@@ -1,4 +1,5 @@
 require "./rule"
+require "./sri"
 
 module Gori
   module Probe
@@ -35,7 +36,9 @@ module Gori
           return unless ctx.response
           text = ctx.body_text
           return if text.nil? || !OpenCrossDomainPolicy.root.matches?(text)
-          return unless OpenCrossDomainPolicy.wildcard.matches?(text)
+          # A commented-out grant is not one: sample policies ship `<allow-access-from domain="*"/>`
+          # in a comment under a live `permitted-cross-domain-policies="none"`.
+          return unless OpenCrossDomainPolicy.wildcard.matches?(text.gsub(Sri.comment, ""))
           acc << Detection.new("open_cross_domain_policy", Category::CORS, ctx.host, ctx.url,
             "Cross-domain policy allows all origins", Store::Severity::Medium,
             "wildcard domain in cross-domain policy", ctx.fid)

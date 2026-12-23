@@ -43,6 +43,9 @@ module Gori
         # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
         SIMHASH_DISTANCE = 3
 
+        # A revalidating capture answered 304 would decline at the baseline, which must be a 2xx.
+        VALIDATORS = {"if-none-match", "if-modified-since"}
+
         # Where the token rides. `cookie` is nil for a bearer token, else the crumb name.
         record Slot, token : String, cookie : String?
 
@@ -53,8 +56,25 @@ module Gori
             Category::ACTIVE)
         end
 
+        # Two baselines, the token-less control, then the two tampered tokens.
         def requests_per_flow : Range(Int32, Int32)
-          5..5
+          1..5
+        end
+
+        # Stops at the first leg that rules a finding out: a baseline that is not a complete 2xx or
+        # not reproducible, then a control the server answers like the original.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          case results.size
+          when 1
+            !(Evidence.complete?(results[0]) && (200..299).includes?(probe_status(results[0])))
+          when 2
+            stable_baseline(results).nil?
+          when 3
+            base = stable_baseline(results)
+            !(base && Evidence.complete?(results[2]) && rejected?(fingerprint(results[2]), base))
+          else
+            false
+          end
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -82,26 +102,41 @@ module Gori
           return [] of Detection unless control && Evidence.complete?(control)
           control_fp = fingerprint(control)
           return [] of Detection unless rejected?(control_fp, base)
-          hits = [] of String
-          leg = nil.as(Int32?)
-          {3 => "corrupted signature", 4 => "alg=none"}.each do |i, label|
-            r = results[i]?
-            next unless r && Evidence.complete?(r) && same?(fingerprint(r), base)
-            hits << label
-            leg ||= i
-          end
+          hits = TAMPERED.keys.select { |i| accepted?(plan, results, i, base) }
           return [] of Detection if hits.empty?
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
-            "#{where}: #{hits.join(" and ")} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
-            detail.row.id, leg: leg || 0)]
+            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
+            detail.row.id, leg: hits.first)]
         rescue
           [] of Detection
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # The tampered legs by their index in `results`.
+        TAMPERED = {3 => "corrupted signature", 4 => "alg=none"}
+
+        private def accepted?(plan : Plan, results : Array(Repeater::Result), i : Int32, base : {Int32, UInt64}) : Bool
+          r = results[i]? || return false
+          Evidence.complete?(r) && same?(fingerprint(r), base) && !token_reissued?(plan, r, results[0])
+        end
+
+        # The server answered a tampered cookie by SETTING that cookie, which it did not do for the
+        # original: it rejected the token and minted a new one from another credential, usually a
+        # refresh cookie, so the page that came back says nothing about the signature. A server that
+        # reissues on every response (a sliding session) does so for the original too.
+        private def token_reissued?(plan : Plan, result : Repeater::Result, original : Repeater::Result) : Bool
+          name = plan.params.first?.try(&.location).try(&.lchop?("cookie ")) || return false
+          sets_cookie?(result, name) && !sets_cookie?(original, name)
+        end
+
+        private def sets_cookie?(result : Repeater::Result, name : String) : Bool
+          resp = Proxy::Codec::Http1.parse_response_head(result.head)
+          resp.headers.get_all("Set-Cookie").any? { |c| c.partition('=')[0].strip == name }
         end
 
         # {METHOD, path, slot} for a body-diffable request carrying a decodable, signed JWT.
@@ -112,7 +147,9 @@ module Gori
           return nil if req.malformed?
           method_up = req.method.upcase
           return nil unless diff_method_allowed?(method_up, opts)
-          slot = bearer_slot(req) || cookie_slot(req) || return nil
+          # A browser attaches the session cookie to every script and image, and none of those checks
+          # it. A bearer on a file was put there by the page, so that one is probed.
+          slot = bearer_slot(req) || (cookie_slot(req) unless static_file?(detail)) || return nil
           alg = Jwt.token_alg(slot.token) || return nil
           return nil if alg.downcase == "none"
           {method_up, path_only(Active.origin_form(req.target)), slot}
@@ -121,9 +158,10 @@ module Gori
         private def bearer_slot(req : Proxy::Codec::RawRequest) : Slot?
           values = req.headers.get_all("Authorization")
           return nil unless values.size == 1
-          scheme, _, token = values.first.strip.partition(' ')
-          return nil unless scheme.downcase == "bearer"
-          token = token.strip
+          # Some stacks spell the scheme `JWT` or `Token`, and some send the token alone.
+          scheme, space, token = values.first.strip.partition(' ')
+          return nil unless space.empty? || scheme.downcase.in?("bearer", "jwt", "token")
+          token = space.empty? ? scheme : token.strip
           # `valid_encoding?` before PCRE: `JWS.matches?` raises on invalid UTF-8, which would make
           # `dedup_key` report an error for the flow instead of probing it. A JWS is pure ASCII, so
           # an invalid-encoding value is never one.
@@ -131,24 +169,32 @@ module Gori
           JWS.matches?(token) ? Slot.new(token, nil) : nil
         end
 
-        # The first crumb of a single Cookie header whose value is a JWS, unless that name is
-        # repeated. A duplicate name (the same cookie set at two paths/domains) is ambiguous: the
+        # The crumb of a single Cookie header whose value is a JWS, the likeliest access token
+        # first (`cookie_rank`), and never a name that is repeated. A duplicate name (the same
+        # cookie set at two paths/domains) is ambiguous: the
         # tamper legs rewrite one copy while the control removes every copy, so a server reading a
         # surviving second copy would look like a signature-ignoring bypass. Decline it.
         private def cookie_slot(req : Proxy::Codec::RawRequest) : Slot?
           values = req.headers.get_all("Cookie")
           return nil unless values.size == 1
-          crumbs = values.first.split(';')
-          crumbs.each do |crumb|
+          pairs = values.first.split(';').compact_map do |crumb|
             name, eq, value = crumb.partition('=')
-            next if eq.empty?
-            value = value.strip
-            next unless value.valid_encoding? && JWS.matches?(value)
-            bare = name.strip
-            return nil if crumbs.count { |c| c.partition('=')[0].strip == bare } > 1
-            return Slot.new(value, bare)
+            {name.strip, value.strip} unless eq.empty?
           end
-          nil
+          found = pairs.select do |(name, value)|
+            value.valid_encoding? && JWS.matches?(value) && pairs.count { |(other, _)| other == name } == 1
+          end
+          found.min_by? { |(name, _)| cookie_rank(name) }.try { |(name, value)| Slot.new(value, name) }
+        end
+
+        # An app often sets several JWTs. The page is served by the access token; removing the id,
+        # refresh or CSRF one changes nothing, so the control would not be rejected and the rule
+        # would stay silent about the token that matters.
+        private def cookie_rank(name : String) : Int32
+          n = name.downcase
+          return 3 if {"refresh", "csrf", "xsrf", "state", "nonce", "id_token", "idtoken", "id-token"}.any? { |w| n.includes?(w) }
+          return 0 if n.includes?("access")
+          {"auth", "session", "token", "jwt"}.any? { |w| n.includes?(w) } ? 1 : 2
         end
 
         private def location(slot : Slot) : String
@@ -174,6 +220,7 @@ module Gori
           name = slot.cookie ? "cookie" : "authorization"
           rebuild(head, body) do |lines|
             origin_form_request_line!(lines)
+            (1...lines.size).reverse_each { |i| lines.delete_at(i) if VALIDATORS.includes?(header_name(lines[i])) }
             idx = (1...lines.size).find { |i| header_name(lines[i]) == name } || next
             line = lines[idx]
             if token

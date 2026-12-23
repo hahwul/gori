@@ -238,6 +238,82 @@ describe Gori::Probe::Passive::DomXss do
     end
   end
 
+  describe "postMessage data" do
+    it "counts e.data only in a script that listens for messages" do
+      with_store do |store|
+        js = ->(code : String) { dom(store, content_type: "application/javascript", body: code).map(&.evidence) }
+        js.call("window.addEventListener('message', (event) => { el.innerHTML = event.data })")
+          .should eq(["postMessage data → innerHTML"])
+        js.call("window.onmessage = function(e){ location.href = e.data.url }")
+          .should eq(["postMessage data → location assignment"])
+        # An AJAX response and a jQuery event payload.
+        js.call("axios.post('/api/checkout', x).then(e => window.location.href = e.data.url)").should be_empty
+        js.call("$.ajax({success: function(msg){ $('#list').html(msg.data) }})").should be_empty
+      end
+    end
+  end
+
+  # A source steers a navigation only where it can pick the scheme or the host.
+  describe "navigation sinks" do
+    [
+      "window.location.href = window.location.href.split('?')[0]",
+      "window.location = window.location.pathname",
+      "location.href = location.pathname + '?page=' + n",
+      "location.replace('https:' + window.location.href.substring(window.location.protocol.length))",
+      "location.href = '/login' + location.search",
+      "location.href = '/login?next=' + encodeURIComponent(location.pathname)",
+      "window.open('https://social.test/share?url=' + encodeURIComponent(location.href), '_blank')",
+      "if (location.pathname !== '/login') location.href = '/login'",
+      "if (location.hash) location.href = '/app'",
+      "const location = window.location.pathname",
+      "this.location = H.fromUrl(window.location.href)",
+      "this.location.replace(window.name)",
+    ].each do |code|
+      it "does not flag #{code}" do
+        with_store { |store| dom(store, content_type: "application/javascript", body: code).should be_empty }
+      end
+    end
+
+    {
+      "location.href = location.hash.slice(1)"                              => "location.hash → location assignment",
+      "location.href = location.href.split('next=')[1]"                     => "location.href → location assignment",
+      "location.href = location.href.split('next=').pop()"                  => "location.href → location assignment",
+      "location = location.href.substring(location.href.indexOf('u=') + 2)" => "location.href → location assignment",
+      "location.href = new URL(location.href).searchParams.get('next')"     => "location.href → location assignment",
+      "document.location = decodeURIComponent(location.hash).slice(1)"      => "location.hash → location assignment",
+      "location.replace(new URLSearchParams(location.search).get('u'))"     => "location.search → location.replace/assign",
+      "window.location = document.referrer"                                 => "document.referrer → location assignment",
+      "window.open(window.name)"                                            => "window.name → window.open",
+      "frames[0].location = location.hash.slice(1)"                         => "location.hash → location assignment",
+      "w.location.href = location.hash.slice(1)"                            => "location.hash → location assignment",
+      "top.location = location.hash.substring(1)"                           => "location.hash → location assignment",
+      "$window.location = location.hash.substring(1)"                       => "location.hash → location assignment",
+    }.each do |code, evidence|
+      it "flags #{code}" do
+        with_store do |store|
+          found = dom(store, content_type: "application/javascript", body: code)
+          found.map { |d| {d.evidence, d.severity} }.should eq([{evidence, Gori::Store::Severity::Medium}])
+        end
+      end
+    end
+  end
+
+  describe "encodeURIComponent" do
+    it "lowers an HTML sink, and changes nothing for a code sink or a second, raw source" do
+      with_store do |store|
+        js = ->(code : String) {
+          dom(store, content_type: "application/javascript", body: code).map { |d| {d.evidence, d.severity} }
+        }
+        js.call("el.innerHTML = '<a href=/login?next=' + encodeURIComponent(location.pathname)")
+          .should eq([{"location.href (URI-encoded) → innerHTML", Gori::Store::Severity::Low}])
+        js.call("eval('f(' + encodeURIComponent(location.hash) + ')')")
+          .should eq([{"location.hash → eval", Gori::Store::Severity::Medium}])
+        js.call("el.innerHTML = encodeURIComponent(location.pathname) + location.hash")
+          .should eq([{"location.hash → innerHTML", Gori::Store::Severity::Medium}])
+      end
+    end
+  end
+
   # A range of taint sources all resolve to their fixed labels.
   describe "source labels" do
     sources = {
@@ -248,7 +324,6 @@ describe Gori::Probe::Passive::DomXss do
       "document.cookie"           => "document.cookie",
       "window.name"               => "window.name",
       "history.state"             => "history.state",
-      "event.data"                => "postMessage data",
       "localStorage.getItem('k')" => "web storage",
     }
 
@@ -396,6 +471,26 @@ describe Gori::Probe::Passive::DomXss do
         end
         elapsed.should be < 5.seconds
       end
+    end
+  end
+
+  it "reads the value React code gives dangerouslySetInnerHTML" do
+    with_store do |store|
+      [%q(h("div",{dangerouslySetInnerHTML:{__html:location.hash.slice(1)}})),
+       "<div dangerouslySetInnerHTML={{ __html: location.hash }} />"].each do |code|
+        dom(store, content_type: "application/javascript", body: code).map(&.evidence)
+          .should eq(["location.hash → dangerouslySetInnerHTML"]), code
+      end
+      dom(store, content_type: "application/javascript", body: %q(h("div",{dangerouslySetInnerHTML:{__html:t}}))).should be_empty
+    end
+  end
+
+  it "keeps reading after a regex literal inside a template interpolation" do
+    with_store do |store|
+      code = %q(const a=`<a title="${s.replace(/"/g,'&quot;')}">`;b.innerHTML=location.hash;)
+      dom(store, content_type: "application/javascript", body: code).size.should eq(1)
+      divided = %q(const a=`${ a / b / "x" }`;b.innerHTML="location.hash";)
+      dom(store, content_type: "application/javascript", body: divided).should be_empty
     end
   end
 end

@@ -106,7 +106,6 @@ module Gori
 
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
           s, slots = injectables(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE) || return nil
-          slots = slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
           return nil if slots.empty? || !clean_baseline?(detail)
           {s, slots}
         end

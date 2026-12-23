@@ -437,4 +437,13 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       end
     end
   end
+
+  it "reads a JWT under any scheme spelling, without one, and after `Bearer ` in a cookie" do
+    token = jwt("secret")
+    {"Authorization: bearer #{token}", "Authorization: JWT #{token}", "Authorization: #{token}",
+     "Cookie: access_token=\"Bearer #{token}\"", "Cookie: access_token=Bearer%20#{token}"}.each do |header|
+      run(req_headers: "#{header}\r\n").map(&.code).should eq(["jwt_weak_secret"]), header.partition("eyJ")[0]
+    end
+    run(req_headers: "Authorization: bearer #{jwt("a-long-random-value-no-list-holds-91b7")}\r\n").should be_empty
+  end
 end

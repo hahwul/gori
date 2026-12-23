@@ -418,4 +418,15 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
   end
+
+  it "flags a nested constructor.prototype object in a JSON body" do
+    with_store do |store|
+      sent = ->(body : String) do
+        codes_of(analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", method: "POST",
+          req_headers: "Content-Type: application/json\r\n", req_body: body))
+      end
+      sent.call(%({"constructor": {"prototype": {"isAdmin": true}}})).should contain("prototype_pollution_param")
+      sent.call(%({"constructor": {"name": "prototype"}})).should_not contain("prototype_pollution_param")
+    end
+  end
 end

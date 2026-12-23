@@ -54,6 +54,35 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  it "stops at the first leg that rules a finding out" do
+    with_store do |store|
+      # {what the server does, requests sent}
+      public_page = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", ACCOUNT} })
+      expired = ProbeSimOrigin.new(->(_req : String) { {"401 Unauthorized", "", "expired"} })
+      n = 0
+      moving = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", (n += 1).odd? ? ACCOUNT : GUEST} })
+      { {public_page, 3}, {expired, 1}, {moving, 2}, {verifying_origin, 5} }.each do |origin, sent|
+        probe_run_only(ID, bearer_flow(store), origin).should be_empty
+        origin.wire.size.should eq(sent)
+      end
+    end
+  end
+
+  it "leaves the session cookie on a script or an image alone, and still probes a bearer there" do
+    with_store do |store|
+      file = ->(target : String, type : String, headers : String) {
+        rule.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          target: target, content_type: type, body: "x", req_headers: headers))
+      }
+      cookie = "Cookie: session=#{PROBE_JWT}\r\n"
+      file.call("/app.js", "application/javascript", cookie).should be_nil
+      file.call("/me.png", "image/png", cookie).should be_nil
+      file.call("/me.png", "image/png", "Authorization: Bearer #{PROBE_JWT}\r\n").should_not be_nil
+      file.call("/report.png", "text/html", cookie).should_not be_nil
+      file.call("/account", "text/html", cookie).should_not be_nil
+    end
+  end
+
   it "finds the token in a cookie crumb and drops only that crumb for the control" do
     with_store do |store|
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
@@ -64,6 +93,31 @@ describe A::JwtSignatureNotVerified do
       dets.first.evidence.not_nil!.should start_with("cookie session")
       origin.wire[2].should contain("Cookie: theme=dark")
       origin.wire[2].should_not contain("session=")
+    end
+  end
+
+  it "reads a token sent without a scheme, and drops the capture's validators" do
+    with_store do |store|
+      {PROBE_JWT, "JWT #{PROBE_JWT}"}.each do |value|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+          req_headers: "Authorization: #{value}\r\nIf-None-Match: \"a1\"\r\nIf-Modified-Since: Mon, 01 Jan 2024 00:00:00 GMT\r\n")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          claims = req.match(/Authorization: (?:JWT )?[^.\s]+\.([^.]+)\./).try(&.[1])
+          claims == PROBE_JWT.split('.')[1] ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "unauthorized"}
+        })
+        probe_run_only(ID, flow, origin).size.should eq(1), value
+        origin.wire.none?(&.includes?("If-")).should be_true
+      end
+      basic = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "Authorization: Basic #{PROBE_JWT}\r\n")
+      rule.plan(basic).should be_nil
+    end
+  end
+
+  it "takes the access token when a request carries several JWT cookies" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+        req_headers: "Cookie: id_token=#{PROBE_JWT}; refresh_token=#{PROBE_JWT}; prefs=#{PROBE_JWT}; access_token=#{PROBE_JWT}\r\n")
+      rule.dedup_key(flow).not_nil!.should end_with("cookie:access_token")
     end
   end
 
@@ -123,6 +177,29 @@ describe A::JwtSignatureNotVerified do
     with_store do |store|
       forbidden = ProbeSimOrigin.new(->(_req : String) { {"403 Forbidden", "", "nope"} })
       probe_run_only(ID, bearer_flow(store), forbidden).should be_empty
+    end
+  end
+
+  # The server rejected the tampered cookie and minted a new one from the refresh cookie, so the
+  # page it returned was earned by that one. `sliding` reissues the cookie on every response.
+  {false, true}.each do |sliding|
+    it "#{sliding ? "still flags a server that reissues the cookie every time" : "does not flag a server that replaced the tampered cookie"}" do
+      with_store do |store|
+        reissue = "Set-Cookie: session=new; Path=/\r\n"
+        origin = ProbeSimOrigin.new(->(req : String) {
+          tok = token_in(req)
+          if tok.nil?
+            {"302 Found", "Location: /login\r\n", ""}
+          elsif tok == PROBE_JWT || sliding
+            {"200 OK", sliding ? reissue : "", ACCOUNT}
+          else
+            {"200 OK", reissue, ACCOUNT}
+          end
+        })
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", body: ACCOUNT,
+          req_headers: "Cookie: session=#{PROBE_JWT}; refresh=r1\r\n")
+        probe_run_only(ID, detail, origin).size.should eq(sliding ? 1 : 0)
+      end
     end
   end
 

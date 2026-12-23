@@ -1,7 +1,7 @@
 require "./types"
 require "./evidence"
 require "./insertion_points"
-require "../../discover/fingerprint"
+require "./differential"
 
 module Gori
   module Probe
@@ -22,7 +22,7 @@ module Gori
       # that reflects the parameter name. Each of those answers `[$eq]` and `[$ne]` the same way, so
       # the `$eq` leg either diverges from the baseline too or the two legs agree, and the rule stays
       # silent. Only an operator actually evaluated makes `$eq` a no-op and `$ne` a different result.
-      # A `$ne` leg answered 400/403/406/429 or 5xx is a filter or an error page, not a query
+      # A `$ne` leg answered 400/403/406/408/422/429 or 5xx is a filter or an error page, not a query
       # result, and is not read as the oracle.
       #
       # Medium, not High: the differential proves the operator is evaluated, not that evaluating
@@ -34,12 +34,12 @@ module Gori
       class NosqlOperatorInjection < Rule
         MAX_PROBE_PARAMS            =  3
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
-        SIMHASH_DISTANCE            =  3
 
         # Status codes that mean "blocked or broken", never "a different set of documents". 400 is
         # here because an input filter that knows one operator name and not the other refuses only
         # that leg, which reads exactly like the oracle; a query that ran answers 2xx/3xx/404.
-        NOT_A_RESULT = Set{400, 403, 406, 429}
+        # 422 is a validator's 400, and 408 no answer at all.
+        NOT_A_RESULT = Set{400, 403, 406, 408, 422, 429}
 
         def info : RuleInfo
           RuleInfo.new("nosql_operator_injection", "NoSQL operator injection",
@@ -48,9 +48,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a ($ne, $eq) pair per param, ≤3 params by default.
+        # 2 baselines + a ($ne, $eq) pair per param (≤3 params by default), and the pairs once more
+        # when one is a candidate.
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 2 * MAX_PROBE_PARAMS)
+          4..(2 + 4 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -66,27 +67,41 @@ module Gori
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
           followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          params = [] of Param
-          slots.each do |slot|
-            # `$ne` first: a rate limiter tripping mid-sequence can then only spoil the `$eq`
-            # leg, which declines, instead of forging the oracle.
-            followups << with_operator(detail, s.path, slot, "ne")
-            followups << with_operator(detail, s.path, slot, "eq")
-            params << Param.new(slot.loc.label, slot.name, slot.raw_value)
+          2.times do
+            slots.each do |slot|
+              # `$ne` first: a rate limiter tripping mid-sequence can then only spoil the `$eq`
+              # leg, which declines, instead of forging the oracle.
+              followups << with_operator(detail, s.path, slot, "ne")
+              followups << with_operator(detail, s.path, slot, "eq")
+            end
           end
+          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
         end
 
-        # [base, base2, (ne, eq) per param].
+        # After the baselines when they disagree, after the first pairs when none is a candidate,
+        # and between two confirming pairs once no candidate is left to confirm.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false if results.size < 2
+          return baseline(results).nil? if results.size == 2
+          pairs = plan.params.size
+          sent = results.size - 2
+          return false if sent < 2 * pairs || sent.odd?
+          base = baseline(results) || return true
+          (sent // 2 - pairs...pairs).none? { |i| oracle?(results, i, base) }
+        end
+
+        # [base, base2, (ne, eq) per param, the same pairs again]. The second pair is what tells
+        # an evaluated operator from a page that happened to answer one leg differently.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base = stable_baseline(results) || return [] of Detection
-          per = legs_per_param(plan) || return [] of Detection
+          base = baseline(results) || return [] of Detection
+          pairs = plan.params.size
           hits = [] of String
           leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            next unless oracle?(results[2 + i * per]?, results[3 + i * per]?, base)
+            next unless oracle?(results, i, base) && oracle?(results, pairs + i, base)
             hits << "#{param.location} param `#{param.name}`"
-            leg ||= 2 + i * per
+            leg ||= 2 + 2 * i
           end
           return [] of Detection if hits.empty?
           [Detection.new("nosql_operator_injection", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -100,12 +115,13 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # The `$eq` leg is the baseline page and the `$ne` leg a different, non-error one.
-        private def oracle?(ne : Repeater::Result?, eq : Repeater::Result?, base : {Int32, UInt64}) : Bool
+        # In pair `index` the `$eq` leg is the baseline page and the `$ne` leg a different,
+        # non-error one.
+        private def oracle?(results : Array(Repeater::Result), index : Int32, base : Differential::Baseline) : Bool
+          ne, eq = results[2 + index * 2]?, results[3 + index * 2]?
           return false unless ne && eq && Evidence.complete?(ne) && Evidence.complete?(eq)
-          ne_fp = fingerprint(ne)
-          return false if NOT_A_RESULT.includes?(ne_fp[0]) || ne_fp[0] >= 500
-          same?(fingerprint(eq), base) && !same?(ne_fp, base)
+          return false if NOT_A_RESULT.includes?(probe_status(ne)) || probe_status(ne) >= 500
+          base.oracle?(page(eq), page(ne))
         end
 
         # The request with `slot` turned into `name[$op]=value` (query/form) or
@@ -115,19 +131,14 @@ module Gori
           reshaped(detail, path, [slot], "%5B%24#{op}%5D", %({"\\u0024#{op}":), "}") { |m, body| m.key == slot.name && m.string?(body) }
         end
 
-        private def stable_baseline(results : Array(Repeater::Result)) : {Int32, UInt64}?
+        private def baseline(results : Array(Repeater::Result)) : Differential::Baseline?
           a, b = results[0]?, results[1]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          fa = fingerprint(a)
-          same?(fa, fingerprint(b)) ? fa : nil
+          Differential.baseline(page(a), page(b))
         end
 
-        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty, skip_mixed_tokens: false)}
-        end
-
-        private def same?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
-          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
+        private def page(result : Repeater::Result) : Differential::Page
+          Differential.page(probe_status(result), decoded_body(result.head, result.body) || Bytes.empty)
         end
       end
     end

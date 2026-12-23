@@ -106,10 +106,11 @@ module Gori
           head = detail.request_head
           body = detail.request_body
           unless same_bytes?(head, @@memo_head) && same_bytes?(body, @@memo_body) &&
-                 opts.aggressive == @@memo_aggressive && detail.request_body_truncated? == @@memo_truncated
+                 opts.aggressive == @@memo_aggressive && opts.allow_unsafe == @@memo_unsafe && detail.request_body_truncated? == @@memo_truncated
             @@memo_head = head
             @@memo_body = body
             @@memo_aggressive = opts.aggressive
+            @@memo_unsafe = opts.allow_unsafe
             @@memo_truncated = detail.request_body_truncated?
             @@memo.clear
           end
@@ -120,6 +121,7 @@ module Gori
         @@memo_head : Bytes? = nil
         @@memo_body : Bytes? = nil
         @@memo_aggressive = false
+        @@memo_unsafe = false
         @@memo_truncated = false
         @@memo = {} of Array(Miner::Location) => Surface?
 
@@ -133,6 +135,9 @@ module Gori
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
           method_up = method.upcase
+          # Every caller refuses an unsafe method without the opt-in, so its body is not parsed: that
+          # was most of the gate's time on a captured JSON POST, which a default scan never probes.
+          return nil unless opts.allow_unsafe || SAFE_METHODS.includes?(method_up)
           path, query = split_target(Active.origin_form(target))
           slots = [] of Slot
 
