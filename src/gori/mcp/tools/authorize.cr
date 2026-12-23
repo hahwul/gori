@@ -128,6 +128,7 @@ module Gori
         end
         ajob.bypasses += target.same_count
         ajob.reviews += target.compared.count(&.verdict.review?)
+        ajob.untested += target.untested_count
         # Stored for the life of the job, and no payload reads the request or body bytes: the
         # counts above were taken from the full target, the stored one keeps only the head.
         stored = target.without_bytes
@@ -272,6 +273,8 @@ module Gori
         j.field "bypass", verdict == "BYPASS"
         j.field "bypass_count", ajob.bypasses
         j.field "review_count", ajob.reviews
+        # Identity checks that were never sent: `enforced` does not cover them.
+        j.field "not_tested_count", ajob.untested
         # In the HEADLINE, beside the two counts a caller acts on, and not only in
         # `authorize_status`: a request whose every send failed contributes to neither of
         # them, so a caller that read `authorize_results` alone had no field at all saying
@@ -340,8 +343,10 @@ module Gori
           n = ajob.unanswered
           unreached = n > 0 ? " · #{n} of them could not be reached at all and #{n == 1 ? "is" : "are"} " \
                               "evidence of nothing (see `unanswered_count`)" : ""
+          untested = ajob.untested > 0 ? " · #{Gori.plural(ajob.untested, "identity check")} not tested: the identity changes " \
+                                         "nothing in that request, so nothing was sent (verdict `no_effect`)" : ""
           "#{Gori.plural(ajob.replayed, "request")} replayed · no identity matched the baseline " \
-          "(access control appears enforced for the identities tested)#{unreached}"
+          "(access control appears enforced for the identities tested)#{unreached}#{untested}"
         end
       end
 
@@ -362,8 +367,9 @@ module Gori
             ""
           end
         "no identity matched the baseline outright, but #{Gori.plural(ajob.reviews, "result")} " \
-        "need review (same status class, divergent body — a tailored denial and a per-user page " \
-        "look alike)#{anchored}"
+        "need review (same status class, another body — a tailored denial, a per-user page and a " \
+        "leak with a fresh token in it look alike; a trial's `note` counts the values that " \
+        "differ)#{anchored}"
       end
 
       # WHY nothing was sent, which is the half that decides what the caller does next: the
@@ -433,6 +439,7 @@ module Gori
           t.object_position.try { |where| j.field "object_position", Serialize.text(where) }
           j.field "bypass", t.same_count > 0
           j.field "bypass_count", t.same_count
+          j.field "not_tested_count", t.untested_count
           # Why this row can never be a bypass: the baseline was refused, so every comparison
           # on it is `review` by construction (`Authorize::Target#baseline_denied?`).
           j.field "baseline_denied", t.baseline_denied?
@@ -463,7 +470,7 @@ module Gori
           j.field "duration_us", tr.meta.duration_us
           j.field "delta", Serialize.text(tr.delta)
           j.field "error", Serialize.text(tr.meta.errored? ? tr.summary.error : nil)
-          # Why an object id test holds this verdict below `same`.
+          # Why this verdict is held below `same`.
           tr.note.try { |why| j.field "note", Serialize.text(why) }
           # Every other field is null on such a trial; say why (`Verdict::NoEffect`).
           if tr.verdict.no_effect?

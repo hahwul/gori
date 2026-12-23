@@ -768,7 +768,7 @@ describe Gori::Probe::Active::RequestSmuggling do
           detail = frontended_detail(host: "127.0.0.1", port: origin.port, scheme: "http", http_version: "HTTP/3")
           a = P::Analyzer.new(store, scope, Channel(S::FlowEvent).new(1), P::Mode::Active, false)
           a.start
-          a.run_active_now(detail, allow_unsafe: true, notify: Gori::Miner::NotifyMode::Always)
+          a.run_active_now(detail, allow_unsafe: true, notify: Gori::Miner::NotifyMode::WhenFound)
           event = receive_within(a.events, 30, "the manual scan to finish")
           a.stop
 
@@ -776,7 +776,9 @@ describe Gori::Probe::Active::RequestSmuggling do
           fields = origin.requests.flatten
           fields.should contain({"content-length", "6"})
           fields.should contain({"transfer-encoding", "chunked"})
-          event.should be_a(P::CompleteEvent) # "no issues", not an IssueEvent
+          # "no issues", not an IssueEvent, and sent for every notify mode: the surface decides.
+          event.as(P::CompleteEvent).notify.when_found?.should be_true
+          event.as(P::CompleteEvent).message.should contain("no issues")
           store.probe_issues.select(&.code.starts_with?("request_smuggling")).should be_empty
         end
       ensure

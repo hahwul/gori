@@ -985,6 +985,9 @@ module Gori
           json_captured(j, "url", t.url)
           j.field "verdict", authorize_verdict(t).to_s
           j.field "same_count", t.same_count
+          # Only when it bit: identities that change nothing in this request, so nothing was sent
+          # for them and `verdict` does not speak for them.
+          j.field "not_tested_count", t.untested_count if t.untested_count > 0
           # An object id test: each trial below then names the id it asked for.
           t.object_position.try { |where| json_captured(j, "object_position", where) }
           # Only when it bit, exactly like `blocked` below: this row's verdicts were demoted
@@ -1061,6 +1064,7 @@ module Gori
               io << " identit" << (total == 1 ? "y" : "ies") << " matched the baseline"
             end
           end
+          io << "  · " << t.untested_count << " not tested" if t.untested_count > 0
           id_width = t.trials.compact_map(&.object).max_of? { |id| cell_width(term_safe(id)) } || 0
           t.trials.each { |tr| io << "\n" << authorize_trial_text(tr, id_width) }
           # Why every row on this request reads `review`: the baseline was itself refused, so

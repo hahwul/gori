@@ -133,6 +133,9 @@ module Gori::Tui
         return "#{label.inspect} will not be sent — a value may not contain CR or LF, " \
                "and a name must be an RFC 7230 token"
       end
+      if bad = SessionSlot.drop_name_error(remove_headers)
+        return "drop headers: #{bad}"
+      end
       return "refresh before: use off, jwt-exp or ttl=10m" unless refresh_before
       nil
     end

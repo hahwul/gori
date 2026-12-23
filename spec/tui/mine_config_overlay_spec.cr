@@ -12,6 +12,22 @@ private def seed(applicable, default, flow_id : Int64? = nil) : MineSeed
     applicable: applicable, default: default)
 end
 
+# `Settings.load` against a file of its own, under a GORI_HOME of its own.
+private def with_settings_json(json : String, &)
+  dir = File.tempname("gori-mine-prefs")
+  Dir.mkdir_p(dir)
+  prev_home = ENV["GORI_HOME"]?
+  begin
+    ENV["GORI_HOME"] = dir
+    File.write(Gori::Settings.path, json)
+    Gori::Settings.load
+    yield
+  ensure
+    prev_home ? (ENV["GORI_HOME"] = prev_home) : ENV.delete("GORI_HOME")
+    FileUtils.rm_rf(dir)
+  end
+end
+
 describe Gori::Tui::MineConfigOverlay do
   it "lands inventory seed names on each seed by flow id (#1231)" do
     q = [Gori::Miner::Location::Query]
@@ -243,6 +259,38 @@ describe Gori::Tui::MineConfigOverlay do
     Gori::Settings.mine_concurrency = 10
     Gori::Settings.mine_notify = "when-found"
     Gori::Settings.mine_keep_alive = true
+    Gori::Settings.mine_prefs_saved = false
+  end
+
+  # A file from before `locations_off`: the query is offered for every request, so one missing
+  # from `locations` was unchecked. A missing `json` may only mean that a GET was mined.
+  it "keeps the query unchecked from settings saved before unchecked was recorded" do
+    query, json, headers = Gori::Miner::Location::Query, Gori::Miner::Location::Json, Gori::Miner::Location::Headers
+    with_settings_json(%({"mine":{"locations":["headers"],"concurrency":10,"notify":"when-found"}})) do
+      MineConfigOverlay.new(seed([query, json, headers], [query, json])).build_config.locations.should eq([json, headers])
+    end
+  ensure
+    Gori::Settings.mine_locations = [] of String
+    Gori::Settings.mine_locations_off = [] of String
+    Gori::Settings.mine_prefs_saved = false
+  end
+
+  # Mining a GET never offers `json`; reading that as "off" dropped the body from the next PUT.
+  it "keeps a location the last popup never offered, and forgets no unchecked one" do
+    query, json = Gori::Miner::Location::Query, Gori::Miner::Location::Json
+    MineConfigOverlay.new(seed([query], [query])).save_prefs
+    put = MineConfigOverlay.new(seed([query, json], [query, json]))
+    put.build_config.locations.should eq([query, json])
+
+    put.move(1) # json, right under query
+    put.toggle
+    put.build_config.locations.should eq([query])
+    put.save_prefs
+    MineConfigOverlay.new(seed([query], [query])).save_prefs # another GET says nothing about json
+    MineConfigOverlay.new(seed([query, json], [query, json])).build_config.locations.should eq([query])
+  ensure
+    Gori::Settings.mine_locations = [] of String
+    Gori::Settings.mine_locations_off = [] of String
     Gori::Settings.mine_prefs_saved = false
   end
 

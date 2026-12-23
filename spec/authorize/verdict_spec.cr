@@ -6,11 +6,12 @@ private alias Verdict = Gori::Authorize::Verdict
 private alias Judge = Gori::Authorize::Judge
 private alias FP = Gori::Discover::Fingerprint
 
-# A summary with a fingerprint derived from real text, so distance/size are consistent.
+# A summary with a digest and a fingerprint derived from real text, so they are consistent.
 private def summary(status : Int32?, text : String, error : String? = nil) : Summary
   return Summary.new(status, nil, 0_u64, error: error) if error
   body = text.to_slice
-  Summary.new(status, body.size.to_i64, FP.simhash(body, skip_mixed_tokens: false))
+  Summary.new(status, body.size.to_i64, FP.simhash(body, skip_mixed_tokens: false),
+    digest: Digest::SHA256.digest(body))
 end
 
 # A redirect: same shape as `summary`, plus the header that carries its whole meaning.
@@ -39,10 +40,44 @@ describe Gori::Authorize::Judge do
     Judge.verdict(base, other).should eq(Verdict::Same)
   end
 
-  it "treats id/date-only differences as Same content (SimHash skips dynamic tokens)" do
+  # The fingerprint skips numbers, so a page with a fresh timestamp and another user's own
+  # record look the same to it. Only the operator can tell them apart.
+  it "is Review when the bodies differ only in ids and dates" do
     base = summary(200, "Welcome user 12345 on 2021-01-01 to the account dashboard overview panel here")
     other = summary(200, "Welcome user 98765 on 2024-09-09 to the account dashboard overview panel here")
-    Judge.verdict(base, other).should eq(Verdict::Same)
+    Judge.verdict(base, other).should eq(Verdict::Review)
+    Judge.similar_only?(base, other).should be_true
+    Judge.verdict(base, other, similar: Verdict::Same).should eq(Verdict::Same)
+  end
+
+  it "compares decoded bodies, so one page compressed two ways is Same" do
+    page = "the full admin dashboard with billing and every user record and control panel here"
+    plain = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, page.to_slice, nil, 0_i64)
+    io = IO::Memory.new
+    Compress::Gzip::Writer.open(io, &.print(page))
+    packed = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_slice,
+      io.to_slice, nil, 0_i64)
+    Judge.verdict(Summary.of(plain), Summary.of(packed)).should eq(Verdict::Same)
+  end
+
+  it "calls nothing identical without a digest to say so" do
+    a = Summary.new(200, 40_i64, 7_u64)
+    Judge.verdict(a, a).should eq(Verdict::Review)
+  end
+
+  it "explains only the review that similarity caused" do
+    page = summary(200, "Welcome user 12345 to the account dashboard overview panel here")
+    Judge.similar_only?(page, summary(200, "you do not have permission to view this resource")).should be_false
+    Judge.similar_only?(page, page).should be_false
+    Judge.similar_only?(summary(403, "Forbidden 1"), summary(403, "Forbidden 2")).should be_false
+  end
+
+  it "counts the values that differ" do
+    note = ->(a : String, b : String) { Judge.similar_note(Gori::Authorize.values(a.to_slice), Gori::Authorize.values(b.to_slice)) }
+    note.call(%({"id":1,"total":20}), %({"id":2,"total":35})).should eq("similar, not identical: 2 values differ from the baseline's")
+    note.call("token 111 here", "token 222 here").should eq("similar, not identical: 1 value differs from the baseline's")
+    note.call("only here", "only here extra").should contain("1 value differs")
+    note.call(%({"a":1,"b":2}), %({"b":2, "a":1})).should contain("the same values")
   end
 
   it "is Different when the status class changes (200 baseline vs 403)" do

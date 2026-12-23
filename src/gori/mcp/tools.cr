@@ -35,6 +35,7 @@ require "./tools/diff"
 require "./tools/context"
 require "./tools/messages"
 require "./tools/approval"
+require "./tools/approval_request"
 require "./tools/decode"
 require "./tools/cookie"
 require "./tools/discover"
@@ -69,6 +70,7 @@ require "./tools/projects"
 require "./tools/project_archive"
 require "./tools/ql"
 require "./tools/repeater"
+require "./tools/repeater_edits"
 require "./tools/rules"
 require "./tools/color_rules"
 require "./tools/saved_views"
@@ -1488,6 +1490,8 @@ module Gori
         # Non-baseline identities served the same response as the baseline: the finding.
         property bypasses = 0
         property reviews = 0
+        # Identities not sent for a request because they change nothing in it.
+        property untested = 0
         # Flows that RAISED before any send — a stored h2 pseudo-header head is the reachable
         # one. Counted and named per flow rather than failing the job: one unreplayable
         # capture in a fifty-flow selection is not a reason to throw away the other

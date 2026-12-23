@@ -159,7 +159,7 @@ Captured text in `text` output shows control and invisible characters by name (`
 | Exit code | Meaning |
 | ----------- | --------- |
 | `0` | Success |
-| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` / `cache-poisoning` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
+| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` / `cache-poisoning` / `probe --active` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
 | `3` | A verdict gate tripped: `run fuzz --fail-if-no-matches` completed but nothing matched (and no `--stop-on` / `--stop-after-matches` condition was met), or `run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
 | `126` / `127` | `run shell -- CMD` could not run CMD (`126`) or did not find it (`127`). Once CMD runs, the exit status is its own |
 | `4` | `capture` stopped because the program that started it is gone: the `--parent-pid` process exited, or STDIN closed under `--exit-on-stdin-close`. It shuts down as it does on SIGTERM |
@@ -167,7 +167,7 @@ Captured text in `text` output shows control and invisible characters by name (`
 | `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, then exit `130` so a scripted `&& next-step` does not treat a truncated run as a finished one |
 | `141` | `capture` stopped because the reader of its STDOUT went away (a broken pipe on the next flow). It shuts down as it does on SIGTERM and keeps the status dying by SIGPIPE gave |
 
-Without `--fail-if-no-matches`, a fuzz run that matched nothing *and* errored on every send still exits `1`, so "no findings" stays distinguishable from "never reached the target". With the flag, `3` wins. A run whose stop condition was met is exempt from both rules. A send that timed out can meet `--stop-on 'time:>=5000'` while it stays an unmatched error row.
+A fuzz run that matched nothing *and* errored on every send exits `1`, with or without `--fail-if-no-matches`, so "no findings" stays distinguishable from "never reached the target". A run whose stop condition was met is exempt from both rules. A send that timed out can meet `--stop-on 'time:>=5000'` while it stays an unmatched error row.
 
 A create takes `--format json` and answers with the new row. `repeater create`, `issues create`, `notes create`, `views add`, `colormarker add`, `rewriter add`, `rewriter extract add`, `probe rules add`, `oast providers add`, `links add`, `project scope add` and `project host-override add` print one object on STDOUT, read back after the write committed, in the shape that family's listing prints for the same row, so a script takes the id with `jq .id`. The id is the one the rest of that family takes: a number for most, the rule name (`custom_p_7`) for a probe rule and the provider key (`p_3`) for an OAST provider. A view is addressed by name, so its object carries `name` and `key` in place of an id. `notes create` adds `index`, the position the text line names, and `links add` adds `created`, which is `false` for a pair that was already linked (with that link's id). Text output is unchanged.
 
@@ -843,7 +843,7 @@ gori run sequence --tokens tokens.txt          # '-' reads stdin
 
 ### run authorize
 
-Replay each selected flow under every identity (a header overlay standing in for an admin session, a low-privilege user, an anonymous client) and judge each response against the baseline's. An identity that gets the same response as the baseline is a likely access-control bypass. It is the headless equivalent of the [Authorize tab](/guide/authorize/).
+Replay each selected flow under every identity (a header overlay standing in for an admin session, a low-privilege user, an anonymous client) and judge each response against the baseline's. An identity that gets the same response as the baseline is a likely access-control bypass. One that gets a similar response reads `review`, with the number of values that differ. It is the headless equivalent of the [Authorize tab](/guide/authorize/).
 
 ```bash
 gori run authorize 12 13
@@ -994,7 +994,7 @@ gori run probe --severity high --category cors
 gori run probe -a
 ```
 
-`--severity` is `info`\|`low`\|`medium`\|`high`\|`critical`. `--fail-on=LEVEL` makes the scan exit `3` when an issue it reports is at or above LEVEL (after `--severity`/`--category`/`--in-scope`), so it can gate a CI job. `--category` is `headers`\|`cookies`\|`tech`\|`infoleak`\|`cors`\|`client`\|`active`\|`custom`. `-a`/`--active` includes light-touch active checks. `-q`/`--query` filters with QL, `--lenient` accepts a query that names an unknown field instead of refusing it, and `--strict` refuses one with a term QL would drop. `--in-scope` reports only issues on hosts in the project's configured scope (the TUI's `s` lens, opt-in and independent of `--active`/`--allow-unscoped`). Every flow is still scanned.
+`--severity` is `info`\|`low`\|`medium`\|`high`\|`critical`. `--fail-on=LEVEL` makes the scan exit `3` when an issue it reports is at or above LEVEL (after `--severity`/`--category`/`--in-scope`), so it can gate a CI job. `--category` is `headers`\|`cookies`\|`tech`\|`infoleak`\|`cors`\|`client`\|`active`\|`custom`. `-a`/`--active` includes light-touch active checks, and exits `1` when no active probe got an answer: the project has no scope, the scope names another host, no flow was selected, or the target is down. The report is printed first, and `3` from `--fail-on` wins. `-q`/`--query` filters with QL, `--lenient` accepts a query that names an unknown field instead of refusing it, and `--strict` refuses one with a term QL would drop. `--in-scope` reports only issues on hosts in the project's configured scope (the TUI's `s` lens, opt-in and independent of `--active`/`--allow-unscoped`). Every flow is still scanned.
 
 With `--active`, `--unsafe` also probes unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`), whose re-sends may mutate server data. `--aggressive` raises the per-rule caps and widens the forbidden-bypass header set (and implies `--unsafe`). Both stay scope-gated unless you also pass `--allow-unscoped`. `-k`/`--insecure-upstream` skips upstream TLS verification for the active re-sends. Use them only against authorized targets.
 

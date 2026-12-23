@@ -503,21 +503,21 @@ module Gori
             ensure
               sender.close
             end
-            # Always mode wants a "done, nothing found" note — but only for a scan that actually
-            # completed cleanly (WhenFound/Off stay quiet; a real finding or an error already posted).
-            if notify.always? && found == 0 && !errored && !@stopped
-              emit(CompleteEvent.new(detail.row.host, "active scan on #{detail.row.host}: #{manual_verdict(coverage)}"))
+            # The start says "watch the bottom bar", so every scan that ran to its end reports
+            # there, with what it did not test. A send error already posted its own line.
+            unless errored || @stopped
+              emit(CompleteEvent.new(detail.row.host,
+                "active scan on #{detail.row.host}: #{manual_verdict(coverage, found)}", notify))
             end
           end
         end
         true
       end
 
-      # A clean manual scan's closing words. "no issues" alone would overstate a scan whose rules
-      # did not all run, ran on part of the request, or got no answer.
-      private def manual_verdict(coverage : Active::Coverage) : String
-        gaps = coverage.summary
-        gaps.empty? ? "no issues" : "no issues · #{gaps.join(" · ")}"
+      # A manual scan's closing words. "no issues" alone would overstate a scan whose rules did
+      # not all run, ran on part of the request, or got no answer.
+      private def manual_verdict(coverage : Active::Coverage, found : Int32) : String
+        ([found > 0 ? "done, #{Gori.plural(found, "issue")}" : "no issues"] + coverage.summary).join(" · ")
       end
 
       # --- passive fiber ----------------------------------------------------------------

@@ -63,20 +63,20 @@ gori run authorize 12 --param path:2 --owns low-priv=2077
 
 ## 4. Read the results
 
-Each identity's answer is compared with the baseline on status, size and content:
+Each identity's answer is compared with the baseline on status and content:
 
 | Verdict | What it means |
 |---------|---------------|
 | `same` | This identity got what the admin got. If it should not have, that is your bug |
 | `different` | A different kind of answer, such as a `403` or a redirect to the login page. Access control did its job |
-| `review` | Close but not the same. Look at it yourself |
+| `review` | The same kind of answer with other content. Look at it yourself |
 | `error` | The request failed. Nothing was compared |
 
 A request row reads **BYPASS** when any identity came back `same`. Treat it as a lead. `same` for `anonymous` on `/admin/users` is a real problem. `same` for `low-priv` on a page every user is allowed to see is fine. gori compares the answers. Deciding who is supposed to see what is up to you.
 
 If almost every row reads `review`, check the baseline first. When the admin's own replay comes back `401` or `403`, the captured session has expired and there is nothing to compare against. Log in as the admin again, capture fresh requests, and rerun.
 
-`review` needs a careful look. Some apps answer a denied request with a friendly "access denied" page and a `200`, and some pages are almost the same for every user. Open the row and read both bodies.
+`review` needs a careful look. Some apps answer a denied request with a friendly "access denied" page and a `200`, and some pages are almost the same for every user. When the two bodies are similar, the row says how many values differ: one or two is often a fresh token on a page that did leak, many is often the user's own data. Open the row and read both bodies.
 
 Headless output puts `[!] BYPASS` at the start of the line so it is easy to spot:
 

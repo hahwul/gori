@@ -354,6 +354,11 @@ module Gori::Tui
       @entries.sum { |e| ids.includes?(e.id) ? (e.target.try(&.compared.count(&.verdict.review?)) || 0) : 0 }
     end
 
+    # Rows holding an answer the operator still has to act on.
+    def flagged_count : Int32
+      @entries.count { |e| (t = e.target) ? t.same_count > 0 || t.compared.any?(&.verdict.review?) : false }
+    end
+
     def bypasses_in(ids : Set(Int32)) : Int32
       @entries.sum { |e| ids.includes?(e.id) ? ((t = e.target) ? t.same_count : 0) : 0 }
     end
@@ -877,7 +882,14 @@ module Gori::Tui
       e.error || "not run yet — #{Shortcut.badge(@registry, "authorize.run", "^R")} runs it"
     end
 
+    # The verdict, and how many identities it does not speak for.
     private def master_verdict_label(e : Entry) : String
+      label = master_verdict_word(e)
+      n = e.verdict.in?(:bypass, :enforced, :review) ? (e.target.try(&.untested_count) || 0) : 0
+      n > 0 ? "#{label} · #{n} not tested" : label
+    end
+
+    private def master_verdict_word(e : Entry) : String
       case e.verdict
       when :bypass   then "⚠ #{same_count(e)} same"
       when :enforced then "enforced"
@@ -937,7 +949,8 @@ module Gori::Tui
     # while the list scrolls), within what the `▎ ### METHOD ` prefix (14 cells) and VERDICT
     # leave, and floored so a narrow pane still names the host.
     private def list_host_width(w : Int32, widest : Int32) : Int32
-      elastic_width(w - 14 - VERDICT_W, widest, "HOST / PATH")
+      verdict_w = @entries.max_of? { |e| Screen.display_width(master_verdict_label(e)) + 1 } || 0
+      elastic_width(w - 14 - {VERDICT_W, verdict_w}.max, widest, "HOST / PATH")
     end
 
     # Δ VS BASELINE the same way, after the cursor, IDENTITY, STATUS and SIZE (36 cells).

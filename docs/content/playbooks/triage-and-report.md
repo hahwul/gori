@@ -17,7 +17,7 @@ Allow about ten minutes. Most of the work uses data you already captured, so the
 
 **Probe** runs its passive checks on every flow you capture and every Repeater send. No request leaves your machine to produce them, so this is the cheapest place to start. Open the **Probe** tab. Findings are grouped by check and host, so one row can stand for dozens of hits (permissive CORS, missing security headers, cookie hygiene, secrets in a URL, and the rest).
 
-Open a row and the **AFFECTED URLS** list is the evidence. `↑`/`↓` walk it, `Enter` opens the flow that URL was captured on in the same detail view History uses, and `r` sends it to the Repeater to dig further.
+Open a row and the **AFFECTED URLS** list is the evidence. `↑`/`↓` walk it, `Enter` opens the exchange that proved the finding, in the same detail view History uses (for the list's other URLs, the latest request to that URL, and gori says so), and `r` sends it to the Repeater to dig further.
 
 Read the same set headless, which also sends nothing:
 
