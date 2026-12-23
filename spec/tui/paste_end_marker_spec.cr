@@ -150,50 +150,26 @@ describe "bracketed paste end marker (termisu, as the input source drives it)" d
     ])
   end
 
-  # ONE TRUNCATED PASTE MUST NOT POISON THE NEXT. A terminal killed mid-transfer leaves the
-  # parser holding an ESC it can never resolve; when the window closes it must also leave paste
-  # mode, or the next paste's `\e[200~` is compared against the END marker (`[201~`), missed,
-  # and spilled into the document as text — no `PasteStart`, so gori sees no paste at all: the
-  # bulk insert is bypassed AND so is `paste_runs_as_commands?`, which is what stops a paste at
-  # the tab bar from running as hotkeys. Every paste for the rest of the session.
-  #
-  # The dangling ESC is DISCARDED, not delivered. Re-queuing it looks kinder but is worse: the
-  # re-read would go through `parse_escape_sequence`, which reads the fd and not the push-back
-  # queue, so it pairs with whatever arrives next — here the `\e` would have merged with the later
-  # paste's `[200~`. A dead paste must not be able to forge a keystroke.
-  it "recognises a later paste after one was truncated" do
-    keys = paste_keys("\e[200~a\e".to_slice, 6, later: "\e[200~b\e[201~".to_slice)
+  # Exercise both kinds of truncation over independent pipes during the same
+  # real timeout window. Neither parser may consume part of the next paste.
+  it "recognises the next paste after truncation with or without a dangling escape" do
+    later = "\e[200~b\e[201~".to_slice
+    result = Channel(Array(Termisu::Input::Key?) | Exception).new(1)
+    spawn do
+      result.send(paste_keys("\e[200~a\e".to_slice, 6, later: later))
+    rescue ex
+      result.send(ex)
+    end
+    plain = paste_keys("\e[200~a".to_slice, 5, later: later)
+    escaped = receive_within(result)
+    raise escaped if escaped.is_a?(Exception)
 
-    keys.should eq([
-      Termisu::Input::Key::PasteStart,
-      Termisu::Input::Key::LowerA,
-      Termisu::Input::Key::PasteEnd, # the bracket closes even though the terminal never did
-      Termisu::Input::Key::PasteStart,
-      Termisu::Input::Key::LowerB,
-      Termisu::Input::Key::PasteEnd,
-    ])
-  end
-
-  # The same poisoning by the OTHER route, and the one that actually bit in the app: a paste cut
-  # with no trailing ESC at all. There is then nothing for the parser to time out on — the probe
-  # is only ever entered by an ESC — so paste mode has no way back, and the branch above cannot
-  # help. The next paste's `\e[200~` is what lands in the probe.
-  #
-  # Getting this wrong is not a cosmetic spill. Measured in the app before this: the mismatched
-  # marker returned a bare Escape, which dropped the request editor out of INSERT, and the rest
-  # of the clipboard ran as COMMANDS — `POST /after HTTP/1.1` navigated tabs by its own digits.
-  # A paste executing itself is the one outcome `paste_runs_as_commands?` exists to prevent, and
-  # a paste with no `PasteStart` never reaches that guard.
-  it "recognises a later paste after one was truncated with no trailing ESC" do
-    keys = paste_keys("\e[200~a".to_slice, 5, later: "\e[200~b\e[201~".to_slice)
-
-    keys.should eq([
-      Termisu::Input::Key::PasteStart,
-      Termisu::Input::Key::LowerA,
-      Termisu::Input::Key::PasteStart, # the new paste, seen through the abandoned one
-      Termisu::Input::Key::LowerB,
-      Termisu::Input::Key::PasteEnd,
-    ])
+    # A pending ESC closes the first paste. Replaying it would consume the
+    # next start marker. Without an ESC there is no end marker to deliver.
+    first = [Termisu::Input::Key::PasteStart, Termisu::Input::Key::LowerA]
+    second = [Termisu::Input::Key::PasteStart, Termisu::Input::Key::LowerB, Termisu::Input::Key::PasteEnd]
+    escaped.should eq(first + [Termisu::Input::Key::PasteEnd] + second)
+    plain.should eq(first + second)
   end
 
   # Pasted content that merely LOOKS like the marker at first must still be delivered whole,

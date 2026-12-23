@@ -1,5 +1,5 @@
-require "../spec_helper"
-require "../support/memory_backend"
+require "../support/settings"
+require "../support/read_pane"
 
 include Gori::Tui
 
@@ -8,15 +8,6 @@ include Gori::Tui
 # hand-rolled copy per pane. Its five consumers (Decoder OUTPUT, Intercept preview, Probe
 # AFFECTED, the OAST callback detail, the Rewriter PREVIEW OUTPUT) all take it; the four that
 # self-draw through `viewport_top` deliberately do not.
-
-# One column wider than the rect: `Frame.scroll_gauge` rides the border column immediately right
-# of the content, so a rect flush to the backend's edge silently drops it (see read_pane_spec).
-private def render_wrapped(pane : Gori::Tui::ReadPane, w = 40, h = 8, focused = true,
-                           styled_at : (Int32 -> Gori::Tui::Highlight::Line)? = nil) : MemoryBackend
-  b = MemoryBackend.new(w + 1, h)
-  pane.render(Gori::Tui::Screen.new(b), Gori::Tui::Rect.new(0, 0, w, h), focused, styled_at)
-  b
-end
 
 private def wrapped_pane(lines : Array(String), gutter = false) : Gori::Tui::ReadPane
   pane = Gori::Tui::ReadPane.new(gutter: gutter, wrap: true)
@@ -29,7 +20,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # number is printed once, on the first of them.
   it "wraps a long line and numbers only its first visual row" do
     pane = wrapped_pane(["short", "HEAD#{"." * 80}TAIL", "last"], gutter: true)
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     gw = Gutter.width(3)
     head_row = (0...8).find { |y| b.row(y).includes?("HEAD") }.not_nil!
     b.row(head_row)[0, gw].should_not eq(" " * gw) # numbered
@@ -44,10 +35,10 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # offset the renderer no longer reads can never fight the clamp.
   it "ignores hscroll once wrapping" do
     pane = wrapped_pane(["HEAD#{"." * 80}TAIL"])
-    render_wrapped(pane)
+    render_pane(pane, h: 8)
     10.times { pane.hscroll(1) }
     pane.xscroll.should eq(0)
-    b = render_wrapped(pane)
+    b = render_pane(pane, h: 8)
     b.row(0)[0, 4].should eq("HEAD") # still starts at column 0 of the buffer's own row
   end
 
@@ -55,7 +46,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # row the pane was drawing — rows that are on screen and that nothing but this arrow reaches.
   it "moves the caret down one visual row at a time, then onto the next line" do
     pane = wrapped_pane(["#{"z" * 200}", "SENTINEL"])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     cw = 40 # no gutter
     b.contains?("zzz").should be_true
     pane.cursor.cy.should eq(0)
@@ -73,7 +64,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # ↑ is the exact inverse: a run of ↓ then the same number of ↑ lands back where it began.
   it "moves the caret back up through the wrapped rows it came down" do
     pane = wrapped_pane(["#{"z" * 200}", "SENTINEL"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     3.times { pane.move(1, 0) }
     pane.cursor.cy.should eq(0)
     pane.cursor.cx.should be > 0
@@ -87,7 +78,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # ↑ pops focus instead of walking the rows it was asked to walk.
   it "is not 'at top' while the caret sits on a continuation row of line 0" do
     pane = wrapped_pane(["#{"q" * 200}", "next"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.at_top?.should be_true
     pane.move(1, 0)
     pane.cursor.cy.should eq(0)
@@ -102,7 +93,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # edges are not asked by the same kind of pane.
   it "is not 'at bottom' while the caret sits on a continuation row of the last line" do
     pane = wrapped_pane(["first", "#{"q" * 200}"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.move(1, 0) # onto the wrapped last line's first row
     pane.cursor.cy.should eq(1)
     pane.at_bottom?.should be_false # rows of it still below the caret
@@ -117,7 +108,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # on any finding whose last URL wrapped.
   it "answers 'at bottom' on the last LINE when the caller steps logically" do
     pane = wrapped_pane(["first", "#{"q" * 200}"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.goto_line(1)
     pane.cursor.cx.should eq(0) # a logical step parks at the line start, mid-wrap
     pane.at_bottom?.should be_false
@@ -128,7 +119,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # no-op — the same choice `IssuesView#links_at_bottom?` makes for a link list with no links.
   it "answers 'at bottom' for a pane with no rows at all" do
     pane = wrapped_pane([] of String)
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.at_bottom?.should be_true
     pane.at_bottom?(visual: false).should be_true
   end
@@ -138,13 +129,13 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # and the next frame's `ensure_visible` is the only thing that saves it.
   it "scrolls the anchor back when Home leaves a continuation row" do
     pane = wrapped_pane([(0...12).map { |i| "R#{i}".ljust(40, '.') }.join])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     20.times { pane.move(1, 0) } # walk well past the first viewport of wrapped rows
     pane.scroll_sub.should be > 0
     pane.motion_key(Termisu::Event::Key.new(Termisu::Input::Key::Home)).should be_true
     pane.cursor.cx.should eq(0)
     pane.scroll_sub.should eq(0) # …and the pane is showing the row the caret is on again
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     b.row(0)[0, 2].should eq("R0")
   end
 
@@ -155,24 +146,24 @@ describe "Gori::Tui::ReadPane soft wrap" do
     # otherwise the rows of a uniform filler line are textually identical and "the second row is
     # now the first" holds vacuously.
     pane = wrapped_pane([(0...12).map { |i| "R#{i}".ljust(40, '.') }.join])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     b.row(0)[0, 2].should eq("R0")
     b.row(1)[0, 2].should eq("R1")
     pane.scroll_view(1)
-    b2 = render_wrapped(pane, w: 40, h: 8)
+    b2 = render_pane(pane, h: 8)
     b2.row(0)[0, 2].should eq("R1") # one notch = exactly one drawn row
     b2.row(1)[0, 2].should eq("R2")
     pane.scroll_view(3)
-    b3 = render_wrapped(pane, w: 40, h: 8)
+    b3 = render_pane(pane, h: 8)
     b3.row(0)[0, 2].should eq("R4")
   end
 
   # …and it stops one viewport short of the end rather than scrolling the content off the top.
   it "clamps the wheel at the last visual row" do
     pane = wrapped_pane(["#{"m" * 400}", "ENDLINE"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     500.times { pane.scroll_view(1) }
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     b.contains?("ENDLINE").should be_true # the last row is on screen …
     b.row(7)[0, 7].should eq("ENDLINE")   # … on the pane's BOTTOM line, not above it
     b.row(0)[0, 3].should_not eq("   ")   # …and the pane is still full, not scrolled past
@@ -183,7 +174,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # on a wrapping pane names a line that is not drawn under the pointer at all.
   it "round-trips a click on a continuation row" do
     pane = wrapped_pane(["short", "0123456789" * 12])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     cw = 40
     pane.click(Rect.new(0, 0, 40, 8), 2, 2) # row 2 = the second visual row of line 1
     pane.cursor.cy.should eq(1)
@@ -194,7 +185,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # row's characters — `Wrap.row_index` clamps to the row it was given.
   it "clamps a click past the end of a wrapped row to that row's break" do
     pane = wrapped_pane(["#{"x" * 50}"]) # wraps once: 40 cols, then 10
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.click(Rect.new(0, 0, 40, 8), 39, 1) # far right of the SECOND row, past its 10 chars
     pane.cursor.cy.should eq(0)
     pane.cursor.cx.should eq(50) # the line's end, not into a row below
@@ -209,7 +200,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   it "rounds a click on a wide glyph to the nearer edge on a continuation row" do
     # 30 glyphs × 2 columns = 60, so 20 land on row 0 and 10 wrap onto row 1.
     pane = wrapped_pane(["#{"한" * 30}"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     rect = Rect.new(0, 0, 40, 8)
     # Row 1 holds glyphs 20.. — its first glyph occupies columns 0-1.
     pane.click(rect, 0, 1) # LEFT half of glyph 20 → in front of it
@@ -224,7 +215,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # A double-click on a continuation row takes the word UNDER the pointer.
   it "double-click selects the word under a continuation row" do
     pane = wrapped_pane(["#{"x" * 60}NEEDLE#{"y" * 10}"])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     ny = (0...8).find { |y| b.row(y).includes?("NEEDLE") }.not_nil!
     nx = b.row(ny).index("NEEDLE").not_nil!
     pane.select_word(Rect.new(0, 0, 40, 8), nx, ny).should be_true
@@ -239,9 +230,9 @@ describe "Gori::Tui::ReadPane soft wrap" do
   it "tints a selection across a wrap break to the end of the row and onto the next" do
     pane = wrapped_pane(["0123456789" * 12])
     cw = 40
-    render_wrapped(pane, w: cw, h: 8)
+    render_pane(pane, w: cw, h: 8)
     (cw + 5).times { pane.move(0, 1, selecting: true) }
-    b = render_wrapped(pane, w: cw, h: 8)
+    b = render_pane(pane, w: cw, h: 8)
     b.bg_grid[0][0].should eq(Theme.accent_bg)
     b.bg_grid[0][cw - 1].should eq(Theme.accent_bg) # …tinted to the row's end
     b.bg_grid[1][0].should eq(Theme.accent_bg)      # …and resumed below
@@ -254,9 +245,9 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # LINE it rides the line's first visual row forever, addressing text it is not on.
   it "draws the caret on the continuation row it walked onto" do
     pane = wrapped_pane(["#{"c" * 60}NEEDLE"])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     60.times { pane.move(0, 1) }
-    b2 = render_wrapped(pane, w: 40, h: 8)
+    b2 = render_pane(pane, h: 8)
     ny = (0...8).find { |y| b2.row(y).includes?("NEEDLE") }.not_nil!
     nx = b2.row(ny).index("NEEDLE").not_nil!
     b2.bg_grid[ny][nx].should eq(Theme.accent_bg)
@@ -277,7 +268,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
       line << Highlight::Span.new("b" * 10, Theme.text)
       line
     end
-    b = render_wrapped(pane, w: 40, h: 8, styled_at: styled)
+    b = render_pane(pane, h: 8, styled_at: styled)
     # RED starts at char 50 → column 10 of the SECOND visual row, and keeps its colour there.
     b.row(1)[10, 3].should eq("RED")
     b.fg_at(10, 1).should eq(Theme.red)
@@ -297,7 +288,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
       calls << i
       Highlight::Line{Highlight::Span.new(text, Theme.text)}
     end
-    render_wrapped(pane, w: 40, h: 8, styled_at: styled)
+    render_pane(pane, h: 8, styled_at: styled)
     # 8 rows drawn: 5 from line 0 and 3 from line 1 — two resolutions, not eight.
     calls.should eq([0, 1])
   end
@@ -309,7 +300,7 @@ describe "Gori::Tui::ReadPane soft wrap" do
     # remaining 10 land on the second row. `row` gives a wide glyph its lead cell plus a blank
     # continuation, so each glyph is ONE character of the joined row string.
     pane = wrapped_pane(["#{"한" * 30}"])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     b.row(0)[0, 1].should eq("한")
     b.row(0).count('한').should eq(20) # exactly 20 glyphs fit in 40 columns …
     b.row(1).count('한').should eq(10) # … and the other 10 wrapped, none of them split
@@ -320,9 +311,9 @@ describe "Gori::Tui::ReadPane soft wrap" do
   # bytes must not be sliced at the old line's breaks.
   it "re-wraps after the content changes under the same line indices" do
     pane = wrapped_pane(["#{"w" * 100}"])
-    render_wrapped(pane, w: 40, h: 8)
+    render_pane(pane, h: 8)
     pane.source(["SHORT"])
-    b = render_wrapped(pane, w: 40, h: 8)
+    b = render_pane(pane, h: 8)
     b.row(0)[0, 5].should eq("SHORT")
     b.row(1)[0, 5].should eq("     ") # nothing left over from the wrapped line it replaced
   end

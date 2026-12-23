@@ -49,11 +49,11 @@ def unreadable(error):
 
 
 def can_skip(path, mode):
-    # Full-suite batches still hash all application code and shared helpers.
-    # Only isolated unit batches can skip unrelated application source.
-    if mode == "--batch":
-        return path.startswith("spec/") and path.endswith("_spec.cr")
-    return path.startswith("src/") and path.endswith(".cr")
+    # Both kinds of dependency manifest cover the spec inputs. Only
+    # isolated batches may also skip unrelated application source.
+    if path.startswith("spec/") and path.endswith("_spec.cr"):
+        return bool(mode)
+    return mode == "--isolated" and path.startswith("src/") and path.endswith(".cr")
 
 
 def snapshot(source, mode):
@@ -162,7 +162,7 @@ def run(files, mode):
     manifest = directory / (selection + ".deps")
     state = snapshot(source, mode)
     deps = read_dependencies(manifest) if mode else None
-    if mode == "--batch" and deps is not None and not deps.issuperset(files):
+    if deps is not None and not deps.issuperset(files):
         deps = None
     archive = directory / (fingerprint(state, deps) + ".bin.gz")
     with tempfile.TemporaryDirectory(dir=directory) as temp:

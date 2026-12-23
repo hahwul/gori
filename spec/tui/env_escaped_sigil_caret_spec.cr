@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/bindings"
+require "../../src/gori/tui/text_area"
 require "../support/memory_backend"
 
 # `$$` in the buffer, as the CARET scanner reads it (`TextArea#env_caret_token`) — the one

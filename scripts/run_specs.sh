@@ -20,6 +20,15 @@ spec_compiler() {
   fi
 }
 
+# Full Linux CI records compilation separately from the examples. GNU
+# time reports the maximum RSS of an individual process in the build.
+exec_compiler() {
+  if [[ $mode == ci && -n ${GORI_SPEC_TIMINGS_DIR:-} && $OSTYPE == linux* && -x /usr/bin/time ]]; then
+    exec /usr/bin/time -f "Spec compiler: %e s, peak RSS %M KiB" "$@"
+  fi
+  exec "$@"
+}
+
 # Keep the compiler flags and GC policy identical on cache misses and CI.
 # Set GC and allocator options only on the compiler process.
 compile_specs() (
@@ -33,14 +42,20 @@ compile_specs() (
     exit 1
   fi
   if [[ -n $driver ]]; then
-    if (( count > 128 )); then divisor=22; fi
+    # Near the 128-file TUI limit the grouped specs retain more live
+    # compiler data. Collect sooner without taxing smaller selections.
+    if (( count > 128 )); then
+      divisor=22
+    elif (( count >= 120 )); then
+      divisor=16
+    fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
     export GC_MARKERS=${GC_MARKERS:-4}
     export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}
     CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
     CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
     export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
-    exec "$driver" "$output"
+    exec_compiler "$driver" "$output"
   fi
   if (( count > 128 )); then divisor=16; fi
   export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
@@ -48,7 +63,7 @@ compile_specs() (
   if [[ $mode == windows ]]; then
     exec crystal build "$tmp/main.cr" -o "$output" --static "${flags[@]}"
   fi
-  exec crystal build "${flags[@]}" --stdin-filename spec -o "$output"
+  exec_compiler crystal build "${flags[@]}" --stdin-filename spec -o "$output"
 )
 
 line=
@@ -114,10 +129,14 @@ run_batch() {
   if [[ $mode != batch ]]; then
     echo "Spec batch $((batch + 1)): ${#files[@]} files starting at ${files[0]}"
   fi
+  local report="" status=0
+  if [[ ( $mode == ci || $mode == windows ) && -n ${GORI_SPEC_TIMINGS_DIR:-} ]]; then
+    report="$tmp/junit-$batch"
+  fi
   if [[ $mode == windows ]]; then
     requires ../.. > "$tmp/main.cr"
     compile_specs "${#files[@]}" "$tmp/spec.exe"
-    scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}"
+    GORI_SPEC_JUNIT_DIR="$report" scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}" || status=$?
   elif [[ $mode == local && ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
     # Pay for a dependency query only when there are other batches to reuse.
     if [[ $plan == *$'\n1\t'* ]]; then set -- --batch; fi
@@ -127,12 +146,32 @@ run_batch() {
   else
     requires . | compile_specs "${#files[@]}" "$tmp/spec"
     if [[ -n $line ]]; then set -- -l "$line"; fi
-    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@"
+    if [[ -n $report ]]; then set -- --junit_output "$report"; fi
+    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@" || status=$?
   fi
+
+  # Keep reports in the temporary build directory. Only publish complete
+  # timing files. A failed export must not change the test result.
+  if [[ -n $report && -d $report ]]; then
+    local python=python3
+    if [[ $mode == windows ]]; then python=python; fi
+    if ! "$python" scripts/spec_profile.py --junit "$report" > "$report/times.tsv" ||
+       ! mkdir -p "$GORI_SPEC_TIMINGS_DIR" ||
+       ! mv "$report/times.tsv" "$GORI_SPEC_TIMINGS_DIR/$batch.tsv"; then
+      echo "Could not export timings for batch $((batch + 1))" >&2
+    elif [[ $mode == ci && $status == 1 ]]; then
+      # Collect remaining Linux batches after a reported assertion failure.
+      # Fail the shard at the end. Build failures and crashes still stop it.
+      profile_status=$status
+      return 0
+    fi
+  fi
+  return "$status"
 }
 
 files=()
 batch=0
+profile_status=0
 # Keep the plan off stdin so a spec reading stdin cannot consume the next batch.
 while IFS=$'\t' read -r index path <&3; do
   if [[ $index != "$batch" ]]; then
@@ -143,3 +182,4 @@ while IFS=$'\t' read -r index path <&3; do
   files+=("$path")
 done 3<<< "$plan"
 run_batch
+exit "$profile_status"

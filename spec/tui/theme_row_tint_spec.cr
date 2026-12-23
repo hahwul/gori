@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../../src/gori/tui/theme"
 
 # The "dark AND light themes both stay readable" requirement, machine-checked.
 #

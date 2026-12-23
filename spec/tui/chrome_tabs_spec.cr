@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/frame"
+require "../../src/gori/tui/chrome"
 
 include Gori::Tui
 
