@@ -25,6 +25,8 @@ module Gori
         # proving the echo is OURS.
         TRACE_HEADER = "X-Gori-Trace"
 
+        TRACE_ECHO = /^TRACE \S+ HTTP\/\d/m
+
         # Methods whose presence in an Allow / Public list is worth reporting.
         DANGEROUS = %w[PUT DELETE CONNECT PATCH TRACE]
 
@@ -97,13 +99,16 @@ module Gori
         end
 
         # A 2xx TRACE response whose body echoes our canary header proves TRACE is enabled (XST).
+        # The echo must be the request MESSAGE (RFC 9110 §9.3.8), so its request line too: an app
+        # that answers every method and prints the request's headers in JSON is not running TRACE.
         private def trace_reflected?(result : Repeater::Result, canary : String?) : Bool
           return false unless canary
           status = (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status
           return false unless (200..299).includes?(status)
           body = result.body
           return false unless body && !body.empty?
-          String.new(body).includes?(canary)
+          text = String.new(body)
+          text.includes?(canary) && TRACE_ECHO.matches?(text.scrub)
         rescue
           false
         end

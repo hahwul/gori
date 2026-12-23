@@ -20,7 +20,11 @@ module Gori
       #   * under allow_unsafe: alternate WIRE methods (POST/PUT — state-mutating, opt-in), and the
       #     real method-override probe — an allowed wire verb carrying `X-HTTP-Method-Override:
       #     <the denied method>`, which a backend that honors the override serves as the denied
-      #     method though the front-end saw an allowed one.
+      #     method though the front-end saw an allowed one. The same wire verb without the header
+      #     is its control: where that is served too, the header did nothing.
+      # A plain POST/PUT that is served is only a Low lead. It is a different operation, and one
+      # that is often public by design next to a denied GET (`GET /session` is 401, `POST /session`
+      # is the login).
       # A CONTROL (the request exactly as captured, sent LAST) makes any 2xx flip attributable: a
       # transient/rate-limited 403 that cleared answers 2xx there too and the finding is suppressed
       # (the ForbiddenBypass / PathNormalizationBypass discipline). One grouped Detection per host,
@@ -59,9 +63,9 @@ module Gori
             %w[POST PUT].each do |m|
               legs << {m, rebuild_method(detail.request_head, detail.request_body, m)} unless m == method_up
             end
-            # The real method-override probe: an allowed wire verb (POST) carrying the DENIED method
+            # The real method-override probe: an allowed wire verb carrying the DENIED method
             # in the override headers, so a backend that honors the override serves it.
-            legs << {"override", rebuild_override(detail.request_head, detail.request_body, "POST", method_up)}
+            legs << {"override", rebuild_override(detail.request_head, detail.request_body, override_wire(method_up), method_up)}
           end
 
           return nil if legs.empty?
@@ -83,16 +87,13 @@ module Gori
           # limited 403 that cleared), and every leg "flip" below is that clearing, not a bypass.
           return [] of Detection unless denied_status?(probe_status(control))
           orig = detail.row.status
-          hits = [] of String
-          plan.params.each_with_index do |param, i|
-            r = results[i]?
-            next unless r && r.ok?
-            next unless (200..299).includes?(probe_status(r))
-            hits << param.name
-          end
+          hits = served_legs(plan, results)
+          hits.delete("override") unless override_attributable?(plan, results, hits, detail)
           return [] of Detection if hits.empty?
+          # Only a leg that asked for the denied operation itself is a bypass of its gate.
+          severity = hits.any?(&.in?("case", "override")) ? Store::Severity::Medium : Store::Severity::Low
           [Detection.new("forbidden_method_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Possible access-control bypass via HTTP method", Store::Severity::Medium,
+            "Possible access-control bypass via HTTP method", severity,
             "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id)]
         rescue
           [] of Detection
@@ -100,6 +101,28 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # Names of the legs that answered 2xx.
+        private def served_legs(plan : Plan, results : Array(Repeater::Result)) : Array(String)
+          plan.params.each_with_index.compact_map do |param, i|
+            r = results[i]?
+            param.name if r && r.ok? && (200..299).includes?(probe_status(r))
+          end.to_a
+        end
+
+        # Was the override leg's wire verb refused when sent without the header?
+        private def override_attributable?(plan : Plan, results : Array(Repeater::Result), hits : Array(String),
+                                           detail : Store::FlowDetail) : Bool
+          method, _, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          wire = override_wire(method.upcase)
+          control = plan.params.index { |p| p.name == wire }.try { |i| results[i]? }
+          !!control && control.ok? && !hits.includes?(wire)
+        end
+
+        # The verb the override leg goes out as: never the denied one, whose request it would repeat.
+        private def override_wire(method_up : String) : String
+          method_up == "POST" ? "PUT" : "POST"
         end
 
         # {METHOD, path-no-query} for an eligible-method 401/403, else nil.

@@ -641,13 +641,17 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
       # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
-      cap = rule.info.id == "request_smuggling" ? 17 : (rule.info.id == "sqli_time_based" ? 10 : 8)
+      # Two default rules reach past 8 only when a probe already looks like a hit: backslash_powered
+      # repeats a leg per param, path_normalization_bypass adds its controls.
+      cap = {"request_smuggling" => 17, "backslash_powered" => 11}[rule.info.id]? ||
+            (rule.info.id.in?("sqli_time_based", "path_normalization_bypass") ? 10 : 8)
       r.end.should be <= cap
     end
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
     # BackslashPowered: TWO baselines (the second proves the endpoint is stable enough to diff
-    # against) plus a `\`/`\\` pair per param, capped at 3 params → 4..8.
-    by_id["backslash_powered"].should eq(4..8)
+    # against) plus a `\`/`\\` pair per param, capped at 3 params, plus one repeated `\` per param
+    # when a pair looks like a hit → 4..11.
+    by_id["backslash_powered"].should eq(4..11)
     # BooleanBlindSqli: TWO baselines + a true/false pair per param (one default breakout), capped
     # at 3 params → 4..8. TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2
     # params → 6..10.
@@ -655,10 +659,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["sqli_time_based"].should eq(6..10)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2,
-    # path_normalization_bypass 5-6 variants + the canonical-path and soft-404 controls.
+    # path_normalization_bypass 5-6 variants, + up to four controls once a variant is served.
     by_id["forbidden_bypass"].should eq(2..2)
     by_id["url_rewrite_bypass"].should eq(3..3)
-    by_id["path_normalization_bypass"].should eq(7..8)
+    by_id["path_normalization_bypass"].should eq(5..10)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
@@ -689,8 +693,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) + cmd_injection (2) = 59
-      est.sum(&.requests.end).should eq(59)
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤11) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) + cmd_injection (2) = 62
+      est.sum(&.requests.end).should eq(62)
     end
   end
 

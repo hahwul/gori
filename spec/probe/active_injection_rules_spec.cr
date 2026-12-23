@@ -23,16 +23,17 @@ describe "Gori::Probe::Active::BackslashPowered" do
     Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
   end
 
-  it "plans a GET query param into a baseline + a `\\` / `\\\\` follow-up pair" do
+  it "plans a GET query param into a baseline + a `\\` / `\\\\` follow-up pair, then the `\\` again" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["q"])
-      plan.followups.size.should eq(3)
+      plan.followups.size.should eq(4)
       String.new(plan.request).should contain("/s?q=hi ")         # baseline: value unchanged
       String.new(plan.followups[0]).should contain("/s?q=hi ")    # baseline again (stability check)
       String.new(plan.followups[1]).should contain("q=hi%5C ")    # single: value\
       String.new(plan.followups[2]).should contain("q=hi%5C%5C ") # double: value\\
+      String.new(plan.followups[3]).should contain("q=hi%5C ")    # single again, to confirm
     end
   end
 
@@ -41,7 +42,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4")
       plan = probe.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["a", "b", "c"])
-      plan.followups.size.should eq(7)                               # 2nd baseline + 2 per probed param
+      plan.followups.size.should eq(10)                              # 2nd baseline + 3 per probed param
       String.new(plan.request).should contain("/s?a=1&b=2&c=3&d=4 ") # every param kept in the baseline
     end
   end
@@ -93,7 +94,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       dets = probe.detections_all(plan,
-        [resp.call(200, ""), resp.call(200, ""), resp.call(500, ""), resp.call(200, "")], detail)
+        [resp.call(200, ""), resp.call(200, ""), resp.call(500, ""), resp.call(200, ""), resp.call(500, "")], detail)
       dets.size.should eq(1)
       dets.first.code.should eq("backslash_powered")
       dets.first.category.should eq(Gori::Probe::Category::ACTIVE)
@@ -107,7 +108,8 @@ describe "Gori::Probe::Active::BackslashPowered" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       results = [resp.call(200, "welcome"), resp.call(200, "welcome"),
-                 resp.call(200, "You have an error in your SQL syntax"), resp.call(200, "welcome")]
+                 resp.call(200, "You have an error in your SQL syntax"), resp.call(200, "welcome"),
+                 resp.call(200, "You have an error in your SQL syntax")]
       dets = probe.detections_all(plan, results, detail)
       dets.size.should eq(1)
       dets.first.evidence.not_nil!.downcase.should contain("sql")
@@ -148,7 +150,8 @@ describe "Gori::Probe::Active::BackslashPowered" do
       plan = probe.plan(detail).not_nil!
       # baseline, baseline2, a\, a\\, b\, b\\  — only `a` shows the escape asymmetry
       results = [resp.call(200, ""), resp.call(200, ""),
-                 resp.call(500, ""), resp.call(200, ""), resp.call(200, ""), resp.call(200, "")]
+                 resp.call(500, ""), resp.call(200, ""), resp.call(200, ""), resp.call(200, ""),
+                 resp.call(500, ""), resp.call(200, "")]
       dets = probe.detections_all(plan, results, detail)
       dets.size.should eq(1)
       ev = dets.first.evidence.not_nil!
@@ -186,7 +189,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       # is a real difference, and the `\\` leg reverting to baseline is the escape asymmetry.
       dets = probe.detections_all(plan,
         [resp.call(200, "the full rendered page"), resp.call(200, "the full rendered page"),
-         resp.call(200, "oops"), resp.call(200, "the full rendered page")], detail)
+         resp.call(200, "oops"), resp.call(200, "the full rendered page"), resp.call(200, "oops")], detail)
       dets.size.should eq(1)
       dets.first.evidence.not_nil!.should contain("body")
     end
@@ -206,7 +209,42 @@ describe "Gori::Probe::Active::BackslashPowered" do
       # The status flip still fires on that same jittery endpoint — the check is not lost.
       probe.detections_all(plan,
         [resp.call(200, "rendered at 10:00:00"), resp.call(200, "rendered at 10:00:01x"),
-         resp.call(500, "boom"), resp.call(200, "rendered at 10:00:02")], detail).size.should eq(1)
+         resp.call(500, "boom"), resp.call(200, "rendered at 10:00:02"), resp.call(500, "boom")], detail).size.should eq(1)
+    end
+  end
+
+  # `"took":9` and `"took":12` are one answer. With digits counted, two baselines agree on length by
+  # luck and the next leg does not (178 of 600 simulated scans).
+  it "does not read a counter that changes width as a broken string" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=a&r=b&t=c")
+      plan = probe.plan(detail).not_nil!
+      random = Random.new(3)
+      200.times do
+        results = Array.new(plan.followups.size + 1) { resp.call(200, %({"took":#{random.rand(1..30)},"hits":[]})) }
+        probe.detections_all(plan, results, detail).should be_empty
+      end
+    end
+  end
+
+  it "drops an asymmetry the repeated `\\` does not show again, and spends that request only on one" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi&r=b")
+      # One stray 503, landing on q's `\` leg.
+      sent = 0
+      flaky = ProbeSimOrigin.new(->(_req : String) { {(sent += 1) == 3 ? "503 Service Unavailable" : "200 OK", "", "ok"} })
+      probe_run_only("backslash_powered", detail, flaky).should be_empty
+      flaky.wire.size.should eq(7) # 2 baselines + 2 pairs + q's repeat; r never needed one
+      inert = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
+      probe_run_only("backslash_powered", detail, inert).should be_empty
+      inert.wire.size.should eq(6)
+      # A string context: an odd run of backslashes eats the closing quote.
+      broken = ProbeSimOrigin.new(->(req : String) {
+        query_value(req, "r").count('\\').odd? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", "ok"}
+      })
+      hit = probe_run_only("backslash_powered", detail, broken)
+      hit.size.should eq(1)
+      hit.first.evidence.should eq("r (200→500)")
     end
   end
 

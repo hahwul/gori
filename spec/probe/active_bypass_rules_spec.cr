@@ -301,6 +301,11 @@ describe "Gori::Probe::Active::NextjsActionNoAuth" do
       no_creds = action_flow.call(store, "Next-Action: #{aid}\r\n", 200, priv)
       probe.plan(no_creds, unsafe).should be_nil
 
+      # Analytics and edge cookies are not a credential: a public contact form carries them too.
+      visitor = action_flow.call(store, "Next-Action: #{aid}\r\nCookie: _ga=GA1.1.1; __cf_bm=abc\r\n", 200, priv)
+      probe.plan(visitor, unsafe).should be_nil
+      probe.dedup_key(visitor, unsafe).should be_nil
+
       # The authenticated call itself failed → a matching failure without creds isn't a finding → nil.
       failed = action_flow.call(store, action_headers, 500, priv)
       probe.plan(failed, unsafe).should be_nil
@@ -674,11 +679,14 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       plan.params.size.should eq(5)
-      plan.followups.size.should eq(6) # 4 remaining variants + the canonical-path and soft-404 controls
+      plan.followups.size.should eq(8) # 4 remaining variants + the four controls
       # The canonical control follows the variants and asks for the path verbatim; the soft-404
-      # control asks for a sibling no trick folds back to it.
-      String.new(plan.followups[-2]).should contain("GET /admin ")
-      String.new(plan.followups.last).should contain("GET /admin-gori-nx ")
+      # control asks for a sibling no trick folds back to it, plain and then behind each trick that
+      # changes how the path begins.
+      plan.followups[4..].map { |r| String.new(r).each_line.first }.should eq([
+        "GET /admin HTTP/1.1", "GET /admin-gori-nx HTTP/1.1",
+        "GET /./admin-gori-nx HTTP/1.1", "GET /%2e/admin-gori-nx HTTP/1.1",
+      ])
       String.new(plan.request).should contain("/admin/..;/admin ")
       # None of the variants collapse to the bare `/admin/` (a known false-positive vector).
       plan.params.map(&.name).should_not contain("double-slash")
@@ -753,6 +761,51 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       results = [denied, denied, denied, denied, spa.call(200, "<html><body>Admin console: 14 users</body></html>"),
                  denied, spa.call(200, shell)]
       probe.detections_all(plan, results, detail).first.evidence.not_nil!.should contain("encoded-space")
+    end
+  end
+
+  # `app.use("/api", auth)` in front of `app.get("*", index.html)`: a trick that changes how the path
+  # begins leaves the gated prefix and lands on the shell, while `/api/users-gori-nx` stays behind
+  # the gate and cannot show it.
+  it "does not fire when a trick only leaves the gated prefix for the catch-all page" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/api/users", status: 401)
+      shell = "<!doctype html><html><head><title>App</title></head><body><div id=\"root\"></div></body></html>"
+      path = ->(req : String) { req.split(' ')[1] }
+      spa = ProbeSimOrigin.new(->(req : String) {
+        path.call(req).starts_with?("/api/") ? {"401 Unauthorized", "", "denied"} : {"200 OK", "", shell}
+      })
+      probe_run_only("path_normalization_bypass", detail, spa).should be_empty
+      spa.wire.size.should eq(9)
+
+      # The same layout with a backend that folds the path before routing: a real bypass.
+      real = ProbeSimOrigin.new(->(req : String) {
+        folded = path.call(req).lchop("/.").lchop("/%2e")
+        if path.call(req).starts_with?("/api/")
+          {"401 Unauthorized", "", "denied"}
+        elsif folded == "/api/users"
+          {"200 OK", "", %({"users":["alice","bob"]})}
+        elsif folded.starts_with?("/api/")
+          {"404 Not Found", "", "no such route"}
+        else
+          {"200 OK", "", shell}
+        end
+      })
+      hit = probe_run_only("path_normalization_bypass", detail, real)
+      hit.size.should eq(1)
+      hit.first.evidence.not_nil!.should contain("leading-dot-slash, leading-encoded-dot")
+    end
+  end
+
+  it "sends no control unless a variant was served, and stops when the gate is open" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      strict = ProbeSimOrigin.new(->(_req : String) { {"403 Forbidden", "", "denied"} })
+      probe_run_only("path_normalization_bypass", detail, strict).should be_empty
+      strict.wire.size.should eq(5)
+      open = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "admin"} })
+      probe_run_only("path_normalization_bypass", detail, open).should be_empty
+      open.wire.size.should eq(6)
     end
   end
 

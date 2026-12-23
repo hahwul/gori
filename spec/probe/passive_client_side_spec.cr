@@ -166,6 +166,69 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
+  # Every one of these has a fixed peer, so there is no origin to check.
+  [
+    %q(ws.onmessage=function(e){run(e.data)};),
+    %q(socket.addEventListener("message",(e)=>{run(e.data)});),
+    %q(worker.addEventListener("message",(e)=>{run(e.data)});),
+    %q(navigator.serviceWorker.addEventListener("message",(e)=>{run(e.data)});),
+    %q(channel.port1.onmessage=function(){tick()};),
+    %q(new BroadcastChannel("a").onmessage=function(e){run(e.data)};),
+    %q(self.onmessage=function(e){self.postMessage(work(e.data))};),
+    %q(onmessage=function(e){postMessage(work(e.data))};),
+    %q(globalThis.onmessage=({data:e})=>{globalThis.postMessage(work(e),{transfer:[e.buffer]})};),
+    %q(importScripts("a.js");self.addEventListener("message",(e)=>{run(e.data)});),
+  ].each do |js|
+    it "does not flag a listener that is not the window's: #{js}" do
+      with_store { |store| probe_codes_of(analyze_js(store, js)).should_not contain("postmessage_no_origin") }
+    end
+  end
+
+  [
+    %q(if(e.source!==frame.contentWindow)return;run(e.data)),
+    %q(if(window.parent!==e.source)return;run(e.data)),
+    %q(if(!known.has(e.source))return;run(e.data)),
+    %q(const {origin,data}=e;if(origin!==T)return;run(data)),
+  ].each do |body|
+    it "does not flag a handler that checks who sent it: #{body}" do
+      with_store do |store|
+        js = "window.addEventListener('message',(e)=>{#{body}});"
+        probe_codes_of(analyze_js(store, js)).should_not contain("postmessage_no_origin")
+      end
+    end
+  end
+
+  it "does not flag a handler that destructures the origin in its parameters" do
+    with_store do |store|
+      js = %q(window.addEventListener("message",({origin,data})=>{if(origin!==T)return;run(data)});)
+      probe_codes_of(analyze_js(store, js)).should_not contain("postmessage_no_origin")
+    end
+  end
+
+  # Neither is a check: a reply goes to whoever asked, and `data` is what the sender wrote.
+  [
+    %q(e.source.postMessage(run(e.data),"https://x")),
+    %q(if(e.data.source!=="ext")return;run(e.data)),
+  ].each do |body|
+    it "still flags a handler that only looks like it checks: #{body}" do
+      with_store do |store|
+        js = "window.addEventListener('message',(e)=>{#{body}});"
+        probe_codes_of(analyze_js(store, js)).should contain("postmessage_no_origin")
+      end
+    end
+  end
+
+  it "still flags a bare or self listener in a page, and in a script that is no worker" do
+    with_store do |store|
+      listen = %q(addEventListener("message",(e)=>{run(e.data)});)
+      probe_codes_of(analyze_js(store, listen)).should contain("postmessage_no_origin")
+      probe_codes_of(analyze_js(store, %q(parent.postMessage("ready","https://x");self.) + listen)).should contain("postmessage_no_origin")
+      # A page is never a worker, whatever it posts.
+      probe_codes_of(probe_analyze_html(store, "<script>#{listen}postMessage(1,'https://x')</script>"))
+        .should contain("postmessage_no_origin")
+    end
+  end
+
   it "flags an arrow-function handler with no origin check" do
     with_store do |store|
       js = %(window.addEventListener("message", (e) => { handle(e.data); });)
@@ -509,7 +572,9 @@ describe "Gori::Probe::Passive::JsScan (navigation + parsing sinks)" do
   it "pairs a navigation sink with a real taint source" do
     private_pairs.call(%(location.href = document.referrer;)).should_not be_empty
     private_pairs.call(%(location.replace(location.hash.slice(1));)).should_not be_empty
-    private_pairs.call(%(window.open(location.search, "_blank");)).should_not be_empty
+    private_pairs.call(%(window.open(location.search.slice(3), "_blank");)).should_not be_empty
+    # Whole, it still starts with `?`: the page itself, whatever the query says.
+    private_pairs.call(%(window.open(location.search, "_blank");)).should be_empty
     private_pairs.call(%(window.open("/help", "_blank");)).should be_empty
   end
 

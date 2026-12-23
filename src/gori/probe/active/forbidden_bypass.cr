@@ -176,10 +176,11 @@ module Gori
         # the two legs is the thing under test. Dropping the browser's own copies on the control
         # too is deliberate: if the browser sent an X-Forwarded-For and we kept it only there, a
         # difference between the legs could come from ITS value rather than ours.
-        def self.bypass_edit(aggressive : Bool, insert : Bool) : {Set(String), Array(String)}
+        # `value` is the claimed IP (RateLimitBypass also sends a second one).
+        def self.bypass_edit(aggressive : Bool, insert : Bool, value : String = BYPASS_VALUE) : {Set(String), Array(String)}
           headers = aggressive ? BYPASS_HEADERS_AGGRESSIVE : BYPASS_HEADERS
           drop_set = aggressive ? BYPASS_HEADER_SET_AGGRESSIVE : BYPASS_HEADER_SET
-          {drop_set, insert ? headers.map { |name| "#{name}: #{BYPASS_VALUE}" } : [] of String}
+          {drop_set, insert ? headers.map { |name| "#{name}: #{value}" } : [] of String}
         end
       end
     end

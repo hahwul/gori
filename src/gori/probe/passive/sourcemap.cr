@@ -27,8 +27,11 @@ module Gori
         end
 
         # `//# sourceMappingURL=…`, the legacy `//@` form, and the block-comment `/*# … */` form.
-        # The value stops at whitespace, a quote, or a `*` (the block comment's terminator).
-        class_getter marker : Regex { Utf8.tolerant(/\/[\/*][#@]\s*sourceMappingURL\s*=\s*([^\s'"*]+)/) }
+        # The value stops at whitespace, a quote, or a `*` (the block comment's terminator). A
+        # `data:` URI must carry its payload: style-loader and css-loader BUILD such a comment at run
+        # time (`…;base64,".concat(btoa(…))`), and that piece of code is no map, yet it came first and
+        # hid the bundle's real reference.
+        class_getter marker : Regex { Utf8.tolerant(/\/[\/*][#@]\s*sourceMappingURL\s*=\s*(?!data:[^\s'"*,]*,(?:[\s'"*$]|\z))([^\s'"*]+)/) }
         # MARKER opens on `//`, a byte pair that occurs constantly in a minified bundle (every
         # URL, every regex literal), so PCRE's first-byte optimization can't skip ahead on it and
         # a prefilter really does pay here. But the prefilter has to be a REGEX, not a

@@ -64,10 +64,10 @@ module Gori
             {/data-(?:mount-point|console-session)/i,
              /<\w+\b(?=[^>]*\bid\s*=\s*["']console["'])(?=[^>]*\bdata-mount-point\s*=)|data-console-session/i,
              "Rails web-console", Store::Severity::High},
-            # Django DEBUG=True technical error / 404 page. `Django Version:` is rendered by that
-            # page (and the technical-404 page) — never by an ordinary response.
+            # Django DEBUG=True technical error page, by the row of its request table. The bare
+            # `Django Version:` is also in every traceback pasted into a forum post or a bug report.
             {nil,
-             /Django Version:/,
+             /<th[^>]*>\s*Django Version:/,
              "Django debug page (DEBUG=True)", Store::Severity::Medium},
             # Laravel Ignition (the modern debug page). Its client bundle / config marker.
             {nil,
@@ -80,8 +80,9 @@ module Gori
              "PHP Whoops error page", Store::Severity::Medium},
             # Rails development exception page (`config.consider_all_requests_local = true`). The
             # source-extract heading is dev-only; the production page says "something went wrong".
+            # The line number is in a tag of its own there, which a quoted heading does not keep.
             {nil,
-             /Extracted source \(around line/,
+             /Extracted source \(around lines? <\w+>#/,
              "Rails development error page", Store::Severity::Medium},
           ] of {Regex?, Regex, String, Store::Severity}).map { |(prefilter, pattern, label, severity)| {Utf8.tolerant(prefilter), Utf8.tolerant(pattern), label, severity} }
         end

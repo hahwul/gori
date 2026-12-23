@@ -21,6 +21,16 @@ describe Gori::Probe::Passive::OpenCrossDomainPolicy do
     end
   end
 
+  # The sample HTML5 Boilerplate shipped: the live rule permits nothing.
+  it "does not flag a grant inside a comment, but does flag one beside it" do
+    with_store do |store|
+      sample = %(<cross-domain-policy><site-control permitted-cross-domain-policies="none"/><!-- <allow-access-from domain="*" secure="false"/> --></cross-domain-policy>)
+      probe_codes_of(xdomain(store, sample)).should_not contain("open_cross_domain_policy")
+      live = %(<cross-domain-policy><!-- legacy --><allow-access-from domain="*"/></cross-domain-policy>)
+      probe_codes_of(xdomain(store, live)).should contain("open_cross_domain_policy")
+    end
+  end
+
   it "does not flag a policy scoped to specific origins" do
     with_store do |store|
       body = %(<cross-domain-policy><allow-access-from domain="*.example.com"/><allow-access-from domain="cdn.trusted.test"/></cross-domain-policy>)

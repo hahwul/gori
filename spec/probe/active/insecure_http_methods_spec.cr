@@ -49,6 +49,18 @@ describe Gori::Probe::Active::InsecureHttpMethods do
     end
   end
 
+  # An app route that answers any method and prints the request's headers.
+  it "does not flag a JSON echo of the headers, which is not the request message" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/app", content_type: nil)
+      plan = probe.plan(flow).not_nil!
+      options = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nAllow: GET\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      echo = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice,
+        %({"method":"TRACE","headers":{"X-Gori-Trace":"#{plan.params.first.canary}"}}).to_slice, nil, 1_i64)
+      probe.detections_all(plan, [options, echo], flow).should be_empty
+    end
+  end
+
   it "does not flag a TRACE 200 whose body does not echo our canary" do
     with_store do |store|
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/app", content_type: nil)

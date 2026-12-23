@@ -1,9 +1,6 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
-
-private def rl_result(status : String)
-  Gori::Repeater::Result.new("HTTP/1.1 #{status}\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
-end
+require "../../support/probe_sim_origin"
 
 describe Gori::Probe::Active::RateLimitBypass do
   probe = Gori::Probe::Active::RateLimitBypass.new
@@ -26,30 +23,50 @@ describe Gori::Probe::Active::RateLimitBypass do
     end
   end
 
-  it "sends the spoofing headers on the probe and a clean control follow-up" do
+  it "sends a clean control before and after the spoofed probe, then the probe again" do
     with_store do |store|
       limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
       plan = probe.plan(limited).not_nil!
-      String.new(plan.request).should contain("X-Forwarded-For: 127.0.0.1")
-      plan.followups.size.should eq(1)
-      String.new(plan.followups.first).should_not contain("X-Forwarded-For")
+      ([plan.request] + plan.followups).map { |r| String.new(r)[/X-Forwarded-For: (\S+)/, 1]? }
+        .should eq([nil, "127.0.0.1", nil, "127.0.0.1", "127.0.0.2"])
     end
   end
 
-  it "flags only when the spoofed probe was served AND the control is still 429" do
+  # What a limiter does with one request at a time, driven through the real send loop. `claimed` is
+  # the X-Forwarded-For value, or nil.
+  run = ->(store : Gori::Store, limiter : (String?, Int32) -> Bool) do
+    limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
+    sent = 0
+    origin = ProbeSimOrigin.new(->(req : String) {
+      sent += 1
+      limiter.call(req[/X-Forwarded-For: (\S+)/, 1]?, sent) ? {"200 OK", "", "ok"} : {"429 Too Many Requests", "", "slow down"}
+    })
+    {probe_run_only("ratelimit_bypass", limited, origin), origin.wire.size}
+  end
+
+  it "flags a limiter that exempts loopback, and one that buckets by the claimed IP" do
     with_store do |store|
-      limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
-      plan = probe.plan(limited).not_nil!
+      exempt, sent = run.call(store, ->(claimed : String?, _n : Int32) { claimed == "127.0.0.1" })
+      exempt.map { |d| {d.code, d.severity} }.should eq([{"ratelimit_bypass", Gori::Store::Severity::Medium}])
+      sent.should eq(4)
+      # One request per bucket and window: only a new IP is served again.
+      buckets = Set(String?){nil}
+      bucketed, sent = run.call(store, ->(claimed : String?, _n : Int32) { buckets.add?(claimed) })
+      bucketed.size.should eq(1)
+      sent.should eq(5)
+    end
+  end
 
-      dets = probe.detections_all(plan, [rl_result("200 OK"), rl_result("429 Too Many Requests")], limited)
-      dets.size.should eq(1)
-      dets.first.code.should eq("ratelimit_bypass")
-      dets.first.severity.should eq(Gori::Store::Severity::Medium)
-
-      # Probe still limited → no bypass.
-      probe.detections_all(plan, [rl_result("429 Too Many Requests"), rl_result("429 Too Many Requests")], limited).should be_empty
-      # Control also served → the window simply elapsed, not a header bypass.
-      probe.detections_all(plan, [rl_result("200 OK"), rl_result("200 OK")], limited).should be_empty
+  it "does not flag a limiter that ignores the headers" do
+    with_store do |store|
+      # Still limited: the probe settles it.
+      run.call(store, ->(_c : String?, _n : Int32) { false }).should eq({[] of Gori::Probe::Detection, 2})
+      # The window elapsed since the capture, for good or for one request (nginx `limit_req` with no
+      # burst). Sent first, the probe took that request and read as a bypass.
+      run.call(store, ->(_c : String?, _n : Int32) { true }).should eq({[] of Gori::Probe::Detection, 1})
+      run.call(store, ->(_c : String?, n : Int32) { n == 1 }).should eq({[] of Gori::Probe::Detection, 1})
+      # A slot that frees up exactly under the probe is not there for the ones after it.
+      run.call(store, ->(_c : String?, n : Int32) { n == 2 }).should eq({[] of Gori::Probe::Detection, 5})
     end
   end
 end

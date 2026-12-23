@@ -22,14 +22,18 @@ module Gori
         # Only then does `e.data` count as postMessage data.
         class_getter message_listener : Regex { Utf8.tolerant(/addEventListener\s*\(\s*["'`]message["'`]|\bonmessage\b/) }
 
+        # Does `e.data` in this script come from a message? `kept` is its comment-stripped view.
+        def self.messages?(index : JsScan::SourceIndex, kept : String) : Bool
+          index.any? { |(_, label)| label == JsScan::MESSAGE_DATA } && Cspt.message_listener.matches?(kept)
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           scripts = ctx.client_code
           return if scripts.empty? # before the Set: most flows carry no script
           seen = Set({String, String}).new
           scripts.each_with_index do |code, i|
             index = ctx.client_source_index[i]
-            messages = index.any? { |(_, label)| label == "postMessage data" } &&
-                       Cspt.message_listener.matches?(ctx.client_scripts_nocomment[i])
+            messages = Cspt.messages?(index, ctx.client_scripts_nocomment[i])
             JsScan.request_source_pairs(code, index, messages, ctx.client_scripts_nocomment[i]).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,

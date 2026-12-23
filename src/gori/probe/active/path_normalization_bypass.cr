@@ -37,14 +37,21 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 5 variants (+1 under aggressive) plus the canonical-path control and the soft-404 control.
+        # 5 variants (+1 under aggressive). A 2xx among them costs the canonical-path control, the
+        # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control.
         def requests_per_flow : Range(Int32, Int32)
-          7..8
+          5..10
         end
 
         # Appended to the denied path for the soft-404 control. No normalization folds it back to
         # the gated resource, so whatever answers it is what the server serves an unknown path.
         SOFT_404_SUFFIX = "-gori-nx"
+
+        # The tricks that change how the path BEGINS. A gate on a prefix (`/api/*`) no longer matches
+        # them, so a catch-all page answers `/./api/users` while `/api/users-gori-nx` is still
+        # denied and cannot show it. Each gets a soft-404 control of its own, the same trick on the
+        # unknown path. The other tricks keep the prefix, so the plain control stands for them.
+        PREFIX_TRICKS = {"leading-dot-slash", "leading-encoded-dot"}
 
         # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
         SIMHASH_DISTANCE = 3
@@ -64,27 +71,44 @@ module Gori
           # `params` keeps indexing results 0..n-1 and the control lands at results[params.size].
           requests << rebuild_target(detail.request_head, detail.request_body, path)
           # The soft-404 control rides after it, at results[params.size + 1].
-          requests << rebuild_target(detail.request_head, detail.request_body, "#{path}#{SOFT_404_SUFFIX}")
+          unknown = "#{path}#{SOFT_404_SUFFIX}"
+          requests << rebuild_target(detail.request_head, detail.request_body, unknown)
+          # Then one per PREFIX_TRICKS, in that order, from results[params.size + 2].
+          variants(unknown, false).each do |(label, np)|
+            requests << rebuild_target(detail.request_head, detail.request_body, np) if PREFIX_TRICKS.includes?(label)
+          end
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
-        # results = [variant…, control, soft-404 control]. Flag when a variant flipped the denied
+        # The controls explain a 2xx variant, so they are sent only when there is one, and each
+        # next one only while a variant is still unexplained.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          variants = plan.params.size
+          return false if results.size < variants
+          hits = bypass_hits(plan, results)
+          return true if hits.empty?
+          return false if results.size == variants
+          return true unless denied?(results[variants])
+          results.size > variants + 1 && hits.none? { |label| PREFIX_TRICKS.includes?(label) }
+        end
+
+        # results = [variant…, control, soft-404 control, trick soft-404 controls…]. Flag when a variant flipped the denied
         # status to 2xx AND the canonical path is still denied, unless that 2xx is the same answer
         # an unknown path gets. An SPA or CDN catch-all serves its `index.html` shell with 200 for
         # any path its ACL does not name exactly, so `/admin%20` reaches the shell, not `/admin`.
         # A variant whose status matches the soft-404 control and whose body is the same page
-        # (SimHash, so an echoed path does not hide it) is that shell. A missing
-        # or incomplete soft-404 control is no evidence of a catch-all, so it suppresses nothing.
+        # (SimHash, so an echoed path does not hide it) is that shell; a trick in PREFIX_TRICKS is
+        # also held against its own unknown path. A missing or incomplete soft-404 control is no evidence of a catch-all, so it suppresses nothing.
         # One grouped Detection per host, listing which tricks worked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status:
           # that fallback IS the false positive this leg exists to remove.
-          return [] of Detection unless control && Evidence.complete?(control)
+          return [] of Detection unless control
           # The canonical path must still be DENIED (401/403, as the sibling bypass rules require).
           # A 2xx means the gate is simply open (a transient 403 that cleared); a 429/503/404/3xx
           # says nothing about access control, so neither backs "canonical path still denied".
-          return [] of Detection unless {401, 403}.includes?(probe_status(control))
+          return [] of Detection unless denied?(control)
           orig = detail.row.status
           hits = bypass_hits(plan, results)
           return [] of Detection if hits.empty?
@@ -125,17 +149,30 @@ module Gori
 
         # Names of the variants that answered 2xx with something other than the soft-404 page.
         private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
-          soft = results[plan.params.size + 1]?
-          soft_fp = soft && Evidence.complete?(soft) ? fingerprint(soft) : nil
+          soft_fp = control_page(results, plan.params.size + 1)
           hits = [] of String
           plan.params.each_with_index do |param, i|
             r = results[i]?
             next unless r && Evidence.complete?(r)
             next unless (200..299).includes?(probe_status(r))
-            next if soft_fp && same_page?(fingerprint(r), soft_fp)
+            page = fingerprint(r)
+            next if soft_fp && same_page?(page, soft_fp)
+            if trick = PREFIX_TRICKS.index(param.name)
+              own = control_page(results, plan.params.size + 2 + trick)
+              next if own && same_page?(page, own)
+            end
             hits << param.name
           end
           hits
+        end
+
+        private def denied?(control : Repeater::Result) : Bool
+          Evidence.complete?(control) && {401, 403}.includes?(probe_status(control))
+        end
+
+        private def control_page(results : Array(Repeater::Result), index : Int32) : {Int32, UInt64}?
+          control = results[index]?
+          control && Evidence.complete?(control) ? fingerprint(control) : nil
         end
 
         # Status plus a SimHash of the body, not its size: a not-found page that echoes the

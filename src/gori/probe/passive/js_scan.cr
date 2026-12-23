@@ -36,6 +36,9 @@ module Gori
         # not bridge unrelated minified statements.
         WINDOW = 250
 
+        # The label of an `e.data` source, which only a script with a message listener makes tainted.
+        MESSAGE_DATA = "postMessage data"
+
         # DOM taint sources. Case-sensitive (JS identifiers are), each a fixed label used only
         # for a safe evidence string (never the tainted value itself).
         # The order of this list is SEMANTIC, not cosmetic: `source_in_window` walks it and
@@ -56,7 +59,7 @@ module Gori
             {/\bdocument\.location\b/, "document.location"},
             {/\bwindow\.name\b/, "window.name"},
             {/\bhistory\.state\b/, "history.state"},
-            {/\b(?:e|ev|evt|event|msg|message)\.data\b/, "postMessage data"},
+            {/\b(?:e|ev|evt|event|msg|message)\.data\b/, MESSAGE_DATA},
             {/\b(?:localStorage|sessionStorage)\.getItem\b/, "web storage"},
             # No `URLSearchParams` entry, deliberately. It was here and it is DOMINATED: the
             # source↔sink window is bounded by BOUNDS (';' '{' '}' '\n'), so a constructor in an
@@ -104,6 +107,12 @@ module Gori
         # Deriving it means the union always covers SOURCES by construction.
         class_getter solo_sources : Array(Int32) { (0...JsScan.sources.size).reject { |i| JsScan.source_scans.any? { |(_, slots)| slots.each_value.includes?(i) } } }
 
+        # The navigation sinks' labels. A source reaches these only where it can choose the URL's
+        # scheme or host; see `navigation_source`.
+        NAV_ASSIGN = "location assignment"
+        NAV_CALL   = "location.replace/assign"
+        NAV_OPEN   = "window.open"
+
         # HTML/JS execution sinks. Each keys on a distinctive identifier so PCRE's first-byte
         # optimisation skips clean code fast (like body_leaks' per-pattern loop). Sinks whose
         # payload is normally a string (setTimeout/eval) still work post-strip: a `foo+source`
@@ -126,9 +135,9 @@ module Gori
             # client-side open redirect both land, and neither is reachable through the HTML/eval
             # sinks above. The bare-`location` form deliberately also matches `document.location =`
             # and `window.location =` (the `\b` holds after the dot); `(?!=)` keeps `==`/`===` out.
-            {/\b(?:window\.)?location(?:\.href)?\s*=(?!=)/, "location assignment"},
-            {/\blocation\.(?:replace|assign)\s*\(/, "location.replace/assign"},
-            {/\bwindow\.open\s*\(/, "window.open"},
+            {/\b(?:window\.)?location(?:\.href)?\s*=(?!=)/, NAV_ASSIGN},
+            {/\blocation\.(?:replace|assign)\s*\(/, NAV_CALL},
+            {/\bwindow\.open\s*\(/, NAV_OPEN},
             # HTML-parsing sinks: both turn a string into live nodes, which is the same capability
             # as innerHTML once the result is inserted.
             {/\.createContextualFragment\s*\(/, "createContextualFragment"},
@@ -568,13 +577,137 @@ module Gori
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
+            navigates = sink_label.in?(NAV_ASSIGN, NAV_CALL, NAV_OPEN)
             code.scan(sink_re) do |m|
-              if src = source_in_window(code, sources, m.byte_begin(0), m.byte_end(0))
-                pairs << {src, sink_label}
-              end
+              from, to = m.byte_begin(0), m.byte_end(0)
+              src = if navigates
+                      navigation_source(code, sources, from, to) if navigates?(code.to_slice, from, sink_label, m[0])
+                    else
+                      markup_source(code, sources, from, to, sink_label)
+                    end
+              pairs << {src, sink_label} if src
             end
           end
           pairs
+        end
+
+        # Appended to a source's label when every occurrence in the statement is wrapped in
+        # `encodeURIComponent(…)`.
+        ENCODED = " (URI-encoded)"
+
+        # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
+        # leave a single-quoted string and call something, so it is no defence there.
+        CODE_SINKS = {"eval", "Function", "setTimeout/setInterval"}
+
+        # The source an HTML or code sink's statement holds, marked when it is only there encoded.
+        private def self.markup_source(code : String, sources : SourceIndex, from : Int32, to : Int32, sink : String) : String?
+          src = source_in_window(code, sources, from, to) || return nil
+          return src if CODE_SINKS.includes?(sink)
+          lo, hi = statement_bounds(code.to_slice, from, to)
+          bytes = code.to_slice
+          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
+          return src if before.none?(&.encoder) && after.none?(&.encoder)
+          sources.each do |(spans, label)|
+            each_span_in(spans, lo, from) { |b, _| return label unless encoded_by?(before, b) }
+            each_span_in(spans, to, hi) { |b, _| return label unless encoded_by?(after, b) }
+          end
+          "#{src}#{ENCODED}"
+        end
+
+        # The source that can choose where a navigation sink's statement goes, or nil. Sending the
+        # page to its own URL (`location.href = location.href.split("?")[0]`), carrying the query
+        # along whole (`"/login" + location.search`) and an `encodeURIComponent(…)` value all stay
+        # on a URL the app wrote. A value taken OUT of the URL (`.slice(1)`, `.split("next=")[1]`)
+        # or handed to a call (`new URL(location.href).searchParams.get(…)`) does not.
+        private def self.navigation_source(code : String, sources : SourceIndex, from : Int32, to : Int32) : String?
+          bytes = code.to_slice
+          lo, hi = statement_bounds(bytes, from, to)
+          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
+          sources.each do |(spans, label)|
+            each_span_in(spans, lo, from) { |b, e| return label if steers?(bytes, before, label, b, e, from) }
+            each_span_in(spans, to, hi) { |b, e| return label if steers?(bytes, after, label, b, e, hi) }
+          end
+          nil
+        end
+
+        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
+        # `.substring(location.protocol.length)` of an http→https redirect.
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
+
+        URL_PART_WINDOW = 120
+
+        # Can the source at [b, e), in a side of the statement that ends at `hi` and holds `calls`,
+        # decide where a navigation goes?
+        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Bool
+          return false if encoded_by?(calls, b)
+          whole_url = WHOLE_URL.includes?(label)
+          return true unless whole_url || label.in?("location.search", "location.hash")
+          return true if calls.any?(&.holds?(b))
+          k = skip_space(bytes, e, hi)
+          return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
+          # A short copy, not a match at an offset: PCRE re-validates the whole script per call.
+          !whole_url || JsScan.url_part.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+        end
+
+        CONTROL_WORDS = {"if", "while", "for", "switch", "return"}.map(&.to_slice)
+
+        # A call's parentheses, as the byte offsets of `(` and `)`.
+        private record Call, open : Int32, close : Int32, encoder : Bool do
+          def holds?(pos : Int32) : Bool
+            open < pos < close
+          end
+        end
+
+        # The calls in [lo, hi), one never closed there running to `hi`. A condition
+        # (`if(location.hash)location.href=…`) and a plain group are not calls. One pass for the
+        # whole side: walking back from each source instead made a script that is one long
+        # comma-joined statement 16x slower.
+        private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
+          calls = [] of Call
+          opened = [] of {Int32, Bool?}
+          (lo...hi).each do |i|
+            case bytes[i]
+            when '('.ord then opened << {i, encoder_call?(bytes, lo, i)}
+            when ')'.ord then close_call(calls, opened.pop?, i)
+            end
+          end
+          opened.each { |entry| close_call(calls, entry, hi) }
+          calls
+        end
+
+        private def self.close_call(calls : Array(Call), entry : {Int32, Bool?}?, at : Int32) : Nil
+          return unless entry
+          encoder = entry[1]
+          calls << Call.new(entry[0], at, encoder) unless encoder.nil?
+        end
+
+        # Whether the `(` at `pos` calls `encodeURIComponent`, or nil when it is no call.
+        private def self.encoder_call?(bytes : Bytes, lo : Int32, pos : Int32) : Bool?
+          return true if word_before?(bytes, lo, pos, ENCODER)
+          return nil unless pos > lo && (bytes[pos - 1].unsafe_chr.ascii_alphanumeric? || bytes[pos - 1].in?(0x5F_u8, 0x24_u8))
+          CONTROL_WORDS.any? { |word| word_before?(bytes, lo, pos, word) } ? nil : false
+        end
+
+        private def self.encoded_by?(calls : Array(Call), pos : Int32) : Bool
+          calls.any? { |call| call.encoder && call.holds?(pos) }
+        end
+
+        DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
+        WINDOW_NAMES = {"window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
+
+        # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
+        # property of some other object (`this.location = H.fromUrl(location.href)`, a router).
+        # `x.location.href =` and `.replace(` keep any receiver but `this`: only the bare
+        # assignment is a shape an ordinary object shares.
+        private def self.navigates?(bytes : Bytes, from : Int32, sink : String, text : String) : Bool
+          return true if sink == NAV_OPEN || text.starts_with?("window")
+          floor = {from - WINDOW, 0}.max
+          if from > floor && bytes[from - 1] == '.'.ord
+            return true if from - 1 > floor && bytes[from - 2] == ']'.ord # `frames[0].location`
+            return !word_before?(bytes, floor, from - 1, "this".to_slice) if sink == NAV_CALL || text.includes?(".href")
+            return WINDOW_NAMES.any? { |name| word_before?(bytes, floor, from - 1, name) }
+          end
+          DECLARATIONS.none? { |word| word_before?(bytes, floor, from, word) }
         end
 
         # Request-building sinks for client-side path traversal (CSPT): a taint source in the URL
@@ -649,7 +782,7 @@ module Gori
               break if (hits += 1) > MAX_SINK_HITS
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
-              all ||= sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == "postMessage data") } +
+              all ||= sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
                       router_spans(code)
               return pairs if all.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
@@ -917,15 +1050,17 @@ module Gori
           spans[lo][1] <= b
         end
 
-        # The first taint source inside the statement window around [from, to), or nil.
-        # Offsets are BYTE offsets. Char-index slicing (`code[floor...from]`) is O(1) only while
-        # the script is all-ASCII; one non-ASCII byte anywhere makes every `String#[]` walk from
-        # the start, and this runs per sink occurrence — thousands of times in a minified bundle.
-        # A single accented char in a regex literal (kept intact by `strip`, by design) is enough:
-        # measured 9ms → 1765ms per flow, on the fiber the passive scan shares with the proxy.
-        private def self.source_in_window(code : String, sources : SourceIndex,
-                                          from : Int32, to : Int32) : String?
-          bytes = code.to_slice
+        # Yields the spans lying entirely within [a, z), in order.
+        private def self.each_span_in(spans : Array({Int32, Int32}), a : Int32, z : Int32, & : Int32, Int32 ->) : Nil
+          i = spans.bsearch_index { |(b, _)| b >= a } || return
+          while (span = spans[i]?) && span[1] <= z
+            yield span[0], span[1]
+            i += 1
+          end
+        end
+
+        # The statement around a sink matched at [from, to), as [start, end) byte offsets.
+        private def self.statement_bounds(bytes : Bytes, from : Int32, to : Int32) : {Int32, Int32}
           floor = from - WINDOW
           floor = 0 if floor < 0
           ceil = to + WINDOW
@@ -952,6 +1087,18 @@ module Gori
             end
             j += 1
           end
+          {lo, hi}
+        end
+
+        # The first taint source inside the statement window around [from, to), or nil.
+        # Offsets are BYTE offsets. Char-index slicing (`code[floor...from]`) is O(1) only while
+        # the script is all-ASCII; one non-ASCII byte anywhere makes every `String#[]` walk from
+        # the start, and this runs per sink occurrence — thousands of times in a minified bundle.
+        # A single accented char in a regex literal (kept intact by `strip`, by design) is enough:
+        # measured 9ms → 1765ms per flow, on the fiber the passive scan shares with the proxy.
+        private def self.source_in_window(code : String, sources : SourceIndex,
+                                          from : Int32, to : Int32) : String?
+          lo, hi = statement_bounds(code.to_slice, from, to)
           # The statement is searched as the two sides AROUND the sink — [lo, from) and [to, hi) —
           # never as one span covering the sink's own matched text. A sink whose pattern CONTAINS
           # a source spelling would otherwise pair with itself: `location.href =` is a navigation

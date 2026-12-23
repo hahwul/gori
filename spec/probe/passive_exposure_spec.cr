@@ -303,6 +303,19 @@ describe Gori::Probe::Passive::DebugModeExposed do
     end
   end
 
+  # What a forum post or a bug report quotes is the text, not the page's markup.
+  it "wants the framework's own markup around a Django or Rails marker" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: body))
+      }
+      codes.call("<pre>Django Version: 4.2.1\nTraceback (most recent call last):</pre>").should_not contain("debug_mode_exposed")
+      codes.call("<p>I get Extracted source (around line #4): after the upgrade</p>").should_not contain("debug_mode_exposed")
+      codes.call(%(<tr><th scope="row">Django Version:</th><td>5.2</td></tr>)).should contain("debug_mode_exposed")
+      codes.call(%(<div class="info">Extracted source (around line <strong>#4</strong>):</div>)).should contain("debug_mode_exposed")
+    end
+  end
+
   it "flags an ASP.NET DETAILED error but not the safe remote page that hides them" do
     with_store do |store|
       detailed = "<html><body><h2>Server Error in '/' Application.</h2>Stack Trace: at App.Foo()</body></html>"
