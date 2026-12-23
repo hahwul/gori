@@ -541,8 +541,7 @@ module Gori
         end
         return report if report
         store.close
-        STDERR.puts "gori run probe confirm: stopped, and nothing was saved"
-        exit 130
+        Run.report_interrupted(0, "finding", "updated")
       end
 
       private def self.probe_confirm_text(id : Int64, report : SmugglingConfirm::Report, flows : Array(Int64)?) : String
