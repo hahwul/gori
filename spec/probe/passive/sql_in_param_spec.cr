@@ -2,21 +2,31 @@ require "compress/gzip"
 require "../../spec_helper"
 require "../../support/probe_harness"
 
-private def sql_detections(store, *, target = "/api", method = "GET", ct : String? = nil, body : String | Bytes? = nil,
-                           extra = "", resp_ct = "application/json", status = 200) : Array(Gori::Probe::Detection)
+private def sql_flow(store, *, target = "/api", method = "GET", ct : String? = nil, body : String | Bytes? = nil,
+                     extra = "", resp_ct = "application/json", status = 200) : Gori::Store::FlowDetail
   headers = String.build do |io|
     io << "Content-Type: " << ct << "\r\n" if ct
     io << extra
   end
   req_body = body.is_a?(Bytes) ? String.new(body) : body
-  detail = probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: #{resp_ct}\r\n\r\n",
+  probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: #{resp_ct}\r\n\r\n",
     content_type: resp_ct, body: "{}", target: target, method: method, status: status,
     req_headers: headers, req_body: req_body)
-  probe_check(Gori::Probe::Passive::SqlInParam.new, detail)
+end
+
+private def sql_detections(store, **kw) : Array(Gori::Probe::Detection)
+  probe_check(Gori::Probe::Passive::SqlInParam.new, sql_flow(store, **kw))
 end
 
 private def sql_hits(store, **kw) : Array(String?)
   sql_detections(store, **kw).map(&.evidence)
+end
+
+# How long the rule takes, in ms. The flow is stored first: a write alone can pass the limit on a
+# busy Windows runner.
+private def check_ms(store, **kw) : Float64
+  detail = sql_flow(store, **kw)
+  Time.measure { probe_check(Gori::Probe::Passive::SqlInParam.new, detail) }.total_milliseconds
 end
 
 private def as_query(statement : String, name = "q") : String
@@ -197,9 +207,8 @@ describe Gori::Probe::Passive::SqlInParam do
         value.bytesize.should be <= 4096
         [{as_query(value, "sql"), nil, nil}, {"/run", FORM, form(value, "sql")},
          {"/run", JSON_CT, {"sql" => value}.to_json}].each do |(target, ct, body)|
-          elapsed = Time.measure { sql_hits(store, target: target, method: body ? "POST" : "GET", ct: ct, body: body) }
-          # Each measurement includes a store write; the stall this guards against was 1.4 s.
-          elapsed.total_milliseconds.should be < 100.0
+          # The stall this guards against was 1.4 s.
+          check_ms(store, target: target, method: body ? "POST" : "GET", ct: ct, body: body).should be < 100.0
         end
       end
     end
@@ -208,8 +217,7 @@ describe Gori::Probe::Passive::SqlInParam do
   it "stays bounded on 64 worst-case parameters in one request" do
     with_store do |store|
       body = WORST.values.cycle.first(64).map_with_index { |v, i| form(v, "sql#{i}") }.join('&')
-      elapsed = Time.measure { sql_hits(store, target: "/run", method: "POST", ct: FORM, body: body) }
-      elapsed.total_milliseconds.should be < 100.0
+      check_ms(store, target: "/run", method: "POST", ct: FORM, body: body).should be < 100.0
     end
   end
 
