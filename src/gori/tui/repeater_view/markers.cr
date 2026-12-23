@@ -179,7 +179,7 @@ class Gori::Tui::RepeaterView
   # decodes, joins and re-escapes that text (`CapturedText`).
   private def captured_commands(expanded : Bytes) : Array(String)
     seed = captured_seed
-    return [] of String unless seed && CapturedText.spells?(seed, Fuzz::Template::CHAIN_SEP)
+    return [] of String unless seed && CapturedText.spells?(seed.to_slice, Fuzz::Template::CHAIN_SEP)
     positions = Fuzz::Template.parse(String.new(expanded)).positions
     Fuzz::Template.command_chains(positions, Decoder.shared_registry).reject { |c| @own_chains.includes?(c) }
   end
@@ -212,8 +212,6 @@ class Gori::Tui::RepeaterView
   #   * capture HAD a `§` → gori genuinely cannot tell one from the other, so the markers
   #     stay inert and the border chip says so. That is the case `markers_live?` exists for,
   #     and it keeps its guard.
-  #   * capture spelled one with an escape a conversion has since decoded → inert too: the `§`
-  #     in this buffer may be that one.
   #   * no capture to read (flow deleted, seed lost) → inert, for the same reason.
   #
   # Idempotent, and never UNdeclares: the operator's own act outranks a re-derivation.
@@ -227,8 +225,6 @@ class Gori::Tui::RepeaterView
     return if Fuzz::Template.marker_bytes_in?(capture_head)
     return if (b = capture_body) && Fuzz::Template.marker_bytes_in?(b)
     return unless Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
-    capture = String.build { |io| io.write(capture_head); capture_body.try { |body| io.write(body) } }
-    return if CapturedText.decoded?(@editor.text, capture, Fuzz::Template::MARKER)
     declare_markers
     @undeclared_text = nil # no edit declared them, so there is none to undo back to
   end

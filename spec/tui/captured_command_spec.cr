@@ -7,7 +7,7 @@ private RUN = Gori::Decoder::EXEC_PREFIX
 
 # A page can write gori's own marker syntax into a request. Marking anything in the tab makes every
 # `§` live, so the page's `§x¦exec:…§` ran its command on the next send.
-private def captured_view(body : String, type : String? = nil, & : RepeaterView, String, Gori::Store::FlowDetail ->)
+private def captured_view(body : String, type : String? = nil, & : RepeaterView, String, Gori::Store::FlowDetail, Gori::Store ->)
   marker = File.tempname("gori-captured-cmd")
   body = body.gsub("CMD", "touch #{type.try(&.includes?("form")) ? URI.encode_www_form(marker) : marker}")
   wire = "POST /p HTTP/1.1\r\nHost: h.test\r\n#{type.try { |t| "Content-Type: #{t}\r\n" }}Content-Length: #{body.bytesize}\r\n\r\n"
@@ -19,7 +19,7 @@ private def captured_view(body : String, type : String? = nil, & : RepeaterView,
     detail = store.get_flow(id).not_nil!
     view.load(detail)
     view.focus_pane(:request)
-    yield view, marker, detail
+    yield view, marker, detail, store
   end
 ensure
   File.delete?(marker) if marker
@@ -27,6 +27,19 @@ end
 
 private def enter(view : RepeaterView)
   view.handle_chain_pane_key(Termisu::Event::Key.new(Termisu::Input::Key::Enter))
+end
+
+# The row as RepeaterController opens it.
+private def reopened(store : Gori::Store, id : Int64) : RepeaterView
+  rec = store.get_repeater(id).not_nil!
+  view = RepeaterView.new
+  view.restore(rec.target, String.new(rec.request), rec.http2?, rec.auto_content_length?, evidence: rec.captured?)
+  if detail = rec.flow_id.try { |fid| store.get_flow(fid) }
+    view.adopt_capture_markers(detail.request_head, detail.request_body)
+    view.adopt_capture_baselines(detail)
+  end
+  view.focus_pane(:request)
+  view
 end
 
 describe "a command a captured request brings into a template" do
@@ -96,45 +109,53 @@ describe "a command a captured request brings into a template" do
     "XML"   => {"application/xml", "<r><a>&#167;x&#xA6;#{RUN}CMD&#167;</a><b>word</b></r>"},
   }.each do |name, (type, body)|
     it "is refused when a #{name} body spelled it with escapes and the operator converted it" do
-      captured_view(body, type) do |view, marker, detail|
+      captured_view(body, type) do |view, marker|
         to = name == "form" ? Gori::Repeater::Transform::Encoding::Json : Gori::Repeater::Transform::Encoding::Multipart
         view.transform_request(body_as: to).should contain("converted")
         view.request_text.should contain("§x¦#{RUN}touch")
-        saved = view.request_text
         area = view.read_edit_buffer.not_nil![0]
         area.place_at_offset(area.text.index!("word") + 1)
         view.mark_word.should contain("marked position")
         expect_raises(Gori::Fuzz::ChainError) { view.request_bytes }
 
-        # A reopened tab takes the operator's marks from what the capture does not hold.
-        again = RepeaterView.new
-        again.restore("http://h.test", saved, false, true, evidence: true)
-        again.adopt_capture_markers(detail.request_head, detail.request_body)
-        again.adopt_capture_baselines(detail)
-        again.literal_markers?.should be_true
-        String.new(again.request_bytes).should contain("§x¦#{RUN}touch")
-
-        # And the row stays a capture once its flow is deleted.
-        Gori::Store.typed_over?(saved, "#{String.new(detail.request_head)}#{String.new(detail.request_body.not_nil!)}").should be_false
         File.exists?(marker).should be_false
       end
     end
   end
 
-  it "keeps a $ENV name a conversion decoded literal in a reopened tab" do
-    with_env_syntax(Gori::Env::Syntax::Namespaced) do
-      captured_view("a=%24ENV.PAGE&b=1", "application/x-www-form-urlencoded") do |_, _, detail|
-        wire = "#{String.new(detail.request_head)}#{String.new(detail.request_body.not_nil!)}"
-        saved = Gori::Repeater::Transform.apply(wire, body_as: Gori::Repeater::Transform::Encoding::Json, tokens_live: false).text
-        saved.should contain("$ENV.PAGE")
-        again = RepeaterView.new
-        again.restore("http://h.test", saved, false, true, evidence: true)
-        again.adopt_capture_baselines(detail)
-        again.evidence_send_literals.should contain("ENV.PAGE")
-        Gori::Store.typed_over?(saved, wire).should be_false
-        Gori::Store.typed_over?(wire.sub("b=1", "b=$ENV.MINE"), wire).should be_true
+  it "is refused in a reopened tab, and once its flow is deleted, whatever else the page wrote" do
+    # Escapes of escapes: a conversion turns each into the escape itself, so counting those told nothing.
+    {"", "&c=%25C2%25A7%25C2%25A6%25C2%25A7"}.each do |decoy|
+      captured_view("a=#{URI.encode_www_form("§x¦#{RUN}CMD§")}&b=word#{decoy}", "application/x-www-form-urlencoded") do |view, marker, detail, store|
+        view.transform_request(body_as: Gori::Repeater::Transform::Encoding::Json).should contain("converted")
+        id = store.insert_repeater(view.target, view.request_text.to_slice, false, true, detail.row.id, 0)
+        expect_raises(Gori::Fuzz::ChainError, "may be the capture's own") { reopened(store, id).request_bytes }
+
+        store.delete_flow(detail.row.id)
+        again = reopened(store, id)
+        again.literal_markers?.should be_true
+        String.new(again.request_bytes).should contain("§x¦#{RUN}touch")
+        area = again.read_edit_buffer.not_nil![0]
+        area.place_at_offset(area.text.index!("word") + 1)
+        again.mark_word.should contain("marked position")
+        expect_raises(Gori::Fuzz::ChainError, "may be the capture's own") { again.request_bytes }
+        File.exists?(marker).should be_false
       end
     end
+  end
+
+  # The capture's escape is gone because the operator typed over it, not because gori decoded it.
+  it "leaves what the operator typed live in a reopened tab when they removed an escape" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      Gori::Settings.env_vars = [{"PASS", "s3cret"}]
+      captured_view("note=%C2%A7+5&pass=P%24w0rd&id=1", "application/x-www-form-urlencoded") do |view, _, detail, store|
+        typed = view.request_text.sub("note=%C2%A7+5&pass=P%24w0rd&id=1", "note=x&pass=$ENV.PASS&id=§1¦#{RUN}cat§")
+        again = reopened(store, store.insert_repeater(view.target, typed.to_slice, false, true, detail.row.id, 0))
+        String.new(again.request_bytes).should end_with("note=x&pass=s3cret&id=1")
+      end
+    end
+  ensure
+    Gori::Settings.env_vars = [] of {String, String}
   end
 
   it "goes back to captured data when the marking is undone" do

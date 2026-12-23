@@ -8,11 +8,7 @@ class Gori::Tui::RepeaterView
   # went out literally — while `gori run repeater send` and MCP `send_request{repeater_id}`
   # expanded it. The same per-name rule the tab applied before the reopen.
   def adopt_capture_baselines(detail : Store::FlowDetail) : Nil
-    return unless @evidence
-    wire = origin_form_text(detail)
-    # Once a conversion has decoded an escaped `$` of the capture's, any name in this text may be it.
-    wire += @editor.wire_text if Settings.env_prefix[0]?.try { |c| CapturedText.decoded?(@editor.wire_text, wire, c) }
-    adopt_evidence_env_seed(wire)
+    adopt_evidence_env_seed(origin_form_text(detail)) if @evidence
   end
 
   # Called from every loader AFTER the editor is set, so the baseline describes the bytes gori

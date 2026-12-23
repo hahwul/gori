@@ -7806,7 +7806,10 @@ nothing there renders a marker.
 - Every command waits in a tab whose capture holds a `¦`, raw or behind an escape
   (`CapturedText`), the operator's own included until they save it once. Comparing the text of
   the two did not hold: a page can leave `x¦exec:…` for the operator's `§` to close over, and
-  **Convert body to…** decodes, joins and re-escapes what it wrote.
+  **Convert body to…** decodes, joins and re-escapes what it wrote. Counting how many escapes a
+  conversion had used up did not hold either: a page adds escapes of escapes, and an operator who
+  types over an escaped value looks the same. The row of such a tab stays a capture once its flow
+  is deleted.
 - A source map on another origin than its script is a URL the page chose, so it is judged like a
   redirect hop: only a configured scope that includes it lets it through, and `--allow-unscoped`,
   which the operator gave for the script, does not. MCP asks for the map's host by name.

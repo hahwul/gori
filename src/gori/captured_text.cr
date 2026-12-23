@@ -1,64 +1,43 @@
 module Gori
-  # Characters a capture spells with an escape. Converting a body (`Repeater::Transform`) writes
-  # the decoded text into the tab, where it is still the page's: a form's `%C2%A7` becomes a `§`
-  # that the captured bytes do not hold, and reads as one the operator typed.
+  # A character a capture spells, as itself or behind an escape. Converting a body
+  # (`Repeater::Transform`) writes the decoded text into the tab, where it is still the page's.
   #
   # Only the character is looked for, never the text around it: a conversion also joins, flattens
   # and re-escapes that text, so a page could shape a chain no comparison would recognize.
   module CapturedText
-    # Whether `text` holds `char` as itself or behind a percent, JSON or XML escape.
-    def self.spells?(text : String, char : Char) : Bool
-      text.includes?(char) || escapes(text, char) > 0
-    end
-
-    # Whether a `char` of `text` may be one that `captured` spelled with an escape: a conversion
-    # leaves fewer of the escapes than the capture has.
-    def self.decoded?(text : String, captured : String, char : Char) : Bool
-      count = escapes(captured, char)
-      count > 0 && escapes(text, char) < count
-    end
-
-    # How often `text` spells `char` with an escape: `%C2%A7` (either byte may stand raw),
-    # `\u00a7`, `&#167;`, `&#xa7;`.
-    def self.escapes(text : String, char : Char) : Int32
-      bytes = text.to_slice
+    # Whether `bytes` holds `char` as it is or behind a percent, JSON or XML escape: `%C2%A6`
+    # (either byte may stand raw), `\u00a6`, `&#166;`, `&#xa6;`.
+    def self.spells?(bytes : Bytes, char : Char) : Bool
       utf8 = char.to_s.to_slice
-      count = 0
       i = 0
       while i < bytes.size
-        width = case bytes.unsafe_fetch(i)
-                when '%'.ord, utf8[0] then percent_width(bytes, i, utf8)
-                when '\\'.ord         then json_width(bytes, i, char.ord)
-                when '&'.ord          then xml_width(bytes, i, char.ord)
-                else                       0
-                end
-        count += 1 if width > 0
-        i += Math.max(width, 1)
+        case bytes.unsafe_fetch(i)
+        when '%'.ord, utf8[0] then return true if percent?(bytes, i, utf8)
+        when '\\'.ord         then return true if json?(bytes, i, char.ord)
+        when '&'.ord          then return true if xml?(bytes, i, char.ord)
+        end
+        i += 1
       end
-      count
+      false
     end
 
-    # 0 when it is not `utf8` here, or is but with no byte escaped.
-    private def self.percent_width(bytes : Bytes, at : Int32, utf8 : Bytes) : Int32
+    private def self.percent?(bytes : Bytes, at : Int32, utf8 : Bytes) : Bool
       i = at
-      utf8.each do |byte|
+      utf8.all? do |byte|
         if bytes[i]? == byte
           i += 1
         elsif bytes[i]? == '%'.ord && number(bytes, i + 1, 2, 16) == byte
           i += 3
-        else
-          return 0
         end
       end
-      i - at > utf8.size ? i - at : 0
     end
 
-    private def self.json_width(bytes : Bytes, at : Int32, codepoint : Int32) : Int32
-      bytes[at + 1]? == 'u'.ord && number(bytes, at + 2, 4, 16) == codepoint ? 6 : 0
+    private def self.json?(bytes : Bytes, at : Int32, codepoint : Int32) : Bool
+      bytes[at + 1]? == 'u'.ord && number(bytes, at + 2, 4, 16) == codepoint
     end
 
-    private def self.xml_width(bytes : Bytes, at : Int32, codepoint : Int32) : Int32
-      return 0 unless bytes[at + 1]? == '#'.ord
+    private def self.xml?(bytes : Bytes, at : Int32, codepoint : Int32) : Bool
+      return false unless bytes[at + 1]? == '#'.ord
       i = at + 2
       base = 10
       if bytes[i]?.in?('x'.ord, 'X'.ord)
@@ -70,7 +49,7 @@ module Gori
         value = value * base + digit
         i += 1
       end
-      value == codepoint ? i - at : 0
+      value == codepoint
     end
 
     private def self.number(bytes : Bytes, at : Int32, digits : Int32, base : Int32) : Int32?
