@@ -242,6 +242,21 @@ describe F::Template do
     F::Template.mark_word("tok=§secret¦base64-encode§", 8).should eq("tok=secret")
   end
 
+  it "mark_span wraps exactly the run it is given, or nothing" do
+    F::Template.mark_span("id=5001&x=1", 3, 7, live: true).should eq("id=§5001§&x=1")
+    F::Template.mark_span("id=5001&x=1", 0, 11, live: true).should eq("§id=5001&x=1§")
+    F::Template.mark_span("a=x¦y", 2, 5, live: true).should eq("a=§x¦¦y§")     # a value, not value|chain
+    F::Template.mark_span("a=5 § 6", 2, 7, live: true).should eq("a=§5 §§ 6§") # a lone literal § stays one
+    F::Template.mark_span("a=§ 5", 2, 5, live: true).should be_nil             # `§§§ 5§` opens with a literal, not a marker
+    F::Template.mark_span("a=1", 2, 2, live: true).should be_nil               # empty: `§§` is a literal
+    F::Template.mark_span("a=§1§&b=2", 0, 9, live: true).should be_nil         # around a marker
+    F::Template.mark_span("a=§123§", 3, 5, live: true).should be_nil           # inside one
+    F::Template.mark_span("a=§1§2", 5, 6, live: true).should be_nil            # flush: `§1§§2§` is one position
+    F::Template.mark_span("a=§1 b=2", 7, 8, live: true).should be_nil          # behind an open §
+    raw = String.new(Bytes[0x61, 0x3D, 0xFF, 0x31])
+    F::Template.mark_span(raw, 3, 4, live: true).not_nil!.to_slice[2].should eq(0xFF_u8)
+  end
+
   it "chain_at / set_chain read and write the marker under the cursor" do
     text = "a=§1§&b=§2¦rot13§"
     F::Template.chain_at(text, 3).should eq("")       # cursor in the first (chain-less) marker

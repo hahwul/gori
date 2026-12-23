@@ -1,7 +1,9 @@
 require "../proxy/ws/frame"     # Proxy::WS::Shape — the frame shape a WS fuzz job carries
 require "../repeater/ws_engine" # WsEngine::DEFAULT_IDLE — the WS transport's own pacing default
 require "../request_macro/lane" # RequestMacro::Spec / Tally — a run's macro and what it reports
+require "../plural"
 require "./shape"
+require "./timing"
 require "./extractor"
 
 module Gori
@@ -404,7 +406,43 @@ module Gori
       limited : Int64 = 0_i64,
       # Rate-limited answers the run waited out and sent again (`Config#limit_backoff?`). Those
       # payloads were tested; the count is why the run took longer than its rate says.
-      backed_off : Int64 = 0_i64
+      backed_off : Int64 = 0_i64,
+      # Rows auto-calibration dropped, and rows it kept only because the response gives the
+      # payload's markup back unescaped (`Matcher#calibrated_out`, `#raw_echoes`).
+      calibrated_out : Int64 = 0_i64,
+      raw_echoes : Int64 = 0_i64,
+      # The run's slowest row, when it stands far out from the rest (`Timing#outlier`).
+      slowest : SlowRow? = nil
+
+    # What auto-calibration did to a finished run's rows, or nil when it did nothing.
+    def self.calibration_note(dropped : Int64, kept : Int64) : String?
+      return nil if dropped == 0 && kept == 0
+      note = "auto-calibration dropped #{Gori.plural(dropped, "row")} that looked like the target's own noise"
+      return note if kept == 0
+      "#{note}, and kept #{kept} that #{kept == 1 ? "echoes its payload" : "echo their payloads"} unescaped"
+    end
+
+    # The facts `Progress` carries about calibration and timing — the one spelling MCP and
+    # `gori run fuzz save` emit, each present only when it happened. `text` is the surface's
+    # sanitizer, as in `Clusters.emit`.
+    def self.emit_run_facts(j : JSON::Builder, calibrated_out : Int64, raw_echoes : Int64,
+                            slowest : SlowRow?, text : String -> String) : Nil
+      if note = calibration_note(calibrated_out, raw_echoes)
+        j.field "calibrated_out", calibrated_out
+        j.field "raw_echoes_kept", raw_echoes
+        j.field "calibration_note", note
+      end
+      return unless s = slowest
+      j.field("slowest") do
+        j.object do
+          j.field "index", s.index
+          j.field "duration_us", s.duration_us
+          j.field "median_us", s.median_us
+          j.field "timed_out", s.timed_out
+          j.field("payloads") { j.array { s.payloads.each { |p| j.string text.call(p) } } }
+        end
+      end
+    end
 
     # The sentence a surface adds to a finished run when the origin rate-limited part of it.
     def self.limited_note(limited : Int64, backed_off : Int64 = 0_i64) : String?

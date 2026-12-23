@@ -19,6 +19,11 @@ private def authed_flow(store, token : String, cookie : String = "sid=s1", secre
   id
 end
 
+private def json_flow(store, body : String, cookie : String = "sid=s1") : Int64
+  mcp_seed_flow(store, "h.test", "GET", "/me", 200,
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: #{cookie}\r\n\r\n", body.to_slice)
+end
+
 private def with_redacting_project(&)
   with_store do |store|
     before = Gori::Redact.salt
@@ -113,6 +118,51 @@ describe "MCP read tools redact what get_flow redacts" do
       ev = mcp_ok_json(tools, "get_evidence", %({"id":#{eid}}))
       ev.to_json.should_not contain("body-secret-A")
       ev["body_redaction"]?.should_not be_nil
+    end
+  end
+
+  # The one-line body is re-indented for the diff, after the redaction and never before it.
+  it "keeps a token inside a re-indented JSON body out of compare_flows" do
+    with_redacting_project do |store|
+      body = ->(token : String, role : String) { %({"id":1,"token":"body-secret-#{token}","role":"#{role}"}) }
+      a = json_flow(store, body.call("A", "user"))
+      b = json_flow(store, body.call("B", "user"))
+      c = json_flow(store, body.call("A", "admin"))
+      tools = tools_for(store)
+
+      token = mcp_ok_json(tools, "compare_flows", %({"flow_id_a":#{a},"flow_id_b":#{b}}))
+      token.to_json.should_not contain("body-secret-")
+      token["changed_lines"].as_i.should eq(2)
+      token["json_layout"].as_s.should eq("reindented")
+      rows = token["diff"].as_a.reject { |d| d["kind"].as_s == "same" }.map(&.["text"].as_s)
+      rows.size.should eq(2)
+      rows.each(&.should start_with(%(  "token": "[REDACTED)))
+
+      role = mcp_ok_json(tools, "compare_flows", %({"flow_id_a":#{a},"flow_id_b":#{c},"changes_only":true}))
+      role.to_json.should_not contain("body-secret-")
+      # The sanitized head carries the new length, so that row differs as well.
+      role["diff"].as_a.map(&.["text"].as_s).reject(&.starts_with?("Content-Length")).should eq([%(  "role": "user"), %(  "role": "admin")])
+
+      raw = mcp_ok_json(tools, "compare_flows", %({"flow_id_a":#{a},"flow_id_b":#{b},"raw_lines":true}))
+      raw.to_json.should_not contain("body-secret-")
+      raw["json_layout"]?.should be_nil
+    end
+  end
+
+  # No profile hit: the rows are the captured diff paired with header-redacted twins, which must
+  # be laid out the same way for the pairing to hold.
+  it "pairs a re-indented JSON body with its header-redacted twin" do
+    with_redacting_project do |store|
+      a = json_flow(store, %({"id":1,"role":"user"}), "sid=alice-cookie")
+      b = json_flow(store, %({"id":1,"role":"admin"}), "sid=bob-cookie")
+      res = mcp_ok_json(tools_for(store), "compare_flows", %({"flow_id_a":#{a},"flow_id_b":#{b}}))
+      res["diff_of_redacted_copies"]?.should be_nil
+      res.to_json.should_not contain("-cookie")
+      res["changed_lines"].as_i.should eq(4)
+      res["diff"].as_a.reject { |d| d["kind"].as_s == "same" }.map { |d| {d["kind"].as_s, d["text"].as_s} }.should eq([
+        {"del", "Set-Cookie: sid=[REDACTED]"}, {"add", "Set-Cookie: sid=[REDACTED]"},
+        {"del", %(  "role": "user")}, {"add", %(  "role": "admin")},
+      ])
     end
   end
 

@@ -75,7 +75,7 @@ class Gori::Tui::RepeaterView
     @decoded.set_text(payload)
     @req_pane = :envelope
     @decoded_dirty = false
-    @original_lines = [] of String
+    @original = nil
     fresh_panes(:request, diffable: false)
   end
 

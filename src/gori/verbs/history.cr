@@ -462,7 +462,7 @@ module Gori
       # on send — always active, no mode). The marker actions the user reaches for most
       # (insert/mark/auto/clear/attach), THEN the view toggles (hex/decoded/pretty) below.
       r.register Verb::Definition.new(
-        "repeater.insert-marker", "Insert marker", "Drop a single § at the cursor to bracket a region by hand",
+        "repeater.insert-marker", "Insert marker", "Wrap the selection in §…§, or drop a single § at the cursor to bracket a region by hand",
         # `I`, not `i`: in this editor pane `i` enters INSERT before the menu is ever asked.
         Verb::Scope::Repeater, available: REPEATER_SESSION, intent: :insert_marker, section: :request) { |ctx| ctx.repeater_insert_marker; nil }
       # ^K, matching the Fuzzer's. The two panes are the same editor over the same template
@@ -472,6 +472,12 @@ module Gori
         "repeater.mark-word", "Mark word", "Toggle a §…§ marker around the token at the cursor",
         Verb::Scope::Repeater, [Verb::Chord.new("k", ctrl: true)],
         available: REPEATER_SESSION, intent: :mark_word, section: :request, menu: :palette) { |ctx| ctx.repeater_mark_word; nil }
+      # Palette-only, like the Decoder's own converters: not a loop key. `Scope::Editor` would
+      # cover every pane at once, but the palette lists the tab's verbs and not that scope's.
+      r.register Verb::Definition.new(
+        "repeater.encode-selection", "Encode selection…", "Replace the selected text with its URL, Base64 or HTML encoding",
+        Verb::Scope::Repeater, available: REPEATER_SESSION, section: :request, menu: :palette,
+        keywords: ["url encode", "base64", "html encode", "url decode"]) { |ctx| ctx.editor_encode_selection; nil }
       r.register Verb::Definition.new(
         "repeater.auto-mark", "Auto-mark params", "Wrap every request parameter value in a §…§ marker",
         Verb::Scope::Repeater, [Verb::Chord.new("a", ctrl: true)],
@@ -1088,9 +1094,13 @@ module Gori
         Verb::Scope::Fuzzer, [Verb::Chord.new("k", ctrl: true)],
         available: fuzz_session, intent: :mark_word, section: :template, menu: :palette) { |ctx| ctx.fuzz_mark_word; nil }
       r.register Verb::Definition.new(
-        "fuzz.insert-marker", "Insert marker", "Drop a single § at the cursor to bracket a region by hand",
+        "fuzz.insert-marker", "Insert marker", "Wrap the selection in §…§, or drop a single § at the cursor to bracket a region by hand",
         Verb::Scope::Fuzzer, [Verb::Chord.new("t", ctrl: true)],
         available: fuzz_session, intent: :insert_marker, section: :template) { |ctx| ctx.fuzz_insert_marker; nil }
+      r.register Verb::Definition.new(
+        "fuzz.encode-selection", "Encode selection…", "Replace the selected text with its URL, Base64 or HTML encoding",
+        Verb::Scope::Fuzzer, available: fuzz_session, section: :template, menu: :palette,
+        keywords: ["url encode", "base64", "html encode", "url decode"]) { |ctx| ctx.editor_encode_selection; nil }
       r.register Verb::Definition.new(
         "fuzz.attach-chain", "Edit decoder chain", "Focus the CHAIN pane to edit the encode/decode chain of the marker at the cursor (applied to each payload on send)",
         Verb::Scope::Fuzzer, [Verb::Chord.new("q", ctrl: true)], # ^Y → Copy; see repeater.attach-chain

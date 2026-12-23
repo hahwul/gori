@@ -1489,6 +1489,36 @@ module Gori::Tui
       prefix_size(@cy) + @cx.clamp(0, @lines[@cy].size)
     end
 
+    # The flat offsets of a `selection_span`, for a transform that works on `#text`.
+    def span_offsets(span : {Int32, Int32, Int32, Int32}) : {Int32, Int32}
+      y0, x0, y1, x1 = span
+      {prefix_size(y0) + x0, prefix_size(y1) + x1}
+    end
+
+    # The buffer's wire text cut at a `selection_span`: before, selected, after. With `request`
+    # a bare LF selected in the head reads as the CRLF it is sent as (`Env.expand_wire`).
+    def wire_cut(span : {Int32, Int32, Int32, Int32}, request : Bool = false) : {String, String, String}
+      y0, x0, y1, x1 = span
+      blank = request ? (@lines.index(&.empty?) || @lines.size) : -1
+      before = String.build do |io|
+        y0.times { |i| io << @lines[i] << eol_at(i) }
+        io << @lines[y0][0, x0]
+      end
+      selected = String.build do |io|
+        (y0..y1).each do |i|
+          from = i == y0 ? x0 : 0
+          io << (i == y1 ? @lines[i][from...x1] : @lines[i][from..])
+          next if i == y1
+          io << (i <= blank && eol_at(i) == "\n" ? "\r\n" : eol_at(i))
+        end
+      end
+      after = String.build do |io|
+        io << @lines[y1][x1..] << eol_at(y1)
+        (y1 + 1...@lines.size).each { |i| io << @lines[i] << eol_at(i) }
+      end
+      {before, selected, after}
+    end
+
     # Reuse an existing offset table, without building one for a single lookup.
     private def prefix_size(line : Int32) : Int32
       if offsets = @line_offs

@@ -213,13 +213,13 @@ module Gori::Repeater
     # smuggle a whole second request, or forge the request line — past the caller's intent.
     # Callers who need deliberately malformed bytes use the RAW shape (byte-exact by contract);
     # the body is sent verbatim with a matching Content-Length, so it cannot smuggle and is not
-    # checked.
+    # checked. Public for MCP `send_request{flow_id, headers}`, which edits a capture's headers.
     #
     # A header VALUE may legitimately contain spaces, so it only forbids the framing octets
     # CR/LF/NUL. A header NAME is a single token: whitespace there is never valid and would forge
     # an obs-fold line AND evade the case-insensitive Host/Content-Length dedup (a padded
     # " Content-Length" would slip a second, conflicting length onto the wire).
-    private def self.validate_header(name : String, value : String) : Nil
+    def self.validate_header(name : String, value : String) : Nil
       raise Gori::Error.new("header name must not be empty") if name.empty?
       reject_token_breakers(name, "header name #{name.inspect}")
       # A header name is an RFC 7230 token (tchar only). reject_token_breakers stops

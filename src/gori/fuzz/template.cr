@@ -678,6 +678,54 @@ module Gori::Fuzz
       end
     end
 
+    # Wrap the chars `[from, to)` in one `§…§` marker, whatever they are: part of a token, or a
+    # run across delimiters `mark_word` would never pick. A `§` or `¦` in the run is escaped, so
+    # it stays a character of the value. nil when the result would not be exactly one more
+    # position — an empty run, one that overlaps an existing marker or touches its `§`, or one
+    # behind a `§` still waiting for its close. `live`: the text is already a template, so a
+    # `§§` in the run is one escaped `§`, not two.
+    def self.mark_span(text : String, from : Int32, to : Int32, *, live : Bool) : String?
+      return nil unless 0 <= from < to <= text.size
+      value = text[from, to - from]
+      value = value.gsub("#{MARKER}#{MARKER}", MARKER.to_s) if live
+      marked = "#{text[0, from]}#{wrap(value)}#{text[to..]}"
+      spans = marked_spans(marked)
+      mine = {from, marked.size - (text.size - to)}
+      marked if spans.includes?(mine) && spans.size == marked_spans(text).size + 1
+    end
+
+    # The value the chars `[from, to)` of a template stand for, escapes folded. nil when the run
+    # takes a marker's own syntax: a `§` delimiter, or its `¦chain`.
+    def self.span_value(text : String, from : Int32, to : Int32) : String?
+      return nil unless at = span_place(text, marked_spans(text), from, to)
+      value = text[from, to - from].gsub("#{MARKER}#{MARKER}", MARKER.to_s)
+      at.inside? ? value.gsub("#{CHAIN_SEP}#{CHAIN_SEP}", CHAIN_SEP.to_s) : value
+    end
+
+    # What to write over `[from, to)` so that the template sends `value` there: its inverse. nil
+    # when that would move, open or close a marker.
+    def self.span_with_value(text : String, from : Int32, to : Int32, value : String) : String?
+      spans = marked_spans(text)
+      return nil unless at = span_place(text, spans, from, to)
+      piece = at.inside? ? escape_interior(value) : value.gsub(MARKER.to_s, "#{MARKER}#{MARKER}")
+      moved = piece.size - (to - from)
+      kept = spans.map { |(a, b)| {a >= to ? a + moved : a, b >= to ? b + moved : b} }
+      piece if marked_spans("#{text[0, from]}#{piece}#{text[to..]}") == kept
+    end
+
+    private enum SpanPlace
+      Inside
+      Outside
+    end
+
+    private def self.span_place(text : String, spans : Array({Int32, Int32}), from : Int32, to : Int32) : SpanPlace?
+      return SpanPlace::Outside unless span = spans.find { |(a, b)| from < b && to > a }
+      a, b = span
+      return nil unless a < from && to < b
+      value, chain = split_raw_interior(text[a + 1, b - a - 2].chars)
+      SpanPlace::Inside if chain.nil? || to <= a + 1 + value.size
+    end
+
     # Strip every marker, leaving the defaults inline (back to the base request).
     # Chains are dropped too — `render(default_payloads)` emits only the defaults.
     def self.clear_markers(text : String) : String

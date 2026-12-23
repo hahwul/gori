@@ -160,32 +160,36 @@ class Gori::Tui::RepeaterView
       result = @result
       if !(result && result.ok?)
         [Repeater::DiffLine.new(Repeater::DiffKind::Same, "send the request (#{send_label}) to see a diff")]
-      elsif !(baseline = diff_baseline_lines)
+      elsif !(baseline = diff_baseline)
         [Repeater::DiffLine.new(Repeater::DiffKind::Same, "— first send: resend (#{send_label}) to diff against the previous response —")]
       else
-        fresh = message_lines(result.head, display_body(result.head, result.body))
-        rows = Repeater::Diff.lines(baseline, fresh)
+        diff = Repeater::MessageDiff.compare(baseline, Repeater::MessageDiff::Side.decoded(result.head, result.body))
+        rows = diff.rows
         # The Comparer tab has always shown this; the Repeater diff tab rendered a CUT diff
         # with nothing to say so, and an empty diff then reads as "the payload changed
         # nothing". Prepended rather than appended: at the cap the row list is long, and a
         # marker at the bottom is the one an operator scrolls past.
-        if Repeater::Diff.truncated?(baseline, fresh)
+        if diff.truncated?
           rows.unshift(Repeater::DiffLine.new(Repeater::DiffKind::Same,
             "— diff truncated to #{Repeater::Diff::MAX_LINES} lines/side; later lines were not compared —"))
+        end
+        # Same place for the other fact the rows cannot show: they are not the response's lines.
+        if note = diff.short_note
+          rows.unshift(Repeater::DiffLine.new(Repeater::DiffKind::Same, "— #{note} —"))
         end
         rows
       end
     end
   end
 
-  # The lines the current response is diffed against: the IMMEDIATELY PREVIOUS
+  # What the current response is diffed against: the IMMEDIATELY PREVIOUS
   # send's response, falling back to the original captured response on the first
   # resend of a History-loaded flow. nil → nothing to diff against yet.
-  private def diff_baseline_lines : Array(String)?
+  private def diff_baseline : Repeater::MessageDiff::Side?
     if (prev = @prev_result) && prev.ok?
-      message_lines(prev.head, display_body(prev.head, prev.body))
+      Repeater::MessageDiff::Side.decoded(prev.head, prev.body)
     elsif @diffable
-      @original_lines
+      @original
     end
   end
 

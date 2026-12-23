@@ -76,3 +76,20 @@ describe "gori run fuzz — a run with no match rule ends with its rarest shapes
     dead.to_s.should eq("")
   end
 end
+
+describe "gori run fuzz — the slowest row" do
+  slow = ->(payload : String, timed_out : Bool) do
+    Gori::CLI::Run.fuzz_slowest_line(Gori::Fuzz::SlowRow.new(12_i64, [payload], 25_000_000_i64, 40_000_i64, timed_out))
+  end
+
+  it "is one line: index, time, median, payload" do
+    slow.call("1 AND SLEEP(25)", false).should eq("slowest: #12 25.0s (median 40.0ms), payload 1 AND SLEEP(25)")
+    slow.call("x", true).should eq("slowest: #12 timed out after 25.0s (median 40.0ms), payload x")
+    slow.call("", false).should eq("slowest: #12 25.0s (median 40.0ms)")
+  end
+
+  it "stays one short line whatever the payload holds" do
+    slow.call("a\r\nb\e[2J", false).should_not match(/[\r\n\e]/)
+    slow.call("A" * 5000, false).size.should be < 140
+  end
+end

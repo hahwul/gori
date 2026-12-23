@@ -79,6 +79,13 @@ module Gori
       type == "text/html" || type == "application/xhtml+xml"
     end
 
+    # A response a browser parses as markup: HTML, or any XML type (SVG, RSS, `+xml`), or one
+    # that declares no type, which it sniffs.
+    def markup?(value : String?) : Bool
+      type = essence(value) || return true
+      html_document?(type) || type == "text/xml" || type == "application/xml" || type.ends_with?("+xml")
+    end
+
     # JavaScript media types accepted by browsers, compared as the parsed media type so profile
     # parameters on JSON or other documents cannot activate client-side JavaScript rules.
     def javascript?(value : String?) : Bool

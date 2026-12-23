@@ -65,7 +65,7 @@ module Gori::Tui
     def self.shortcuts(view : HelpView, tab : Symbol) : self
       lines = view.popup_lines
       index = landing_scroll(view.rows, tab)
-      new("SHORTCUTS", view.rows, HelpView::KEY_W, lines.landing(index), lines, view.rows[index].a)
+      new("SHORTCUTS", view.rows, HelpView::KEY_W, lines.landing(index), lines, view.rows[index].a, view)
     end
 
     # The QL reference. `title`/`rows` are supplied by the caller rather than derived here so
@@ -98,7 +98,7 @@ module Gori::Tui
 
     def initialize(@title : String, @all : Array(HelpView::Row), @key_w : Int32, @scroll : Int32,
                    @shortcut_lines : HelpView::ShortcutLines = HelpView::ShortcutLines.new,
-                   @section : String? = nil)
+                   @section : String? = nil, @help : HelpView? = nil)
       @rows = @all
       @query = ""
       @qcx = 0
@@ -264,7 +264,8 @@ module Gori::Tui
         @scroll = @search_origin_scroll
         return
       end
-      @rows = HelpView.search_rows(@all, @query, shortcuts: !@section.nil?, preferred: @section)
+      @rows = HelpView.search_rows(@all, @query, shortcuts: !@section.nil?, preferred: @section,
+        actions: @help.try(&.actions) || [] of HelpView::Row)
       @scroll = 0
     end
 
@@ -364,7 +365,10 @@ module Gori::Tui
       # typed — two different denominators for the same list, which reads as rows vanishing.
       total = @all.count { |r| r.kind == :item }
       return "#{total} rows" if @query.empty?
-      "#{@rows.count { |r| r.kind == :item }} of #{total}"
+      # An ACTIONS row is not one of the sheet's, so it is counted apart from them.
+      head = @rows.index { |r| r.kind == :head && r.a == HelpView::ACTIONS_HEAD } || @rows.size
+      actions = {@rows.size - head - 1, 0}.max
+      "#{@rows.first(head).count { |r| r.kind == :item }} of #{total}#{" · #{Gori.plural(actions, "action")}" if actions > 0}"
     end
 
     # The search row is idle until `/` claims it. Only active search owns a terminal cursor;

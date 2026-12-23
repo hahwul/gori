@@ -77,6 +77,10 @@ Help and the Key Bindings editor accept all three spellings in search. In Help,
 an exact key match comes before mentions in descriptions. In History, press
 `?` then `/` and type `d` to find the delete shortcut without running it.
 
+A word also searches every action gori has, by title and by its other names.
+Matches the sheet does not cover come last, under **ACTIONS**, with their keys and
+their tab: `race` finds **Race marked sub-tabs (Repeater)** and `macro` finds **Session slot**.
+
 Type `End` in Help to see what it does in each pane. In History, `Home` and
 `End` select the first and last flows in the current sort order. To follow
 the newest flow in either order, press `Shift+B`. Help also accepts `PgDn`,

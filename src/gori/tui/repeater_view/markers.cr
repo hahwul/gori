@@ -72,6 +72,14 @@ class Gori::Tui::RepeaterView
   def insert_marker : String
     return mark_hint unless markable?
     note = adopted_literals_note
+    if span = marker_selection
+      case refused = mark_selection(span, live: markers_live?)
+      when String then return refused
+      when nil
+        declare_markers
+        return "marked selection — #{Gori.plural(Fuzz::Template.parse(@editor.text).position_count, "position")}#{note}"
+      end
+    end
     declare_markers
     @editor.insert(Fuzz::Template::MARKER)
     @editor.set_preedit("")
@@ -82,6 +90,13 @@ class Gori::Tui::RepeaterView
       n = Fuzz::Template.parse(@editor.text).position_count
       "marked point — #{Gori.plural(n, "position")}#{note}"
     end
+  end
+
+  # What `insert_marker` wraps: the selection of the mode the pane is in. nil in DECODED and
+  # MESSAGES, whose buffers hold no markers.
+  private def marker_selection : {Int32, Int32, Int32, Int32}?
+    return nil unless req_editor.same?(@editor)
+    pane_insert?(:request) ? @editor.selection_span : @req_read.selection_span(@editor)
   end
 
   # NOT a declaring action: `Template.clear_markers` renders the defaults, i.e. it DELETES

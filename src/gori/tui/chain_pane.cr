@@ -187,6 +187,29 @@ module Gori::Tui
       @chain_focused = false
     end
 
+    SELECTION_AT_MARKER = "the selection touches a § marker — select text outside it"
+    OPEN_BEFORE_MARK    = "a lone § in the request would pair with this marker — double it (§§) or remove it first"
+
+    # Insert marker over a selection: `§…§` around exactly that text, as one undo step, with the
+    # caret just past it. Returns why not, when that would not make one new position
+    # (`Template.mark_span`). `live`: the pane's `§` are already markers. There, a selection
+    # that ends the region an earlier press opened puts the caret where the close belongs and
+    # returns `:close`, for the caller's single `§`.
+    private def mark_selection(span : {Int32, Int32, Int32, Int32}, *, live : Bool) : (String | Symbol)?
+      from, to = @editor.span_offsets(span)
+      before = @editor.text
+      if marked = Fuzz::Template.mark_span(before, from, to, live: live)
+        @editor.replace_all_keeping_eols(marked, marked.size - (before.size - to))
+        @editor.set_preedit("")
+        @dirty = true
+        return nil
+      end
+      return SELECTION_AT_MARKER if Fuzz::Template.marked_spans(before).any? { |(a, b)| from <= b && to >= a }
+      return OPEN_BEFORE_MARK unless live && !before[from, to - from].includes?(Fuzz::Template::MARKER)
+      @editor.place_at_offset(to)
+      :close
+    end
+
     # Leave the CHAIN pane WITHOUT writing its edits back to the marker (esc =
     # cancel, the universal editor convention). The editor text was never touched
     # while the pane had focus — only commit_chain_pane writes — so dropping focus

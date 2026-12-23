@@ -287,6 +287,24 @@ module Gori
       def self.compute(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
                        timed_out : Bool, head : Bytes, body : Bytes,
                        needles : Array(Bytes) = NO_NEEDLES, unit_cap : Int32 = BODY_UNITS) : Int64
+        digest(status, grpc_status, error, incomplete, timed_out, head, body, needles, unit_cap)[0]
+      end
+
+      # {masked, unmasked}: the fingerprint of one response, and the one it has with nothing
+      # masked. The two are equal when no needle occurred, and only a response that held one
+      # pays the second pass. `Ids` turns the pair into the row's shape.
+      def self.keys(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
+                    timed_out : Bool, head : Bytes, body : Bytes, needles : Array(Bytes)) : {Int64, Int64}
+        masked, hit = digest(status, grpc_status, error, incomplete, timed_out, head, body, needles, BODY_UNITS)
+        return {masked, masked} unless hit
+        {masked, digest(status, grpc_status, error, incomplete, timed_out, head, body, NO_NEEDLES, BODY_UNITS)[0]}
+      end
+
+      # The fingerprint, and whether a needle was masked anywhere in it.
+      private def self.digest(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
+                              timed_out : Bool, head : Bytes, body : Bytes, needles : Array(Bytes),
+                              unit_cap : Int32) : {Int64, Bool}
+        hit = false
         h = FNV_OFFSET
         h = mix(h, VERSION)
         h = mix(h, status ? 'R'.ord.to_u8 : 'E'.ord.to_u8)
@@ -296,13 +314,74 @@ module Gori
         h = mix_i32(h, grpc_status || -1)
         # A failed send has no response to describe; its class above is the whole shape.
         if status
-          h = mix_head(h, head, needles)
+          h, head_hit = mix_head(h, head, needles)
           h = mix(h, 'B'.ord.to_u8)
           raw = body.size > BODY_RAW_MAX ? body[0, BODY_RAW_MAX] : body
-          h, whole = mix_text(h, raw, needles, unit_cap)
+          h, whole, body_hit = mix_text(h, raw, needles, unit_cap)
           h = mix(h, whole && raw.size == body.size ? 1_u8 : 0_u8)
+          hit = head_hit || body_hit
         end
-        h.to_i64!
+        {h.to_i64!, hit}
+      end
+
+      # One run's shape ids, given out from each response's `keys` pair.
+      #
+      # The masked key alone cannot tell an echo from a word the page always had: the payload
+      # `admin` masks the static "admin" of a page that echoes nothing, and that one row became
+      # the rarest cluster of a run whose every response was byte-identical. So a row joins the
+      # rows whose response was the same UNMASKED before it joins the ones that echo alike.
+      #
+      # Two rows share an id only when their unmasked keys are equal, or their masked keys are.
+      # It is never transitive: with "Welcome admin" for the payload `admin`, for `foo` (a
+      # fallback) and "Welcome guest" for `guest`, the first is the same response as the second
+      # and the same echo as the third, and the second and third are different answers. So a
+      # cluster stays all one response or all one echo, and the row that would break that starts
+      # another. Which of the two the first row lands in depends on the order rows arrive.
+      #
+      # Holds one entry per id, at most `MAX`; past that a new response keeps its masked key.
+      # Not fiber-safe by itself: `id` never yields, which is all a single-threaded run needs.
+      class Ids
+        MAX = 4096
+
+        private class Group
+          getter id : Int64
+          getter masked : Int64
+          # Every member had the same unmasked key / the same masked key. One always holds.
+          property? one_response = true
+          property? one_echo = true
+
+          def initialize(@id, @masked)
+          end
+        end
+
+        def initialize(@max : Int32 = MAX)
+          @by_response = {} of Int64 => Group
+          @by_echo = {} of Int64 => Group
+          @size = 0
+        end
+
+        def id(masked : Int64, unmasked : Int64) : Int64
+          if (g = @by_response[unmasked]?) && g.one_response?
+            g.one_echo = false unless g.masked == masked
+            return g.id
+          end
+          alike = @by_echo[masked]?
+          if alike && alike.one_echo?
+            alike.one_response = false
+            return alike.id
+          end
+          # `alike` holds one response under several payloads now, so its id is not this echo's.
+          id = alike ? Shape.next_id(alike.id) : masked
+          return id if @size >= @max
+          @size += 1
+          @by_response[unmasked] = @by_echo[masked] = Group.new(id, masked)
+          id
+        end
+      end
+
+      # :nodoc:
+      def self.next_id(id : Int64) : Int64
+        mix(id.to_u64!, '+'.ord.to_u8).to_i64!
       end
 
       # Fold a WebSocket session's close code in. Applied by `Result#with_ws`, the one seam that
@@ -347,7 +426,7 @@ module Gori
 
       # Header NAMES as a set (order-insensitive, duplicates once), minus the volatile ones,
       # plus the normalized values of the two headers whose value IS the answer's shape.
-      private def self.mix_head(h : UInt64, head : Bytes, needles : Array(Bytes)) : UInt64
+      private def self.mix_head(h : UInt64, head : Bytes, needles : Array(Bytes)) : {UInt64, Bool}
         seen = StaticArray(UInt64, 64).new(0_u64)
         count = 0
         location = Bytes.empty
@@ -384,21 +463,21 @@ module Gori
         names.sort!
         h = mix(h, 'H'.ord.to_u8)
         names.each { |v| h = mix_u64(h, v) }
-        h = mix(h, 'L'.ord.to_u8)
-        h = mix_text(h, location, needles)[0]
-        h = mix(h, 'C'.ord.to_u8)
-        mix_text(h, content_type, needles)[0]
+        h, _, in_location = mix_text(mix(h, 'L'.ord.to_u8), location, needles)
+        h, _, in_type = mix_text(mix(h, 'C'.ord.to_u8), content_type, needles)
+        {h, in_location | in_type}
       end
 
       # One pass over `bytes`: payload spans, digit runs, id-like tokens and
       # whitespace runs each fold to a marker; every other byte folds as itself. The normalized
       # stream goes through a `Sink`, which packs it eight bytes to a multiply — this runs over
-      # up to `BODY_UNITS` units of every response. Returns the hash and whether it read to the
-      # end of `bytes` (rather than stopping at `unit_cap`).
+      # up to `BODY_UNITS` units of every response. Returns the hash, whether it read to the
+      # end of `bytes` (rather than stopping at `unit_cap`), and whether a needle was masked.
       private def self.mix_text(h : UInt64, bytes : Bytes, needles : Array(Bytes),
-                                unit_cap : Int32 = Int32::MAX) : {UInt64, Bool}
+                                unit_cap : Int32 = Int32::MAX) : {UInt64, Bool, Bool}
         limit = bytes.size
         units = 0
+        hit = false
         first, any_needle = needle_first_bytes(needles)
         sink = Sink.new
         cls = CLASS.to_unsafe
@@ -410,6 +489,7 @@ module Gori
           c = cls[b]
           if any_needle && first.unsafe_fetch(b) && (len = needle_at(bytes, i, limit, needles))
             sink.mark(MARK_VALUE)
+            hit = true
             i += len
           elsif c >= C_DIGIT
             j, kind, word = scan_token(bytes, i, limit, cls)
@@ -425,7 +505,7 @@ module Gori
             i += 1
           end
         end
-        {mix_u64(h, sink.finish), i >= limit}
+        {mix_u64(h, sink.finish), i >= limit, hit}
       end
 
       private def self.needle_first_bytes(needles : Array(Bytes)) : {StaticArray(Bool, 256), Bool}

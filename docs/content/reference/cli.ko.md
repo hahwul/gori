@@ -77,7 +77,7 @@ gori run <subcommand> [verb] [options]
 | `cache-deception [<flow-id>…]` | 플로우의 웹 캐시 디셉션 검사: 인증·익명 요청 후 캐시 무효화 익명 요청과 비교 |
 | `cache-poisoning [<flow-id>…]` | 지정한 키 없는 헤더와 쿼리 매개변수로 플로우의 웹 캐시 포이즈닝 검사 |
 | `probe [QL]` | 패시브 보안 스캔 (요청 없음) |
-| `probe issues` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
+| `probe issues` · `show` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
 | `probe rules` · `mode` | 스캔 규칙 목록 / 무장, 스캔 모드 조회 및 설정 |
 | `discover` | 엔드포인트를 스파이더링 & 브루트포스하여 Sitemap으로 반영 |
 | `wordlist` (`list`) · `show` · `save` · `rename` · `delete` | 전역 wordlist 카탈로그: 모든 `--wordlist` / `-w`가 이름으로 받는 이름 붙은 목록(`delete`는 `--yes` 필요) |
@@ -372,7 +372,7 @@ gori가 쓴 HAR은 다시 gori로 가져와도(`gori run import --har`) 같은 �
 
 ### run compare {#run-compare}
 
-두 플로우의 줄 단위 diff이며, [Comparer 탭](/ko/guide/scanning/)과 동일한 결과를 냅니다.
+두 플로우의 줄 단위 diff이며, [Comparer 탭](/ko/guide/scanning/)의 헤드리스 버전입니다.
 
 ```bash
 gori run compare 41 42 --pane response --changes-only
@@ -383,12 +383,24 @@ gori run compare 41 42 --pane response --changes-only
 | `--pane=PANE` | 비교 대상: `request` 또는 `response` (기본값) |
 | `--changes-only` | 변경되지 않은 문맥은 빼고 추가 / 삭제된 줄만 출력 |
 | `--context=N` | 변경 지점 주변 N줄만 남기고 나머지 동일 구간은 `@@ N unchanged lines @@` 마커로 접기 (`--changes-only`와 함께 쓸 수 없음). 플래그가 없으면 접지 않고, 값 없는 `--context=`는 3줄을 남기며, diff 길이보다 큰 값은 아무것도 접지 않습니다 |
+| `--raw-lines` | 아래에서 설명하는 들여쓰기 없이 JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--format=FMT` | `text` (기본값) 또는 `json` |
 | `--redact [PROFILE]`, `--no-redact`, `--redact-preview` | [`show`](#run-show)와 같음: 정제된 본문을 비교합니다. 바뀐 줄 수와 판정은 여전히 캡처된 바이트 기준입니다 |
 
 diff 위에 양쪽의 `status · size · time`과 A→B 델타가 출력됩니다. 상태 코드가 뒤집혔는지, 크기가 얼마나 달라졌는지를 첫 줄을 읽기 전에 알 수 있습니다. `--format=json`에도 같은 값이 `meta`로 들어가고, 접힌 구간은 `{"kind":"fold","hidden":N}` 행이 됩니다.
 
 `--changes-only`는 위치를 지우므로, 400줄 본문에서 한 줄만 다르면 두 줄만 남습니다. `--context`는 변경 지점을 제자리에 두고, 건너뛴 양을 함께 적습니다.
+
+**한 줄짜리 JSON 본문은 비교하기 전에 들여쓰기합니다.** 그래서 필드 하나가 바뀌면 본문 전체가 아니라 그 줄만 바뀐 것으로 나옵니다.
+
+```text
+   "id": 7,
+-  "role": "user",
++  "role": "admin",
+   "active": true
+```
+
+두 본문이 모두 JSON 객체나 배열이고 적어도 하나가 한 줄일 때 적용됩니다. 토큰 사이의 공백만 바뀌므로 중복 키, 키 순서, `1`과 `1.0`의 차이, 이스케이프 표기는 그대로 드러납니다. 들여쓰기했다는 사실은 STDERR에 한 줄로 나오고, `--format=json`에는 `json_layout`(`reindented`)과 `json_layout_note`가 붙습니다. 본문의 원래 줄을 그대로 쓰는 경우가 두 가지 더 있고, 같은 안내가 그 이유를 알려 줍니다. 공백만 다를 때(`whitespace_only`)와, 들여쓰기한 변경 구간이 diff의 1500줄 한도를 넘을 때(`too_long`)입니다. 너무 크거나(들여쓰기 후 4 MiB 초과) 너무 깊게 중첩된 본문은 있는 그대로 비교합니다. `--raw-lines`는 들여쓰기를 끕니다. Comparer 탭과 Repeater의 diff도 똑같이 들여쓰기하며, 끄는 설정은 없습니다.
 
 ### run diff {#run-diff}
 
@@ -497,7 +509,8 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--apply-rules` | 라이브 프록시처럼 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 먼저 요청에 적용. 기본값은 꺼짐: 직접 전송은 바이트 그대로입니다 |
 | `--keep-request-line` | 저장된 요청 라인을 그대로 전송. 절대 형식(`GET http://h/p`)을 origin 형식으로 고치지 않습니다 |
 | `--grpc-field=PATH=VALUE` | gRPC: 이번 전송에서만 플로우의 단항 메시지에 필드를 설정하거나 추가하고, `-PATH`로 지웁니다. `-H`보다 먼저 적용됩니다(반복 가능, `repeater send --grpc-field`와 같은 스펙) |
-| `--diff` | 원본 응답과 비교 |
+| `--diff` | 원본 응답과 비교. 한 줄짜리 JSON 본문은 [`compare`](#run-compare)처럼 먼저 들여쓰기합니다 |
+| `--raw-lines` | `--diff`와 함께: JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--allow-unscoped` | 프로젝트 스코프 밖으로도 전송. 샌드박스는 매 전송을 여전히 거부합니다. 제외 규칙은 프록시와 마찬가지로 샌드박스가 켜져 있을 때만 직접 작성한 전송을 막습니다 |
 | `--headers-only` | 상태 라인과 헤더만 출력. 본문은 크기를 알려주는 한 줄로 대체 |
 | `--max-body=BYTES` | 디코드된 응답 본문을 최대 BYTES바이트까지 출력한 뒤, 전체 크기를 알려주는 마커를 붙임 |
@@ -583,7 +596,8 @@ gori run repeater send 5 --message '{"op":"subscribe"}' --idle-ms 5000
 
 | Option | Description |
 |--------|-------------|
-| `--diff` | 세션에 마지막으로 저장된 응답과 비교 |
+| `--diff` | 세션에 마지막으로 저장된 응답과 비교. 한 줄짜리 JSON 본문은 [`compare`](#run-compare)처럼 먼저 들여쓰기합니다 |
+| `--raw-lines` | `--diff`와 함께: JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--verbatim` | 저장된 바이트를 바꾸지 않고 전송: 토큰 확장(프로젝트 env 변수, 세션 바인딩, 제너레이터 **모두**. `$ENV.KEY`, `$BIND.NAME`, `$GEN.UUID`가 와이어에 리터럴로 나감), 단독 LF 승격, `Content-Length` 재계산, HTTP/2→1.1 버전 보정, h2 필드명 소문자화를 모두 하지 않음. 시길 문법을 해석하지 않으므로 `$$ENV.KEY` 이스케이프도 소비되지 않습니다. `$ENV.KEY`로 쓰세요. 저장된 `§…§` 마커도 거부되지 않고 리터럴 바이트로 나갑니다. 활성 `--slot`의 헤더 오버레이는 계속 적용됩니다. 저장된 헤더 그대로 보내려면 `--slot`을 주지 마세요 |
 | `--reframe-grpc` | HTTP/2 전용: 실제로 전송되는 본문에 맞춰 gRPC 5바이트 길이 접두사를 다시 계산합니다(길이가 바뀐 단항 메시지용). 기본값은 꺼짐이므로, 페이로드와 어긋나는 접두사(표준적인 파서 테스트)는 쓴 그대로 나갑니다 |
 | `--grpc-field=PATH=VALUE` | gRPC: 이번 전송에서만 세션의 단항 메시지에 필드를 설정하거나 추가합니다(반복 가능, 순서대로 적용). `PATH`는 `.proto`가 rpc를 해석하면 선언된 이름(`role=ROLE_ADMIN`, `profile.age=30`), 아니면 필드 번호(`4.1=30`)입니다. 메시지에 없고 선언되지도 않은 필드는 타입을 붙입니다(`7:varint=1`; `varint`, `i32`, `i64`, `string`, hex로 쓰는 `bytes`, 또는 `.proto` 스칼라). `-PATH`만 쓰면 그 필드의 모든 등장을 지우고(`-profile.role`, `-7`), 메시지에 없는 필드는 거부합니다. 압축된 메시지는 다시 압축되고 길이 접두사는 다시 계산됩니다 |
@@ -723,7 +737,7 @@ WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`�
 | Race | `--race=N`은 연결 N개를 열어 각 요청을 마지막 1바이트 직전까지 보낸 뒤 동시에 풀어 놓습니다(last-byte sync). 레이스 그룹은 요청 하나의 복사본 N개이므로 `--mode`와 모든 페이로드/위치 플래그는 무시됩니다. `--race-warmup=FILE`은 레이스 요청을 붙잡기 전에 각 연결에서 이 원시 요청을 먼저 보내고 읽습니다 |
 | Framing | `--verbatim`은 템플릿을 쓰인 그대로 전송합니다. 토큰(`$ENV.KEY`, `$BIND.NAME`, `$GEN.*`)을 확장하지 않고, 단독 LF를 승격하지 않으며, 클라이언트 힌트를 붙이지 않고, HTTP/2나 HTTP/3에서 필드 이름을 소문자화하지 않으며(엄격한 오리진은 대문자 이름이 든 스트림을 리셋합니다), `Content-Length`도 그대로 둡니다. 페이로드 치환 후에도 재계산하지 않고, 길이 선언이 없는 본문에 추가하지도 않습니다 (CL / CL-TE 디싱크 페이로드용. `Content-Length`도 청크 `Transfer-Encoding`도 없는 본문은 오리진이 길이 0으로 읽으므로 경고합니다). `--no-update-content-length`는 이 중 `Content-Length` 부분만 끄며 토큰은 그대로 확장합니다. `--reframe-grpc`는 페이로드가 단항 gRPC 메시지에 삽입된 뒤 5바이트 길이 접두사를 다시 계산합니다(기본값은 꺼짐: 오래된 접두사는 고치지 않고 보고만 합니다) |
 | WebSocket | `Upgrade: websocket` 핸드셰이크를 선언한 템플릿은 프레임 교환으로 스윕합니다. 페이로드 하나가 완전한 RFC 6455 세션 하나입니다. `--message=TEXT` / `--message-frame=SPEC`로 송신 프레임을 작성하며(반복 가능, 지정한 순서대로; `SPEC`은 `gori run repeater send`와 같은 문법: `opcode=`, `fin=`, `rsv=`, `mask=`, `mask_key=`, `len=`, 그리고 `hex=`\|`b64=`\|`text=` 중 하나), `--flow`/`--repeater` 시드가 가져온 프레임을 대체합니다. `§…§` 위치는 프레임 안에 표시합니다. 핸드셰이크도 위치 공간이며 둘은 한 번의 실행에서 함께 스윕됩니다. `--idle-ms=N`은 세션별 침묵 대기(100-60000, 기본 3000), `--ws-keep-key`는 템플릿 자체의 `Sec-WebSocket-Key`를 보냅니다. `--ws-http-only`는 핸드셰이크를 평범한 요청으로 스윕합니다. 업그레이드가 성공하면 모든 행이 `101`이므로 행마다 `ws_close_code`와 `ws_frames_in`이 붙습니다. 프레임 경로에서 `--race`, `--http2`, `--record-history`는 거부됩니다(셋 다 `--ws-http-only` 아래에서는 동작하며, 그쪽은 평범한 HTTP 스윕이라 History에도 기록됩니다). `--http3`도 프레임 경로에서는 거부됩니다. gori에는 HTTP/3 위 WebSocket 클라이언트가 없습니다. `--follow-redirects` / `--timeout` / `--ac`는 무의미하여 한 번 알려 줍니다. 송신 프레임이 없는 WebSocket 시드는 평범한 HTTP로 스윕합니다. `--ws-deflate`는 메시지별 독립 압축을 제안하고 압축 해제한 응답을 매칭하며, 직접 지정한 프레임 모양은 그대로 보냅니다.  |
-| Matchers | `--mc`/`--fc` status, `--mg`/`--fg` `grpc-status` 트레일러(HTTP/2 트레일러, grpc-web은 본문 안의 트레일러 프레임)의 gRPC 상태 (`7`, `>0`, `1-16`), `--ms`/`--fs` size, `--mw`/`--fw` words, `--ml`/`--fl` lines, `--mt`/`--ft` 왕복 시간(**ms**, `--mt '>=5000'`. 시간 기반 블라인드 페이로드가 움직이는 차원입니다. 타임아웃된 전송도 여기서는 매치로 셉니다), `--mr`/`--fr` body regex, `--mh`/`--fh` 응답 HEAD의 대소문자 무시 부분 문자열 (`--mh 'x-powered-by: php'`. body regex는 헤더를 보지 않습니다), `--extract=REGEX`, `--extractor=SPEC` 행마다 이름 붙은 값(반복 가능, 최대 8개. `history --column`과 같은 `[LABEL=]kind:selector`, 응답 쪽만. 텍스트는 `LABEL=⟦값⟧`, JSON은 `extracts`), `--ac` auto-calibrate |
+| Matchers | `--mc`/`--fc` status, `--mg`/`--fg` `grpc-status` 트레일러(HTTP/2 트레일러, grpc-web은 본문 안의 트레일러 프레임)의 gRPC 상태 (`7`, `>0`, `1-16`), `--ms`/`--fs` size, `--mw`/`--fw` words, `--ml`/`--fl` lines, `--mt`/`--ft` 왕복 시간(**ms**, `--mt '>=5000'`. 시간 기반 블라인드 페이로드가 움직이는 차원입니다. 타임아웃된 전송도 여기서는 매치로 셉니다), `--mr`/`--fr` body regex, `--mh`/`--fh` 응답 HEAD의 대소문자 무시 부분 문자열 (`--mh 'x-powered-by: php'`. body regex는 헤더를 보지 않습니다), `--extract=REGEX`, `--extractor=SPEC` 행마다 이름 붙은 값(반복 가능, 최대 8개. `history --column`과 같은 `[LABEL=]kind:selector`, 응답 쪽만. 텍스트는 `LABEL=⟦값⟧`, JSON은 `extracts`), `--ac` auto-calibrate (페이로드의 `<`나 `"`가 HTML, XML, SVG 응답에 이스케이프 없이 반사된 행은 남깁니다. 거른 행 수와 남긴 행 수는 요약에 나옵니다) |
 | Stop | `--stop-after-matches=N`은 매처가 N번 맞으면 실행을 끝냅니다(`1` = 첫 히트). `--stop-on=DIM:SPEC`(반복 가능)은 별도 조건이 성립하면 끝냅니다. `DIM`은 `status`\|`grpc`\|`size`\|`words`\|`lines`\|`time`\|`header`\|`regex`, `!DIM`은 부정입니다(`--stop-on '!regex:Invalid password'`는 본문에 그 문자열이 더 이상 없을 때 멈춤). 어느 쪽이든 실행은 `stopped`가 아니라 `condition_met` 상태로 끝나고, CLI는 `0`으로 종료합니다. 진행 중이던 요청은 `^C`처럼 마무리됩니다. 완료 줄은 정지를 일으킨 결과를 밝히고, `fuzz save`는 그것을 기록합니다: `fuzz list`는 `stop:#N`, `fuzz show`는 `stopped on result N`을 보여 주며, 두 명령의 JSON에는 `stop_index`가 담깁니다(기록되지 않았으면 null). `--race`와는 함께 쓸 수 없습니다 |
 | Keep | `--keep=all`(기본) \| `interesting`: `fuzz save`가 어떤 결과 행을 저장할지 정합니다. `interesting`은 매치된 행과 관측된 사실을 담은 행(오류, 재전송, 잘린 캡처, 정지 행)만 남깁니다. 실행의 `sent`/`matched`/`errors` 카운트는 전체 기준으로 유지되고 각 행은 실제 페이로드 인덱스를 지킵니다. `fuzz list`/`show`가 `keep:interesting`과 몇 개 중 몇 개를 남겼는지 표시합니다 |
 | Session bindings | `--bind-from=FLOW-ID`는 캡처된 그 플로우를 먼저 재생해, 응답이 남은 실행 동안 쓸 `$BIND.NAME` 바인딩을 채우게 합니다 |
@@ -742,6 +756,8 @@ gori run fuzz save --request request.txt --target https://api.example.com --proj
 ```
 
 `fuzz save`는 저장된 실행으로 답합니다. `--format jsonl`에서는 마지막 줄이 `{"run_id":N,"save_status":"done","saved_results":K}`이고(저장이 실패하면 `save_error`가 붙음), `--format json`에서는 결과 배열이 그 필드들과 함께 객체 안에 담깁니다(`{"results":[…],"run_id":N,…}`). 일반 `fuzz` 출력은 바뀌지 않습니다.
+
+STDERR 요약은 `--ac`가 거르고 남긴 행 수도 알려 주고, 가장 느린 행이 실행의 중앙값보다 1초 이상 느리면서 5배 이상 걸렸을 때 그 행을 짚어 줍니다: `slowest: #12 25.0s (median 40.0ms), payload …`. `fuzz save`는 같은 사실을 JSON 답에도 넣으며, 알릴 것이 있을 때만 넣습니다: `calibrated_out`, `raw_echoes_kept`, `calibration_note`, `slowest`(`index`, `duration_us`, `median_us`, `timed_out`, `payloads`).
 
 파일/stdin에서 저장할 때는 `--project`, `--db`, `GORI_PROJECT` 중 하나가 필요합니다. 가장 최근 프로젝트로 폴백하지 않습니다. `--record-history`는 저장과 별개이며 History 플로우만 제어합니다.
 
@@ -962,6 +978,7 @@ gori run probe -a
 
 ```bash
 gori run probe issues --severity high            # 아래 동사들이 받는 id가 함께 나오는 트리아지 목록
+gori run probe show 12                           # 발견 항목 하나: URL, 근거, 고치는 방법, 관련 플로우
 gori run probe promote 12                        # 하나를 Issue로 확정
 gori run probe dismiss --code missing_hsts       # 발견 코드나 --host로 일괄 무시
 gori run probe delete --all --yes
@@ -974,6 +991,7 @@ gori run probe mode passive                      # off | passive | active | aggr
 | Verb | Options |
 |------|---------|
 | `issues` | `-a`/`--all`(무시·확정·해결된 항목 포함), `--severity`, `--category`, `--host` |
+| `show <id>` | 발견 항목 하나를 발견된 모든 URL, 근거, 고치는 방법, 증명한 플로우와 함께 보여 줍니다. `probe 12`처럼 숫자만 쓰면 이 명령을 안내하며 거부합니다. 그 텍스트가 든 플로우를 스캔하려면 `-q 12`를 쓰세요 |
 | `dismiss <id>` | id를 주면 그 발견 항목을 무시 ⇄ 열림으로 토글하고, `--code=CODE` / `--host=HOST`는 그 값을 공유하는 열린 항목을 모두 무시합니다. 코드는 룰 id가 아니라 발견의 코드(`probe issues`에 나오는 `missing_hsts` 같은 값)이며 정확히 일치해야 합니다. 프로젝트에 쓰지 못한 dismiss는 항목을 바꾸지 않고 `1`로 끝납니다 |
 | `promote <id>` | 발견 항목을 사람이 확인한 Issue로 승격. `--format json`(`--json`)은 MCP `probe_promote`와 같은 `{"id","promoted","issue_id"}`를, 이미 승격된 항목이면 `{"id","promoted":false,"reason"}`을 출력합니다 |
 | `delete <id>` (`rm`) | 또는 `--all --yes` |

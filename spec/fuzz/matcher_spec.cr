@@ -87,7 +87,7 @@ private FILLER = "<html><body><h1>Search</h1><p>" + "lorem ipsum " * 40 + "</p>"
 
 # Answers with `page` over the decoded `q`, so a test is the target's echo in one line.
 private class EchoBackend < F::Backend
-  def initialize(&@page : String -> String)
+  def initialize(@headers : String = "", &@page : String -> String)
   end
 
   def origin : F::Origin
@@ -96,20 +96,28 @@ private class EchoBackend < F::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     target = String.new(bytes).split(' ')[1]
-    response(@page.call(URI::Params.parse(URI.parse("http://h#{target}").query || "")["q"]? || ""))
+    response(@page.call(URI::Params.parse(URI.parse("http://h#{target}").query || "")["q"]? || ""), headers: @headers)
   end
 end
 
-private def echo_hits(payloads : Array(String), &page : String -> String) : Array(String)
+private def echo_run(payloads : Array(String), headers : String = "", &page : String -> String) : {Array(String), F::Progress}
   cfg = F::Config.new(concurrency: 1, auto_calibrate: true)
   template = F::Template.parse("GET /s?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n")
   gen = F::Generator.new(template, [F::PayloadSet.new(F::InlineList.new(payloads))], cfg,
     auto_encode: F::AutoEncode.build(template, [] of F::Processor, true))
-  engine = F::Engine.new(gen, F::Matcher.new(auto_calibrate: true), EchoBackend.new(&page), cfg)
+  engine = F::Engine.new(gen, F::Matcher.new(auto_calibrate: true), EchoBackend.new(headers, &page), cfg)
   engine.calibrate_baseline
   hits = [] of String
-  engine.run { |ev| hits << ev.result.payloads.first if ev.is_a?(F::ResultEvent) && ev.result.matched? }
-  hits
+  done = nil.as(F::Progress?)
+  engine.run do |ev|
+    hits << ev.result.payloads.first if ev.is_a?(F::ResultEvent) && ev.result.matched?
+    done = ev.progress if ev.is_a?(F::DoneEvent)
+  end
+  {hits, done.not_nil!}
+end
+
+private def echo_hits(payloads : Array(String), &page : String -> String) : Array(String)
+  echo_run(payloads, &page)[0]
 end
 
 private SWEEP = ["admin", "1 OR 1=1", "' OR '1'='1' -- -", "<img src=x onerror=alert(1)>",
@@ -130,5 +138,51 @@ describe "Fuzz::Matcher --ac over an echoed payload" do
       extra = q.includes?("OR") ? " <b>warning</b>" : ""
       "#{FILLER}<p>You searched for #{HTML.escape(q)}</p>#{extra}</body></html>"
     end.should eq(["1 OR 1=1", "' OR '1'='1' -- -"])
+  end
+end
+
+# The echo `--ac` masks is the finding when it is unescaped markup.
+describe "Fuzz::Matcher --ac over a payload echoed raw" do
+  raw = ["<img src=x onerror=alert(1)>"]
+
+  it "keeps the row whose markup came back unescaped, and counts what it dropped and kept" do
+    {"", "Content-Type: text/html\r\n", "Content-Type: image/svg+xml\r\n"}.each do |headers|
+      hits, p = echo_run(SWEEP, headers) { |q| "#{FILLER}<p>You searched for #{q}</p></body></html>" }
+      hits.should eq(raw)
+      {p.calibrated_out, p.raw_echoes, p.matched}.should eq({5_i64, 1_i64, 1_i64})
+    end
+  end
+
+  it "drops the same echo where no browser renders it, and an escaped one" do
+    {"application/json", "text/plain"}.each do |type|
+      hits, p = echo_run(SWEEP, "Content-Type: #{type}\r\n") { |q| "#{FILLER}#{q}" }
+      hits.should be_empty
+      {p.calibrated_out, p.raw_echoes}.should eq({6_i64, 0_i64})
+    end
+    echo_hits(SWEEP) { |q| "#{FILLER}<p>#{HTML.escape(q)}</p>" }.should be_empty
+  end
+
+  it "does not keep every row for a payload the page holds anyway" do
+    echo_hits(["\"", "<b>", "<html>", "\">"]) { |q| "#{FILLER}<b>Results</b> <i class=\"x\">#{HTML.escape(q)}</i>" }.should be_empty
+  end
+
+  it "keeps its sample pages only while the run needs them" do
+    m = calibrate(ac { }, [response("<p>a</p>"), response("<p>b</p>")])
+    m.baseline.compact_map(&.body).size.should eq(2)
+    m.release_samples
+    m.baseline.compact_map(&.body).should be_empty
+    m.build(job, response("<p>a</p>")).matched?.should be_false
+  end
+
+  it "counts only the rows --ac itself took away" do
+    m = calibrate(ac(&.filter_status=("200")), [response("same"), response("same")])
+    m.build(job, response("same")).matched?.should be_false
+    m.calibrated_out.should eq(0)
+  end
+
+  it "has a sentence only when calibration did something" do
+    F.calibration_note(0_i64, 0_i64).should be_nil
+    F.calibration_note(1_i64, 0_i64).should eq("auto-calibration dropped 1 row that looked like the target's own noise")
+    F.calibration_note(9_i64, 2_i64).not_nil!.should end_with("and kept 2 that echo their payloads unescaped")
   end
 end

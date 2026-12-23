@@ -698,18 +698,35 @@ describe Gori::MCP::Server do
       end
     end
 
-    # `{flow_id, headers}` is an agent's first try at "resend as another user"; the refusal
-    # now names the tool built for it.
-    it "points flow_id + headers at authorize_start" do
+    it "refuses path/remove_headers without a flow to edit" do
+      with_store do |store|
+        rid = store.insert_repeater(target: "http://127.0.0.1:1",
+          request: "GET /rep HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n".to_slice,
+          http2: false, auto_cl: true, flow_id: nil, position: 0, sni: nil)
+        [%("repeater_id":#{rid},"path":"/x"), %("url":"http://127.0.0.1:1/","path":"/x"),
+         %("url":"http://127.0.0.1:1/","remove_headers":["Cookie"])].each do |args|
+          call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_request","arguments":{#{args},"allow_unscoped":true}}})
+          resp = mcp_drive(store, call)[0]
+          resp["result"]["isError"].as_bool.should be_true
+          sc = resp["result"]["structuredContent"]
+          sc["error_code"].as_s.should eq("INVALID_ARGUMENT")
+          sc["field"].as_s.should eq(args.includes?("path\"") ? "path" : "remove_headers")
+          resp["result"]["content"][0]["text"].as_s.should contain("NOTHING was sent")
+        end
+        store.recent_flows(10).should be_empty
+      end
+    end
+
+    it "names path, not url, as the way to change a stored flow's target" do
       with_store do |store|
         id = store.insert_flow(Gori::Store::CapturedRequest.new(
           created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: 1,
           method: "GET", target: "/seed", http_version: "HTTP/1.1",
           head: "GET /seed HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
-        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_request","arguments":{"flow_id":#{id},"headers":{"Authorization":"Bearer bob"},"allow_unscoped":true}}})
+        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_request","arguments":{"flow_id":#{id},"url":"http://127.0.0.1:1/other","allow_unscoped":true}}})
         resp = mcp_drive(store, call)[0]
         resp["result"]["isError"].as_bool.should be_true
-        resp["result"]["content"][0]["text"].as_s.should contain("use authorize_start")
+        resp["result"]["content"][0]["text"].as_s.should contain("path, not url")
         store.recent_flows(10).map(&.id).should eq([id])
       end
     end

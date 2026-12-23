@@ -18,6 +18,15 @@
 - Param Miner warns that mining a `POST`, `PUT`, `PATCH` or `DELETE` writes to the target. After the run it reads the URL back, reports a field that was stored without being echoed with `stored` evidence, and names the fields to restore (#2315).
 - Authorize compares with the request as captured unless you mark a baseline. The first saved session slot used to become the baseline by itself, which could show a real access-control hole as `enforced`. If you captured as `admin` and saved an `admin` slot, mark that slot as the baseline (#2315).
 - `--save-as-repeater` and MCP `save_as_repeater` under a session slot save the request that slot sent. They used to save the original identity's headers beside the slot's response (#2315).
+- MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. It used to refuse them (#2318).
+- Comparing one-line JSON bodies puts each member on its own line first, so one changed field is one changed line. This covers the Comparer, the Repeater diff, `gori run compare`, `gori run repeater … --diff` and MCP `compare_flows`. Duplicate keys, key order and `1` against `1.0` still show, and `--raw-lines` (MCP `raw_lines`) compares the lines as they are (#2318).
+- Encode part of a request in place: select text in the Repeater or the Fuzzer template, then `Ctrl-P` → Encode selection… to replace it with its URL, Base64, HTML or URL-decoded form (#2318).
+- Insert marker wraps the selection in `§…§` in the Repeater and the Fuzzer. With nothing selected it still drops a single `§` (#2318).
+- Searching Help also lists matching actions with their keys and tab, so `race` or `macro` finds a feature the cheat sheet does not cover (#2318).
+- Fuzzer auto-calibration (`--ac`) keeps a row whose HTML, XML or SVG response gives a payload's `<` or `"` back unescaped. It used to drop reflected XSS as the target's noise. The run summary and MCP say how many rows it dropped and kept, and the Fuzzer's closing notice how many it hid (#2318).
+- `gori run fuzz`, the Fuzzer's closing notice and MCP `fuzz_status` / `fuzz_results` name the slowest row when it is far slower than the rest of the run, including a send that timed out (#2318).
+- Grouping fuzz results by shape keeps identical responses together when a payload such as `admin` is also a word of the page. That row used to head the rarest-first list (#2318).
+- A query with a lowercase `or`, `and` or `not` that finds nothing says the word was searched as text. `gori run probe show ID` shows one Probe finding, and `gori run probe 4` points there instead of searching for "4" (#2318).
 - `X-Amz-Security-Token` is redacted like `Authorization`, and is not sent when a redirect leads to another origin.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
 - An intercept edit that HTTP/2 or HTTP/3 cannot carry, such as a header line with no `:`, is refused and the message stays held. gori used to report it as forwarded and send the original.

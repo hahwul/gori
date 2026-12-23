@@ -77,7 +77,7 @@ gori run <subcommand> [verb] [options]
 | `cache-deception [<flow-id>…]` | Check flows for web cache deception: prime authenticated, re-request anonymously, then compare with a cache-busted anonymous control |
 | `cache-poisoning [<flow-id>…]` | Check flows for web cache poisoning through the unkeyed headers and query params you name |
 | `probe [QL]` | Passive security scan (no requests) |
-| `probe issues` · `dismiss` · `promote` · `delete` | Triage persisted Probe findings |
+| `probe issues` · `show` · `dismiss` · `promote` · `delete` | Triage persisted Probe findings |
 | `probe rules` · `mode` | List / arm scan rules; get or set the scan mode |
 | `discover` | Spider and brute-force endpoints into the Sitemap |
 | `wordlist` (`list`) · `show` · `save` · `rename` · `delete` | The global wordlist catalog: named lists any `--wordlist` / `-w` takes by name (`delete` needs `--yes`) |
@@ -390,7 +390,7 @@ A HAR gori writes imports back into gori as the same flow (`gori run import --ha
 
 ### run compare
 
-Line diff of two flows, matching the [Comparer tab](/guide/scanning/).
+Line diff of two flows, the headless side of the [Comparer tab](/guide/scanning/).
 
 ```bash
 gori run compare 41 42 --pane response --changes-only
@@ -401,12 +401,24 @@ gori run compare 41 42 --pane response --changes-only
 | `--pane=PANE` | What to diff: `request` or `response` (default) |
 | `--changes-only` | Print only added / removed lines, omitting unchanged context |
 | `--context=N` | Collapse unchanged runs to `@@ N unchanged lines @@` markers, keeping N lines around each change (mutually exclusive with `--changes-only`). Without the flag nothing is folded; `--context=` alone keeps 3, and a value past the diff's length folds nothing |
+| `--raw-lines` | Compare JSON bodies line by line as they are, without the re-indent described below |
 | `--format=FMT` | `text` (default) or `json` |
 | `--redact [PROFILE]`, `--no-redact`, `--redact-preview` | As on [`show`](#run-show): diff the sanitized bodies. The line count and verdict still describe the captured bytes |
 
 Both sides' `status · size · time` and the A→B delta print above the diff, so a status flip or a size shift is visible before the first line is read. `--format=json` carries the same under `meta`, and a collapsed run becomes `{"kind":"fold","hidden":N}`.
 
 `--changes-only` drops positions, so a 400-line body with one edit comes back as two lines. `--context` keeps the change in place and states how much it skipped.
+
+**One-line JSON bodies are re-indented before the diff**, so one changed field is one changed line and not the whole body:
+
+```text
+   "id": 7,
+-  "role": "user",
++  "role": "admin",
+   "active": true
+```
+
+It applies when both bodies are JSON objects or arrays and at least one of them sits on a single line. Only whitespace between tokens changes: duplicate keys, key order, `1` against `1.0` and escape spellings still show. A line on STDERR says it was done, and `--format=json` adds `json_layout` (`reindented`) with `json_layout_note`. The bodies keep their own lines in two more cases, which the same note names: they differ only in whitespace (`whitespace_only`), or the re-indented change would pass the 1500-line limit of a diff (`too_long`). A body too large (4 MiB re-indented) or too deeply nested is compared as it is. `--raw-lines` turns the re-indent off. The Comparer tab and the Repeater's diff do the same, without the switch.
 
 ### run diff
 
@@ -516,7 +528,8 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--apply-rules` | Run the project's enabled Match & Replace rules (request side) over the request first, as the live proxy would. Off by default: a direct send is byte-exact |
 | `--keep-request-line` | Send the stored request line as-is; do not rewrite an absolute-form line (`GET http://h/p`) to origin-form |
 | `--grpc-field=PATH=VALUE` | gRPC: set or add a field on the flow's unary message for this send, or remove one with `-PATH`, before `-H` applies (repeatable; the spec `repeater send --grpc-field` takes) |
-| `--diff` | Diff against the original response |
+| `--diff` | Diff against the original response. One-line JSON bodies are re-indented first, as in [`compare`](#run-compare) |
+| `--raw-lines` | With `--diff`: compare JSON bodies line by line as they are |
 | `--allow-unscoped` | Send outside the project scope. Sandbox mode still refuses each send; an exclude rule stops a hand-authored send only with the Sandbox on, as on the proxy |
 | `--headers-only` | Print the status line and headers only; the body is replaced by one line naming its size |
 | `--max-body=BYTES` | Print at most BYTES of the decoded response body, then a marker naming the full size |
@@ -604,7 +617,8 @@ gori run repeater send 5 --message '{"op":"subscribe"}' --idle-ms 5000
 
 | Option | Description |
 | -------- | ------------- |
-| `--diff` | Diff against the session's last stored response |
+| `--diff` | Diff against the session's last stored response. One-line JSON bodies are re-indented first, as in [`compare`](#run-compare) |
+| `--raw-lines` | With `--diff`: compare JSON bodies line by line as they are |
 | `--verbatim` | Send the stored bytes unchanged: no token expansion (project env vars, session bindings **and** generators; a `$ENV.KEY`, `$BIND.NAME` or `$GEN.UUID` stays literal on the wire), no bare-LF promotion, no `Content-Length` resync, no HTTP/2→1.1 version fix, no h2 field-name lowercasing. Nothing interprets the sigil grammar, so the `$$ENV.KEY` escape is not consumed either. Write `$ENV.KEY`. A stored `§…§` marker also goes out as literal bytes instead of being refused. The active `--slot`'s header overlay still applies. Pass no `--slot` to send the stored headers |
 | `--reframe-grpc` | HTTP/2 only: recompute the gRPC 5-byte length prefix over the body actually being sent, for a unary message an edit changed the length of. Off by default, so a prefix that disagrees with its payload (a standard parser test) ships as written |
 | `--grpc-field=PATH=VALUE` | gRPC: set or add a field on the session's unary message for this send (repeatable, applied in order). `PATH` is declared names when a `.proto` resolves the rpc (`role=ROLE_ADMIN`, `profile.age=30`) or field numbers (`4.1=30`); an undeclared field the message lacks names its type (`7:varint=1`; `varint`, `i32`, `i64`, `string`, `bytes` as hex, or a `.proto` scalar). `-PATH` alone removes every occurrence of the field (`-profile.role`, `-7`) and refuses one the message lacks. A compressed message is re-compressed and the length prefix recomputed |
@@ -744,7 +758,7 @@ Sources: `--flow=ID`, `--repeater=ID`, `--request=FILE`, or stdin. Positions: `�
 | Race | `--race=N` dials N connections, holds each request one byte short, and releases them together (last-byte sync). A race group is N copies of one request, so `--mode` and every payload/position flag are bypassed. `--race-warmup=FILE` first sends and reads this raw request on each connection before it holds the race request |
 | Framing | `--verbatim` sends the template as written: no token expansion (`$ENV.KEY`, `$BIND.NAME`, `$GEN.*`), no bare-LF promotion, no client hints, no HTTP/2 or HTTP/3 field-name lowercasing (a strict origin resets a stream with an uppercase name), and its `Content-Length` untouched, with no resync after payload substitution and none added to a body that declares none (for CL / CL-TE desync payloads; a body left with no `Content-Length` and no chunked `Transfer-Encoding` is warned about, because an origin reads it as zero-length). `--no-update-content-length` is the `Content-Length` half alone, with tokens still expanded. `--reframe-grpc` recomputes the gRPC 5-byte length prefix after each payload is spliced into a unary message (off by default: a stale prefix is reported, not repaired) |
 | WebSocket | A template declaring an `Upgrade: websocket` handshake is swept as a framed exchange. Each payload is one full RFC 6455 session. `--message=TEXT` / `--message-frame=SPEC` author the outbound frames (repeatable, in order; `SPEC` is the `gori run repeater send` grammar: `opcode=`, `fin=`, `rsv=`, `mask=`, `mask_key=`, `len=`, and one of `hex=`\|`b64=`\|`text=`) and replace the frames a `--flow`/`--repeater` seed carried. Mark `§…§` positions in the frames; the handshake is a position space too, and both sweep in one run. `--idle-ms=N` per-session silence timeout (100-60000, default 3000), `--ws-keep-key` sends the template's own `Sec-WebSocket-Key`. `--ws-deflate` offers independent-message compression and matches decoded replies, leaving explicit frame shapes verbatim. `--ws-http-only` sweeps the handshake as an ordinary request instead. Rows carry `ws_close_code` and `ws_frames_in`, because a successful upgrade is `101` on every row. `--race`, `--http2` and `--record-history` are refused on the framed path (all three work under `--ws-http-only`, which is an ordinary HTTP sweep and does record). `--http3` is refused on the framed path too: gori has no WebSocket-over-HTTP/3 client. `--follow-redirects`, `--timeout` and `--ac` are inert and reported once. A WebSocket seed with no outbound frames is swept as plain HTTP |
-| Matchers | `--mc`/`--fc` status, `--mg`/`--fg` gRPC status from the `grpc-status` trailer, HTTP/2 or grpc-web's in-body trailer frame (`7`, `>0`, `1-16`), `--ms`/`--fs` size, `--mw`/`--fw` words, `--ml`/`--fl` lines, `--mt`/`--ft` round-trip time in **ms** (`--mt '>=5000'`, the dimension a time-based blind payload moves. A send that times out counts as a match on it), `--mr`/`--fr` body regex, `--mh`/`--fh` a case-insensitive substring of the response HEAD (`--mh 'x-powered-by: php'`; the body regex never sees a header), `--extract=REGEX`, `--extractor=SPEC` a named value per row (repeatable, at most 8; `[LABEL=]kind:selector` as `history --column` takes, response side only, printed `LABEL=⟦value⟧` and as `extracts` in JSON), `--ac` auto-calibrate |
+| Matchers | `--mc`/`--fc` status, `--mg`/`--fg` gRPC status from the `grpc-status` trailer, HTTP/2 or grpc-web's in-body trailer frame (`7`, `>0`, `1-16`), `--ms`/`--fs` size, `--mw`/`--fw` words, `--ml`/`--fl` lines, `--mt`/`--ft` round-trip time in **ms** (`--mt '>=5000'`, the dimension a time-based blind payload moves. A send that times out counts as a match on it), `--mr`/`--fr` body regex, `--mh`/`--fh` a case-insensitive substring of the response HEAD (`--mh 'x-powered-by: php'`; the body regex never sees a header), `--extract=REGEX`, `--extractor=SPEC` a named value per row (repeatable, at most 8; `[LABEL=]kind:selector` as `history --column` takes, response side only, printed `LABEL=⟦value⟧` and as `extracts` in JSON), `--ac` auto-calibrate (a payload's `<` or `"` echoed unescaped in an HTML, XML or SVG response is kept; the summary counts the rows dropped and kept) |
 | Stop | `--stop-after-matches=N` ends the run once the matchers have hit N times (`1` = first hit). `--stop-on=DIM:SPEC` (repeatable) ends it when a separate condition holds. `DIM` is `status`\|`grpc`\|`size`\|`words`\|`lines`\|`time`\|`header`\|`regex`, and `!DIM` negates it (`--stop-on '!regex:Invalid password'` stops when the body no longer carries it). Either way the run ends with the terminal status `condition_met` (not `stopped`), and the CLI exits `0`. In-flight requests finish, as on `^C`. The done line names the result that tripped it, and `fuzz save` records it: `fuzz list` shows `stop:#N`, `fuzz show` says `stopped on result N`, and their JSON carries `stop_index` (null when not recorded). Not usable with `--race` |
 | Keep | `--keep=all` (default) \| `interesting`: for `fuzz save`, which result rows the archive stores. `interesting` keeps the matched rows plus the ones carrying an observed fact (an error, a re-send, a truncated capture, the stop row). The run's `sent`/`matched`/`errors` counts stay whole-run and each row keeps its real payload index; `fuzz list`/`show` say `keep:interesting` and how many of how many were kept |
 | Session bindings | `--bind-from=FLOW-ID` replays that captured flow first so its response fills the project's `$BIND.NAME` bindings for the rest of the run |
@@ -763,6 +777,8 @@ gori run fuzz save --request request.txt --target https://api.example.com --proj
 ```
 
 `fuzz save` answers with the saved run: under `--format jsonl` its last line is `{"run_id":N,"save_status":"done","saved_results":K}` (with `save_error` when the save failed), and under `--format json` the result array sits in an object beside those fields, `{"results":[…],"run_id":N,…}`. Plain `fuzz` output is unchanged.
+
+The summary on STDERR also says what `--ac` dropped and kept, and names the slowest row when it took at least a second longer than the run's median and five times as long: `slowest: #12 25.0s (median 40.0ms), payload …`. `fuzz save` adds the same facts to its JSON answer, only when there is something to say: `calibrated_out`, `raw_echoes_kept`, `calibration_note` and `slowest` (`index`, `duration_us`, `median_us`, `timed_out`, `payloads`).
 
 A file/stdin save needs `--project`, `--db` or `GORI_PROJECT`. It does not fall back to the most recent project. `--record-history` is independent of the save and controls only History flows.
 
@@ -984,6 +1000,7 @@ A bare `probe` scans and prints. `--persist` also writes what it found into the 
 
 ```bash
 gori run probe issues --severity high            # the triage list, with the ids the verbs below take
+gori run probe show 12                           # one finding: URLs, evidence, fix and the flows behind it
 gori run probe promote 12                        # confirm one into Issues
 gori run probe dismiss --code missing_hsts       # mute in bulk by finding code or --host
 gori run probe delete --all --yes
@@ -996,6 +1013,7 @@ gori run probe mode passive                      # off | passive | active | aggr
 | Verb | Options |
 | ------ | --------- |
 | `issues` | `-a`/`--all` (include dismissed / confirmed / resolved), `--severity`, `--category`, `--host` |
+| `show <id>` | One finding with every URL it was seen at, its evidence, how to fix it, and the flow that proved it. `probe 12` on its own is refused with a pointer here; `-q 12` scans flows containing the text |
 | `dismiss <id>` | With an id, toggles that finding dismissed ⇄ open; `--code=CODE` / `--host=HOST` dismiss every open finding sharing it. The code is the finding's (the `probe issues` column, such as `missing_hsts`), not its rule id, and must match exactly. A dismiss the project could not write exits `1` and leaves the finding unchanged |
 | `promote <id>` | Promote a finding to a human-confirmed Issue. `--format json` (`--json`) prints `{"id","promoted","issue_id"}`, or `{"id","promoted":false,"reason"}` when it was already promoted, the same object as MCP `probe_promote` |
 | `delete <id>` (`rm`) | Or `--all --yes` |

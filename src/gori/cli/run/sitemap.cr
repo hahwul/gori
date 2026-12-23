@@ -385,7 +385,7 @@ module Gori
           puts CLI::Output.sitemap_json(hosts)
         elsif hosts.empty?
           STDERR.puts "no endpoints (capture some traffic, or relax --in-scope / --hide-static#{untested ? " / --untested" : ""} / the query)"
-          if hint = query.try { |q| QL.missing_colon_hint(q) }
+          if hint = query.try { |q| QL.searched_as_text_hint(q) }
             STDERR.puts "gori run sitemap: #{hint}"
           end
         elsif format == :paths

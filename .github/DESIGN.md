@@ -7313,3 +7313,80 @@ application through the shared spec helper. Both modules use the same
 entry point and the smaller spec helpers load that definition directly.
 The helpers share the test home and syntax defaults so a mixed run initializes
 them once.
+
+### 2026-12-23 — A `flow_id` send takes the edits the call names
+
+#906 refused every request argument beside a stored source, because the stored
+request used to go out and the arguments were only reported as ignored. The
+refusal also stopped the most common agent test, "this request with bob's
+cookie", which `gori run repeater <flow-id> -H` always did. MCP
+`send_request{flow_id}` now merges `method`, `path`, `headers`,
+`remove_headers` and `body` through the merge the CLI uses
+(`Repeater::RequestEdit`), so what goes out is what the call describes. The
+capture's own tokens stay literal and only the caller's expand.
+
+`url` stays refused. It can name another origin, and the capture's cookies would
+go there. `repeater_id` stays refused too: a session has `update_repeater`.
+
+### 2026-12-23 — A diff of one-line JSON is laid out first, by whitespace only
+
+A line diff of two minified bodies showed the whole body removed and added, so
+the one changed field had to be found by eye. `Repeater::MessageDiff` re-indents
+both bodies when both are JSON and at least one is on a single line. It uses
+`RawJson.reindent` and never a parse and pretty-print: duplicate keys, key order,
+number and escape spelling are what the comparison is for (P7).
+
+The layout may not hide anything. A pair that differs only in whitespace goes
+back to its raw lines. So does one whose changed part passes the line cap where
+the raw lines fit. Every surface says which happened (`json_layout`), and
+`--raw-lines` / `raw_lines` turns it off. Redaction runs before the re-indent, on
+the body its rules were written for, and the count and the verdict still come
+from the captured bytes.
+
+### 2026-12-23 — Auto-calibration keeps a raw markup echo
+
+`--ac` masks the payload's echo so its own words are not an anomaly, which made a
+page that reflects `<script>` unescaped equal to one that reflects a nonce. A row
+it is about to drop now stays when a payload holding `<` or `"` comes back byte
+for byte in a response a browser parses as markup. A payload the row's own
+calibration pages already hold, or one under three bytes, is no evidence. A lone
+`'` and an echo in JSON or plain text stay noise. The run says how many rows went
+and how many stayed, counting only rows its other rules had accepted.
+
+### 2026-12-23 — A shape is one response or one echo, never both
+
+Masking a payload also masks the page's own copy of the word, so `admin` got a
+shape of its own on a page that echoes nothing. A row now joins the rows whose
+response was the same unmasked (`Shape::Ids`). Passing ids along both relations
+would merge different answers: "Welcome admin" for `admin` is the same response
+as for `foo` and the same echo as "Welcome guest" for `guest`. So a cluster keeps
+to one relation. The cost is that an id can depend on arrival order, so it names
+a cluster within its run only.
+
+### 2026-12-23 — The slowest row is a fact, not a finding
+
+One 25 s answer among 40 ms ones was on a line nobody reads. `Fuzz::Timing` names
+the slowest row when it is a second and five times over the run's median, from a
+fixed histogram, so a long run keeps nothing per row. A timed-out send counts; a
+refused one does not. The line gives numbers and the payload and no verdict,
+since a slow hop looks the same.
+
+### 2026-12-23 — Help search ends with the actions it did not explain
+
+Help's sheet is written by hand and holds the keys worth learning, so a search
+for an action outside it said "no matching entries" for something gori does. A
+word search now ends with an ACTIONS section built from the registry: keys,
+title, tab. The sheet at rest is unchanged. An action is matched on its title and
+keywords only, since its keys or tab name would put most of a tab under any short
+word. A search for a key or a section name lists none, and an action a shown row
+already names is left out.
+
+### 2026-12-23 — Encoding a selection is a palette action
+
+Encode selection is on the Repeater and the Fuzzer as `menu: :palette` verbs, not
+in `Scope::Editor`, whose verbs the palette does not list. `ReadEdit` replays
+keystrokes, and a paste has no CR, so this one edits the buffer itself
+(`SelectionEdit`): it encodes the bytes the selection is sent as, a CRLF as two
+and an escaped `§§` as one `§`, and writes one undo step. It replaces only when
+the selection is still what the picker was opened on. Both it and Insert marker
+refuse a selection that takes part of a marker, and never repair one.

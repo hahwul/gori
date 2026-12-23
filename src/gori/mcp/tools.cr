@@ -73,6 +73,7 @@ require "./tools/color_rules"
 require "./tools/saved_views"
 require "./tools/scope"
 require "./tools/send"
+require "./tools/send_flow_edits"
 require "./tools/sequence"
 require "./tools/sitemap"
 require "./tools/js_refs"
@@ -1230,6 +1231,11 @@ module Gori
         property limited = 0_i64
         # Rate-limited answers the run waited out and re-sent (`Fuzz::Progress#backed_off`).
         property backed_off = 0_i64
+        # What auto-calibration dropped and kept, and the run's slowest row when it stands out
+        # (`Fuzz::Progress#calibrated_out`, `#raw_echoes`, `#slowest`).
+        property calibrated_out = 0_i64
+        property raw_echoes = 0_i64
+        property slowest : Fuzz::SlowRow? = nil
         # Refused before the socket — see `Fuzz::Backend#blocked`. Tracked separately from
         # `errors` because a caller cannot act on a number that mixes "the target timed out"
         # with "gori never sent this".

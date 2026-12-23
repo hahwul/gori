@@ -7,8 +7,8 @@ module Gori::CLI::Run
     end
   end
 
-  def self.fuzz_save_trailer_for_spec(persist : Fuzz::Persistence, status : String) : String
-    fuzz_save_trailer(persist, status)
+  def self.fuzz_save_trailer_for_spec(persist : Fuzz::Persistence, status : String, p : Fuzz::Progress? = nil) : String
+    fuzz_save_trailer(persist, status, p)
   end
 
   def self.fuzz_saved_mode_for_spec(mode : Fuzz::Mode, requested : Int32?, effective : Int32?) : String
@@ -104,6 +104,24 @@ describe "gori run fuzz saved runs" do
     p = Gori::Fuzz::Progress.new(2_i64, 5_i64, 0_i64, 0_i64, requests: 3_i64)
     Gori::Fuzz.terminal_status(p, true, 3_i64).should eq("stopped")
     Gori::Fuzz.terminal_status(p, false, 3_i64, true).should eq("error")
+  end
+
+  it "puts what the run's notes say in the fuzz save trailer, and nothing for a run without them" do
+    with_store do |store|
+      persist = Gori::Fuzz::Persistence.new(store,
+        Gori::Fuzz::SavedRunMeta.new(nil, "http://h.test", "sniper", 1_i64, surface: "cli"))
+      persist.finish(9_i64, 1_i64, 0_i64, "done").should be_true
+      quiet = Gori::Fuzz::Progress.new(9_i64, 9_i64, 1_i64, 0_i64)
+      doc = JSON.parse(Gori::CLI::Run.fuzz_save_trailer_for_spec(persist, "done", quiet))
+      doc.as_h.keys.should eq(["run_id", "save_status", "saved_results"])
+
+      slow = Gori::Fuzz::SlowRow.new(3_i64, ["a\xff"], 9_000_000_i64, 40_000_i64, true)
+      loud = Gori::Fuzz::Progress.new(9_i64, 9_i64, 1_i64, 0_i64, calibrated_out: 8_i64, raw_echoes: 1_i64, slowest: slow)
+      doc = JSON.parse(Gori::CLI::Run.fuzz_save_trailer_for_spec(persist, "done", loud))
+      {doc["calibrated_out"], doc["raw_echoes_kept"]}.should eq({8, 1})
+      doc["calibration_note"].as_s.should contain("dropped 8 rows")
+      doc["slowest"].should eq(JSON.parse(%({"index":3,"duration_us":9000000,"median_us":40000,"timed_out":true,"payloads":["a\uFFFD"]})))
+    end
   end
 
   # #1682: the run id went to stderr only, so a script had to scrape it.

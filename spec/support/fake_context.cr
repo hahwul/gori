@@ -473,6 +473,10 @@ class FakeExecContext < Gori::Verb::ExecContext
     rec(:editor_delete_selection)
   end
 
+  def editor_encode_selection : Nil
+    rec(:editor_encode_selection)
+  end
+
   def editor_paste : Nil
     rec(:editor_paste)
   end

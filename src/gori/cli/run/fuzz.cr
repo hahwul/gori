@@ -256,7 +256,7 @@ module Gori
           # its $BIND.NAME. The candidate must name the binding (a draft template or the active
           # slot's header) — the plan says so when it cannot carry one.
           request_macro_flags(p, macro_flags, "candidate")
-          p.on("--ac", "Auto-calibrate: sample the target's noise and drop matching responses") { auto_cal = true }
+          p.on("--ac", "Auto-calibrate: sample the target's noise and drop matching responses (an unescaped echo of a payload's markup stays)") { auto_cal = true }
           format_flag(p, [:text, :json, :jsonl], "Output: text (default) | json | jsonl") { |f| format = f }
           p.on("--force", "Run even when the request count is huge or unknown") { force = true; run_only_flag = "--force" if prepare }
           p.on("--bind-from=FLOW-ID", "Replay this captured flow FIRST so its response fills session bindings ($BIND.NAME; bare syntax: $NAME)") { |v| bind_from = parse_flow_id(v, "gori run fuzz"); run_only_flag = "--bind-from" if prepare }
@@ -1145,7 +1145,7 @@ module Gori
               end
             end
           ensure
-            json_stream.try(&.close(saved.try { |s| ",#{fuzz_save_trailer(s, save_status).lchop('{')}" } || ""))
+            json_stream.try(&.close(saved.try { |s| ",#{fuzz_save_trailer(s, save_status, last_progress).lchop('{')}" } || ""))
           end
         end
         if persist = saved
@@ -1155,7 +1155,7 @@ module Gori
             kept = persist.keep.interesting? && (p = last_progress) && p.sent > persist.written ? " (kept #{persist.written} of #{p.sent}, keep: interesting)" : ""
             STDERR.puts "saved fuzz run ##{persist.run_id} · #{Gori.plural(persist.written, "result")}#{kept}"
           end
-          puts fuzz_save_trailer(persist, save_status) if format == :jsonl
+          puts fuzz_save_trailer(persist, save_status, last_progress) if format == :jsonl
         end
         # STDERR so STDOUT stays the result rows/JSON alone. `get_flow <id>` (History) reads the
         # recorded flows; `record_history: matched` pairs the flow set with the shown rows.
@@ -1353,6 +1353,8 @@ module Gori
         hits = judged ? " · #{p.matched} matched" : ""
         STDERR.puts "done · #{p.sent} sent#{extra}#{hits} · #{emitted} shown · #{p.errors} errors#{ending}"
         Fuzz.limited_note(p.limited, p.backed_off).try { |n| STDERR.puts "gori run fuzz: note: #{n}" }
+        Fuzz.calibration_note(p.calibrated_out, p.raw_echoes).try { |n| STDERR.puts "gori run fuzz: note: #{n}" }
+        p.slowest.try { |s| STDERR.puts fuzz_slowest_line(s) }
         warn_fuzz_budget(p, max_requests)
         warn_fuzz_grpc_framing(p, reframe_grpc)
         warn_fuzz_ws_notes(p)
@@ -1369,15 +1371,30 @@ module Gori
         print_pool_connections(pool)
       end
 
+      SLOWEST_PAYLOAD_MAX = 80
+
+      # The row whose time stands far out from the run's (`Fuzz::Timing`), which one line among
+      # thousands does not show. A payload can be the reason or not, so it is only named.
+      def self.fuzz_slowest_line(s : Fuzz::SlowRow) : String
+        took = "#{s.timed_out ? "timed out after " : ""}#{CLI::Output.human_us(s.duration_us)}"
+        payload = s.payloads.join(", ")
+        payload = "#{payload[0, SLOWEST_PAYLOAD_MAX]}…" if payload.size > SLOWEST_PAYLOAD_MAX
+        "slowest: ##{s.index} #{took} (median #{CLI::Output.human_us(s.median_us)})" \
+        "#{payload.empty? ? "" : ", payload #{CLI::Output.term_line(payload)}"}"
+      end
+
       # `fuzz save`'s machine answer (#1682): the last jsonl line, or the `--json` envelope's
       # fields beside `results`. The names are MCP `fuzz_start{save_results}`'s.
-      private def self.fuzz_save_trailer(persist : Fuzz::Persistence, status : String) : String
+      # `p` adds what the run's own notes say on STDERR (`Fuzz.emit_run_facts`).
+      private def self.fuzz_save_trailer(persist : Fuzz::Persistence, status : String,
+                                         p : Fuzz::Progress? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "run_id", persist.run_id if persist.run_id > 0
             j.field "save_status", persist.failed? ? "save_failed" : status
             j.field "saved_results", persist.written
             j.field "save_error", MCP::Serialize.text(persist.error) if persist.error
+            Fuzz.emit_run_facts(j, p.calibrated_out, p.raw_echoes, p.slowest, ->(t : String) { t.scrub }) if p
           end
         end
       end

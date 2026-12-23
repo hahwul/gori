@@ -553,6 +553,13 @@ module Gori
       # without describing a different request, which is the line this constant draws.)
       SEND_SHAPING_ARGS = %w[url method headers body body_base64 raw raw_base64 h2_fields]
 
+      # The shaping arguments that EDIT the request a `flow_id` names, for this send only, as
+      # `gori run repeater <flow-id> -X/--path/-H/--rm-header/-d` does (`send_flow_edits.cr`).
+      # `path` and `remove_headers` mean nothing without a flow, so they are refused beside any
+      # other source. `url` is NOT an edit: it can name another origin, and the capture's own
+      # cookies and tokens would go there.
+      SEND_FLOW_EDIT_ARGS = %w[method path headers remove_headers body body_base64]
+
       # The refusal for a `send_request` whose arguments describe more than one request, or nil
       # when they describe exactly one. Returned before anything is read, built, recorded or
       # dialled.
@@ -563,6 +570,9 @@ module Gori
       # REPLACE — a saved POST it meant to re-aim at a harmless path with a harmless body — the
       # stored request executes for real a second time, and the explanation arrives after the
       # side effect (#906). A warning cannot un-create the resource it describes.
+      #
+      # A `flow_id` with only `SEND_FLOW_EDIT_ARGS` beside it is not a conflict: those are merged
+      # into the capture, so what goes out is what the call describes.
       #
       # So it is a refusal, which costs the caller one round-trip and zero requests, and it is
       # the rule every neighbouring pair already follows: `flow_id` + `repeater_id` here,
@@ -575,12 +585,18 @@ module Gori
       # traffic.
       private def send_source_conflict(h) : Result?
         sources = SEND_SOURCE_ARGS.select { |f| present?(h, f) }
+        if sources != %w[flow_id] && (stray = %w[path remove_headers].find { |f| describes?(h, f) })
+          return err("'#{stray}' edits the request a flow_id names, and this call names #{sources.empty? ? "no flow" : sources.join(" + ")}. " \
+                     "NOTHING was sent. #{sources.empty? ? "Put the path in url, and leave out headers you do not want." : "Edit a saved session with update_repeater."}",
+            "INVALID_ARGUMENT", field: stray)
+        end
         return nil if sources.empty?
         # `describes?` and not `present?` — see its own comment. An `url: ""` from a client
         # that fills every declared property names no request, and refusing it would make this
         # gate fire on a call that means exactly one thing.
         shaping = SEND_SHAPING_ARGS.select { |f| describes?(h, f) }
         return nil if sources.size == 1 && shaping.empty?
+        return nil if sources == %w[flow_id] && (shaping - SEND_FLOW_EDIT_ARGS).empty?
         err(send_conflict_message(sources, shaping), "INVALID_ARGUMENT",
           # The SOURCE, never one of the overrides, and this is the one field on the refusal
           # with a safety argument behind it. `field` is what a client rendering a single
@@ -614,17 +630,18 @@ module Gori
             "Drop #{sources.join(" and ")} and pass url + h2_fields to send the field-native request."
           elsif shaping.empty?
             "Pass whichever one you meant."
+          elsif sources == %w[flow_id]
+            "To send the stored request with changes, keep flow_id and pass only #{SEND_FLOW_EDIT_ARGS.join("/")} " \
+            "(path, not url: a flow goes to its own origin). To send a different request, drop flow_id and " \
+            "describe it with url/method/headers/body or raw; get_flow returns the stored bytes to start from " \
+            "(include_sensitive:true, and follow `request_read_more` if it is capped)."
           else
             "Either drop #{shaping.join(", ")} to send #{sources.first} as stored, or drop " \
             "#{sources.join(" and ")} and describe the request yourself with url/method/headers/body. " \
-            "#{sources.first == "flow_id" ? "get_flow" : "get_repeater_context"} returns the stored " \
+            "#{sources.includes?("flow_id") ? "get_flow" : "get_repeater_context"} returns the stored " \
             "bytes to start from — pass include_sensitive:true and follow `request_read_more` if it " \
             "is capped, or you will rebuild a redacted or truncated copy of them."
           end
-        # A flow resent with other headers is usually an authz test, which has its own tool.
-        if sources.includes?("flow_id") && shaping.includes?("headers")
-          remedy += " To replay a stored flow under other identities (auth headers), use authorize_start."
-        end
         "this call names #{named}. NOTHING was sent. #{remedy}"
       end
 
@@ -995,8 +1012,9 @@ module Gori
                                         tls_preset : String? = nil, http3 : Bool = false) : {Int64?, Bool}
         return {nil, false} unless save
         # Preserve the original source flow for a flow repeater; otherwise link
-        # the Repeater tab to the newly recorded History evidence.
-        flow_id = int(h, "flow_id") || recorded_flow_id
+        # the Repeater tab to the newly recorded History evidence. An EDITED flow links to the
+        # recorded one: the source no longer holds these bytes (`DraftMarkers.evidence?`).
+        flow_id = (flow_edits(h).empty? ? int(h, "flow_id") : nil) || recorded_flow_id
         # These projections are shared with the CLI save path so both create a replayable row
         # and keep the original dial target and request bytes intact.
         # Prefer the Plan's expanded SNI (what this send actually used); the fallback retains
@@ -1609,7 +1627,7 @@ module Gori
         end
         {Repeater::Plan.build(opts, ob), rewrote}
       rescue ex : Repeater::PlanError
-        send_plan_error(ex, ex.reason.transform? ? transform_field(h) : "url")
+        send_plan_error(ex, ex.reason.transform? ? transform_field(h) : flow_edits(h).first? || "url")
       end
 
       # `change_method` / `body_as` → the transform `Plan.build` applies (`Repeater::Transform`),
@@ -1821,6 +1839,7 @@ module Gori
           # it an agent had no route to the probe at all: the rewrite was silent and there was
           # no argument to prevent it.
           flow = Repeater::FlowRequest.build(detail, rewrite_absolute_form: !keep_request_line)
+          edits = edited_flow_request(h, id, flow.bytes, verbatim)
           flow_h2, flow_h3 = transport_arg(h, flow.http2, flow.http3)
           # Default to how the flow was captured, but honor an EXPLICIT http2/http3 either way —
           # `transport_arg` returns the flow's version only when the args are absent, so
@@ -1862,7 +1881,7 @@ module Gori
           # `verbatim` is left to promise here, and only on h2, where `H2Engine` otherwise
           # lowercases every name. Wiring it means the argument is never accepted and dropped
           # on either stored-source path (#906); it cannot loosen an h1 replay.
-          {Repeater::PlanOptions.new([flow.bytes], default_target: flow.target,
+          {Repeater::PlanOptions.new([edits.bytes], default_target: flow.target,
             # `expand_bindings: !verbatim` beside `evidence: true`, not instead of it. Today
             # `evidence` alone already makes `resolve_bindings?` false, so this changes nothing
             # — which is exactly why it is here. This branch was the one of the four carrying
@@ -1871,6 +1890,9 @@ module Gori
             # CLI flow path already merges operator `-H` overrides into a replay), `verbatim`
             # silently stops reaching the send seam again, on this branch alone.
             expand_request: false, evidence: true, expand_bindings: !verbatim,
+            # With no edits, nil and false: the blanket rule above. With them, the capture's own
+            # token names stay literal and one the caller typed resolves (`gori run repeater`).
+            evidence_literals: edits.literals, resync_cl_after_expansion: edits.resync_cl,
             preserve_field_case: verbatim,
             auto_content_length: false, reframe_grpc: reframe_grpc,
             http2: flow_h2, http3: flow_h3, sni: send_sni(h, flow.sni), verify: verify,
@@ -2013,45 +2035,47 @@ module Gori
 
         tool j, "send_request",
           "Send an HTTP request and return the response. ACTIVE: a real outbound request. " \
-          "Source: `flow_id` (byte-exact resend), `repeater_id` (HTTP repeater; send_websocket " \
+          "Source: `flow_id` (byte-exact resend; method/path/headers/remove_headers/body* change only " \
+          "that part of it), `repeater_id` (HTTP repeater; send_websocket " \
           "for WS), `url` + method/headers/body (Host, Content-Length added if omitted), or " \
-          "`raw`. A stored source plus url/method/headers/body*/raw*/h2_fields or the other " \
-          "source is REFUSED (INVALID_ARGUMENT, `details.conflicting_fields`), nothing sent; to edit, read it " \
-          "(get_flow/get_repeater_context) and send via url/raw. `effective_request` is what " \
+          "`raw`. Two sources, or repeater_id plus request fields, are " \
+          "REFUSED (INVALID_ARGUMENT, `details.conflicting_fields`), nothing sent. `effective_request` is what " \
           "went out. On failure check `retryable` (REQUEST_TRUNCATED still carries the response). " \
           "By default the inline response body is capped at #{AUTO_BODY_BYTES} bytes when recorded " \
           "or saved, otherwise #{Serialize::MAX_TEXT} bytes. `max_body_bytes` is clamped to #{Serialize::MAX_TEXT}." do |s|
           s.field "flow_id", intprop("captured flow ID")
-          s.field "keep_request_line", boolprop("flow_id only (default false). Keep absolute form. Otherwise report `request_line_rewritten:true` on conversion to origin form")
-          s.field "repeater_id", intprop("saved HTTP repeater ID. Non-flow sessions with §…§ markers require verbatim:true")
+          s.field "keep_request_line", boolprop("flow_id only: keep an absolute-form line (default false: origin form, `request_line_rewritten:true`)")
+          s.field "repeater_id", intprop("saved HTTP repeater ID. Draft §…§ markers require verbatim:true")
           s.field "url", strprop("absolute URL; required without flow_id/repeater_id")
-          s.field "method", strprop("HTTP method (default GET)")
+          s.field "method", strprop("HTTP method (default GET, or the flow's)")
+          s.field "path", strprop("flow_id only: replacement path and query")
           s.field "headers", header_map_prop("name-value map or [{\"name\":\"Cookie\",\"value\":\"a=1\"}]")
+          s.field "remove_headers", strarrprop("flow_id only: header names to drop")
           s.field "body", strprop("request body as-is")
-          s.field "body_base64", strprop("binary body, base64; overrides body. No $ENV expansion; $BIND/$GEN resolve unless verbatim:true")
-          s.field "raw", strprop("HTTP/1.1 bytes override method/headers/body. URL supplies scheme, host and port")
+          s.field "body_base64", strprop("binary body, base64; overrides body. No $ENV; $BIND/$GEN resolve unless verbatim:true")
+          s.field "raw", strprop("HTTP/1.1 bytes, replacing method/headers/body. url says where to dial")
           s.field "raw_base64", strprop("base64 raw request for binary headers or body. Implies verbatim")
           s.field "verbatim", boolprop("default false. Keep $ENV/$BIND/$GEN and $$ literal, preserve newlines, Content-Length and case. Session headers and URL expansion still apply")
           s.field "reframe_grpc", boolprop("recompute unary gRPC length prefix (default false)")
           s.field "grpc_fields", strarrprop("gRPC: set/add unary message fields, each \"path=value\": a declared name with a .proto (role=ROLE_ADMIN) or number:type (7:varint=1); \"-path\" removes one. Reframed")
           s.field "h2_fields", h2fieldsprop
-          s.field "http2", boolprop("HTTP/2 (absent: the flow's/session's version)")
+          s.field "http2", boolprop("HTTP/2 (default: the stored version)")
           s.field "http3", boolprop("HTTP/3, https only")
           s.field "timeout_ms", intprop("connect + idle timeout (1-600000 ms); a network error carries error_kind")
           sse_props(s, Repeater::StreamBound::SEND)
-          s.field "sni", strprop("TLS SNI, independent of Host. Overrides saved SNI")
-          s.field "tls_preset", strprop("ClientHello fingerprint for this send: #{Settings::TLS_PRESET_NAMES.join(" | ")}; overrides a repeater's (\"\" drops it). Approximate, NOT byte-exact JA3; https only")
+          s.field "sni", strprop("TLS SNI, independent of Host")
+          s.field "tls_preset", strprop("ClientHello fingerprint: #{Settings::TLS_PRESET_NAMES.join(" | ")}; overrides a repeater's (\"\" drops it). Approximate, not exact JA3; https only")
           s.field "insecure", boolprop("skip upstream TLS verification (default false)")
-          s.field "apply_rules", boolprop("apply enabled request-side Match & Replace rules (default false: byte-exact)")
+          s.field "apply_rules", boolprop("apply enabled request Match & Replace rules (default false)")
           s.field "record_history", boolprop("save exchange to History (default true)")
           s.field "save_as_repeater", boolprop("save exchange as a repeater (default false)")
           s.field "include_sensitive_headers", boolprop("unredact credential response headers (default false)")
           s.field "include_sensitive", boolprop("alias for include_sensitive_headers")
-          s.field "body_mode", enumprop("inline response bytes. Default #{AUTO_BODY_BYTES} if recorded or saved, else #{Serialize::MAX_TEXT}. Follow `more` for get_response_body_chunk", BODY_MODES)
+          s.field "body_mode", enumprop("inline response bytes. Follow `more` for get_response_body_chunk", BODY_MODES)
           s.field "max_body_bytes", intprop("inline byte cap, clamped to #{Serialize::MAX_TEXT}. Nonpositive = default")
-          s.field "allow_unscoped", boolprop("REQUIRED to send outside the project's scope or when none is configured (refused by default)")
+          s.field "allow_unscoped", boolprop("REQUIRED to send out of scope or with no scope configured (refused by default)")
           s.field "change_method", boolprop("GET/HEAD to POST with query as form body, else GET with form body as query. See `transformed`")
-          s.field "body_as", enumprop("convert body and update Content-Type/Length before change_method (after if bodyless). Reject lossy conversions", Repeater::Transform::ENCODING_NAMES.keys)
+          s.field "body_as", enumprop("convert body and Content-Type/Length before change_method (after if bodyless). Lossy is refused", Repeater::Transform::ENCODING_NAMES.keys)
           s.field "follow_redirects", intprop("3xx hops (default 0, max #{Repeater::Redirect::MAX_LIMIT}). Returns last response and `redirects`. Cross-origin drops Cookie/Authorization and requires scope even with allow_unscoped")
           s.field "name", strprop("saved name (save_as_repeater only)")
           s.field "issue_id", intprop("linked issue (save_as_repeater only)")

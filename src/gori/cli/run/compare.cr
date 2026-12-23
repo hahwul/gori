@@ -1,6 +1,7 @@
 # `gori run compare` — diff two flows' request or response (the CLI counterpart of
-# the TUI's Comparer tab). Reuses Repeater::MessageLines (decode/split) and
-# Repeater::Diff (LCS line diff) so the comparison matches the TUI exactly.
+# the TUI's Comparer tab). `Repeater::MessageDiff` builds the lines and the rows. The Comparer
+# builds its own through the same module, so a one-line JSON body is one row per member on both.
+# `--raw-lines` has no counterpart there.
 module Gori
   module CLI
     module Run
@@ -11,6 +12,7 @@ module Gori
         proj = ProjectFlags.new
         pane = :response
         changes_only = false
+        raw_lines = false
         context : Int64? = nil
         format = :text
         positional = [] of String
@@ -33,6 +35,7 @@ module Gori
             in String then abort "gori run compare: #{got}"
             end
           end
+          raw_lines_option(p) { raw_lines = true }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
           redact_options(p, redaction)
           p.unknown_args { |before, after| positional = before + after }
@@ -59,21 +62,13 @@ module Gori
           return
         end
 
-        lines_a = compare_lines(detail_a, pane)
-        lines_b = compare_lines(detail_b, pane)
+        captured, shown = compare_messages({detail_a, detail_b}, reports.empty? ? nil : {shown_a, shown_b}, pane, raw_lines)
         # A body the capture cap already cut is a stored PREFIX, so matching prefixes are not
         # matching bodies — the same rule MCP `compare_flows` applies (`source_truncated`).
         cut_sides = [] of String
         cut_sides << "a" if detail_a.body_truncated?(pane)
         cut_sides << "b" if detail_b.body_truncated?(pane)
-        line_capped = Repeater::Diff.truncated?(lines_a, lines_b)
-        full_diff = Repeater::Diff.lines(lines_a, lines_b)
-        change_count = Repeater::Diff.change_count(full_diff)
-        # The count and the verdict describe the captured bytes; the rows shown are the
-        # sanitized copies' diff, as MCP `compare_flows` does.
-        unless reports.empty?
-          full_diff = Repeater::Diff.lines(compare_lines(shown_a, pane), compare_lines(shown_b, pane))
-        end
+        full_diff = shown.rows
         folded = if changes_only
                    full_diff.reject { |dl| dl.kind == Repeater::DiffKind::Same }.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
                  elsif n = context
@@ -82,7 +77,7 @@ module Gori
                    full_diff.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
                  end
 
-        emit_compare_result(id_a, id_b, pane, folded, change_count, line_capped, cut_sides, format,
+        emit_compare_result(id_a, id_b, pane, folded, captured.change_count, captured.truncated?, cut_sides, format, shown,
           Repeater::ExchangeMeta.of(detail_a.row), Repeater::ExchangeMeta.of(detail_b.row))
         redact_notes(reports, choice, "compare")
       end
@@ -116,17 +111,37 @@ module Gori
         n
       end
 
-      private def self.compare_lines(d : Store::FlowDetail, pane : Symbol) : Array(String)
+      # {the captured pair compared, the comparison whose rows are printed}. The count and the
+      # verdict describe the captured bytes; under a redaction profile the rows are the sanitized
+      # copies' diff, as in MCP `compare_flows`. The copies are redacted BEFORE any re-indent, so
+      # the profile's rules see the body they were written for.
+      private def self.compare_messages(captured : {Store::FlowDetail, Store::FlowDetail},
+                                        redacted : {Store::FlowDetail, Store::FlowDetail}?,
+                                        pane : Symbol, raw : Bool) : {Repeater::MessageDiff::Comparison, Repeater::MessageDiff::Comparison}
+        full = Repeater::MessageDiff.compare(compare_side(captured[0], pane), compare_side(captured[1], pane), raw: raw)
+        return {full, full} unless redacted
+        shown = Repeater::MessageDiff.compare(compare_side(redacted[0], pane), compare_side(redacted[1], pane),
+          raw: raw, expand: full.layout.reindented?)
+        {full, shown.standing_for(full)}
+      end
+
+      private def self.compare_side(d : Store::FlowDetail, pane : Symbol) : Repeater::MessageDiff::Side
         if pane == :request
-          Repeater::MessageLines.of(d.request_head, d.request_body, decode: false)
+          Repeater::MessageDiff::Side.new(d.request_head, d.request_body)
         else
-          Repeater::MessageLines.of(d.response_head, d.response_body, decode: true, error: d.error)
+          Repeater::MessageDiff::Side.decoded(d.response_head, d.response_body, d.error)
         end
+      end
+
+      # `--raw-lines`, spelled once for `compare` and the two `repeater … --diff` commands.
+      private def self.raw_lines_option(p : OptionParser, prefix : String = "", &block : -> Nil) : Nil
+        p.on("--raw-lines", "#{prefix}Compare JSON bodies line by line as they are. By default two JSON bodies are re-indented first when at least one is on a single line; only whitespace between tokens changes") { block.call }
       end
 
       private def self.emit_compare_result(id_a : Int64, id_b : Int64, pane : Symbol,
                                            diff : Array(Repeater::Diff::Folded), change_count : Int32,
                                            line_capped : Bool, cut_sides : Array(String), format : Symbol,
+                                           shown : Repeater::MessageDiff::Comparison,
                                            meta_a : Repeater::ExchangeMeta,
                                            meta_b : Repeater::ExchangeMeta) : Nil
         truncated = line_capped || !cut_sides.empty?
@@ -141,6 +156,7 @@ module Gori
               # the equality claim is its own field and is never true there (MCP's shape).
               j.field "identical", change_count == 0 && !truncated
               j.field "truncated", truncated
+              shown.emit_layout(j, "--raw-lines")
               unless cut_sides.empty?
                 j.field "source_truncated" { j.array { cut_sides.each { |side| j.string side } } }
               end
@@ -171,6 +187,10 @@ module Gori
             STDERR.puts d
           end
           print_folded_diff(diff)
+          shown.note("--raw-lines").try { |note| STDERR.puts "(#{note})" }
+          if change_count > 0 && shown.change_count == 0
+            STDERR.puts "(the change is hidden by the redaction — --no-redact shows it)"
+          end
           if line_capped
             STDERR.puts "(truncated to #{Repeater::Diff::MAX_LINES} lines/side — later lines were not compared)"
           end

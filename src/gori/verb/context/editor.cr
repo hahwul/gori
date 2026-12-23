@@ -35,6 +35,7 @@ abstract class Gori::Verb::ExecContext
   abstract def editor_paste : Nil            # `p`: the paste register, after the caret
   abstract def editor_delete_line : Nil      # vim `d`: arm `dd`, or delete the selection
   abstract def editor_yank_line : Nil        # vim `y`: arm `yy`, or copy the selection
+  abstract def editor_encode_selection : Nil # pick an encoding for the selected text, in place
   # The two bottom prompts the shell owns (^G / ^F). Registered as verbs so a keyset can give
   # them a second, bare spelling — the hardcoded guards keep answering the Ctrl form either way.
   abstract def editor_goto_line : Nil

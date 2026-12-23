@@ -118,6 +118,7 @@ require "./ca_import_overlay"
 require "./import_overlay"
 require "./wordlist_overlay"
 require "./saml_attack_picker"
+require "./encode_picker"
 require "./curl_paste_overlay"
 require "./export_overlay"
 require "../paths"
@@ -7162,6 +7163,27 @@ module Gori::Tui
     # Nil is the engine saying the pane already put its own reason up (`ReadEdit.leave`).
     private def read_edit_status(message : String?) : Nil
       status(Shortcut.expand(@session.registry, message, compact: false)) if message
+    end
+
+    # Encode what the focused editor has selected, READ or INSERT, and leave it selected. The
+    # replace runs from `on_close`, once the card is gone, so its status line is the pane's.
+    def editor_encode_selection : Nil
+      return unless tab = @tabs[@active_tab]?
+      return read_edit_status(ReadEdit::NO_BUFFER) unless tab.editor_text_buffer
+      return read_edit_status(ReadEdit::NOTHING_SEL) unless picked = tab.selection_edit
+      return status(SelectionEdit::TOUCHES_MARKER) unless selected = picked.text
+      ov = EncodePicker.new(selected)
+      result = nil.as(String?)
+      ov.on_commit = -> { result = ov.result; true }
+      ov.on_close = -> do
+        if text = result
+          # Read again: a pane that reloaded under the card keeps what it now holds.
+          now = tab.selection_edit
+          status(now && now.text == ov.text ? now.replace(text) : ReadEdit::RELOADED)
+        end
+        nil
+      end
+      open_overlay(ov)
     end
 
     # The two bottom prompts, reached through the keymap instead of through the hardcoded

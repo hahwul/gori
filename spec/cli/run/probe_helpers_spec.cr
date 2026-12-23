@@ -28,6 +28,10 @@ module Gori::CLI::Run
     parse_probe_issue_id(v, ctx)
   end
 
+  def self.probe_verb_for_spec?(word : String) : Bool
+    PROBE_SUBCOMMANDS.has_key?(word)
+  end
+
   def self.truncate_query_for_spec(q : String?) : String?
     truncate_query(q)
   end
@@ -198,5 +202,39 @@ describe "gori run probe rules delete — refusal" do
     msg = Gori::CLI::Run.probe_rule_delete_refusal("totally_made_up")
     msg.should contain("no project custom rule")
     msg.should_not contain("disable")
+  end
+end
+
+describe "gori run probe — an id where a query goes" do
+  it "refuses a lone id and names the commands that read one" do
+    err = Gori::CLI::Run.probe_bare_id_error(["4"], [] of String).not_nil!
+    err.should contain("gori run probe show 4")
+    err.should contain("gori run show 4")
+    err.should contain("-q '4'")
+    Gori::CLI::Run.probe_bare_id_error(["#12"], [] of String).not_nil!.should contain("probe show 12")
+    Gori::CLI::Run.probe_verb_for_spec?("show").should be_true
+  end
+
+  it "leaves every other query to QL" do
+    [["4", "host:a"], ["status:200"], ["v4"], ["4.5"], ["#"], [] of String].each do |words|
+      Gori::CLI::Run.probe_bare_id_error(words, [] of String).should be_nil
+    end
+    Gori::CLI::Run.probe_bare_id_error(["4"], ["-host:a"]).should be_nil
+  end
+end
+
+describe "gori run probe show" do
+  it "prints where, what proved it and how to fix it, escaping target text" do
+    issue = Gori::Store::ProbeIssue.new(4_i64, "reflected_param", "active", "api.test", "Reflected \e[31mparam",
+      Gori::Store::Severity::Medium, Gori::Store::Status::Open, 2_i64, ["http://api.test/a?q=1", "http://api.test/b?q=1"],
+      7_i64, "q", 1_i64, 2_i64, nil, 9_i64)
+    text = Gori::CLI::Output.probe_issue_detail_text(issue)
+    text.should start_with("#4 [medium] Reflected ")
+    text.should_not contain('\e')
+    text.should contain("  http://api.test/b?q=1")
+    text.should contain("evidence  q")
+    text.should contain("proof     flow #9")
+    text.should contain("seen in   flow #7")
+    text.should_not contain("repeater #")
   end
 end
