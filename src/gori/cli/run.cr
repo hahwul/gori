@@ -209,6 +209,8 @@ module Gori
       # already there, exit 1. In that order: with no reader on stdout (`| jq` and no jq, `>&-`)
       # the write can end the process, and the reason has to be out by then.
       def self.refuse(message : String, object : String?) : NoReturn
+        # It can quote a captured host or a stored name. `object` was built from the raw text.
+        message = Output.term_safe_multiline(message)
         STDERR.puts message rescue nil # a closed STDERR must not cost stdout its object
         if object && !answered?
           begin
