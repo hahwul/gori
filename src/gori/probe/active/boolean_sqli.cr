@@ -37,11 +37,10 @@ module Gori
       #     single transient refusal on the FALSE leg alone would read as the oracle. 404, 500 and
       #     502 stay signals: a handler that crashes on an empty result is a 502 behind API Gateway,
       #     an ALB or nginx in front of a dying worker.
-      #
       #   * a candidate is asked again with other literals (`'3'='3` / `'3'='4`) and must answer the
       #     same way, since a search engine can rank on the literal `2`; and the captured request must
       #     still get its page under a URL no cache has seen (`PairedRule`). Those requests are sent
-      #     only on a candidate, so an ordinary parameter still costs one pair.
+      #     only on a candidate, so an ordinary parameter costs its first pairs alone.
       #
       # A confirmed blind injection is a stronger, more directly exploitable result than a single
       # error echo, so this reports Critical — outranking `error_based_sqli`'s High. Insertion
@@ -50,17 +49,16 @@ module Gori
       # under `allow_unsafe` (manual per-flow scan / AGGRESSIVE), exactly like the sibling rules.
       class BooleanBlindSqli < PairedRule
         # Probe at most this many params per flow (enumeration order, across all locations). The
-        # default keeps the automatic scan light-touch and — with the single default breakout —
-        # bounds a flow without a candidate at 2 baselines + 2 legs × 3 params = 8 requests, the
-        # same ceiling the other default-ON differential rules hold to. AGGRESSIVE raises both the
-        # cap and the breakout set (below).
+        # default keeps the automatic scan light-touch: a flow without a candidate costs 2 baselines
+        # + 2 legs per param, 8 requests for three, and 2 more for each param whose value is a
+        # number. AGGRESSIVE raises both the cap and the breakout set (`contexts`).
         MAX_PROBE_PARAMS            =  3
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # Statuses a limiter or an overloaded gateway answers with.
         TRANSIENT_STATUSES = {408, 429, 503, 504}
 
-        # A value that sits in SQL unquoted, where only `NUMERIC_CTX` lands (see `limits`).
+        # A value that may sit in SQL unquoted, where only `NUMERIC_CTX` lands.
         NUMERIC_VALUE = /\A-?\d+(?:\.\d+)?\z/
 
         # A TRUE/FALSE breakout pair, URL-encoded (wire-ready) so `InsertionPoints::Change#suffix`
@@ -78,13 +76,12 @@ module Gori
         private GAP   = %q((?: |\+|%20|&nbsp;))
         private EQUAL = %q((?:=|%3D|&#x3D;|\\u003d))
 
-        # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Chosen as the sole default
+        # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Asked of every parameter,
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
         # SQLi surface `error_based_sqli` most often misses: a break there frequently returns rows,
         # not a parser error, so the loud rule stays silent. A numeric-context value wrapped in this
         # breakout errors out (`42' AND '1'='1`), so the TRUE leg diverges from the baseline and the
-        # param declines — no false positive, just no coverage, which AGGRESSIVE's numeric breakout
-        # fills.
+        # pair declines — no false positive, just no coverage, which NUMERIC_CTX fills.
         STRING_CTX = Breakout.new("string",
           "%27%20AND%20%271%27%3D%271", # ' AND '1'='1
           "%27%20AND%20%271%27%3D%272", # ' AND '1'='2
@@ -102,8 +99,10 @@ module Gori
           "%25%27%20AND%20%273%25%27%3D%274", # %' AND '3%'='4
           /(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i        )
 
-        # NUMERIC context: ` AND 1=1` / ` AND 1=2`. AGGRESSIVE-only (each breakout adds a pair per
-        # parameter), for `id=42`-style numeric parameters where the string breakout above cannot land.
+        # NUMERIC context: ` AND 1=1` / ` AND 1=2`, for `id=42`-style parameters where the string
+        # breakout above cannot land. By default only a value that is a number gets this second
+        # pair: `WHERE id = alice` is no query an application runs. A number can sit in quotes too
+        # (`WHERE zip = '42'`), so it adds to the string pair rather than replacing it.
         NUMERIC_CTX = Breakout.new("numeric",
           "%20AND%201%3D1", #  AND 1=1
           "%20AND%201%3D2", #  AND 1=2
@@ -120,11 +119,11 @@ module Gori
         end
 
         # 2 baselines + a (false, true) pair per param per breakout; three controls and as many
-        # pairs again to confirm a candidate. Default (one breakout, ≤3 params) → 4..8, up to 17 with a
-        # candidate; AGGRESSIVE sends more (three breakouts, ≤10 params) but the sub-tab annotation
-        # reports the default posture, like the sibling rules.
+        # pairs again to confirm a candidate. Default (≤3 params, two breakouts for a number) →
+        # 4..14, up to 29 with a candidate; AGGRESSIVE sends more (three breakouts, ≤10 params) but
+        # the sub-tab annotation reports the default posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2 + 2..(2 + CONTROLS + 4 * MAX_PROBE_PARAMS)
+          2 + 2..(2 + CONTROLS + 8 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -133,19 +132,15 @@ module Gori
         end
 
         def limits(detail : Store::FlowDetail, opts : Options) : String?
-          _, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          numeric = !opts.aggressive && slots.any? { |s| NUMERIC_VALUE.matches?(s.value.scrub) }
-          context = "a numeric value was tested as a quoted string only; aggressive adds the numeric form" if numeric
-          [param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE), context].compact.join("; ").presence
+          param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY, so a pair's place in
-          # its param's run names its breakout.
+          # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY (`owners`).
           first, again = {false, true}.map do |confirm|
             slots.flat_map do |slot|
-              breakouts(opts).flat_map do |b|
+              contexts(slot.raw_value, opts.aggressive).flat_map do |b|
                 [confirm ? b.confirm_falsy : b.falsy, confirm ? b.confirm_truthy : b.truthy].map do |suffix|
                   InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix)}])
                 end
@@ -160,9 +155,10 @@ module Gori
         # Fire a param when ANY of its breakouts shows TRUE≈baseline AND FALSE≉baseline both times.
         # One grouped Critical Detection per host.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          hits = confirmed(plan, results).uniq! { |pair| pair // breakouts_of(plan) }
+          owner = owners(plan)
+          hits = confirmed(plan, results).uniq! { |pair| owner[pair] }
           return [] of Detection if hits.empty?
-          names = hits.map { |pair| "param `#{plan.params[pair // breakouts_of(plan)].name}`" }
+          names = hits.map { |pair| "param `#{plan.params[owner[pair]].name}`" }
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Boolean-based blind SQL injection (true/false differential)", Store::Severity::Critical,
             names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(hits.first))]
@@ -177,8 +173,11 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        private def breakouts_of(plan : Plan) : Int32
-          (pair_count(plan) || 0) // plan.params.size
+        # The param, by index, that each pair of the plan probes. Only AGGRESSIVE sends every
+        # breakout for every param: no value gets the LIKE one by default.
+        private def owners(plan : Plan) : Array(Int32)
+          every = pair_count(plan) == BREAKOUTS.size * plan.params.size
+          plan.params.each_with_index.flat_map { |(param, i)| Array.new(contexts(param.canary, every).size, i) }.to_a
         end
 
         # Every breakout's echo is taken out, not only the pair's own: the longer ones hold none of
@@ -189,20 +188,28 @@ module Gori
           Differential.answer(status, result.head, BREAKOUTS.reduce(decoded_text(result)) { |text, b| text.gsub(b.echo, "") })
         end
 
-        # The breakout set for this scan: the string-context pair by default, plus the numeric and
-        # LIKE ones under AGGRESSIVE.
         BREAKOUTS = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
 
-        private def breakouts(opts : Options) : Array(Breakout)
-          opts.aggressive ? BREAKOUTS : BREAKOUTS.first(1)
+        # The breakouts one param gets, by its captured value as spelled.
+        private def contexts(raw_value : String, aggressive : Bool) : Array(Breakout)
+          return BREAKOUTS if aggressive
+          BREAKOUTS.first(numeric?(raw_value) ? 2 : 1)
         end
 
-        # Suffix with |aggr under aggressive opts: aggressive introduces numeric breakout
-        # contexts (not just string contexts), so the ACTIVE↔AGGRESSIVE backfill re-arm must
-        # not suppress an already-seen surface before the wider breakouts run.
+        private def numeric?(raw_value : String) : Bool
+          NUMERIC_VALUE.matches?(raw_value.scrub)
+        end
+
+        # Suffix with |aggr under aggressive opts: aggressive adds breakouts, so the
+        # ACTIVE↔AGGRESSIVE backfill re-arm must not suppress an already-seen surface before the
+        # wider breakouts run. By default `|num` names the params that get the numeric pair, so an
+        # earlier `?q=alice` does not stand for a later `?q=42`.
         private def key_string(detail : Store::FlowDetail, method : String, path : String,
                                slots : Array(InsertionPoints::Slot), opts : Options) : String
-          "#{InsertionPoints.dedup_key("sqli_boolean_based", detail, method, path, slots)}#{opts.aggressive ? "|aggr" : ""}"
+          key = InsertionPoints.dedup_key("sqli_boolean_based", detail, method, path, slots)
+          return "#{key}|aggr" if opts.aggressive
+          numbers = slots.select { |s| numeric?(s.raw_value) }.map(&.name).sort!
+          numbers.empty? ? key : "#{key}|num:#{numbers.join(',')}"
         end
       end
     end

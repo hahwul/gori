@@ -114,7 +114,7 @@ describe Gori::Probe::Analyzer do
       sleep 50.milliseconds
 
       # Active pass planned the default base keys
-      a.@active_seen.should contain("sqli_boolean_based|acme.test:443|GET|/search|2:id@query")
+      a.@active_seen.should contain("sqli_boolean_based|acme.test:443|GET|/search|2:id@query|num:id")
       a.@active_seen.should contain("sqli_time_based|acme.test:443|GET|/search|2:id@query")
       a.@active_seen.should_not contain("sqli_boolean_based|acme.test:443|GET|/search|2:id@query|aggr")
       a.@active_seen.should_not contain("sqli_time_based|acme.test:443|GET|/search|2:id@query|aggr")
