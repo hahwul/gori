@@ -115,9 +115,10 @@ asset_names=""
 
 if [ "$api_code" = "200" ]; then
   # Prefer python3 for JSON; fall back to a conservative sed/grep parse of tag_name.
+  # -I: without it `-c` imports from the current directory first, and a json.py there would run.
   parsed=""
   if command -v python3 >/dev/null 2>&1; then
-    parsed="$(printf '%s' "$release_json" | python3 -c '
+    parsed="$(printf '%s' "$release_json" | python3 -I -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
@@ -130,7 +131,7 @@ print(tag)
 print("\n".join(names))
 ' 2>/dev/null || true)"
   elif command -v python >/dev/null 2>&1; then
-    parsed="$(printf '%s' "$release_json" | python -c '
+    parsed="$(printf '%s' "$release_json" | python -I -c '
 import sys, json
 d = json.load(sys.stdin)
 tag = d.get("tag_name") or ""

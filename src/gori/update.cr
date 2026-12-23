@@ -870,7 +870,7 @@ module Gori
                    "Use an account with Modify permission for this folder, or reinstall in a folder you can modify."
                  {% else %}
                    "Re-run as its owner (e.g. `sudo gori update`), or reinstall under a writable prefix: " \
-                   "GORI_INSTALL_PREFIX=\"$HOME/.local\" curl -fsSL https://gori.hahwul.com/install.sh | bash"
+                   "curl -fsSL https://gori.hahwul.com/install.sh | GORI_INSTALL_PREFIX=\"$HOME/.local\" bash"
                  {% end %}
         raise Error.new(
           "cannot write to #{File.dirname(target_path)} — `gori update` installs by renaming " \

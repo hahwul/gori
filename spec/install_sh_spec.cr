@@ -1,5 +1,6 @@
 require "./support/unit"
 require "digest/sha256"
+require "json"
 require "file_utils"
 
 # `docs/static/install.sh`, the `curl | bash` installer, run for real against a stand-in `curl`
@@ -25,7 +26,8 @@ require "file_utils"
       esac
     done
     case "$url" in
-      https://api.github.com/*) printf '{}\n404'; exit 0 ;;
+      https://api.github.com/*)
+        if [ -n "${FAKE_API_BODY:-}" ]; then printf '%s\n200' "$FAKE_API_BODY"; else printf '{}\n404'; fi; exit 0 ;;
       */releases/latest)
         printf 'HTTP/2 302\r\nlocation: https://github.com/hahwul/gori/releases/tag/%s\r\n\r\n' "$FAKE_TAG"; exit 0 ;;
     esac
@@ -78,7 +80,8 @@ require "file_utils"
     end
   end
 
-  private def run_installer(rel : String, bin : String, prefix : String, allow : Bool = false) : {Int32, String}
+  private def run_installer(rel : String, bin : String, prefix : String, allow : Bool = false,
+                            api_body : String? = nil, chdir : String? = nil) : {Int32, String}
     env = {
       "PATH"                => "#{bin}:#{ENV["PATH"]}",
       "FAKE_RELEASE_DIR"    => rel,
@@ -89,8 +92,9 @@ require "file_utils"
       "GH_TOKEN"            => "",
     }
     env["GORI_INSTALL_ALLOW_UNVERIFIED"] = "1" if allow
+    env["FAKE_API_BODY"] = api_body if api_body
     log = IO::Memory.new
-    status = Process.run("bash", [INSTALL_SH], env: env, output: log, error: log)
+    status = Process.run("bash", [INSTALL_SH], env: env, output: log, error: log, chdir: chdir)
     {status.exit_code, log.to_s}
   end
 
@@ -126,6 +130,23 @@ require "file_utils"
           said.should contain("GORI_INSTALL_ALLOW_UNVERIFIED=1")
           installed?(prefix).should be_false
         end
+      end
+    end
+
+    # `python3 -c` imports from the current directory first, and the script runs wherever the
+    # person happens to stand: a cloned repository, an extracted archive, /tmp.
+    it "runs no json.py from the current directory" do
+      pending! "needs python3" unless Process.find_executable("python3")
+      with_fake_release(:good) do |rel, bin, prefix|
+        here = File.join(rel, "cwd")
+        Dir.mkdir_p(here)
+        File.write(File.join(here, "json.py"), "open('ran', 'w').close()\n")
+        body = {tag_name: FAKE_TAG, assets: [{name: asset_name}, {name: "SHA256SUMS"}]}.to_json
+        code, said = run_installer(rel, bin, prefix, api_body: body, chdir: here)
+        code.should eq(0), said
+        said.should_not contain("404")
+        File.exists?(File.join(here, "ran")).should be_false
+        installed?(prefix).should be_true
       end
     end
 
