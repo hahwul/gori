@@ -25,9 +25,26 @@ module Gori
       private def wordlist_stream_refusal(spec : String) : String?
         return "wordlist path contains a NUL byte, which no file path can hold" if spec.includes?('\0')
         path = WordlistCatalog.resolve_path(spec)
+        if gori_private_file?(path)
+          return "wordlist is inside gori's home, which holds every project's database and gori's settings: " \
+                 "#{path}. Only its wordlists directory is readable here"
+        end
         info = File.info?(path) || return
         return if info.type.file? || info.type.directory?
         "wordlist is not a regular file: #{path} — name a file on this host's disk"
+      end
+
+      # Whether *path* is one of gori's own files rather than a list or a document someone put
+      # there to be read. The tools that write refuse the same directory; a wordlist or an import
+      # is the read half, and its lines go out in requests. Judged on the resolved file, so a
+      # symlink elsewhere is no way around it.
+      private def gori_private_file?(path : String) : Bool
+        return false unless File.exists?(path)
+        real = Paths.canonical_file(File.realpath(path))
+        return false unless Paths.within?(real, Paths.canonical_file(Paths.home_dir))
+        !{Paths.wordlists_dir, Paths.protos_dir}.any? { |dir| Paths.within?(real, Paths.canonical_file(dir)) }
+      rescue File::Error
+        false # the reader reports what it cannot open
       end
 
       # The global wordlist catalog (#1353): named lists under `$GORI_HOME/wordlists`. They

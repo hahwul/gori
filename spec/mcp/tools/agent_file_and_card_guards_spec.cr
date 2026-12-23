@@ -42,4 +42,38 @@ describe "MCP agent guards" do
       end
     end
   end
+
+  it "does not read gori's own files as a wordlist or an import" do
+    with_store do |store|
+      home = File.tempname("gori-guard-home")
+      Dir.mkdir_p(File.join(home, "wordlists"))
+      secret = File.join(home, "settings.json")
+      File.write(secret, "TOKEN-IN-SETTINGS\n")
+      File.write(File.join(home, "wordlists", "mine"), "alpha\n")
+      link = File.tempname("gori-guard-link")
+      File.symlink(secret, link) unless {{ flag?(:win32) }}
+      prev = ENV["GORI_HOME"]?
+      ENV["GORI_HOME"] = home
+      begin
+        tools = tools_for(store)
+        fuzz = ->(list : String) {
+          guard_call(tools, "fuzz_start", {url: "http://127.0.0.1:9/", template: "GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n", payloads: [{wordlist: list}], allow_unscoped: true, max_requests: 1})
+        }
+        refused = fuzz.call(secret)
+        refused.text.should contain("inside gori's home")
+        refused.text.should_not contain("TOKEN-IN-SETTINGS")
+        {% unless flag?(:win32) %}
+          fuzz.call(link).text.should contain("inside gori's home")
+        {% end %}
+        fuzz.call("mine").text.should_not contain("inside gori's home")
+        r = guard_call(tools, "import_flows", {kind: "urls", path: secret})
+        r.field.should eq("path")
+        r.text.should_not contain("TOKEN-IN-SETTINGS")
+      ensure
+        prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
+        File.delete?(link)
+        FileUtils.rm_rf(home)
+      end
+    end
+  end
 end
