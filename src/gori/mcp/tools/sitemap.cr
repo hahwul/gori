@@ -709,7 +709,7 @@ module Gori
         notes = report.notes
         return notes unless c = choice
         c.matcher.try &.pattern_errors.each { |e| notes << "redaction pattern skipped, it does not compile — #{e}" }
-        notes << "the placeholder salt could not be saved, so these tags will NOT match another session's" unless c.salt_persisted
+        notes << "the key behind the tags could not be saved, so these tags will NOT match another session's" unless c.salt_persisted
         notes
       end
 

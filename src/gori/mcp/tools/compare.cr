@@ -191,9 +191,9 @@ module Gori
       # The diff is taken over the CAPTURED lines and only its `text` is redacted. Redacting
       # first and diffing second decided the verdict on the redacted copy, so the same request
       # sent as Alice and as Bob — the comparison authorization testing is — came back
-      # `identical:true` because both tokens read `[REDACTED]`. Redaction decides what a line
-      # SHOWS, never whether it changed: a changed credential is a del/add pair whose text is
-      # `Authorization: [REDACTED]` on both sides.
+      # `identical:true` when both tokens read alike. Redaction decides what a line SHOWS, never
+      # whether it changed: a changed credential is a del/add pair of masks, each with its own
+      # tag (or none, see `Redact.mask`).
       #
       # The shown text is redacted the way `get_flow` redacts the same flows: header values, and
       # the body through the project's ambient redaction profile (#1035), which this tool skipped.
@@ -291,7 +291,7 @@ module Gori
           "same|add|del, text} | {kind: fold, hidden}]} (add = only in B). `identical` is true " \
           "only over a COMPLETE comparison: a cap-cut diff or capture-cut body " \
           "(`source_truncated`) sets `truncated` and leaves it false. Credential headers are " \
-          "[REDACTED] in the text unless include_sensitive, but diffed on captured values." do |s|
+          "[REDACTED:tag] in the text unless include_sensitive, but diffed on captured values." do |s|
           s.field "flow_id_a", intprop("first flow id (the 'original' side)"), required: true
           s.field "flow_id_b", intprop("second flow id (the 'new' side)"), required: true
           s.field "pane", enumprop("which half of the two flows to diff (default response)", MESSAGE_SIDES)

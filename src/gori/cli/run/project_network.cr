@@ -25,9 +25,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_network_list(args)
           else
-            STDERR.puts "gori run project network: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run project network [list options] | get KEY | set KEY=VALUE | unset KEY"
-            exit 1
+            usage_abort "gori run project network: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run project network [list options] | get KEY | set KEY=VALUE | unset KEY"
           end
         end
       end

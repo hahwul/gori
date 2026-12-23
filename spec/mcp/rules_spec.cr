@@ -928,6 +928,15 @@ describe Gori::MCP::Server do
         r = tools.call("update_rule", JSON.parse(%({"id":#{id},"replacement":"[REDACTED]","host":"a.test"})))
         r.error_code.should eq("INVALID_ARGUMENT")
         store.match_rules.first.replacement.should eq("Bearer s3cr3t")
+        # The form `list_rules` prints once the install has a tag key.
+        Gori::Redact.salt = "spec-salt"
+        tagged = JSON.parse(tools.call("list_rules", JSON.parse("{}")).text)["rules"][0]["replacement"].as_s
+        tagged.should match(/\A\[REDACTED:[0-9a-f]{8}\]\z/)
+        r = tools.call("update_rule", JSON.parse({"id" => id, "replacement" => tagged}.to_json))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        store.match_rules.first.replacement.should eq("Bearer s3cr3t")
+        copied = tools.call("create_rule", JSON.parse({"pattern" => "Cookie", "op" => "set_header", "replacement" => tagged}.to_json))
+        JSON.parse(copied.text)["redacted_value_warning"]?.should_not be_nil
         tools.call("update_rule", JSON.parse(%({"id":#{id},"host":"a.test"}))).is_error.should be_false
         tools.call("update_rule", JSON.parse(%({"id":#{id},"replacement":"Bearer new"}))).is_error.should be_false
         store.match_rules.first.replacement.should eq("Bearer new")

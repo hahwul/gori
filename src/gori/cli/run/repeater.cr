@@ -599,8 +599,8 @@ module Gori
           end
 
           unless yes
-            abort "gori run repeater delete: refusing to delete #{Gori.plural(ids.size, "session")} " \
-                  "without --yes; this cannot be undone"
+            usage_abort("gori run repeater delete: refusing to delete #{Gori.plural(ids.size, "session")} " \
+                        "without --yes; this cannot be undone", "CONFIRM_REQUIRED")
           end
 
           # The tab number each id HAS, taken once before the first delete — every later tab
@@ -927,7 +927,7 @@ module Gori
 
           if fid = flow_id
             detail = store.get_flow(fid)
-            abort "gori run repeater create: no flow ##{fid} to clone" unless detail
+            not_found_abort("gori run repeater create", "no flow ##{fid} to clone") unless detail
             # The rewrite is PERSISTED here, so this is the one door where it cannot be
             # undone later: `repeater send --verbatim` sends the stored row, and by then the
             # absolute-form line is gone. `gori run repeater <flow-id>` grew
@@ -1184,7 +1184,7 @@ module Gori
           return
         end
         rows = store.repeaters_mcp
-        i = rows.index { |r| r.id == id } || abort_closing(store, "#{cmd}: session ##{id} was updated, but another gori deleted it before it could be read back")
+        i = rows.index { |r| r.id == id } || not_found_abort(cmd, "session ##{id} was updated, but another gori deleted it before it could be read back", store: store)
         puts(JSON.build { |j| j.object { repeater_row_fields(j, rows[i], i + 1) } })
       end
 
@@ -1213,7 +1213,7 @@ module Gori
                                              ws_messages : Int32, rewrote_request_line : Bool) : String
         rows = store.repeaters_mcp
         i = rows.index { |r| r.id == id }
-        i || abort_closing(store, "gori run repeater create: session ##{id} was created, but another gori deleted it before it could be read back")
+        i || not_found_abort("gori run repeater create", "session ##{id} was created, but another gori deleted it before it could be read back", store: store)
         JSON.build do |j|
           j.object do
             repeater_row_fields(j, rows[i], i + 1)
@@ -1241,15 +1241,13 @@ module Gori
       # A scope refusal. Under `--format json` stdout also gets the failed-send object a network
       # error prints, coded as MCP codes it (`SCOPE_BLOCKED`), so a script reading stdout learns
       # why nothing was sent instead of reading nothing. Exit 1 either way.
-      def self.scope_abort(prefix : String, reason : String, format : Symbol) : NoReturn
+      def self.scope_abort(prefix : String, reason : String,
+                           format : Symbol = (json_stdout? ? :json : :text)) : NoReturn
         # `send_block`'s bare Sandbox sentence, with the way out MCP names.
         if reason == Gori::Outbound::SANDBOX_ERROR
           reason = "#{reason} — turn Sandbox off (`gori run project sandbox off`) or add a scope include rule"
         end
-        if format == :json
-          puts scope_blocked_json(reason)
-        end
-        abort "#{prefix}: #{reason}"
+        refuse "#{prefix}: #{reason}", (scope_blocked_json(reason) if format == :json || json_stdout?)
       end
 
       def self.scope_blocked_json(reason : String) : String
@@ -2239,7 +2237,7 @@ module Gori
 
         project = resolve_read_project(proj.name, proj.db)
         interrupted = install_interrupt_trap("ws-interrupt", "interrupted — closing WebSocket session…") { }
-        ok, err = open_and_run_ws_session(id, project,
+        ok, err, code = open_and_run_ws_session(id, project,
           insecure: insecure, allow_unscoped: allow_unscoped, verbatim: verbatim,
           slot: slot, ws_keep_key: ws_keep_key, tls_preset: tls_preset,
           auto_replies: auto_replies, binary: binary, duration: duration,
@@ -2247,10 +2245,9 @@ module Gori
         report_unbound_slot_overlay("gori run repeater ws")
         Run.report_interrupted(1, "session", "closed") if interrupted.call
         if err
-          # Not-found is the one refusal here with an MCP code of its own (`NOT_FOUND`).
-          puts failure_json(err.lchop("gori run repeater ws: "), "not_found", "NOT_FOUND") if format == :json && err == ws_not_found_line(id)
-          STDERR.puts err
-          exit 1
+          not_found_abort("gori run repeater ws", err.lchop("gori run repeater ws: "), format) if err == ws_not_found_line(id)
+          scope_abort("gori run repeater ws", err.lchop("gori run repeater ws: "), format) if code == "SCOPE_BLOCKED"
+          code == "INTERNAL" ? failed_abort(err) : abort(err)
         end
         exit 1 unless ok
       end
@@ -2260,9 +2257,9 @@ module Gori
       end
 
       # Resolve the saved repeater session, run its handshake through the `Repeater::Plan` +
-      # `Outbound` gate, and stream frames through `run_ws_session`. Returns `{ok, error_line}`
-      # without calling `exit` on session/handshake failures so specs can drive the full path
-      # with in-memory `stdin`/`stdout`/`stderr` buffers.
+      # `Outbound` gate, and stream frames through `run_ws_session`. Returns `{ok, error_line,
+      # error_code}` without calling `exit` on session/handshake failures so specs can drive the
+      # full path with in-memory `stdin`/`stdout`/`stderr` buffers.
       def self.open_and_run_ws_session(id : Int64, project : Project, *,
                                        insecure : Bool = false,
                                        allow_unscoped : Bool = false,
@@ -2277,9 +2274,9 @@ module Gori
                                        stdin : IO = STDIN,
                                        stdout : IO = STDOUT,
                                        stderr : IO = STDERR,
-                                       cancel : Proc(Bool)? = nil) : {Bool, String?}
+                                       cancel : Proc(Bool)? = nil) : {Bool, String?, String?}
         loaded = load_ws_session_repeater(id, project)
-        return {false, loaded} if loaded.is_a?(String)
+        return {false, loaded, "INVALID_ARGUMENT"} if loaded.is_a?(String)
         rec, host_overrides, evidence = loaded
 
         activate_slot(slot, "gori run repeater ws")
@@ -2287,20 +2284,23 @@ module Gori
         begin
           plan = build_ws_session_plan(id, rec, host_overrides, outbound,
             insecure: insecure, verbatim: verbatim, tls_preset: tls_preset, evidence: evidence)
-          return {false, plan} if plan.is_a?(String)
+          return {false, plan, "INVALID_ARGUMENT"} if plan.is_a?(String)
+          if blocked = ws_scope_refusal(outbound, plan)
+            return {false, blocked, "SCOPE_BLOCKED"}
+          end
 
           opened = plan.open_ws(ws_keep_key || rec.ws_keep_key?, auto_replies, cancel,
             gate: -> { plan.refusal })
           session = opened.session
           unless session
-            return {false, ws_handshake_failure_line(opened.result, stderr)}
+            return {false, ws_handshake_failure_line(opened.result, stderr), "INTERNAL"}
           end
           stderr.puts "→ WebSocket upgraded=true in #{CLI::Output.human_us(opened.result.duration_us)}" if format != :json
           stderr.puts "note: #{CLI::Output.term_line(opened.result.note.to_s)}" if opened.result.note
           stderr.flush
           ok = run_ws_session(session, stdin: stdin, stdout: stdout, stderr: stderr,
             format: format, binary: binary, duration: duration, verbatim: verbatim, cancel: cancel)
-          {ok, nil}
+          {ok, nil, nil}
         ensure
           outbound.close
         end
@@ -2344,21 +2344,19 @@ module Gori
                                              outbound : Gori::Outbound, *,
                                              insecure : Bool, verbatim : Bool,
                                              tls_preset : String?, evidence : Bool = false) : Repeater::Plan | String
-        plan = begin
-          Repeater::Plan.build(session_plan_options(rec, insecure, host_overrides, verbatim, nil, false,
-            tls_preset, evidence: evidence), outbound)
-        rescue ex : Repeater::PlanError
-          return repeater_plan_error("gori run repeater ws", ex, "session ##{id}")
-        end
+        Repeater::Plan.build(session_plan_options(rec, insecure, host_overrides, verbatim, nil, false,
+          tls_preset, evidence: evidence), outbound)
+      rescue ex : Repeater::PlanError
+        repeater_plan_error("gori run repeater ws", ex, "session ##{id}")
+      end
+
+      private def self.ws_scope_refusal(outbound : Gori::Outbound, plan : Repeater::Plan) : String?
         verdict = repeater_scope_verdict(outbound, plan)
         if verdict.blocked?
           return "gori run repeater ws: #{plan.host} is out of the project scope — " \
                  "#{Gori::Outbound.remedy(verdict, "--allow-unscoped", waiver_passes_exclude: outbound.send_passes_exclude?)}"
         end
-        if reason = plan.refusal
-          return "gori run repeater ws: #{reason}"
-        end
-        plan
+        plan.refusal.try { |reason| "gori run repeater ws: #{reason}" }
       end
 
       # Drive an open `Repeater::WsSession`: read lines from `stdin` on a worker fiber and

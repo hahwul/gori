@@ -465,7 +465,7 @@ module Gori
             prepared = Fuzz::PreparedSession.build(options,
               Gori::Outbound.interactive(Gori::Scope.load(write_store)))
             id = prepared.insert(write_store, create_name, flow_id)
-            abort "#{command}: Fuzzer tab was not saved" unless id > 0
+            failed_abort("#{command}: Fuzzer tab was not saved") unless id > 0
             warn_fuzz_marks(prepared.plan)
             note_fuzz_unused_sets(prepared.plan)
             note_payload_from(command, prepared.plan.payload_reports)
@@ -1014,6 +1014,7 @@ module Gori
         # Under `fuzz save` the array sits in an envelope that also carries the run id, the shape
         # `retest --json` returns its `run_id` in.
         json_stream = format == :json ? CLI::Output::FuzzArrayStream.new(STDOUT, prefix: saved ? %({"results":) : "") : nil
+        self.answered = true if json_stream # written past `Run.puts`: a raise mid-run adds no second document
         fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
         # A run with nothing judging its responses ends with its rarest shapes (#1351's
         # aggregator, fed every result), so what stands out is on screen without `fuzz save`.

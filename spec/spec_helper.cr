@@ -6,6 +6,11 @@ require "./support/settings"
 require "./support/store"
 require "./support/capturing_log"
 
+# A masked header carries a tag once the process holds the salt (`Redact.mask`), and any example
+# that redacts a body mints one. Without this, `[REDACTED]` or `[REDACTED:<tag>]` depended on
+# which examples ran first. One that wants tags sets a salt of its own.
+Spec.before_each { Gori::Redact.salt = "" }
+
 # Does anything accept a TCP connection on `host:port`? `TCPSocket.new` alone cannot say on
 # macOS 27: a REFUSED connect comes back as a socket (Crystal's event loop reads the second
 # `connect()`'s EISCONN as success), so a spec asserting "this port is closed" by expecting it to

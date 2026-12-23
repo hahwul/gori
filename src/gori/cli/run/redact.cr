@@ -131,7 +131,7 @@ module Gori
           io.puts "gori run #{command}: redaction pattern skipped, it does not compile — #{err}"
         end
         unless choice.salt_persisted
-          io.puts "gori run #{command}: the placeholder salt could not be saved to #{Settings.path}, " \
+          io.puts "gori run #{command}: the key behind the tags could not be saved to #{Paths.redaction_key_file}, " \
                   "so these tags are consistent within this export and will NOT match another session's"
         end
       end
@@ -213,10 +213,9 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_redact_profiles(args)
           else
-            STDERR.puts "gori run redact: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run redact [profiles] | use <name>|--none | default on|off"
-            STDERR.puts "       gori run redact set <name> [--json-field F]… | rm <name>"
-            exit 1
+            usage_abort "gori run redact: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run redact [profiles] | use <name>|--none | default on|off\n" \
+                        "       gori run redact set <name> [--json-field F]… | rm <name>"
           end
         end
       end

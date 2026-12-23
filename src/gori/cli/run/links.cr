@@ -157,12 +157,12 @@ module Gori
           # Both ends must exist, or `add` would file an orphan row pointing at nothing and
           # still report success (the MCP add_link tool validates the same way).
           unless link_owner_exists?(store, owner_kind, oid)
-            abort "gori run links #{verb}: no #{owner_kind.label} with id #{oid}"
+            not_found_abort("gori run links #{verb}", "no #{owner_kind.label} with id #{oid}")
           end
           # Only `add` needs a live target: retention leaves a pruned flow's link dangling on
           # purpose (listed as stale), and `rm` is how that link goes away.
           if add && !store.link_ref_exists?(ref_kind, rid)
-            abort "gori run links #{verb}: no #{ref_kind.label} with id #{rid}"
+            not_found_abort("gori run links #{verb}", "no #{ref_kind.label} with id #{rid}")
           end
 
           if add
@@ -172,7 +172,7 @@ module Gori
               abort "gori run links delete: flow ##{rid} is issue ##{oid}'s seed flow (its flow_id), not a removable link"
             end
             unless store.link_id(owner_kind, oid, ref_kind, rid)
-              abort "gori run links delete: no link from #{owner_kind.label} ##{oid} to #{ref_kind.label} ##{rid}"
+              not_found_abort("gori run links delete", "no link from #{owner_kind.label} ##{oid} to #{ref_kind.label} ##{rid}")
             end
             busy_abort("gori run links rm", "NOT removed (project busy) — the link is unchanged") unless store.remove_link(owner_kind, oid, ref_kind, rid)
             puts "Unlinked #{owner_kind.label} ##{oid} → #{ref_kind.label} ##{rid}."

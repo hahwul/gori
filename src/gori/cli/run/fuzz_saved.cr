@@ -120,7 +120,7 @@ module Gori
           run = store.get_fuzz_run(run_id) || not_found_abort("gori run fuzz delete", "no saved run ##{run_id}", format, store)
           unless yes
             count = store.fuzz_result_count(run_id)
-            abort "gori run fuzz delete: refusing to delete run ##{run_id} (#{count} results) without --yes"
+            usage_abort("gori run fuzz delete: refusing to delete run ##{run_id} (#{count} results) without --yes", "CONFIRM_REQUIRED")
           end
           # Status guard, parent delete and the committed child-row count are one writer
           # transaction. The typed result keeps a concurrent finisher/deleter from turning a
@@ -133,8 +133,8 @@ module Gori
           in Store::FuzzRunDeleteStatus::NotFound
             not_found_abort("gori run fuzz delete", "no saved run ##{run_id}", format, store)
           in Store::FuzzRunDeleteStatus::Active
-            abort "gori run fuzz delete: run ##{run_id} is still #{run.status}; if its writer crashed, " \
-                  "retry with --force-stale (never use it while another gori is saving)"
+            busy_abort("gori run fuzz delete", "run ##{run_id} is still #{run.status}; if its writer crashed, " \
+                                               "retry with --force-stale (never use it while another gori is saving)", store)
           in Store::FuzzRunDeleteStatus::WriteFailed
             busy_abort("gori run fuzz delete", "NOT deleted (project busy)")
           end
@@ -231,7 +231,7 @@ module Gori
         size = Fuzz.group_size(run.mode)
         clusters, records, seen = Fuzz::Persistence.cluster_members(store, run.id, id, matched_only, offset, limit, ex, size)
         rows = records.map { |rec| Fuzz::Persistence.result(rec, ex, size) }
-        cluster = clusters[id]? || abort "gori run fuzz show: run ##{run.id} has no cluster #{Fuzz::Shape.hex(id)}"
+        cluster = clusters[id]? || not_found_abort("gori run fuzz show", "run ##{run.id} has no cluster #{Fuzz::Shape.hex(id)}")
         case format
         when :json
           io.puts(JSON.build do |j|

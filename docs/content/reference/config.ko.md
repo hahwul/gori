@@ -19,6 +19,7 @@ gori는 전역 환경설정을 `settings.json`에, 각 프로젝트를 자체 SQ
 | `themes/` | 사용자 테마 |
 | `wordlists/` | 전역 [wordlist 카탈로그](/ko/guide/repeater-and-fuzzer/#wordlist-catalog): Fuzzer, Miner, Discover, Cookie 크래킹이 쓰는 이름 붙은 목록(소유자 전용 파일) |
 | `protos/` | gRPC 디스크립터 셋(`protoc --descriptor_set_out`). 자체 경로를 지정하지 않은 프로젝트가 여기서 읽습니다 |
+| `redaction.key` | [리댁션 태그](#redaction) 뒤의 비밀 키. 처음 쓸 때 만들어집니다(`0600`) |
 | `active_project` | 가장 최근에 사용한 프로젝트 마커 |
 | `gori.log` | TUI 로그 |
 | `browser/` | **Open browser**가 띄우는 브라우저 프로필 |
@@ -884,7 +885,6 @@ Fuzzer의 Payload 오버레이가 기억하는 워드리스트입니다. 프로�
   "redaction": {
     "active": "pci",
     "default": true,
-    "salt": "…16진수 64자…",
     "profiles": [
       {
         "name": "pci",
@@ -903,12 +903,12 @@ Fuzzer의 Payload 오버레이가 기억하는 워드리스트입니다. 프로�
 |-----|------|---------|-------------|
 | `active` | string | `""` | 호출에서 프로파일을 지정하지 않았을 때 안전한 내보내기가 쓰는 프로파일. 비어 있으면 내장 `default` |
 | `default` | bool | `false` | `--redact` 없이도 공유용 출력을 정제합니다. 켜 두면 `--no-redact`로 캡처한 바이트를 그대로 내보냅니다 |
-| `salt` | string | 자동 생성 | 모든 `[REDACTED:<tag>]` 뒤의 HMAC 키. 처음 쓸 때 한 번 기록되며 어떤 UI에도 표시되지 않습니다 |
+| `salt` | string | 없음 | `redaction.key`가 생기기 전에 키를 만든 설치에만 있는, 모든 `[REDACTED:<tag>]` 뒤의 HMAC 키. 있으면 그 파일 대신 이 값을 씁니다 |
 | `profiles` | array | `[]` | 이름 붙은 규칙 묶음. `name`이 내장 프로파일과 같으면 그것을 대체합니다 |
 
 각 프로파일은 `name`과 함께 `description`, `json_fields`, `json_pointers`, `form_keys`, `patterns` 중 필요한 것을 담습니다. 각 종류가 무엇을 매칭하는지는 [run redact](/ko/reference/cli/#run-redact)를 보세요. 파싱은 관대합니다. 쓸 수 있는 `name`이 없는 항목은 버려지고, 비어 있지 않은 문자열이 아닌 규칙 항목은 로드를 실패시키는 대신 건너뜁니다.
 
-salt는 **비밀**이며, `env`의 토큰 값과 같은 조건으로 보관됩니다(디렉터리는 `0700`, 파일은 `0600`). 버리면 이미 쓴 산출물의 자리표시자가 모두 깨지므로 공장 초기화를 해도 salt는 남습니다. 인자 없는 `gori settings export`도 salt까지 가져가므로, 규칙만 건네려면 `gori run redact profiles --format json`을 쓰세요.
+태그의 키는 **비밀**이며, gori가 값을 처음 가릴 때 별도 파일 `redaction.key`(모드 `0600`)에 만들어집니다. 트래픽을 읽는 명령은 `settings.json`을 바꾸지 않습니다. 버리면 이미 쓴 산출물의 자리표시자가 모두 깨지므로 공장 초기화를 해도 키는 남습니다. `gori settings export`는 이 파일도 `salt`도 내보내지 않습니다.
 
 프로젝트 범위 프로파일은 프로젝트 데이터베이스에 있습니다. [프로젝트별 오버라이드](#per-project-overrides)를 보세요.
 
@@ -996,7 +996,7 @@ salt는 **비밀**이며, `env`의 토큰 값과 같은 조건으로 보관됩�
 | `companion` | 마스코트 Miss Ring: `enabled`(기본 on), `placement`(`body` \| `bar`), `motion`(`lively` \| `calm` \| `still`), `notices`, `replies`(`hold` \| `timed`: 에이전트 답장을 다음 키 입력이나 클릭까지 남길지). [Settings 가이드](/ko/guide/settings/) 참고 |
 | `layout` | History / Probe / Issues 미리보기, History 목록 순서, Sitemap 펼침 깊이, 탭 바 번호와 슬롯. 위의 [layout](#layout) 참고 |
 | `statusline` | 일정 간격으로 명령을 실행하는 하단 상태 행. 위의 [statusline](#statusline) 참고 |
-| `redaction` | 안전한 내보내기 프로파일, 활성 프로파일, 기본 적용 스위치, 자리표시자 salt. 위의 [redaction](#redaction) 참고 |
+| `redaction` | 안전한 내보내기 프로파일, 활성 프로파일, 기본 적용 스위치. 위의 [redaction](#redaction) 참고 |
 | `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `show_reflected`(응답에 다시 나온 요청 값 표시, 기본 꺼짐), `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title`, `picker_wallpaper` |
 | `mcp` | Settings › AI › MCP server: `gori mcp` 서버에 대한 스위치 둘. `channels`(기본 off)는 inbox socket과 Codex queue 중 어느 쪽도 답하지 않았을 때에만 쓰이는 마지막 수단으로 `claude/channel` push를 켭니다. 그 둘과 tool-result 전달, `operator_messages` poll은 항상 동작합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) 참고. `usage_log`(기본 off)는 `gori mcp --usage`를 위해 도구 호출마다 이름, 인자 이름, 결과, 크기를 기록하며 값은 남기지 않습니다. [사용 기록](/ko/guide/mcp/#usage-log) 참고 |
 | `mcp_permissions` | Settings › AI › MCP permissions: 붙은 에이전트가 쓸 수 *없는* `gori mcp` 도구 묶음은 `"<group>": false`로, 운영자 승인을 받아야만 쓸 수 있는 묶음은 `"<group>": "ask"`로 적습니다(`send`, `intercept`, `write`, `scope`, `projects`, `exec`). 없으면 모든 묶음이 허용됩니다. 객체가 집합 전체이므로 이름이 없는 묶음은 허용되고(단, `write`가 `false`나 `"ask"`일 때 그 옆에 없는 `scope`는 `scope`가 `write`에서 갈라져 나왔기 때문에 거부로 읽습니다. 허용하려면 `"scope": true`를 적습니다), 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Settings에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences) 참고 |

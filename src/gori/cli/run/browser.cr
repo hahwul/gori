@@ -87,10 +87,10 @@ module Gori
         started = Browser.start(found, Browser::LaunchSpec.new(
           proxy_host: target.host, proxy_port: target.port, ca_cert_path: target.ca_cert_path,
           spki_sha256: spki, profile_root: Browser.default_profile_root, remote_debugging_port: cdp))
-        abort "#{prefix}: #{started.status}" unless started.ok
+        failed_abort("#{prefix}: #{started.status}") unless started.ok
         started
       rescue ex
-        abort "#{prefix}: #{ex.message}"
+        failed_abort("#{prefix}: #{ex.message}")
       end
 
       # Stay in the foreground until the browser exits, closing it on Ctrl-C: a DevTools port

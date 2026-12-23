@@ -23,11 +23,10 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_rewriter_list(args)
           else
-            STDERR.puts "gori run rewriter: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run rewriter [list options] | add | update <id> | rm|delete <id> | enable <id> | disable <id> | preview"
-            STDERR.puts "       gori run rewriter preset [list | add <name>]"
-            STDERR.puts "       gori run rewriter extract [list|add|update|rm|enable|disable] | bindings"
-            exit 1
+            usage_abort "gori run rewriter: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run rewriter [list options] | add | update <id> | rm|delete <id> | enable <id> | disable <id> | preview\n" \
+                        "       gori run rewriter preset [list | add <name>]\n" \
+                        "       gori run rewriter extract [list|add|update|rm|enable|disable] | bindings"
           end
         end
       end
@@ -48,9 +47,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_rewriter_preset_list(args)
           else
-            STDERR.puts "gori run rewriter preset: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run rewriter preset [list] | add <name>"
-            exit 1
+            usage_abort "gori run rewriter preset: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run rewriter preset [list] | add <name>"
           end
         end
       end
@@ -155,9 +153,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_extract_list(args)
           else
-            STDERR.puts "gori run rewriter extract: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run rewriter extract [list] | add | update <id> | rm|delete <id> | enable <id> | disable <id>"
-            exit 1
+            usage_abort "gori run rewriter extract: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run rewriter extract [list] | add | update <id> | rm|delete <id> | enable <id> | disable <id>"
           end
         end
       end
@@ -260,7 +257,7 @@ module Gori
           return "Extract rule ##{id} added — #{Env.spell(name, Env::Namespace::Bind)} binds from #{kind.label}."
         end
         rule = store.extract_rules.find(&.id.==(id)) ||
-               abort_closing(store, "gori run rewriter extract add: rule ##{id} was created, but it was gone before it could be read back")
+               not_found_abort("gori run rewriter extract add", "rule ##{id} was created, but it was gone before it could be read back", store: store)
         JSON.build { |j| MCP::Serialize.extract_rule(j, rule) }
       end
 
@@ -324,7 +321,7 @@ module Gori
       end
 
       private def self.write_extract_update(store : Store, id : Int64, f : ExtractUpdateFlags, name : String?, cmd : String) : Nil
-        existing = store.extract_rules.find(&.id.==(id)) || abort_closing(store, "#{cmd}: no rule ##{id}")
+        existing = store.extract_rules.find(&.id.==(id)) || not_found_abort(cmd, "no rule ##{id}", store: store)
         a, b = f.range || {existing.pos_start, existing.pos_end}
         if err = Bindings.new(store, store.extract_rules).update(id, name || existing.name,
              f.when_s || existing.match_filter, f.kind || existing.kind, f.selector || existing.selector,
@@ -341,7 +338,7 @@ module Gori
       private def self.cmd_extract_rm(args : Array(String)) : Nil
         id, store = extract_target(args, "rm|delete")
         begin
-          abort "gori run rewriter extract rm: no rule ##{id}" unless store.extract_rules.any?(&.id.==(id))
+          not_found_abort("gori run rewriter extract rm", "no rule ##{id}") unless store.extract_rules.any?(&.id.==(id))
           busy_abort("gori run rewriter extract rm", "failed to delete (store busy or unwritable)") unless store.delete_extract_rule(id)
           puts "Extract rule ##{id} deleted."
         ensure
@@ -353,7 +350,7 @@ module Gori
         verb = enabled ? "enable" : "disable"
         id, store = extract_target(args, verb)
         begin
-          abort "gori run rewriter extract #{verb}: no rule ##{id}" unless store.extract_rules.any?(&.id.==(id))
+          not_found_abort("gori run rewriter extract #{verb}", "no rule ##{id}") unless store.extract_rules.any?(&.id.==(id))
           busy_abort("gori run rewriter extract #{verb}", "failed to persist (store busy or unwritable)") unless store.set_extract_rule_enabled(id, enabled)
           puts "Extract rule ##{id} #{enabled ? "enabled" : "disabled"}."
         ensure
@@ -611,7 +608,7 @@ module Gori
       private def self.apply_flow_draft(store : Store, flow_id : Int64, find : String?,
                                         match : Store::MatchKind, host : String?,
                                         value : String?) : {String, Store::MatchKind, String, String}
-        detail = store.get_flow(flow_id) || abort_closing(store, "gori run rewriter add: no flow ##{flow_id} in this project")
+        detail = store.get_flow(flow_id) || not_found_abort("gori run rewriter add", "no flow ##{flow_id} in this project", store: store)
         draft = MockFromFlow.draft(detail)
         if draft.is_a?(MockFromFlow::Refusal)
           abort_closing(store, "gori run rewriter add: cannot mock flow ##{flow_id}: #{draft.message}")
@@ -796,7 +793,7 @@ module Gori
           return scope.global? ? "Global rule ##{id} added — it applies in every project." : "Rule ##{id} added."
         end
         rule = Gori::Rules.merged(store).find { |r| r.scope == scope && r.id == id } ||
-               abort_closing(store, "gori run rewriter add: rule ##{id} was created, but it was gone before it could be read back")
+               not_found_abort("gori run rewriter add", "rule ##{id} was created, but it was gone before it could be read back", store: store)
         JSON.build { |j| MCP::Serialize.match_rule(j, rule, include_sensitive: true) }
       end
 
@@ -885,7 +882,7 @@ module Gori
 
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           existing = Gori::Rules.merged(store).find { |r| r.id == id && r.scope == scope } ||
-                     abort_closing(store, "#{cmd}: no #{scope.global? ? "global " : ""}rule with id #{id}")
+                     not_found_abort(cmd, "no #{scope.global? ? "global " : ""}rule with id #{id}", store: store)
           if existing.inert?
             abort_closing(store, "#{cmd}: #{existing.inert_reason} — cannot edit this rule with this gori; use a newer version or delete it")
           end
@@ -898,7 +895,7 @@ module Gori
       # `--from-flow`'s response, or nil when it was not given; the refusal aborts.
       private def self.rewriter_update_draft(store : Store, f : RewriterUpdateFlags) : String?
         return nil unless flow_id = f.from_flow
-        detail = store.get_flow(flow_id) || abort_closing(store, "gori run rewriter update: no flow ##{flow_id} in this project")
+        detail = store.get_flow(flow_id) || not_found_abort("gori run rewriter update", "no flow ##{flow_id} in this project", store: store)
         draft = MockFromFlow.draft(detail)
         if draft.is_a?(MockFromFlow::Refusal)
           abort_closing(store, "gori run rewriter update: cannot mock flow ##{flow_id}: #{draft.message}")
@@ -1187,7 +1184,7 @@ module Gori
         end
 
         if scope.global? && !Settings.rewriter_rules.any? { |r| r.id == id }
-          abort "gori run rewriter #{action}: no global rule with id #{id}"
+          not_found_abort("gori run rewriter #{action}", "no global rule with id #{id}")
         end
 
         # Both scopes resolve a project, `--everywhere` included: `Gori::Rules` owns the write
@@ -1206,7 +1203,7 @@ module Gori
             puts "Global rule ##{id} #{enable ? "enabled" : "disabled"} by default (every project without an override)."
             return
           end
-          scope.global? || store.match_rules.any? { |r| r.id == id } || abort_closing(store, "gori run rewriter #{action}: no rule with id #{id}")
+          scope.global? || store.match_rules.any? { |r| r.id == id } || not_found_abort("gori run rewriter #{action}", "no rule with id #{id}", store: store)
           rules.set_enabled(id, enable, scope) || busy_abort("gori run rewriter #{action}", "project is busy (write did not commit) — try again", store)
           if scope.global?
             puts "Global rule ##{id} #{enable ? "enabled" : "disabled"} in project #{CLI::Output.term_safe(project.name)}."

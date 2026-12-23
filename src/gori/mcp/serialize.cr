@@ -165,8 +165,8 @@ module Gori
         nil
       end
 
-      def self.redact_head(text : String, include_sensitive : Bool) : String
-        Redact.redact_head(text, include_sensitive)
+      def self.redact_head(text : String, include_sensitive : Bool, *, truncated : Bool = false) : String
+        Redact.redact_head(text, include_sensitive, truncated: truncated)
       end
 
       # The bytes `get_response_body_chunk` pages, and its `find` and `gori run show --find`
@@ -707,13 +707,18 @@ module Gori
       private def self.emit_extracts(j : JSON::Builder, r : Fuzz::Result, include_sensitive : Bool) : Nil
         pairs = r.extract_pairs
         extracted = r.extracted
-        extracted = "[REDACTED]" if (first = pairs.first?) && mask_extract?(first[0], extracted, include_sensitive)
+        extracted = mask_cell(extracted.to_s) if (first = pairs.first?) && mask_extract?(first[0], extracted, include_sensitive)
         j.field "extracted", text(extracted)
         return if pairs.empty?
         cells = pairs.map do |(e, v)|
-          {e.label, mask_extract?(e, v, include_sensitive) ? "[REDACTED]" : (v || "")}
+          {e.label, mask_extract?(e, v, include_sensitive) ? mask_cell(v.to_s) : (v || "")}
         end
         j.field("extracts") { columns_object(j, cells) }
+      end
+
+      # The engine keeps a long value cut, and two values that differ past the cut must not share a tag.
+      private def self.mask_cell(value : String) : String
+        Fuzz::Extractor.cut?(value) ? Redact::PLACEHOLDER : Redact.mask(value)
       end
 
       # An empty value stays empty, so a miss still reads as a miss (see `row_columns`).
@@ -864,7 +869,7 @@ module Gori
         sample_size = {bytes.size, head_cap}.min
         sample = bytes[0, sample_size]
         truncated = sample_size.to_i64 < size
-        j.field field_name, redact_head(text(String.new(sample)), include_sensitive)
+        j.field field_name, redact_head(text(String.new(sample)), include_sensitive, truncated: truncated)
         if include_sensitive
           j.field "#{field_name}_base64", Base64.strict_encode(sample)
           j.field "#{field_name}_base64_truncated", truncated
@@ -892,7 +897,7 @@ module Gori
           j.object do
             j.field "size", size
             j.field "source_truncated", true if source_truncated
-            j.field "head", redact_head(text(String.new(head)), include_sensitive)
+            j.field "head", redact_head(text(String.new(head)), include_sensitive, truncated: !head_complete)
             j.field "head_truncated", true unless head_complete
             if include_sensitive
               j.field "head_base64", Base64.strict_encode(head)
@@ -2055,7 +2060,7 @@ module Gori
                   # Base64 is encoding, not redaction: do not emit an exact alternate beside
                   # the redacted trailer value.
                   redacted = true
-                  j.field "value", "[REDACTED]"
+                  j.field "value", Redact.mask(value)
                 else
                   # A trailer value is remote bytes like any response header — same lossy
                   # contract, same base64 escape hatch (see `emit_lossy_text`).

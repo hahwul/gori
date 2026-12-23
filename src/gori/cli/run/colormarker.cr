@@ -26,11 +26,10 @@ module Gori
       # The refusal for a word that is neither a subcommand nor an option — a typo'd verb must
       # not fall through to `list`, which would report success for a command nobody ran.
       private def self.colormarker_usage_error(sub : String?) : NoReturn
-        STDERR.puts "gori run colormarker: unknown subcommand '#{sub}'"
-        STDERR.puts "Usage: gori run colormarker [list options] | add | update|edit <id> | rm|delete <id> | enable <id> | disable <id>"
-        STDERR.puts "       gori run colormarker move <id> --up|--down | preview --when=FILTER"
-        STDERR.puts "       gori run colormarker color list | add --name=NAME --hex=#rrggbb | update <name> | rm <name>"
-        exit 1
+        usage_abort "gori run colormarker: unknown subcommand '#{sub}'\n" \
+                    "Usage: gori run colormarker [list options] | add | update|edit <id> | rm|delete <id> | enable <id> | disable <id>\n" \
+                    "       gori run colormarker move <id> --up|--down | preview --when=FILTER\n" \
+                    "       gori run colormarker color list | add --name=NAME --hex=#rrggbb | update <name> | rm <name>"
       end
 
       # `gori run colormarker color …` — the GLOBAL custom-colour palette (settings.json), the
@@ -121,7 +120,7 @@ module Gori
         abort "gori run colormarker color update: too many arguments (expected one <name>)" if positional.size > 1
         old = positional[0].strip.downcase
         current = Settings.colormarker_colors.find { |c| c.name == old }
-        abort "gori run colormarker color update: no custom colour named '#{old}'" unless current
+        not_found_abort("gori run colormarker color update", "no custom colour named '#{old}'") unless current
         # Copied out of the OptionParser closure before use: Crystal will not narrow a variable
         # a block assigns to, so `new_name || …` would stay `String?` at the call below.
         want_name = new_name
@@ -339,7 +338,7 @@ module Gori
       # never shows.
       private def self.colormarker_added_json(id : Int64, store : Store?) : String
         found = store ? store.color_rules.find(&.id.==(id)) : Settings.colormarker_rules.find(&.id.==(id)).try(&.to_rule)
-        rule = found || abort_closing(store, "gori run colormarker add: rule ##{id} was created, but it was gone before it could be read back")
+        rule = found || not_found_abort("gori run colormarker add", "rule ##{id} was created, but it was gone before it could be read back", store: store)
         JSON.build { |j| MCP::Serialize.color_rule(j, rule) }
       end
 
@@ -409,7 +408,7 @@ module Gori
                                                  style : Store::MarkerStyle?, name : String?) : Nil
         Settings.reload_colormarker_from_disk
         current = Settings.colormarker_rules.find { |r| r.id == id }
-        abort "gori run colormarker update: no global rule with id #{id}" unless current
+        not_found_abort("gori run colormarker update", "no global rule with id #{id}") unless current
         f = filter || current.match_filter
         unless Settings.update_colormarker_rule(id, f, color || current.color,
                  style.try(&.label) || current.style, name || current.name)
@@ -425,7 +424,7 @@ module Gori
         project = resolve_read_project(project_name, db_path)
         with_store(project) do |store|
           current = store.color_rules.find { |r| r.id == id }
-          current || abort_closing(store, "gori run colormarker update: no colour rule with id #{id}")
+          current || not_found_abort("gori run colormarker update", "no colour rule with id #{id}", store: store)
           f = filter || current.match_filter
           unless store.update_color_rule(id, f, color || current.color,
                    style || current.style, name || current.name)
@@ -503,7 +502,7 @@ module Gori
           colormarker_global_project_check(proj.name, proj.db)
           Settings.reload_colormarker_from_disk # the list the mutator acts on — see `cmd_colormarker_rm`
           rule = Settings.colormarker_rules.find { |r| r.id == id }
-          abort "gori run colormarker #{action}: no global rule with id #{id}" unless rule
+          not_found_abort("gori run colormarker #{action}", "no global rule with id #{id}") unless rule
           default = rule.enabled
           if everywhere
             busy_abort("gori run colormarker #{action}", "settings not writable (the rule is unchanged)") unless Settings.set_colormarker_rule_enabled(id, enable)
@@ -522,7 +521,7 @@ module Gori
             puts "Global colour rule ##{id} #{enable ? "enabled" : "disabled"} in project #{CLI::Output.term_safe(project.name)}."
             return
           end
-          store.color_rules.any? { |r| r.id == id } || abort_closing(store, "gori run colormarker #{action}: no colour rule with id #{id}")
+          store.color_rules.any? { |r| r.id == id } || not_found_abort("gori run colormarker #{action}", "no colour rule with id #{id}", store: store)
           store.set_color_rule_enabled(id, enable) || busy_abort("gori run colormarker #{action}", "project is busy (write did not commit) — the row colour is unchanged", store)
           puts "Colour rule ##{id} #{enable ? "enabled" : "disabled"}."
         end
@@ -572,7 +571,7 @@ module Gori
           Settings.reload_colormarker_from_disk
           globals = Settings.colormarker_rules
           i = globals.index { |r| r.id == id }
-          abort "gori run colormarker move: no global rule with id #{id}" unless i
+          not_found_abort("gori run colormarker move", "no global rule with id #{id}") unless i
           j = i + dir
           if j < 0 || j >= globals.size
             abort "gori run colormarker move: rule ##{id} is already at the #{dir < 0 ? "top" : "bottom"} of the global block"
@@ -588,7 +587,7 @@ module Gori
         with_store(project) do |store|
           ids = store.color_rules.map(&.id)
           i = ids.index(id)
-          i || abort_closing(store, "gori run colormarker move: no colour rule with id #{id}")
+          i || not_found_abort("gori run colormarker move", "no colour rule with id #{id}", store: store)
           j = i + dir
           if j < 0 || j >= ids.size
             abort_closing(store, "gori run colormarker move: rule ##{id} is already at the #{dir < 0 ? "top" : "bottom"} of the project block")

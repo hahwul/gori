@@ -230,7 +230,7 @@ module Gori
         if err = fts_backlog_error(store, filter,
              "#{query.inspect} would leave endpoints out of the tree with nothing saying so. " \
              "Nothing was printed;")
-          abort_closing(store, "gori run sitemap: #{err}")
+          fts_backlog_abort(store, "gori run sitemap: #{err}")
         end
         # `--hide-static` is per-FLOW, unlike `--in-scope` here: it joins the flow filter the tree is
         # built from, exactly as the TUI's lens joins `flow_filter_of`, so a host survives it with
@@ -240,7 +240,7 @@ module Gori
           collect_sitemap(store, filter, limit, in_scope, group, fold_query,
             js_refs: js_refs, narrowed: !query.to_s.strip.empty?, tags: tags, untested: untested)
         rescue ex
-          abort "gori run sitemap: query #{query.inspect} failed: #{ex.message}"
+          failed_abort("gori run sitemap: query #{query.inspect} failed: #{ex.message}")
         ensure
           store.close
         end

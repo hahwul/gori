@@ -115,7 +115,7 @@ module Gori
             issue_limit: issues ? Gori::Diff::ISSUE_RETEST_MAX : 0,
             raise_on_error: true)
         rescue ex
-          abort "gori run diff: read failed: #{ex.message}"
+          failed_abort("gori run diff: read failed: #{ex.message}")
         ensure
           store_a.close
           store_b.close

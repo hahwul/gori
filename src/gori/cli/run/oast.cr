@@ -319,7 +319,7 @@ module Gori
                                                   kind : Oast::ProviderKind?, host : String?,
                                                   token : String?, enabled : Bool?) : Nil
         existing = store.oast_providers.find { |p| p.id == row }
-        abort "gori run oast providers update: no project OAST provider with id 'p_#{row}'" if existing.nil?
+        not_found_abort("gori run oast providers update", "no project OAST provider with id 'p_#{row}'") if existing.nil?
         # The store answers whether the write COMMITTED, and this was the one provider verb
         # that dropped it — `enable/disable`, `delete` and `add` in this same file all check
         # theirs. So a busy/locked project printed "updated." over a provider whose host or
@@ -358,7 +358,7 @@ module Gori
         key = "p_#{id}"
         return "OAST provider '#{key}' created." unless format == :json
         config = Oast.provider_configs(store).find { |c| c.key == key } ||
-                 abort_closing(store, "gori run oast providers add: provider '#{key}' was created, but it was gone before it could be read back")
+                 not_found_abort("gori run oast providers add", "provider '#{key}' was created, but it was gone before it could be read back", store: store)
         JSON.build { |j| oast_provider_json(j, config, show_tokens: false) }
       end
 
@@ -516,7 +516,7 @@ module Gori
             rescue ex
               # `Provider#resume` raises deliberately: a resume that failed quietly would leave
               # a listener polling a correlation id the server has never heard of.
-              abort "gori run oast resume: session ##{id} could not be resumed: #{Output.term_safe(ex.message.to_s)}"
+              network_abort("gori run oast resume: session ##{id} could not be resumed: #{Output.term_safe(ex.message.to_s)}", ex.message)
             end
             oast_stream_session(store, bound, http, id, interval, once, json)
           ensure
@@ -544,6 +544,7 @@ module Gori
         payload = bound.provider.generate_payload(bound.session)
         if json
           io.puts Oast::Present.payload(payload, id, label).to_json
+          self.answered = true # written past `Run.puts`
         else
           err.puts "resumed session ##{id} on #{bound.session.host} (#{bound.label}) — " \
                    "#{Gori.plural(hits, "callback")} on file; payload:"
@@ -622,7 +623,7 @@ module Gori
           # the one phrasing; `torn_down?` is the one question.
           outcome = Oast::Sessions.release_outcome(bound, Oast::HttpClient.new)
           message = Oast::Sessions.release_message(outcome, bound, id, store.oast_callback_count(id))
-          abort "gori run oast release: #{message}" unless outcome.torn_down?
+          failed_abort("gori run oast release: #{message}") unless outcome.torn_down?
           puts message
         end
       end
@@ -842,13 +843,11 @@ module Gori
 
         kind = Oast::ProviderKind.parse?(provider)
         unless kind
-          STDERR.puts "gori run oast: unknown provider '#{provider}'"
-          exit 1
+          abort "gori run oast: unknown provider '#{provider}'"
         end
         host = server || Oast::Presets.all.find { |pr| pr.kind == kind }.try(&.host)
         unless host
-          STDERR.puts "gori run oast: --server is required for #{kind.label}"
-          exit 1
+          abort "gori run oast: --server is required for #{kind.label}"
         end
         # Resolve --save's project BEFORE registering. A bad project name must fail while the
         # only cost is an error message; past the register there is third-party state minted
@@ -861,10 +860,8 @@ module Gori
         session = begin
           prov.register(http)
         rescue ex
-          store.try(&.close)
-          STDERR.puts "gori run oast: register failed: #{Output.term_safe(ex.message.to_s)}"
-          STDERR.puts oast_register_hint(kind, host, ex)
-          exit 1
+          network_abort("gori run oast: register failed: #{Output.term_safe(ex.message.to_s)}\n" \
+                        "#{oast_register_hint(kind, host, ex)}", ex.message, store)
         end
         # The `oast_sessions` row is what makes this a PROJECT listener rather than an ad-hoc
         # one: `gori run oast list` shows it, `resume` re-opens it in a later process, and
@@ -880,9 +877,7 @@ module Gori
             session.correlation_id, session.secret, session.private_key_pem, session.token,
             provider_key: Oast::Sessions.recorded_key(nil))
           if session_row == 0
-            store.close
-            STDERR.puts "gori run oast: --save could not write the session (project busy or unwritable)"
-            exit 1
+            busy_abort("gori run oast", "--save could not write the session (project busy or unwritable)", store)
           end
           session.id = session_row
           store.touch_oast_session(session_row)

@@ -140,7 +140,7 @@ module Gori
         rescue ex : ProjectRegistry::Ambiguous
           abort "gori run project switch: #{ex.message}"
         rescue ex : IO::Error
-          abort "gori run project switch: could not write #{default_pin_path}: #{ex.message}"
+          failed_abort("gori run project switch: could not write #{default_pin_path}: #{ex.message}")
         end
         report_default_project(registry, format)
       end

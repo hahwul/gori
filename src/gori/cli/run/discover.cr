@@ -217,7 +217,7 @@ module Gori
         # WRITE. Same question, same refusal, said before either branch is taken.
         refuse_two_targets(project_name, db_path, "gori run discover")
         if path = db_path
-          explicit_db_error(path, "gori run discover").try { |message| abort message }
+          refuse_unopenable_db(path, "gori run discover")
           return Project.new(File.basename(File.dirname(path)), path)
         end
         if discover_project_absent?(project_name)
@@ -246,7 +246,7 @@ module Gori
         gate_seed, gate_excl = Discover::Url.gate_urls(plan.seed)
         verdict = outbound.check(gate_seed, plan.host, gate_excl)
         return unless verdict.blocked?
-        abort "gori run discover: #{plan.seed} is out of the project scope — #{Gori::Outbound.remedy(verdict, "--allow-unscoped")}"
+        scope_abort("gori run discover", "#{plan.seed} is out of the project scope — #{Gori::Outbound.remedy(verdict, "--allow-unscoped")}")
       end
 
       private def self.parse_extensions(v : String) : Array(String)

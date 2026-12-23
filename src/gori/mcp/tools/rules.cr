@@ -296,7 +296,7 @@ module Gori
       # A credential copied out of a masked `list_rules` into a new rule. Said and not refused, as for
       # a request (`emit_placeholder_warning`): there is no stored value here to lose.
       private def masked_credential?(op : Store::RuleOp, pattern : String, replacement : String) : Bool
-        return replacement.includes?(Redact::PLACEHOLDER) if op.header? && Redact.sensitive_header?(pattern)
+        return Redact.holds_mask?(replacement) if op.header? && Redact.sensitive_header?(pattern)
         # A stub's first line is its status, so no blank first line hides the rest.
         "#{pattern}\n#{replacement}".each_line.any? { |line| !Redact.placeholder_headers(line).empty? }
       end
@@ -637,7 +637,7 @@ module Gori
       end
 
       private def lost_to_mask?(stored : String, masked : String, given : String) : Bool
-        masked != stored && given.includes?(Redact::PLACEHOLDER) && !stored.includes?(Redact::PLACEHOLDER)
+        masked != stored && Redact.holds_mask?(given) && !Redact.holds_mask?(stored)
       end
 
       # Why this rule may not be switched ON from here: it is inert, or it runs a command or

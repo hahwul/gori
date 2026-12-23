@@ -171,7 +171,7 @@ module Gori
         # WRITE. Same question, same refusal, said before either branch is taken.
         refuse_two_targets(project_name, db_path, "gori run import")
         if path = db_path
-          explicit_db_error(path, "gori run import").try { |message| usage_abort message }
+          refuse_unopenable_db(path, "gori run import")
           return Project.new(File.basename(File.dirname(path)), path)
         end
         resolve_read_project(project_name, nil)

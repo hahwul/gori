@@ -339,8 +339,8 @@ module Gori
       # A request refused before anything was sent. Under `--json` stdout gets the failed-call
       # object a network failure prints, `delivered: false`; the stderr line is unchanged.
       private def self.send_arg_abort(reason : String) : NoReturn
-        puts failure_json(reason, "invalid_argument", "INVALID_ARGUMENT", delivered: false) if json_stdout?
-        abort "gori run send: #{reason}"
+        refuse "gori run send: #{reason}",
+          (failure_json(reason, "invalid_argument", "INVALID_ARGUMENT", delivered: false) if json_stdout?)
       end
 
       # Send `plan` and print what came back — the tail every repeater send shares: the History

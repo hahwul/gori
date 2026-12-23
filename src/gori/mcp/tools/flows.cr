@@ -496,12 +496,8 @@ module Gori
                               include_sensitive : Bool,
                               matcher : Redact::Matcher?) : Array({String, String})?
         return nil if prepared.empty?
-        values = prepared.row_values(store, row.id, matcher)
-        prepared.columns.map_with_index do |c, i|
-          v = values[i]? || ""
-          v = Gori::DisplayColumns.redacted(c, v) if !include_sensitive && !v.empty? && Gori::DisplayColumns.sensitive?(c)
-          {c.label, v}
-        end
+        values = prepared.row_values(store, row.id, matcher, mask: !include_sensitive)
+        prepared.columns.map_with_index { |c, i| {c.label, values[i]? || ""} }
       end
 
       EVENTS_LIMIT = PageLimit.new(100, 500)
@@ -1152,9 +1148,10 @@ module Gori
 
         tool j, "get_flow",
           "Full request+response for one flow: heads + decoded bodies (UTF-8 inline, else a " \
-          "base64 sample). Authorization/Cookie/Set-Cookie/API-key values are [REDACTED] " \
-          "unless include_sensitive. Under a redaction profile BODIES are sanitized too (equal " \
-          "values share a [REDACTED:tag]) and `body_redaction` says what ran; absent field = " \
+          "base64 sample). Authorization/Cookie/Set-Cookie/API-key values are [REDACTED:tag] " \
+          "(equal values share a tag; an untagged [REDACTED] says nothing of equality) unless " \
+          "include_sensitive. Under a redaction profile " \
+          "BODIES are sanitized too and `body_redaction` says what ran; absent field = " \
           "captured bytes. Continue a cut body with get_response_body_chunk." do |s|
           s.field "id", intprop("flow id from list_history"), required: true
           s.field "format", enumprop("default json; code formats return {document, truncated} (64 KiB prefix; socket handshake only)", FLOW_FORMATS)

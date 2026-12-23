@@ -19,6 +19,7 @@ Everything lives under `GORI_HOME` (`$GORI_HOME` if set and non-empty, otherwise
 | `themes/` | User themes |
 | `wordlists/` | The global [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog): named lists for the Fuzzer, Miner, Discover and Cookie cracking (owner-only files) |
 | `protos/` | gRPC descriptor sets (`protoc --descriptor_set_out`), loaded by any project with no path of its own |
+| `redaction.key` | The secret behind [redaction tags](#redaction), made on first use (`0600`) |
 | `active_project` | Marker for the most-recently-used project |
 | `gori.log` | The TUI's log |
 | `browser/` | Profiles for the browsers **Open browser** launches |
@@ -879,14 +880,13 @@ Omitted until you apply or star a wordlist.
 
 ### redaction
 
-The [safe evidence export](/reference/cli/#safe-evidence-export) profiles, which one is active, whether it applies without being asked, and the per-install placeholder secret.
+The [safe evidence export](/reference/cli/#safe-evidence-export) profiles, which one is active, and whether it applies without being asked.
 
 ```json
 {
   "redaction": {
     "active": "pci",
     "default": true,
-    "salt": "…64 hex…",
     "profiles": [
       {
         "name": "pci",
@@ -905,12 +905,12 @@ The [safe evidence export](/reference/cli/#safe-evidence-export) profiles, which
 |-----|------|---------|-------------|
 | `active` | string | `""` | Profile a safe export uses when the invocation names none. Empty = the built-in `default` |
 | `default` | bool | `false` | Sanitize shareable output *without* `--redact`. With it on, `--no-redact` returns the captured bytes |
-| `salt` | string | minted | HMAC key behind every `[REDACTED:<tag>]`. Written once, on first use, and never shown in any UI |
+| `salt` | string | none | HMAC key behind every `[REDACTED:<tag>]`, in an install that made one before `redaction.key`. It is used instead of that file |
 | `profiles` | array | `[]` | Named rule sets. A profile whose `name` matches a built-in replaces it |
 
 Each profile carries `name` plus any of `description`, `json_fields`, `json_pointers`, `form_keys` and `patterns`. See [run redact](/reference/cli/#run-redact) for what each kind matches. Parsing is tolerant: an entry with no usable `name` is dropped, and a rule entry that is not a non-empty string is skipped rather than failing the load.
 
-The salt is a **secret**, kept beside `env`'s token values on the same terms (the tree is `0700`, the file `0600`). A factory reset keeps it, because discarding it would break every placeholder in artifacts already written. A plain `gori settings export` carries it, so share `gori run redact profiles --format json` instead when you mean to hand over only the rules.
+The key behind the tags is a **secret** in a file of its own, `redaction.key` (mode `0600`), made the first time gori masks a value. Reading traffic never changes `settings.json`. A factory reset keeps the key, because discarding it would break every placeholder in artifacts already written. `gori settings export` carries neither the file nor `salt`.
 
 Project-scoped profiles live in the project database. See [Per-Project Overrides](#per-project-overrides).
 
@@ -998,7 +998,7 @@ A `colormarker` rule carries `when` (the History QL condition, `--when`), `color
 | `companion` | Miss Ring, the mascot: `enabled` (on by default), `placement` (`body` \| `bar`), `motion` (`lively` \| `calm` \| `still`), `notices` and `replies` (`hold` \| `timed`: whether an agent's reply stays until your next key or click). See the [Settings guide](/guide/settings/) |
 | `layout` | History / Probe / Issues previews, History list order, Sitemap expand depth, tab-bar numbers and slots. See [layout](#layout) above |
 | `statusline` | Bottom status row that runs a command on an interval. See [statusline](#statusline) above |
-| `redaction` | Safe-export profiles, the active one, the on-by-default switch and the placeholder salt. See [redaction](#redaction) above |
+| `redaction` | Safe-export profiles, the active one, and the on-by-default switch. See [redaction](#redaction) above |
 | `display` | Default detail pane, list time format, line-number gutter, `show_reflected` (mark request values in a response, off by default), `wrap_lines` (soft-wrap long lines, on by default), preview body cap, `resource_meter` (the CPU/memory readout at the far right of the bottom bar, on by default), `terminal_title`, and `picker_wallpaper` |
 | `mcp` | Settings › AI › MCP server: two switches for the `gori mcp` server. `channels` (off by default) enables the `claude/channel` push as a last resort, tried only when neither the inbox socket nor the Codex queue answered. Those two, the tool-result carry and the `operator_messages` poll always run. See [Messages from gori](/guide/mcp/#messages-from-gori). `usage_log` (off by default) records each tool call's name, argument names, outcome and size, never a value, for `gori mcp --usage`. See [Usage Log](/guide/mcp/#usage-log) |
 | `mcp_permissions` | Settings › AI › MCP permissions: the groups of `gori mcp` tools an attached agent may NOT use, as `"<group>": false`, or may use only with the operator's approval, as `"<group>": "ask"` (`send`, `intercept`, `write`, `scope`, `projects`, `exec`). Absent means every group is allowed. The object is the whole set, so a group it does not name is allowed (except `scope` beside a `write` set to `false` or `"ask"`, read as denied because `scope` was split out of `write`; write `"scope": true` to keep it); an unknown key is kept. Read when `gori mcp` starts. See [Permissions from Settings](/guide/mcp/#permissions-from-preferences) |

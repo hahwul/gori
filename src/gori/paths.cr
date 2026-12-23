@@ -41,6 +41,12 @@ module Gori
       File.join(home_dir, "mcp-usage.jsonl")
     end
 
+    # The key behind every `[REDACTED:<tag>]` (`Settings.arm_redaction`). A file of its own, so a
+    # plain read that needs it never writes settings.json.
+    def self.redaction_key_file : String
+      File.join(home_dir, "redaction.key")
+    end
+
     def self.default_ca_dir : String
       File.join(home_dir, "ca")
     end

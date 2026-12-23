@@ -64,6 +64,28 @@ describe "MCP read tools redact what get_flow redacts" do
     end
   end
 
+  # A column cell and a Fuzzer extract are cut at 512 characters, and these two differ after that.
+  it "gives two long tokens two tags, the same ones on every surface" do
+    with_store do |store|
+      Gori::Redact.salt = "spec-salt"
+      tools = tools_for(store)
+      tags = {"a", "b"}.map do |who|
+        token, sid = "t" * 600 + who, "s" * 600 + who
+        id = authed_flow(store, token, "sid=#{sid}")
+        head = mcp_ok_json(tools, "get_flow", %({"id":#{id}}))["request_head"].as_s
+        auth = head[/^Authorization: (\[REDACTED:[0-9a-f]{8}\])/m, 1]
+        auth.should eq(Gori::Redact.mask("Bearer #{token}"))
+        row = mcp_ok_json(tools, "list_history", %({"ids":[#{id}],"columns":["req:header:authorization","req:cookie:sid"]}))["flows"][0]["columns"]
+        row["authorization"].as_s.should eq(auth)
+        row["sid"].as_s.should eq(Gori::Redact.mask(sid))
+        json = JSON.parse(Gori::CLI::Output.flow_row_json(store.flow_row(id).not_nil!, store.get_flow(id).not_nil!.request_head))
+        json["headers"]["Authorization"].as_s.should eq(auth)
+        auth
+      end
+      tags[0].should_not eq(tags[1])
+    end
+  end
+
   it "masks the columns of an ids listing too" do
     with_store do |store|
       id = authed_flow(store, "tok-1")
@@ -160,7 +182,8 @@ describe "MCP read tools redact what get_flow redacts" do
       res.to_json.should_not contain("-cookie")
       res["changed_lines"].as_i.should eq(4)
       res["diff"].as_a.reject { |d| d["kind"].as_s == "same" }.map { |d| {d["kind"].as_s, d["text"].as_s} }.should eq([
-        {"del", "Set-Cookie: sid=[REDACTED]"}, {"add", "Set-Cookie: sid=[REDACTED]"},
+        {"del", "Set-Cookie: sid=#{Gori::Redact.mask("alice-cookie")}"},
+        {"add", "Set-Cookie: sid=#{Gori::Redact.mask("bob-cookie")}"},
         {"del", %(  "role": "user")}, {"add", %(  "role": "admin")},
       ])
     end

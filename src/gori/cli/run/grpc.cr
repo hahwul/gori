@@ -87,7 +87,7 @@ module Gori
         if outcome.refused?
           # Same exit code and the same wording shape as every other Layer-1/2 refusal on
           # this surface: the refusal is the answer, not an error in gori.
-          abort "gori run grpc reflect: #{outcome.error}"
+          scope_abort("gori run grpc reflect", outcome.error.to_s)
         end
 
         # The WRITE store is opened only when there is something to save. A failed fetch must
@@ -123,7 +123,7 @@ module Gori
             # operator can act on.
             # Service names, notes and errors carry the remote server's own text.
             outcome.notes.each { |n| STDERR.puts "  ! #{CLI::Output.term_safe(n)}" }
-            abort "gori run grpc reflect: #{CLI::Output.term_safe(err)}"
+            failed_abort("gori run grpc reflect: #{CLI::Output.term_safe(err)}")
           end
           puts "#{client.target} · #{outcome.version} · #{outcome.services.size} service(s) · #{outcome.files} descriptor file(s)"
           outcome.services.each { |s| puts "  #{CLI::Output.term_safe(s)}" }

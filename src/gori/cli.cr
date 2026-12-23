@@ -53,6 +53,10 @@ module Gori
 
       subcmd = sub || "tui" # bare `gori` (or leading flags only) starts the TUI
 
+      # Set here and not where `Redact` is defined: only a real run owns a home that keeps the key,
+      # and core code writes no file by itself.
+      Redact.mint = -> { Settings.arm_header_tags }
+
       case subcmd
       when "tui"
         FlowSource.surface = FlowSource::Surface::Tui
