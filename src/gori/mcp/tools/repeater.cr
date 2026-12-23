@@ -1182,8 +1182,8 @@ module Gori
       # seeded again by the retry.
       private def bulk_exec_approval(flow_ids : Array(Int64)) : Result?
         return nil unless approval_asks.includes?("exec")
-        commands = flow_ids.compact_map { |fid| flow_commands(fid) }.uniq!.join(" ; ").presence
-        commands ? exec_refusal(commands) : nil
+        commands = flows_commands(flow_ids)
+        commands.is_a?(String) ? exec_refusal(commands) : commands
       end
 
       # Delete several sessions by database id.

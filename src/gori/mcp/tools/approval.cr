@@ -204,8 +204,14 @@ module Gori
       # What the card says the call does: the command first, since it is what an `exec` answer
       # allows, then the request.
       private def approval_shown(tool : String, host_card : Bool) : String?
-        command = @calling_command.try { |c| "Runs or serves: #{approval_clip(c, APPROVAL_COMMAND_MAX)}" }
+        command = @calling_command.try do |c|
+          "Runs or serves: #{approval_clip(c, APPROVAL_COMMAND_MAX)}#{" (cut, #{c.size} characters in all)" if approval_command_cut?(c)}"
+        end
         [command, approval_request(tool, @calling_args, host_card)].compact.join('\n').presence
+      end
+
+      private def approval_command_cut?(command : String) : Bool
+        approval_clip(command, Int32::MAX).size > APPROVAL_COMMAND_MAX
       end
 
       # What to add when the card may be in front of nobody: "waiting" alone reads as if

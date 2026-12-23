@@ -161,12 +161,26 @@ module Gori
         return repeaters if flows.empty?
         # `create_repeater`'s gate: a capture can carry a `§v¦exec:…§` too, and each flow becomes
         # a Repeater tab.
-        commands = flows.compact_map { |id| flow_commands(id) }.uniq!.join(" ; ").presence
+        commands = flows_commands(flows)
+        return commands if commands.is_a?(Result)
         if commands && (denied = exec_refusal(commands))
           return denied
         end
         made = Steps.sessions_from(store, flows)
         made.is_a?(String) ? err("#{made}, no scenario created", "INVALID_ARGUMENT", field: "flow_ids") : made
+      end
+
+      # Every command sessions made from `flows` would hold, or the refusal when a card could not
+      # show them all: "Allow once" allows the whole call, the ones cut from the middle too.
+      private def flows_commands(flows : Array(Int64)) : String | Result | Nil
+        commands = flows.compact_map { |id| flow_commands(id) }.uniq!
+        return nil if commands.empty?
+        text = commands.join(" ; ")
+        if commands.size > 1 && approval_asks.includes?("exec") && approval_command_cut?(text)
+          return err("these flows bring #{commands.size} commands, more than one approval card can show — " \
+                     "pass fewer flows per call. NOTHING was created.", "INVALID_ARGUMENT", field: "flow_ids")
+        end
+        text
       end
 
       private def flow_commands(id : Int64) : String?

@@ -223,6 +223,32 @@ describe "MCP approvals (ask)" do
     end
   end
 
+  it "refuses a bulk seeding whose commands one card cannot show, before asking" do
+    with_store do |store|
+      flows = (1..12).map do |i|
+        path = "/?a=§a¦exec:/bin/echo #{i} #{"x" * 60}§"
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "api.test", port: 443, method: "GET", target: path,
+          http_version: "HTTP/1.1", head: "GET #{path} HTTP/1.1\r\nHost: api.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Import))
+      end
+      tools = ask_tools(store, "exec")
+      {"create_repeaters" => {"flow_ids" => flows}.to_json,
+       "create_steps"     => {"flow_ids" => flows, "name" => "s"}.to_json}.each do |tool, args|
+        r = call(tools, tool, args)
+        r.error_code.should eq("INVALID_ARGUMENT")
+        r.text.should contain("bring 12 commands")
+      end
+      store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).should be_empty
+      store.repeaters_mcp.should be_empty
+
+      # One command that is too long on its own says how much of it the card shows.
+      long = "GET /?a=§a¦exec:/bin/echo #{"y" * 900}§ HTTP/1.1\r\nHost: api.test\r\n\r\n"
+      approval_id(call(tools, "create_repeater", {"target" => "https://api.test", "request" => long}.to_json))
+      store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).first.detail.not_nil!.should contain("(cut, 915 characters in all)")
+    end
+  end
+
   it "asks about exec only when the probe rule being enabled is an exec rule" do
     with_store do |store|
       tools = ask_tools(store, "exec")
