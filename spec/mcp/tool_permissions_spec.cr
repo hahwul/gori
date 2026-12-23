@@ -518,6 +518,36 @@ describe "MCP tool permissions" do
       end
     end
 
+    # Every page whose requests reach the proxy can read what such a stub answers with.
+    it "refuses a stub that serves a file or a directory: create, edit and enable" do
+      with_store do |store|
+        dir = File.tempname("gori-stub-perm")
+        Dir.mkdir_p(dir)
+        file = File.join(dir, "body.txt")
+        File.write(file, "x")
+        stub = {"pattern" => "GET /x", "op" => "short_circuit"}
+        id = JSON.parse(tools_for(store).call("create_rule",
+          JSON.parse(stub.merge({"replacement" => "200 OK\r\n\r\n", "body_file" => file, "enabled" => false}).to_json)).text)["id"].as_i64
+        inline = JSON.parse(tools_for(store).call("create_rule",
+          JSON.parse(stub.merge({"replacement" => "200 OK\r\n\r\nhi"}).to_json)).text)["id"].as_i64
+        tools = denied_tools(store, "exec")
+        [{"body_file" => file, "replacement" => "200 OK\r\n\r\n"}, {"dir" => dir}].each do |answer|
+          r = tools.call("create_rule", JSON.parse(stub.merge(answer).to_json))
+          r.error_code.should eq("TOOL_DISABLED")
+          r.text.should contain("it serves local files")
+        end
+        tools.call("update_rule", JSON.parse({"id" => inline, "dir" => dir, "replacement" => ""}.to_json)).error_code.should eq("TOOL_DISABLED")
+        tools.call("update_rule", JSON.parse({"id" => id, "pattern" => "GET /"}.to_json)).error_code.should eq("TOOL_DISABLED")
+        tools.call("set_rule_enabled", JSON.parse(%({"id":#{id},"enabled":true}))).error_code.should eq("TOOL_DISABLED")
+        tools.call("set_rule_enabled", JSON.parse(%({"id":#{id},"enabled":false}))).is_error.should be_false
+        tools.call("create_rule", JSON.parse(stub.merge({"replacement" => "200 OK\r\n\r\nhi"}).to_json)).is_error.should be_false
+        tools.call("set_rule_enabled", JSON.parse(%({"id":#{inline},"enabled":true}))).is_error.should be_false
+        Gori::Rules.merged(store).count { |rule| rule.respond.dir? || rule.respond.file? }.should eq(1)
+      ensure
+        FileUtils.rm_rf(dir) if dir
+      end
+    end
+
     it "refuses an exec probe rule: create, edit and enable" do
       with_store do |store|
         tools = denied_tools(store, "exec")

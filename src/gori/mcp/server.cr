@@ -1013,7 +1013,7 @@ module Gori
         end
         unless exec.empty?
           note += " The operator has switched off Run local commands in gori Settings (AI › MCP permissions): " \
-                  "a pipe rule, an exec probe rule, a mine hook or a fuzz chain with an exec: step is refused."
+                  "a pipe rule, a stub serving a file or dir, an exec probe rule, a mine hook or a fuzz chain with an exec: step is refused."
         end
         note
       end

@@ -37,7 +37,7 @@ module Gori::CLI::Run
   end
 
   def self.rewriter_rule_json_for_spec(r : Store::MatchRule) : String
-    JSON.build { |j| Gori::MCP::Serialize.match_rule(j, r) }
+    JSON.build { |j| Gori::MCP::Serialize.match_rule(j, r, include_sensitive: true) }
   end
 
   def self.extract_rule_row_for_spec(r : Store::ExtractRule) : String

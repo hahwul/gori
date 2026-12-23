@@ -517,7 +517,7 @@ module Gori
           if format == :json
             puts(JSON.build do |j|
               j.array do
-                rules.each { |r| MCP::Serialize.match_rule(j, r) }
+                rules.each { |r| MCP::Serialize.match_rule(j, r, include_sensitive: true) }
               end
             end)
           elsif rules.empty?
@@ -797,7 +797,7 @@ module Gori
         end
         rule = Gori::Rules.merged(store).find { |r| r.scope == scope && r.id == id } ||
                abort_closing(store, "gori run rewriter add: rule ##{id} was created, but it was gone before it could be read back")
-        JSON.build { |j| MCP::Serialize.match_rule(j, rule) }
+        JSON.build { |j| MCP::Serialize.match_rule(j, rule, include_sensitive: true) }
       end
 
       # `rewriter update`'s flags. nil = not given, so the rule keeps its value.

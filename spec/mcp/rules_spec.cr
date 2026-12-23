@@ -870,6 +870,73 @@ describe Gori::MCP::Server do
       end
     end
 
+    # A rule that injects a session is where a project keeps one in the clear.
+    it "masks credential header values in list_rules unless asked" do
+      with_store do |store|
+        tools = tools_for(store)
+        add = ->(args : Hash(String, String)) { tools.call("create_rule", JSON.parse(args.to_json)).is_error.should be_false }
+        add.call({"pattern" => "Authorization", "op" => "set_header", "replacement" => "Bearer s3cr3t-a"})
+        add.call({"pattern" => "X-Trace", "op" => "add_header", "replacement" => "on"})
+        add.call({"pattern" => "Cookie: sid=s3cr3t-b", "replacement" => "Cookie: sid=s3cr3t-c\r\nX-Role: admin"})
+        add.call({"pattern" => "Cookie: sid=[a-z]+", "match" => "regex", "replacement" => "$0"})
+        add.call({"pattern" => "GET /me", "op" => "short_circuit",
+                  "replacement" => "200 OK\r\nSet-Cookie: sid=s3cr3t-d; HttpOnly\r\n\r\ncookie: kept, it is the body"})
+        masked = tools.call("list_rules", JSON.parse("{}")).text
+        masked.should_not contain("s3cr3t")
+        rows = JSON.parse(masked)["rules"].as_a
+        rows.map { |r| {r["pattern"].as_s, r["replacement"].as_s} }.should eq([
+          {"Authorization", "[REDACTED]"},
+          {"X-Trace", "on"},
+          {"Cookie: [REDACTED]", "Cookie: [REDACTED]\r\nX-Role: admin"},
+          {"Cookie: sid=[a-z]+", "$0"},
+          {"GET /me", "200 OK\r\nSet-Cookie: sid=[REDACTED]; HttpOnly\r\n\r\ncookie: kept, it is the body"},
+        ])
+        shown = tools.call("list_rules", JSON.parse(%({"include_sensitive":true}))).text
+        %w[s3cr3t-a s3cr3t-b s3cr3t-c s3cr3t-d].each { |value| shown.should contain(value) }
+      end
+    end
+
+    it "shows the name of an env var or binding a credential rule uses" do
+      with_store do |store|
+        tools = tools_for(store)
+        values = ["Bearer $ENV.TOKEN", "$BIND.SID", "Bearer s3cr3t$ENV.TOKEN", "s3cr3t $ENV.TOKEN"]
+        values.each { |v| store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head, "Authorization", v, Gori::Store::RuleOp::SetHeader) }
+        listed = -> { JSON.parse(tools.call("list_rules", JSON.parse("{}")).text)["rules"].as_a.map(&.["replacement"].as_s) }
+        with_env_syntax(Gori::Env::Syntax::Namespaced) do
+          listed.call.should eq(["Bearer $ENV.TOKEN", "$BIND.SID", "[REDACTED]", "[REDACTED]"])
+        end
+        listed.call.should eq(["[REDACTED]"] * 4) # the bare grammar: `$ENV` may be the password
+      end
+    end
+
+    it "says so when a new rule would put list_rules' mask on the wire" do
+      with_store do |store|
+        tools = tools_for(store)
+        warned = ->(args : String) { JSON.parse(tools.call("create_rule", JSON.parse(args)).text)["redacted_value_warning"]?.nil? }
+        warned.call(%({"pattern":"Authorization","op":"set_header","replacement":"[REDACTED]"})).should be_false
+        warned.call(%({"pattern":"x","replacement":"X-A: 1\\r\\nCookie: [REDACTED]"})).should be_false
+        warned.call(%({"pattern":"Authorization","op":"set_header","replacement":"Bearer x"})).should be_true
+        warned.call(%({"pattern":"token","replacement":"[REDACTED]"})).should be_true
+      end
+    end
+
+    it "does not save list_rules' mask over the value a rule holds" do
+      with_store do |store|
+        tools = tools_for(store)
+        id = JSON.parse(tools.call("create_rule",
+          JSON.parse(%({"pattern":"Authorization","op":"set_header","replacement":"Bearer s3cr3t"}))).text)["id"].as_i64
+        r = tools.call("update_rule", JSON.parse(%({"id":#{id},"replacement":"[REDACTED]","host":"a.test"})))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        store.match_rules.first.replacement.should eq("Bearer s3cr3t")
+        tools.call("update_rule", JSON.parse(%({"id":#{id},"host":"a.test"}))).is_error.should be_false
+        tools.call("update_rule", JSON.parse(%({"id":#{id},"replacement":"Bearer new"}))).is_error.should be_false
+        store.match_rules.first.replacement.should eq("Bearer new")
+        # On a rule that holds no credential the text is the operator's.
+        plain = JSON.parse(tools.call("create_rule", JSON.parse(%({"pattern":"token","replacement":"x"}))).text)["id"].as_i64
+        tools.call("update_rule", JSON.parse(%({"id":#{plain},"replacement":"[REDACTED]"}))).is_error.should be_false
+      end
+    end
+
     it "gates rule write tools in read-only mode but keeps list_rules" do
       with_store do |store|
         create = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_rule","arguments":{"pattern":"x"}}})
