@@ -79,6 +79,7 @@ gori run <subcommand> [verb] [options]
 | `probe [QL]` | 패시브 보안 스캔 (요청 없음) |
 | `probe issues` · `show` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
 | `probe rules` · `mode` | 스캔 규칙 목록 / 무장, 스캔 모드 조회 및 설정 |
+| `dom` · `listeners` · `show` · `delete` · `clear` | 훅이 들어간 페이지가 DOM 싱크에 쓴 값과 `message` 리스너 |
 | `discover` | 엔드포인트를 스파이더링 & 브루트포스하여 Sitemap으로 반영 |
 | `wordlist` (`list`) · `show` · `save` · `rename` · `delete` | 전역 wordlist 카탈로그: 모든 `--wordlist` / `-w`가 이름으로 받는 이름 붙은 목록(`delete`는 `--yes` 필요) |
 | `import` | HAR / URL 목록 / OpenAPI / Postman / Insomnia / Burp / WSDL / GraphQL 인트로스펙션 파일 또는 curl 명령에서 History로 플로우 일괄 임포트 |
@@ -186,6 +187,7 @@ gori run capture --port 8070 --format json --for 5m
 | `--max=N` | 완료된 플로우 N개 이후 중지. 업그레이드된 터널은 닫힌 뒤에 셈 |
 | `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db","applied_generation"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
 | `--parent-pid=PID` | 프로세스 PID가 끝나면 멈추고 `4`로 종료. 1초마다 확인합니다. 시작할 때 실행 중이 아닌 PID는 거부합니다 |
+| `--dom-hooks` | DOM 탭처럼 scope 안의 HTML 페이지에 gori 스크립트를 넣고, 페이지가 위험한 싱크에 쓰는 값을 기록합니다([바뀌는 것](/ko/guide/scanning/#dom-hooks)). 프로젝트에 scope include 규칙이 없으면 거부하고 `1`로 종료합니다 |
 | `--exit-on-stdin-close` | STDIN이 끝에 닿으면 멈추고 `4`로 종료. 반대쪽을 쥔 프로그램이 끝나면 곧바로 그렇게 됩니다. 이 플래그가 없으면 STDIN을 읽지 않으므로 `< /dev/null`로 시작한 캡처도 계속 돕니다 |
 
 캡처는 SIGINT, SIGTERM, SIGHUP에서 깔끔하게 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로우를 닫고, 프로젝트의 캡처 상태 파일과 `--ready-file`을 지웁니다. STDOUT을 읽던 쪽이 사라졌을 때(출력할 다음 플로에서, 종료 코드 `141`)와, `--parent-pid`나 `--exit-on-stdin-close`를 주었다면 띄운 프로그램이 사라졌을 때(종료 코드 `4`)도 같은 방식으로 멈추고, 이유를 STDERR 한 줄로 알립니다. SIGKILL 뒤에는 두 파일이 남지만 캡처 잠금은 프로세스와 함께 풀리므로, 다음 캡처는 정상으로 시작해 파일을 덮어씁니다. 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
@@ -997,6 +999,27 @@ gori run probe mode passive                      # off | passive | active | aggr
 | `delete <id>` (`rm`) | 또는 `--all --yes` |
 | `rules [list\|enable\|disable\|add\|update\|delete]` | `list`는 `--kind=passive\|active\|custom`. `enable`/`disable`/`delete`는 그 목록의 `<rule-id>`를 받습니다(내장 룰은 [Probe 룰](/ko/reference/probe-rules/)에 있습니다). `add`는 `-t`/`--title`(필수), `-p`/`--pattern`(필수), `--description`, `--side`(`request`\|`response`, 기본 `response`), `--region`(`whole`\|`header`\|`body`, 기본 `body`), `--regex`, `--exec`(`--pattern`을 [프로세스 훅](/ko/guide/scripting/#process-hooks)으로 실행: exit 0이면 발견, stdout이 근거), `-s`/`--severity`(기본 `info`). `update <custom-rule-id>`는 프로젝트 커스텀 룰(`custom_p_N`)을 제자리에서 고치며, `add`의 플래그에 `--string`(`--pattern`을 리터럴로 매칭, `add`의 기본값)을 더해 받습니다. 생략한 플래그는 저장된 값을 유지하고, `--description ''`은 설명을 지우며, `--string`/`--regex`/`--exec`는 함께 쓸 수 없습니다 |
 | `mode [off\|passive\|active\|aggressive]` | 프로젝트의 스캔 모드를 출력하거나 설정 |
+
+### run dom {#run-dom}
+
+[DOM 훅](/ko/guide/scanning/#dom)이 켜져 있는 동안 페이지가 브라우저 안에서 한 일입니다. 이 명령은 프로젝트를 읽기만 하고 아무것도 보내지 않습니다. 훅은 `gori run capture --dom-hooks`나 DOM 탭의 `m`으로 켭니다.
+
+```bash
+gori run dom                      # writes whose value came from outside the page
+gori run dom --all --host app.example.com
+gori run dom listeners            # message listeners and how each checks the origin
+gori run dom show 12              # one event with its call stack and flows
+```
+
+| 명령 | 설명 |
+|------|------|
+| `dom` (`events`) | `innerHTML`, `document.write`, `script.src` 같은 싱크에 쓴 값, 최근에 본 순서. `--all`은 페이지가 받은 데이터와 일치하지 않는 쓰기도 보여 줍니다 |
+| `listeners` | 페이지가 등록한 `message` 리스너 |
+| `show <id>` | 값, 호출 스택, 페이지와 스크립트의 플로우 id. 긴 값은 일치한 부분 앞뒤로 약 2,000자만 남깁니다 |
+| `delete <id>` (`rm`) | 이벤트 하나 삭제. 훅이 들어간 페이지가 같은 일을 다시 하면 다시 나타납니다 |
+| `clear` | 프로젝트의 이벤트와 리스너 전부 삭제 (`--yes` 필요) |
+
+`events`와 `listeners`는 `--host=HOST`, `--limit=N`(기본 100), `--format` `text`(기본) / `json` / `jsonl`을 받습니다. 나머지는 `text`와 `json`을 받습니다. 모든 명령이 `--project`와 `--db`를 받습니다. `redact default`가 켜져 있으면 `events`, `listeners`, `show`는 값과 메시지, URL 프래그먼트를 가립니다. 그대로 보려면 `--include-sensitive`를 주세요.
 
 ### run discover {#run-discover}
 

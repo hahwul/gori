@@ -436,6 +436,8 @@ migrations in `src/gori/store/schema.cr`.
   Probe's automatic issue filing does NOT freeze: a snapshot is the operator saying "these
   bytes proved it", and an unconfirmed finding filed by a rule has not said that, nor should
   it spend a bounded budget to guess.
+- **DOM event**: what a hooked page reported, one row per call site, page and source, with a
+  count. It is the page's own word: a lead for the operator, never a finding by itself.
 - **Retest**: an Issue's REPRODUCIBLE check — ordered `issue_retest_steps` (each a Repeater
   session, a role, and at most one assertion) plus a bounded `issue_retest_runs` history and
   its per-step rows. Kept OUT of `entity_links`, deliberately: a link answers what material
@@ -7390,3 +7392,31 @@ keystrokes, and a paste has no CR, so this one edits the buffer itself
 and an escaped `§§` as one `§`, and writes one undo step. It replaces only when
 the selection is still what the picker was opened on. Both it and Insert marker
 refuse a selection that takes part of a marker, and never repair one.
+
+### 2026-12-23 — DOM hooks change the page, so the operator turns them on
+
+DOM XSS leaves nothing in a response, so gori puts a script in the page
+(`Gori::Dom`). That is the one place gori edits traffic to observe it. Four rules
+keep it honest. The hooks are off on every project open and need a scope include.
+No MCP tool turns them on. History records the origin's own response (P7), and a
+note on the flow says the browser got another. An edited response held at
+Intercept goes out as written, unhooked.
+
+The script reports to a random path on the page's own origin, which gori answers
+and never forwards. A CSP hash allows the script and a path source allows the
+report, so the page's policy stays in force for everything else. A nonce or
+`'unsafe-inline'` would have changed what the page itself may run.
+
+The hook wraps the native setters and changes no value. `eval` is not wrapped,
+since a wrapped `eval` runs in another scope, and `location` cannot be redefined.
+
+### 2026-12-23 — A DOM row is a lead, and the list starts with the matched ones
+
+A page writes to `innerHTML` all day. The list shows a write only when its value
+holds something the page received (query, hash, message, `window.name`,
+referrer), and `u` shows the rest. No row becomes a Probe finding: a value that
+reached a sink may be escaped, and a page can send reports of its own. The host
+is taken from the request that carried the report, never from its body.
+
+`Dom::OriginCheck` reads a listener's source and reports the comparison it saw,
+not a verdict. A handler that passes the event on reads `none seen`.

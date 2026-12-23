@@ -29,6 +29,7 @@ weight = 20
 | **Rewriter** | 오가는 트래픽을 그 자리에서 재작성하는 Match & Replace 규칙 |
 | **Colormarker** | 쿼리로 History 행 색을 칠하는 규칙 |
 | **Probe** | 패시브 및 light-touch 액티브 보안 스캐너 |
+| **DOM** | 페이지가 브라우저 안에서 위험한 싱크에 쓴 값과 `message` 리스너 |
 | **Authorize** | 요청을 여러 아이덴티티로 재전송해 접근 제어 결함 탐지 |
 | **Issues** | 심각도와 상태별로 이슈 분류 |
 | **Evidence** | 프로젝트에 저장한 요청·응답 스냅숏 |

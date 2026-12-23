@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New DOM tab. Turn its hooks on and gori records what in-scope pages write to dangerous sinks such as `innerHTML`, where each value came from, and how `message` listeners check the sender. `gori run dom`, `gori run capture --dom-hooks` and MCP `list_dom_events` cover the same data (#2322).
 - The active Host-header check no longer risks leaving its response in a shared cache: it sends its own cache key, which also finds the bug behind a warm cache (#2319).
 - Probe reports fewer false positives. The request smuggling, NGINX alias, path traversal, template injection, JWT signature, rate-limit, path normalization, HTTP method and backslash checks now confirm a hit against a control. AWS key ids in signed URLs, private-key headers with no key, empty `.env` values, pages that only mention a debugger, `Set-Cookie` on a response every cache must revalidate, `message` listeners on workers and sockets, and page redirects that stay on the same site are no longer reported (#2319).
 - Probe finds more. Blind SQL and NoSQL injection show up from one missing row on a page of any size, and a hit is asked again before it is reported. Minified `message` handlers, multi-line `postMessage` calls, stack traces inside JSON, scripts with a regex inside a template literal, redirects to a full URL on the same site, `.env` files without a well-known key, `/gql` endpoints, and current OpenAI and Anthropic key formats are now recognized. Active checks leave anti-CSRF tokens as captured (#2319).

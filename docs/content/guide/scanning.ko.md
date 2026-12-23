@@ -8,7 +8,7 @@ group = "핵심"
 shot = "probe"
 +++
 
-gori에는 수동 테스트와 나란히 돌아가는 자동 분석 기능이 있습니다. **Probe**는 트래픽에서 이슈를 찾고, **Param Miner**는 숨은 입력을 발견하며, **Issues**는 결과를 트리아지하는 곳입니다.
+gori에는 수동 테스트와 나란히 돌아가는 자동 분석 기능이 있습니다. **Probe**는 트래픽에서 이슈를 찾고, **DOM**은 페이지가 브라우저 안에서 입력을 다루는 방식을 기록하고, **Param Miner**는 숨은 입력을 발견하며, **Issues**는 결과를 트리아지하는 곳입니다.
 
 ## Probe: 스캐너 {#probe-the-scanner}
 
@@ -82,6 +82,50 @@ TUI에서는 History에서 플로우를 선택하고 `Ctrl-P`를 눌러 **Check 
 `gori run cache-poisoning <flow-id>… --header NAME --param NAME`(MCP `cache_poisoning_check`)은 캐시 키에 들어가지 않는 입력이 응답을 바꾸고, 캐시가 그 응답을 다른 사람에게 내주는지 확인합니다. 후보는 보통 [Param Miner](#param-miner)에서 찾은 것을 지정합니다. 값의 기본은 `{canary}`이고, `NAME:VALUE`나 `NAME=VALUE`로 직접 쓴 값에는 `{canary}`가 들어 있어야 합니다. 입력마다 새 캐시 버스팅 쿼리를 붙여 고유한 canary와 함께 플로우를 보내고, 같은 버스터로 입력 없이 다시 요청한 뒤, 새 버스터로 입력 없이 한 번 더 요청합니다. 두 번째 응답에 canary가 있고 세 번째에는 없으면 `poisoned`입니다. 첫 응답에만 있으면 `reflected`(입력이 키에 들어가거나 캐시되지 않음), 어느 응답에도 없으면 `clean`, 세 번째 응답에도 있으면 `review`입니다. 먼저 입력 없이 새 버스터로 사전 요청을 두 번 보냅니다. 둘 중 하나라도 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않고 모든 입력을 `review`로 보고합니다. 이후의 새 버스터에서 캐시 히트가 나와도 같은 방식으로 남은 입력을 보내지 않습니다. 어떤 응답에도 캐시 신호가 없으면 버스터가 무시될 가능성을 배제할 수 없으므로 `buster_keyed`는 알 수 없음으로 보고합니다. 모든 전송에서 요청의 `Cache-Control`과 `Pragma`를 뺍니다. 캡처에 `Cookie`나 `Authorization`이 있으면 오염된 버스터를 그 헤더 없이 다시 요청하고, 캡처한 세션만 받는 항목은 `review`로 보고합니다. `--unsafe-methods`를 주지 않으면 `GET`/`HEAD`/`OPTIONS`만 확인합니다.
 
 TUI에서는 History 플로우에서 시작한 Miner 세션에서 헤더나 쿼리 결과를 선택하고 `Ctrl-P`를 눌러 **Check cache poisoning**을 실행합니다. 결과의 이름이 입력이 되고, 검사는 마이닝한 플로우를 대상으로 백그라운드에서 돕니다. 판정은 알림으로 오고, `poisoned` 판정은 Probe 결함으로도 기록되어 이슈로 승격할 수 있습니다. TUI는 안전한 메서드만 확인합니다. `--unsafe-methods`는 CLI를 쓰세요.
+
+## DOM: 페이지가 입력을 다루는 방식 {#dom}
+
+응답만 봐서는 보이지 않는 버그가 있습니다. 페이지가 브라우저 안에서 URL이나 메시지를 읽어 자기 HTML에 써 넣는 경우입니다. **DOM** 탭은 브라우징하는 동안 이런 쓰기를 기록합니다. 페이지가 등록한 `message` 리스너와, 각 리스너가 보낸 쪽을 어떻게 확인하는지도 보여 줍니다.
+
+1. **Project → Scope**에 앱의 include 규칙을 추가합니다. scope 안의 페이지만 바꿉니다.
+2. `0`을 누르고 `dom`을 입력해 탭을 엽니다. `m`을 누르면 훅이 켜지고, 켜져 있는 동안 상단 바에 `dom:hooks`가 보입니다.
+3. gori를 거쳐 앱을 브라우징합니다. 이미 열려 있던 페이지는 새로고침하세요.
+
+훅은 프로젝트를 열 때마다 꺼진 상태로 시작합니다. 헤드리스 캡처에서는 `gori run capture --dom-hooks`로 켭니다.
+
+**Events**는 싱크, 페이지, 값이 온 곳, 스크립트 위치가 같은 쓰기를 한 행으로 묶습니다. `SEEN`은 실행된 횟수입니다.
+
+| 열 | 뜻 |
+|----|----|
+| **SINK** | `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, `document.writeln`, `iframe.srcdoc`, `script.src`, `script.text`, 또는 문자열을 받은 `setTimeout` / `setInterval` |
+| **FROM** | 값이 온 곳: `query:name`, `hash:name`, `message`, `window.name`, `referrer` |
+| **VALUE** · **AT** · **PAGE** | 쓴 값, 스크립트 위치, 페이지 |
+
+목록에는 페이지가 받은 데이터에서 값이 발견된 쓰기만 나옵니다. `u`를 누르면 나머지도 나옵니다.
+
+**Listeners**는 핸들러마다 한 행입니다. `ORIGIN CHECK`는 핸들러 소스에서 읽은 것으로 `none seen`, `origin !==`, `origin.indexOf()` 등이 있습니다. 이벤트를 다른 함수로 넘기는 핸들러는 그 함수가 확인하더라도 `none seen`으로 나오므로, 보고하기 전에 코드를 읽어 보세요.
+
+두 목록 모두 `p`는 페이지의 플로우를, `s`는 스크립트의 플로우를 열고, `⇧F`는 이슈로 등록합니다. 행은 값이 싱크에 닿았다는 뜻일 뿐, 그 값이 실행된다는 뜻은 아닙니다. 페이지가 거짓 행을 보낼 수도 있으니 브라우저에서 확인하세요.
+
+```bash
+gori run capture --dom-hooks --project acme   # record while the capture runs
+gori run dom --project acme                   # writes whose value came from outside
+gori run dom listeners --project acme --format json
+gori run dom show 12 --project acme           # the value, the call stack and the flows
+```
+
+MCP는 같은 행을 `list_dom_events`로 읽습니다. 훅을 켜는 MCP 도구는 없습니다.
+
+### 훅이 바꾸는 것 {#dom-hooks}
+
+훅은 브라우저가 받는 페이지를 바꿉니다. 캐시나 Content-Security-Policy 자체를 테스트할 때는 끄세요.
+
+- HTML 페이지에 인라인 스크립트 하나를 넣고, 페이지의 Content-Security-Policy에서 그 스크립트와 보고를 허용합니다.
+- 페이지를 압축 없이, `If-None-Match`와 `If-Modified-Since` 없이 요청하고, 브라우저에는 캐시하지 말라고 알립니다.
+- 스크립트는 같은 오리진의 `/__gori_dom/` 아래 경로로 보고합니다. gori가 직접 응답하며, 서버로 보내거나 History에 남기지 않습니다.
+- History에는 서버가 보낸 응답이 그대로 남습니다. 브라우저가 훅이 들어간 페이지를 받았는지, 아니라면 이유가 무엇인지 플로우의 노트에 나옵니다.
+
+훅이 들어가지 않는 경우: XHTML과 UTF-16 페이지, 그래도 서버가 압축해서 보낸 페이지, 16 MiB가 넘는 응답, 길이를 밝히지 않고 5초 안에 끝나지 않은 응답, 브라우저 캐시나 서비스 워커에서 온 페이지, `srcdoc` 프레임. HTTP/2에서는 Intercept에서 붙잡은 응답에도 들어가지 않습니다. 어느 버전이든 Intercept에서 직접 고친 페이지는 쓴 그대로 보냅니다. `eval`과 `location` 대입은 기록하지 않습니다.
 
 ## Param Miner {#param-miner}
 
