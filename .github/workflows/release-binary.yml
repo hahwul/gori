@@ -54,7 +54,8 @@ jobs:
         # Alpine/musl container so `--static` yields a truly self-contained
         # binary. Each library needs BOTH its `-dev` package (headers + the .pc
         # file pkg-config reads) and its `-static` package (the .a archive the
-        # link actually consumes).
+        # link actually consumes). bash runs the HTTP/3 setup scripts; the image
+        # has only sh.
         #
         # `crystal build --static` passes `--static` to pkg-config, so
         # `libbrotlidec` correctly pulls in `libbrotlicommon` via Requires.private.
@@ -64,7 +65,7 @@ jobs:
         run: |
           mkdir -p build
           docker run --rm -v $(pwd):/gori -w /gori --entrypoint="" crystallang/crystal:1.22.0-alpine sh -c "
-            apk add --no-cache git curl pkgconf cmake xz perl build-base \
+            apk add --no-cache bash git curl pkgconf cmake xz perl build-base \
               brotli-dev brotli-static \
               zstd-dev zstd-static \
               sqlite-dev sqlite-static \
