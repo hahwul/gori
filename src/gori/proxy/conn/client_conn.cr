@@ -224,6 +224,8 @@ module Gori::Proxy
       # request (#1898), or nil. Reset at the top of `handle_request`, ahead of every record site,
       # and attached by `capture_request`, so whichever path records the request carries it.
       @dictionary_note = nil.as(String?)
+      # The DOM hooks' hold on THIS request, when it is a page they took (`PageHook`).
+      @page = nil.as(PageHook::Page?)
       # The client tag THIS request's proxy credential named (`Gori::ClientTag`), or nil. Set by
       # `consume_proxy_credential` per request on the forward-proxy hop and attached by
       # `capture_request`; a CONNECT tunnel carries it on its sink instead (`TaggedSink`).
@@ -456,6 +458,7 @@ module Gori::Proxy
       forget_request_rewrite
       forget_response_rewrite
       @dictionary_note = nil
+      @page = nil
       head = read_client_head
       # nil = the client closed, a keep-alive connection went idle to its end, or the read timed
       # out (`read_client_head` has already recorded the one shape of that worth recording).
@@ -521,6 +524,12 @@ module Gori::Proxy
       # forwarded.
       return false if handle_reserved_host(req, scheme, host, port, created_at)
 
+      # A report from a hooked page is gori's own traffic: answered here, whether or not the
+      # hooks are still on, and never forwarded or recorded.
+      if (hook = @rewriter.try(&.page_hook)) && hook.report?(req.target)
+        return serve_page_report(hook, req, scheme, host, port)
+      end
+
       # A browser pointed STRAIGHT at the listener gets the self-serve welcome +
       # CA-download page instead of the 502 self-loop refusal below — for a plain GET/HEAD,
       # while the setting is on. Both request forms qualify: origin-form is the no-proxy
@@ -585,6 +594,19 @@ module Gori::Proxy
         rw.settle_hits(@req_hits, 0, forward_head, unframed(sent_head)) { |h| unframed(h) } unless @req_hits.empty?
       end
       @dictionary_note = dictionary_note(dictionary_removed, forward_head, sent_head) if dictionary_removed
+
+      # The DOM hooks ask for the page in a form gori can add its script to. After the rules,
+      # which are the operator's word on this request, and before every gate and the hold, which
+      # judge and show what is sent. Whether it is a page is read off the client's own head.
+      if (hook = @rewriter.try(&.page_hook)) && (page = hook.page(forward_head, scheme, host, port))
+        @page = page
+        asked = page.request_head(sent_head)
+        if asked != sent_head
+          sent_head = asked
+          sent_req = Codec::Http1.parse_request_head(sent_head)
+          record_req = Codec::Http1.parse_request_head(page.request_head(record_req.raw_head))
+        end
+      end
 
       # The target every SCOPE/INTERCEPT gate below reads, from the ACTUALLY-SENT head (post
       # Match&Replace). `Codec::Http1.gate_target` is `sent_req.target` on the common path and
@@ -1386,7 +1408,10 @@ module Gori::Proxy
       # and a body-scoped extract rule records that it had no body to read. A body whose
       # declared length exceeds MAX_REWRITE_BODY is likewise left byte-exact (see the constant)
       # so one huge download can't grow the proxy heap while a rule is on.
-      if buffer_response_body?(resp, resp_framing, resp_len, host)
+      #
+      # The DOM hooks are asked FIRST: their answer is also what they later act on, so a body
+      # rule that answered for both would leave the page unhooked without a word.
+      if page_body?(sent_resp_head, resp_framing, resp_len) || buffer_response_body?(resp, resp_framing, resp_len, host)
         return forward_response_rewriting_body(upstream, req, sent_req, flow_id, host,
           resp, sent_resp_head, resp_framing, resp_len, ttfb, started, extract_ref)
       end
@@ -2070,6 +2095,24 @@ module Gori::Proxy
       {buf, complete}
     end
 
+    # `buffer_response_body` for a response something reads whole. Only a page the DOM hooks took
+    # may end at the origin's close, and once its wait is over it streams as one does without
+    # them: untimed, with the client leg watched.
+    private def buffer_whole_body(upstream : IO, resp : Codec::RawResponse, sent_resp_head : Bytes,
+                                  framing : Codec::BodyFraming, len : Int64, host : String,
+                                  on_release : Proc(Nil)) : {SpillBuffer, Bool}
+      wait = rewrite_body_wait(resp, framing, host, len)
+      unless relax_for_streaming_response(resp, framing, upstream)
+        return buffer_response_body(upstream, sent_resp_head, framing, len, wait, on_release)
+      end
+      latch = TeardownLatch.new
+      spawn watch_client_abort(upstream, latch, false)
+      buf, complete = buffer_response_body(upstream, sent_resp_head, framing, len, wait, on_release)
+      return {buf, complete} if latch.claim?
+      buf.transfer_error = "client disconnected mid-stream"
+      {buf, false}
+    end
+
     # How long a chunked message stream is buffered for a body rule, an extract rule or a hold
     # before it is given up as one that will not end (#1901). The number HTTP/2 already uses for
     # a held body that is still arriving (`H2::StreamGate::HOLD_WAIT_DEADLINE`), and the same
@@ -2115,6 +2158,9 @@ module Gori::Proxy
                    "forwarded byte-exact as the origin sent it."
                  end
       error = complete ? nil : buf.incomplete_reason
+      if (page = @page) && page.taken?
+        page.give_up(buf.released? ? "it had not ended after #{stream_wait_text}" : "it is larger than #{MAX_REWRITE_BODY} bytes")
+      end
       record_streamed_response(sent_resp, framing, buf.capture, flow_id, ttfb, started,
         state: complete ? Store::FlowState::Complete : Store::FlowState::Aborted,
         error: error, advisory: advisory)
@@ -2146,8 +2192,7 @@ module Gori::Proxy
       # A released stream's head is on the wire while its body still runs, so a head-scoped
       # extract rule binds then, as on the streaming path, and not when the stream ends.
       on_release = -> { observe_delivered(extract_ref, sent_resp_head, nil) }
-      buf, resp_complete = buffer_response_body(upstream, sent_resp_head, resp_framing, resp_len,
-        stream_body_wait(resp, resp_framing), on_release)
+      buf, resp_complete = buffer_whole_body(upstream, resp, sent_resp_head, resp_framing, resp_len, host, on_release)
       if buf.spilled?
         return finish_spilled_response(buf, resp_complete, req, sent_req, resp, sent_resp_head,
           resp_framing, flow_id, host, ttfb, started, extract_ref)
@@ -2171,9 +2216,11 @@ module Gori::Proxy
       stored, trunc, size = capped(fwd_body)
       state = resp_complete ? Store::FlowState::Complete : Store::FlowState::Aborted
       error = resp_complete ? nil : buf.incomplete_reason
+      # Only the write: what is recorded and extracted below stays the origin's page.
+      wire_head, wire_body = hooked_page(sent_resp_head, fwd_body, resp_complete)
       begin
-        @io.write(sent_resp_head)
-        @io.write(fwd_body) if fwd_body
+        @io.write(wire_head)
+        @io.write(wire_body) if wire_body
         @io.flush
         # Delivered — head and body both, post-rewrite (P4: what the client received is what a
         # binding must agree with).
@@ -2283,6 +2330,7 @@ module Gori::Proxy
                                      resp : Codec::RawResponse, sent_resp_head : Bytes,
                                      resp_framing : Codec::BodyFraming, resp_len : Int64,
                                      ttfb : Int64, started : Time::Instant) : Bool
+      page_body?(sent_resp_head, resp_framing, resp_len) # for an unedited forward, and a hold that fails open
       # Buffer the body, tracking completeness (Codec::Body.read drops it). A
       # truncated/misframed body must NOT leave the upstream parked — its stray
       # unread bytes would become the next reused request's response (desync).
@@ -2345,9 +2393,18 @@ module Gori::Proxy
       # The body is cut to `capture_max` like every other stored body.
       original = decision.bytes == held ? nil : build_message(@resp_orig_head || sent_resp_head, capped(origin_body)[0])
       delivered = true
+      # An edited response goes out as the operator wrote it, framing and all (P7).
+      wire_head, wire_body = out_head, out_body
+      if page = @page
+        if decision.bytes != held
+          page.give_up("it was edited at Intercept, and an edit is sent exactly as written")
+        elsif page.taken?
+          wire_head, wire_body = hooked_page(out_head, out_body || Bytes.empty, resp_complete)
+        end
+      end
       begin
-        @io.write(out_head)
-        @io.write(out_body) if out_body
+        @io.write(wire_head)
+        @io.write(wire_body) if wire_body
         @io.flush
       rescue
         # Client gone while we held the response (navigated away / Stop). The non-held
@@ -2696,10 +2753,11 @@ module Gori::Proxy
     # Newline-separated, which is the shape `Store::FlowRow#advisories` splits back apart.
     private def response_advisory(body : String?) : String?
       # Almost every response has nothing to say: skip the two Arrays that answer nil.
-      return nil if body.nil? && @alt_svc_note.nil? && @status_line_note.nil? &&
+      page_note = @page.try(&.note)
+      return nil if body.nil? && page_note.nil? && @alt_svc_note.nil? && @status_line_note.nil? &&
                     @lf_rules_note.nil? && @lf_residue_note.nil? && @withheld_offer_note.nil? &&
                     @framing_note.nil?
-      [body, @alt_svc_note, @status_line_note, @framing_note, @lf_rules_note, @lf_residue_note,
+      [body, page_note, @alt_svc_note, @status_line_note, @framing_note, @lf_rules_note, @lf_residue_note,
        @withheld_offer_note].compact.join("\n")
     end
 
@@ -4005,6 +4063,65 @@ module Gori::Proxy
                           @extractor.try(&.extracts_body_for_host?(host))
       (framing.length? || framing.chunked?) && !unbounded_stream?(resp, framing) && resp.status != 101 &&
         rewritable_body_size?(framing, len)
+    end
+
+    # --- DOM hooks (`PageHook`) -------------------------------------------------
+
+    # Whether this response is a page to buffer so the DOM hooks can add their script. Broader
+    # than a body rule in one way: a page that ends when the origin closes is still a page.
+    private def page_body?(head : Bytes, framing : Codec::BodyFraming, len : Int64) : Bool
+      page = @page || return false
+      return false if framing.none? || !page.takes?(head)
+      return true if rewritable_body_size?(framing, len)
+      page.give_up("it is larger than #{MAX_REWRITE_BODY} bytes")
+      false
+    end
+
+    # How long the end of such a page is waited for: one that declares no length may never end. An
+    # Intercept hold keeps its own wait, which is the operator's, and so does a page a body rule
+    # reads too: the rule waited for all of it before the hooks were on.
+    private def rewrite_body_wait(resp : Codec::RawResponse, framing : Codec::BodyFraming,
+                                  host : String, len : Int64) : Time::Span?
+      if @page.try(&.taken?) && !framing.length? && !buffer_response_body?(resp, framing, len, host)
+        return ClientConn.stream_body_wait
+      end
+      stream_body_wait(resp, framing)
+    end
+
+    # What goes to the browser for a page the hooks took: `head` and `body`, the pair being
+    # recorded, with the script in. The same pair for any other response, and for a page that
+    # arrived short: a new length would make a truncated page look whole.
+    private def hooked_page(head : Bytes, body : Bytes?, complete : Bool) : {Bytes, Bytes?}
+      page = @page
+      return {head, body} unless page && page.taken? && body
+      unless complete
+        page.give_up("it did not arrive whole")
+        return {head, body}
+      end
+      chunked = Codec::Body.response_framing(Codec::Http1.parse_response_head(head), "GET")[0].chunked?
+      page_body = page.response_body(head, chunked ? Codec::ContentDecode.dechunk(body) : body)
+      return {head, body} unless page.taken?
+      {reframe_to_length(page.response_head(head), page_body.size), page_body}
+    rescue Gori::Error
+      page.try(&.give_up("gori could not tell where its body ends"))
+      {head, body}
+    end
+
+    # Take a hooked page's report and answer it. The connection stays usable, since a browser
+    # sends the page's next request on it.
+    private def serve_page_report(hook : PageHook, req : Codec::RawRequest, scheme : String,
+                                  host : String, port : Int32) : Bool
+      framing, len = Codec::Body.request_framing(req)
+      return false if expect_continue?(req) && !elicit_request_body(req, framing)
+      body, complete = Codec::Body.read_complete(@io, framing, len, PageHook::MAX_REPORT.to_i64)
+      return false unless complete
+      hook.report(req.target, scheme, host, port, body) if body
+      head = "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n\r\n".to_slice
+      @io.write(head)
+      @io.flush
+      keep_alive?(req, Codec::Http1.parse_response_head(head), Codec::BodyFraming::None)
+    rescue Gori::Error | IO::Error | OpenSSL::SSL::Error
+      false
     end
 
     # --- session-binding extraction (#501 slice 2) ----------------------------

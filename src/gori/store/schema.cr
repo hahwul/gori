@@ -2379,10 +2379,40 @@ module Gori
       # `sample_flow_id`, not in its place: that is the captured flow the probe was built from.
       V58 = ["ALTER TABLE probe_issues ADD COLUMN proof_flow_id INTEGER"]
 
+      # V59 — what hooked pages reported (`Dom::Entry`): one row per call site, page and source,
+      # with a count, because a rendering page repeats the same write thousands of times. The
+      # page URL is kept apart from its query for the same reason. Bounded by `last_at`
+      # (`Store#record_dom_events`), so a site still being tested pushes out one that is not.
+      # No `flow_id`: the page and script flows are looked up by URL when they are asked for.
+      V59 = [
+        <<-SQL,
+          CREATE TABLE IF NOT EXISTS dom_events (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind       TEXT    NOT NULL,
+            first_at   INTEGER NOT NULL,
+            last_at    INTEGER NOT NULL,
+            host       TEXT    NOT NULL,
+            page       TEXT    NOT NULL,
+            page_url   TEXT    NOT NULL,
+            name       TEXT    NOT NULL,
+            source     TEXT    NOT NULL,
+            location   TEXT    NOT NULL,
+            value      TEXT    NOT NULL,
+            value_size INTEGER NOT NULL,
+            stack      TEXT    NOT NULL,
+            origin     TEXT    NOT NULL,
+            message    TEXT    NOT NULL,
+            hits       INTEGER NOT NULL,
+            UNIQUE(kind, host, page, name, source, location)
+          )
+          SQL
+        "CREATE INDEX IF NOT EXISTS idx_dom_events_last ON dom_events (last_at)",
+      ]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|
