@@ -7677,3 +7677,26 @@ result list for a check that takes one finding and returns one verdict.
 
 Left out: 0.CL through `Expect` (a hit needs a page that answers early, which differs per
 server), attacks that do more than show the flaw, and a script engine.
+
+### 2026-12-23: captured bytes keep their provenance when they change tools
+
+Refines P7's provenance axis and the 2026-10-21 evidence entry (#1670). A security review of gori
+itself found roads that carried a capture into another tool as text alone: a frozen Evidence row,
+a Fuzzer or Miner result, a JavaScript endpoint in the Sitemap, and the Repeater's send to the
+Fuzzer, the Miner and the Sequencer. The receiving tab read it as a draft, so a page's own
+`$ENV.X` was filled in, and its own `§…¦exec:…§` ran, on the operator's next `^R`.
+
+- The text that arrives carries the names it came with (`RepeaterView#captured_seed`), and the
+  receiving tab holds them as its evidence baseline. The rule is still per NAME, so what the
+  operator typed into the source tab resolves in the next one as it did before.
+- In a source-map fetch the page wrote the URL, so it takes no `$ENV` or `$BIND`, and a slot's
+  headers go along only when the map is on the flow's own origin.
+- Provenance is still kept for the session only. A reopened tab reads it off `flow_id`, which a
+  deleted flow clears and these tabs never had, so it comes back as a draft. Left as is until it
+  is decided whether to store it.
+
+The same review closed roads around decisions already made here. MCP asks `exec` on every call
+that stores a command chain (`create_steps`, `save_as_repeater`, each part of a `%%%` text). An
+env var is part of what an armed refresh step sends and of what an approval card showed, so
+changing one disarms the slot or asks again: `set_env_var` itself stays ungated. And QUIC follows
+the 2026-11-29 rule that an `:undecided` host is not contacted before a request is judged.
