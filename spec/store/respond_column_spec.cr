@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # The short-circuit sub-kind's columns (#1237, schema V33). A row written before them was an
 # inline stub or, when it named a `body_file`, a file stub — and the migration says so, so a

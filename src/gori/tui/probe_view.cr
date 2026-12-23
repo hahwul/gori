@@ -333,7 +333,7 @@ module Gori::Tui
     private def refresh_detail(store : Store) : Nil
       if d = @detail
         @detail = store.get_probe_issue(d.id)
-        @detail_flow = @detail.try(&.sample_flow_id).try { |fid| store.flow_row(fid) }
+        @detail_flow = @detail.try(&.evidence_flow_id).try { |fid| store.flow_row(fid) }
       end
       @preview = nil
       sync_preview(store)
@@ -557,7 +557,7 @@ module Gori::Tui
       issue = store.get_probe_issue(id)
       return false unless issue
       @detail = issue
-      @detail_flow = issue.sample_flow_id.try { |fid| store.flow_row(fid) }
+      @detail_flow = issue.evidence_flow_id.try { |fid| store.flow_row(fid) }
       @affected.reset
       @desc.reset
       @desc_text = ""
@@ -1244,7 +1244,7 @@ module Gori::Tui
       screen.text(rect.x + 1, rect.y + 2, evidence, Theme.muted, width: w)
       ev = if flow = @detail_flow
              "evidence #{flow.method} #{flow_location(flow)} → #{flow.status || "-"}"
-           elsif fid = issue.sample_flow_id
+           elsif fid = issue.evidence_flow_id
              "evidence flow ##{fid} (no longer captured)"
            elsif rid = issue.sample_repeater_id
              "evidence repeater ##{rid}"

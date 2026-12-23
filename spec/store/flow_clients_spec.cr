@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def tagged_request(target : String, tag : String?) : Gori::Store::CapturedRequest
   req = Gori::Store::CapturedRequest.new(

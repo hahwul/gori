@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # CONTRACT: `^N` / `^W` create and close a sub-tab from ANY focus level, on every tab that
 # has a strip — the same `subtab_new` / `subtab_close` contract the strip's own handler runs.

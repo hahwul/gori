@@ -1,3 +1,5 @@
+require "./cell_style"
+
 module Gori::Tui
   # Parses one line of terminal output containing ANSI/SGR escape sequences into
   # styled Segments the Screen can draw. Only SGR (colour/attribute) sequences are

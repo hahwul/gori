@@ -40,6 +40,22 @@ describe "Store flow references after deletion" do
     end
   end
 
+  it "detaches a probe finding's proof when its flow is deleted or History is cleared" do
+    with_store do |store|
+      {false, true}.each do |clear|
+        proof = ref_flow(store, "/proof")
+        code = clear ? "cleared" : "deleted"
+        store.upsert_probe_issue(Gori::Probe::Detection.new(code, "active", "ref.test", "http://ref.test/",
+          "t", Gori::Store::Severity::High, proof_flow_id: proof))
+        row = store.probe_issues.find!(&.code.==(code))
+        row.proof_flow_id.should eq(proof)
+        clear ? store.clear_flows : store.delete_flow(proof)
+        store.flush
+        store.get_probe_issue(row.id).not_nil!.proof_flow_id.should be_nil
+      end
+    end
+  end
+
   it "detaches frozen evidence when one History flow is deleted" do
     with_store do |store|
       flow_id = ref_flow(store, "/recorded")

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # V46 makes an id on the four rule tables V40 left alone impossible to issue twice: MCP, `gori run`
 # and the TUI's OAST form all name those rows by id, so a reused one let a stale holder act on a
@@ -13,8 +13,7 @@ private def build_pre_v46(& : DB::Connection ->) : String
   path = File.tempname("gori-v46-rules", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...V45].each { |statements| statements.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = #{V45}")
+      install_legacy_schema(c, V45)
       yield c
     end
   end

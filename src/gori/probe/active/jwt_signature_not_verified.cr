@@ -102,25 +102,27 @@ module Gori
           return [] of Detection unless control && Evidence.complete?(control)
           control_fp = fingerprint(control)
           return [] of Detection unless rejected?(control_fp, base)
-          hits = [] of String
-          {3 => "corrupted signature", 4 => "alg=none"}.each do |i, label|
-            r = results[i]?
-            next unless r && Evidence.complete?(r) && same?(fingerprint(r), base)
-            next if token_reissued?(plan, r, results[0])
-            hits << label
-          end
+          hits = TAMPERED.keys.select { |i| accepted?(plan, results, i, base) }
           return [] of Detection if hits.empty?
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
-            "#{where}: #{hits.join(" and ")} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
-            detail.row.id)]
+            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
+            detail.row.id, leg: hits.first)]
         rescue
           [] of Detection
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # The tampered legs by their index in `results`.
+        TAMPERED = {3 => "corrupted signature", 4 => "alg=none"}
+
+        private def accepted?(plan : Plan, results : Array(Repeater::Result), i : Int32, base : {Int32, UInt64}) : Bool
+          r = results[i]? || return false
+          Evidence.complete?(r) && same?(fingerprint(r), base) && !token_reissued?(plan, r, results[0])
         end
 
         # The server answered a tampered cookie by SETTING that cookie, which it did not do for the

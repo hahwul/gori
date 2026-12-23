@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Schema V43 (#1371): a JavaScript reference is keyed by its ORIGIN. V35's
 # `UNIQUE(host, path, flow_id)` kept one row per (host, path) per scanned flow, so a bundle naming

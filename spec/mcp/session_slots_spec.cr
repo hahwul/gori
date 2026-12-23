@@ -44,9 +44,8 @@ describe "MCP session slots" do
       created = call_json(t, "create_session_slot",
         %({"name":"admin","set_headers":[{"name":"Cookie","value":"session=SUPERSECRET"}],"rules":["SESSION"]}))
       created["name"].as_s.should eq("admin")
-      # The first slot inherits the baseline — a set judged against nothing is a run with no
-      # verdict, and the engine owns that rule for all three surfaces.
-      created["baseline"].as_bool.should be_true
+      # Not the baseline unless asked: Authorize then compares with the request as captured.
+      created["baseline"].as_bool.should be_false
       created["set_headers"][0]["value"].as_s.should eq("[REDACTED]")
 
       call_json(t, "create_session_slot", %({"name":"anonymous","remove_headers":["Cookie","Authorization"]}))
@@ -75,7 +74,8 @@ describe "MCP session slots" do
   it "says when a write moved the Authorize baseline, and only then" do
     with_store do |store|
       t = tools_for(store)
-      first = call_json(t, "create_session_slot", %({"name":"admin"}))
+      call_json(t, "create_session_slot", %({"name":"guest"}))["baseline_note"]?.should be_nil
+      first = call_json(t, "create_session_slot", %({"name":"admin","baseline":true}))
       first["baseline_slot"].as_s.should eq("admin")
       first["baseline_note"].as_s.should contain(%(baseline is now "admin"))
       call_json(t, "create_session_slot", %({"name":"user"}))["baseline_note"]?.should be_nil
@@ -84,9 +84,8 @@ describe "MCP session slots" do
       took["baseline_slot"].as_s.should eq("user")
       took["baseline_note"].as_s.should contain(%((was "root")))
       gone = call_json(t, "delete_session_slot", %({"name":"user"}))
-      gone["baseline_slot"].as_s.should eq("root")
-      call_json(t, "delete_session_slot", %({"name":"root"}))["baseline_note"].as_s
-        .should contain("no slot holds the Authorize baseline")
+      gone["baseline_note"].as_s.should contain("no slot holds the Authorize baseline")
+      call_json(t, "delete_session_slot", %({"name":"root"}))["baseline_note"]?.should be_nil
     end
   end
 

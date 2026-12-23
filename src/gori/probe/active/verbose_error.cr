@@ -80,6 +80,10 @@ module Gori
           InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          param_cap_limit(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE)
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = gate(detail, opts) || return nil
           request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]") { |m, _| !SecretParams.anti_csrf?(m.key) }

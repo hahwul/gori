@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/unicode_reveal"
 
 describe Gori::UnicodeReveal do
   it "keeps printable cells unlabelled between the C0 and DEL controls" do

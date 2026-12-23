@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # `events` had no cleanup path at all until `trim_events`: `oast_callbacks` and `fuzz_runs` are
 # deleted with their session, `intercept_commands` is wiped by `clear_intercept_state!` at every

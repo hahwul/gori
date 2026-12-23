@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # The response-only read behind MCP `get_response_body_chunk`: head, body and the capture-cut
 # flag, without the request BLOBs `get_flow` would materialize for every page.

@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/msgpack"
 
 private def mp(*bytes) : Bytes
   Bytes.new(bytes.size) { |i| bytes[i].to_u8 }

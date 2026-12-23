@@ -82,7 +82,8 @@ NOT (req.body:token OR resp.body:token)
 | `retest` | Issue 리테스트의 한 단계(`gori run retest run`, MCP `run_retest`, TUI의 RETEST 카드). 사람이 직접 보낸 요청인 `repeater`와 구분됩니다 |
 | `refresh` | 세션 슬롯 [갱신](/ko/guide/authorize/#refreshing-a-slot)의 한 단계. 수동이든 전송 직전 자동이든 같습니다(`source_ref`에 `slot NAME step N`). `RFRSH`로 표시됩니다 |
 | `macro` | Fuzzer나 Miner 실행의 [요청 시점 매크로](/ko/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro)가 후보 앞에서 실행한 한 단계(`source_ref`에 `macro step N`). `MACRO`로 표시됩니다 |
-| `miner`, `sequencer`, `authorize`, `probe` | 예약됨. 아직 플로우를 기록하지 않는 도구들 |
+| `probe` | 액티브 체크의 결과를 증명한 요청 (`source_ref`는 결과의 코드) |
+| `miner`, `sequencer`, `authorize` | 예약됨. 아직 플로우를 기록하지 않는 도구들 |
 | `import` | HAR, Burp export, `--urls`, OpenAPI 문서에서 읽어 들인 것 |
 | `gori` | gori가 **보낸** 모든 출처. 가운데 행들의 합집합이며 `import`는 **포함하지 않습니다** |
 

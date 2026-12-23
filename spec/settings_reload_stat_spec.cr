@@ -1,4 +1,4 @@
-require "./spec_helper"
+require "./support/settings"
 
 # `Settings.reload_section` stats the file before it reads it: a section whose file has not
 # moved since it was last settled costs a `File.info`, not a `File.read` — the TUI asks for

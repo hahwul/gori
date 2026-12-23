@@ -11,7 +11,7 @@ module Gori
     PROBE_EVIDENCE_CAP = 12
 
     PROBE_COLS = "id, code, category, host, title, severity, status, hit_count, affected, " \
-                 "sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id"
+                 "sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id"
 
     # PROBE_COLS with `affected` replaced by its element count — the `ProbeIssueRow` shape.
     # Guarded so a row whose JSON will not parse counts 0 (what `parse_affected` answers for it)
@@ -22,7 +22,7 @@ module Gori
     PROBE_ROW_COLS = "id, code, category, host, title, severity, status, hit_count, " \
                      "CASE WHEN json_valid(affected) AND json_type(affected) = 'array' " \
                      "THEN json_array_length(affected) ELSE 0 END, " \
-                     "sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id"
+                     "sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id"
 
     # Group-merge upsert keyed by (code, host): a read-modify-write run INSIDE the writer
     # closure (atomic — the writer is the only writer), which a plain ON CONFLICT can't do
@@ -68,6 +68,17 @@ module Gori
       ok
     end
 
+    # Would a proof for this (code, host) be kept: no row yet, a row without one, or a more
+    # severe observation (`upsert_probe_issue_in`'s rule). False for a suppressed pair. Asked
+    # before the proving flow is written, so a rescan adds none.
+    def probe_proof_wanted?(code : String, host : String, severity : Severity) : Bool
+      return false if @db.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?",
+                        code, host, as: Int64)
+      row = @db.query_one?("SELECT severity, proof_flow_id FROM probe_issues WHERE code = ? AND host = ?",
+        code, host, as: {Int32, Int64?})
+      row.nil? || row[1].nil? || severity.value > row[0]
+    end
+
     # One detection's group-merge, run INSIDE a writer closure. False when (code, host) is
     # suppressed, so nothing was written. Shared with `promote_probe_oast`, which has to claim
     # a probe and write its finding in the same transaction.
@@ -75,10 +86,10 @@ module Gori
       return false if c.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?",
                         d.code, d.host, as: Int64)
       existing = c.query_one?(
-        "SELECT id, affected, severity, evidence, title FROM probe_issues WHERE code = ? AND host = ?",
-        d.code, d.host, as: {Int64, String, Int32, String?, String})
+        "SELECT id, affected, severity, evidence, title, proof_flow_id FROM probe_issues WHERE code = ? AND host = ?",
+        d.code, d.host, as: {Int64, String, Int32, String?, String, Int64?})
       if existing
-        id, aff_json, sev, prev_evidence, prev_title = existing
+        id, aff_json, sev, prev_evidence, prev_title, prev_proof = existing
         new_aff = merged_affected(d.code, d.host, aff_json, d.url)
         new_sev = sev > d.severity.value ? sev : d.severity.value
         # Keep the title in sync with the highest-severity observation: a code whose title
@@ -92,14 +103,16 @@ module Gori
         # isn't masked by the first-wins COALESCE. Other codes keep their first
         # representative sample.
         new_evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(prev_evidence, d.evidence) : (prev_evidence || d.evidence)
+        # The proof follows the title: kept until a more severe observation brings its own.
+        new_proof = prev_proof.nil? || d.severity.value > sev ? d.proof_flow_id || prev_proof : prev_proof
         if new_aff
           c.exec("UPDATE probe_issues SET hit_count = hit_count + 1, affected = ?, severity = ?, " \
-                 "title = ?, evidence = ?, last_seen = ? WHERE id = ?",
-            new_aff, new_sev, new_title, new_evidence, ts, id)
+                 "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
+            new_aff, new_sev, new_title, new_evidence, ts, new_proof, id)
         else # `affected` would be written back byte for byte — see `merged_affected`
           c.exec("UPDATE probe_issues SET hit_count = hit_count + 1, severity = ?, " \
-                 "title = ?, evidence = ?, last_seen = ? WHERE id = ?",
-            new_sev, new_title, new_evidence, ts, id)
+                 "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
+            new_sev, new_title, new_evidence, ts, new_proof, id)
         end
       else
         # OR IGNORE: this is a SELECT-then-INSERT across a transaction, so a peer process that
@@ -108,10 +121,10 @@ module Gori
         # and poisons the connection (see `update_scope_rule`). Ignoring is the right outcome
         # anyway: the row exists, and the next detection for it takes the UPDATE branch above.
         c.exec("INSERT OR IGNORE INTO probe_issues (code, category, host, title, severity, status, hit_count, " \
-               "affected, sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id) " \
-               "VALUES (?,?,?,?,?,0,1,?,?,?,?,?,?)",
+               "affected, sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id) " \
+               "VALUES (?,?,?,?,?,0,1,?,?,?,?,?,?,?)",
           d.code, d.category, d.host, d.title, d.severity.value,
-          [d.url].to_json, d.flow_id, d.evidence, ts, ts, d.repeater_id)
+          [d.url].to_json, d.flow_id, d.evidence, ts, ts, d.repeater_id, d.proof_flow_id)
       end
       true
     end
@@ -207,7 +220,7 @@ module Gori
             rs.read(Int64), rs.read(String), rs.read(String), rs.read(String), rs.read(String),
             Severity.stored(rs.read(Int32)), Status.stored(rs.read(Int32)), rs.read(Int64),
             rs.read(Int64).to_i32, rs.read(Int64?), rs.read(String?),
-            rs.read(Int64), rs.read(Int64), rs.read(Int64?))
+            rs.read(Int64), rs.read(Int64), rs.read(Int64?), rs.read(Int64?))
         end
       end
       list
@@ -412,7 +425,7 @@ module Gori
         rs.read(Int64), rs.read(String), rs.read(String), rs.read(String), rs.read(String),
         Severity.stored(rs.read(Int32)), Status.stored(rs.read(Int32)), rs.read(Int64),
         parse_affected(rs.read(String)), rs.read(Int64?), rs.read(String?),
-        rs.read(Int64), rs.read(Int64), rs.read(Int64?))
+        rs.read(Int64), rs.read(Int64), rs.read(Int64?), rs.read(Int64?))
     end
 
     private def parse_affected(json : String) : Array(String)

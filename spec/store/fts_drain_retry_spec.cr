@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # `Store#drain_fts!` is the answer to "can a `body:` query see every stored flow yet", for the
 # one-shot surfaces that must not answer off a partial index (`gori run history`/`sitemap`,

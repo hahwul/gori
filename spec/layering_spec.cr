@@ -1,4 +1,4 @@
-require "./spec_helper"
+require "./support/unit"
 
 # The layering contract, executable. Core subsystems must not know that a surface exists:
 # `store/`, `proxy/`, `probe/`, `fuzz/`, `miner/`, `discover/`, `sequencer/` and `oast/` may

@@ -177,6 +177,7 @@ module Gori
         note_payload_from("gori run mine", plan.project_reports)
         note_request_macro("gori run mine", plan.request_macro_info)
         warn_mine_locations(plan)
+        Miner.write_note(plan.request).try { |n| STDERR.puts "gori run mine: note: #{n}" }
         origin = plan.origin
         guard_outbound(outbound, origin.scheme, origin.host, plan.request_target, origin.port, "gori run mine")
         # A writable handle for the run when it has a macro: the steps are recorded in History
@@ -358,6 +359,7 @@ module Gori
         p = ev.progress
         STDERR.puts "done · #{p.names_done}/#{p.names_total} names · #{found} found · " \
                     "#{p.sent} sent · #{p.errors} errors#{ev.stopped ? " (stopped)" : ""}"
+        engine.read_back_note.try { |n| STDERR.puts "read-back: #{CLI::Output.term_line(n)}" }
         # A run that stopped on its budget must never read like one that finished. The engine
         # has always known — `Progress` carries both counters and MCP `mine_status` prints
         # `budget_exhausted` off them — but the terminal line showed neither, so

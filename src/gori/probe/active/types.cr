@@ -531,6 +531,23 @@ module Gori
           false
         end
 
+        # What this rule will NOT test on `detail` under `opts` although it runs there, as one
+        # sentence, or nil. Reported by `Coverage`, so a clean answer is not read as wider than
+        # it is. Asked only for a flow the rule applies to.
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          nil
+        end
+
+        # The `limits` sentence of an `injectables` rule whose cap leaves parameters unprobed.
+        protected def param_cap_limit(detail : Store::FlowDetail, opts : Options, max_params : Int32,
+                                      max_params_aggressive : Int32) : String?
+          s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
+          cap = opts.aggressive ? max_params_aggressive : max_params
+          return nil if probe_slots(s, detail, opts).size <= cap
+          more = opts.aggressive ? "" : "; aggressive raises that to #{max_params_aggressive}"
+          "only the first #{cap} parameters were probed#{more}"
+        end
+
         # Static identity for the Rules sub-tab (list + per-rule enable/disable). One RuleInfo
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo

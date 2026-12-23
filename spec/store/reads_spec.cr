@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def seed_count_flow(store : Gori::Store, host : String, status : Int32) : Int64
   id = store.insert_flow(Gori::Store::CapturedRequest.new(

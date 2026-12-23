@@ -198,11 +198,11 @@ module Gori
             if answer.credentialed?
               break unless readable_data?(result)
               return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::High,
-                leg.evidence, row.id)]
+                leg.evidence, row.id, leg: i)]
             elsif answer.error_echo?
               return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::Medium,
                 "#{leg.evidence} (on an HTTP #{probe_status(result)} answer: the authenticated response was not observed)",
-                row.id)]
+                row.id, leg: i)]
             end
             break
           end

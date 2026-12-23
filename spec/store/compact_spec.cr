@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 require "file_utils"
 
 # A block of `n` printable bytes, big enough that dropping it visibly shrinks the file.

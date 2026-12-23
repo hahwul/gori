@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/store"
 
 # #1115 — the per-key planner behind `gori run project network`. The rows it plans are the
 # ones the TUI's Project settings card writes, so the invariants that card keeps (credentials

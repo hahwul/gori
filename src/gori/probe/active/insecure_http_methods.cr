@@ -77,7 +77,7 @@ module Gori
           if (tr = results[1]?) && tr.ok? && trace_reflected?(tr, plan.params.first?.try(&.canary))
             acc << Detection.new("trace_enabled", Category::ACTIVE, detail.row.host, detail.row.url,
               "HTTP TRACE enabled (Cross-Site Tracing)", Store::Severity::Medium,
-              "TRACE echoed the request", detail.row.id)
+              "TRACE echoed the request", detail.row.id, leg: 1)
           end
           acc
         rescue

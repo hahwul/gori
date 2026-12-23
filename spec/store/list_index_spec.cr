@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Schema V37 adds `idx_flows_list`, a covering index over the History list projection. Its
 # whole value is that a list page or a QL filter never reads a `flows` row — with large

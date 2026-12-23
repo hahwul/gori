@@ -77,6 +77,8 @@ module Gori
       class Persist
         # Detections handed to the store, and whether that write committed.
         getter detections = 0
+        # Proving requests filed as History flows (`Probe::Proof`).
+        getter proofs = 0
         getter? committed = false
         # False until `write` ran — a stopped scan never writes, and says so by this.
         getter? attempted = false
@@ -85,7 +87,10 @@ module Gori
           @attempted = true
           @detections = dets.size
           # `with_source` normalises a synthetic flow id 0 to nil, as `Analyzer#persist` does.
-          @committed = store.upsert_probe_issues(dets.map { |d| Probe.with_source(d) })
+          # Each active finding's proving request goes into History first, so its row can name it.
+          sourced = Proof.record(store, dets.map { |d| Probe.with_source(d) })
+          @proofs = sourced.count(&.proof_flow_id)
+          @committed = store.upsert_probe_issues(sourced)
         end
       end
 
@@ -180,7 +185,8 @@ module Gori
                    active_budget : Budget? = nil,
                    stop : Proc(Bool)? = nil,
                    on_error : Proc(String, Exception, Nil)? = nil,
-                   persist : Persist? = nil) : {Array(Group), Int32}
+                   persist : Persist? = nil,
+                   coverage : Active::Coverage? = nil) : {Array(Group), Int32}
         # Read the Rules config ONCE per scan (not per flow) — same as the Analyzer, which
         # loads it at construction and only re-reads on an explicit rules reload.
         cfg = rules || RuleConfig.load(store)
@@ -198,14 +204,20 @@ module Gori
         end
         grouper = Grouper.new
         kept = persist ? [] of Detection : nil
-        sink = ->(found : Array(Detection)) { grouper.add(found); kept.try(&.concat(found)); nil }
+        proved = {} of {String, String} => Store::Severity
+        sink = ->(found : Array(Detection)) {
+          grouper.add(found)
+          kept.try { |all| found.each { |d| all << lean(d, proved) } }
+          nil
+        }
         scan_flows(store, ids, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts,
           rules: cfg, progress: progress, active_budget: budget, overrides: ov,
-          stop: stop, on_error: on_error, sink: sink)
+          stop: stop, on_error: on_error, sink: sink, coverage: coverage)
         _, repeater_n = scan_repeaters(store, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts, rules: cfg,
-          active_budget: budget, overrides: ov, stop: stop, on_error: on_error, sink: sink)
+          active_budget: budget, overrides: ov, stop: stop, on_error: on_error, sink: sink,
+          coverage: coverage)
         # BEFORE the out-of-band sweep below joins the list: the sweep writes its promotions
         # itself, so persisting them here again would count every one twice. A stopped scan
         # writes nothing, for the reason the sweep is skipped — its caller has walked away.
@@ -227,6 +239,17 @@ module Gori
         # behind a caller that has walked away.
         grouper.add(sweep_out_of_band(store)) unless stopped?(stop)
         {grouper.groups, repeater_n}
+      end
+
+      # `d` without its proof when a kept detection of the same row already has one as severe.
+      # `Proof.record` files one per row, and each holds a whole response until the scan ends.
+      private def lean(d : Detection, proved : Hash({String, String}, Store::Severity)) : Detection
+        return d unless d.proof
+        key = {d.code, d.host}
+        best = proved[key]?
+        return d.copy_with(proof: nil) if best && best.value >= d.severity.value
+        proved[key] = d.severity
+        d
       end
 
       # --- out-of-band (OAST) --------------------------------------------------------------
@@ -308,7 +331,8 @@ module Gori
                      overrides : Gori::HostOverrides? = nil,
                      stop : Proc(Bool)? = nil,
                      on_error : Proc(String, Exception, Nil)? = nil,
-                     sink : Proc(Array(Detection), Nil)? = nil) : Array(Detection)
+                     sink : Proc(Array(Detection), Nil)? = nil,
+                     coverage : Active::Coverage? = nil) : Array(Detection)
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
@@ -341,12 +365,12 @@ module Gori
               # `FlowRow#url` embeds a non-default port, so a string/regex include of
               # `https://acme.test/` would miss `https://acme.test:8443/…` and silently
               # skip every active probe on that origin while the lens still shows it in-scope.
-              if active_now?(active, cfg, outbound, detail.row, budget) { Active.fresh?(detail, opts, cfg.disabled, seen) }
+              if active_now?(active, cfg, outbound, detail.row, budget) { note_coverage(coverage, detail, opts, cfg) && Active.fresh?(detail, opts, cfg.disabled, seen) }
                 found.concat(Active.analyze(detail, verify_upstream, outbound: outbound,
                   overrides: ov, opts: opts,
                   disabled: cfg.disabled, on_error: on_error,
                   on_oob: oob_sink(store, detail.row, id),
-                  on_plant: plant_sink(store, detail.row, id), seen: seen))
+                  on_plant: plant_sink(store, detail.row, id), seen: seen, coverage: coverage))
               end
             end
           rescue ex : DB::Error | SQLite3::Exception
@@ -440,7 +464,8 @@ module Gori
                          overrides : Gori::HostOverrides? = nil,
                          stop : Proc(Bool)? = nil,
                          on_error : Proc(String, Exception, Nil)? = nil,
-                         sink : Proc(Array(Detection), Nil)? = nil) : {Array(Detection), Int32}
+                         sink : Proc(Array(Detection), Nil)? = nil,
+                         coverage : Active::Coverage? = nil) : {Array(Detection), Int32}
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
@@ -467,11 +492,11 @@ module Gori
             scan_repeater_ws_frames(store, detail, rec.id, cfg).each do |d|
               found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
-            if active_now?(active, cfg, outbound, detail.row, budget) { true }
+            if active_now?(active, cfg, outbound, detail.row, budget) { note_coverage(coverage, detail, opts, cfg) }
               Active.analyze(detail, verify_upstream, outbound: outbound, overrides: ov, opts: opts,
                 disabled: cfg.disabled, on_error: on_error,
                 on_oob: oob_sink(store, detail.row, rec.flow_id),
-                on_plant: plant_sink(store, detail.row, rec.flow_id)).each do |d|
+                on_plant: plant_sink(store, detail.row, rec.flow_id), coverage: coverage).each do |d|
                 found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
               end
             end
@@ -484,6 +509,15 @@ module Gori
           pause(n - 1)
         end
         {detections, n}
+      end
+
+      # What will not be tested on a flow the scan is about to probe. Always true, so it reads as
+      # the first term of the `active_now?` block: a flow that turns out not `fresh?` is exactly
+      # one whose unrun checks have to be reported.
+      private def note_coverage(coverage : Active::Coverage?, detail : Store::FlowDetail,
+                                opts : Active::Options, cfg : RuleConfig) : Bool
+        coverage.try &.consider(detail, opts, cfg.disabled)
+        true
       end
 
       # May this item receive ACTIVE probes? ONE home for the four-part gate both halves ask,

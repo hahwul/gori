@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private alias FS = Gori::FlowSource
 

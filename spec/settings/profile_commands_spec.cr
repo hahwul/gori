@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 
 # `Settings.command_rules` — what a PROFILE would run on the machine that imports it (#842).
 #

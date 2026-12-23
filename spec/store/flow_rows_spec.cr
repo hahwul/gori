@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # The id-scoped row read behind MCP `list_history{ids}` (#1091) — the missing middle between
 # `flow_row` (one id) and `ids_matching` (an id-scoped MATCH, no rows).

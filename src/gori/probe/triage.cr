@@ -35,7 +35,7 @@ module Gori
       # mint a duplicate Issue for the same finding.
       def promote(store : Store, issue : Store::ProbeIssue) : Result
         return Result.new(Outcome::AlreadyPromoted, promoted_issue_id(store, issue)) if issue.status.confirmed?
-        issue_id = store.insert_issue(issue.title, issue.severity, issue.host, issue.sample_flow_id,
+        issue_id = store.insert_issue(issue.title, issue.severity, issue.host, issue.evidence_flow_id,
           notes: report_notes(issue, description_for(store, issue.code)))
         # insert_issue returns 0 — NOT nil — when the write never committed (busy/locked/closing
         # store), and 0 is TRUTHY in Crystal. Without this guard a failed promotion would link
@@ -53,7 +53,10 @@ module Gori
         # effort: the notes already list every URL, so a URL with no captured flow (a Repeater
         # send, a pruned row) or a failed link write costs a pointer, never the promotion.
         affected = affected_flow_ids(store, issue)
-        refs = (affected + planting_flow_ids(store, issue, affected)).map { |fid| {Store::LinkRefKind::Flow, fid} }
+        # The issue opens on the request that proved it; the captured flow that request was built
+        # from is linked beside it.
+        built_from = issue.proof_flow_id ? [issue.sample_flow_id].compact : [] of Int64
+        refs = (built_from + affected + planting_flow_ids(store, issue, affected)).map { |fid| {Store::LinkRefKind::Flow, fid} }
         store.add_links(Store::LinkOwnerKind::Issue, issue_id, refs)
         # Mark the source confirmed (= "promoted to an Issue") so it leaves the default
         # open-only lens instead of lingering as unreviewed noise; still reachable via "show all".
@@ -115,7 +118,7 @@ module Gori
         method = sample.try(&.method)
         urls = sample ? issue.affected.reject(sample.url) : issue.affected
         ids = urls.compact_map { |url| store.flow_id_for_url(url, issue.host, method) }.uniq!
-        issue.sample_flow_id.try { |fid| ids.delete(fid) }
+        {issue.sample_flow_id, issue.proof_flow_id}.each { |fid| ids.delete(fid) }
         ids
       end
 

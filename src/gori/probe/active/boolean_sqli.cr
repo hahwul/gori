@@ -62,6 +62,9 @@ module Gori
         # Statuses a limiter or an overloaded gateway answers with.
         TRANSIENT_STATUSES = {408, 429, 503, 504}
 
+        # A value that sits in SQL unquoted, where only `NUMERIC_CTX` lands (see `limits`).
+        NUMERIC_VALUE = /\A-?\d+(?:\.\d+)?\z/
+
         # A TRUE/FALSE breakout pair, URL-encoded (wire-ready) so `InsertionPoints::Change#suffix`
         # splices it onto the param's raw value with no re-encode (the RAW strategy). The two legs
         # differ ONLY in the trailing digit (`1` vs `2`), so a reflected pair moves the body by a
@@ -131,6 +134,13 @@ module Gori
           key_string(detail, s.method, s.path, slots, opts)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          _, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          numeric = !opts.aggressive && slots.any? { |s| NUMERIC_VALUE.matches?(s.value.scrub) }
+          context = "a numeric value was tested as a quoted string only; aggressive adds the numeric form" if numeric
+          [param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE), context].compact.join("; ").presence
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           breakouts = breakouts(opts)
@@ -179,14 +189,16 @@ module Gori
           per = layout(plan) || return [] of Detection
           pairs = plan.params.size * per
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            hit = (i * per...(i + 1) * per).any? { |k| oracle?(results, k, per, base) && oracle?(results, pairs + k, per, base) }
-            hits << "param `#{param.name}`" if hit
+            at = (i * per...(i + 1) * per).find { |k| oracle?(results, k, per, base) && oracle?(results, pairs + k, per, base) } || next
+            hits << "param `#{param.name}`"
+            leg ||= 2 + 2 * at # the false leg of that pair
           end
           return [] of Detection if hits.empty?
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Boolean-based blind SQL injection (true/false differential)", Store::Severity::Critical,
-            hits.join(", ")[0, 120], detail.row.id)]
+            hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end

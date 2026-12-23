@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def grpc_call(store : Gori::Store, *, ct = "application/grpc", answered = false) : Int64
   head = "POST /svc/M HTTP/1.1\r\nHost: api.test\r\nContent-Type: #{ct}\r\n\r\n"

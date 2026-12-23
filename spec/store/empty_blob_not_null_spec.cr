@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # An empty `Bytes` is a NULL POINTER, so the driver binds it as SQL NULL. Handed to a
 # `BLOB NOT NULL` column that is either a raise (rolling back the WHOLE writer batch and, before

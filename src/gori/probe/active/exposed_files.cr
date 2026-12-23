@@ -92,10 +92,10 @@ module Gori
             next unless matches?(t, r, body(r))
             out << if found = ops_kind(t, r, body(r))
               Detection.new("ops_endpoint_exposed", Category::INFOLEAK, detail.row.host, base + t.path,
-                Ops::TITLE, found.severity, t.label, detail.row.id)
+                Ops::TITLE, found.severity, t.label, detail.row.id, leg: i + 1)
             else
               Detection.new("exposed_config", Category::INFOLEAK, detail.row.host, base + t.path,
-                "Server configuration or diagnostic file exposed", severity(t), t.label, detail.row.id)
+                "Server configuration or diagnostic file exposed", severity(t), t.label, detail.row.id, leg: i + 1)
             end
           end
           out

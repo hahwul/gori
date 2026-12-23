@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Schema V36 adds `idx_flows_pending`, the partial index `Store#abandon_all_pending` reads
 # instead of scanning every flow (and walking every row's body overflow) at each session open

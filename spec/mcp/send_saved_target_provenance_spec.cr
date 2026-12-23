@@ -94,6 +94,25 @@ describe "MCP send_request(save_as_repeater) keeps the author's target" do
     end
   end
 
+  # The saved row paired the draft's identity with the slot's answer: alice's cookie beside what
+  # the server told bob.
+  it "saves the request the active slot sent, beside the answer it got" do
+    with_store_env do |store|
+      with_edge_origin do |port|
+        res = drive(store,
+          call("create_session_slot", %({"name":"bob","set_headers":["Cookie: s=BOB"]}), 1),
+          call("set_active_session_slot", %({"name":"bob"}), 2),
+          call("send_request",
+            %({"url":"http://127.0.0.1:#{port}/me","headers":{"Cookie":"s=ALICE"},) +
+            %("save_as_repeater":true,"allow_unscoped":true}), 3))
+        row = store.get_repeater(tool_payload(res[2])["saved_repeater_id"].as_i64).not_nil!
+        saved = String.new(row.request)
+        saved.should contain("Cookie: s=BOB")
+        saved.should_not contain("ALICE")
+      end
+    end
+  end
+
   # The consequence, end to end: the saved row must still build a plan. Before the fix this
   # raised `UnresolvedEnv` naming `$edge` — in the very process where `$edge` WAS bound, since
   # the send path only consults env vars.

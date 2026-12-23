@@ -96,10 +96,12 @@ module Gori
           hits.delete("override") unless override_attributable?(plan, results, hits, detail)
           return [] of Detection if hits.empty?
           # Only a leg that asked for the denied operation itself is a bypass of its gate.
-          severity = hits.any?(&.in?("case", "override")) ? Store::Severity::Medium : Store::Severity::Low
+          bypass = hits.find(&.in?("case", "override"))
+          severity = bypass ? Store::Severity::Medium : Store::Severity::Low
+          proof = plan.params.index { |p| p.name == (bypass || hits.first) } || 0
           [Detection.new("forbidden_method_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via HTTP method", severity,
-            "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id)]
+            "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id, leg: proof)]
         rescue
           [] of Detection
         end

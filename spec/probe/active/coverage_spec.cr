@@ -1,0 +1,87 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private alias Active = Gori::Probe::Active
+private alias Coverage = Gori::Probe::Active::Coverage
+
+private HTML = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+
+private def lines(coverage : Coverage) : String
+  coverage.lines(unsafe: "--unsafe", enable: "ENABLE").join("\n")
+end
+
+private def reply(body = "ok", error : String? = nil, timed_out = false) : Gori::Repeater::Result
+  Gori::Repeater::Result.new(error ? Bytes.empty : HTML.to_slice, body.to_slice, nil, 1_i64, error, timed_out: timed_out)
+end
+
+describe Coverage do
+  it "names the checks that are off, and why, once per endpoint" do
+    with_store do |store|
+      coverage = Coverage.new
+      2.times do
+        coverage.consider(probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x"), Active::Options::DEFAULT,
+          Set{"ssti"})
+      end
+      coverage.not_run[{Coverage::Gap::OffByDefault, "sqli_time_based"}].should eq(1)
+      coverage.not_run[{Coverage::Gap::SwitchedOff, "ssti"}].should eq(1)
+      lines(coverage).should contain("off by default — turn on with ENABLE: sqli_time_based (1 endpoint)")
+    end
+  end
+
+  it "says a write needs the unsafe option, and stops saying it once that is given" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML, target: "/p", method: "POST", body: "x",
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n", req_body: "q=mug")
+      coverage = Coverage.new
+      coverage.consider(flow, Active::Options::DEFAULT, Set(String).new)
+      coverage.not_run.has_key?({Coverage::Gap::NeedsUnsafe, "sqli_boolean_based"}).should be_true
+      lines(coverage).should contain("add --unsafe to include")
+
+      coverage = Coverage.new
+      coverage.consider(flow, Active::Options.new(allow_unsafe: true), Set(String).new)
+      coverage.not_run.keys.none?(&.[0].needs_unsafe?).should be_true
+    end
+  end
+
+  # The one-line verdict is cut at the edge of the status bar.
+  it "leads the short form with what this request lost, not with what every scan leaves out" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML, target: "/f?file=a.pdf", body: "x")
+      coverage = Coverage.new
+      coverage.consider(flow, Active::Options::DEFAULT, Set{"ssti"})
+      coverage.judged(Active::ReflectedParam.new, flow, [reply(timed_out: true)], found: false)
+      parts = coverage.summary.map(&.partition(':')[0])
+      parts.should eq(["no complete answer (timed out)", "partly tested", "not run (switched off in this project)", "not run (off by default)"])
+    end
+  end
+
+  it "says a numeric value was only tested as a string, until aggressive" do
+    with_store do |store|
+      numeric = probe_capture_flow(store, HTML, target: "/p?id=1", body: "x")
+      rule = Active::BooleanBlindSqli.new
+      rule.limits(numeric, Active::Options::DEFAULT).not_nil!.should contain("numeric")
+      rule.limits(numeric, Active::Options.new(aggressive: true)).should be_nil
+      rule.limits(probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x"), Active::Options::DEFAULT).should be_nil
+      many = probe_capture_flow(store, HTML, target: "/p?a=x&b=x&c=x&d=x", body: "x")
+      rule.limits(many, Active::Options::DEFAULT).not_nil!.should contain("only the first 3 parameters")
+    end
+  end
+
+  it "reports a check whose probes got no answer, and not one that found something" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x")
+      rule = Active::BooleanBlindSqli.new
+      coverage = Coverage.new
+      coverage.judged(rule, flow, [reply, reply], found: false)
+      coverage.judged(rule, flow, [reply, reply(timed_out: true)], found: true)
+      coverage.empty?.should be_true
+      coverage.judged(rule, flow, [reply, reply(timed_out: true), reply(error: "timed out")], found: false)
+      entry = coverage.unjudged["timed out"]
+      entry.probes.should eq(2)
+      entry.rules.to_a.should eq(["sqli_boolean_based"])
+      json = JSON.parse(JSON.build { |j| coverage.to_json(j) })
+      json["not_judged"][0]["first_url"].as_s.should eq("https://acme.test/p?q=mug")
+      json["not_run"]?.should be_nil
+    end
+  end
+end

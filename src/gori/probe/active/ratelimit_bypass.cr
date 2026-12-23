@@ -95,7 +95,7 @@ module Gori
           [Detection.new("ratelimit_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible rate-limit bypass via spoofed client-IP header", Store::Severity::Medium,
             "429 → #{status} with X-Forwarded-For=#{ForbiddenBypass::BYPASS_VALUE}; control without the headers still 429"[0, 120],
-            detail.row.id)]
+            detail.row.id, leg: 1)]
         rescue
           [] of Detection
         end

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Schema V38 widens `idx_flows_sitemap` so the grouped Sitemap reads (`sitemap_entries_detailed`
 # for MCP list_sitemap / `gori run sitemap`, `endpoint_observations` for the retest diff) never

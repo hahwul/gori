@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # V41 makes a Sequencer session id impossible to issue twice. Each example builds the PRE-V41
 # shape by replaying V1..V40 exactly as a released gori did, plants sessions with a deleted top id
@@ -11,8 +11,7 @@ private def build_pre_v41(& : DB::Connection ->) : String
   path = File.tempname("gori-v41-sequencer", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...V40].each { |statements| statements.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = #{V40}")
+      install_legacy_schema(c, V40)
       yield c
     end
   end

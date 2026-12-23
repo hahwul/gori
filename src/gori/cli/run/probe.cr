@@ -172,17 +172,19 @@ module Gori
           # complete one and reads as "clean".
           scan_errors = [] of String
           writer = persist ? Probe::Scan::Persist.new : nil
+          coverage = active ? Probe::Active::Coverage.new : nil
           groups, rn = Probe::Scan.scan_all(store, ids, active: active, scope: scope,
             verify_upstream: !insecure,
             allow_unscoped: allow_unscoped, opts: opts, rules: cfg, progress: probe_progress_meter(meter),
             on_error: ->(where : String, ex : Exception) { scan_errors << "#{where}: #{ex.message}"; nil },
-            persist: writer)
+            persist: writer, coverage: coverage)
           STDERR.print "\r\e[K" if meter # clear the in-place meter before the summary line
           if w = writer
             # Every finding is written, before --severity/--category/--in-scope narrow the
             # report below — the same rule MCP `probe_scan{persist}` keeps.
             if w.committed?
-              STDERR.puts "gori run probe: persisted #{Gori.plural(w.detections, "detection")} (see `gori run probe issues`)"
+              STDERR.puts "gori run probe: persisted #{Gori.plural(w.detections, "detection")} (see `gori run probe issues`)" \
+                          "#{w.proofs > 0 ? "; #{Gori.plural(w.proofs, "proving request")} filed in History (src:probe)" : ""}"
             else
               persist_failed = true
               STDERR.puts "gori run probe: the findings were NOT persisted (store busy or unwritable) — the report below is complete; re-run with --persist to write them"
@@ -192,6 +194,9 @@ module Gori
             n = scan_errors.size
             STDERR.puts "gori run probe: #{Gori.plural(n, "item")} skipped after an error " \
                         "(results are INCOMPLETE) — first: #{scan_errors.first}"
+          end
+          coverage.try &.lines(unsafe: "--unsafe", enable: "`gori run probe rules enable ID`").each do |line|
+            STDERR.puts "gori run probe: #{CLI::Output.term_line(line)}"
           end
           {groups, ids.size, rn}
         ensure

@@ -92,7 +92,7 @@ module Gori
           return true if hits.empty?
           return false if results.size == variants
           return true unless denied?(results[variants])
-          results.size > variants + 1 && hits.none? { |label| PREFIX_TRICKS.includes?(label) }
+          results.size > variants + 1 && hits.none? { |i| PREFIX_TRICKS.includes?(plan.params[i].name) }
         end
 
         # results = [variant…, control, soft-404 control, trick soft-404 controls…]. Flag when a variant flipped the denied
@@ -114,11 +114,11 @@ module Gori
           return [] of Detection unless denied?(control)
           orig = detail.row.status
           hits = bypass_hits(plan, results)
-          return [] of Detection if hits.empty?
+          return [] of Detection unless first = hits.first?
           [Detection.new("path_normalization_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via path normalization", Store::Severity::Medium,
-            "#{orig} → 2xx via #{hits.join(", ")}; canonical path still denied"[0, 120],
-            detail.row.id)]
+            "#{orig} → 2xx via #{hits.join(", ") { |i| plan.params[i].name }}; canonical path still denied"[0, 120],
+            detail.row.id, leg: first)]
         rescue
           [] of Detection
         end
@@ -151,10 +151,10 @@ module Gori
           endpoint_key(detail, method_upcase, path, tag: opts.aggressive ? "aggr" : nil)
         end
 
-        # Names of the variants that answered 2xx with something other than the soft-404 page.
-        private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
+        # Indexes of the variants that answered 2xx with something other than the soft-404 page.
+        private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
           soft_fp = control_page(results, plan.params.size + 1)
-          hits = [] of String
+          hits = [] of Int32
           plan.params.each_with_index do |param, i|
             r = results[i]?
             next unless r && Evidence.complete?(r)
@@ -165,7 +165,7 @@ module Gori
               own = control_page(results, plan.params.size + 2 + trick)
               next if own && same_page?(page, own)
             end
-            hits << param.name
+            hits << i
           end
           hits
         end

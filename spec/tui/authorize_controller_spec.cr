@@ -170,6 +170,14 @@ describe Gori::Tui::AuthorizeController do
     end
   end
 
+  it "names the captured request in the header when no slot is the baseline" do
+    with_authorize_controller do |ctrl, _host, session|
+      session.slots.save([Gori::SessionSlot.new("bob", set_headers: [{"Cookie", "session=B"}])]).should be_true
+      ctrl.render_body(Gori::Tui::Screen.new(MemoryBackend.new(100, 30)), Gori::Tui::Rect.new(0, 0, 100, 30), :body)
+      ctrl.view.identities.map(&.name).should eq(["as-captured", "bob"])
+    end
+  end
+
   # The same write, against the other half of the row it does not own. The card
   # read-modify-WRITES the whole session-slot row from a list cached at its first read
   # (`@identities_loaded`), and the process's `SessionSlots` object is never re-read — so a
@@ -260,9 +268,9 @@ describe Gori::Tui::AuthorizeController do
   end
 
   # The one case that leaves the set with no anchor: the slot the peer deleted was the card's
-  # baseline. A set judged against no baseline is a run with no verdict, so the first survivor
-  # is promoted — the same rule `AuthorizeIdentitiesOverlay#delete_selected` applies.
-  it "promotes the first survivor when the peer deleted the card's baseline" do
+  # baseline. The survivors are then compared with the request as captured, never with whichever
+  # of them happens to be first: that hid an IDOR between two saved identities.
+  it "falls back to the request as captured when the peer deleted the card's baseline" do
     with_authorize_controller do |ctrl, _host, session|
       session.slots.save([
         Gori::SessionSlot.new("admin", set_headers: [{"Cookie", "session=A"}], baseline: true),
@@ -276,10 +284,10 @@ describe Gori::Tui::AuthorizeController do
       ctrl.apply_identity(1, edited).should be_true
 
       saved = Gori::SessionSlots.load(session.store).slots
-      saved.map(&.name).should eq(["guest"])
-      saved.count(&.baseline?).should eq(1)
+      saved.map(&.name).should eq(["as-captured", "guest"])
+      saved.select(&.baseline?).map(&.name).should eq(["as-captured"])
       # The operator's edit, not the copy the reload brought back.
-      saved[0].set_headers.should eq([{"Cookie", "session=H"}])
+      saved[1].set_headers.should eq([{"Cookie", "session=H"}])
     end
   end
 

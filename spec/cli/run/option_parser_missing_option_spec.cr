@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # Every parser under `src/gori/cli/` that takes a `=VALUE` flag, as a CLASS.
 #

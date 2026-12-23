@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # The request-only read behind a History mine's seed names (#1231): the request's head and
 # body, and never the response BLOB `get_flow` would materialize alongside them.

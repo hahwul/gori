@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/screen"
+require "../../src/gori/tui/spark"
 
 private alias S = Gori::Tui::Spark
 

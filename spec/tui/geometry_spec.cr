@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/geometry"
 
 describe Gori::Tui::Rect do
   describe "#initialize / getters" do

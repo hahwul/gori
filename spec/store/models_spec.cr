@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private def cut_detail(request_cut : Bool, response_cut : Bool) : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(

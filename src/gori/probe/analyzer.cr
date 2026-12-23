@@ -483,6 +483,8 @@ module Gori
           supervise("manual active scan") do
             found = 0
             errored = false
+            coverage = Active::Coverage.new
+            coverage.consider(detail, opts, @disabled)
             # ONE keep-alive sender for every rule of this run: one origin, sequential sends,
             # so the handshake is paid once instead of once per rule.
             sender = new_sender(detail)
@@ -492,7 +494,7 @@ module Gori
                 next if Probe.rule_disabled?(rule.info.id, @disabled)
                 plan = rule.plan(detail, opts)
                 next unless plan
-                if wrote = execute_active(rule, plan, detail, sender, repeater_id: repeater_id, notify: notify)
+                if wrote = execute_active(rule, plan, detail, sender, repeater_id: repeater_id, notify: notify, coverage: coverage)
                   found += wrote
                 else
                   errored = true # send failure already posted its own error notification
@@ -504,11 +506,18 @@ module Gori
             # Always mode wants a "done, nothing found" note — but only for a scan that actually
             # completed cleanly (WhenFound/Off stay quiet; a real finding or an error already posted).
             if notify.always? && found == 0 && !errored && !@stopped
-              emit(CompleteEvent.new(detail.row.host, "active scan on #{detail.row.host}: no issues"))
+              emit(CompleteEvent.new(detail.row.host, "active scan on #{detail.row.host}: #{manual_verdict(coverage)}"))
             end
           end
         end
         true
+      end
+
+      # A clean manual scan's closing words. "no issues" alone would overstate a scan whose rules
+      # did not all run, ran on part of the request, or got no answer.
+      private def manual_verdict(coverage : Active::Coverage) : String
+        gaps = coverage.summary
+        gaps.empty? ? "no issues" : "no issues · #{gaps.join(" · ")}"
       end
 
       # --- passive fiber ----------------------------------------------------------------
@@ -709,7 +718,7 @@ module Gori
       # a nil `source` answers "not self-scanned", so a project captured with an older gori
       # keeps scanning exactly as before.
       private def passive_feed?(row : Store::FlowRow) : Bool
-        !row.source.try(&.self_scanned?)
+        !row.probe_proof? && !row.source.try(&.self_scanned?)
       end
 
       private def mark_analyzed(id : Int64) : Nil
@@ -819,7 +828,7 @@ module Gori
         return false if active_degraded? # fail closed: unknown which rules are disabled
         # Skipped here too, purely to keep stubbed flows out of the queue — `Active.analyze`
         # is the refusal that matters and would reject this job anyway (#511).
-        return false if row.short_circuited?
+        return false if Active.refused_flow?(row)
         # Active probes only on hosts/paths covered by Project scope INCLUDE rules
         # (the Outbound ALLOWLIST gate — lens-independent; requires ≥1 include so
         # excludes-only never means "probe everything"). in_scope_url? is wrong here: it is
@@ -1066,7 +1075,8 @@ module Gori
       # followups and its pipeline group, and then the next rule's.
       private def execute_active(rule : Active::Rule, plan : Active::Plan, detail : Store::FlowDetail,
                                  sender : Fuzz::Sender, repeater_id : Int64? = nil,
-                                 notify : Miner::NotifyMode = Miner::NotifyMode::WhenFound) : Int32?
+                                 notify : Miner::NotifyMode = Miner::NotifyMode::WhenFound,
+                                 coverage : Active::Coverage? = nil) : Int32?
         row = detail.row
         # The WHOLE probe is captured evidence plus this rule's own canary — see
         # `Fuzz::Backend.all_verbatim` for why nothing in it is eligible for session-binding
@@ -1095,6 +1105,7 @@ module Gori
         # only ONCE per host: a flapping origin with many distinct param sets would
         # otherwise flood the notification tray (one event per unique plan.dedup_key).
         unless result.ok?
+          coverage.try &.judged(rule, detail, [result], found: false)
           emit_active_error(row.host, result.error || "send failed")
           return nil
         end
@@ -1106,6 +1117,7 @@ module Gori
         # Verbatim here too — a differential whose baseline resolved `$id` and whose followup
         # did not would be measuring the substitution rather than the target.
         Active.send_followups(rule, plan, sender, results)
+        answered = results.dup
         # THEN the pipeline group (if any): the request-smuggling / desync rule's same-connection
         # probe sequence, sent on ONE dedicated socket via `send_pipeline`, results appended in
         # order → `detections_all` sees `[primary, followups…, pipeline…]`. Empty for every other
@@ -1113,6 +1125,8 @@ module Gori
         # two look interchangeable, so they share one spelling and cannot drift again.
         results.concat(sender.send_pipeline(plan.pipeline, plan.probe_timeout)) unless plan.pipeline.empty?
         detections = rule.detections_all(plan, results, detail)
+        coverage.try &.judged(rule, detail, answered, found: !detections.empty?)
+        detections = Active.with_proof(detections, plan, results, detail)
         return 0 if detections.empty?
         batch = [] of Detection
         detections.each do |d|
@@ -1120,6 +1134,7 @@ module Gori
           batch << Probe.with_source(d, flow_id: (row.id > 0 ? row.id : nil), repeater_id: repeater_id)
         end
         return 0 if batch.empty?
+        batch = Proof.record(@store, batch)
         @store.upsert_probe_issues(batch) # one writer round-trip for the whole rule's findings
         wrote = batch.size
         # Store#upsert already bumps probe_generation (TUI polls that). Event is for

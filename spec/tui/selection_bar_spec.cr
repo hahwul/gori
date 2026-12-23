@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # The `▎` selection bar is the one glyph that has to read identically in every list gori
 # draws, because it answers the same question everywhere: you are here.

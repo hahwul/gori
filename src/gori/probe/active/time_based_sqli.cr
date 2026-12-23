@@ -89,6 +89,11 @@ module Gori
           key_string(detail, s.method, s.path, slots, opts)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          backends = opts.aggressive ? nil : "only #{FAMILIES.first(DEFAULT_FAMILIES).map(&.label).join(", ")} payloads were sent; aggressive adds the other databases"
+          [param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE), backends].compact.join("; ").presence
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           families = families(opts)
@@ -124,30 +129,31 @@ module Gori
           t0 = TimingOracle.stable_baseline(results) || return [] of Detection
           per = legs_per_param(plan) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            if label = confirming_family(results, 2 + i * per, per, t0)
-              hits << "param `#{param.name}` (#{label})"
-            end
+            at, label = confirming_family(results, 2 + i * per, per, t0) || next
+            hits << "param `#{param.name}` (#{label})"
+            leg ||= at
           end
           return [] of Detection if hits.empty?
           [Detection.new("sqli_time_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Time-based blind SQL injection (response delay scales with injected SLEEP)",
-            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id)]
+            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end
 
-        # The label of the first DB family whose (long, short) delay legs — occupying
+        # The long leg's index and the label of the first DB family whose (long, short) delay legs — occupying
         # `results[start, per]` as consecutive pairs — scale with the injection relative to the
         # baseline latency `t0`, or nil if none does. An errored/timed-out leg skips its family.
         private def confirming_family(results : Array(Repeater::Result), start : Int32, per : Int32,
-                                      t0 : Int64) : String?
+                                      t0 : Int64) : {Int32, String}?
           fam = 0
           while fam * 2 < per
             j = fam
             fam += 1
             next unless TimingOracle.confirms?(t0, results[start + j * 2]?, results[start + j * 2 + 1]?)
-            return FAMILIES[j]?.try(&.label) || "sqli"
+            return {start + j * 2, FAMILIES[j]?.try(&.label) || "sqli"}
           end
           nil
         end

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # A profile with a NON-DEFAULT value in every section a factory reset has to clear, shaped to

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 private LC_HEAD = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
 

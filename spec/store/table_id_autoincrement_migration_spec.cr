@@ -3,7 +3,7 @@
 # is understood (#1510 follow-up); every POSIX job still runs them.
 {% skip_file if flag?(:win32) %}
 
-require "../spec_helper"
+require "../support/store"
 
 # V40 makes an id on eight more tables impossible to issue twice. Every example builds the PRE-V40
 # shape by replaying V1..V39 exactly as a released gori did, plants what an operator's project can
@@ -20,8 +20,7 @@ private def build_pre_v40(& : DB::Connection ->) : String
   path = File.tempname("gori-v40-tables", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...V39].each { |statements| statements.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = #{V39}")
+      install_legacy_schema(c, V39)
       yield c
     end
   end
@@ -45,9 +44,7 @@ private def create_sql(store : Gori::Store, table : String) : String
 end
 
 private def cleanup(path : String) : Nil
-  File.delete?(path)
-  File.delete?("#{path}-wal")
-  File.delete?("#{path}-shm")
+  delete_db_files(path)
 end
 
 private def open_and(path : String, &)
@@ -98,8 +95,9 @@ end
 # Columns a LATER migration adds to one of these tables, which the post-upgrade snapshot leaves
 # out: what V40 must keep is the table it was handed.
 private ADDED_AFTER_V40 = {
-  "fuzz_runs" => ["extractors", "http3"], # V48 (#1592), V56 (#825)
-  "repeaters" => ["http3"],               # V56 (#825)
+  "fuzz_runs"    => ["extractors", "http3"], # V48 (#1592), V56 (#825)
+  "repeaters"    => ["http3"],               # V56 (#825)
+  "probe_issues" => ["proof_flow_id"],       # V58
 }
 
 private def snapshot(c : DB::Connection, table : String) : {Array(String), Array(String), Array(String)}

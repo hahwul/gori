@@ -41,6 +41,8 @@ require "./active/verbose_error"
 require "./active/oauth_redirect_uri"
 require "./active/log4shell_oast"
 require "./active/sourcemap_active"
+require "./active/coverage"
+require "./proof"
 require "../outbound"
 require "../scope"
 require "../fuzz/engine"
@@ -135,6 +137,28 @@ module Gori
         rng.begin == rng.end ? "#{rng.begin} req/flow" : "#{rng.begin}–#{rng.end} req/flow"
       end
 
+      # A flow no probe may be built from: one a Match&Replace stub answered (#511), or the
+      # proof of an earlier finding (`Probe::Proof`), whose request already carries gori's own
+      # payload. Re-probing the second would grow History by a proof per proof.
+      def self.refused_flow?(row : Store::FlowRow) : Bool
+        row.short_circuited? || row.probe_proof?
+      end
+
+      # Attach to each detection the exchange its rule decided on (`Detection#leg`, an index into
+      # `results`). Shared by both send loops. The bytes are the ones the sender put on the wire;
+      # a backend that reports none (a spec double) falls back to what the plan built.
+      def self.with_proof(dets : Array(Detection), plan : Plan, results : Array(Repeater::Result),
+                          detail : Store::FlowDetail) : Array(Detection)
+        return dets if dets.empty?
+        followups = results.size - 1 - plan.pipeline.size
+        sent = [plan.request] + plan.followups.first({followups, 0}.max) + plan.pipeline
+        dets.map do |d|
+          result = results[d.leg]? || next d
+          request = result.wire || sent[d.leg]? || next d
+          d.copy_with(proof: Proof.new(request, result, detail.row, transport(detail)))
+        end
+      end
+
       # Would `analyze` with this `seen` set send anything for `detail`? True when at least one
       # enabled rule applies (non-nil `dedup_key`) to a surface not already probed. Cheap —
       # `dedup_key` builds no canary and no request — so a headless scan asks it before charging
@@ -147,7 +171,7 @@ module Gori
       # path skips these the same way (`maybe_enqueue_active`).
       def self.fresh?(detail : Store::FlowDetail, opts : Options, disabled : Set(String),
                       seen : Set(String)) : Bool
-        return false if detail.row.short_circuited?
+        return false if refused_flow?(detail.row)
         RULES.any? do |rule|
           next false if Probe.rule_disabled?(rule.info.id, disabled)
           key = rule.dedup_key(detail, opts)
@@ -245,6 +269,7 @@ module Gori
       # `on_plant` (optional) receives the rule id and the params of each plan whose probe went
       # out, under the same condition and for the same reason: the caller that owns a Store
       # records the canaries (`Probe::Planted.record`) for the second-order reflection rule.
+      # `coverage` (optional) collects the checks that got no usable answer; see `Coverage`.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -257,13 +282,14 @@ module Gori
                        on_error : Proc(String, Exception, Nil)? = nil,
                        on_oob : Proc(String, OutOfBand::Candidate, Nil)? = nil,
                        on_plant : Proc(String, Array(Param), Nil)? = nil,
-                       seen : Set(String)? = nil) : Array(Detection)
+                       seen : Set(String)? = nil,
+                       coverage : Coverage? = nil) : Array(Detection)
         # A short-circuited flow is refused before a single probe is sent (#511). Its baseline
         # response came from a Match&Replace stub, not from the origin, so every differential
         # this builds would be measuring the rule — and the probes themselves WOULD reach the
         # origin (Active dials directly, not through the proxy), so the comparison is between
         # two different responders. Same refusal, same reason, as `Passive.analyze`.
-        return [] of Detection if detail.row.short_circuited?
+        return [] of Detection if refused_flow?(detail.row)
         out = [] of Detection
         # Fuzz::Sender gates itself, so it is never double-wrapped; only an injected
         # backend needs GatedBackend to reach the same decision. Closed in the ensure below.
@@ -305,6 +331,7 @@ module Gori
               on_plant.try &.call(rule.info.id, plan.params)
             end
             unless result.ok?
+              coverage.try &.judged(rule, detail, [result], found: false)
               # A refused or failed send is NOT an exception — `Fuzz::Sender` returns an
               # errored Result for a sandbox block, an unbound binding, a connect failure —
               # so the rescue below cannot see it and `next` alone made it invisible. With
@@ -327,6 +354,7 @@ module Gori
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
             send_followups(rule, plan, sender, results)
+            answered = results.dup
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
             # `[primary, followups…, pipeline…]`. Only the request-smuggling / desync rule ships
@@ -335,7 +363,8 @@ module Gori
             # the two cannot drift, the reason the followup marking sits on both.
             results.concat(sender.send_pipeline(plan.pipeline, plan.probe_timeout)) unless plan.pipeline.empty?
             dets = rule.detections_all(plan, results, detail)
-            out.concat(dets)
+            coverage.try &.judged(rule, detail, answered, found: !dets.empty?)
+            out.concat(with_proof(dets, plan, results, detail))
           rescue ex
             on_error.try &.call(rule.info.id, ex)
           end

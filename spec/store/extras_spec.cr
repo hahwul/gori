@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../../src/gori/cvss"
 
 describe "Gori::Store scope rules + settings (v3)" do
   it "persists scope rules" do

@@ -1,4 +1,4 @@
-require "./spec_helper"
+require "./support/unit"
 require "digest/sha256"
 require "file_utils"
 

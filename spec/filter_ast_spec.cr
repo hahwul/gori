@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/filter_ast"
 
 # Compact s-expression of a parsed tree, so a test reads as the shape it asserts.
 private def sexp(node : Gori::FilterAst::Node?) : String

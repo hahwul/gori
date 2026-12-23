@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/geometry"
+require "../../src/gori/tui/layout"
 
 # The layout is pure integer geometry, so no backend/harness is needed. We assert
 # the documented contract from src/gori/tui/layout.cr: chrome rows (topbar/rule/menu)

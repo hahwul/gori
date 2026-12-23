@@ -51,37 +51,39 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          # Only PRs diff against a base, the first parent of the merge commit.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Check vcpkg checkout safety
         run: bash spec/scripts/build_windows_spec.sh
       - id: scope
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           mode=full
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            base="origin/$BASE_REF"
-            mode=$(scripts/ci_test_scope.sh "$base")
-            if ! git diff --quiet "$base"...HEAD -- .github/workflows/windows.yml \
+            mode=$(scripts/ci_test_scope.sh "$BASE_REF")
+            if ! git diff --quiet "$BASE_REF"...HEAD -- .github/workflows/windows.yml \
               scripts/build-windows.sh scripts/windows_specs.sh packaging/windows/vcpkg.json; then
               mode=full
             fi
           fi
           files=""
           if [ "$mode" = "changed" ]; then
-            files=$(scripts/spec_for_changes.sh "$base" | xargs -I{} find {} -name '*_spec.cr' | sort -u | tr '\n' ' ')
+            files=$(scripts/spec_for_changes.sh "$BASE_REF" | xargs -I{} find {} -name '*_spec.cr' | sort -u | tr '\n' ' ')
+            if [ -z "$files" ]; then echo "changed test mode selected no specs" >&2; exit 1; fi
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "files=$files" >> "$GITHUB_OUTPUT"
           echo "Windows spec scope: $mode $files"
 
-  build:
+  # The application and spec runner have independent inputs after scope.
+  # Build them on separate runners so neither waits for the other.
+  smoke:
     needs: scope
     runs-on: windows-latest
     timeout-minutes: 90
-    outputs:
-      specs: ${{ steps.specs.outcome }}
     defaults:
       run:
         shell: bash
@@ -220,11 +222,27 @@ jobs:
               sys.exit("mouse mode escapes leaked into redirected stdout")
           print(f"exit status {p.exitstatus}")
           sys.exit(0 if p.exitstatus == 0 else 1)
+
+  spec-runner:
+    needs: scope
+    if: needs.scope.outputs.mode != 'none'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.22.0
+      - name: Cache vcpkg libraries
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: vcpkg-${{ hashFiles('scripts/build-windows.sh', 'packaging/windows/vcpkg.json') }}
       - name: Build specs
-        id: specs
-        # Runs even when the smoke test failed: the two find different things.
-        # Built, not `crystal spec`: that hands --static to the runner instead of the linker.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.scope.outputs.mode != 'none' }}
+        # `crystal spec` would pass --static to the runner instead of the linker.
         env:
           MODE: ${{ needs.scope.outputs.mode }}
           FILES: ${{ needs.scope.outputs.files }}
@@ -238,7 +256,7 @@ jobs:
           scripts/build-windows.sh all_specs.cr bin/specs.exe --no-debug
           echo "spec runner built in $((SECONDS - start))s"
       - name: Specs
-        if: ${{ !cancelled() && steps.specs.outcome == 'success' && needs.scope.outputs.mode == 'changed' }}
+        if: ${{ needs.scope.outputs.mode == 'changed' }}
         env:
           # A hang is a failure to see, not five minutes to wait out.
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
@@ -247,19 +265,18 @@ jobs:
           # shellcheck disable=SC2086 # one argument per spec file
           scripts/windows_specs.sh bin/specs.exe $FILES
       - name: Hand the spec runner to the shards
-        if: ${{ !cancelled() && steps.specs.outcome == 'success' && needs.scope.outputs.mode == 'full' }}
+        if: ${{ needs.scope.outputs.mode == 'full' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-specs
           path: bin/specs.exe
+          if-no-files-found: error
           retention-days: 1
 
   specs:
-    # The full suite, split four ways by scripts/spec_shard.sh (ci.yml's partition) over the one
-    # static runner `build` compiled: each shard pays for a checkout, `shards install` and a
-    # download, not a build.
-    needs: [scope, build]
-    if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' && needs.build.outputs.specs == 'success' }}
+    # All four shards use the same static runner, even if a smoke test fails.
+    needs: [scope, spec-runner]
+    if: needs.scope.outputs.mode == 'full'
     name: specs (${{ matrix.shard }}/4)
     runs-on: windows-latest
     timeout-minutes: 60
@@ -286,5 +303,30 @@ jobs:
         env:
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
         run: |
-          # shellcheck disable=SC2046 # one argument per spec file
-          scripts/windows_specs.sh bin/specs.exe $(scripts/spec_shard.sh ${{ matrix.shard }} 4)
+          shard=$(scripts/spec_shard.sh "${{ matrix.shard }}" 4)
+          if [ -z "$shard" ]; then echo "empty spec shard" >&2; exit 1; fi
+          mapfile -t files <<< "$shard"
+          scripts/windows_specs.sh bin/specs.exe "${files[@]}"
+
+  # Keep the build check as the combined verdict. A skipped job is only
+  # expected when the selected scope explicitly excludes it.
+  build:
+    needs: [scope, smoke, spec-runner, specs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Windows results
+        env:
+          MODE: ${{ needs.scope.outputs.mode }}
+          SPEC_RESULT: ${{ needs.spec-runner.result }}
+          SHARDS_RESULT: ${{ needs.specs.result }}
+        run: |
+          echo "Windows mode=$MODE smoke=${{ needs.smoke.result }} runner=$SPEC_RESULT shards=$SHARDS_RESULT"
+          test "${{ needs.scope.result }}" = success
+          test "${{ needs.smoke.result }}" = success
+          case "$MODE" in
+            none)    test "$SPEC_RESULT/$SHARDS_RESULT" = skipped/skipped ;;
+            changed) test "$SPEC_RESULT/$SHARDS_RESULT" = success/skipped ;;
+            full)    test "$SPEC_RESULT/$SHARDS_RESULT" = success/success ;;
+            *) exit 1 ;;
+          esac

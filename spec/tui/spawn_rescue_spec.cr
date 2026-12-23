@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # Every background fiber the TUI starts must rescue.
 #

@@ -319,6 +319,13 @@ module Gori
       getter source_surface : FlowSource::Surface?
       # The originating tool's own session/job id, opaque and meaningful only beside `source`.
       getter source_ref : String?
+
+      # Is this the request that proved an active Probe finding (`Probe::Proof`)? It holds gori's
+      # own payload, so no scan reads it again.
+      def probe_proof? : Bool
+        @source.try(&.probe?) || false
+      end
+
       # The operator edited this request at Intercept, and the client's original is kept
       # (`Store#intercept_original`, V44). Read off the side table, not a `flows` column.
       getter? intercept_edited_request : Bool
@@ -1162,10 +1169,18 @@ module Gori
       getter first_seen : Int64       # unix micros
       getter last_seen : Int64
       getter sample_repeater_id : Int64? # representative Repeater tab when the hit came from Repeater
+      # The History flow holding the probe that proved an ACTIVE finding (`Probe::Proof`), as
+      # against `sample_flow_id`, the ordinary flow it was built from. nil for a passive finding.
+      getter proof_flow_id : Int64?
 
       def initialize(@id, @code, @category, @host, @title, @severity, @status, @hit_count,
                      @affected, @sample_flow_id, @evidence, @first_seen, @last_seen,
-                     @sample_repeater_id = nil)
+                     @sample_repeater_id = nil, @proof_flow_id = nil)
+      end
+
+      # The flow that best shows the finding: the proving probe, else the captured sample.
+      def evidence_flow_id : Int64?
+        @proof_flow_id || @sample_flow_id
       end
     end
 
@@ -1190,10 +1205,16 @@ module Gori
       getter first_seen : Int64
       getter last_seen : Int64
       getter sample_repeater_id : Int64?
+      getter proof_flow_id : Int64?
 
       def initialize(@id, @code, @category, @host, @title, @severity, @status, @hit_count,
                      @affected_count, @sample_flow_id, @evidence, @first_seen, @last_seen,
-                     @sample_repeater_id = nil)
+                     @sample_repeater_id = nil, @proof_flow_id = nil)
+      end
+
+      # The flow that best shows the finding: the proving probe, else the captured sample.
+      def evidence_flow_id : Int64?
+        @proof_flow_id || @sample_flow_id
       end
     end
 

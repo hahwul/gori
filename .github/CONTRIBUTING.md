@@ -50,11 +50,88 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 
 | Task | Examples |
 | --- | --- |
+| Limit local compiler load | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted changes or `just test-light spec/local_time_spec.cr` for one file. |
+| Run isolated specs | `just test-isolated tui`, `just test-isolated settings`, or `just test-isolated all` includes only files using the smaller test helpers. |
+| Bound the number of files per compile | `just test-batched store 10` includes integration specs. Use `root` for the files directly under `spec/`, or `all` for the whole tree. |
 | Run a test area | `just test tui` or `just t store` runs the specs under `spec/tui/` or `spec/store/`. |
 | Select tests by change, file or shard | `just test-changed HEAD` checks uncommitted changes. `just test-file spec/gori_spec.cr` keeps debug info. `just test-shard 0` runs the first CI shard. |
 | Build and run a local image | `just image-build` and `just image-run` use Docker and `gori:dev`. For Apple container, use `just image-build container` and `just image-run container`. |
 | Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
 | Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
+
+On machines with limited memory, start with `just test-light`. It uses one compiler
+thread and stops before compiling if the selection exceeds 20 spec files, including
+files under selected directories. Pick a smaller path if it stops. A single file can
+still pull in many dependencies, so this does not guarantee a memory limit.
+`just test-changed` can select the entire suite when a shared file changes.
+
+### Keeping individual specs small
+
+For an isolated spec, load `spec/support/unit.cr` first, then the source it tests.
+For example, `spec/local_time_spec.cr` starts with
+
+```crystal
+require "./support/unit"
+require "../src/gori/local_time"
+```
+
+The unit helper sets up a temporary `GORI_HOME`, cleans the environment and runs
+the example watchdog. Source checks can use it alone.
+
+Use `spec/support/settings.cr` for settings files and `spec/support/store.cr`
+for database fixtures such as `with_store`. A spec that needs both can require
+both. Each helper shares the test home and the default environment syntax.
+The production modules still reference each other. These helpers keep the
+application entry point out of the build.
+
+`with_store` and `with_store_env` copy the same closed, migrated database image
+into a separate file per call. Use `with_store_env` when changing project variables
+or the environment layer. Open a new database directly to test initial creation
+or migrations.
+
+`just test-isolated AREA` selects files that directly require the unit, settings
+or store helper. `just test-isolated settings` also includes the top-level
+settings specs that use those helpers. `just test-batched AREA` includes all
+spec files under the chosen directory. Both accept `root` and `all`.
+
+The two commands group files by helper and run one compiler at a time, stopping
+on the first failed batch. The optional second argument sets the batch size
+from 1 to 20 files (default 20). Smaller batches can lower peak memory and
+increase total time because Crystal recompiles shared code. Use `just test AREA`
+to compile a directory once when memory permits.
+
+With Python 3 installed, the batch commands use shared imports and source sizes
+to group files within each helper and start with lighter batches. This estimate
+only affects grouping. Without Python 3 they use alphabetical order within each
+helper and invoke `crystal spec` directly.
+
+Run each new unit spec on its own with `just test-light` to catch missing imports.
+Crystal compiles all selected files together, so including an integration spec
+also loads the full application.
+
+### Local spec cache
+
+`test-light`, `test-isolated` and `test-batched` use Python 3 to cache compiled
+executables locally. Every invocation runs the tests, including after failures.
+The cache key includes the ordered file list, checkout path, Crystal environment,
+shard manifests and file contents under `src`, `spec`, `lib`, `scripts`, `eval`
+(excluding `eval/out`), the embedded playbooks and local QUIC libraries.
+
+For local edits, repeat the same command, such as `just test-isolated tui 10`.
+On a cache miss, unit, store and settings batches run `crystal tool dependencies`
+on the same imports as the compiler. The extra query costs time on the first
+build. After an edit to an existing `src/**/*.cr` file, batches that do not import
+it can reuse their executables. Each batch still runs its tests.
+
+Adding or removing a source file may affect wildcard imports and invalidates
+all batches. Changes to specs, helpers, shards or embedded assets also invalidate
+all batches. Integration batches and `test-light` use the full source tree, as
+do batches where the dependency query fails or a macro may read other sources.
+
+CI bypasses this cache. To compare against a regular compile, run
+`GORI_SPEC_CACHE=0 just test-isolated tui 10`. After replacing system libraries or
+editing a toolchain in place, clear `${XDG_CACHE_HOME:-$HOME/.cache}/gori/spec`.
+The runner prunes old executables to keep about 512 MiB at most.
 
 ## Before you open a PR
 

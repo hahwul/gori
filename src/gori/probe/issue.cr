@@ -96,15 +96,19 @@ module Gori
       severity : Store::Severity,
       evidence : String? = nil,
       flow_id : Int64? = nil,
-      repeater_id : Int64? = nil
+      repeater_id : Int64? = nil,
+      # Which of an active rule's results decided this finding (0 = the primary probe).
+      leg : Int32 = 0,
+      # That exchange, and the History flow it was filed as once persisted (`Probe::Proof`).
+      proof : Proof? = nil,
+      proof_flow_id : Int64? = nil
 
     # Stamp source ids on a detection (Repeater path, or normalize synthetic flow id 0 → nil).
     def self.with_source(d : Detection, *, flow_id : Int64? = nil, repeater_id : Int64? = nil) : Detection
       fid = flow_id
       fid = d.flow_id if fid.nil?
       fid = nil if fid == 0
-      Detection.new(d.code, d.category, d.host, d.url, d.title, d.severity, d.evidence,
-        flow_id: fid, repeater_id: repeater_id || d.repeater_id)
+      d.copy_with(flow_id: fid, repeater_id: repeater_id || d.repeater_id)
     end
 
     # Display-only remediation hints, keyed by issue code (shown in the Probe detail pane).
@@ -163,7 +167,7 @@ module Gori
       "xpath_injection_error"          => "A probe appended a quote to this parameter and the response carried an XPath engine's own error (the evidence names it) that neither clean baseline had, so the value is concatenated into an XPath expression. An attacker can rewrite the query to bypass an XML-backed login or read other nodes of the document. Pass the value as an XPath variable (XPathVariableResolver, XsltArgumentList, DOMXPath with a registered variable) instead of building the expression as a string, or validate it against a strict allowlist.",
       "graphql_introspection"          => "Disable GraphQL introspection in production; the full schema it returns maps the entire API surface for an attacker.",
       "graphql_batching"               => "A probe sent two queries as one JSON array and the server answered each, so one HTTP request can carry many operations. A rate limit or lockout that counts requests (per IP, per session, at the edge) then does not count login, OTP or password-reset attempts: an attacker sends hundreds of mutations per request. Disable array batching if no client needs it, or cap the operations per request and count each operation against the limit, and rate-limit sensitive mutations inside their resolvers.",
-      "lfi_param_traversal"            => "A probe re-fetched the same resource through a folded `..` in this parameter (e.g. file=x/../doc.pdf returned the same content while a control subdir did not), so the value is used as a filesystem path with `..` resolved — a path-traversal / local-file-inclusion vector. Canonicalize the resolved path and confirm it stays within an allowlisted base directory; reject `..`, encoded separators, and absolute paths, or map the parameter to an internal id instead of a path.",
+      "lfi_param_traversal"            => "A probe read a file through `..` in this parameter: the same resource through a folded path (file=docs/../docs/a.pdf, while a control subdir did not return it), or /etc/passwd in an aggressive scan. So the value is used as a filesystem path with `..` resolved — a path-traversal / local-file-inclusion vector. Canonicalize the resolved path and confirm it stays within an allowlisted base directory; reject `..`, encoded separators, and absolute paths, or map the parameter to an internal id instead of a path.",
       "open_redirect"                  => "A probe confirmed this parameter controls the redirect target: replacing it with an external host made the server issue a Location to that host. Validate redirect targets against an allowlist (or permit only relative, same-origin paths), and never build a Location from an unvalidated request parameter.",
       "host_header_injection"          => "A probe set X-Forwarded-Host to an external host and the server reflected it into an absolute URL (in a cacheable or self-referential response). Build absolute URLs and email/reset links from a fixed configured canonical host — never from Host / X-Forwarded-Host — and strip X-Forwarded-Host at the edge. Reflected host values enable web-cache and password-reset poisoning.",
       "crlf_injection"                 => "A probe injected an encoded CRLF in this parameter and the server emitted it as a real response header. Reject or strip CR and LF from any value that flows into a response header (Location, Set-Cookie, custom headers), and use a header API that refuses control characters. Header injection enables response splitting, cache poisoning, cookie injection, and XSS.",
