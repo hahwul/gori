@@ -55,11 +55,11 @@ describe Coverage do
     end
   end
 
-  it "says a numeric value was only tested as a string, until aggressive" do
+  it "says which parameters went untested, and nothing when each got every form of its value" do
     with_store do |store|
       numeric = probe_capture_flow(store, HTML, target: "/p?id=1", body: "x")
       rule = Active::BooleanBlindSqli.new
-      rule.limits(numeric, Active::Options::DEFAULT).not_nil!.should contain("numeric")
+      rule.limits(numeric, Active::Options::DEFAULT).should be_nil
       rule.limits(numeric, Active::Options.new(aggressive: true)).should be_nil
       rule.limits(probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x"), Active::Options::DEFAULT).should be_nil
       many = probe_capture_flow(store, HTML, target: "/p?a=x&b=x&c=x&d=x", body: "x")

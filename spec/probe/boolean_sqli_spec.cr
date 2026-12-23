@@ -55,23 +55,23 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "plans two baselines + a false/true pair per query param (string breakout by default)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
       plan.followups.size.should eq(8)                                                # 2nd baseline + (false, true) + 3 controls + the confirming pair
-      String.new(plan.request).should contain("/s?id=42 ")                            # baseline unchanged
-      String.new(plan.followups[0]).should contain("/s?id=42 ")                       # 2nd baseline unchanged
-      String.new(plan.followups[1]).should contain("id=42%27%20AND%20%271%27%3D%272") # ' AND '1'='2
-      String.new(plan.followups[2]).should contain("id=42%27%20AND%20%271%27%3D%271") # ' AND '1'='1
-      plan.followups[3, 3].each { |b| String.new(b).should contain("/s?id=42&__gori_cache_bust=") }
-      String.new(plan.followups[6]).should contain("id=42%27%20AND%20%273%27%3D%274") # ' AND '3'='4
-      String.new(plan.followups[7]).should contain("id=42%27%20AND%20%273%27%3D%273") # ' AND '3'='3
+      String.new(plan.request).should contain("/s?id=ab ")                            # baseline unchanged
+      String.new(plan.followups[0]).should contain("/s?id=ab ")                       # 2nd baseline unchanged
+      String.new(plan.followups[1]).should contain("id=ab%27%20AND%20%271%27%3D%272") # ' AND '1'='2
+      String.new(plan.followups[2]).should contain("id=ab%27%20AND%20%271%27%3D%271") # ' AND '1'='1
+      plan.followups[3, 3].each { |b| String.new(b).should contain("/s?id=ab&__gori_cache_bust=") }
+      String.new(plan.followups[6]).should contain("id=ab%27%20AND%20%273%27%3D%274") # ' AND '3'='4
+      String.new(plan.followups[7]).should contain("id=ab%27%20AND%20%273%27%3D%273") # ' AND '3'='3
     end
   end
 
   it "fires Critical/ACTIVE when the true leg matches the baseline and the false leg diverges" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       # base1, base2, false=empty-result page, true≈baseline.
       results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY), resp(BASELINE_BODY)]
@@ -87,7 +87,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "fires when the false leg only changes STATUS (same body shape)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(BASELINE_BODY, status: 404), resp(BASELINE_BODY)]
       rule.detections_all(plan, confirmed(results), detail).size.should eq(1)
@@ -97,7 +97,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
   # The legs go FALSE then TRUE, so a limiter that starts refusing mid-sequence fails the TRUE leg.
   it "does NOT fire when a rate limiter trips after the false leg" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: 429)]
       rule.detections_all(plan, confirmed(results), detail).should be_empty
@@ -107,7 +107,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
   # The false leg is sent once, so one transient refusal on it alone reads as the oracle.
   it "does NOT fire when only the false leg hit a transient refusal" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       [408, 429, 503, 504].each do |status|
         results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: status), resp(BASELINE_BODY)]
@@ -152,7 +152,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "does NOT fire when the false leg also matches the baseline (inert parameter)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       # An inert param: appending either predicate changes nothing, so both legs equal the baseline.
       results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(BASELINE_BODY), resp(BASELINE_BODY)]
@@ -162,7 +162,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "does NOT fire on reflection (the true leg diverges from the baseline)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       # A reflecting endpoint renders the payload, so the always-true leg no longer matches the
       # baseline — the guard that separates injection from reflection. Here the true leg is the
@@ -174,7 +174,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "declines when the two baselines disagree (self-varying endpoint)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       # base1 and base2 are already different pages → no stable reference → decline, even though
       # the false/true legs below would otherwise look like a clean oracle.
@@ -185,13 +185,73 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
 
   it "declines when the second baseline is missing (no stable reference)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=ab")
       plan = rule.plan(detail).not_nil!
       rule.detections_all(plan, [resp(BASELINE_BODY)], detail).should be_empty
     end
   end
 
-  it "aggressive adds the numeric breakout and raises the param cap" do
+  it "adds the numeric pair for a value that is a number, and only there" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=ab&id=42&at=-1.5")
+      plan = rule.plan(detail).not_nil!
+      plan.params.map(&.name).should eq(["name", "id", "at"])
+      sent = plan.followups.map { |b| String.new(b).split(' ', 3)[1] }
+      sent[1, 10].should eq([
+        "/s?name=ab%27%20AND%20%271%27%3D%272&id=42&at=-1.5", "/s?name=ab%27%20AND%20%271%27%3D%271&id=42&at=-1.5",
+        "/s?name=ab&id=42%27%20AND%20%271%27%3D%272&at=-1.5", "/s?name=ab&id=42%27%20AND%20%271%27%3D%271&at=-1.5",
+        "/s?name=ab&id=42%20AND%201%3D2&at=-1.5", "/s?name=ab&id=42%20AND%201%3D1&at=-1.5",
+        "/s?name=ab&id=42&at=-1.5%27%20AND%20%271%27%3D%272", "/s?name=ab&id=42&at=-1.5%27%20AND%20%271%27%3D%271",
+        "/s?name=ab&id=42&at=-1.5%20AND%201%3D2", "/s?name=ab&id=42&at=-1.5%20AND%201%3D1",
+      ])
+      # Asked again with other literals, after the three controls.
+      sent[18, 2].should eq(["/s?name=ab&id=42%20AND%203%3D4&at=-1.5", "/s?name=ab&id=42%20AND%203%3D3&at=-1.5"])
+      sent.size.should eq(24)
+    end
+  end
+
+  # `WHERE id = <value>`, which the quoted pair only breaks.
+  it "finds an injection into a number, and names the right parameter" do
+    with_store do |store|
+      row = ->(id : String) {
+        m = id.match(/\A7(?: AND (\d)=(\d))?\z/)
+        m.nil? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", m[1]? == m[2]? ? "Order 7: a desk lamp" : "No such order"}
+      }
+      query = ProbeSimOrigin.new(->(req : String) { row.call(URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["id"]) })
+      hit = probe_run_only("sqli_boolean_based",
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/orders?name=ab&id=7&sort=up"), query)
+      hit.map(&.evidence).should eq(["param `id`"])
+
+      # A JSON number is sent as a string, which is what the server concatenates.
+      body = %({"id":7,"q":"ab"})
+      json = ProbeSimOrigin.new(->(req : String) { row.call(JSON.parse(req.partition("\r\n\r\n")[2])["id"].to_s) })
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/orders", method: "POST", req_body: body,
+        req_headers: "Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n")
+      hit = probe_run_only("sqli_boolean_based", detail, json, P::Active::Options.new(allow_unsafe: true))
+      hit.map(&.evidence).should eq(["param `id`"])
+    end
+  end
+
+  # What applications do with a number that has text behind it.
+  it "stays silent on a number that no query concatenates" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?page=2")
+      page = ->(req : String) { URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["page"] }
+      {
+        "reads the leading digits" => ->(v : String) { {"200 OK", "", "Page #{v.to_i(strict: false)} of the list"} },
+        "refuses the rest"         => ->(v : String) { v == "2" ? {"200 OK", "", "Page 2"} : {"400 Bad Request", "", "page: not a number"} },
+        "falls back to page one"   => ->(v : String) { {"200 OK", "", v == "2" ? "Page 2: lamps" : "Page 1: chairs"} },
+        "keeps every digit"        => ->(v : String) { {"200 OK", "", v.delete("^0-9") == "2" ? "Page 2: lamps" : "Page #{v.delete("^0-9")}: empty"} },
+        "prints it"                => ->(v : String) { {"200 OK", "", "<p>Results for #{HTML.escape(v)}</p>"} },
+      }.each do |label, answer|
+        origin = ProbeSimOrigin.new(->(req : String) { answer.call(page.call(req)) })
+        probe_run_only("sqli_boolean_based", detail, origin).should be_empty, label
+        origin.wire.size.should eq(6), label
+      end
+    end
+  end
+
+  it "aggressive adds every breakout and raises the param cap" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       agg = rule.plan(detail, P::Active::Options.new(aggressive: true)).not_nil!
@@ -259,8 +319,18 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
-  it "requests_per_flow is 4..8, and up to 17 with a candidate (default posture)" do
-    rule.requests_per_flow.should eq(4..17)
+  # `?q=alice` never got the numeric pair, so it must not stand for `?q=42`.
+  it "keys a parameter whose value is a number apart" do
+    with_store do |store|
+      key = ->(target : String) { rule.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)).not_nil! }
+      key.call("/s?q=42&page=1").should_not eq(key.call("/s?q=alice&page=1"))
+      key.call("/s?q=42&page=1").should eq(key.call("/s?q=43&page=2"))
+      key.call("/s?q=alice").should_not contain("|num")
+    end
+  end
+
+  it "requests_per_flow is 4..14, and up to 29 with a candidate (default posture)" do
+    rule.requests_per_flow.should eq(4..29)
   end
 
   # A one-row difference in a page of several KB moves the SimHash by less than its radius.
