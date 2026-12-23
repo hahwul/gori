@@ -665,9 +665,11 @@ module Gori
       # A `§value¦chain§` in a stored request is the TUI Repeater's draft language, and the
       # operator's send runs its chain, `exec:` steps included. An agent may write the request
       # but not arm the command (DESIGN.md §7, 2026-10-11), so the `exec` gate is asked here, as
-      # `create_fuzzer` asks it of a template.
+      # `create_fuzzer` asks it of a template. The TUI offers to split a `%%%` group into a tab
+      # each, where a marker one request leaves open no longer covers the next one's.
       private def marker_chain_runs_commands?(request : String) : Bool
-        Fuzz::Template.parse(request).runs_commands?(Decoder.shared_registry)
+        texts = [request].concat(Repeater::LegacyGroup.split(request) || [] of String)
+        texts.any? { |text| Fuzz::Template.parse(text).runs_commands?(Decoder.shared_registry) }
       end
 
       @[Tool("update_repeater", gated: true, agent_action: true, permission: "write", feature: "repeater")]
@@ -734,7 +736,8 @@ module Gori
                  sni: sni,
                  ws_keep_key: ws_keep_key,
                  ws_http_only: ws_http_only,
-                 tls_preset: tls_preset
+                 tls_preset: tls_preset,
+                 edited: true
                )
           return with_event(busy("repeater NOT updated (store busy or unwritable); it is unchanged"), repeater_feed(id, target))
         end

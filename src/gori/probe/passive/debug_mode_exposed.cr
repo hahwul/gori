@@ -63,8 +63,10 @@ module Gori
             # regex paired with a case-SENSITIVE membership test. `/i` on a literal costs the same
             # as a case-sensitive one (see the measurements in body_leaks), so there is nothing to
             # trade here.
+            #
+            # `[^<>]`, not `[^>]`: a body of unclosed tags made each of them read to the end.
             {[/data-(?:mount-point|console-session)/i],
-             /<\w+\b(?=[^>]*\bid\s*=\s*["']console["'])(?=[^>]*\bdata-mount-point\s*=)|data-console-session/i,
+             /<\w++(?=[^<>]*\bid\s*=\s*["']console["'])(?=[^<>]*\bdata-mount-point\s*=)|data-console-session/i,
              "Rails web-console", Store::Severity::High},
             # Django DEBUG=True technical error page, by the row of its request table. The bare
             # `Django Version:` is also in every traceback pasted into a forum post or a bug report.

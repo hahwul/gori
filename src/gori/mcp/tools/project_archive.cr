@@ -283,6 +283,9 @@ module Gori
           reset_probe_mode:            inventory.reset_probe_mode.try(&.label),
           reset_grpc_descriptors:      inventory.reset_grpc_descriptors,
           reset_bypass_hosts:          inventory.reset_bypass_hosts,
+          kept_rewriter_rules:         inventory.kept_rewriter_rules,
+          kept_extract_rules:          inventory.kept_extract_rules,
+          redaction_off:               inventory.redaction_off,
         }
         j.field "disclosure", ProjectArchive.disclosure(inventory)
       end

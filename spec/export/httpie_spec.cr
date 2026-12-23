@@ -73,6 +73,26 @@ describe Gori::Export::Httpie do
     cmd.should_not contain("http '")
   end
 
+  # A page picks both: `new Request(u, {method: "-o.zshenv"})` is a legal token. Measured on
+  # httpie 3.2.4: that command wrote the response body to `./.zshenv`, and a method spelled
+  # `127.0.0.1:8000` was dialled as the URL with the captured cookies.
+  it "omits a method httpie would read as an option or as the URL" do
+    ["-o.zshenv", "--download", "127.0.0.1:8000", "M-SEARCH"].each do |method|
+      cmd = httpie("#{method} /x HTTP/1.1\r\nHost: h.test\r\n\r\n", "https://h.test")
+      cmd.should start_with("http 'https://h.test/x'")
+      cmd.should contain("# method omitted")
+    end
+  end
+
+  it "ends the options before a header whose name opens with a dash" do
+    cmd = httpie("POST /x HTTP/1.1\r\nHost: h.test\r\n-oout: v\r\nX-Ok: v\r\n\r\nbody", "https://h.test")
+    cmd.should start_with("http --raw 'body' -- 'POST' 'https://h.test/x'")
+    # The same name beside a value that needs `$'…'`.
+    httpie("GET /x HTTP/1.1\r\n-ooops.txt: a\tb\r\n\r\n", "https://h.test").should start_with("http -- 'GET' 'https://h.test/x'")
+    cmd.should contain("'-oout:v'")
+    cmd.should contain("'X-Ok:v'")
+  end
+
   it "omits the method (httpie infers it) when the captured method holds a NUL" do
     io = IO::Memory.new
     io << "GE"
@@ -82,6 +102,12 @@ describe Gori::Export::Httpie do
     cmd.lines.first.should eq("http 'https://h.test/x' \\")
     cmd.should contain("# method omitted")
     cmd.should contain("infer POST")
+  end
+
+  it "omits a method that is not valid UTF-8 instead of failing the export" do
+    cmd = httpie(String.new("G\xffT /x HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice), "https://h.test")
+    cmd.lines.first.should eq("http 'https://h.test/x' \\")
+    cmd.should contain("# method omitted")
   end
 
   it "refuses a body holding a NUL with a note instead of a truncated argument" do

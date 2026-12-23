@@ -357,7 +357,7 @@ module Gori::Proxy::H2
 
       @block_stream = frame.stream_id if @buf.empty?
       @buf << frame
-      @block_bytes += frame.payload.size
+      @block_bytes += frame.payload.size + Frame::HELD_OVERHEAD
 
       # Same 1 MiB ceiling the assembler enforces: a peer that never sends END_HEADERS must
       # not grow this buffer without bound. Past it the block goes out as it arrived — but

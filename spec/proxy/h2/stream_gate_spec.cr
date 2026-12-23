@@ -1894,6 +1894,36 @@ describe Gori::Proxy::H2::StreamGate do
     end
   end
 
+  it "bounds the number of parked frames too, since an empty one spends no window" do
+    with_ic do |ic|
+      ic.set_filter("path:/upload")
+      rig = Rig.new(ic)
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(post("/upload")), Frame::END_HEADERS))
+      settle
+      ic.pending_count.should eq(1)
+
+      empty = Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, Bytes.empty)
+      (Gate::MAX_DEFERRED_FRAMES + 1).times { rig.c2s.accept(empty) }
+      settle
+
+      ic.pending_count.should eq(0)
+      head_of(rig.to_origin, 1_u32).should eq(post("/upload"))
+      ic.drain_notices.first.should contain("buffered over #{Gate::MAX_DEFERRED_FRAMES} frames")
+    end
+  end
+
+  it "still holds a body of the largest size whole when it comes in small DATA frames" do
+    with_ic do |ic|
+      rig = Rig.new(ic)
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(post_len("/up", Gate::MAX_HOLD_BODY)), Frame::END_HEADERS))
+      frames = Gate::MAX_HOLD_BODY // 16
+      frames.times { |i| rig.c2s.accept(data(1_u32, "0123456789abcdef", i == frames - 1 ? Frame::END_STREAM : 0_u8)) }
+      settle
+      ic.pending_count.should eq(1)
+      ic.pending.first.head_only?.should be_false
+    end
+  end
+
   it "does not strand an innocent stream queued behind the one that overflowed" do
     with_ic do |ic|
       ic.set_filter("path:/upload")
@@ -1987,7 +2017,8 @@ describe Gori::Proxy::H2::StreamGate do
       settle
       ic.pending_count.should eq(1)
 
-      blast(rig.s2c, 1_u32, Gate::MAX_DEFERRED_BYTES) # right up to the ceiling, not over it
+      parked = Gate::MAX_DEFERRED_BYTES - 16384 # one frame short of the ceiling, not over it
+      blast(rig.s2c, 1_u32, parked)
       ic.pending_count.should eq(1)
 
       # Trailers too big for one frame: the latch re-encodes them and `reframe` splits the
@@ -2000,7 +2031,7 @@ describe Gori::Proxy::H2::StreamGate do
 
       ic.pending_count.should eq(0)
       sent = rig.to_client.select { |f| f.stream_id == 1_u32 }
-      data_bytes(sent, 1_u32).should eq(Gate::MAX_DEFERRED_BYTES)
+      data_bytes(sent, 1_u32).should eq(parked)
 
       conts = sent.select { |f| f.frame_type == Frame::Type::Continuation }
       conts.should_not be_empty # the block really did need more than one frame

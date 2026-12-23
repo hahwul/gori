@@ -86,6 +86,22 @@ describe "MCP repeater drafts keep the author's bytes" do
     end
   end
 
+  # With the flow deleted no link is left to call stale: the row says "capture" by itself until its
+  # request is replaced.
+  it "makes a capture whose flow is gone a draft when it replaces the request" do
+    with_store_env do |store|
+      rid = store.insert_repeater("http://h", "GET /$seed HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, true,
+        Gori::Store::CAPTURED, 0)
+      rename = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_repeater","arguments":) +
+               %({"id":#{rid},"name":"renamed"}}})
+      drive(store, rename)
+      store.get_repeater(rid).not_nil!.captured?.should be_true
+      payload = tool_payload(drive(store, update_call(rid, "GET /mine HTTP/1.1\r\nHost: h\r\n\r\n"))[0])
+      payload.as_h.has_key?("derived_from_flow_note").should be_false
+      store.get_repeater(rid).not_nil!.captured?.should be_false
+    end
+  end
+
   # COMPLEMENT 1: a request with NO recognisable value must be byte-identical either way, and
   # must not grow a `secrets_masked` field — an "only when it FIRED" report that fires on
   # every call is noise an agent learns to ignore.

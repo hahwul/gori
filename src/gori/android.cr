@@ -1,4 +1,5 @@
 require "./bind_address"
+require "./program_path"
 
 module Gori
   # Point an Android emulator or rooted test device at gori over adb (#1600), the Android
@@ -58,10 +59,10 @@ module Gori
       end
     end
 
-    # `adb` on PATH, else under `$ANDROID_HOME` / `$ANDROID_SDK_ROOT`. `find_executable` adds
-    # `.exe` on Windows.
+    # `adb` on PATH, else under `$ANDROID_HOME` / `$ANDROID_SDK_ROOT`. The search adds `.exe` on
+    # Windows.
     def self.adb_path : String?
-      Process.find_executable("adb") ||
+      ProgramPath.find("adb") ||
         {"ANDROID_HOME", "ANDROID_SDK_ROOT"}.each do |var|
           if root = ENV[var]?.presence
             found = Process.find_executable(File.join(root, "platform-tools", "adb"))

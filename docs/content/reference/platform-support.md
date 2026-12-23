@@ -50,7 +50,7 @@ Release binaries for Windows start with v0.8.0.
 | [Messages from gori](/guide/mcp/#messages-from-gori) | Claude Code's inbox socket is a Unix socket, so it is never found on Windows. Operator messages reach Claude Code with the next tool result or through `operator_messages` instead. |
 | Clipboard | Local Windows consoles copy text through the Windows clipboard. Remote sessions use OSC 52. |
 | Statusline command | `statusline.command` runs through `cmd.exe /d /s /c`. Use Windows shell syntax or invoke `sh` explicitly. A timeout also ends child processes started by the command. |
-| Starting programs | The external editor and `gori run shell --` can invoke `.cmd` or `.bat` launchers such as VS Code's `code` and `npm`. Batch paths and arguments must omit double quotes, `%`, `!` and control characters. Hook commands invoke `.exe` files directly. |
+| Starting programs | The external editor and `gori run shell --` can invoke `.cmd` or `.bat` launchers such as VS Code's `code` and `npm`. Batch paths and arguments must omit double quotes, `%`, `!` and control characters. Hook commands invoke `.exe` files directly. A program named without a path never runs from the current folder: write `.\tool.exe` for one that is there. |
 | Notepad | After saving, return to gori and press Enter. Notepad can open the file in an existing window, so gori waits for you before it reads the edited file. |
 | Hook commands | Windows preserves unquoted backslashes in paths such as `C:\tools\x.exe`. Quote paths that contain spaces. |
 | Listeners | On Windows, `-l ::` accepts IPv4 and IPv6 clients. For IPv4 only, use `0.0.0.0`. |

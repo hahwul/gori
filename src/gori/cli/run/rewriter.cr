@@ -168,7 +168,7 @@ module Gori
         mark = r.enabled? ? "x" : " "
         host = r.host.empty? ? "" : " @#{CLI::Output.term_safe(r.host)}"
         cond = r.match_filter.empty? ? "any message" : CLI::Output.term_safe(r.match_filter)
-        "##{r.id} [#{mark}] #{Env.spell(r.name, Env::Namespace::Bind)} <- #{cond} <- #{CLI::Output.term_safe(r.token_loc.label)}#{host}"
+        "##{r.id} [#{mark}] #{CLI::Output.term_safe(Env.spell(r.name, Env::Namespace::Bind))} <- #{cond} <- #{CLI::Output.term_safe(r.token_loc.label)}#{host}"
       end
 
       private def self.cmd_extract_list(args : Array(String)) : Nil
@@ -414,7 +414,7 @@ module Gori
       # `extract_rule_row` (#1677).
       private def self.binding_row(r : Store::ExtractRule) : String
         host = r.host.empty? ? "" : " @#{CLI::Output.term_safe(r.host)}"
-        "#{Env.spell(r.name, Env::Namespace::Bind)}#{r.enabled? ? "" : " (rule disabled)"} <- #{CLI::Output.term_safe(r.token_loc.label)}#{host}"
+        "#{CLI::Output.term_safe(Env.spell(r.name, Env::Namespace::Bind))}#{r.enabled? ? "" : " (rule disabled)"} <- #{CLI::Output.term_safe(r.token_loc.label)}#{host}"
       end
 
       # One text row for a rule: `G#3 [x] REQ sub/H @host  pattern -> value`. The scope letter
@@ -517,7 +517,7 @@ module Gori
           if format == :json
             puts(JSON.build do |j|
               j.array do
-                rules.each { |r| MCP::Serialize.match_rule(j, r) }
+                rules.each { |r| MCP::Serialize.match_rule(j, r, include_sensitive: true) }
               end
             end)
           elsif rules.empty?
@@ -797,7 +797,7 @@ module Gori
         end
         rule = Gori::Rules.merged(store).find { |r| r.scope == scope && r.id == id } ||
                abort_closing(store, "gori run rewriter add: rule ##{id} was created, but it was gone before it could be read back")
-        JSON.build { |j| MCP::Serialize.match_rule(j, rule) }
+        JSON.build { |j| MCP::Serialize.match_rule(j, rule, include_sensitive: true) }
       end
 
       # `rewriter update`'s flags. nil = not given, so the rule keeps its value.

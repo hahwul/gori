@@ -171,7 +171,8 @@ module Gori
         class_getter mixed_active : Regex { Utf8.tolerant(/<(?:script|iframe|embed)\b[^>]*(?<![-\w])src\s*=\s*["']?http:\/\//i) }
         # A stylesheet or <object> is also ACTIVE mixed content (browsers block it). Attribute
         # order varies, so two lookaheads assert both attrs are present in the same <link> tag.
-        class_getter mixed_active_link : Regex { Utf8.tolerant(/<link\b(?=[^>]*(?<![-\w])rel\s*=\s*["']?stylesheet)(?=[^>]*(?<![-\w])href\s*=\s*["']?http:\/\/)[^>]*>/i) }
+        # `[^<>]` for the reason `upgrade_meta` has: 250 KB of unclosed `<link` took 10 s.
+        class_getter mixed_active_link : Regex { Utf8.tolerant(/<link\b(?=[^<>]*(?<![-\w])rel\s*=\s*["']?stylesheet)(?=[^<>]*(?<![-\w])href\s*=\s*["']?http:\/\/)[^<>]*>/i) }
         class_getter mixed_active_object : Regex { Utf8.tolerant(/<object\b[^>]*(?<![-\w])data\s*=\s*["']?http:\/\//i) }
         # PASSIVE mixed content: an http:// image/media on an HTTPS page. Lower impact (not
         # blocked, but tamperable + downgrades the lock icon).

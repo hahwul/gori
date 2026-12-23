@@ -154,10 +154,17 @@ module Gori
       #               elements. Text runs are charged because nothing else counts them: a
       #               comment is skipped without a charge, so `x<!---->` repeated is a run
       #               every 8 bytes and a million of them fit under max_bytes.
+      #   max_ns_entries — prefix bindings copied by `child_ns`. An element that declares any
+      #               prefix copies every one in scope, so a root with thousands of them and
+      #               children declaring one each multiply: 200 KB of XML took 1.5 GB. Counted
+      #               apart from max_nodes because a generated WSDL redeclares a prefix on
+      #               thousands of elements over the dozens its root binds. The ceiling costs about
+      #               150 MB.
       record Limits,
         max_bytes : Int32 = 8 * 1024 * 1024,
         max_nodes : Int32 = 200_000,
         max_depth : Int32 = 256,
+        max_ns_entries : Int32 = 2_000_000,
         preserve_whitespace : Bool = false do
         def self.default : Limits
           new
@@ -206,6 +213,7 @@ module Gori
           @raw = @src.to_slice
           @pos = 0
           @budget = @limits.max_nodes
+          @ns_entries = 0
           @stack = [] of Node
           @root = nil.as(Node?)
         end
@@ -457,6 +465,10 @@ module Gori
         # makes the sharing sound.
         private def child_ns(parent : NsMap, decls : Array({String, String})) : NsMap
           return parent if decls.empty?
+          @ns_entries += parent.size + decls.size
+          if @ns_entries > @limits.max_ns_entries
+            raise err("XML document has too many namespace declarations in scope")
+          end
           merged = parent.dup
           decls.each do |(prefix, uri)|
             # `xmlns=""` UNDECLARES the default namespace (XML Names §6.2). It does not bind

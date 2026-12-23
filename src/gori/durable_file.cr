@@ -34,8 +34,8 @@ module Gori
     #
     # The string-content shorthand for `replace`; see `stage` for the mode rules.
     def self.write(path : String, content : String, *,
-                   perm : File::Permissions, inherit : Bool = true) : Nil
-      replace(path, perm: perm, inherit: inherit) do |tmp, mode|
+                   perm : File::Permissions, inherit : Bool = true, follow : Bool = true) : Nil
+      replace(path, perm: perm, inherit: inherit, follow: follow) do |tmp, mode|
         # Create at the final mode rather than widening under the umask and
         # narrowing after: the content is written before any chmod could run, so a
         # 0644 temp holding an auth-bearing config is a window the in-place
@@ -73,9 +73,9 @@ module Gori
     # Stage a replacement for *path* and rename it into place atomically.
     #
     # See `stage` for the block and mode rules.
-    def self.replace(path : String, *, perm : File::Permissions, inherit : Bool = true,
+    def self.replace(path : String, *, perm : File::Permissions, inherit : Bool = true, follow : Bool = true,
                      &block : String, File::Permissions ->) : Nil
-      staged = stage(path, perm: perm, inherit: inherit, &block)
+      staged = stage(path, perm: perm, inherit: inherit, follow: follow, &block)
       begin
         staged.commit
       rescue ex
@@ -97,13 +97,16 @@ module Gori
     # `inherit: false` for a file whose mode gori dictates rather than preserves
     # (settings.json holds env token values, so it is 0600 no matter what it was
     # found at).
+    #
+    # `follow: false` replaces a link instead of its target: for a file that is no dotfile and may
+    # sit in a directory other users can write, where the link is not the operator's.
     def self.stage(path : String, *, perm : File::Permissions,
-                   inherit : Bool = true, & : String, File::Permissions ->) : Staged
-      target = resolve_symlink(path)
+                   inherit : Bool = true, follow : Bool = true, & : String, File::Permissions ->) : Staged
+      target = follow ? resolve_symlink(path) : path
       dir = File.dirname(target)
       # `file?` guards the inherit: a destination that is a directory or a device would
       # otherwise lend its mode — execute bits included — to the replacement.
-      mode = (inherit ? File.info?(target).try { |i| i.permissions if i.file? } : nil) || perm
+      mode = (inherit ? File.info?(target, follow_symlinks: follow).try { |i| i.permissions if i.file? } : nil) || perm
       tmp = File.tempname(".#{File.basename(target)}.gori", ".tmp", dir: dir)
       staged = Staged.new(tmp, target)
       begin

@@ -2712,14 +2712,14 @@ module Gori
       # which is the one thing the agent can usefully tell them. The attempted call is recorded
       # separately from executed agent actions, with no argument values, and repeated attempts
       # for the same tool/group are coalesced for this project's current server binding.
-      private def permission_denied(name : String, key : String) : Result
+      private def permission_denied(name : String, key : String, exec_why : String = "it runs a local command") : Result
         log_permission_denial(name, key)
         title = Settings.mcp_permission(key).try(&.title) || key
         what = if TOOL_PERMISSIONS[name]? == key || FENCE_TOOLS.includes?(name)
                  "tool '#{name}'"
                else
                  why = case key
-                       when "exec"  then "it runs a local command"
+                       when "exec"  then exec_why
                        when "write" then name == "export_openapi" ? "it writes a file" : "it writes project data"
                        else              "it sends traffic"
                        end
@@ -2739,7 +2739,7 @@ module Gori
 
       # The `exec` group's refusal, for a handler about to accept an argument that makes gori
       # run a program on this machine — a pipe rule, an exec probe rule, a mine hook, a fuzz
-      # `¦chain` with an `exec:` step. Asked INSIDE the tool rather than in
+      # `¦chain` with an `exec:` step — or serve its files (`file_stub_refusal`). Asked INSIDE the tool rather than in
       # `call_denied_permission`, because most of these answers need state the call does not
       # carry (is the rule being enabled a pipe rule? does the saved chain a marker names run a
       # command?). The same TOOL_DISABLED answer and the same Activity event as a switched-off
@@ -2748,8 +2748,8 @@ module Gori
       # It gates what an agent AUTHORS or ARMS, not what the operator armed: a probe_scan still
       # runs the operator's enabled exec rules, as the capture pipeline already does over every
       # flow the agent sends.
-      private def exec_refusal : Result?
-        return permission_denied(@calling || "", "exec") if @denied_permissions.includes?("exec")
+      private def exec_refusal(why : String = "it runs a local command") : Result?
+        return permission_denied(@calling || "", "exec", why) if @denied_permissions.includes?("exec")
         exec_approval
       end
 

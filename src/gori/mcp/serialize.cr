@@ -367,7 +367,8 @@ module Gori
           j.field "goto_tab", text(row.goto_tab)
           j.field "goto_session_id", row.goto_session_id
           j.field "flow_id", row.flow_id
-          j.field "payload", text(row.payload)
+          # An approval card names the host it asks about resolved, for the operator to read.
+          j.field "payload", text(row.kind == AgentQuestion::KIND ? row.payload.try { |p| mask_card(p) } : row.payload)
           # WHICH SURFACE acted (#864): `tui` / `cli` / `mcp`, or null for a row written before
           # the column existed or by a background engine on no surface's behalf. The agent reads
           # the same field the human's Activity pane renders, so both can tell its OWN writes
@@ -375,6 +376,23 @@ module Gori
           j.field "actor", text(row.actor)
           # Which MCP client, on an agent action or denial: `"<client> pid <pid>"` (#1587).
           j.field "actor_label", text(row.actor_label)
+        end
+      end
+
+      # A card's JSON with the env values in its strings masked. String by string: a value of
+      # `true` or `1234` also spells the JSON around them, and one holding a `"` is escaped there.
+      private def self.mask_card(payload : String) : String
+        mask_strings(JSON.parse(payload)).to_json
+      rescue JSON::ParseException
+        Env.mask_secrets(payload)
+      end
+
+      private def self.mask_strings(value : JSON::Any) : JSON::Any
+        case raw = value.raw
+        when String then JSON::Any.new(Env.mask_secrets(raw))
+        when Array  then JSON::Any.new(raw.map { |v| mask_strings(v) })
+        when Hash   then JSON::Any.new(raw.transform_values { |v| mask_strings(v) })
+        else             value
         end
       end
 
@@ -1387,7 +1405,11 @@ module Gori
       # (this project overrode it), so a caller can tell "off everywhere" from "off in this
       # engagement". A project rule has one state, and printing two fields for it would invite
       # the reader to look for a difference that cannot exist.
-      def self.match_rule(j : JSON::Builder, r : Store::MatchRule) : Nil
+      #
+      # MCP masks a credential header's value unless asked (`mask_rule_text`): this list is what an
+      # agent reads first. `gori run rewriter` prints the operator's own rules back to them whole.
+      def self.match_rule(j : JSON::Builder, r : Store::MatchRule, include_sensitive : Bool) : Nil
+        pattern, replacement = include_sensitive ? {r.pattern, r.replacement} : mask_rule_text(r)
         j.object do
           j.field "id", r.id
           j.field "scope", r.scope.label
@@ -1406,11 +1428,37 @@ module Gori
           j.field "op", r.op_label
           j.field "match", r.match_kind_label
           j.field "host", r.host
-          j.field "pattern", r.pattern
-          j.field "replacement", r.replacement
+          j.field "pattern", pattern
+          j.field "replacement", replacement
           j.field "body_file", r.body_file
           RuleStub.respond_json_fields(j, r)
         end
+      end
+
+      # A rule's {pattern, replacement} with credential header values as `[REDACTED]`. A header
+      # op names the header in its pattern; a stub's replacement is a response, a replace rule's
+      # any lines. A regex pattern is left alone: it describes a value rather than holding one.
+      def self.mask_rule_text(r : Store::MatchRule) : {String, String}
+        case r.op
+        when .header?
+          masked = Redact.sensitive_header?(r.pattern) && !r.replacement.empty? && !env_reference?(r.replacement)
+          {r.pattern, masked ? Redact.redacted_value(r.pattern, r.replacement) : r.replacement}
+        when .short_circuit?
+          {r.pattern, redact_head(r.replacement, false)}
+        when .replace?
+          {r.match_kind.literal? ? redact_message_lines(r.pattern, false) : r.pattern,
+           redact_message_lines(r.replacement, false)}
+        else
+          {r.pattern, r.replacement}
+        end
+      end
+
+      # `$ENV.TOKEN` or `Bearer $BIND.SID`: the name of a credential, which an agent needs to tell
+      # where the value comes from. Not under the bare grammar, where `$ecret` is a password too.
+      private def self.env_reference?(value : String) : Bool
+        return false unless Settings.env_syntax.namespaced?
+        name = value.strip.sub(/\A(?:Basic|Bearer|Token)[ \t]+/i, "")
+        Env.regions(name).any? { |r| r.start == 0 && r.stop == name.size }
       end
 
       # One colour rule, as MCP `list_color_rules` and `gori run colormarker --format json` both

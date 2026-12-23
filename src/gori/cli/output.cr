@@ -277,11 +277,9 @@ module Gori
             # instead of the four an inline test produced — the emit was written twice with
             # only the value expression differing.
             #
-            # `SENSITIVE_HEADERS` directly rather than `sensitive_header?`, which re-runs
-            # `strip.downcase` on a key this loop already downcased: `String#downcase` always
-            # allocates, and this is a per-header, per-row loop on a streaming listing. The
-            # predicate stays for its un-normalized callers.
-            sensitive = !include_sensitive && Redact::SENSITIVE_HEADERS.includes?(name.downcase)
+            # The predicate, not a lookup in its list: it also strips, and `Cookie : x` is a
+            # credential whose name was captured with the space.
+            sensitive = !include_sensitive && Redact.sensitive_header?(name)
             redacted ||= sensitive
             if values.size == 1
               j.field name.scrub, sensitive ? "[REDACTED]" : values[0].scrub
@@ -480,7 +478,7 @@ module Gori
           # is the `src:` value, so a reader can paste it straight into a query.
           row.source.try { |k| io << "  [" << k.token << ']' unless k.proxy? }
           # The client tag its proxy credential named — the `client:` value, pasteable as is.
-          row.client_tag.try { |t| io << "  [client " << t << ']' }
+          row.client_tag.try { |t| io << "  [client " << term_safe(t) << ']' }
           # Same reasoning as [stub] one line up: a text-mode reader scanning a list must be
           # able to SEE that gori has something to say about a row. The chip is a pointer —
           # `gori run show <id>` prints the sentences.
@@ -711,7 +709,7 @@ module Gori
       def self.probe_group_text(g : Probe::Group) : String
         String.build do |io|
           io << "[#{g.severity.label}]".ljust(11)
-          io << g.code.ljust(28)
+          io << term_safe(g.code).ljust(28)
           io << "  " << term_safe(g.host)
           io << "  ×" << g.hit_count
           if cwe = Probe.cwe_id(g.code)
@@ -741,7 +739,7 @@ module Gori
         String.build do |io|
           io << i.id.to_s.ljust(5)
           io << "[#{i.severity.label}]".ljust(11)
-          io << i.code.ljust(28)
+          io << term_safe(i.code).ljust(28)
           io << "  " << term_safe(i.host)
           io << "  ×" << i.hit_count
           io << "  " << i.status.label
@@ -758,7 +756,7 @@ module Gori
       def self.probe_issue_detail_text(i : Store::ProbeIssue) : String
         String.build do |io|
           io << "##{i.id} [#{i.severity.label}] " << term_safe(i.title) << " — " << term_safe(i.host) << '\n'
-          io << i.code << " · " << i.category << " · " << i.status.label << " · ×" << i.hit_count
+          io << term_safe(i.code) << " · " << term_safe(i.category) << " · " << i.status.label << " · ×" << i.hit_count
           Probe.cwe(i.code).try { |(n, name)| io << " · CWE-" << n << ' ' << name }
           i.evidence.try { |ev| io << "\n\nevidence  " << term_safe(ev) }
           io << "\n\nseen at"
@@ -827,7 +825,7 @@ module Gori
           end
           if e.kind == "custom"
             io << " · " << (e.scope == "global" ? "GLOBAL" : "PROJECT")
-            io << " · " << e.side << "/" << e.region << " · " << e.match_kind
+            io << " · " << term_safe("#{e.side}/#{e.region} · #{e.match_kind}")
           end
         end
       end

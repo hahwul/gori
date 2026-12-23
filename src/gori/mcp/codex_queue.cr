@@ -1,5 +1,6 @@
 require "log"
 require "../process_hook"
+require "../program_path"
 require "./operator_note"
 
 module Gori::MCP
@@ -99,7 +100,7 @@ module Gori::MCP
     # Hand one line to the session. `nil` on success, else the reason the operator should
     # read. Never raises, for the courier's sake.
     def self.deliver(session : Session, text : String, *, timeout : Time::Span = TIMEOUT) : String?
-      bin = Process.find_executable("codex")
+      bin = ProgramPath.find("codex")
       return "codex is not on this server's PATH" unless bin
       result = ProcessHook.run([bin, "queue", "--thread", session.thread, "--message", text],
         Bytes.empty, timeout: timeout, env: {"CODEX_HOME" => session.home})
@@ -129,7 +130,7 @@ module Gori::MCP
           File.readlink(File.join(dir, fd)) rescue nil
         end
       {% else %}
-        bin = Process.find_executable("lsof")
+        bin = ProgramPath.find("lsof")
         return [] of String unless bin
         result = ProcessHook.run([bin, "-p", pid.to_s] + LSOF_ARGS,
           Bytes.empty, timeout: LSOF_TIMEOUT)

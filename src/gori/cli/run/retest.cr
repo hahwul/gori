@@ -521,7 +521,7 @@ module Gori
       # `#7  2026-09-11T05:02:33Z  cli  FAIL  4 steps · 2 passed · 1 failed · 1 skipped`
       private def self.retest_run_line(r : Store::RetestRun) : String
         t = Retest::Tally.new(r.total, r.passed, r.failed, r.inconclusive, r.errored, r.blocked, r.skipped)
-        "##{r.id}  #{Gori.iso_micros(r.started_at)}  #{r.surface || "—"}  " \
+        "##{r.id}  #{Gori.iso_micros(r.started_at)}  #{r.surface.try { |s| CLI::Output.term_line(s) } || "—"}  " \
         "#{r.verdict.label.upcase}  #{Gori.plural(r.total, "step")} · #{Retest.summary_line(t)}"
       end
 

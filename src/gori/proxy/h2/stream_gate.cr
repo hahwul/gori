@@ -153,6 +153,10 @@ module Gori::Proxy::H2
     # disposition as toggle-off (`interceptor.cr:147`), `release_all` and the #123 reaper.
     MAX_DEFERRED_BYTES = 1 << 20
 
+    # …and on how many of them, because an empty frame spends no window and no byte of the ceiling
+    # above. Counted apart from the bytes: a body in small DATA frames is still held whole.
+    MAX_DEFERRED_FRAMES = 1 << 17
+
     # Ceiling on a message body this gate will BUFFER so an intercept hold covers head+body
     # (PR #6). Under it the operator sees and edits the whole message and the DATA frames are
     # rebuilt from their bytes; over it — or with no declared length at all — the hold stays the
@@ -621,6 +625,7 @@ module Gori::Proxy::H2
         reset = client_reset if client_reset
       end
       check_overrun_locked(frame)
+      check_kept_locked(frame)
       {take_deferred_cross(cross), reset}
     end
 
@@ -799,7 +804,7 @@ module Gori::Proxy::H2
     # deferred stream. Without the term, agreeing to hold a 1 MiB body would immediately trip the
     # 1 MiB ceiling meant for everything else and fail the hold open on its own buffer.
     private def check_ceiling(slot : Slot) : Nil
-      fail_open(slot) if slot.bytes > MAX_DEFERRED_BYTES + slot.body_budget
+      fail_open(slot) if slot.bytes > MAX_DEFERRED_BYTES + slot.body_budget || slot.frames.size > MAX_DEFERRED_FRAMES
     end
 
     # Past the buffer ceiling. The hold FAILS OPEN: the head goes out as it arrived, the parked
@@ -877,8 +882,8 @@ module Gori::Proxy::H2
       return if @warned_overflow
       @warned_overflow = true
       also = ahead > 0 ? " (releasing #{ahead} stream(s) deferred ahead of it too)" : ""
-      msg = "h2 #{@direction}: held stream #{slot.stream_id} buffered over " \
-            "#{MAX_DEFERRED_BYTES + slot.body_budget} bytes — forwarded UNEDITED#{also}"
+      over = slot.frames.size > MAX_DEFERRED_FRAMES ? "#{MAX_DEFERRED_FRAMES} frames" : "#{MAX_DEFERRED_BYTES + slot.body_budget} bytes"
+      msg = "h2 #{@direction}: held stream #{slot.stream_id} buffered over #{over} — forwarded UNEDITED#{also}"
       ::Log.warn { msg }
       # And on screen: the queue row this operator was deciding about simply vanishes, and a
       # `::Log.warn` under `gori tui` goes to `~/.gori/gori.log` and nowhere else. See

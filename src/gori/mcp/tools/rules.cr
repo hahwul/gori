@@ -23,7 +23,8 @@ module Gori
         # `replacement`. `offset` pages the rest, in apply order.
         pg = offset_args(h)
         page = offset_slice(rules, pg.offset)
-        parts = fit_rows(page) { |rj, r, _| Serialize.match_rule(rj, r) }
+        include_sensitive = bool_arg(h, "include_sensitive", false)
+        parts = fit_rows(page) { |rj, r, _| Serialize.match_rule(rj, r, include_sensitive) }
         Result.new(JSON.build do |j|
           j.object do
             j.field "count", rules.size
@@ -250,6 +251,9 @@ module Gori
         if bad = json_shape_error(op, part, pattern, replacement)
           return bad
         end
+        if denied = file_stub_refusal(op, respond)
+          return denied
+        end
         # Atomic disabled creation: insert already-disabled so there is no window
         # where a just-created rule is live before a follow-up disable call.
         enabled = bool_arg(h, "enabled", true)
@@ -277,10 +281,24 @@ module Gori
             j.field "match", match_kind.label
             j.field "respond", respond.label if op.short_circuit?
             j.field "enabled", enabled
+            if masked_credential?(op, pattern, replacement)
+              j.field "redacted_value_warning",
+                "this rule holds the text #{Redact::PLACEHOLDER}, gori's mask for a credential it did not show you, " \
+                "and will put that text on the wire. To copy another rule's value, read it with " \
+                "list_rules{include_sensitive:true} and update_rule this one."
+            end
           end
         end)
       rescue ex : Gori::Error
         err(ex.message || "invalid rule arguments", "INVALID_ARGUMENT")
+      end
+
+      # A credential copied out of a masked `list_rules` into a new rule. Said and not refused, as for
+      # a request (`emit_placeholder_warning`): there is no stored value here to lose.
+      private def masked_credential?(op : Store::RuleOp, pattern : String, replacement : String) : Bool
+        return replacement.includes?(Redact::PLACEHOLDER) if op.header? && Redact.sensitive_header?(pattern)
+        # A stub's first line is its status, so no blank first line hides the rest.
+        "#{pattern}\n#{replacement}".each_line.any? { |line| !Redact.placeholder_headers(line).empty? }
       end
 
       # The response-modification preset catalog (#821), read-only, so it sits with the other
@@ -401,6 +419,9 @@ module Gori
         end
         if bad = json_shape_error(op, part, pattern, replacement)
           return bad
+        end
+        if denied = file_stub_refusal(op, respond) || mask_written_back(existing, pattern, replacement)
+          return denied
         end
         # Read BEFORE the write, as `update_extract_rule` does: read after it, a refused
         # `enabled` reported failure over an edit already live on the proxy.
@@ -595,15 +616,39 @@ module Gori
         end)
       end
 
-      # Why this rule may not be switched ON from here: it is inert, or it is a pipe rule and
-      # "Run local commands" is off. Switching a rule off is never refused.
+      # A stub answering from a file or a directory hands this machine's files to any page whose
+      # requests reach the proxy, so it takes the permission a pipe rule takes.
+      private def file_stub_refusal(op : Store::RuleOp, respond : Store::RespondKind) : Result?
+        exec_refusal("it serves local files") if op.short_circuit? && (respond.file? || respond.dir?)
+      end
+
+      # `list_rules` masks a credential, so text copied from it back into this rule would save
+      # the mask over the value the rule still holds. `update_repeater` refuses the same.
+      private def mask_written_back(existing : Store::MatchRule, pattern : String, replacement : String) : Result?
+        masked = Serialize.mask_rule_text(existing)
+        field = if lost_to_mask?(existing.replacement, masked[1], replacement)
+                  "replacement"
+                elsif lost_to_mask?(existing.pattern, masked[0], pattern)
+                  "pattern"
+                end
+        return nil unless field
+        err("'#{field}' would be saved as the text #{Redact::PLACEHOLDER}, which is gori's mask and not a value. Leave " \
+            "'#{field}' out to keep the stored one, or read it with list_rules{include_sensitive:true}", "INVALID_ARGUMENT", field: field)
+      end
+
+      private def lost_to_mask?(stored : String, masked : String, given : String) : Bool
+        masked != stored && given.includes?(Redact::PLACEHOLDER) && !stored.includes?(Redact::PLACEHOLDER)
+      end
+
+      # Why this rule may not be switched ON from here: it is inert, or it runs a command or
+      # serves local files and "Run local commands" is off. Switching a rule off is never refused.
       private def enable_error(id : Int64, scope : Store::RuleScope, enabled : Bool) : Result?
         return nil unless enabled
         rule = Gori::Rules.merged(store).find { |r| r.id == id && r.scope == scope }
-        if rule && rule.op.pipe? && (denied = exec_refusal)
-          return denied
-        end
-        return nil unless rule && rule.inert?
+        return nil unless rule
+        denied = rule.op.pipe? ? exec_refusal : file_stub_refusal(rule.op, rule.respond)
+        return denied if denied
+        return nil unless rule.inert?
         err("#{rule.inert_reason} — cannot enable this rule with this gori; use a newer version or delete it", "INVALID_ARGUMENT", field: "enabled")
       end
 
@@ -887,6 +932,7 @@ module Gori
           "the library's, `overridden` = they differ. `inert:true` (from a newer gori; " \
           "`inert_reason`) never applies: it can be disabled or deleted, not enabled or edited." do |s|
           s.field "scope", enumprop("only this store (default: both)", RULE_SCOPES)
+          s.field "include_sensitive", boolprop("show credential header values instead of [REDACTED]")
           s.field "offset", intprop("rules to skip (default 0); `has_more` says more follow")
         end
 
@@ -910,7 +956,7 @@ module Gori
           s.field "target", enumprop("message rewritten (default request; short_circuit: always request)", RULE_TARGETS)
           s.field "part", enumprop("head = start line + headers; ws = a WebSocket MESSAGE on a 101 flow (target = direction). Default head (body for json ops). Header ops and short_circuit are head-only (ws refused)", RULE_PARTS)
           s.field "op", enumprop("default replace. short_circuit ANSWERS from the rule, nothing sent upstream. pipe RUNS A LOCAL COMMAND (no shell, operator's privileges; refused when \"Run local commands\" is off): matched bytes on stdin, stdout spliced in, unchanged on failure. json_set sets (adding a missing last key), json_remove deletes, the value at a JSON path; non-JSON or no such path = unchanged", RULE_OPS)
-          s.field "body_file", strprop("short_circuit: serve this file as the BODY (re-read on change)")
+          s.field "body_file", strprop("short_circuit: serve this file as the BODY (re-read on change). A file or dir needs \"Run local commands\", like pipe")
           mock_rule_props(s)
           s.field "match", enumprop("how `pattern` is read (default literal)", RULE_MATCHES)
           s.field "name", strprop("optional label")

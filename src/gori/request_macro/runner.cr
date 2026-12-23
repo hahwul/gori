@@ -217,14 +217,16 @@ module Gori::RequestMacro
     # sent, so an evidence template contributes nothing, and the message says how to get one
     # that does.
     #
-    # `candidates` are the request texts the run sends (a WebSocket run has several).
-    def check_reachable!(candidates : Array(String), evidence : Bool) : Nil
+    # `candidates` are the request texts the run sends (a WebSocket run has several), `literals`
+    # the names in them that are a capture's (`Fuzz::PlanOptions#evidence_literals`).
+    def check_reachable!(candidates : Array(String), evidence : Bool, literals : Set(String)? = nil) : Nil
       bindings = Env.layer.as?(Bindings) || return
       visible = Runner.visible(bindings).keys
       targets = @spec.expect.empty? ? visible : @spec.expect
       referenced = Set(String).new
       unless evidence
         candidates.each { |text| Env.token_names(text, ns: Env::Namespace::Bind).each { |n| referenced << n } }
+        literals.try { |held| referenced.reject! { |n| held.includes?(Settings.env_syntax.bare? ? n : Env.qualify(Env::Namespace::Bind, n)) } }
       end
       if slot = bindings.slots.try(&.active)
         slot.set_headers.each do |(header, value)|

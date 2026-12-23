@@ -167,7 +167,7 @@ describe Gori::Probe::Passive::BodyLeaks do
 
     it "reads a page of unclosed tags and empty comments in one pass" do
       with_store do |store|
-        [%(<meta ) * 40_000, "<!---->" * 35_000, "<!--" * 60_000, "<script" * 35_000].each do |filler|
+        [%(<meta ) * 40_000, %(<link ) * 40_000, "<!---->" * 35_000, "<!--" * 60_000, "<script" * 35_000].each do |filler|
           page = %(<img src="http://x.test/a.png">#{filler})
           Time.measure { probe_analyze_html(store, page) }.should be < 2.seconds
         end

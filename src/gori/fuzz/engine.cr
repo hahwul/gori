@@ -313,6 +313,11 @@ module Gori::Fuzz
     # the probe/analyzer paths, whose buffers are handled at their own call sites.
     getter? evidence : Bool
 
+    # The names of an evidence request that are the CAPTURE's, for a surface that can tell them
+    # from the ones its operator typed since: `Repeater::Sender#evidence_literals`, same
+    # meaning. Every other name resolves. nil: the whole buffer is evidence.
+    getter evidence_literals : Set(String)?
+
     # LITERALNESS, carried from `PlanOptions#verbatim?` — the twin of
     # `Repeater::Sender#expand_bindings?`, and a separate word from `evidence?` for that one's
     # reason: a `--verbatim` template is the operator's own draft, not a capture. Off, no byte
@@ -334,7 +339,7 @@ module Gori::Fuzz
       verbatim = literal? ? Backend.all_verbatim(job.bytes) : job.payload_spans
       gen = generation
       lower = @preserve_field_case && framed?
-      wired = Gori::Env.overlay_slot(Gori::Env.expand_bindings(job.bytes, verbatim, generation: gen),
+      wired = Gori::Env.overlay_slot(expand_send(job.bytes, verbatim, gen),
         generation: gen, lower_names: lower)
       @expand_bindings ? Gori::Env.client_hints(wired, gen) : wired
     end
@@ -343,13 +348,23 @@ module Gori::Fuzz
     # is evidence or verbatim (pinned: spec/env_generators_spec.cr "gates the pipeline on the
     # bytes it will write").
     private def pipeline_member(b : Bytes, gen : Gori::Env::Generation) : Bytes
-      wired = literal? ? b : Gori::Env.expand_bindings(b, generation: gen)
+      wired = literal? ? b : expand_send(b, nil, gen)
       wired = Gori::Env.overlay_slot(wired, gen)
       @expand_bindings ? Gori::Env.client_hints(wired, gen) : wired
     end
 
     private def literal? : Bool
-      @evidence || !@expand_bindings
+      !@expand_bindings || (@evidence && @evidence_literals.nil?)
+    end
+
+    # The `$NAME` pass over one message, `Repeater::Sender#expand_send`'s rule: a capture's own
+    # names and its own `$$` stay as the origin sent them.
+    private def expand_send(bytes : Bytes, verbatim : Array({Int32, Int32})?, gen : Gori::Env::Generation) : Bytes
+      if literal = @evidence_literals
+        Gori::Env.expand_bindings(bytes, verbatim, generation: gen, literal: literal, unescape: Gori::Env::Owns::None)
+      else
+        Gori::Env.expand_bindings(bytes, verbatim, generation: gen)
+      end
     end
 
     # `keep_alive` reuses one connection across many sends (see ConnPool). `idle_conns` bounds
@@ -431,7 +446,8 @@ module Gori::Fuzz
                    @ws_keep_key : Bool = false, tls_preset : String? = nil,
                    @ws_deflate : Bool = false,
                    @sse : Repeater::StreamBound? = Repeater::StreamBound::SWEEP,
-                   @http3 : Bool = false, @preserve_field_case : Bool = false)
+                   @http3 : Bool = false, @preserve_field_case : Bool = false,
+                   @evidence_literals : Set(String)? = nil)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
       # h2 used to be excluded here, on the ground that "H2Engine frames its own connection
@@ -536,7 +552,7 @@ module Gori::Fuzz
       end
       before_send_refresh
       gen = generation
-      bytes = Gori::Env.expand_bindings(bytes, verbatim, generation: gen)
+      bytes = expand_send(bytes, verbatim, gen)
       # The ACTIVE SESSION SLOT's header overlay, after the `$NAME` pass and BEFORE the scope
       # gate below — the gate keys on the target actually sent, and an overlay is header-only
       # so it cannot move the request line, but reading the same bytes the socket will is the
@@ -614,7 +630,7 @@ module Gori::Fuzz
       end
       before_send_refresh
       ws_gen = generation
-      wire = Gori::Env.expand_bindings(handshake, verbatim, generation: ws_gen)
+      wire = expand_send(handshake, verbatim, ws_gen)
       # The handshake takes the session-slot overlay and the frames do not. It IS an HTTP
       # request head — the session a WebSocket rides is chosen there — while a frame has no
       # header lines for a header-only overlay to write. `Repeater::Sender#send_ws` draws the

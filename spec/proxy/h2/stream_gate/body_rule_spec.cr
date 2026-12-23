@@ -1062,6 +1062,10 @@ private class GatePair
   end
 
   def frames(io : IO::Memory) : Array(Frame::Header)
+    GatePair.frames_of(io)
+  end
+
+  def self.frames_of(io : IO::Memory) : Array(Frame::Header)
     frames = [] of Frame::Header
     reader = IO::Memory.new(io.to_slice)
     while f = Frame.read(reader)
@@ -1679,6 +1683,9 @@ private def blast_until_refused(rig : MemRig, count : Int32, padded = false) : I
   nil
 end
 
+private EMPTY_DATA  = Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, Bytes.empty)
+private KEPT_FRAMES = Gori::Proxy::H2::StreamGate::MAX_RULE_BUFFERED // Gori::Proxy::H2::StreamGate::EMPTY_DATA_COST
+
 private BLAST_BOUND = 65_535 + Gori::Proxy::H2::StreamGate::OVERRUN_SLACK + 16384
 
 # A conformant sender never sends past the window its receiver advertised; on the plain relay TCP
@@ -1706,6 +1713,45 @@ describe "H2::StreamGate body rules against a sender that ignores flow control" 
       # gori credits the sender for every owned byte it writes, so the window it may legitimately
       # fill is the receiver's twice over: what gori wrote, and what that credit allowed after it.
       (refused_at * 16384).should be <= BLAST_BOUND + 65_535
+    end
+  end
+
+  # A frame with no payload spends no window and no buffer budget, so neither ceiling above ever
+  # stopped a sender of nothing else.
+  it "gives up buffering a body made of empty DATA frames" do
+    with_rules do |rules, ic|
+      rules.add(RESP, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      rig.open(ok(100))
+      rig.client.size.should eq(0) # the head waits for its declared body
+      (KEPT_FRAMES + 1).times { rig.s2c.accept(EMPTY_DATA) }
+      frames = GatePair.frames_of(rig.client)
+      frames.size.should be > KEPT_FRAMES # what arrived went out as it arrived
+      frames.first.frame_type.should eq(Frame::Type::Headers)
+    end
+  end
+
+  it "ends the connection instead of parking empty DATA behind a shut window" do
+    with_rules do |rules, ic|
+      rules.add(RESP, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      rig.open(ok + [{"content-encoding", "gzip"}])
+      5.times { rig.s2c.accept(Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, Bytes.new(16384, 0x41_u8))) }
+      expect_raises(Gori::Error, /too many frames/) do
+        (KEPT_FRAMES + 1).times { rig.s2c.accept(EMPTY_DATA) }
+      end
+    end
+  end
+
+  # Trailers wait behind an owned body re-encoded, so a few octets of table references park
+  # hundreds of kilobytes each.
+  it "ends the connection instead of parking trailer blocks behind a body that never ends" do
+    with_rules do |rules, ic|
+      rules.add(RESP, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      rig.open(ok(100))
+      trailers = Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, amplified_trailers(50))
+      expect_raises(Gori::Error, /too many frames/) { 200.times { rig.s2c.accept(trailers) } }
     end
   end
 

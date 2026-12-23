@@ -176,6 +176,8 @@ module Gori
         # read ends there, the response is reported incomplete with this reason, and the
         # connection is never reused.
         property hpack_lost : String? = nil
+        # Why gori stopped reading a response the origin was still sending (`FieldBudget`).
+        property cut : String? = nil
 
         # Bytes the peer will accept on this exchange's stream right now. Never negative: §6.9.2 lets a
         # SETTINGS shrink drive a window below zero, and that simply means "send nothing".
@@ -395,6 +397,24 @@ module Gori
           elsif (type == Frame::Type::Headers || type == Frame::Type::PushPromise) && !frame.end_headers?
             @open = frame.stream_id
           end
+        end
+      end
+
+      # What all the header blocks of one response add up to once decoded. HPACK and QPACK bound
+      # ONE block; an origin may send any number of them after the final head, each a few octets
+      # of table references that decode to megabytes. Interim blocks count too: their fields are
+      # dropped, but decoding them is not free. Shared with `H3Engine` and `h2_race.cr`.
+      class FieldBudget
+        LIMIT  = HPACK::Decoder::MAX_HEADER_LIST
+        REASON = "the origin's header blocks passed #{LIMIT // (1024 * 1024)} MiB decoded, so gori stopped reading the response"
+        @spent = 0_i64
+
+        def charge(name : String, value : String) : Nil
+          @spent += name.bytesize + value.bytesize + HPACK::Decoder::ENTRY_OVERHEAD
+        end
+
+        def spent? : Bool
+          @spent > LIMIT
         end
       end
 
@@ -633,7 +653,7 @@ module Gori
       private def self.send_side_reason(reply : Reply, flow : SendFlow,
                                         host : String, port : Int32) : String?
         # A lost HPACK table leads: nothing decoded after it can be trusted.
-        parts = [flow.hpack_lost].compact
+        parts = [flow.hpack_lost, flow.cut].compact
         if reason = reply.rst || reply.goaway
           parts << attribute(reason, host, port, flow)
         end
@@ -1148,6 +1168,7 @@ module Gori
         header_buf = IO::Memory.new
         foreign = ForeignBlock.new # blocks of other streams, decoded and dropped
         blocks = HeaderBlockGate.new
+        budget = FieldBudget.new
         body = IO::Memory.new
         headers = [] of {String, String}
         status = 0
@@ -1320,7 +1341,8 @@ module Gori
             if frame.end_headers?
               status, final_seen, trailers, late_interim, trailer_pseudo =
                 merge_block(header_buf, decoder, headers, status, final_seen, trailers,
-                  late_interim, trailer_pseudo, end_stream_pending)
+                  late_interim, trailer_pseudo, end_stream_pending, budget)
+              break flow.cut = FieldBudget::REASON if budget.spent?
               run ||= start_bound(sse, status, headers, cancel) if final_seen
               done = clean_eos = true if end_stream_pending
             end
@@ -1336,7 +1358,8 @@ module Gori
             if frame.end_headers?
               status, final_seen, trailers, late_interim, trailer_pseudo =
                 merge_block(header_buf, decoder, headers, status, final_seen, trailers,
-                  late_interim, trailer_pseudo, end_stream_pending)
+                  late_interim, trailer_pseudo, end_stream_pending, budget)
+              break flow.cut = FieldBudget::REASON if budget.spent?
               run ||= start_bound(sse, status, headers, cancel) if final_seen
               done = clean_eos = true if end_stream_pending
             end
@@ -1470,9 +1493,10 @@ module Gori
                            headers : Array({String, String}), status : Int32,
                            final_seen : Bool, trailers : Array(String)?,
                            late_interim : Int32?, trailer_pseudo : Array(String)?,
-                           end_stream_pending : Bool) : {Int32, Bool, Array(String)?, Int32?, Array(String)?}
+                           end_stream_pending : Bool,
+                           budget : FieldBudget) : {Int32, Bool, Array(String)?, Int32?, Array(String)?}
         count_before = headers.size
-        block_status, names, pseudo = absorb(header_buf, decoder, headers)
+        block_status, names, pseudo = absorb(header_buf, decoder, headers, budget)
         if final_seen
           if block_status && interim?(block_status)
             # Shape 4. Drop exactly what THIS block added — not the whole array. `status` is
@@ -1498,13 +1522,21 @@ module Gori
 
       # The pseudo-header names a TRAILING block carried, accumulated in arrival order and
       # deduplicated — one hostile stream can send the same name in block after block, and the
-      # clause names what was wrong, not how many times.
-      private def self.note_pseudo(seen : Array(String)?, names : Array(String)) : Array(String)?
+      # clause names what was wrong, not how many times. One block can also carry a hundred
+      # thousand distinct ones, so past MAX_NAMED_PSEUDO an ellipsis stands for the rest: the
+      # dedup is a linear scan, and the names end up in one sentence. Shared with `H3Engine`.
+      def self.note_pseudo(seen : Array(String)?, names : Array(String)) : Array(String)?
         return seen if names.empty?
         seen ||= [] of String
-        names.each { |n| seen << n unless seen.includes?(n) }
+        names.each do |n|
+          break if seen.size > MAX_NAMED_PSEUDO
+          next if seen.includes?(n)
+          seen << (seen.size == MAX_NAMED_PSEUDO ? "…" : n)
+        end
         seen
       end
+
+      MAX_NAMED_PSEUDO = 8
 
       # Names decoded from a header block that arrived AFTER the final response block are
       # TRAILERS. `Assembler` records exactly this for a captured h2 flow; the repeater built
@@ -1614,12 +1646,14 @@ module Gori
       #     pseudo-header malformed either way, so neither reading is "right" — but gori
       #     answering 200 in History and 500 in the Repeater for one wire is a bug on its own.
       private def self.absorb(buf : IO::Memory, decoder : HPACK::Decoder,
-                              headers : Array({String, String})) : {Int32?, Array(String), Array(String)}
+                              headers : Array({String, String}),
+                              budget : FieldBudget) : {Int32?, Array(String), Array(String)}
         names = [] of String
         pseudo = [] of String
         status = nil.as(Int32?)
         seen_status = false
         decoder.decode(buf.to_slice).each do |(name, value)|
+          budget.charge(name, value)
           if name.starts_with?(':')
             pseudo << name
             if name == ":status" && !seen_status

@@ -187,7 +187,7 @@ gori run capture --port 8070 --format json --for 5m
 | `--format=FMT` | `text`, `jsonl`(플로우마다 객체 하나, 스트리밍), 또는 `json`(배열 하나, 캡처가 멈출 때 닫힘) |
 | `--for=DURATION` | 예: `30s`, `5m`, `1h` 이후 중지 |
 | `--max=N` | 완료된 플로우 N개 이후 중지. 업그레이드된 터널은 닫힌 뒤에 셈 |
-| `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db","applied_generation"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
+| `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db","applied_generation"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. PATH가 심볼릭 링크면 따라가지 않고 링크를 바꿉니다. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
 | `--parent-pid=PID` | 프로세스 PID가 끝나면 멈추고 `4`로 종료. 1초마다 확인합니다. 시작할 때 실행 중이 아닌 PID는 거부합니다 |
 | `--dom-hooks` | DOM 탭처럼 scope 안의 HTML 페이지에 gori 스크립트를 넣고, 페이지가 위험한 싱크에 쓰는 값을 기록합니다([바뀌는 것](/ko/guide/scanning/#dom-hooks)). 프로젝트에 scope include 규칙이 없으면 거부하고 `1`로 종료합니다 |
 | `--exit-on-stdin-close` | STDIN이 끝에 닿으면 멈추고 `4`로 종료. 반대쪽을 쥔 프로그램이 끝나면 곧바로 그렇게 됩니다. 이 플래그가 없으면 STDIN을 읽지 않으므로 `< /dev/null`로 시작한 캡처도 계속 돕니다 |
@@ -1955,7 +1955,7 @@ gori run project import engagement.gori --name "API test copy"
 
 프로젝트를 만들기 전에 아카이브의 flow·세션 슬롯·env 변수 개수와 프로젝트 업스트림 자격증명 설정 여부를 stderr에 출력합니다. 기존 표시 이름·디렉터리 slug·짧은 id와 충돌하면 거부하며, 거부 메시지에서 해결책으로 `--name`을 안내합니다. 가져온 프로젝트에는 새 짧은 id가 발급되며 로컬 워크스페이스 바인딩과 잠금 파일은 포함되지 않습니다. 이전 DB 스키마는 프로젝트를 처음 열 때 마이그레이션합니다. 현재 빌드가 지원하는 것보다 새로운 스키마는 거부합니다. 가져온 프로젝트는 목록에 추가되지만 자동으로 열리지는 않습니다.
 
-사본은 데이터로만 들어옵니다. 가져오기는 프로젝트 네트워크 설정(`net.*`), 호스트 오버라이드, Rewriter/Colormarker 전역 규칙 오버라이드, Probe 모드를 버리고, 모든 세션 슬롯의 자동 갱신을 끄며, `pipe` 규칙·파일 기반 short-circuit 규칙·`exec` 커스텀 probe 규칙을 비활성화합니다. 검토한 뒤 신뢰하는 것만 다시 켜세요.
+사본은 데이터로만 들어옵니다. 가져오기는 프로젝트 네트워크 설정(`net.*`), 호스트 오버라이드, Rewriter/Colormarker 전역 규칙 오버라이드, Probe 모드를 버리고, 모든 세션 슬롯의 자동 갱신을 끄며, `pipe` 규칙·파일 기반 short-circuit 규칙·`exec` 커스텀 probe 규칙을 비활성화합니다. 그 밖에 켜져 있는 Rewriter·추출 규칙은 그대로 켜져 있어 사본이 캡처를 시작하면 바로 트래픽에 적용되므로, gori가 그 개수를 알려 주고 아카이브가 기본 마스킹을 끄는 경우에도 알려 줍니다. 테이블이나 열 이름의 대소문자가 다른 아카이브는 거부합니다. 검토한 뒤 신뢰하는 것만 다시 켜세요.
 
 #### project delete {#project-delete}
 

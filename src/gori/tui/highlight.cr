@@ -459,35 +459,36 @@ module Gori::Tui
     private def self.md_line(raw : String) : Line
       return Line.new if raw.empty?
       t = raw.lstrip
-      indent = raw.size - t.size
+      indent = raw.bytesize - t.bytesize
       return [Span.new(raw, Theme.text_bright, Attribute::Bold)] if md_heading?(t)  # # .. ######
       return [Span.new(raw, Theme.muted, Attribute::Italic)] if t.starts_with?('>') # blockquote
       return [Span.new(raw, Theme.muted)] if md_hr?(t)                              # --- *** ___
       if (m = md_list_marker(t)) > 0
         cut = indent + m
-        return [Span.new(raw[0, cut], Theme.accent)] + md_inline(raw[cut..], Theme.text)
+        return [Span.new(raw.byte_slice(0, cut), Theme.accent)] + md_inline(raw.byte_slice(cut), Theme.text)
       end
       md_inline(raw, Theme.text)
     end
 
     private def self.md_heading?(t : String) : Bool
+      b = t.to_slice
       h = 0
-      while h < t.size && t[h] == '#'
+      while h < 7 && b[h]? == 0x23_u8 # '#'
         h += 1
       end
-      h >= 1 && h <= 6 && (h == t.size || t[h] == ' ')
+      1 <= h <= 6 && (h == b.size || b[h] == 0x20_u8)
     end
 
     # Leading list marker length within `t` (lstripped), incl. the trailing space:
     # "- "/"* "/"+ " → 2, "12. " → 4. 0 when the line isn't a list item.
     private def self.md_list_marker(t : String) : Int32
-      return 2 if t.size >= 2 && (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' '
+      return 2 if t.starts_with?("- ") || t.starts_with?("* ") || t.starts_with?("+ ")
+      b = t.to_slice
       d = 0
-      while d < t.size && t[d].ascii_number?
+      while (x = b[d]?) && ascii_digit?(x)
         d += 1
       end
-      return d + 2 if d > 0 && d + 1 < t.size && t[d] == '.' && t[d + 1] == ' '
-      0
+      d > 0 && b[d]? == 0x2e_u8 && b[d + 1]? == 0x20_u8 ? d + 2 : 0
     end
 
     private def self.md_hr?(t : String) : Bool
@@ -499,58 +500,80 @@ module Gori::Tui
       false
     end
 
+    # Where a marker next closes, for callers that ask from ever later offsets. The answer is
+    # kept: a line of openers that share one distant closer, or have none, would otherwise be
+    # read to its end once per opener.
+    private struct Closer
+      def initialize(@text : String, @marker : String)
+        @at = 0.as(Int32?)
+        @asked = false
+      end
+
+      def from(offset : Int32) : Int32?
+        at = @at
+        return at if @asked && (at.nil? || at >= offset)
+        @asked = true
+        @at = offset > @text.bytesize ? nil : @text.byte_index(@marker, offset)
+      end
+    end
+
     # Inline spans for one line's text: bold **, italic *, code `, strike ~~, links
-    # [t](u). Index-based so every char is emitted exactly once (1:1). Markers kept
-    # visible (coloured), not stripped. `_` is intentionally NOT emphasis (avoids
-    # snake_case false positives).
+    # [t](u). Every byte is emitted exactly once (1:1). Markers kept visible (coloured),
+    # not stripped. `_` is intentionally NOT emphasis (avoids snake_case false positives).
+    #
+    # By BYTE offset: every marker is ASCII, and `text[i]` walks a line that is not from its
+    # start, so 240 KB on one line held the UI, and the proxy with it, for a minute.
     private def self.md_inline(text : String, base : Color) : Line
       spans = Line.new
-      n = text.size
+      b = text.to_slice
+      n = b.size
+      tick, bold, star = Closer.new(text, "`"), Closer.new(text, "**"), Closer.new(text, "*")
+      strike, bracket, paren = Closer.new(text, "~~"), Closer.new(text, "]"), Closer.new(text, ")")
       run = 0
       i = 0
       while i < n
-        c = text[i]
         e = -1
         col = base
         at = Attribute::None
-        case c
-        when '`'
-          if j = text.index('`', i + 1)
+        following = b[i + 1]?
+        case b.unsafe_fetch(i)
+        when 0x60_u8 # '`'
+          if j = tick.from(i + 1)
             e = j + 1
             col = Theme.syn_string
           end
-        when '*'
-          if i + 1 < n && text[i + 1] == '*'
-            if k = text.index("**", i + 2)
+        when 0x2a_u8 # '*'
+          if following == 0x2a_u8
+            if k = bold.from(i + 2)
               e = k + 2
               at = Attribute::Bold
             end
-          elsif i + 1 < n && text[i + 1] != ' ' && (k = text.index('*', i + 1))
+          elsif following && following != 0x20_u8 && (k = star.from(i + 1))
             e = k + 1
             at = Attribute::Italic
           end
-        when '~'
-          if i + 1 < n && text[i + 1] == '~' && (k = text.index("~~", i + 2))
+        when 0x7e_u8 # '~'
+          if following == 0x7e_u8 && (k = strike.from(i + 2))
             e = k + 2
             col = Theme.muted
             at = Attribute::Strikethrough
           end
-        when '['
-          if (rb = text.index(']', i + 1)) && rb + 1 < n && text[rb + 1] == '(' && (rp = text.index(')', rb + 2))
+        when 0x5b_u8 # '['
+          if (rb = bracket.from(i + 1)) && b[rb + 1]? == 0x28_u8 && (rp = paren.from(rb + 2))
             e = rp + 1
             col = Theme.syn_header
             at = Attribute::Underline
           end
         end
         if e > i
-          spans << Span.new(text[run, i - run], base) if i > run
-          spans << Span.new(text[i, e - i], col, at)
+          spans << Span.new(text.byte_slice(run, i - run), base) if i > run
+          spans << Span.new(text.byte_slice(i, e - i), col, at)
           run = i = e
         else
           i += 1
         end
       end
-      spans << Span.new(text[run, n - run], base) if n > run
+      spans << Span.new(text.byte_slice(run), base) if n > run
       spans
     end
 
@@ -891,20 +914,21 @@ module Gori::Tui
     # `scheme credential` (Bearer …, Basic …, Digest …): the scheme keyword-coloured,
     # the credential as a string. Leading whitespace kept as its own muted span.
     private def self.auth_value_spans(v : String) : Line
-      n = v.size
+      b = v.to_slice
+      n = b.size
       i = 0
-      while i < n && v[i] == ' '
+      while i < n && b.unsafe_fetch(i) == 0x20_u8
         i += 1
       end
       return [Span.new(v, Theme.text)] if i >= n
       s0 = i
-      while i < n && v[i] != ' '
+      while i < n && b.unsafe_fetch(i) != 0x20_u8
         i += 1
       end
       spans = [] of Span
-      spans << Span.new(v[0...s0], Theme.muted) if s0 > 0  # leading space(s)
-      spans << Span.new(v[s0...i], Theme.syn_keyword)      # scheme
-      spans << Span.new(v[i..], Theme.syn_string) if i < n # space + credential
+      spans << Span.new(v.byte_slice(0, s0), Theme.muted) if s0 > 0  # leading space(s)
+      spans << Span.new(v.byte_slice(s0, i - s0), Theme.syn_keyword) # scheme
+      spans << Span.new(v.byte_slice(i), Theme.syn_string) if i < n  # space + credential
       spans
     end
 

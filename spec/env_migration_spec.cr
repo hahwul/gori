@@ -111,6 +111,9 @@ private def seed_migration_project(db_path : String) : {Int64, Int64, Int64, Int
     draft_id = store.insert_repeater("https://$API", draft.to_slice, false, true, nil, 0)
     evidence_id = store.insert_repeater("https://api.example.com",
       "GET /?$id HTTP/1.1\r\nHost: api.example.com\r\n\r\n".to_slice, false, true, 7_i64, 1)
+    # The same, once its flow was deleted.
+    store.insert_repeater("https://api.example.com",
+      "GET /gone?$id HTTP/1.1\r\nHost: api.example.com\r\n\r\n".to_slice, false, true, Gori::Store::CAPTURED, 2)
     rule_id = store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
       "Authorization", "Bearer $token-$1", name: "auth")
     issue_id = store.insert_issue("leaked $id", Gori::Store::Severity::High, nil, nil,
@@ -454,6 +457,7 @@ describe Gori::EnvMigration do
         # EVIDENCE: byte-identical. A capture expands nothing, so its `$id` is a byte the origin
         # sent and re-spelling it would edit the record to no effect on any wire.
         String.new(store.get_repeater(evidence_id).not_nil!.request).should contain("GET /?$id ")
+        String.new(store.repeaters.last.request).should contain("GET /gone?$id ")
 
         store.match_rules.find { |r| r.id == rule_id }.not_nil!
           .replacement.should eq("Bearer $BIND.token-$1")

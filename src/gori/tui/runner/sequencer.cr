@@ -15,7 +15,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if why = v.field_list_refusal
       return @toast = "sequencer: #{why}"
     end
-    open_sequence_config(sequencer_controller.build_seed_from_request(v.target, v.request_text, v.http2?, v.sni_override, v.http3?))
+    open_sequence_config(sequencer_controller.build_seed_from_request(v.target, v.draft_seed_text, v.http2?, v.sni_override, v.http3?))
   end
 
   # CROSS-TAB: open the config popup for the selected Sitemap endpoint's captured flow.

@@ -68,7 +68,7 @@ module Gori::Settings
     # the tool. Denying `write` or `send` still refuses those tools first, so an install that
     # shipped before this group existed loses nothing it had denied and needs no migration.
     McpPermission.new("exec", "Run local commands",
-      "Rewriter pipe rules, Probe exec rules, Miner hooks and Fuzzer exec: chain steps — anything that runs a program on this machine"),
+      "Rewriter pipe rules, Probe exec rules, Miner hooks and Fuzzer exec: chain steps — anything that runs a program on this machine — and Rewriter stubs that serve its files"),
   ]
 
   # The same keys as a literal, for the `@[Tool]` registry macro, which can read a constant

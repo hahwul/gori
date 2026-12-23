@@ -132,6 +132,20 @@ describe Gori::Repeater::H3Engine do
     end
   end
 
+  it "stops reading a response whose trailer sections decode past the ceiling" do
+    H3Origin.open do |origin|
+      origin.on do |_, stream|
+        stream.write_headers([H3Origin::Field.new(":status", "200")])
+        section = Array.new(30) { H3Origin::Field.new("x", "A" * 30_000) }
+        40.times { stream.write_headers(section) }
+        stream.finish
+      end
+      result = h3_send(origin, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      result.error.to_s.should contain(Gori::Repeater::H2Engine::FieldBudget::REASON)
+      result.head.size.should be < Gori::Repeater::H2Engine::FieldBudget::LIMIT + 2 * 1024 * 1024
+    end
+  end
+
   it "names the error code of a stream the origin reset before answering" do
     H3Origin.open do |origin|
       origin.raw(&.abort(Code::INTERNAL_ERROR))

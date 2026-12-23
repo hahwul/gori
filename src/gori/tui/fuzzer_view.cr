@@ -181,6 +181,9 @@ module Gori::Tui
       # The bytes that set was derived from, and the grammar revision it was derived under.
       @evidence_env_seed = ""
       @evidence_env_rev = Env.highlight_rev
+      # Whether a `$BIND`/`$GEN` typed over the capture resolves: it did in the Repeater tab the
+      # request came from. A ⇧I template goes out as it was captured.
+      @typed_binds = false
       @editor = TextArea.new
       @editor.gutter = true
       # Soft wrap, Burp-style, exactly as the Repeater's request pane: a long header, URL or
@@ -467,14 +470,17 @@ module Gori::Tui
       @target_field = :url
       @editor.set_text(String.new(Fuzz::Template.escape_literal_markers(built.bytes)))
       @evidence = true
+      @typed_binds = false
       seed_env_baseline
       @focus = :template
       @loaded = true
       @dirty = false
     end
 
+    # `captured` is the text whose `$NAME`s a Repeater tab holds as captured data
+    # (`RepeaterView#captured_seed`): they stay literal here too, and any other name resolves.
     def load_request(target : String, request_text : String, http2 : Bool, sni : String,
-                     http3 : Bool = false, evidence : Bool = false) : Nil
+                     http3 : Bool = false, evidence : Bool = false, captured : String? = nil) : Nil
       @target = target
       @tcx = target.size
       @http2 = http2 && !http3
@@ -483,13 +489,14 @@ module Gori::Tui
       @scx = @sni.size
       @target_field = :url
       @link_host_to_target = false
-      # A Repeater/reconstruction seed and ^N are DRAFTS: the operator authored (or gori
-      # rebuilt) those bytes, so a `$KEY` in them is a variable reference they meant. `evidence`
-      # is a request gori has already sent off a capture, seeded as `load` seeds the capture.
+      # A hand-written Repeater seed and ^N are DRAFTS: the operator authored those bytes, so a
+      # `$KEY` in them is a variable reference they meant. `evidence` is a request gori has
+      # already sent off a capture, seeded as `load` seeds the capture.
       request_text = String.new(Fuzz::Template.escape_literal_markers(request_text.to_slice)) if evidence
       @editor.set_text(request_text)
-      @evidence = evidence
-      seed_env_baseline
+      @evidence = evidence || !captured.nil?
+      @typed_binds = !captured.nil?
+      seed_env_baseline(captured || @editor.wire_text)
       @focus = :template
       @loaded = true
       @dirty = false
@@ -533,10 +540,9 @@ module Gori::Tui
       @target_field = :url
       @editor.set_text(rec.template)
       # Provenance has to survive a restart, or a reopened capture silently becomes a
-      # draft again. `flow_id` is what `insert_fuzz_session` already stored for the ⇧I
-      # path and nothing else sets it — the same one-line test the CLI's `fuzz_source`
-      # makes on `--flow`.
-      @evidence = !rec.flow_id.nil?
+      # draft again.
+      @evidence = rec.captured?
+      @typed_binds = false
       seed_env_baseline
       @name = rec.name
       apply_config_json(rec.config)
@@ -563,8 +569,11 @@ module Gori::Tui
       # form now, so a normalized compare would be blind to a pure line-ending edit — which
       # is a real edit on a message — while an exact one is never falsely unequal.
       @editor.set_text(rec.template) if @editor.wire_text != rec.template
-      @evidence = !rec.flow_id.nil? # see restore
-      seed_env_baseline
+      # See restore. A captured seed with no flow stays one, and keeps the names it came with:
+      # the row holds what the operator typed since beside them.
+      seed = @evidence_env_seed if @evidence && rec.flow_id.nil?
+      @evidence ||= rec.captured?
+      seed_env_baseline(seed || @editor.wire_text)
       @name = rec.name
       apply_config_json(rec.config)
       @last_synced_config = rec.config
@@ -584,6 +593,23 @@ module Gori::Tui
         @last_synced_config == rec.config
     end
 
+    # See `RepeaterView#captured_seed`.
+    def captured_seed : String?
+      @evidence ? @evidence_env_seed : nil
+    end
+
+    # See `SeededSession#captured_ref`.
+    def captured_ref : Int64?
+      Store.captured_ref(captured_seed, template_text, markers: false)
+    end
+
+    # See `RepeaterView#typed_over_capture?`.
+    def typed_over_capture? : Bool
+      captured_seed.try { |seed| Store.typed_over?(template_text, seed, markers: false) } || false
+    end
+
+    protected getter? typed_binds : Bool
+
     # Content-only clone for sub-tab Duplicate: template + target + config/sets.
     # Does not copy run results, job state, or source flow linkage.
     def duplicate_from(src : FuzzerView) : Nil
@@ -593,7 +619,8 @@ module Gori::Tui
       # will read it back as a draft after a restart — that is the store's linkage, not
       # a claim about these bytes, and erring toward "draft" for a copy is the safe way.)
       @evidence = src.evidence?
-      seed_env_baseline
+      @typed_binds = src.typed_binds?
+      seed_env_baseline(@evidence ? src.captured_seed || template_text : template_text)
       apply_config_json(src.config_json)
       @name = SubtabClone.copy_name(src.name)
       @dirty = true
@@ -2024,6 +2051,7 @@ module Gori::Tui
         sources: @sets.map { |s| build_source(s) }, config: @config, matcher: @matcher,
         grpc_fields: grpc_field_specs,
         verify: verify, sni: sni_override, overrides: overrides, env_vars: operator_env_vars,
+        evidence_literals: captured_bind_names,
         # The project a Project set reads (#1352). The live TUI reports the search-index backlog
         # instead of waiting on a writer (`project_drain_fts: false`): this runs on the event loop.
         project: project, project_drain_fts: false)
@@ -2140,8 +2168,7 @@ module Gori::Tui
     # them it must not paint (or tooltip) as resolvable. Called from every loader AFTER both
     # the text and `@evidence` are set — the baseline has to describe the bytes gori was
     # handed, and the editor's answer has to match the provenance those bytes carry.
-    private def seed_env_baseline : Nil
-      wire = @editor.wire_text
+    private def seed_env_baseline(wire : String = @editor.wire_text) : Nil
       @evidence_env_seed = wire
       @evidence_env_rev = Env.highlight_rev
       # BARE names in the ENV namespace for the baseline (it subtracts from a bare-keyed
@@ -2181,6 +2208,11 @@ module Gori::Tui
     private def operator_env_vars : Hash(String, String)?
       return nil unless @evidence
       Env.vars_without(evidence_env_names)
+    end
+
+    # `operator_env_vars`' counterpart for `$BIND` and `$GEN` (`Fuzz::PlanOptions#evidence_literals`).
+    private def captured_bind_names : Set(String)?
+      Env.literal_keys(@evidence_env_seed) if @typed_binds
     end
 
     private def evidence_template : String

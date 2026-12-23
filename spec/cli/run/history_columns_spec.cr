@@ -91,6 +91,14 @@ describe "gori run history --format json — sensitive History columns" do
     Gori::DisplayColumns.sensitive?(col(Gori::ExtractKind::Position, "")).should be_false
   end
 
+  # Captured with a space before the colon, the name is still the credential's.
+  it "redacts a credential header whose name was captured with whitespace" do
+    head = "GET /x HTTP/1.1\r\nHost: h.test\r\nCookie : sid=1\r\nAuthorization\t: Bearer x\r\n\r\n".to_slice
+    doc = JSON.parse(Gori::CLI::Output.flow_row_json(row, head))
+    doc["headers"].as_h.reject("Host").values.map(&.as_s).should eq(["[REDACTED]", "[REDACTED]"])
+    doc["sensitive_headers_redacted"].as_bool.should be_true
+  end
+
   # The marker has to be true for a row whose ONLY redaction was a column: a
   # `res:header:set-cookie` column reads the RESPONSE, and the `headers` block is
   # request-only, so the block's own hit count cannot stand in for it.

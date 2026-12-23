@@ -55,11 +55,13 @@ module Gori
       }
     end
 
-    # Returns whether the write committed (see `update_request_session`).
+    # Returns whether the write committed (see `update_request_session`). `typed_over` as in
+    # `update_repeater`.
     def update_fuzz_session(id : Int64, target : String, template : String, http2 : Bool,
                             sni : String?, config : String, name : String? = nil,
-                            http3 : Bool = false) : Bool
+                            http3 : Bool = false, *, typed_over : Bool = false) : Bool
       exec_task_row ->(c : DB::Connection) {
+        release_captured_ref(c, "fuzz_sessions", id) if typed_over
         c.exec("UPDATE fuzz_sessions SET target=?, template=?, http2=?, sni=?, config=?, name=?, http3=?, updated_at=? WHERE id=?",
           target, template, http2 ? 1 : 0, sni, config, name, http3 ? 1 : 0, now_us, id)
         nil

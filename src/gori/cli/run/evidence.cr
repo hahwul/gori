@@ -89,8 +89,8 @@ module Gori
             lead = dup ? "Already frozen as evidence ##{id} on issue ##{iid} (identical bytes, nothing new written)" : "Frozen evidence ##{id} on issue ##{iid}"
             puts "#{lead} from #{meta.source_label}#{link ? " (linked)" : ""}: " \
                  "#{Output.term_line(Evidence.label(meta))} → #{Evidence.outcome(meta)}, #{evidence_bytes_text(meta.bytes)}"
-            puts "  sha256 req #{meta.request_sha256}"
-            puts "  sha256 res #{meta.response_sha256 || "— (no response)"}"
+            puts "  sha256 req #{Output.term_line(meta.request_sha256)}"
+            puts "  sha256 res #{meta.response_sha256.try { |h| Output.term_line(h) } || "— (no response)"}"
           end
         end
       end
@@ -314,7 +314,7 @@ module Gori
         linked = m.issue_ids.empty? ? "orphaned" : m.issue_ids.map { |id| "##{id}" }.join(",")
         "##{m.id}  #{m.source_label}  #{Gori.iso_micros(m.created_at)}  " \
         "#{Output.term_line(Evidence.label(m))} → #{outcome}  #{evidence_bytes_text(m.bytes)}  " \
-        "sha256 req #{m.request_sha256[0, 12]}… res #{m.response_sha256.try { |h| "#{h[0, 12]}…" } || "—"}  " \
+        "sha256 req #{Output.term_line(m.request_sha256[0, 12])}… res #{m.response_sha256.try { |h| "#{Output.term_line(h[0, 12])}…" } || "—"}  " \
         "issues #{linked}#{tail}"
       end
 
@@ -345,8 +345,8 @@ module Gori
           io << " · " << (m.protocol.try { |p| Output.term_line(p) } || "?")
           m.duration_us.try { |d| io << " · " << d << "µs" }
           io << " · " << evidence_bytes_text(m.bytes) << "\n"
-          io << "sha256:   req " << m.request_sha256 << "\n"
-          io << "          res " << (m.response_sha256 || "— (no response)") << "\n"
+          io << "sha256:   req " << Output.term_line(m.request_sha256) << "\n"
+          io << "          res " << (m.response_sha256.try { |h| Output.term_line(h) } || "— (no response)") << "\n"
           io << "note:     request body truncated at capture\n" if m.request_truncated?
           io << "note:     response body truncated at capture\n" if m.response_truncated?
           io << "note:     credential header values read [REDACTED]; --include-sensitive prints them (the hashes cover the raw bytes)\n" unless include_sensitive

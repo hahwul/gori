@@ -45,7 +45,7 @@ module Gori
           seeds << own
         end
         steps, what = approval_step_repeaters(name, h)
-        seeds.concat(steps.map { |id| approval_line({} of String => JSON::Any, repeater_line(id), "#{what}, repeater ##{id}") })
+        seeds.concat(steps.map { |id| approval_line({} of String => JSON::Any, repeater_line(id), approval_step_from(id, what)) })
       end
 
       # How often `run_steps` sends the requests above, and what it does to them.
@@ -78,6 +78,15 @@ module Gori
         end
       rescue Gori::Error
         {[] of Int64, ""} # a step that resolves to nothing is the handler's to refuse
+      end
+
+      # A step names the origin it dials, `$ENV` resolved: the card's own host is the call's. Not
+      # through `approval_clip`, which writes a value back as the name it came from.
+      private def approval_step_from(id : Int64, what : String) : String
+        from = "#{what}, repeater ##{id}"
+        return from unless target = store.get_repeater(id).try(&.target)
+        scheme, host, port = Repeater::FlowRequest.parse_target(Env.expand(target))
+        host.empty? ? from : "#{from}, #{approval_line_safe(Repeater::FlowRequest.build_target(scheme, host, port), 80)}"
       end
 
       private def repeater_line(id : Int64) : {String, String}?
@@ -177,7 +186,11 @@ module Gori
       # line of its own and read as gori's, and a long value keeps both ends, so padding cannot
       # push the part that decides off the card.
       private def approval_clip(text : String, max : Int32 = APPROVAL_FACT_MAX) : String
-        line = Env.mask_secrets(text.scrub).gsub { |c| c.control? ? '·' : c }
+        approval_line_safe(Env.mask_secrets(text.scrub), max)
+      end
+
+      private def approval_line_safe(text : String, max : Int32) : String
+        line = text.scrub.gsub { |c| c.control? ? '·' : c }
         return line if line.size <= max
         tail = max // 3
         "#{line[0, max - tail - 1]}…#{line[-tail..]}"
@@ -185,7 +198,7 @@ module Gori
 
       # What a call's stored sessions would send, for its digest: a session can be rewritten
       # between the card and the retry, and the answer was about the one shown. Everything that
-      # shapes the send counts, a WebSocket session's frames included.
+      # shapes the send counts: a WebSocket session's frames, and what its `$ENV` names mean.
       private def approval_subject(name : String, h) : String
         return "" if unbound?
         ids = approval_named_repeaters(h) + approval_step_repeaters(name, h)[0]
@@ -198,9 +211,11 @@ module Gori
             d.update({id, r.target, r.request.size, r.http2?, r.http3?, r.sni, r.tls_preset, r.auto_content_length?,
                       r.ws_keep_key?, r.ws_http_only?}.inspect)
             d.update(r.request)
+            {r.target, r.sni || "", String.new(r.request)}.each { |text| d.update({Env.expand(text)}.inspect) }
             approval_frames(id).each do |m|
               d.update({m.opcode, m.shape, m.payload.size}.inspect)
               d.update(m.payload)
+              d.update({Env.expand(String.new(m.payload))}.inspect) if m.opcode == Proxy::WS::OP_TEXT.to_i
             end
           end
         end

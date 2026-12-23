@@ -83,6 +83,8 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   build-crystal:
     runs-on: ubuntu-latest

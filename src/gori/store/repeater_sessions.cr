@@ -165,7 +165,7 @@ module Gori
     def update_repeater(id : Int64, target : String, request : Bytes, http2 : Bool, auto_cl : Bool,
                         sni : String? = nil, ws_keep_key : Bool = false,
                         ws_http_only : Bool = false, tls_preset : String? = nil,
-                        http3 : Bool = false) : Bool
+                        http3 : Bool = false, *, edited : Bool = false, typed_over : Bool = false) : Bool
       # Same guard as `insert_repeater`. The provenance has to be READ here (the caller does not
       # pass it), which is why the grammar comparison comes first: on the overwhelmingly common
       # write — this process and this database agreeing — `env_write` answers nil and no extra query
@@ -177,10 +177,18 @@ module Gori
           sni = w.call(sni, EnvMigration::Kind::Dial)
         end
       end
+      # `edited`: a headless edit of the request, which makes a capture with no flow left a draft
+      # again, as `DraftMarkers.evidence?` reads an edited one that has its flow. `typed_over`: a TUI
+      # tab's save, which does so only once the tab holds something typed (`Store.typed_over?`).
+      #
       # `exec_task_row`, not `exec_task_ok`: a minimize `--apply` (CLI and MCP) reads this row,
       # spends seconds sending, and writes back — a peer that closed the tab in between must not
       # be answered "applied". See `update_repeater_response` for the same window on a send.
       exec_task_row ->(c : DB::Connection) {
+        release_captured_ref(c, "repeaters", id) if typed_over
+        if edited
+          c.exec("UPDATE repeaters SET flow_id = NULL WHERE id = ? AND flow_id = #{CAPTURED} AND CAST(request AS BLOB) <> ?", id, request)
+        end
         c.exec("UPDATE repeaters SET target = ?, request = ?, http2 = ?, auto_content_length = ?, sni = ?, ws_keep_key = ?, ws_http_only = ?, tls_preset = ?, http3 = ?, updated_at = ? WHERE id = ?",
           target, request, http2 ? 1 : 0, auto_cl ? 1 : 0, sni, ws_keep_key ? 1 : 0, ws_http_only ? 1 : 0, tls_preset, http3 ? 1 : 0, now_us, id)
         nil

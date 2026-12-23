@@ -167,6 +167,46 @@ describe Gori::Probe::OutOfBand do
     end
   end
 
+  it "finds each token wherever it sits in a callback, in any case, once" do
+    oob_store do |store|
+      tokens = ["corr12345678nonceaaaaaa", "corr12345678noncebbbbbb", "zz-short", "corr12345678noncecccccc"]
+      tokens.each do |t|
+        store.insert_probe_oast_probe(t, "#{t}.oast.example", 7_i64, "ssrf_oast", "ssrf_#{t}",
+          Gori::Probe::Category::ACTIVE, "Blind SSRF", Gori::Store::Severity::High, "acme.test", "https://acme.test/#{t}", nil, nil)
+      end
+      raw = "GET /#{tokens[0].upcase} HTTP/1.1\r\nX: #{tokens[0]}\r\n\r\n\xff#{tokens[2]}"
+      store.insert_oast_callback(7_i64, "u1", "http", "GET", "10.0.0.1", "#{tokens[1].upcase}.oast.example", raw.to_slice, nil, 1_i64)
+      store.insert_oast_callback(7_i64, "u2", "http", "GET", "10.0.0.2", "x", tokens[0].to_slice, nil, 2_i64)
+      dets, _ = Gori::Probe::OutOfBand.sweep(store, 0_i64)
+      dets.map(&.code).sort!.should eq(["ssrf_corr12345678nonceaaaaaa", "ssrf_corr12345678noncebbbbbb", "ssrf_zz-short"])
+      dets.each(&.evidence.not_nil!.should(contain("10.0.0.1"))) # the first callback that carried it
+      store.probe_oast_pending.map(&.token).should eq([tokens[3]])
+    end
+  end
+
+  # The callback's bytes are the far side's: a scan per pending probe held the whole process.
+  it "sweeps a large callback in one pass and lets other fibers run" do
+    oob_store do |store|
+      400.times do |i|
+        t = "corr12345678%012d" % i
+        store.insert_probe_oast_probe(t, t, 7_i64, "ssrf_oast", "ssrf_oast", Gori::Probe::Category::ACTIVE,
+          "Blind SSRF", Gori::Store::Severity::High, "acme.test", "https://acme.test/", nil, nil)
+      end
+      store.insert_oast_callback(7_i64, "u", "http", "POST", "10.0.0.1", "x", ("a" * 2_000_000).to_slice, nil, 1_i64)
+      ticks = 0
+      done = false
+      spawn do
+        until done
+          ticks += 1
+          Fiber.yield
+        end
+      end
+      Gori::Probe::OutOfBand.sweep(store, 0_i64)[0].should be_empty
+      done = true
+      ticks.should be > 5
+    end
+  end
+
   it "mints against the most-recently-polled session, not merely the newest row" do
     oob_store do |store|
       old_id = store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corrold", "s", nil, nil)

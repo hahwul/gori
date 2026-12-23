@@ -42,7 +42,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if why = v.field_list_refusal
       return @toast = "miner: #{why}"
     end
-    open_mine_config(miner_controller.build_seed_from_request(v.target, v.request_text, v.http2?, v.sni_override, v.http3?))
+    open_mine_config(miner_controller.build_seed_from_request(v.target, v.draft_seed_text, v.http2?, v.sni_override, v.http3?))
   end
 
   forward mine_run : Nil,
@@ -102,7 +102,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     seed = miner_controller.selected_repeater_seed
     return (@toast = "select a finding first") unless seed
     repeater_controller.repeater_from_request(seed.target, seed.request_text, seed.http2, seed.sni,
-      name: seed.label, http3: seed.http3)
+      name: seed.label, http3: seed.http3, captured: seed.captured)
     @toast = "repeater ← miner: #{seed.label}"
   end
 

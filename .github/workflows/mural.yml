@@ -24,7 +24,7 @@ jobs:
       # Avatar changes happen on GitHub's side and never reach this repo as a
       # push, so pick those up by running the workflow by hand.
       - name: Render the contributor mural
-        uses: crystal-actions/contributor-mural@v1
+        uses: crystal-actions/contributor-mural@21ba2673606ab7a3d0557c8c35ace4bb3124f414 # v1
         with:
           config: .github/contributor-mural.yml
           commit_message: "chore: update the contributor mural"

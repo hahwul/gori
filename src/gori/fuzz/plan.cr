@@ -216,6 +216,10 @@ module Gori::Fuzz
     # substitutes while the capture's own `$filter` stays the origin byte it is. Ignored
     # unless `evidence?` — a draft expands the full table and always has.
     property env_vars : Hash(String, String)?
+    # `env_vars`' counterpart for the names the SEND seam resolves (`$BIND`, `$GEN`): the capture's
+    # own, which stay literal while the operator's resolve (`Sender#evidence_literals`). nil keeps
+    # every one of them literal. Ignored unless `evidence?`.
+    property evidence_literals : Set(String)?
     # Schema-known gRPC fields to sweep, as the operator NAMED them: `role`, `profile.age`,
     # `tags[1]`, a bare field number, each optionally carrying `¦chain`. Resolved against the
     # seed message by `Fuzz::GrpcFieldTemplate.build`, which is also where every refusal lives.
@@ -275,6 +279,7 @@ module Gori::Fuzz
                    @sni : String? = nil,
                    @overrides : Gori::HostOverrides? = nil,
                    @env_vars : Hash(String, String)? = nil,
+                   @evidence_literals : Set(String)? = nil,
                    @grpc_fields : Array(String) = [] of String,
                    @ws_messages : Array(WsMessageSource)? = nil,
                    @project : Gori::Store? = nil,
@@ -556,6 +561,10 @@ module Gori::Fuzz
           # narrowed evidence expansion CONSUMED `$$ENV.X` and replayed `$ENV.X`. The narrowing is
           # about the var TABLE; the escape belongs to the capture either way.
           # Evidence framing is already wire data; an editor owns any newline promotion.
+          # A name typed into it is refused without a value as in a draft, where the capture's are known.
+          if (literals = options.evidence_literals) && (detail = Env.unresolved_env(options.template, literals))
+            raise PlanError.new(PlanError::Reason::UnresolvedEnv, "unresolved env #{detail}", detail)
+          end
           if vars = options.env_vars
             fragment = ->(frag : String) { Env.expand(frag, vars, unescape: Env::Owns::None) }
             Env.expand(options.template, vars, unescape: Env::Owns::None,
@@ -774,6 +783,7 @@ module Gori::Fuzz
         keep_alive: config.keep_alive? && ws_script.nil?,
         idle_conns: config.concurrency.clamp(1, Engine::MAX_CONCURRENCY),
         evidence: options.evidence?, expand_bindings: !options.verbatim?,
+        evidence_literals: options.evidence? ? options.evidence_literals : nil,
         preserve_field_case: options.verbatim?,
         ws_idle: config.ws_idle, ws_keep_key: config.ws_keep_key?, ws_deflate: config.ws_deflate?,
         # The run's fingerprint override (#844), validated just above so an unknown name is
@@ -854,7 +864,8 @@ module Gori::Fuzz
       runner = RequestMacro::Runner.build(spec, store, outbound,
         overrides: options.overrides, verify: options.verify?)
       # Verbatim resolves no `$BIND` either, so it is judged as evidence is.
-      runner.check_reachable!(candidates, options.evidence? || options.verbatim?)
+      literals = options.evidence_literals if options.evidence?
+      runner.check_reachable!(candidates, options.verbatim? || (options.evidence? && literals.nil?), literals)
       RequestMacro::Lane.new(spec, runner, "fuzzer")
     end
 

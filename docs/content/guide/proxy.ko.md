@@ -895,7 +895,7 @@ transparent나 reverse 리스너는 HTTP/3도 가로챌 수 있습니다. 항목
 
 **UDP를 리스너까지 보내는 일은 직접 구성합니다.** TCP와 마찬가지입니다. `pf`, `iptables`, `nftables`로 UDP 443을 리스너로 리다이렉트하거나(REDIRECT, 또는 TPROXY 방식의 규칙), DNS나 hosts 파일로 호스트 이름을 gori로 향하게 하고 리스너를 443에 둡니다. reverse 리스너는 클라이언트가 직접 접속합니다. transparent 리스너는 클라이언트의 TLS SNI에서 목적지를 얻으므로 SNI가 없는 QUIC 연결은 거부합니다. reverse 리스너는 `origin`을 쓰고, 이 origin은 `https`여야 합니다.
 
-**폴백은 클라이언트가 스스로 합니다.** gori는 UDP를 눈감고 중계하지 않습니다. 가로채지 않거나 가로챌 수 없는 연결이면 QUIC 핸드셰이크를 거부하고, 클라이언트는 TCP로 다시 시도하며, 같은 리스너의 TCP 쪽이 전과 똑같이 처리합니다. [TLS passthrough](#when-a-pinned-app-is-in-the-way) 호스트, bypass 호스트, 샌드박스가 막는 호스트, gori의 예약 호스트, HTTP/3에 답하지 않는 원 서버가 여기에 해당합니다. 마지막 경우는 60초 동안 기억하고 로그에 한 번 남깁니다.
+**폴백은 클라이언트가 스스로 합니다.** gori는 UDP를 눈감고 중계하지 않습니다. 가로채지 않거나 가로챌 수 없는 연결이면 QUIC 핸드셰이크를 거부하고, 클라이언트는 TCP로 다시 시도하며, 같은 리스너의 TCP 쪽이 전과 똑같이 처리합니다. [TLS passthrough](#when-a-pinned-app-is-in-the-way) 호스트, bypass 호스트, 샌드박스가 막는 호스트, 스코프 규칙에 이름이 없는 호스트, gori의 예약 호스트, HTTP/3에 답하지 않는 원 서버가 여기에 해당합니다. 마지막 경우는 60초 동안 기억하고 로그에 한 번 남깁니다. `/api/`나 정규식 `example\.com` 같은 규칙은 호스트를 지정한 것이 아닙니다. 샌드박스를 켠 채 HTTP/3를 쓰려면 호스트 규칙을 추가하거나 규칙을 `https://호스트/`로 시작하세요.
 
 **클라이언트가 gori의 CA를 신뢰해야 합니다.** TCP 위의 HTTPS와 같습니다. CA를 신뢰한 상태의 `curl --http3`은 동작합니다. Chrome을 비롯한 Chromium 계열 브라우저는 사용자가 설치한 CA를 QUIC에서 받아들이지 않으므로 스스로 TCP로 되돌아가고, 그 트래픽은 TCP 쪽이 그대로 캡처합니다.
 

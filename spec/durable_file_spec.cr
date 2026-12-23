@@ -23,6 +23,25 @@ describe Gori::DurableFile do
       end
     end
 
+    # A ready file may be asked for in a directory others can write, where the link is not ours.
+    it "replaces the link itself, leaving its target alone, with follow: false" do
+      posix_only!("File.symlink needs Developer Mode")
+      DurableFileSpec.in_tmp do |dir|
+        victim = File.join(dir, "victim")
+        link = File.join(dir, "ready.json")
+        File.write(victim, "keep")
+        File.chmod(victim, 0o666)
+        File.symlink(victim, link)
+
+        Gori::DurableFile.write(link, "new", perm: DurableFileSpec::RW, follow: false)
+
+        File.symlink?(link).should be_false
+        File.info(link).permissions.should eq(DurableFileSpec::RW) # not the target's mode
+        File.read(link).should eq("new")
+        File.read(victim).should eq("keep")
+      end
+    end
+
     it "replaces a DANGLING symlink with a real file rather than failing" do
       posix_only!("File.symlink needs Developer Mode")
       DurableFileSpec.in_tmp do |dir|

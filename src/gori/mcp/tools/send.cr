@@ -86,9 +86,6 @@ module Gori
         # OPT-IN Match&Replace parity (before the scope gate + History write so the
         # recorded/effective request == the wire); byte-exact by default.
         plan, applied_rules = maybe_apply_request_rules(h, plan)
-        gate = send_gate(ob, plan)
-        return gate if gate.is_a?(Result)
-        sc = gate
         # A field-native send has no h1-text source: its `built.bytes` is the FAITHFUL
         # pseudo-explicit dump (`H2Engine.field_dump`), so the recorded/reported request shows
         # `:scheme` and every duplicate pseudo the h1 projection drops (F11). The byte path is
@@ -100,6 +97,14 @@ module Gori
           else
             RequestBuilder::Built.new(plan.bytes, plan.scheme, plan.host, plan.port)
           end
+        # The saved session is a Repeater tab, so this is `create_repeater`'s gate, asked before
+        # the send: a refusal must not follow a request that went out.
+        saves_chain = save && saved_chain?(plan, built.bytes)
+        denied = exec_refusal if saves_chain
+        return denied if denied
+        gate = send_gate(ob, plan)
+        return gate if gate.is_a?(Result)
+        sc = gate
         http2 = plan.http2?
         http3 = plan.http3?
         # The SEND SEAM's output, taken once: `plan.bytes` is the assembled draft, and the two
@@ -117,6 +122,13 @@ module Gori
           return budget_refused(reason)
         end
         h1_wire = plan.wire_bytes
+        # With a session slot active the row holds the wire, so a header the slot sets, or a value
+        # bound from a response, can bring a chain the draft did not have.
+        if save && !saves_chain && plan.h2_fields.nil? && saved_chain?(plan, plan.replay_request(h1_wire)) &&
+           (denied = exec_refusal)
+          discard_wire(ob)
+          return denied
+        end
         wire = wire_request(plan, built, h1_wire)
         recorded_flow_id = nil.as(Int64?)
         if record_history
@@ -130,7 +142,7 @@ module Gori
           # which the rescue below coded INVALID_ARGUMENT: "fix your arguments" for a call whose
           # arguments were fine, so the agent rewrote a correct request instead of retrying it.
           if id <= 0
-            ob.refund(1)
+            discard_wire(ob)
             return busy("could not record this request in History — the project's writer is busy " \
                         "(a gori capturing beside this server holds SQLite's single writer slot). " \
                         "NOTHING was sent. Retry in a moment, or pass record_history=false only if " \
@@ -139,7 +151,7 @@ module Gori
           recorded_flow_id = id
         end
         if cancelled?
-          ob.refund(1)
+          discard_wire(ob)
           # The row above was written for a send that is not going to happen.
           recorded_flow_id.try { |fid| store.delete_flow(fid) }
           return err("request cancelled", "CANCELLED")
@@ -1005,6 +1017,20 @@ module Gori
         (id = int(h, "repeater_id")) && store.get_repeater(id).try { |rec| Evidence.request_digest(rec.request) }
       end
 
+      # For a request whose wire was assembled and then not sent: hands the budget slot back, and
+      # drops the overlay's unbound names, which the next send would report as its own.
+      private def discard_wire(ob : Outbound) : Nil
+        ob.refund(1)
+        Env.take_unbound_overlay
+      end
+
+      # Whether the session `persist_send_repeater` would store from `request` runs a command.
+      private def saved_chain?(plan : Repeater::Plan, request : Bytes) : Bool
+        stored = Repeater::SendPersistence.replayable_request(plan.h2_fields, plan.scheme, plan.host,
+          plan.port, request, http3: plan.http3?)
+        marker_chain_runs_commands?(String.new(stored))
+      end
+
       private def persist_send_repeater(h, save : Bool, built : RequestBuilder::Built,
                                         request : Bytes, http2 : Bool, result : Repeater::Result,
                                         issue_id : Int64?, recorded_flow_id : Int64?,
@@ -1392,13 +1418,13 @@ module Gori
           rows, notice_dropped = CLI::Run.ws_seed_rows(store.ws_messages_for_repeater(repeater_id))
           source = rows.map { |m| Store::WsOutMessage.new(m.opcode, m.payload, m.shape) }
         end
-        # PROVENANCE, keyed on the session's `flow_id` exactly as `gori run repeater send`
+        # PROVENANCE, keyed on the session's `captured?` exactly as `gori run repeater send`
         # keys it: stored rows of a flow-seeded session are the CLIENT's captured frames, so
         # a `$where` / `$ref` / `$filter` in one is a byte the origin saw. Expanding them
         # made a MongoDB-injection capture unreplayable from here at all — the refusal fired
         # with no `verbatim` to escape it, and setting the env vars it recommends sent
         # `{"WHEREVAL":…}`. A `messages` argument is the agent's draft and is unaffected.
-        seeded = field == "repeater_id" && !repeater.flow_id.nil?
+        seeded = field == "repeater_id" && repeater.captured?
         verbatim = bool_arg(h, "verbatim", false)
         # No `.scrub`: `Env.expand` scans BYTES and copies every span that is not a matched
         # token through unchanged, so an invalid-UTF-8 TEXT payload — the §8.1/§5.6 validation

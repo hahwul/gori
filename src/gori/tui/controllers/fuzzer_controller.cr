@@ -1877,7 +1877,8 @@ module Gori::Tui
       tls_preset : String?,
       label : String,       # sub-tab chip + toast ("#index payload")
       note : String? = nil, # provenance when request_text is NOT the retained wire bytes
-      http3 : Bool = false
+      http3 : Bool = false,
+      captured : String? = nil # `RepeaterController.captured_seed`
 
     # True when the focused session has a result row under the cursor (gates space →
     # Send to Repeater): no run yet, or a filter that hides every row, means no request
@@ -1963,7 +1964,8 @@ module Gori::Tui
       # a reconstruction should keep saying so after the toast has gone.
       label = "#{label} · reconstructed" if note
       RepeaterSeed.new(v.result_target_origin, text, v.result_http2?, v.result_sni,
-        v.result_tls_preset, label, note, v.result_http3?)
+        v.result_tls_preset, label, note, v.result_http3?,
+        RepeaterController.captured_seed(text, v.captured_seed, r.payloads.join('\n')))
     end
 
     # ⇧I from History (or Issues evidence): open a captured flow as a fuzz session.
@@ -1981,9 +1983,9 @@ module Gori::Tui
     # Turn a Repeater request (or any reconstructed request) into a fuzz session. `flow_id` as in
     # `RepeaterController#repeater_from_request`: that capture's bytes re-sent, not a draft.
     def fuzz_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
-                          http3 : Bool = false, flow_id : Int64? = nil) : Nil
+                          http3 : Bool = false, flow_id : Int64? = nil, captured : String? = nil) : Nil
       view = new_fuzzer_view
-      view.load_request(target, request_text, http2, sni || "", http3, evidence: !flow_id.nil?)
+      view.load_request(target, request_text, http2, sni || "", http3, evidence: !flow_id.nil?, captured: captured)
       open_session(view, flow_id)
       @host.status("fuzzer ← request — #{setup_hint}")
     end
@@ -2012,7 +2014,8 @@ module Gori::Tui
 
     private def persist_new(view : FuzzerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_fuzz_session(view.target, view.template_text, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
+        view.sni_override, view.config_json, flow_id || view.captured_ref,
+        @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -2152,7 +2155,7 @@ module Gori::Tui
       v = tab.view
       cfg = v.config_json
       unless @host.session.store.update_fuzz_session(id, v.target, v.template_text, v.http2?, v.sni_override, cfg, v.name,
-               http3: v.http3?)
+               http3: v.http3?, typed_over: v.typed_over_capture?)
         @host.status("session NOT saved (project busy, or closed in another gori) — the tab stays dirty")
         return false
       end

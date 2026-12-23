@@ -54,17 +54,23 @@ module Gori
       # written VERBATIM, because the generated source is UTF-8 and a `\xNN` per UTF-8 byte is one
       # code unit each, which fetch then encodes to two bytes each (a 6-byte Korean body left as
       # 12, with a Content-Length to match). U+2028/U+2029 are the two codepoints a string literal
-      # could not hold verbatim before ES2019. Callers pass only valid UTF-8 — a body that is not
+      # could not hold verbatim before ES2019; C1 and bidi controls act on whatever displays the
+      # snippet, and `\uXXXX` is the same value. Callers pass only valid UTF-8 — a body that is not
       # takes the Uint8Array path, which is exact.
       def self.double_quoted_char(io : IO, ch : Char) : Nil
         cp = ch.ord
         if cp < 0x80
           double_quoted_byte(io, cp.to_u8)
-        elsif cp == 0x2028 || cp == 0x2029
-          io << "\\u" << cp.to_s(16)
+        elsif cp == 0x2028 || cp == 0x2029 || cp <= 0x9f || bidi_control?(cp)
+          io << "\\u" << cp.to_s(16).rjust(4, '0')
         else
           io << ch
         end
+      end
+
+      # The codepoints that reorder the text around them, so a snippet can read as what it is not.
+      private def self.bidi_control?(cp : Int32) : Bool
+        cp == 0x061c || cp == 0x200e || cp == 0x200f || 0x202a <= cp <= 0x202e || 0x2066 <= cp <= 0x2069
       end
 
       # A URL for a client that takes it as TEXT and percent-encodes whatever it finds there.

@@ -331,7 +331,7 @@ module Gori
     # `name` is `Kind::Display`: a label nothing ever expands.
     private def self.scan_repeaters(store : Store, plan : Plan) : Nil
       store.repeaters.each do |rec|
-        evidence = !rec.flow_id.nil?
+        evidence = rec.captured?
         if req = field(plan, rec.request, Kind::Request, evidence)
           plan.writes << repeater_request_write(rec, req)
         end
@@ -430,7 +430,7 @@ module Gori
     # rule as a Repeater tab, because all four workbenches read one `flow_id` for it.
     private def self.scan_workbenches(store : Store, plan : Plan) : Nil
       store.fuzz_sessions.each do |rec|
-        evidence = !rec.flow_id.nil?
+        evidence = rec.captured?
         if tpl = text(plan, rec.template, Kind::Request, evidence)
           plan.writes << Write.new("UPDATE fuzz_sessions SET template = ? WHERE id = ?",
             [tpl.to_slice.as(::DB::Any), rec.id.as(::DB::Any)])
@@ -438,7 +438,7 @@ module Gori
         scan_dial_tuple(plan, "fuzz_sessions", rec.id, rec.target, rec.sni, evidence)
       end
       store.miner_sessions.each do |rec|
-        evidence = !rec.flow_id.nil?
+        evidence = rec.captured?
         if req = field(plan, rec.request, Kind::Request, evidence)
           plan.writes << Write.new("UPDATE miner_sessions SET request = ? WHERE id = ?",
             [req.as(::DB::Any), rec.id.as(::DB::Any)])
@@ -446,7 +446,7 @@ module Gori
         scan_dial_tuple(plan, "miner_sessions", rec.id, rec.target, rec.sni, evidence)
       end
       store.sequencer_sessions.each do |rec|
-        evidence = !rec.flow_id.nil?
+        evidence = rec.captured?
         if req = field(plan, rec.request, Kind::Request, evidence)
           plan.writes << Write.new("UPDATE sequencer_sessions SET request = ? WHERE id = ?",
             [req.as(::DB::Any), rec.id.as(::DB::Any)])

@@ -105,6 +105,17 @@ describe Gori::Repeater::DraftMarkers do
     end
   end
 
+  it "answers as a capture for a row that says it is one and names no flow" do
+    with_store_env do |store|
+      text = "POST /l HTTP/1.1\r\nHost: a.test\r\n\r\nz=§1§"
+      rec = rec_for(text, flow_id: Gori::Store::CAPTURED)
+      rec.flow_id.should be_nil
+      DM.live?(store, rec).should be_false
+      DM.evidence?(store, rec).should be_true
+      DM.evidence?(store, rec_for(text)).should be_false
+    end
+  end
+
   it "answers false for a request with no marker REGION" do
     with_store_env do |store|
       DM.live?(store, rec_for("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n")).should be_false

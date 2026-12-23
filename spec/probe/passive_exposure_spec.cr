@@ -293,6 +293,13 @@ describe Gori::Probe::Passive::DebugModeExposed do
     end
   end
 
+  it "reads a page of unclosed tags in one pass" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: "data-mount-point" + "<x " * 20_000)
+      Time.measure { probe_check(Gori::Probe::Passive::DebugModeExposed.new, detail) }.should be < 500.milliseconds
+    end
+  end
+
   # The template the gem ships (web_console/templates/_markup.html.erb).
   it "flags the web-console mount tag as the gem renders it, not any id that starts with console-" do
     with_store do |store|

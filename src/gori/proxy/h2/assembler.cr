@@ -783,13 +783,14 @@ module Gori::Proxy::H2
     # The leading pseudo-headers are kept whatever their size: cutting a 300 KB `:path` stored
     # the request as `GET /` on the connection's host, a different request. Only the first
     # MAX_KEPT_PSEUDO fields of the block (where RFC 9113 §8.3 puts them, and there are at
-    # most six kinds), so one table entry referenced 4096 times cannot ride along.
+    # most six kinds), so one table entry referenced 4096 times cannot ride along. Not a
+    # trailing block's: a flood of those would add six fields each past a spent budget.
     private def fit_head(side : Side, decoded : Array({String, String}),
                          used : Int32) : {Array({String, String}), Int32}
       added = 0
       decoded.each_with_index do |(n, v), i|
         size = n.bytesize + v.bytesize + HPACK::Decoder::ENTRY_OVERHEAD
-        pseudo = i < MAX_KEPT_PSEUDO && n.starts_with?(':')
+        pseudo = used == 0 && i < MAX_KEPT_PSEUDO && n.starts_with?(':')
         if !pseudo && used + added + size > Codec::Http1::MAX_HEAD_BYTES
           side.head_truncated = true
           return {decoded[0, i], added}

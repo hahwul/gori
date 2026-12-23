@@ -247,6 +247,19 @@ describe Gori::Import::XmlMini do
       end
     end
 
+    # An element that declares a prefix copies every prefix in scope: 200 KB of this took 1.5 GB.
+    it "refuses a document whose prefixes multiply" do
+      root = String.build { |io| 8_000.times { |i| io << " xmlns:p" << i << "=\"u\"" } }
+      expect_raises(Gori::Error, /too many namespace declarations/) do
+        parse("<r#{root}>#{%(<a xmlns:a=""/>) * 8_000}</r>")
+      end
+    end
+
+    it "reads a generated document that redeclares a prefix on every element" do
+      root = String.build { |io| 15.times { |i| io << " xmlns:p" << i << "=\"u\"" } }
+      parse("<r#{root}>#{%(<a xmlns:q="v" type="q:T"/>) * 20_000}</r>").children.size.should eq(20_000)
+    end
+
     it "refuses any other markup declaration" do
       expect_raises(Gori::Error, /markup declaration/) { parse(%(<a><!ENTITY x "y"></a>)) }
     end

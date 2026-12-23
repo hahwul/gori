@@ -1,3 +1,5 @@
+require "./program_path"
+
 {% if flag?(:win32) %}
   module Gori::WindowsBatch
     @[Link("kernel32")]
@@ -11,17 +13,17 @@
     def self.run(program : String, args : Array(String), *, env : Process::Env = nil,
                  output : Process::Stdio = :inherit) : Process::Status
       if batch_extension?(program)
-        script = Process.find_executable(program, search_path(env))
+        script = ProgramPath.find(program, search_path(env))
         raise File::NotFoundError.new("Batch file not found", file: program) unless script
         return run_script(script, args, env, output)
       end
 
       begin
-        Process.run(program, args, env: env, input: :inherit, output: output, error: :inherit)
+        Process.run(ProgramPath.to_run(program, search_path(env)), args, env: env, input: :inherit, output: output, error: :inherit)
       rescue ex : File::NotFoundError
         raise ex if Path[program].basename.includes?('.')
         path = search_path(env)
-        script = BATCH_EXTENSIONS.compact_map { |ext| Process.find_executable(program + ext, path) }.first?
+        script = BATCH_EXTENSIONS.compact_map { |ext| ProgramPath.find(program + ext, path) }.first?
         raise ex unless script
         run_script(script, args, env, output)
       end

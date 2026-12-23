@@ -67,7 +67,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       # All three streams CLOSED, and stdin most of all: on a Linux box with no desktop
       # session `xdg-open` walks its fallback list and can reach a TERMINAL browser, which
       # would take the alt-screen out from under the TUI. With no stdin it exits instead.
-      st = Process.run(program, args,
+      st = Process.run(ProgramPath.to_run(program), args,
         input: Process::Redirect::Close,
         output: Process::Redirect::Close,
         error: Process::Redirect::Close)

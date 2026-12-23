@@ -345,6 +345,15 @@ require "../quic/conn"
         @qpack_progress.close
       end
 
+      # A stream fiber can still be reading buffered bytes after `accept_loop` closed these.
+      private def wake(signal : Channel(Nil)) : Nil
+        select
+        when signal.send(nil)
+        else
+        end
+      rescue Channel::ClosedError
+      end
+
       private def accept_bidi(stream : Quic::Stream) : Nil
         unless @server
           # RFC 9114 §6.1: only a client opens request streams.
@@ -354,10 +363,7 @@ require "../quic/conn"
           return
         end
         @requests << RequestStream.new(self, stream)
-        select
-        when @requests_signal.send(nil)
-        else
-        end
+        wake(@requests_signal)
       end
 
       private def spawn_uni(stream : Quic::Stream) : Nil
@@ -444,10 +450,7 @@ require "../quic/conn"
             @encoder.configure(Settings.value(settings, Settings::QPACK_MAX_TABLE_CAPACITY) || 0_u64,
               Settings.value(settings, Settings::QPACK_BLOCKED_STREAMS) || 0_u64)
           end
-          select
-          when @settings_signal.send(nil)
-          else
-          end
+          wake(@settings_signal)
         when Frame::GOAWAY
           first = @goaway_id.nil?
           id = @goaway_id = Frame.decode_id(payload) || 0_u64

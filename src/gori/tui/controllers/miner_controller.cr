@@ -487,7 +487,8 @@ module Gori::Tui
       http2 : Bool,
       sni : String?,
       label : String, # sub-tab chip + toast ("name (location)")
-      http3 : Bool = false
+      http3 : Bool = false,
+      captured : String? = nil # `RepeaterController.captured_seed`
 
     # True when the focused session has a selected finding (gates space → Send to Repeater).
     def finding_selected? : Bool
@@ -554,12 +555,13 @@ module Gori::Tui
       # CRLFs to bare LFs on the way in — exactly the loss the Fuzzer's seed stopped taking.
       text = String.new(view.request_with_finding(f))
       RepeaterSeed.new(view.target, text, view.http2?, view.sni_override,
-        "#{f.name} (#{f.location.label})", view.http3?)
+        "#{f.name} (#{f.location.label})", view.http3?,
+        RepeaterController.captured_seed(text, view.evidence? ? String.new(view.request_bytes) : nil, f.name))
     end
 
     private def persist_new(view : MinerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_miner_session(view.target_origin, view.request_bytes, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
+        view.sni_override, view.config_json, flow_id || view.captured_ref, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 

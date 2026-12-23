@@ -358,8 +358,25 @@ module Gori
       # a tool that just rewrote that session: an agent editing an operator's step is the same
       # hole as an agent writing the list (`update_session_slot`). The names it turned off.
       private def disarm_slots_refreshing(id : Int64) : Array(String)
+        disarm_slots(&.refresh.includes?(id))
+      end
+
+      # The same for a tool that changed what `$ENV.<key>` means: every armed slot with a step
+      # whose target, SNI or request names it.
+      private def disarm_slots_naming(key : String) : Array(String)
+        disarm_slots do |slot|
+          slot.refresh.any? do |id|
+            next false unless r = store.get_repeater(id)
+            {r.target, r.sni || "", String.new(r.request)}.any? do |text|
+              Env.token_refs(text).any? { |ref| ref.ns.env? && ref.name == key }
+            end
+          end
+        end
+      end
+
+      private def disarm_slots(& : Gori::SessionSlot -> Bool) : Array(String)
         registry = fresh_slots
-        registry.slots.select { |slot| !slot.refresh_before.off? && slot.refresh.includes?(id) }.compact_map do |slot|
+        registry.slots.select { |slot| !slot.refresh_before.off? && yield slot }.compact_map do |slot|
           slot.name if registry.update(slot.name, slot.copy_with(refresh_before: Gori::SessionSlot::RefreshBefore.off))
         end
       end

@@ -194,7 +194,7 @@ gori run capture --port 8070 --format json --for 5m
 | `--format=FMT` | `text`, `jsonl` (one object per flow, streamed), or `json` (one array, closed when the capture stops) |
 | `--for=DURATION` | Stop after e.g. `30s`, `5m`, `1h` |
 | `--max=N` | Stop after N completed flows; upgraded tunnels count after they close |
-| `--ready-file=PATH` | Once listening, write `{"host","port","listening","ca","pid","db","applied_generation"}` to PATH atomically, and remove it on exit. For a program that starts the capture: wait for the file instead of reading the banner. `-p 0` picks a free port, and the file names it |
+| `--ready-file=PATH` | Once listening, write `{"host","port","listening","ca","pid","db","applied_generation"}` to PATH atomically, and remove it on exit. A symlink at PATH is replaced, not followed. For a program that starts the capture: wait for the file instead of reading the banner. `-p 0` picks a free port, and the file names it |
 | `--parent-pid=PID` | Stop once process PID exits, checked every second, and exit `4`. A PID that is not running is refused at start |
 | `--dom-hooks` | Add gori's script to HTML pages in scope and record what they write to dangerous sinks, as the DOM tab does ([what it changes](/guide/scanning/#dom-hooks)). Refused with exit `1` when the project has no scope include rule |
 | `--exit-on-stdin-close` | Stop when STDIN reaches end of file, as it does at once when the program holding its other end exits, and exit `4`. Without the flag STDIN is not read, so a capture started with `< /dev/null` keeps running |
@@ -1977,7 +1977,7 @@ gori run project import engagement.gori --name "API test copy"
 
 Before creating the project, gori prints the archive's flow, session-slot and env-var counts, and whether project upstream credentials are set, to stderr. An existing display name, directory slug, or short id is refused, and the refusal names `--name` to resolve it. The imported project gets a new short id and no machine-local workspace binding or lock files. Older database schemas migrate when the project is first opened. A schema newer than this build supports is rejected. Import adds the project to the registry but does not open it.
 
-The copy is imported as data only. Import drops the project's network settings (`net.*`), host overrides, Rewriter/Colormarker global-rule overrides and Probe mode, turns off every session slot's auto-refresh, and disables `pipe` rules, file-backed short-circuit rules and `exec` custom probe rules. Re-enable what you trust after reviewing it.
+The copy is imported as data only. Import drops the project's network settings (`net.*`), host overrides, Rewriter/Colormarker global-rule overrides and Probe mode, turns off every session slot's auto-refresh, and disables `pipe` rules, file-backed short-circuit rules and `exec` custom probe rules. Every other enabled Rewriter and extract rule stays on and acts on traffic as soon as the copy captures, so gori prints how many there are, and says when the archive turns off redaction by default. An archive whose tables or columns are spelled in another letter case is refused. Re-enable what you trust after reviewing it.
 
 #### project delete
 

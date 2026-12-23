@@ -891,7 +891,7 @@ module Gori
         # `evidence` per FRAME mirrors `cmd_repeater_send_ws`: a session SEEDED from a captured
         # flow holds the client's recorded frames (evidence), while one built from
         # `--request-raw` or MCP `ws_out_messages` holds the operator's draft (not).
-        seeded = !rec.flow_id.nil?
+        seeded = rec.captured?
         ws = ws_rows.try { |stored| fuzz_ws_seed_rows(stored, seeded, captured: false) }
         # Markers are escaped, exactly as the `--flow` seed does: `§` is U+00A7 ordinary text a
         # stored request may carry, and the fuzz POSITIONS are what `--auto`/`--mark` define

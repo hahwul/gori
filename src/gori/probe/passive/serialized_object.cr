@@ -54,14 +54,15 @@ module Gori
 
         # An `<input …>` that both names itself a ViewState field AND carries a value, capturing
         # the value. Two orderings (name-before-value and value-before-name) are both covered
-        # because the leading `[^>]*` scans the whole tag up to whichever attribute it needs.
+        # because the leading `[^<>]*` scans the whole tag up to whichever attribute it needs. It
+        # stops at `<` so that a body of unclosed `<input` tags does not have each read to the end.
         # Group 1 is the field NAME (captured inside the lookahead), group 2 the value. The name
         # is captured rather than re-derived from the body, because "which framework is this?"
         # has to be answered by the tag that matched: a page can mention `javax.faces.ViewState`
         # in a script or a second form while the input that actually carries the blob is
         # `__VIEWSTATE`, and a whole-body test then labels the ASP.NET finding as JSF.
         class_getter viewstate_input : Regex do
-          Utf8.tolerant(/<input\b(?=[^>]*\bname\s*=\s*["'](__VIEWSTATE|javax\.faces\.ViewState)["'])[^>]*\bvalue\s*=\s*["']([^"']*)["']/i)
+          Utf8.tolerant(/<input\b(?=[^<>]*\bname\s*=\s*["'](__VIEWSTATE|javax\.faces\.ViewState)["'])[^<>]*\bvalue\s*=\s*["']([^"']*)["']/i)
         end
 
         # Cheap gate in front of VIEWSTATE_INPUT, whose `<input\b(?=…` opening gives PCRE no

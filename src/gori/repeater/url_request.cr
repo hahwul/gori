@@ -33,9 +33,11 @@ module Gori::Repeater
     # a missing/malformed host, a non-http scheme, a CR/LF in the authority, an out-of-range
     # port. Kept apart from the builders so a FIELD-NATIVE h2 send (whose fields are the whole
     # message) can resolve the same origin without building request bytes it will never send.
-    def self.target(url : String) : Target
+    #
+    # `expand: false` for a URL the operator did not write (a path a page's JavaScript names).
+    def self.target(url : String, *, expand : Bool = true) : Target
       authored = url
-      url = Env.expand(url)
+      url = Env.expand(url) if expand
       # URI.parse raises URI::Error on a malformed authority (e.g. a non-numeric port
       # "example.com:abc"); turn that into a clean Gori::Error so the caller gets an actionable
       # message instead of the parser's internal "bad port at character N".

@@ -85,6 +85,17 @@ describe Gori::Proxy::H3Server do
     end
   end
 
+  it "refuses the QUIC handshake for a host only a path rule might admit, contacting nobody" do
+    H3ProxyRig.with_project do |rules, ic, scope, _store|
+      scope.add("include", "string", "/api/")
+      scope.enable_sandbox
+      H3ProxyRig.with_rig(rules: rules, interceptor: ic) do |rig, origin|
+        expect_raises(Quic::Error) { rig.dial }
+        origin.connections.should eq(0)
+      end
+    end
+  end
+
   it "refuses a handshake with no server name on a transparent listener" do
     H3ProxyRig.with_rig do |rig, origin|
       context = OpenSSL::SSL::Context::Client.insecure

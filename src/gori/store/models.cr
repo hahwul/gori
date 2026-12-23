@@ -1974,7 +1974,11 @@ module Gori
       getter request : Bytes
       getter? http2 : Bool
       getter? auto_content_length : Bool
+      # The source flow; nil for a draft, and for a capture that names no flow here (`captured?`).
       getter flow_id : Int64?
+      # Whether these bytes came from a capture. The provenance question is this one, never
+      # `flow_id`: see `Store::CAPTURED`.
+      getter? captured : Bool
       getter position : Int32
       getter response_head : Bytes?
       getter response_body : Bytes?
@@ -2011,12 +2015,14 @@ module Gori
       # no stored response.
       getter response_body_size : Int64?
 
-      def initialize(@id, @target, @request, @http2, @auto_content_length, @flow_id, @position,
+      def initialize(@id, @target, @request, @http2, @auto_content_length, flow_id : Int64?, @position,
                      @response_head = nil, @response_body = nil, @response_error = nil,
                      @response_duration_us = nil, @name = nil, @sni = nil,
                      @tags = nil, @ws_keep_key = false, @ws_http_only = false,
                      @tls_preset = nil, @response_request_sha256 = nil, @response_body_size = nil,
                      @http3 = false)
+        @captured = !flow_id.nil?
+        @flow_id = flow_id unless flow_id == CAPTURED
       end
 
       # V56: sends over HTTP/3. Wins over `http2?`, which the toggle leaves false beside it.
@@ -2034,11 +2040,14 @@ module Gori
       getter sni : String?
       getter config : String # Fuzz::SessionConfig JSON
       getter flow_id : Int64?
+      getter? captured : Bool # see `RepeaterRecord#captured?`
       getter position : Int32
       getter name : String? # custom sub-tab label (nil = derive from the request line)
 
-      def initialize(@id, @target, @template, @http2, @sni, @config, @flow_id, @position, @name = nil,
+      def initialize(@id, @target, @template, @http2, @sni, @config, flow_id : Int64?, @position, @name = nil,
                      @http3 = false)
+        @captured = !flow_id.nil?
+        @flow_id = flow_id unless flow_id == CAPTURED
       end
 
       getter? http3 : Bool # V56
@@ -2057,11 +2066,14 @@ module Gori
       getter sni : String?
       getter config : String # opaque JSON managed by the frontend
       getter flow_id : Int64?
+      getter? captured : Bool # see `RepeaterRecord#captured?`
       getter position : Int32
       getter name : String? # custom sub-tab label (nil = derive from the request line)
 
-      def initialize(@id, @target, @request, @http2, @sni, @config, @flow_id, @position, @name = nil,
+      def initialize(@id, @target, @request, @http2, @sni, @config, flow_id : Int64?, @position, @name = nil,
                      @http3 = false)
+        @captured = !flow_id.nil?
+        @flow_id = flow_id unless flow_id == CAPTURED
       end
 
       getter? http3 : Bool # V56

@@ -46,6 +46,7 @@ require "./store/sitemap_tags"
 require "./store/js_refs"
 require "./store/steps"
 require "./store/env_write_guard"
+require "./store/captured_ref"
 require "./ql"
 require "./open_lock"
 

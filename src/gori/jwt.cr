@@ -45,7 +45,10 @@ module Gori
                   resp_head : Bytes?, resp_body : Bytes?) : Array(Found)
       found = [] of Found
       seen = Set(String).new
-      add = ->(loc : String, raw : String) do
+      # Scrubbed: a header or a decoded query value holds any octet, and PCRE raises on one that is
+      # not UTF-8. A token is ASCII, so this never changes one.
+      add = ->(loc : String, value : String) do
+        raw = value.scrub
         if found.size < MAX_TOKENS && (tok = narrow(raw) || held(raw)) && !seen.includes?(tok)
           seen << tok
           found << Found.new(loc, tok, brief(tok), decode(tok))
@@ -121,7 +124,7 @@ module Gori
     # `payload.sig`, because the header was on the line above, so the first line is judged alone.
     def locate(input : String) : String
       s = input.strip
-      return s if jose?(s) || !s.matches?(/[\s;="]/)
+      return s if jose?(s) || !s.valid_encoding? || !s.matches?(/[\s;="]/)
       return s if jose?(unpadded(s))
       if joined = rejoined(s)
         return joined

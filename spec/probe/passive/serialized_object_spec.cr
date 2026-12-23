@@ -169,6 +169,13 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
     end
   end
 
+  it "reads a page of unclosed input tags in one pass" do
+    with_store do |store|
+      detail = probe_capture_flow(store, HTML_HEAD, body: "__VIEWSTATE" + %(<input"value=") * 5_000)
+      Time.measure { probe_check(Gori::Probe::Passive::SerializedObject.new, detail) }.should be < 300.milliseconds
+    end
+  end
+
   # Every postback of a WebForms page carries its state, and MAC on with encryption off is the
   # framework's default.
   it "rates a posted ViewState by whether it is signed" do

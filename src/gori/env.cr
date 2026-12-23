@@ -399,13 +399,15 @@ module Gori
     # spelled and comma-joined for a refusal's detail, or nil (#1666). Namespaced only: there an
     # `$ENV.X` is a reference by construction, the class `unmintable` refuses for `$GEN`, while a
     # bare `$name` is GraphQL or Mongo text and stays literal (#571). Asked of the text BEFORE that
-    # pass, since an `$$ENV.X` escape the pass consumes reads as a token afterwards. Never asked of
-    # evidence: a capture's `$ENV.X` is bytes the client sent.
-    def self.unresolved_env(text : String) : String?
+    # pass, since an `$$ENV.X` escape the pass consumes reads as a token afterwards. A capture's
+    # `$ENV.X` is bytes the client sent: evidence is asked only where its own names are known, and
+    # passes them as `literal` (`literal_keys`).
+    def self.unresolved_env(text : String, literal : Set(String)? = nil) : String?
       prefix = Settings.env_prefix
       return nil unless Settings.env_syntax.namespaced? && !prefix.empty?
       return nil unless text.byte_index("#{prefix}#{Namespace::Env.label}.")
       names = scan_unresolved(text.to_slice, effective_vars, prefix, nil, owns: Owns::Env)
+      names.reject! { |name| literal.includes?(name) } if literal
       names.empty? ? nil : token_list(names)
     end
 
@@ -2182,6 +2184,44 @@ module Gori
         refs << Ref.new(found.ns || Namespace::Env, found.name)
       end
       refs
+    end
+
+    # `text` with every token `literal` names (`literal_keys`' spelling) written as its escape,
+    # so a consumer that reads the text as a DRAFT puts the token itself on the wire. For bytes
+    # that move from a buffer with per-name provenance to a tool that has none.
+    #
+    # The send pass takes an escape out of a body and shifts Content-Length down for it
+    # (`expand_bindings`), so the header is moved up here by the same count. An `$ENV` escape is
+    # the plan's to take out, and `Fuzz::ContentLength.resync_expanded` frames the body after it.
+    def self.escape_names(text : String, literal : Set(String), prefix : String = Settings.env_prefix,
+                          syntax : Syntax = Settings.env_syntax) : String
+      return text if literal.empty? || prefix.empty? || !text.byte_index(prefix)
+      bytes = text.to_slice
+      boundary = head_body_boundary(bytes)
+      head = IO::Memory.new(boundary + 16)
+      body = IO::Memory.new(bytes.size - boundary + 16)
+      done = at_send = 0
+      each_token(bytes, prefix, syntax) do |found|
+        next unless literal_name?(literal, found)
+        copy_split(bytes, done, found.at, boundary, head, body)
+        (found.at < boundary ? head : body) << prefix
+        at_send += 1 if found.at >= boundary && !(syntax.namespaced? && found.ns.try(&.env?))
+        done = found.at
+      end
+      copy_split(bytes, done, bytes.size, boundary, head, body)
+      framed = at_send == 0 ? head.to_slice : shift_content_length(head.to_slice, at_send * prefix.bytesize)
+      String.build(framed.size + body.size) do |io|
+        io.write(framed)
+        io.write(body.to_slice)
+      end
+    end
+
+    # `bytes[from...to]`, the part before `boundary` into `head` and the rest into `body`.
+    private def self.copy_split(bytes : Bytes, from : Int32, to : Int32, boundary : Int32,
+                                head : IO, body : IO) : Nil
+      mid = boundary.clamp(from, to)
+      head.write(bytes[from...mid])
+      body.write(bytes[mid...to])
     end
 
     # Every KEY a text's tokens should be remembered by — the QUALIFIED key and the BARE name
