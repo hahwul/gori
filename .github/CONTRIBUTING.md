@@ -100,10 +100,20 @@ without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
 The optional compiler uses `8` and `22` with four GC markers. An existing setting
 takes precedence. All compiler processes exit before the test starts. Batches run
-sequentially on each machine and stop on the first failure. CI runs four
-independent shards for a full suite. It assigns whole batches to balance source
-bytes across runners, counting TUI bytes twice. Windows prepares native
-dependencies once per runner and builds one static executable per batch.
+sequentially on each machine. Full CI uses four independent shards. Windows
+prepares native dependencies once per runner and builds one static executable
+per batch.
+
+When the TUI specs that avoid the application entry point fit in a batch
+of their own, the planner groups them together if doing so avoids a full
+application compile without adding a batch. It shifts the boundaries between
+neighbouring paths to reduce the largest TUI batch and keeps the paths in each
+batch sorted. It falls back to the usual packing if either limit would be exceeded.
+
+The planner assigns whole batches to runners using weighted source bytes
+(TUI bytes count twice) and measured example times. It estimates about 32 KiB
+of weighted source per second of compilation. Timing estimates only affect
+runner assignment. The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -211,7 +221,24 @@ report. Generated cases may share a line. Missing times stay blank. File
 totals exclude compilation and process startup. With timings enabled, a
 reported Linux assertion failure still fails the shard after the remaining
 batches run. Windows records the last attempt when a file is retried.
-Other runs still stop at the first failed batch.
+Other runs still stop at the first failed batch. Full Linux builds log the
+compiler wall time and maximum individual process RSS in KiB.
+
+To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
+run as above, then pass the Linux inventories in chronological order. For
+example, given three runs and an optional Windows inventory, use
+
+```sh
+python3 scripts/spec_profile.py --weights linux-{1,2,3}.tsv --windows windows.tsv > weights.tsv
+mv weights.tsv scripts/spec_weights.tsv
+```
+
+The latest Linux inventory supplies file membership and the `light_tui`
+hints. The generator takes the median file duration, dividing Windows times
+by four to account for its concurrent file workers. It rounds times of at
+least two seconds to whole seconds. Faster or unmeasured files use source
+size alone. New files follow the normal path and byte limits until the next
+refresh. Updating the snapshot triggers full CI on both platforms.
 
 ## Before you open a PR
 

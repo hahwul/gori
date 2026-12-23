@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -83,13 +84,50 @@ def report(profiles, output):
                          len(elapsed), f"{sum(elapsed):.9f}" if elapsed else ""))
 
 
+def weights(profiles, windows, output):
+    # Each input is a file inventory from one run. Use the latest Linux
+    # graph for membership, and historical durations only for scheduling.
+    samples = defaultdict(list)
+    latest = {}
+    for path in profiles:
+        with path.open(encoding="utf-8", newline="") as stream:
+            latest = {r["file"]: r for r in csv.DictReader(stream, delimiter="\t")}
+        for name, row in latest.items():
+            if row["seconds"]:
+                samples[name].append(float(row["seconds"]))
+    # windows_specs.sh runs up to four files at once on each runner.
+    if windows:
+        with windows.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream, delimiter="\t"):
+                if row["seconds"]:
+                    samples[row["file"]].append(float(row["seconds"]) / 4)
+
+    output.writerow(("file", "light_tui", "seconds"))
+    for name, row in sorted(latest.items()):
+        light = name.startswith("spec/tui/") and row["full_app"] == "0"
+        duration = median(samples[name]) if samples[name] else 0
+        # Short examples are noisy. Let source size account for those.
+        seconds = int(duration + 0.5) if duration >= 2 else 0
+        if light or seconds:
+            output.writerow((name, int(light), seconds))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--junit", type=Path, help="extract one XML file or batch directory as a timing TSV")
-    parser.add_argument("profiles", nargs="*", type=Path, help="timing TSVs to join to the inventory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--junit", type=Path, help="extract one XML file or batch directory as a timing TSV")
+    mode.add_argument("--weights", action="store_true", help="refresh shard weights from Linux inventories, newest last")
+    parser.add_argument("--windows", type=Path, help="optional Windows inventory for --weights")
+    parser.add_argument("profiles", nargs="*", type=Path, help="timing TSVs or, with --weights, file inventories")
     args = parser.parse_args()
+    if args.windows and not args.weights:
+        parser.error("--windows requires --weights")
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     if args.junit:
         timings(args.junit, writer)
+    elif args.weights:
+        if not args.profiles:
+            parser.error("--weights needs at least one Linux inventory")
+        weights(args.profiles, args.windows, writer)
     else:
         report(args.profiles, writer)

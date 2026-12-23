@@ -523,3 +523,48 @@ chmod +x "$8"
 EOF_DEBUG
 GC_FREE_SPACE_DIVISOR=6 scripts/run_specs.sh debug "$PWD/spec/demo/nested/c d_spec.cr:12"
 [[ -e debug-ran && $(cat debug-imports) == 'require "./spec/demo/nested/c d_spec.cr"' ]]
+
+# Build hints from the newest dependency graph and the median of successive
+# runs. Windows runs four files concurrently. A stale path must disappear.
+mkdir -p measured/{scripts,spec/tui}
+cp scripts/{spec_shard.sh,spec_profile.py} measured/scripts/
+cd measured
+printf 'file\tfull_app\tseconds\n' > old.tsv
+printf 'spec/tui/z light_spec.cr\t1\t100\nspec/removed_spec.cr\t1\t90\n' >> old.tsv
+printf 'file\tfull_app\tseconds\n' > latest.tsv
+printf 'spec/tui/z light_spec.cr\t0\t2\nspec/tui/y_spec.cr\t0\t\nspec/tui/000_spec.cr\t1\t0.2\n' >> latest.tsv
+printf 'file\tfull_app\tseconds\nspec/tui/z light_spec.cr\t0\t12\n' > win.tsv
+python3 scripts/spec_profile.py --weights old.tsv latest.tsv --windows win.tsv > scripts/spec_weights.tsv
+diff -u <(printf 'file\tlight_tui\tseconds\nspec/tui/y_spec.cr\t1\t0\nspec/tui/z light_spec.cr\t1\t3\n') scripts/spec_weights.tsv
+
+# Two large neighbours cannot share a 2 MiB TUI batch. Shift the cuts
+# without changing require order, dropping files or violating either cap.
+for i in {000..255}; do : > "spec/tui/${i}_spec.cr"; done
+touch 'spec/tui/z light_spec.cr' spec/tui/y_spec.cr
+for i in 032 096; do
+  dd if=/dev/zero of="spec/tui/${i}_spec.cr" bs=1048576 count=0 seek=1 2>/dev/null
+  echo extra >> "spec/tui/${i}_spec.cr"
+done
+scripts/spec_shard.sh --batches spec > measured-plan
+diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 measured-plan | sort)
+awk -F '\t' '
+  { if (++n[$1] > 128 || $2 < previous[$1]) exit 1; previous[$1] = $2 }
+  /\/(032|096)_spec.cr/ { if (++big[$1] > 1) exit 1 }
+  END { if (n[0] != 128 || n[1] != 128 || n[2] != 2) exit 1 }
+' measured-plan
+diff -u <(printf '%s\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr') <(tail -2 measured-plan | cut -f2)
+for i in 0 1 2; do
+  scripts/spec_shard.sh --plan "$i" 3 > "measured-$i"
+  groups < "measured-$i"
+done > measured-groups
+diff -u <(groups < measured-plan | sort) <(sort measured-groups)
+
+# A runtime estimate can send even the smallest batch to the first runner,
+# but must never change the source budget or the local compiler inputs.
+printf 'spec/tui/z light_spec.cr\t1\t120\n' > scripts/spec_weights.tsv
+printf 'spec/tui/y_spec.cr\t1\t0\nspec/missing_spec.cr\t0\t999\n' >> scripts/spec_weights.tsv
+diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
+diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
+# A light subset must not force an additional build for a small selection.
+diff -u <(printf '0\t%s\n' spec/tui/{000,y}_spec.cr) \
+  <(scripts/spec_shard.sh --batches spec/tui/{000,y}_spec.cr)

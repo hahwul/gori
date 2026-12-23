@@ -14,6 +14,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - scripts/spec_compiler/**
       - scripts/spec_batches.sh
@@ -398,7 +399,7 @@ jobs:
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2 time
       - uses: actions/cache/restore@v4
         with:
           path: bin/spec-compiler

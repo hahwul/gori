@@ -14,6 +14,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
@@ -32,6 +33,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml

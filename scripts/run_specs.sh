@@ -20,6 +20,15 @@ spec_compiler() {
   fi
 }
 
+# Full Linux CI records compilation separately from the examples. GNU
+# time reports the maximum RSS of an individual process in the build.
+exec_compiler() {
+  if [[ $mode == ci && -n ${GORI_SPEC_TIMINGS_DIR:-} && $OSTYPE == linux* && -x /usr/bin/time ]]; then
+    exec /usr/bin/time -f "Spec compiler: %e s, peak RSS %M KiB" "$@"
+  fi
+  exec "$@"
+}
+
 # Keep the compiler flags and GC policy identical on cache misses and CI.
 # Set GC and allocator options only on the compiler process.
 compile_specs() (
@@ -40,7 +49,7 @@ compile_specs() (
     CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
     CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
     export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
-    exec "$driver" "$output"
+    exec_compiler "$driver" "$output"
   fi
   if (( count > 128 )); then divisor=16; fi
   export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
@@ -48,7 +57,7 @@ compile_specs() (
   if [[ $mode == windows ]]; then
     exec crystal build "$tmp/main.cr" -o "$output" --static "${flags[@]}"
   fi
-  exec crystal build "${flags[@]}" --stdin-filename spec -o "$output"
+  exec_compiler crystal build "${flags[@]}" --stdin-filename spec -o "$output"
 )
 
 line=
