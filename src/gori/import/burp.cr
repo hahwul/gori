@@ -192,13 +192,17 @@ module Gori
       private def self.close_at(src : String, name : String, from : Int32) : Int32?
         needle = "</#{name}>"
         pos = from
-        while close = src.byte_index(needle, pos)
+        close = src.byte_index(needle, pos)
+        while close
           # Bounded by the candidate close, so an export without CDATA never scans to EOF per item.
           cdata = AsciiBytes.index(src.to_slice[0, close], CDATA_OPEN, pos)
           return close unless cdata
           cdata_end = src.byte_index("]]>", cdata + CDATA_OPEN.size)
           return nil unless cdata_end
           pos = cdata_end + 3
+          # Only a section that swallowed the candidate needs another search: repeating it for
+          # every section read the whole element again, and 64 KB of empty ones took 5 s.
+          close = src.byte_index(needle, pos) if pos > close
         end
         nil
       end
