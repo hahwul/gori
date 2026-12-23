@@ -232,20 +232,25 @@ module Gori::Proxy::Codec::Http1
                              deadline : Time::Span, settled : Bool, lf_terminator : Bool) : Nil
     head_started = nil.as(Time::Instant?)
     idle = sock.try(&.read_timeout)
+    # Whether a byte other than CR/LF has arrived (`scan_head_end`). Carried across reads: a peer
+    # that sends nothing but blank lines must not have them all read again for each new one.
+    content = false
     while buf.bytesize < max_bytes
+      before = buf.bytesize
       if sock && (hs = head_started)
         arm_remaining(sock, deadline - (Time.instant - hs), idle)
       end
       if chunk = io.peek
         break if chunk.empty? # EOF
-        taken = consume_peeked(io, buf, chunk, max_bytes, settled, lf_terminator)
+        taken = consume_peeked(io, buf, chunk, max_bytes, settled, lf_terminator, content)
       else
-        taken = consume_byte(io, buf, settled, lf_terminator)
+        taken = consume_byte(io, buf, settled, lf_terminator, content)
         break if taken.nil? # EOF
       end
       head_started ||= Time.instant if sock # start the head clock at the first received byte
       stop, settled = taken
       break if stop
+      content ||= !first_verdict_byte(buf.to_slice[before..]).nil? if lf_terminator
     end
   end
 
@@ -277,7 +282,8 @@ module Gori::Proxy::Codec::Http1
   # old loop did not. Nothing in gori turns it off, and leftovers stay readable through the
   # same wrapper either way, but the contract above now leans on that.
   private def self.consume_peeked(io : IO, buf : IO::Memory, chunk : Bytes, max_bytes : Int32,
-                                  settled : Bool = true, lf_terminator : Bool = false) : {Bool, Bool}
+                                  settled : Bool = true, lf_terminator : Bool = false,
+                                  content : Bool = false) : {Bool, Bool}
     avail = Math.min(chunk.size, max_bytes - buf.bytesize)
     chunk = chunk[0, avail]
     stop = false
@@ -299,7 +305,7 @@ module Gori::Proxy::Codec::Http1
     # terminator won whenever it came first: a head of nothing but blank lines ("\r\n\r\n")
     # COMPLETES on its fourth byte, so the octet after it — the one the verdict scan above
     # reaches — was never read, let alone judged. `head_end <= take` keeps that order.
-    if (head_end = scan_head_end(buf.to_slice, chunk, lf_terminator)) && head_end <= take
+    if (head_end = scan_head_end(buf.to_slice, chunk, lf_terminator, content)) && head_end <= take
       head_end = strict_reading_end(buf.to_slice, chunk, head_end) if lf_terminator
       take = head_end
       stop = true
@@ -313,7 +319,7 @@ module Gori::Proxy::Codec::Http1
   # a whole buffer, so the two paths answer identically. nil is EOF. `PrefixIO` and the spec
   # doubles are the IOs that land here.
   private def self.consume_byte(io : IO, buf : IO::Memory, settled : Bool = true,
-                                lf_terminator : Bool = false) : {Bool, Bool}?
+                                lf_terminator : Bool = false, content : Bool = false) : {Bool, Bool}?
     byte = io.read_byte
     return nil if byte.nil?
     buf.write_byte(byte)
@@ -325,7 +331,7 @@ module Gori::Proxy::Codec::Http1
         return {true, settled} unless looks_like_http_request?(buf.to_slice)
       end
     end
-    {head_complete?(buf, byte, lf_terminator), settled}
+    {head_complete?(buf, byte, lf_terminator, content), settled}
   end
 
   # Index in `chunk` of the first byte that is neither CR nor LF — the octet
@@ -348,18 +354,19 @@ module Gori::Proxy::Codec::Http1
   # `lf_terminator` (responses only) also takes a blank line made with a bare LF: an LF whose
   # line is empty, i.e. preceded by LF or by CR-after-LF — `\n\n`, `\r\n\n` or `\n\r\n`.
   # The EARLIEST blank line of any of the four shapes wins, as it does for a lenient recipient.
-  # Such a blank line ends a head only once a start-line has arrived (`has_content?`): a stray
+  # Such a blank line ends a head only once a start-line has arrived: `content` says whether
+  # `taken` holds a byte that is not CR/LF, and `first` is where `chunk` has its own. A stray
   # `\n\n` in front of the next response on a reused socket is not a head, and reading on is
   # what the CRLF-only reader did there. CRLFCRLF keeps its old meaning in both modes.
-  private def self.scan_head_end(taken : Bytes, chunk : Bytes, lf_terminator : Bool = false) : Int32?
+  private def self.scan_head_end(taken : Bytes, chunk : Bytes, lf_terminator : Bool = false,
+                                 content : Bool = false) : Int32?
     pos = 0
+    first = lf_terminator && !content ? first_verdict_byte(chunk) || chunk.size : -1
     while rel = chunk.index(0x0a_u8, pos)
-      prev = head_byte(taken, chunk, rel - 1)
-      if prev == 0x0d_u8 && head_byte(taken, chunk, rel - 2) == 0x0a_u8 &&
+      if head_byte(taken, chunk, rel - 1) == 0x0d_u8 && head_byte(taken, chunk, rel - 2) == 0x0a_u8 &&
          head_byte(taken, chunk, rel - 3) == 0x0d_u8
         return rel + 1
-      elsif lf_terminator && (prev == 0x0a_u8 || (prev == 0x0d_u8 && head_byte(taken, chunk, rel - 2) == 0x0a_u8)) &&
-            has_content?(taken, chunk, rel)
+      elsif lf_terminator && first < rel && empty_line?(taken, chunk, rel)
         return rel + 1
       end
       pos = rel + 1
@@ -367,17 +374,10 @@ module Gori::Proxy::Codec::Http1
     nil
   end
 
-  # Whether anything but CR/LF precedes `chunk` index `rel` — i.e. a start-line has begun. The
-  # first byte of a head is almost always it, so this answers on its first test.
-  private def self.has_content?(taken : Bytes, chunk : Bytes, rel : Int32) : Bool
-    taken.each { |b| return true unless b == 0x0a_u8 || b == 0x0d_u8 }
-    i = 0
-    while i < rel
-      b = chunk.unsafe_fetch(i)
-      return true unless b == 0x0a_u8 || b == 0x0d_u8
-      i += 1
-    end
-    false
+  # Whether the line the LF at `chunk` index `lf` ends is empty, however the line before it ended.
+  private def self.empty_line?(taken : Bytes, chunk : Bytes, lf : Int32) : Bool
+    prev = head_byte(taken, chunk, lf - 1)
+    prev == 0x0a_u8 || (prev == 0x0d_u8 && head_byte(taken, chunk, lf - 2) == 0x0a_u8)
   end
 
   # Where a RESPONSE head ends when its earliest blank line is a bare-LF one (`head_end`) but a
@@ -466,9 +466,11 @@ module Gori::Proxy::Codec::Http1
   # Did the byte just written to `buf` complete the head? CRLFCRLF ends in LF, so only a
   # just-written LF can complete the terminator — which is what makes the 4-byte tail compare
   # skippable on every other byte. One home for the test both read loops run per byte.
-  private def self.head_complete?(buf : IO::Memory, byte : UInt8, lf_terminator : Bool = false) : Bool
+  # `content` is `scan_head_end`'s: without it a bare-LF blank line ends nothing.
+  private def self.head_complete?(buf : IO::Memory, byte : UInt8, lf_terminator : Bool = false,
+                                  content : Bool = false) : Bool
     return false unless byte == 0x0a_u8
-    return lf_terminated_head?(buf.to_slice) || ends_with_crlf_crlf?(buf) if lf_terminator
+    return true if lf_terminator && content && bare_lf_blank_line?(buf.to_slice)
     buf.bytesize >= 4 && ends_with_crlf_crlf?(buf)
   end
 
@@ -492,14 +494,15 @@ module Gori::Proxy::Codec::Http1
   # it off the lenient view, so a misframe stays bounded to this one response instead of
   # becoming the NEXT request's — and Probe's `bare_lf_response` rule flags the flow.
   def self.lf_terminated_head?(raw : Bytes) : Bool
+    return false unless bare_lf_blank_line?(raw)
+    # Nothing but blank lines is not a head (see `scan_head_end`).
+    !first_verdict_byte(raw).nil?
+  end
+
+  # Whether `raw` ends in one of `lf_terminated_head?`'s three blank lines, whatever precedes it.
+  private def self.bare_lf_blank_line?(raw : Bytes) : Bool
     n = raw.size
     return false if n < 2 || raw.unsafe_fetch(n - 1) != 0x0a_u8
-    # Nothing but blank lines is not a head (see `scan_head_end`).
-    i = 0
-    while i < n - 2 && (raw.unsafe_fetch(i) == 0x0a_u8 || raw.unsafe_fetch(i) == 0x0d_u8)
-      i += 1
-    end
-    return false if i >= n - 2
     prev = raw.unsafe_fetch(n - 2)
     return true if prev == 0x0a_u8 # "\n\n", and the "\r\n\n" that ends in it
     # "\n\r\n" — but not "\r\n\r\n", which is the ordinary CRLF terminator.
@@ -865,7 +868,7 @@ module Gori::Proxy::Codec::Http1
   def self.response_lines(raw : Bytes) : ResponseLines
     if lf_terminated_head?(raw)
       # Blank lines in front of the status line are skipped, as the reader skipped them before
-      # it would let a bare-LF blank line end the head (`has_content?`) — so both agree on which
+      # it would let a bare-LF blank line end the head (`scan_head_end`) — so both agree on which
       # line is the status line.
       first = 0
       while first < raw.size && (raw.unsafe_fetch(first) == 0x0a_u8 || raw.unsafe_fetch(first) == 0x0d_u8)
@@ -1365,14 +1368,27 @@ module Gori::Proxy::Codec::Http1
     view = [] of String
     pos = lenient_after_start_line(raw)
     folds_into = -1 # index in `view` an obs-fold continuation would extend, or -1
+    # The value being extended, built once: a head of nothing but folds would otherwise copy the
+    # whole value again for every line.
+    folded = nil.as(String::Builder?)
     while pos < raw.size
       stop = lenient_line_end(raw, pos)
       break if stop == pos # empty line → end of headers
       line = raw[pos, stop - pos]
       first = line.unsafe_fetch(0)
       if first == 0x20_u8 || first == 0x09_u8 # obs-fold: continues the previous field-value
-        view[folds_into] = "#{view[folds_into]} #{String.new(line).strip}" if folds_into >= 0
-      elsif (kv = lenient_header(line)) && FRAMING_NAMES.includes?(kv[0])
+        if folds_into >= 0
+          folded ||= String::Builder.new.tap(&.<<(view[folds_into]))
+          folded << ' ' << String.new(line).strip
+        end
+        pos = lenient_next_line(raw, stop)
+        next
+      end
+      if folded
+        view[folds_into] = folded.to_s
+        folded = nil
+      end
+      if (kv = lenient_header(line)) && FRAMING_NAMES.includes?(kv[0])
         view << "#{kv[0]}:#{kv[1]}"
         folds_into = view.size - 1
       else
@@ -1380,11 +1396,12 @@ module Gori::Proxy::Codec::Http1
       end
       pos = lenient_next_line(raw, stop)
     end
+    view[folds_into] = folded.to_s if folded
     view
   end
 
   # Where the header lines start for a lenient recipient: past any blank lines in front of the
-  # start-line (the response reader skips the same ones, see `has_content?`) and the start-line.
+  # start-line (the response reader skips the same ones, see `scan_head_end`) and the start-line.
   private def self.lenient_after_start_line(raw : Bytes) : Int32
     first = 0
     while first < raw.size && (raw.unsafe_fetch(first) == 0x0a_u8 || raw.unsafe_fetch(first) == 0x0d_u8)

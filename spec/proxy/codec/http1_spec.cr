@@ -708,6 +708,45 @@ describe Gori::Proxy::Codec::Http1 do
       req.headers.size.should eq(0)
       Http1.obfuscated_header?(req.raw_head).should be_true
     end
+
+    # One thread serves every connection, so a scan that reads its input again for each line
+    # lets one origin stop the whole proxy. 256 KiB took 6 s through a release build.
+    it "reads a head of nothing but blank lines in one pass" do
+      raw = Bytes.new(Http1::MAX_HEAD_BYTES, 0x0a_u8)
+      ios = [IO::Memory.new(raw), WindowedIO.new(raw, 1), NoPeekIO.new(raw)] of IO
+      ios.each do |io|
+        started = Time.instant
+        Http1.read_response_head_result(io).state.too_large?.should be_true
+        (Time.instant - started).should be < 2.seconds
+      end
+    end
+
+    it "still ends a head at its own blank line behind many blank ones" do
+      blank = "\n" * 100_000
+      raw = "#{blank}HTTP/1.1 200 OK\n#{"a: b\n" * 20_000}\n"
+      ios = [IO::Memory.new(raw + "body"), WindowedIO.new((raw + "body").to_slice, 1), NoPeekIO.new((raw + "body").to_slice)] of IO
+      ios.each do |io|
+        started = Time.instant
+        Http1.read_response_head_result(io).head?.not_nil!.size.should eq(raw.bytesize)
+        (Time.instant - started).should be < 2.seconds
+      end
+    end
+  end
+
+  describe ".framing_ambiguous?" do
+    it "joins the folds of a framing header in one pass" do
+      raw = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n#{" 1\r\n" * 60_000}\r\n".to_slice
+      started = Time.instant
+      Http1.framing_ambiguous?(raw, Http1.parse_response_head(raw).headers).should be_true
+      (Time.instant - started).should be < 2.seconds
+    end
+
+    it "reads each folded framing header as its own field" do
+      raw = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n 2\r\nX: y\r\n z\r\nContent-Length: 3\r\n\r\n".to_slice
+      Http1.framing_ambiguous?(raw, Http1.parse_response_head(raw).headers).should be_true
+      plain = "HTTP/1.1 200 OK\r\nX: y\r\n z\r\nContent-Length: 3\r\n\r\n".to_slice
+      Http1.framing_ambiguous?(plain, Http1.parse_response_head(plain).headers).should be_false
+    end
   end
 
   describe ".looks_like_http_request?" do
