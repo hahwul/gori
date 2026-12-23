@@ -340,6 +340,7 @@ jobs:
         with:
           path: bin/spec-compiler
           key: ${{ steps.toolchain.outputs.key }}
+          lookup-only: true
       - uses: crystal-lang/install-crystal@v1
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
@@ -350,8 +351,31 @@ jobs:
           scripts/spec_compiler/build.sh
           scripts/spec_compiler/verify.sh
 
+  # Noble needs a private OpenSSL. A cache from ubuntu-latest can contain
+  # only the QUIC libraries, forcing every shard to rebuild OpenSSL. Prepare
+  # the matching libraries once, in parallel with the compiler.
+  spec-libraries:
+    needs: test-scope
+    if: ${{ needs.test-scope.outputs.mode == 'full' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.libraries.outputs.key }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: libraries
+        run: echo "key=quic-deps-noble-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: .quic-deps
+          key: ${{ steps.libraries.outputs.key }}
+          lookup-only: true
+      - name: Prepare HTTP/3 libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-http3-setup.sh
+
   tests:
-    needs: [test-scope, spec-compiler]
+    needs: [test-scope, spec-compiler, spec-libraries]
     if: ${{ needs.test-scope.outputs.mode == 'full' }}
     # Each runner builds only its share. Keep executions sequential within
     # a runner because some specs bind the same loopback port.
@@ -383,11 +407,11 @@ jobs:
           key: ${{ needs.spec-compiler.outputs.key }}
       - name: Ensure spec compiler is available even after cache eviction
         run: scripts/spec_compiler/build.sh
-      - name: Cache QUIC libraries
-        uses: actions/cache@v4
+      - name: Restore QUIC libraries
+        uses: actions/cache/restore@v4
         with:
           path: .quic-deps
-          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
+          key: ${{ needs.spec-libraries.outputs.key }}
       - name: Set up HTTP/3 libraries
         run: scripts/ci-http3-setup.sh
       - name: Install dependencies
