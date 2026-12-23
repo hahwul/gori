@@ -7804,7 +7804,7 @@ six of the nine default tabs took three keys to reach a pane: `5 ↵ ↵`.
 - **A saved Repeater session opens on REQUEST**, as one sent from History does. TARGET stays the
   start of a `^N` session only, whose URL is a placeholder.
 
-### 2026-12-24 — An archive's description is data, not the operator's guidance
+### 2026-12-24 — An archive's description is data, not the operator's guidance (#2352)
 
 Refines: 2026-11-17 (#1911). A project description reaches an agent as guidance from whoever set
 the project up, and an imported archive's was written by whoever packed it. Import keeps the text
@@ -7812,7 +7812,7 @@ for the operator and stores its digest beside it (`Project::IMPORTED_DESCRIPTION
 two match, the handshake and `description_note` call it data from an archive. A digest rather than
 a flag, so a write from any surface, or from an older gori, ends the mark with nothing to clear.
 
-### 2026-12-24 — A captured chain runs once the operator has opened it
+### 2026-12-24 — A captured chain runs once the operator has opened it (#2352)
 
 Refines: 2026-12-23 (captured bytes keep their provenance). A capture's `§` is inert until the
 operator marks something in that tab, and then every `§` in the buffer is live, a page's own
