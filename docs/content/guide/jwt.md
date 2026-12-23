@@ -26,6 +26,8 @@ A session has two views, toggled with `Ctrl-T`. The top card of each lens carrie
 
 `Space` → **Load decoded claims** loads the token currently decoded on the Decode side into the Encode editors, ready to edit a claim and re-sign. Copy any result with `y`.
 
+An HMAC secret that **KEY** shows as `VERIFIED`, typed or found with a wordlist, fills the SECRET card when you go to Encode. gori never replaces a SECRET you typed. It clears one it filled in when you move on to a token that a different key signed. With SECRET empty, OUTPUT warns that the token is signed with an empty key.
+
 > A decode tells you what a token claims, not whether it is trusted. Until KEY holds a key, nothing has checked the signature.
 
 ## Check the Signature

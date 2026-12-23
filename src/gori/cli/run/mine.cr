@@ -107,6 +107,7 @@ module Gori
         # A capture's SNI (when it is not just the host) is a default: an explicit --sni wins, and
         # it goes with the capture's origin, never onto a `--target` (as `run fuzz --flow` has it).
         sni ||= src_sni unless target_override
+        warn_target_path("gori run mine", target_override, text)
         # A blank request dialled empty connections and waited out each server's timeout; MCP
         # `mine_start` refuses a blank template the same way.
         abort "gori run mine: the request must not be empty" if text.strip.empty?

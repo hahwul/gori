@@ -198,6 +198,8 @@ module Gori
         rescue ex : Repeater::PlanError
           repeater_plan_abort("gori run repeater h2", ex)
         end
+        # Not compared with `:path`: the fields are a list, and any of them may be repeated.
+        warn_target_path("gori run repeater h2", target, nil)
         abort_if_out_of_scope!(outbound, plan, "gori run repeater h2", format)
         abort_if_blocked!(plan, "gori run repeater h2", format)
         result = plan.send
@@ -1062,6 +1064,7 @@ module Gori
           if unterminated_head?(req_content.to_slice, ws_http_only: ws_http_only, http2: http2 || http3)
             STDERR.puts "gori run repeater create: #{unterminated_head_note}"
           end
+          warn_target_path("gori run repeater create", target, req_content)
           if format == :json
             puts repeater_created_json(store, id, is_ws, ws_messages.size, rewrote_request_line)
           else
@@ -1175,6 +1178,7 @@ module Gori
         if unterminated_head?(request, ws_http_only: existing.ws_http_only?, http2: http2 || http3)
           STDERR.puts "#{cmd}: #{unterminated_head_note}"
         end
+        warn_target_path(cmd, f.target, String.new(request))
         unless format == :json
           puts "Repeater session ##{id} updated."
           return
@@ -2075,6 +2079,7 @@ module Gori
         # also the surface that has to say when the mint never happened: the origin answers 401
         # to a header carrying the reference itself, and that reads as a session that was sent
         # and rejected. See `Run.unbound_overlay_note`.
+        report_unresolved_bind("gori run repeater send", plan)
         report_unbound_slot_overlay("gori run repeater send")
         exit 1 unless result.ok?
       end
@@ -3377,6 +3382,7 @@ module Gori
                  abort("gori run repeater: flow ##{id}'s request has no request line method to replace " \
                        "(#{request_line_preview(wire)})")
         end
+        warn_target_path("gori run repeater", target_override, String.new(wire))
         outbound = project_outbound(project, allow_unscoped)
         use_http2, use_http3 = transport(protocol, built.http2, built.http3)
         plan = begin
@@ -3448,6 +3454,7 @@ module Gori
         end
         # `--slot NAME` on a single-flow replay: the same drain the session-send path takes,
         # because it is the same overlay seam and a notice fixed on one of the two would drift.
+        report_unresolved_bind("gori run repeater", plan)
         report_unbound_slot_overlay("gori run repeater")
         exit 1 unless result.ok?
       end
@@ -3460,9 +3467,8 @@ module Gori
         applied = with_store(project) do |store|
           Repeater::RequestRules.apply(plan, Gori::Rules.load(store))
         end
-        if id = applied[0].skipped_stub_rule
-          STDERR.puts "gori run: note: --apply-rules does not run short_circuit #{applied[0].skipped_stub_ref || "rule ##{id}"}; the live proxy " \
-                      "would answer this request from it, and this send goes upstream"
+        applied[0].skipped_rules.each do |s|
+          listing_notice("gori run: note: --apply-rules did not apply #{CLI::Output.term_line(s.rule)} — #{CLI::Output.term_line(s.reason)}")
         end
         applied
       end

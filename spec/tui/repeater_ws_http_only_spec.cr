@@ -73,6 +73,34 @@ describe "RepeaterView WebSocket transport override" do
     view.request_text.should contain("Upgrade: websocket")
   end
 
+  it "does not carry a transcript's position onto the HTTP answer, and keeps it from h1 to h2" do
+    view = ws_view
+    paint = -> { view.render(Screen.new(MemoryBackend.new(120, 36)), Rect.new(0, 0, 120, 36)) }
+    msgs = (1..200).map { |i| Gori::Repeater::WsEngine::Message.new("in", 1, "m#{i}".to_slice) }
+    view.apply_ws(Gori::Repeater::WsEngine::Result.new(
+      "HTTP/1.1 101 Switching Protocols\r\n\r\n".to_slice, msgs, 5_i64, upgraded: true))
+    view.focus_pane(:response)
+    paint.call
+    view.resp_buffer_edge(1)
+    paint.call
+    view.@scroll.should be > 0
+
+    answer = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, (1..200).join('\n').to_slice, nil, 1_i64)
+    view.cycle_ws_transport
+    view.apply(answer)
+    paint.call
+    view.@scroll.should eq(0)
+
+    view.goto_response_line(150)
+    paint.call
+    at = view.@scroll
+    at.should be > 0
+    view.cycle_ws_transport
+    view.apply(answer)
+    paint.call
+    view.@scroll.should eq(at)
+  end
+
   it "leaves an ordinary HTTP tab on the plain two-state toggle" do
     view = RepeaterView.new
     view.restore("https://h.test", "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n", false, false)

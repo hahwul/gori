@@ -195,7 +195,8 @@ module Gori
           repeater_response_saved && !chain.try(&.steps.any?(&.error.nil?)) ? repeater_id : nil) : nil
         body_cap = Serialize::MAX_TEXT if body_auto && body_more.nil?
         Result.new(send_result_json(final, recorded_flow_id, repeater_id,
-          include_sensitive_headers, sc, built, wire, plan.http_version, body_cap, body_omit, applied_rules, plan.h2_fields,
+          include_sensitive_headers, sc, built, wire, plan.http_version, body_cap, body_omit,
+          bool_arg(h, "apply_rules", false) ? applied_rules : nil, plan.h2_fields,
           request_line_rewritten, plan.websocket?, unbound_overlay,
           # h1 ONLY, and asked of `h1_wire` rather than of `wire`. A blank-line head
           # terminator is an HTTP/1.1 wire fact: `wire` on h2 is the HPACK dump, which has no
@@ -214,8 +215,8 @@ module Gori
             %(ref_kind:"repeater" ref_id:#{repeater_id})
           elsif recorded_flow_id && flow_response_saved
             %(ref_kind:"flow" ref_id:#{recorded_flow_id})
-          end, skipped_stub: {plan.skipped_stub_rule, plan.skipped_stub_ref}, redirects: chain,
-          transformed: plan.transformed),
+          end, redirects: chain,
+          transformed: plan.transformed, rule_report: plan),
           is_error: !final.ok?, event_flow_id: recorded_flow_id, event_note: send_event_note(built, result))
       rescue ex : Gori::Error
         # Bad input (missing/invalid url, illegal header, …) — return a clean
@@ -1165,28 +1166,48 @@ module Gori
         "#{origin} → #{outcome}"
       end
 
-      # `apply_rules` runs the rewrite rules, not a short-circuit one: the proxy would have
-      # answered this request from the rule, and this send went upstream instead.
-      private def emit_skipped_stub_rule(j : JSON::Builder, stub : {Int64?, String?}) : Nil
-        rule_id, ref = stub
-        return unless rule_id
-        j.field "skipped_rules" do
-          j.array do
-            j.object do
-              j.field "rule_id", rule_id
-              j.field "rule", ref if ref
-              j.field "reason", "short_circuit: the live proxy would answer this request from the rule " \
-                                "without dialing; a direct send does not short-circuit, so it went upstream"
+      # What the project's rules did around this send: the rewrite rules `apply_rules` could not
+      # apply, the extract rules that bound or missed on the answer, and the `$BIND` references
+      # that went out as text. Each has an event row or none at all, and nothing in the response
+      # points there, so a 401 for a missing session read like the target's own.
+      private def emit_rule_report(j : JSON::Builder, plan : Repeater::Plan) : Nil
+        unless plan.skipped_rules.empty?
+          j.field "skipped_rules" do
+            j.array do
+              plan.skipped_rules.each do |s|
+                j.object do
+                  j.field "rule_id", s.rule_id
+                  j.field "rule", Serialize.text(s.rule)
+                  j.field "reason", Serialize.text(s.reason)
+                end
+              end
             end
           end
         end
+        unless plan.extracted.empty?
+          held = Env.binding_values
+          j.field "extracted" do
+            j.array do
+              plan.extracted.each do |name, why|
+                j.object do
+                  j.field "name", name
+                  # Whether the next send has a value, which a miss does not take away.
+                  kept = !why.nil? && held.has_key?(name)
+                  j.field "bound", why.nil? || kept
+                  j.field "reason", "#{Serialize.text(why)}#{"; the earlier value is kept" if kept}" if why
+                end
+              end
+            end
+          end
+        end
+        j.field "sent_as_text", plan.unresolved_bind unless plan.unresolved_bind.empty?
       end
 
       private def send_result_json(result : Repeater::Result, recorded_flow_id : Int64?,
                                    repeater_id : Int64?, include_sensitive_headers : Bool,
                                    sc : ScopeCheck, built : RequestBuilder::Built, wire : Bytes,
                                    http_version : String?, body_cap : Int32, body_omit : Bool,
-                                   applied_rules : Bool = false,
+                                   applied_rules : Bool? = nil,
                                    h2_fields : Array({String, String})? = nil,
                                    request_line_rewritten : Bool = false,
                                    websocket_handshake : Bool = false,
@@ -1194,9 +1215,10 @@ module Gori
                                    head_unterminated : Bool = false,
                                    tls_preset : String? = nil, body_more : String? = nil,
                                    via : String? = nil, kept_repeater : {Int64, String}? = nil,
-                                   freeze_ref : String? = nil, skipped_stub : {Int64?, String?} = {nil, nil},
+                                   freeze_ref : String? = nil,
                                    redirects : Repeater::Redirect::Chain? = nil,
-                                   transformed : Array(String)? = nil) : String
+                                   transformed : Array(String)? = nil,
+                                   rule_report : Repeater::Plan? = nil) : String
         JSON.build do |j|
           j.object do
             emit_scope(j, sc, slot: h2_fields.nil?)
@@ -1222,8 +1244,9 @@ module Gori
             # mentioned it. gori still SENT it — see `CLI::Run.unterminated_head_note`.
             emit_head_unterminated(j, head_unterminated)
             emit_placeholder_warning(j, wire)
-            j.field "match_replace_applied", true if applied_rules
-            emit_skipped_stub_rule(j, skipped_stub)
+            # `false` only when `apply_rules` was asked for: the rules ran and changed nothing.
+            j.field "match_replace_applied", applied_rules unless applied_rules.nil?
+            rule_report.try { |p| emit_rule_report(j, p) }
             # `write_back_repeater_response` keeps the tab's old answer when this send's bytes
             # differ from its row, and said nothing — so the next `freeze_evidence` on the tab
             # froze a response this send never got, under a request it never sent.

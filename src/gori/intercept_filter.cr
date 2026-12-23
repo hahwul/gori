@@ -215,7 +215,7 @@ module Gori
     RESPONSE_FIELDS = %w[status]
 
     def self.response_fields(source : String) : Array(String)
-      QL.fields_used(source).map(&.name).uniq!.select! { |n| RESPONSE_FIELDS.includes?(n) }
+      QL.fields_used(source).map(&.name).uniq!.select! { |n| RESPONSE_FIELDS.includes?(QL.canonical_field(n)) }
     end
 
     # The refusal a condition naming one of those fields earns, or nil. ONE sentence, here rather
@@ -604,7 +604,7 @@ module Gori
     # highlighter's predicate (`InterceptView::GATE_KNOWN`), shaped like `QL.known_field?` so the
     # two bars ask their backends the same question.
     def self.known_field?(name : String, regex : Bool = false) : Bool
-      return false unless FIELDS.includes?(name)
+      return false unless FIELDS.includes?(QL.canonical_field(name))
       !regex || REGEX_FIELDS.includes?(field_symbol(name))
     end
 
@@ -672,7 +672,7 @@ module Gori
     # Map a field name to its Term symbol. An unknown field is treated as free text
     # over the WHOLE token (mirrors QL's "unknown field → free text" fallback).
     private def self.field_symbol(field : String) : Symbol
-      case field
+      case QL.canonical_field(field) # `resp.status` is `status` here as it is in QL
       when "host"   then :host
       when "path"   then :path
       when "url"    then :url

@@ -102,6 +102,52 @@ describe "Gori::Tui::RepeaterView — an event stream while it is open" do
     resp_lines(view).should contain("    final")
   end
 
+  it "opens a stream at its top, and keeps the reader's place once the result lands" do
+    view, live = live_view
+    view.apply(Gori::Repeater::Result.new(TEXT_HEAD, (1..200).join('\n').to_slice, nil, 1000_i64))
+    view.goto_response_line(150)
+    view.@scroll.should be > 0
+    view.live_begin(live)
+    view.@scroll.should be > 0 # still the last answer on screen
+    events = (1..80).join { |i| "data: e#{i}\n\n" }
+    live.open(SSE_HEAD)
+    live.append(events.to_slice)
+    view.live_tick.should be_true
+    view.@scroll.should eq(0)
+    view.goto_response_line(60)
+    at = view.@scroll
+    at.should be > 0
+    view.apply(Gori::Repeater::Result.new(SSE_HEAD, events.to_slice, nil, 1000_i64))
+    view.@scroll.should eq(at)
+  end
+
+  # A group send hands `apply` its answer with no live sink, so the ticks counted are the last
+  # stream's.
+  it "opens a stream at its top when a group send brought it" do
+    view, live = live_view
+    events = (1..200).join { |i| "data: e#{i}\n\n" }
+    live.open(SSE_HEAD)
+    live.append(events.to_slice)
+    view.live_tick.should be_true
+    view.apply(Gori::Repeater::Result.new(SSE_HEAD, events.to_slice, nil, 1000_i64))
+    view.goto_response_line(150)
+    view.@scroll.should be > 0
+    view.apply(Gori::Repeater::Result.new(SSE_HEAD, events.to_slice, nil, 1000_i64))
+    view.@scroll.should eq(0)
+  end
+
+  it "opens a stream at its top when it closed before a tick drew it" do
+    view, live = live_view
+    view.apply(Gori::Repeater::Result.new(TEXT_HEAD, (1..200).join('\n').to_slice, nil, 1000_i64))
+    view.goto_response_line(150)
+    view.live_begin(live)
+    events = (1..200).join { |i| "data: e#{i}\n\n" }
+    live.open(SSE_HEAD)
+    live.append(events.to_slice)
+    view.apply(Gori::Repeater::Result.new(SSE_HEAD, events.to_slice, nil, 1000_i64))
+    view.@scroll.should eq(0)
+  end
+
   it "waits longer between renders as the stream grows" do
     view, live = live_view
     live.open(SSE_HEAD)

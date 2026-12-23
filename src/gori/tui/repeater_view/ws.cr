@@ -87,6 +87,7 @@ class Gori::Tui::RepeaterView
   def cycle_ws_transport : String
     return transport_status unless @ws_mode
     @dirty = true
+    was_ws = ws_mode?
     @http3 = false # a handshake tab is never on HTTP/3 (no RFC 9220 client); a stray row flag ends here
     # The bytes in the editor, not the load-time verdict: the handshake is editable, and an
     # operator who rewrote it into the other shape has changed which stops this cycle has.
@@ -103,6 +104,8 @@ class Gori::Tui::RepeaterView
     @req_pane = ws_mode? ? :decoded : :envelope
     @resp_pane = :transcript
     @resp_alt = {0, 0, 0, 0}
+    # A transcript and an HTTP answer share no rows; h1 and h2 answers do.
+    @scroll = @scroll_sub = 0 if ws_mode? != was_ws
     resp_wrap_reset
     reset_result_caches
     if ws_mode?

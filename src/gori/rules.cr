@@ -62,6 +62,13 @@ module Gori
     # the operator should write, and only the refusal site knows which table held the name.
     private record Refused, reason : Refusal, key : String, ns : Env::Namespace? = nil
 
+    # A rule that claimed a message and was not applied, with the reason its event row gives.
+    record Skipped, rule : Store::MatchRule, reason : String
+
+    # Set (to an empty list) by a caller that reports to someone who does not read the event
+    # feed; filled by the same reports, so the two cannot give different reasons.
+    property skipped : Array(Skipped)? = nil
+
     def initialize(@store : Store, @rules : Array(Store::MatchRule))
       @mutex = Mutex.new
       @stub_bodies = RuleStubBodyCache.new
@@ -1156,7 +1163,7 @@ module Gori
       return json_apply(text, rule, report) if rule.op.json?
       repl = replacement_for(rule)
       if repl.is_a?(Refused)
-        report_refused(rule, repl) if report
+        report_refused(rule, repl) if reportable?(text, rule, report)
         return text
       end
       case rule.op
@@ -1202,7 +1209,7 @@ module Gori
         repl = replacement_for(rule)
         repl = Refused.new(Refusal::NotJson, "") if repl.is_a?(String) && !JsonSpans.valid?(repl.to_slice)
         if repl.is_a?(Refused)
-          report_refused(rule, repl) if report
+          report_refused(rule, repl) if reportable?(text, rule, report)
           return text
         end
         value = repl
@@ -1248,10 +1255,10 @@ module Gori
       built = pipe_argv(rule)
       case built
       when Refused
-        report_refused(rule, built) if report
+        report_refused(rule, built) if reportable?(text, rule, report)
         return text
       when String
-        report_hook_failure(rule, "command does not parse: #{built}") if report
+        report_hook_failure(rule, "command does not parse: #{built}") if reportable?(text, rule, report)
         return text
       end
       argv = built.as(Array(String))
@@ -1395,6 +1402,7 @@ module Gori
         return if @hook_reported[rid]? == seen
         @hook_reported[rid] = seen
       end
+      @skipped.try(&.<<(Skipped.new(rule, "pipe failed: #{reason}")))
       @store.insert_event("rewriter", "hook_failed", "warn", "#{line} (bytes passed through unchanged)")
     end
 
@@ -1742,10 +1750,9 @@ module Gori
         @unbound_reported.clear
       end
       return unless @unbound_reported.add?({rule.scope, rule.id})
-      label = rule.name.presence || rule.pattern
       case refused.reason
       in Refusal::Unbound
-        report_unbound(rule, label, refused.key)
+        report_unbound(rule, refused.key)
       in Refusal::Boundary
         classes = Bindings.boundary_bytes(subst_snapshot.bind[refused.key]? ||
                                           subst_snapshot.display[refused.key]? || "")
@@ -1753,22 +1760,46 @@ module Gori
         # therefore a new revision — say nothing rather than name a byte class that is no
         # longer in the value.
         return if classes.empty?
-        @store.insert_event("bindings", "boundary_refused", "warn",
-          "rewrite rule #{label.inspect} not applied: " \
+        not_applied(rule, "bindings", "boundary_refused",
           "#{Env.token_list([refused.key], ns: Env::Namespace::Bind)}'s value " \
           "carries #{Rules.and_list(classes)} and would forge a message boundary in a header " \
           "(the value is still bound — a body-scoped rule can carry it)")
       in Refusal::BareSpelling
-        report_bare_spelling(rule, label, refused)
+        report_bare_spelling(rule, refused)
       in Refusal::NotJson
-        @store.insert_event("rewriter", "json_value_refused", "warn",
-          "rewrite rule #{label.inspect} not applied: its value is not one JSON value once " \
+        not_applied(rule, "rewriter", "json_value_refused",
+          "its value is not one JSON value once " \
           "its references resolve (a bound string goes inside quotes: \"$BIND.NAME\")")
       end
     end
 
+    # Whether a refused rule had anything to do in `text`. Asked only for a caller that collects
+    # `skipped`, which would be told on every send about a rule that never matches; the proxy
+    # path keeps its one event per binding revision and pays for no scan.
+    private def reportable?(text : String, rule : Store::MatchRule, report : Bool) : Bool
+      return report unless report && @skipped
+      case rule.op
+      when .add_header?, .set_header? then true
+      when .json?
+        steps = JsonPath.parse(rule.pattern)
+        !steps.is_a?(String) && !JsonSpans.edit(text.to_slice, steps, "null").nil?
+      else
+        return text.includes?(rule.pattern) unless rule.match_kind.regex?
+        rx = SafeRegexp.compile(rule.pattern)
+        SafeRegexp.within_budget(rule.pattern, text.bytesize) { rx.matches?(text) }
+      end
+    rescue
+      false # a pattern that cannot run touches nothing, as in `apply_rule`
+    end
+
+    private def not_applied(rule : Store::MatchRule, category : String, kind : String, why : String) : Nil
+      @skipped.try(&.<<(Skipped.new(rule, why)))
+      @store.insert_event(category, kind, "warn",
+        "rewrite rule #{(rule.name.presence || rule.pattern).inspect} not applied: #{why}")
+    end
+
     # `report_refused`'s BareSpelling sentence.
-    private def report_bare_spelling(rule : Store::MatchRule, label : String, refused : Refused) : Nil
+    private def report_bare_spelling(rule : Store::MatchRule, refused : Refused) : Nil
       ns = refused.ns || Env::Namespace::Env
       bare = Env.spell(refused.key, ns, Env::Syntax::Bare)
       # The remedy is the SPELLING, so the message carries both of them: the one that resolves,
@@ -1792,28 +1823,26 @@ module Gori
         end
       # A disabled writer's name (`Layer#withheld`): the re-spelling alone would be refused again.
       disabled = ns.bind? && Env.withheld_bindings.includes?(refused.key) ? "; its extract rule is disabled, so enable it too" : ""
-      @store.insert_event("bindings", "bare_spelling", "warn",
-        "rewrite rule #{label.inspect} not applied: " \
+      not_applied(rule, "bindings", "bare_spelling",
         "#{bare} is the bare spelling and this install reads " \
         "#{EnvMigration.spelling(Env::Syntax::Namespaced)} — #{remedy}#{disabled}")
     end
 
     # `report_refused`'s Unbound sentence: a declared name with no value yet, or a name whose
     # extract rule is disabled (`Layer#withheld`).
-    private def report_unbound(rule : Store::MatchRule, label : String, key : String) : Nil
+    private def report_unbound(rule : Store::MatchRule, key : String) : Nil
       # `key` and `unbound` both answer in BARE names (they index the binding table); the
       # SPELLING is applied here, and it is the BIND namespace's by construction — this refusal
       # exists only for a binding.
       names = Env.unbound(rule.replacement)
       if names.empty? && Env.withheld_bindings.includes?(key)
-        @store.insert_event("bindings", "unbound", "warn",
-          "rewrite rule #{label.inspect} not applied: the extract rule declaring " \
+        not_applied(rule, "bindings", "unbound",
+          "the extract rule declaring " \
           "#{Env.token_list([key], ns: Env::Namespace::Bind)} is disabled")
         return
       end
       return if names.empty?
-      @store.insert_event("bindings", "unbound", "warn",
-        "rewrite rule #{label.inspect} not applied: " \
+      not_applied(rule, "bindings", "unbound",
         "#{Env.token_list(names, ns: Env::Namespace::Bind)} is not bound yet")
     end
 

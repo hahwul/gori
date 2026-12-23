@@ -213,6 +213,12 @@ describe Gori::FilterAst do
       Gori::FilterAst.suggest("s", pool).should be_nil
     end
 
+    it "reads a unit or a kind spelled after a field as that field" do
+      Gori::FilterAst.suggest("status_code", ["status", "host"]).should eq("status")
+      Gori::FilterAst.suggest("host_name", ["status", "host"]).should eq("host")
+      Gori::FilterAst.suggest("my_service_name", ["status", "host"]).should be_nil
+    end
+
     it "never suggests the name back to itself" do
       # A caller may hold a name the pool contains — a field known under `:` but not under `~`.
       Gori::FilterAst.suggest("status", pool).should be_nil

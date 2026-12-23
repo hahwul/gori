@@ -170,7 +170,16 @@ module Gori
           evidence: @evidence, expand_bindings: @expand_bindings, evidence_literals: @evidence_literals,
           reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, refresh_slot: @refresh_slot,
           refresh_layer: @refresh_layer, sse: @sse, slot_overlay: @slot_overlay && slot_overlay)
+          .tap(&.extracted=(@extracted))
       end
+
+      # What the extract rules did with this sender's responses (`Bindings#observe`'s `outcomes`),
+      # and the `$BIND` tokens its last request carried as text (`Env.unresolved_bind`): what a
+      # headless surface says beside a response that cannot show either. A redirect hop's sender
+      # shares the first.
+      getter extracted : Hash(String, String?) = {} of String => String?
+      getter unresolved_bind : Array(String) = [] of String
+      protected setter extracted
 
       # The reason this request may not go out, or nil to proceed. ONE rule stops a deliberate
       # single send: Sandbox mode (see `Outbound#send_block`).
@@ -386,7 +395,11 @@ module Gori
         refreshing = @refresh_slot
         overlay = !refreshing && @slot_overlay
         Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay
-        bytes = expand_send(bytes, gen, refreshing) if resolve_bindings?
+        if resolve_bindings?
+          # Not for a refresh step, whose values are its own slot's table.
+          @unresolved_bind = Gori::Env.unresolved_bind(bytes, @evidence_literals) unless refreshing
+          bytes = expand_send(bytes, gen, refreshing)
+        end
         lower = @preserve_field_case && (@http2 || @http3)
         bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower) if overlay
         @expand_bindings ? Gori::Env.client_hints(bytes, gen) : bytes
@@ -414,6 +427,7 @@ module Gori
       # `admitted`: the caller already took this send's budget slot (`admit`) before `wire`.
       def send_wire(wire : Bytes, cancel : Proc(Bool)? = nil, admitted : Bool = false) : Result
         if reason = wire_refusal(wire, cancel, admitted)
+          @unresolved_bind = [] of String # nothing carried it: the request never left
           return Result.new(Bytes.new(0), nil, nil, 0_i64, reason)
         end
         result =
@@ -432,6 +446,7 @@ module Gori
               verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
               tls_preset: @tls_preset, cancel: cancel, sse: @sse)
           end
+        @unresolved_bind = [] of String if SendError.kind(result.error) == "connect"
         extract(wire, result)
         result
       end
@@ -659,7 +674,7 @@ module Gori
         subject = Gori::InterceptFilter::Subject.new(
           method: parts[0]? || "GET", host: @host, target: parts[1]? || "/",
           scheme: @scheme, status: result.response.try(&.status), port: @port)
-        bindings.observe(result, subject, as_slot: @refresh_slot)
+        bindings.observe(result, subject, as_slot: @refresh_slot, outcomes: @extracted)
       rescue ex
         ::Log.warn { "extract rules skipped: #{ex.message}" }
       end

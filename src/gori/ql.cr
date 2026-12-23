@@ -164,8 +164,9 @@ module Gori
       path:/v1/ also hits /api/v1/x and host:shop.test hits cdn.shop.test — anchor: path~^/v1/ host~^shop\\.test$
         host port path method scheme proto status size reqsize respsize dur duration ttfb header body ws rpc llm url stub rewritten static src via scope cache
 
-      Sides: header: and body: search REQUEST AND RESPONSE; prefix req. or resp. (res.) for one side —
-      req.body:token resp.header:set-cookie -resp.body:abcd. req.size/resp.size = reqsize/respsize.
+      Sides: header: and body: search REQUEST AND RESPONSE; prefix req. or resp. for one side —
+      req.body:token resp.header:set-cookie -resp.body:abcd. req.size/resp.size = reqsize/respsize,
+      resp.status = status, req.method/host/path/url = the bare field; request./response. work too.
       header: is a substring of the head, so header:authorization also hits X-Authorization-Debug;
       one header NAME: req.header~(?im)^authorization: (-req.header~… = requests without it).
 
@@ -496,7 +497,7 @@ module Gori
     # is a number, an enum or a predicate, and a `~` on one is dropped and reported (see
     # `regex_cond`) rather than free-texted: `status~5..` used to compile to a literal search for
     # the text `status~5..`, match nothing, and be reported CLEAN — with the bar painting it as a
-    # field, because the name is one. Same trap as `resp.status:`, same answer.
+    # field, because the name is one. Same trap as `req.status:`, same answer.
     REGEX_FIELDS = %w[host path url method scheme header body ws req.header resp.header req.body resp.body]
 
     # A `req.`/`resp.` prefix picks ONE SIDE of a field that has two. `header:`/`body:` search the
@@ -518,28 +519,40 @@ module Gori
     # an unknown field free-texts the WHOLE token (see `field_cond`'s else), so `res.body:secret`
     # returns nothing and reads as "no flow has that" rather than "you spelled the prefix the
     # other way". Completion offers `resp.` only, so there is still one spelling to learn.
-    SIDES = {"req." => :req, "resp." => :resp, "res." => :resp}
+    # `request.`/`response.` are here for the same reason: spelled out, the prefix was not one QL
+    # owned, so `response.status:404` read as a `host:port` and matched nothing in silence.
+    SIDES = {"req." => :req, "resp." => :resp, "res." => :resp, "request." => :req, "response." => :resp}
 
-    # Spellings QL ACCEPTS but does not OFFER. Two groups, one reason each:
+    # The fields only one side of an exchange has.
+    ONE_SIDED_FIELDS = {:req => %w[host port path url method scheme], :resp => %w[status]}
+
+    # Spellings QL ACCEPTS but does not OFFER. Three groups, one reason each:
     #
-    #   `res.*`      the `resp.` coin-flip above.
-    #   `req.size`   the namespace has to be uniform or it is a trap: someone who learns
-    #   `resp.size`  `resp.body` will try `resp.size`, and the honest answer is that it already
-    #                exists under an older name. Aliasing costs one line; letting it free-text
-    #                costs a query that silently matches nothing.
+    #   `res.*`        the `resp.` coin-flip above, and the same two names spelled out.
+    #   `req.size`     the namespace has to be uniform or it is a trap: someone who learns
+    #   `resp.size`    `resp.body` will try `resp.size`, and the honest answer is that it already
+    #                  exists under an older name. Aliasing costs one line; letting it free-text
+    #                  costs a query that silently matches nothing.
+    #   `resp.status`  a field only ONE side has, wearing that side's prefix: it can mean nothing
+    #   `req.method`   else. The wrong side (`req.status`, `resp.host`) is still refused.
     #
     # Kept OUT of `FIELDS` so the completion pool stays one name per concept, and read through
     # `known_field?` so a surface that VALIDATES fields (Colormarker's unknown-field refusal)
     # cannot start rejecting a spelling that `field_cond` happily compiles.
-    FIELD_ALIASES = {
-      "res.header" => "resp.header", "res.body" => "resp.body",
-      "req.size" => "reqsize", "resp.size" => "respsize", "res.size" => "respsize",
+    FIELD_ALIASES = begin
       # `source:` is the long spelling of `src:`. Same trap as `res.`: an unknown field
       # free-texts the whole token, so `source:repeater` would have matched nothing and read
       # as "no repeater flows" rather than "that is not the name". Completion offers `src:`
       # only, so there is still one spelling to learn.
-      "source" => "src",
-    }
+      aliases = {"source" => "src"}
+      SIDES.each do |prefix, side|
+        own = side == :req ? "req" : "resp"
+        aliases["#{prefix}size"] = "#{own}size"
+        CONTENT_FIELDS.each { |f| aliases["#{prefix}#{f}"] = "#{own}.#{f}" unless prefix == "#{own}." }
+        ONE_SIDED_FIELDS[side].each { |f| aliases["#{prefix}#{f}"] = f }
+      end
+      aliases
+    end
 
     # Does QL implement this field name? THE membership test — `FIELDS` alone is the pool a
     # surface OFFERS, which is a strict subset of what it accepts. With `regex: true` the question
@@ -575,7 +588,7 @@ module Gori
     #     `api:3000`, the address of every dev server a proxy ever fronts — and the dot rule above
     #     cannot see it. "Close to" is `suggest_field`'s own tolerance, so a numeric-field typo with
     #     a numeric value (`stauts:500`, `sizee:100`) stays a refused typo with its suggestion
-    #     attached. Dotted names never take this road: `resp.status:200` is a namespace guess, and
+    #     attached. Dotted names never take this road: `req.status:200` is a namespace guess, and
     #     the SIDES rule already says so.
     #
     # Every typo of a real field passes all of this — `methd`, `hsot`, `resp.bdy`, `xyzzy` are
@@ -681,8 +694,24 @@ module Gori
 
     # A query whose words were read as text where syntax was meant: the hint for a surface that
     # names a dropped term elsewhere. `query_hint` is the whole set.
-    def self.searched_as_text_hint(query : String) : String?
-      missing_colon_hint(query) || lowercase_operator_hint(query)
+    # `own` names the fields the surface answers itself before QL sees the rest.
+    def self.searched_as_text_hint(query : String, own : Enumerable(String) = FilterAst::EMPTY_NAMESPACES) : String?
+      missing_colon_hint(query) || lowercase_operator_hint(query) || port_text_hint(query, own)
+    end
+
+    # `result:404`, `localhost:8080`: a name QL does not have over a value that could be a port is
+    # read as an address and searched as text (`FilterAst.field_shaped?`), so nothing refuses it.
+    # When it was meant as a field, or as an address the captured target does not spell, the
+    # answer is empty and nothing said how the term had been read.
+    def self.port_text_hint(query : String, own : Enumerable(String) = FilterAst::EMPTY_NAMESPACES) : String?
+      FilterAst.terms(FilterAst.parse(query)).each do |term|
+        next if term.negate? || term.source.includes?('"')
+        next unless (s = split_field(term.text)) && s[2] == :field && FilterAst.port_like?(s[1])
+        name = s[0]
+        next if own.includes?(name) || field_shaped?(name, s[1]) || !(name[0].ascii_letter? || name.includes?('.'))
+        return "`#{term.text}` is searched as text, not as a field — an address is `host:#{name} port:#{s[1]}`"
+      end
+      nil
     end
 
     # A known field written with its separator and then whitespace before the value (`path~` on
@@ -798,8 +827,8 @@ module Gori
     # Why a query that RAN might have come back empty for the way it was typed: a comparison
     # missing its colon, a lowercase `or`, or a field whose value whitespace split off. Every surface that explains
     # an empty answer asks this, so a new trap is named on all of them at once.
-    def self.query_hint(query : String) : String?
-      searched_as_text_hint(query) || split_value_hint(query)
+    def self.query_hint(query : String, own : Enumerable(String) = FilterAst::EMPTY_NAMESPACES) : String?
+      searched_as_text_hint(query, own) || split_value_hint(query)
     end
 
     # Is this dropped term a known field written with no value (`path~`, `-host:`)? Such a term
@@ -847,8 +876,9 @@ module Gori
     # decides whether a leading `-` negates (`FilterAst.word_term`), so a quoted `"-x"` stays literal.
     def self.substring_terms(query : String) : Array({String, String})
       FilterAst.terms(FilterAst.parse(query)).compact_map do |term|
-        next nil unless (s = split_field(term.text)) && s[2] == :field && s[0].in?(SUBSTRING_FIELDS)
-        field, value = s[0], s[1]
+        next nil unless (s = split_field(term.text)) && s[2] == :field
+        field, value = canonical(s[0]), s[1]
+        next nil unless field.in?(SUBSTRING_FIELDS)
         next nil if value.empty?
         next nil if field == "path" && !value.starts_with?('/')
         next nil if field == "url" && !value.matches?(%r{\A[a-z][a-z0-9+.-]*://}i)
@@ -1103,11 +1133,11 @@ module Gori
       when "scope"                               then scope_cond(value, scope)
       when "cache"                               then cache_cond(value)
       else
-        # A side prefix we OWN, on a field that has no side. `resp.status:200` is not a typo the
+        # A side prefix we OWN, on a field that side does not have. `req.status:200` is not a typo the
         # way `hosst:x` is — it is a correct guess at a namespace this module advertises, made by
         # someone the completion row and Help's Query page just taught `resp.body:`. Free-texting
         # it (the fallback below, right for any other unknown field) searches method/host/target
-        # for the literal `resp.status:200`, matches nothing, and reports the query CLEAN — which
+        # for the literal `req.status:200`, matches nothing, and reports the query CLEAN — which
         # is the exact "is it unsupported, or is the UI just not telling me?" question this
         # namespace was added to answer, asked again one field over.
         #
@@ -1116,7 +1146,7 @@ module Gori
         # ONLY this, and `Colormarker.unusable_reason` refuses a rule carrying one. It does
         # broaden a surviving AND-chain, which this file elsewhere calls the dangerous direction —
         # the difference is that this broaden is REPORTED and the old narrow-to-zero was silent.
-        return nil if side_prefixed?(field)
+        return nil if side_prefixed?(field) && !FilterAst.dotted_authority?(field, value)
         # Unknown field — a typo (`hosst:x`) or a literal colon in a value (`time:12:00`):
         # free-text the WHOLE token (prefix included), not just the part after the ':'. This
         # mirrors regex_cond's fallback, searches what the user actually typed, and makes a

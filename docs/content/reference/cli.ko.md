@@ -491,7 +491,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 
 | Option | Description |
 |--------|-------------|
-| `--target=URL` | 다른 오리진으로 전송. 경로와 쿼리는 유지 |
+| `--target=URL` | 다른 오리진으로 전송. 경로와 쿼리는 유지(URL의 경로는 쓰지 않으며, STDERR에 알림) |
 | `--path=TARGET` | 같은 오리진에서 다른 request-target(경로와 쿼리, 예: `/api/v1/items/42?lang=en`)으로 전송. 요청 라인의 나머지 전부, 모든 헤더와 본문은 바이트 그대로 유지되며, 값은 쓴 그대로 라인에 실립니다 |
 | `--http2` / `--http3` / `--http1` (`--no-http2`) | 프로토콜 강제. 기본값은 HTTP/3를 포함해 플로우가 캡처된 방식을 따름. 둘을 함께 주면 거부합니다. `--http3`는 `https://` 대상에만 쓸 수 있음 |
 | `--sni=HOST` | TLS SNI 오버라이드 |
@@ -508,7 +508,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--verbatim` | 오버라이드를 입력한 대로 전송: `-H`/`-d`/`-b`/`--path`/`-X`에서 토큰을 확장하지 않고, HTTP/2나 HTTP/3에서 필드 이름을 소문자화하지 않습니다. 캡처된 바이트는 어느 쪽이든 확장되지 않습니다 |
 | `--record-history` | 재전송을 History에 새 플로우로도 기록하고 그 id를 출력 |
 | `--save-as-repeater` | 요청과 응답을 새 Repeater 세션으로 저장하고 id를 출력 (`--format json`에서는 `saved_repeater_id`) |
-| `--apply-rules` | 라이브 프록시처럼 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 먼저 요청에 적용. 기본값은 꺼짐: 직접 전송은 바이트 그대로입니다 |
+| `--apply-rules` | 라이브 프록시처럼 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 먼저 요청에 적용. 기본값은 꺼짐: 직접 전송은 바이트 그대로입니다. 적용되지 않은 규칙과 이유는 STDERR에 나옵니다 |
 | `--keep-request-line` | 저장된 요청 라인을 그대로 전송. 절대 형식(`GET http://h/p`)을 origin 형식으로 고치지 않습니다 |
 | `--grpc-field=PATH=VALUE` | gRPC: 이번 전송에서만 플로우의 단항 메시지에 필드를 설정하거나 추가하고, `-PATH`로 지웁니다. `-H`보다 먼저 적용됩니다(반복 가능, `repeater send --grpc-field`와 같은 스펙) |
 | `--diff` | 원본 응답과 비교. 한 줄짜리 JSON 본문은 [`compare`](#run-compare)처럼 먼저 들여쓰기합니다 |
@@ -559,7 +559,8 @@ stdin을 `-`로 쓰는 네 가지(`sequence --tokens -`, `authorize --identities
 반대로 플래그 없이 gori가 폴백으로 읽는 stdin 경로(`fuzz`, `mine`, `sequence`, `decoder`,
 `jwt`, `cookie`, `notes`)는 해당하지 않습니다. 거기서 터미널은 "소스를 주지 않았다"는 뜻이고, 각
 명령이 자체 usage를 출력합니다. 이 경로들도 플래그로 지정한 경로처럼 읽을 수 없는 stdin(cron/systemd가 fd 0을 닫은
-경우)을 백트레이스 없이 한 줄 오류로 보고합니다.
+경우)을 백트레이스 없이 한 줄 오류로 보고합니다. 파이프가 1초가 지나도 끝나지 않으면 무엇을
+기다리는지 STDERR에 알립니다.
 
 | Option | Description |
 |--------|-------------|

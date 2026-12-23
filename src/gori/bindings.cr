@@ -416,6 +416,11 @@ module Gori
       end
     end
 
+    def held_by_slot(name : String) : String?
+      active = @slots.try(&.active).try(&.name)
+      @mutex.synchronize { @slot_values.find { |(slot, table)| slot != active && table.has_key?(name) }.try(&.[0]) }
+    end
+
     # ── Env::Layer, the OVERLAY half ──────────────────────────────────────────
 
     # The active slot's header overlay, applied to wire bytes at a send seam. Returns the
@@ -725,17 +730,29 @@ module Gori
     # caller: they re-authenticate one identity while another may be the context of every
     # other tab, and `activate` is process-global. An unknown name degrades to no slot at all,
     # the answer `slot_values` gives it.
+    #
+    # `outcomes`, when given, collects what each rule that claims this response did: the binding
+    # name, and nil once it bound or the reason it did not.
     def observe(raw : Repeater::Result, subject : InterceptFilter::Subject,
-                flow_id : Int64? = nil, *, as_slot : String? = nil) : Array(String)
+                flow_id : Int64? = nil, *, as_slot : String? = nil,
+                outcomes : Hash(String, String?)? = nil) : Array(String)
       return [] of String if raw.error
       # The response is in hand, so a condition's `header:` / `body:` reads it, as on the proxy
       # path (`observe_response`). Without this a rule conditioned on either never fired on a
       # Repeater send, a refresh step or a macro step, and said nothing.
       subject = subject.copy_with(head: raw.head, payload: raw.body) unless subject.head
       context = as_slot ? @slots.try(&.find(as_slot)) : @slots.try(&.active)
+      picked = candidates(subject, context)
+      if outcomes
+        matched(subject).each do |c|
+          next if picked.any? { |p| p.rule.id == c.rule.id }
+          next if outcomes.has_key?(c.rule.name)
+          outcomes[c.rule.name] = "a session slot that is not active claims this rule"
+        end
+      end
       # Not throttled: one deliberate send is one operator action, and they asked for it.
-      run(candidates(subject, context), raw, flow_id, entity_available: true, throttle: false,
-        context: context)
+      run(picked, raw, flow_id, entity_available: true, throttle: false,
+        context: context, outcomes: outcomes)
     end
 
     # ── Proxy::ResponseExtract (the proxy response path, slice 2) ─────────────
@@ -902,7 +919,8 @@ module Gori
 
     private def run(picked : Array(Compiled), raw : Repeater::Result, flow_id : Int64?,
                     *, entity_available : Bool, throttle : Bool,
-                    context : SessionSlot? = @slots.try(&.active)) : Array(String)
+                    context : SessionSlot? = @slots.try(&.active),
+                    outcomes : Hash(String, String?)? = nil) : Array(String)
       return [] of String if picked.empty?
       bound = [] of String
       now = Time.utc
@@ -925,11 +943,11 @@ module Gori
         end
         value = Gori::TokenExtract.extract(raw, c.rule.token_loc, c.re)
         if value.nil?
-          record_miss(c.rule, "no match", flow_id, throttle)
+          record_miss(c.rule, "no match", flow_id, throttle, outcomes)
           next
         end
         if reason = unusable(value)
-          record_miss(c.rule, reason, flow_id, throttle)
+          record_miss(c.rule, reason, flow_id, throttle, outcomes)
           next
         end
         # A `regex` / `jsonpath` descriptor can only read the body as text, and Crystal's
@@ -945,6 +963,7 @@ module Gori
         end
         changed = true if bind(c.rule, value, active, now)
         bound << c.rule.name
+        outcomes.try(&.[]=(c.rule.name, nil))
       end
       # Only a value that CHANGED moves the revision. A cookie every response re-sets to the
       # same value bumped it per response, and that reset the miss throttle below for every
@@ -986,8 +1005,15 @@ module Gori
     end
 
     private def record_miss(rule : Store::ExtractRule, reason : String, flow_id : Int64?,
-                            throttle : Bool) : Nil
+                            throttle : Bool, outcomes : Hash(String, String?)?) : Nil
+      if outcomes && !outcomes.has_key?(rule.name) # a redirect hop's miss does not undo a bind
+        outcomes[rule.name] = miss_text(rule, reason)
+      end
       miss(rule, reason, flow_id) if !throttle || report_miss?(rule.id)
+    end
+
+    private def miss_text(rule : Store::ExtractRule, reason : String) : String
+      "#{rule.token_loc.label} found nothing (#{reason})"
     end
 
     # Whether this rule's miss is worth an `events` row right now. One row per (rule, binding
@@ -1012,7 +1038,7 @@ module Gori
 
     private def miss(rule : Store::ExtractRule, reason : String, flow_id : Int64?) : Nil
       @store.insert_event("bindings", "extract_miss", "warn",
-        "#{Env.spell(rule.name, Env::Namespace::Bind)}: #{rule.token_loc.label} found nothing (#{reason})",
+        "#{Env.spell(rule.name, Env::Namespace::Bind)}: #{miss_text(rule, reason)}",
         flow_id: flow_id)
     end
 

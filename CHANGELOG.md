@@ -3,6 +3,11 @@
 ## Unreleased
 
 - New DOM tab. Turn its hooks on and gori records what in-scope pages write to dangerous sinks such as `innerHTML`, where each value came from, and how `message` listeners check the sender. `gori run dom`, `gori run capture --dom-hooks` and MCP `list_dom_events` cover the same data (#2322).
+- MCP `send_request` says what the project's rules did: `extracted` names each value an extract rule found, or why it found none, `skipped_rules` gives the reason a Match & Replace rule did not apply, and `sent_as_text` lists a `$BIND` name nothing filled in. `gori run` prints the last two on STDERR (#2327).
+- The Repeater keeps its place in the response when you send again, and `Ctrl-F` opens with your last search (#2327).
+- The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).
+- A query takes `request.` and `response.` prefixes, so `response.status:404` works, and `status_code:200` points to `status:`. Both used to find nothing without a word (#2327).
+- `gori run` says when the path in `--target` is not used, and when it is waiting for a request on stdin (#2327).
 - Mark two or more Repeater sub-tabs and press `Ctrl-R`: one card asks whether to send them separately, on one connection, at once as a race, or as a timing comparison of two. Each answer lands in its own tab, with its status beside the tab name. This replaces Send group, Race marked sub-tabs and Timing analysis in the space menu and the `%%%` separator; a tab saved with `%%%` offers to open each request in its own sub-tab (#2326).
 - History and Activity use far less CPU in a project with a lot of traffic. A filtered History no longer searches the whole project again after each of gori's own writes, which it did even while idle, and Activity reads only the events added since its last refresh (#2323).
 - Authorize reports a bypass only when an identity got exactly the baseline's response. A similar one, such as another user's own order list, now reads `review` and says how many values differ, and the summary counts it as `to review`. A leaked page that carries a fresh token on each load also reads `review`. A row also says how many identities were not sent (`enforced · 1 not tested`), and a drop header written with its value is refused instead of dropping nothing (#2324).

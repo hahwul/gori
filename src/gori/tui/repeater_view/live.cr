@@ -36,7 +36,6 @@ class Gori::Tui::RepeaterView
     @live_shown = -1
     @live_at = nil
     @live_renders = 0
-    @scroll = 0 # the stream is a new document; don't open it at the last response's row
   end
 
   # One UI tick. Re-renders when the stream grew and LIVE_EVERY has passed since the last
@@ -48,6 +47,7 @@ class Gori::Tui::RepeaterView
     return false if (at = @live_at) && now - at < RepeaterView.live_pause(live.size)
     @live_shown = live.size
     @live_at = now
+    @scroll = @scroll_sub = 0 if @live_renders == 0 # a stream is a new document: open it at its top
     @live_renders += 1
     @live_result = live.result(@live_started)
     # The view caches only: `reset_result_caches` would also reset the pane's horizontal
@@ -56,6 +56,12 @@ class Gori::Tui::RepeaterView
     @resp_wrap.clear
     @resp_hex_bytes = nil # DIFF keeps its rows: it reads the last send's response, not this one
     true
+  end
+
+  # A stream no tick has drawn, and a tick is what opens one at its top: it closed before the
+  # first, or it came back from a group send, which has no live sink.
+  private def undrawn_stream?(result : Repeater::Result) : Bool
+    (@live.nil? || @live_renders == 0) && Sse.event_stream?(result.head)
   end
 
   private def live_end : Nil
