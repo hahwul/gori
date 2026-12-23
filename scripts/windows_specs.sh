@@ -51,6 +51,10 @@ run_file() {
   done
   # An unfiltered invocation would run every spec in the binary.
   (( ${#locs[@]} )) || return 1
+  # Each worker writes its own report. A retry replaces the failed attempt.
+  if [[ -n ${GORI_SPEC_JUNIT_DIR:-} ]]; then
+    locs+=(--junit_output "$GORI_SPEC_JUNIT_DIR/$file.xml")
+  fi
   # An outer timeout too: a call that blocks the whole scheduler starves the watchdog.
   # `|| code=$?`: the retry below calls this from this script's own `-e` shell.
   code=0

@@ -10,6 +10,7 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/spec_profile.py
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
@@ -27,6 +28,7 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/spec_profile.py
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
@@ -257,10 +259,20 @@ jobs:
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
         run: |
           if [ "$MODE" = "full" ]; then
+            export GORI_SPEC_TIMINGS_DIR="bin/timings/${{ matrix.shard }}"
             scripts/build-windows.sh --specs shard "${{ matrix.shard }}" 4
           else
             scripts/build-windows.sh --specs changed "$BASE_REF"
           fi
+
+      - name: Save example timings
+        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: spec-times-windows-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: bin/timings/${{ matrix.shard }}/*.tsv
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Keep the build check as the combined verdict. A skipped job is only
   # expected when the selected scope explicitly excludes it.

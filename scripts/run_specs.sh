@@ -114,10 +114,14 @@ run_batch() {
   if [[ $mode != batch ]]; then
     echo "Spec batch $((batch + 1)): ${#files[@]} files starting at ${files[0]}"
   fi
+  local report="" status=0
+  if [[ ( $mode == ci || $mode == windows ) && -n ${GORI_SPEC_TIMINGS_DIR:-} ]]; then
+    report="$tmp/junit-$batch"
+  fi
   if [[ $mode == windows ]]; then
     requires ../.. > "$tmp/main.cr"
     compile_specs "${#files[@]}" "$tmp/spec.exe"
-    scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}"
+    GORI_SPEC_JUNIT_DIR="$report" scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}" || status=$?
   elif [[ $mode == local && ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
     # Pay for a dependency query only when there are other batches to reuse.
     if [[ $plan == *$'\n1\t'* ]]; then set -- --batch; fi
@@ -127,28 +131,27 @@ run_batch() {
   else
     requires . | compile_specs "${#files[@]}" "$tmp/spec"
     if [[ -n $line ]]; then set -- -l "$line"; fi
-    local report="" status=0
-    if [[ $mode == ci && -n ${GORI_SPEC_TIMINGS_DIR:-} ]]; then
-      report="$tmp/junit-$batch"
-      set -- --junit_output "$report"
-    fi
+    if [[ -n $report ]]; then set -- --junit_output "$report"; fi
     CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@" || status=$?
-    # Crystal writes output.xml per invocation. Export only the timings and
-    # preserve the test status even when an aborted run left no report.
-    if [[ -n $report && -f $report/output.xml ]]; then
-      if ! python3 scripts/spec_profile.py --junit "$report/output.xml" > "$report/times.tsv" ||
-         ! mkdir -p "$GORI_SPEC_TIMINGS_DIR" ||
-         ! mv "$report/times.tsv" "$GORI_SPEC_TIMINGS_DIR/$batch.tsv"; then
-        echo "Could not export timings for batch $((batch + 1))" >&2
-      elif (( status == 1 )); then
-        # Collect the remaining batches after a reported assertion failure.
-        # Fail the shard at the end. A build failure or crash still stops it.
-        profile_status=$status
-        return 0
-      fi
-    fi
-    return "$status"
   fi
+
+  # Keep reports in the temporary build directory. Only publish complete
+  # timing files. A failed export must not change the test result.
+  if [[ -n $report && -d $report ]]; then
+    local python=python3
+    if [[ $mode == windows ]]; then python=python; fi
+    if ! "$python" scripts/spec_profile.py --junit "$report" > "$report/times.tsv" ||
+       ! mkdir -p "$GORI_SPEC_TIMINGS_DIR" ||
+       ! mv "$report/times.tsv" "$GORI_SPEC_TIMINGS_DIR/$batch.tsv"; then
+      echo "Could not export timings for batch $((batch + 1))" >&2
+    elif [[ $mode == ci && $status == 1 ]]; then
+      # Collect remaining Linux batches after a reported assertion failure.
+      # Fail the shard at the end. Build failures and crashes still stop it.
+      profile_status=$status
+      return 0
+    fi
+  fi
+  return "$status"
 }
 
 files=()

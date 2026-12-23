@@ -12,9 +12,15 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-def timings(xml, output):
+def timings(report, output):
     # Keep example names, failure messages and machine-specific paths out of CI artifacts.
     output.writerow(("file", "line", "seconds"))
+    reports = sorted(report.rglob("*.xml")) if report.is_dir() else [report]
+    for xml in reports:
+        write_cases(xml, output)
+
+
+def write_cases(xml, output):
     root = Path.cwd()
     for _, case in ET.iterparse(xml):
         if case.tag != "testcase":
@@ -79,7 +85,7 @@ def report(profiles, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--junit", type=Path, help="extract one batch as a timing TSV")
+    parser.add_argument("--junit", type=Path, help="extract one XML file or batch directory as a timing TSV")
     parser.add_argument("profiles", nargs="*", type=Path, help="timing TSVs to join to the inventory")
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")

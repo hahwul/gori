@@ -8,7 +8,7 @@ cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
-unset GORI_SPEC_TIMINGS_DIR
+unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -193,6 +193,14 @@ set -eu
 shift
 file=${2%:*}
 while (( $# )); do
+  if [[ $1 == --junit_output ]]; then
+    [[ $2 == "$GORI_SPEC_JUNIT_DIR/$file.xml" ]]
+    mkdir -p "$(dirname "$2")"
+    count=$(wc -l < "$file.lines")
+    echo "<testsuite><testcase file='spec/$file' line='1' time='$count'/></testsuite>" > "$2"
+    shift 2
+    continue
+  fi
   [[ $1 == --location && ${2%:*} == "$file" ]]
   echo "${2##*:}" >> "$file.lines"
   shift 2
@@ -211,9 +219,12 @@ end
 EOF
 echo 'it "retry" do' > retry.cr
 cp retry.cr fail.cr
-scripts/windows_specs.sh runner 'sample tests.cr' retry.cr > retry.log
+GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr > retry.log
 diff -u <(printf '2\n3\n4\n') 'sample tests.cr.lines'
 [[ $(cat retry.txt) == retry.cr && $(wc -l < retry.cr.lines) == 2 ]]
+# One report per file, even after a retry. Keep only the final attempt.
+python3 scripts/spec_profile.py --junit reports > reports.tsv
+diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\n') reports.tsv
 if scripts/windows_specs.sh runner fail.cr > failure.log; then exit 1; fi
 [[ $(wc -l < fail.cr.lines) == 2 ]]
 if scripts/windows_specs.sh runner missing.cr 2>missing.log; then exit 1; fi

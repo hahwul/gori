@@ -202,14 +202,16 @@ GORI_SPEC_TIMINGS_DIR="$out/batches" scripts/run_specs.sh ci spec/tui/text_field
 python3 scripts/spec_profile.py "$out"/batches/*.tsv > "$out/inventory.tsv"
 ```
 
-Each full Linux CI shard also saves `spec-times-*` artifacts for seven days.
-Pass the TSVs from one run attempt to the same command at the matching
-revision. Keep each shard in its own directory since batch filenames repeat.
+Each full Linux and Windows CI shard saves `spec-times-*` artifacts for seven days.
+At the matching revision, pass the TSVs from one platform and run attempt
+to the same command. Keep each shard in its own directory since batch
+filenames repeat.
 The rows contain a spec path, source line and seconds from Crystal's JUnit
 report. Generated cases may share a line. Missing times stay blank. File
 totals exclude compilation and process startup. With timings enabled, a
-reported assertion failure still fails the shard after the remaining batches
-run. Other runs still stop at the first failed batch.
+reported Linux assertion failure still fails the shard after the remaining
+batches run. Windows records the last attempt when a file is retried.
+Other runs still stop at the first failed batch.
 
 ## Before you open a PR
 
