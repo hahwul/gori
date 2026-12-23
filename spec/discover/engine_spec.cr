@@ -472,6 +472,20 @@ describe Gori::Discover::Engine do
 
   # A crawled link names its ancestor directories too, down to — never above — the seed's own
   # directory. On another origin only the link's own directory is swept.
+  # A URL is kept three times over, and the page picks how long it is.
+  it "does not follow a link too long to keep" do
+    long = "/" + "a" * D::Engine::MAX_URL
+    hits = [] of String
+    page = %(<a href="#{long}">x</a><a href="/ok">y</a>)
+    cfg = D::Config.new(spider: true, bruteforce: false, max_depth: 2, concurrency: 1, retries: 0)
+    run_discover("http://h/", %w(), cfg) do |t|
+      hits << t
+      html(t == "/" ? page : "ok")
+    end
+    hits.should contain("/ok")
+    hits.any?(&.bytesize.>(1000)).should be_false
+  end
+
   describe "ancestor directories of a crawled link" do
     it "sweeps every directory between the seed's and the link's" do
       swept_dirs("http://t/", %(<a href="/app/users/5/profile">p</a>))
