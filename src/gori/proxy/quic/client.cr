@@ -1,3 +1,4 @@
+require "../../time_slice"
 require "./conn"
 
 {% unless flag?(:without_http3) %}
@@ -73,6 +74,7 @@ require "./conn"
       private def read_loop(conn : Conn) : Nil
         buf = Bytes.new(65_536)
         remote = conn.remote
+        packets = 0_i64
         until @closed
           {% if flag?(:linux) %}
             if linux_udp_error?
@@ -90,6 +92,8 @@ require "./conn"
             n, _ = @socket.receive(buf)
             conn.feed(buf[0, n], remote)
           {% end %}
+          packets &+= 1
+          TimeSlice.tick(packets)
         end
       rescue ex : IO::Error
         return if @closed

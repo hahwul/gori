@@ -660,6 +660,7 @@ module Gori
       # peer's initial window never went out against an origin that was granting window
       # perfectly well.
       private def pump_once : Nil
+        TimeSlice.tick(@frames)
         frame = begin
           Frame.read(@io)
         rescue Gori::Error

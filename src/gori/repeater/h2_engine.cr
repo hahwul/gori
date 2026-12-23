@@ -7,6 +7,7 @@ require "../proxy/codec/http1"
 require "./engine"
 require "../url"
 require "../unicode_reveal"
+require "../time_slice"
 
 module Gori
   module Repeater
@@ -874,6 +875,7 @@ module Gori
       # everything else is stashed for `read_response`, which drains `pending` before it
       # touches the socket. Returns false once the socket goes quiet.
       private def self.pump_once(io : IO, flow : SendFlow) : Bool
+        TimeSlice.tick(flow.frames)
         frame = begin
           if flow.h1_answer = h1_answer(io, flow)
             flow.eof = true
@@ -1222,6 +1224,7 @@ module Gori
               break if left <= Time::Span.zero
               sock.try(&.read_timeout = idle && idle < left ? idle : left)
             end
+            TimeSlice.tick(flow.frames)
             now = Time.instant
             if now - progress >= flow.patience || (read_hard && now >= read_hard)
               timed_out = true

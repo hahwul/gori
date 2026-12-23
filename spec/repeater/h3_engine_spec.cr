@@ -194,6 +194,31 @@ describe Gori::Repeater::H3Engine do
     end
   end
 
+  # Every byte is here before the read starts, so nothing in it waits: only `TimeSlice` can let
+  # another fiber in.
+  it "lets other fibers run while it skips a flood of empty DATA frames" do
+    H3Origin.open do |origin|
+      flood = Bytes.new(1_000_000) # type 0, length 0: 500,000 empty DATA frames
+      origin.raw do |stream|
+        stream.write_raw(flood)
+        stream.finish
+      end
+      conn, _ = H3Engine.dial("127.0.0.1", origin.port, false, "localhost", 5.seconds, nil, nil)
+      conn = conn.not_nil!
+      request = conn.h3.open_request(5.seconds)
+      request.write_headers([H3Origin::Field.new(":method", "GET")])
+      request.finish
+      until request.stream.buffered == flood.size
+        sleep 5.milliseconds
+      end
+      other_ran = false
+      spawn { other_ran = true }
+      request.read_event.should be_nil
+      other_ran.should be_true
+      conn.close
+    end
+  end
+
   it "stops an event stream at its bound and keeps the events read" do
     H3Origin.open do |origin|
       origin.on do |_request, stream|
