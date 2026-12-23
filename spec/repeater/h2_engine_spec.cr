@@ -1887,6 +1887,20 @@ describe Gori::Repeater::H2Engine do
         error.should_not contain("closed the connection")
       end
 
+      it "says the origin stopped granting when it granted once and went quiet" do
+        seen = Channel(Int32).new(1)
+        port = start_h2_origin_drip(10, 20.milliseconds, 1, 200, seen)
+        result = Gori::Repeater::H2Engine.send_fields(
+          [{":method", "POST"}, {":path", "/once"}, {":scheme", "http"}, {":authority", "h"}],
+          ("F" * 200).to_slice,
+          scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false,
+          timeout: 700.milliseconds)
+
+        receive_within(seen).should eq(10)
+        result.error.to_s.should contain("only 10 of 200 request body bytes")
+        result.error.to_s.should contain("stopped granting flow-control window")
+      end
+
       it "does NOT cut short a dripping origin that finishes inside the budget" do
         # The complement that constrains the fix's shape: the budget is a ceiling on the
         # exchange, not an excuse to stop writing at a slow origin. 40 bytes every 20 ms

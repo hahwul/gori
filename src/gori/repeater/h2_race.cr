@@ -372,7 +372,7 @@ module Gori
         now = Time.instant
         return nil if now - progress >= patience || now >= hard
         begin
-          Frame.read(io)
+          Frame.read(io, deadline: hard)
         rescue IO::TimeoutError
           nil
         rescue IO::Error | Gori::Error | OpenSSL::Error

@@ -560,7 +560,10 @@ module Gori
               break if span <= Time::Span.zero
               left = span if span < left
             end
-            request.read_timeout = left < patience ? left : patience
+            # The deadline, because one `read_event` can wait many times: a frame sent a byte
+            # at a time, or empty DATA frames, which it skips without returning.
+            request.read_timeout = patience
+            request.read_deadline = Time.instant + left
             event = begin
               request.read_event
             rescue ex : IO::TimeoutError

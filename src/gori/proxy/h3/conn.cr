@@ -297,6 +297,7 @@ require "../quic/conn"
         section = @decoder.section(request.id, @config.max_field_section)
         pos = 0
         deadline = Time.instant + (request.stream.read_timeout || 30.seconds)
+        request.stream.read_deadline.try { |ends| deadline = ends if ends < deadline }
         loop do
           pos += section.feed(block + pos, true)
           break if section.done?
@@ -508,6 +509,11 @@ require "../quic/conn"
 
       def read_timeout=(span : Time::Span?)
         @stream.read_timeout = span
+      end
+
+      # `Quic::Stream#read_deadline`: no read below, and no wait inside one, outlasts it.
+      def read_deadline=(at : Time::Instant?)
+        @stream.read_deadline = at
       end
 
       def write_timeout=(span : Time::Span?)
