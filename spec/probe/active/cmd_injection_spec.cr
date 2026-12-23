@@ -215,7 +215,7 @@ describe A::CmdInjection do
         inert = origin { |v| "<p>#{v}</p>" }
         probe_run_only("cmd_injection", page_flow(store), inert).should be_empty
         inert.wire.size.should eq(1)
-        shelled = origin { |v| shell("echo V", v) }
+        shelled = origin { |v| cmd_exe(v) }
         probe_run_only("cmd_injection", page_flow(store), shelled).size.should eq(1)
         shelled.wire.size.should eq(2)
       end
