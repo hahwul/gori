@@ -96,7 +96,8 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       detail = capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       results = [result(200, "welcome"), result(200, "welcome"),
-                 result(500, ""), result(200, "welcome"), result(500, "")]
+                 result(500, ""), result(200, "welcome"),
+                 result(200, "welcome"), result(200, "welcome"), result(200, "welcome"), result(500, "")]
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end
@@ -106,7 +107,8 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::UrlRewriteBypass.new
       detail = capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
-      results = [result(200, "SECRET ADMIN PANEL"), result(200, "root"), result(200, "root")]
+      results = [result(200, "SECRET ADMIN PANEL"), result(200, "root"), result(200, "root"),
+                 result(200, "SECRET ADMIN PANEL"), result(200, "root")]
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end

@@ -304,10 +304,10 @@ describe Gori::Tui::HelpPopupOverlay do
       h = OverlayHarness.new(ov)
       begin_search(h)
       ov.rows.any? { |r| r.a == HelpView::ACTIONS_HEAD }.should be_false # at rest: unchanged
-      h.type("race")
+      h.type("sourcemap")
       at = ov.rows.index { |r| r.a == HelpView::ACTIONS_HEAD } || fail "no ACTIONS"
-      ov.rows[at + 1].b.should eq("Race marked sub-tabs (Repeater)")
-      ov.rows[at + 1].key_label.should eq("Space → G")
+      ov.rows[at + 1].b.should eq("Unpack source map (History)")
+      ov.rows[at + 1].key_label.should eq("Ctrl+P →")
       OverlayHarness.new(ov).rendered?(" of #{HelpView.shortcut_rows(registry).count { |r| r.kind == :item }} · 1 action").should be_true
     end
 

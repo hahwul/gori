@@ -59,9 +59,11 @@ describe A::NosqlOperatorInjection do
       dets.first.code.should eq(ID)
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
-      origin.wire.size.should eq(8) # 2 baselines, 2 pairs, `name` confirmed; `lang` is not
+      origin.wire.size.should eq(11) # 2 baselines, 2 pairs, 3 controls, `name` confirmed; `lang` is not
       origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
       origin.wire[3].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+      # The confirming pair asks the same under URLs of its own.
+      origin.wire[9].should start_with("GET /users?name%5b%24ne%5D=alice&lang=en ")
     end
   end
 
@@ -77,6 +79,20 @@ describe A::NosqlOperatorInjection do
       n = 0
       once = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", page.call([(n += 1) == 3 ? "offer" : "alice"])} })
       probe_run_only(ID, flow, once).should be_empty
+    end
+  end
+
+  # The repeated operator legs hold only the captured parameters.
+  it "confirms on a server that refuses a parameter it does not know" do
+    with_store do |store|
+      {"400 Bad Request", "500 Internal Server Error"}.each do |status|
+        mongo = mongo_origin
+        strict = ProbeSimOrigin.new(->(req : String) {
+          known = !req.lines.first.includes?("__gori_cache_bust")
+          known ? {"200 OK", "", String.new(mongo.send(req.to_slice).body.not_nil!)} : {status, "", "unknown parameter"}
+        })
+        probe_run_only(ID, lookup_flow(store), strict).size.should eq(1), status
+      end
     end
   end
 

@@ -57,7 +57,7 @@ describe "Repeater engines honor project host overrides (R2-1)" do
 
   # #367: every CLI/MCP tool passed `overrides:` to its sender and NO TUI tool did, so all
   # five workbench tools silently ignored the project's HOST OVERRIDES pane. The Repeater's
-  # three TUI send paths (^R, send-group, WS) now assemble through `Repeater::Plan`, so the
+  # three TUI send paths (^R, a group, WS) now assemble through `Repeater::Plan`, so the
   # override reaches the dialer through the one argument the builder threads.
   it "Repeater::Plan dials the project override IP (the TUI ^R path, #367)" do
     server, port = loopback_responder("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")

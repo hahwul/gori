@@ -1,7 +1,9 @@
 require "uri"
 require "socket"
 require "./rule"
+require "./markup"
 require "./secrets"
+require "./secret_in_url"
 require "../../media_type"
 require "../../saml"
 
@@ -32,12 +34,11 @@ module Gori
             Category::HEADERS)
         end
 
-        # Password-shaped parameter names after normalisation (see `password_name?`), plus the
-        # OAuth client secret, which is a credential by any other name. Kept to names whose ONLY
+        # Credential names after normalisation that are not a password's (see `password_name?`):
+        # the OAuth client secret is a credential by any other name. Kept to names whose ONLY
         # reading is a credential: `pin`, `otp` and `code` are left out because each has a common
         # non-credential meaning (a postcode field, a promo code) and this rule reports High.
         CREDENTIAL_NAMES = Set{
-          "password", "passwd", "pwd", "pass", "passphrase",
           "clientsecret", "secret", "apikey", "apisecret",
         }
 
@@ -48,18 +49,16 @@ module Gori
 
         # A JSON member whose NAME is credential-shaped, capturing the name and its non-empty
         # STRING value. The first arm covers suffixed password names; the rest mirror the exact
-        # normalised names in CREDENTIAL_NAMES without making a broad `secret`/`pass` suffix into
-        # a false-positive magnet. An unquoted boolean (`"showPassword": false`) never matches the
+        # normalised names in CREDENTIAL_NAMES without making a broad `secret` suffix into a
+        # false-positive magnet (`password_name?` then turns away `bypass`). An unquoted boolean (`"showPassword": false`) never matches the
         # `"…"` value; quoted UI-state values are screened while the scan CONTINUES, so an earlier
         # `"showPassword":"false"` cannot hide a later real `"password":"…"` member.
-        class_getter json_credential : Regex { Utf8.tolerant(/"([A-Za-z0-9_.\[\]-]*(?:password|passwd|pwd)|pass|passphrase|client[_-]?secret|secret|api[_-]?(?:key|secret))"\s*:\s*"((?:[^"\\]++|\\.)+)"/i) }
+        class_getter json_credential : Regex { Utf8.tolerant(/"([A-Za-z0-9_.\[\]-]*(?:pass(?:word|wd|phrase)?|pwd)\d?|client[_-]?secret|secret|api[_-]?(?:key|secret))"\s*:\s*"((?:[^"\\]++|\\.)+)"/i) }
 
         # `<input … type=password>`. The negative lookbehind is the same one the neighbouring HTML
         # scans use: without it a `data-type="password"` attribute matches, because `\b` treats the
         # hyphen as a boundary.
         class_getter password_input : Regex { Utf8.tolerant(/<input\b[^>]*(?<![-\w])type\s*=\s*["']?password\b/i) }
-        # HTML comments are not rendered; a documentation example must not look like a login form.
-        class_getter html_comment : Regex { Utf8.tolerant(/<!--[\s\S]*?(?:-->|\z)/) }
         # Cheap necessary-condition gate for it, a REGEX for the reason `body_leaks` documents at
         # length: PCRE2 memchr-skips a literal where `String#includes?` walks every offset, and
         # PASSWORD_INPUT itself opens on `<input`, which a form-heavy page carries everywhere.
@@ -120,8 +119,8 @@ module Gori
           return unless ctx.html?
           text = ctx.client_body_text
           return if text.nil? || !CleartextCredentials.password_gate.matches?(text)
-          visible = text.gsub(CleartextCredentials.html_comment, "")
-          return unless CleartextCredentials.password_input.matches?(visible)
+          # HTML comments are not rendered; a documentation example must not look like a login form.
+          return unless CleartextCredentials.password_input.matches?(Passive.without_comments(text))
           acc << det(ctx, "cleartext_password_form",
             "Password field served over cleartext HTTP", Store::Severity::Medium,
             "<input type=password>")
@@ -158,14 +157,13 @@ module Gori
 
         # A parameter name reads as a credential once punctuation and case are dropped, so
         # `user[password]`, `login-password` and `newPassword` all normalise onto the same set.
-        # The suffix arm carries the open-ended forms (`confirm_password`, `old_pwd`) the set
-        # cannot enumerate; a `password_hint` / `password_strength` field does NOT end in a
-        # password token and so stays out.
+        # The open-ended forms (`confirm_password`, Django's `new_password1`, WordPress' `pass1`)
+        # are `SecretInUrl.password_name?`, so a query and a body read the same names.
         private def password_name?(name : String) : Bool
           norm = name.downcase.gsub(/[^a-z0-9]/, "")
           return false if norm.empty?
           return true if CREDENTIAL_NAMES.includes?(norm)
-          norm.ends_with?("password") || norm.ends_with?("passwd") || norm.ends_with?("pwd")
+          SecretInUrl.password_name?(norm)
         end
 
         private def decode(s : String) : String

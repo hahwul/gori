@@ -89,6 +89,20 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       run(req_headers: bearer(jwt("changeme", "HS512"))).map(&.evidence).should eq(["Authorization: HS512"])
     end
 
+    it "on a JWT in the header applications use instead of Authorization" do
+      run(req_headers: "x-access-token: #{jwt("secret")}\r\n").map(&.evidence).should eq(["x-access-token: HS256"])
+      run(req_headers: "X-Trace: #{jwt("secret")}\r\n").should be_empty
+    end
+
+    it "on the keys Superset, Airflow and self-hosted Supabase ship" do
+      superset = "\u0002\u0001thisismyscretkey\u0001\u0002\\e\\y\\y\\h"
+      [superset, "CHANGE_ME_TO_A_COMPLEX_RANDOM_SECRET", "temporary_key"].each do |key|
+        run(req_headers: "Cookie: session=#{flask(key)}\r\n").map(&.evidence).should eq(["Cookie session: Flask"])
+      end
+      run(req_headers: bearer(jwt("super-secret-jwt-token-with-at-least-32-characters-long")))
+        .map(&.code).should eq(["jwt_weak_secret"])
+    end
+
     it "on the empty HMAC key" do
       run(req_headers: bearer(jwt(""))).map(&.code).should eq(["jwt_weak_secret"])
     end
@@ -260,7 +274,7 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       repeater = stamped(Gori::FlowSource::Kind::Repeater)
       with_store do |store|
         {probe_capture_flow(store, set, status: 302, target: "/sso/callback?token=#{tok}"),
-         probe_capture_flow(store, set, status: 302, req_headers: "X-Auth-Token: #{tok}\r\n"),
+         probe_capture_flow(store, set, status: 302, req_headers: "X-Sso-Assertion: #{tok}\r\n"),
          probe_capture_flow(store, set, status: 302, method: "POST", req_body: "token=#{tok}")}.each do |detail|
           probe_check(Rule.new, repeater.call(detail)).should be_empty
           probe_check(Rule.new, detail).map(&.evidence).should eq(["Set-Cookie token: HS256"])

@@ -60,7 +60,7 @@ describe Gori::Probe::Passive::JsScan do
 
     # The guard blanks the rest of the fragment rather than declining to descend in place, so
     # the one-char-in-one-char-out invariant the whole file rests on must still hold. This is
-    # what keeps source_in_window's window arithmetic meaningful.
+    # what keeps the byte offsets of the source index meaningful.
     it "preserves offsets when the guard trips" do
       {deep_unterminated(200_000), deep_terminated(100_000)}.each do |src|
         JsScan.strip(src).size.should eq(src.size)
@@ -172,12 +172,18 @@ describe Gori::Probe::Passive::JsScan do
       JsScan.source_sink_pairs(JsScan.strip(src)).should eq([{"location.hash", "innerHTML"}])
     end
 
+    it "opens a regex after an arrow" do
+      src = %(const u=e=>/^https?:\\/\\//.test(e);el.innerHTML=location.hash)
+      JsScan.strip(src).should eq(src)
+      JsScan.strip(%(q=e=>/["']/.test(e);y="z")).should eq(%(q=e=>/["']/.test(e);y=" "))
+    end
+
     it "stops an unterminated regex at the end of its line" do
       JsScan.strip(%(x=/abc\ny="q")).should eq(%(x=/abc\ny=" "))
     end
   end
 
-  # source_in_window works on BYTE offsets: char-index slicing was O(1) only while the script
+  # The source index works on BYTE offsets: char-index slicing was O(1) only while the script
   # stayed all-ASCII, and one non-ASCII byte turned every window slice into a walk from the
   # start of the string (measured 9ms -> 1765ms per flow). The pairs must be identical either
   # way — that equivalence is what the byte-offset rewrite had to preserve, and it is the part
@@ -241,7 +247,18 @@ describe Gori::Probe::Passive::JsScan do
     it "does not pair a bare re-request of the current URL" do
       pairs.call(%(fetch(window.location.href, {headers: h});)).should be_empty
       pairs.call(%(fetch(document.URL);)).should be_empty
-      pairs.call(%(fetch(location.pathname + "/data");)).should eq([{"location.href", "fetch"}])
+      # The page's own path, whatever it appends. Behind a prefix it can climb out.
+      pairs.call(%(fetch(location.pathname + "?page=" + n);)).should be_empty
+      pairs.call(%(fetch(new URL("/api/me", location.href));)).should be_empty
+      pairs.call(%(fetch(document.location.origin + "/api/me");)).should be_empty
+      pairs.call(%(fetch("/api" + location.pathname);)).should eq([{"location.href", "fetch"}])
+      pairs.call(%(fetch("/api/users/".concat(location.pathname.split("/")[2]));)).should eq([{"location.href", "fetch"}])
+    end
+
+    it "does not pair a value read as a number, or only tested" do
+      pairs.call(%(fetch("/api/items/" + parseInt(location.hash.slice(1), 10));)).should be_empty
+      pairs.call("fetch(`/api/items/${Number(route.params.id)}`);").should be_empty
+      pairs.call(%(fetch(location.hash === "#all" ? "/api/all" : "/api/mine");)).should be_empty
     end
 
     it "does not pair a whole location.search or .hash, which can only land in the query or fragment" do

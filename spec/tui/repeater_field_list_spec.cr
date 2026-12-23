@@ -227,7 +227,6 @@ describe "Repeater field list" do
       view.insert_graphql_introspection(false).should contain(why)
       view.redirect_hop.should eq(why)
       view.redirect_followable?.should be_false
-      view.group_sendable?.should be_false
       view.markers_active?.should be_false
       before = view.request_text
       c.repeater_auto_mark
@@ -235,8 +234,6 @@ describe "Repeater field list" do
       c.repeater_insert_marker
       c.repeater_toggle_hex
       c.repeater_toggle_auto_content_length
-      c.repeater_send_group
-      host.statuses.last.should contain(why)
       view.request_hex?.should be_false
       view.auto_content_length?.should be_false
       view.request_text.should eq(before)
@@ -256,13 +253,14 @@ describe "Repeater field list" do
     end
   end
 
-  it "refuses a race that marks a field list instead of racing its HTTP/1.1 form" do
+  it "offers a marked field list only Separately, never its HTTP/1.1 form in a group" do
     with_fl_session do |_, host|
       c = field_tab(host)
       c.toggle_subtab_mark(0)
       c.toggle_subtab_mark(1)
-      c.repeater_send_race
-      host.statuses.last.should contain("no HTTP/1.1 request text")
+      c.repeater_send
+      blocked = host.send_cards.last.rows.reject(&.mode.separately?)
+      blocked.each(&.blocker.to_s.should(contain("is a field-list tab")))
     end
   end
 

@@ -6,7 +6,7 @@ abstract class Gori::Verb::ExecContext
   abstract def repeater_selected : Nil                   # load History's selection into Repeater
   abstract def repeater_new : Nil                        # open a blank, hand-authored repeater request
   abstract def repeater_paste_curl : Nil                 # open the curl paste box; each request becomes a sub-tab
-  abstract def repeater_send : Nil                       # resend the (edited) request to the target
+  abstract def repeater_send : Nil                       # send the request; two or more marked sub-tabs ask how on a card
   abstract def repeater_stop : Nil                       # end the send in flight (an event stream keeps what arrived)
   abstract def repeater_stoppable? : Bool                # the Repeater is in front with an HTTP send in flight
   abstract def repeater_follow_redirect : Nil            # take ONE hop off the last 3xx and send it like ^R
@@ -15,9 +15,6 @@ abstract class Gori::Verb::ExecContext
   abstract def repeater_toggle_ws_heartbeat : Nil        # answer Engine.IO heartbeats on the live session
   abstract def repeater_ws_send_binary : Nil             # send the MESSAGES cursor line as a binary (hex) frame
   abstract def repeater_ws_session_connected? : Bool     # a live WebSocket session is open on the active tab
-  abstract def repeater_send_group : Nil                 # pipeline %%%-split requests on one connection
-  abstract def repeater_send_race : Nil                  # race the marked sub-tabs together (h1 last-byte / h2 single-packet)
-  abstract def repeater_timing_analysis : Nil            # differential timing of the two marked sub-tabs (order + quartiles, #1246)
   abstract def repeater_find_subtab : Nil                # open the sub-tab search picker (filter + jump)
   abstract def repeater_subtab_count : Int32             # open repeater session count (gates the search menu entry)
   abstract def repeater_rename_subtab : Nil              # open the rename prompt for the active sub-tab

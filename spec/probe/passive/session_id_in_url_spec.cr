@@ -6,6 +6,20 @@ private def sid_dets(store, target : String)
 end
 
 describe Gori::Probe::Passive::SessionIdInUrl do
+  it "flags an ASP.NET cookieless session in its path segment" do
+    with_store do |store|
+      id = "lit3py55t21z5v55vlm25s55"
+      ["/app/(S(#{id}))/Orders.aspx", "/(X(1)S(#{id}))/Default.aspx?x=1", "/(A(abc-1)S(#{id})F(zz))/a.aspx"].each do |t|
+        found = sid_dets(store, t).select(&.code.==("session_id_in_url"))
+        found.map(&.evidence).should eq(["asp.net_sessionid (path)"])
+      end
+      # OData keys and Angular matrix-like paths use parentheses too.
+      ["/odata/Orders(5)", "/a/(S(short))/b.aspx", "/f/(S(#{id.upcase}))/x", "/x/S(#{id})/y"].each do |t|
+        probe_codes_of(sid_dets(store, t)).should_not contain("session_id_in_url")
+      end
+    end
+  end
+
   it "flags known framework session identifiers in the query" do
     with_store do |store|
       ["/app?JSESSIONID=0A1B2C3D", "/x?PHPSESSID=deadbeef", "/y?ASP.NET_SessionId=zz",

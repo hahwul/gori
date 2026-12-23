@@ -58,9 +58,10 @@ class Gori::Tui::RepeaterView
     true
   end
 
-  # A stream that closed before the first tick, which is what opens one at its top.
+  # A stream no tick has drawn, and a tick is what opens one at its top: it closed before the
+  # first, or it came back from a group send, which has no live sink.
   private def undrawn_stream?(result : Repeater::Result) : Bool
-    @live_renders == 0 && Sse.event_stream?(result.head)
+    (@live.nil? || @live_renders == 0) && Sse.event_stream?(result.head)
   end
 
   private def live_end : Nil

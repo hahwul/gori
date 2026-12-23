@@ -237,4 +237,11 @@ describe A::SourcemapActive do
       rule.requests_per_flow.should eq(1..1)
     end
   end
+
+  it "reads a Parcel map, whose version comes after everything else" do
+    map = %({"mappings":"#{"AAAA,SAASA,GAAG;" * 20}","sources":["src/index.tsx"]) # cut before `version`
+    Gori::Probe::Active::SourcemapActive.map?(map).should be_true
+    Gori::Probe::Active::SourcemapActive.map?(%({"mappings":"none"})).should be_false
+    Gori::Probe::Active::SourcemapActive.map?(%({"mappings":{"properties":{"id":{"type":"long"}}}})).should be_false
+  end
 end

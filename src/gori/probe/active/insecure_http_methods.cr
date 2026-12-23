@@ -1,4 +1,5 @@
 require "./types"
+require "./evidence"
 require "../../miner/types"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
@@ -68,6 +69,9 @@ module Gori
           acc = [] of Detection
           if (opt = results[0]?) && opt.ok?
             dangerous = advertised_dangerous(opt)
+            # The other leg asked: a complete answer that does not echo says TRACE is off.
+            dangerous.delete("TRACE") if (tr = results[1]?) && Evidence.answered?(tr) &&
+                                         !trace_reflected?(tr, plan.params.first?.try(&.canary))
             unless dangerous.empty?
               acc << Detection.new("dangerous_methods_allowed", Category::ACTIVE, detail.row.host, detail.row.url,
                 "Dangerous HTTP methods advertised", Store::Severity::Low,

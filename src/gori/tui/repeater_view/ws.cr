@@ -144,7 +144,7 @@ class Gori::Tui::RepeaterView
     # Origin-form, as the CLI/MCP seeds store it: the editor text IS the saved session, and a
     # `^V` handshake goes out as a plain request with no `WsEngine` rewrite in between.
     @editor.set_text(origin_form_text(detail))
-    seed_draft_baselines
+    adopt_evidence_env_seed
     seed_ws_out(out_messages)
     @original = nil
     fresh_panes(:request, diffable: false)

@@ -141,7 +141,7 @@ class Gori::Tui::RepeaterView
     !@evidence || @markers_declared
   end
 
-  # Public for the send-path guards that live in the controller (group send / minimize):
+  # Public for the send-path guards that live in the controller (the one-connection, race and timing sends):
   # "are there §…§ regions this send has to render?", provenance included, so a capture's
   # own `§` neither renders nor blocks an unrelated action.
   def markers_active? : Bool

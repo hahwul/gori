@@ -89,7 +89,7 @@ describe "replay reconstruct (P7) — malformed input is never rejected" do
     String.new(rebuilt(head)).should eq(head)
   end
 
-  it "preserves the %%% group separator a pipelined send splits on" do
+  it "preserves a lone %%% line, which separates nothing here" do
     head = "GET /a HTTP/1.1\r\nHost: h\r\n\r\n%%%\r\nGET /b HTTP/1.1\r\nHost: h\r\n\r\n"
     String.new(rebuilt(head)).should eq(head)
   end

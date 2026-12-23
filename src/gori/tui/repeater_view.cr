@@ -21,7 +21,7 @@ require "../repeater/ws_engine"
 require "../repeater/diff"
 require "../repeater/field_list"
 require "../repeater/flow_request"
-require "../repeater/minimize" # PIPELINE_SEP aliases Minimize::GROUP_SEP
+require "../repeater/legacy_group"
 require "../repeater/subtab_filter"
 require "./comparer_slot" # a send can be handed to the Comparer as one side of a diff
 require "../fuzz"
@@ -38,10 +38,11 @@ require "../hotkeys"
 # shape `runner.cr` uses. This file keeps the state (ivars + initialize) every slice reads.
 require "./repeater_view/content"
 require "./repeater_view/decode"
+require "./repeater_view/evidence_baselines"
 require "./repeater_view/field_list"
 require "./repeater_view/focus"
 require "./repeater_view/geometry"
-require "./repeater_view/group"
+require "./repeater_view/legacy_group"
 require "./repeater_view/grpc"
 require "./repeater_view/grpc_fields"
 require "./repeater_view/hex"
@@ -332,12 +333,6 @@ module Gori::Tui
       @grpc_json_binding = nil.as(Gori::Protobuf::Schemas::Binding?)
       @grpc_json_rev = -1
       @grpc_json_draft = nil.as(String?)
-      # "Send group" mode (space → g): the editor holds several requests separated by a lone
-      # `%%%` line; a group send pipelines them on ONE keep-alive connection (active smuggling
-      # / keep-alive-reuse), and the response pane shows a TRANSCRIPT of every response. Set
-      # only while a group result is displayed; a normal ^R send clears it. {label, result}.
-      @group_results = nil.as(Array({String, Repeater::Result})?)
-      @group_lines_cache = nil.as(Array({String, Color})?)
       # Split-decode repeater mode (a flow carrying an encoded payload — SAML or GraphQL):
       # the SPLIT REQUEST column shows the full request envelope (@editor — headers,
       # target, other params: all editable) on top and the DECODED payload (@decoded —
@@ -408,14 +403,7 @@ module Gori::Tui
       # contextually — no mode. On an EVIDENCE tab they are inert until declared, see
       # `@markers_declared` / `markers_live?`.
       @markers_declared = false
-      # The `%%%` twin of `@markers_declared`, and deliberately NOT the same flag: `§` and
-      # `%%%` are different syntaxes an operator types independently, so sharing one would
-      # both over-declare (mark a word → the capture's own `%%%` starts splitting the send)
-      # and under-declare. This one counts instead of latching because `%%%` has no marking
-      # verb to latch on — see `pipeline_live?`. Baseline = the separators the CAPTURE
-      # arrived with; 0 on a draft, where every `%%%` is the operator's by definition.
-      @evidence_pipeline_seps = 0
-      # The `$NAME` twin of the two above, and a SET rather than a latch or a count because
+      # The `$NAME` twin of the one above, and a SET rather than a latch because
       # `$` is the one draft syntax whose tokens carry their own identity: `$filter` in a
       # captured OData query and `$TOKEN` an operator types into the same buffer are
       # different tokens, so the question "did the operator author this?" is answerable per

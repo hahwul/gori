@@ -1,6 +1,8 @@
 require "./types"
 require "./look_alike"
 require "../../url"
+require "../../media_type"
+require "../passive/cacheable_api"
 require "../../proxy/codec/http1"
 
 module Gori
@@ -74,6 +76,8 @@ module Gori
         # dialed. If the server reflects THIS, it reflects anything.
         PROBE_ORIGIN = "https://gori-cors-probe.example"
 
+        CORS_HEADERS = /\AAccess-Control-(?:Allow|Expose)-/i
+
         # The validators a revalidating browser sends; the probe must get the full answer.
         DROPPED = Set{"origin", "if-none-match", "if-modified-since"}
 
@@ -99,24 +103,40 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers) && judgeable?(resp.status) && !answered?(detail, resp)
-          key_string(detail, method.upcase, target)
+          gate_key(detail, resp, method.upcase, target)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
           return nil if req.malformed?
           return nil unless method_allowed?(req.method.upcase, opts)
-          # Only probe endpoints that demonstrably do CORS (ACAO, or a standing `Vary: Origin`).
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers) && judgeable?(resp.status) && !answered?(detail, resp)
+          key = gate_key(detail, resp, req.method.upcase, req.target) || return nil
           sent = legs(detail).map { |leg| Param.new("header", "Origin", leg.origin) }
           requests = sent.map do |param|
             rebuild_with_headers(detail.request_head, detail.request_body, DROPPED, ["Origin: #{param.canary}"])
           end
-          Plan.new(requests[0], sent, key_string(detail, req.method.upcase, req.target), requests[1..])
+          Plan.new(requests[0], sent, key, requests[1..])
+        end
+
+        # The dedup key of a flow worth probing, else nil: an endpoint that demonstrably does CORS,
+        # or the origin's first private JSON answer (`seeds_origin?`).
+        private def gate_key(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse,
+                             method_upcase : String, target : String) : String?
+          return nil if !judgeable?(resp.status) || answered?(detail, resp)
+          return key_string(detail, method_upcase, target) if does_cors?(resp.headers)
+          endpoint_key(detail, method_upcase, "*") if seeds_origin?(detail, resp)
+        end
+
+        # Starlette's `CORSMiddleware` with `allow_origins=["*"]` and credentials adds no header at
+        # all until an Origin arrives, then echoes any origin to a request with a cookie. The
+        # middleware covers the app, so one endpoint per origin is asked.
+        protected def seeds_origin?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
+          return false unless (200..299).includes?(resp.status) && Gori::MediaType.json?(detail.row.content_type)
+          Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Cookie")
+            .any? { |line| Passive::CacheableApi.app_cookie?(line.to_slice) }
         end
 
         def requests_per_flow : Range(Int32, Int32)
@@ -172,7 +192,9 @@ module Gori
         # as a match — the token-vs-substring confusion `weak_csp?` had to be corrected for once
         # already — and it reads every line, where `get?` would return only the last.
         private def does_cors?(headers : Proxy::Codec::HeaderList) : Bool
-          return true if headers.get?("Access-Control-Allow-Origin")
+          # nginx drops an `add_header` whose value is empty, so `Access-Control-Allow-Origin
+          # $http_origin` is missing from an answer to no Origin while its siblings are there.
+          return true if headers.any? { |h| CORS_HEADERS.matches?(h.name) }
           headers.lists?("Vary", "origin")
         end
 
@@ -266,6 +288,11 @@ module Gori
 
         def requests_per_flow : Range(Int32, Int32)
           1..1
+        end
+
+        # One probe per host: an endpoint that shows no CORS must not spend it.
+        protected def seeds_origin?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
+          false
         end
 
         # An endpoint that answered a real Origin with `*` grants no credentials to any origin.

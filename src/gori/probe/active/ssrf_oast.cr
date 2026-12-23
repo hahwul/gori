@@ -114,7 +114,7 @@ module Gori
           return nil if malformed || !method_allowed?(method.upcase, opts)
           locations = InsertionPoints.body_eligible?(detail) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
-          slot = surface.slots.first(opts.max_params).find { |s| ssrf_shaped?(s.name.scrub, s.value.scrub) }
+          slot = surface.slots.first(opts.max_params).find { |s| ssrf_shaped?(s.key.scrub, s.value.scrub) }
           slot ? {surface, slot} : nil
         end
 

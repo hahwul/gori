@@ -39,7 +39,7 @@ class Gori::Tui::RepeaterView
   # same request with one header changed" was the obvious use for this tab and the one
   # thing it could not reach.
   #
-  # nil until a send lands. `request_bytes` can refuse (a group-framing send), which is a
+  # nil until a send lands. `request_bytes` can refuse (an unresolved `$ENV`), which is a
   # statement about SENDING, not about reading: fall back to the response half alone rather
   # than withholding the whole slot.
   def comparer_slot : ComparerSlot?
@@ -62,12 +62,6 @@ class Gori::Tui::RepeaterView
     if why = field_list_refusal
       raise Fuzz::ChainError.new(why)
     end
-    # BEFORE the hex branch on purpose — the hex buffer is a SNAPSHOT of this same editor,
-    # so it carries the same chunk-scoped Content-Length and sending it verbatim is the
-    # sharpest face of the refusal below.
-    if reason = group_framing_refusal
-      raise Fuzz::ChainError.new(reason)
-    end
     # Every mode below expands the editor except the hex buffer, so each is checked
     # (`env_refusal`). The DECODED pane is spliced in first, so a token typed there is read too.
     unless @req_hex_edit && !@grpc_mode
@@ -85,7 +79,7 @@ class Gori::Tui::RepeaterView
 
   # Why this DRAFT may not be sent, or nil: it names an `$ENV` var with no value, which every
   # surface's plan refuses (#1666, `Env.unresolved_env`). An evidence tab sends the capture's
-  # tokens as they arrived. Asked by `^R` (`request_bytes`) and the `%%%` send group alike.
+  # tokens as they arrived.
   def env_refusal : String?
     return nil if @evidence
     return nil unless detail = Env.unresolved_env(@editor.wire_text)
@@ -105,9 +99,7 @@ class Gori::Tui::RepeaterView
     expanded_text_to_bytes(@editor.wire_text, marked: true)
   end
 
-  # Head terminator + auto-Content-Length: the last two steps every plain-text send
-  # shares. Kept in one place so the single send and `pipeline_requests` cannot disagree
-  # about the bytes they put on the wire.
+  # Head terminator + auto-Content-Length: the last two steps every plain-text send shares.
   private def finalize_wire(raw : Bytes) : Bytes
     raw = ensure_head_terminator(raw)
     @auto_content_length ? sync_content_length(raw) : raw
@@ -116,8 +108,7 @@ class Gori::Tui::RepeaterView
   # Append the CRLFCRLF head terminator to a request that carries none. Editor text with
   # no trailing blank line produced a request the origin could only wait on — it has no
   # way to know the headers ended — until something timed out, which the user saw as
-  # "no response" and the origin logged as a 400/408. `pipeline_requests` has always
-  # terminated its chunks; the single-send path did not.
+  # "no response" and the origin logged as a 400/408.
   #
   # Only a HEAD-ONLY buffer can reach the append (expand_wire turns the editor's blank
   # line into CRLFCRLF, so a request WITH a body always has a terminator), which is why
@@ -131,8 +122,29 @@ class Gori::Tui::RepeaterView
     terminate_head(raw[0, n])
   end
 
+  # True when the wire bytes already carry a CRLFCRLF head/body separator (so appending
+  # a terminator would be wrong). expand_wire normalizes to CRLF, so CRLFCRLF is the only
+  # separator to look for.
+  private def has_head_terminator?(bytes : Bytes) : Bool
+    i = 0
+    while i + 3 < bytes.size
+      return true if bytes[i] == 0x0d_u8 && bytes[i + 1] == 0x0a_u8 && bytes[i + 2] == 0x0d_u8 && bytes[i + 3] == 0x0a_u8
+      i += 1
+    end
+    false
+  end
+
+  # Append the CRLFCRLF head terminator to a head-only request (no body separator present).
+  private def terminate_head(raw : Bytes) : Bytes
+    term = "\r\n\r\n".to_slice
+    buf = Bytes.new(raw.size + term.size)
+    raw.copy_to(buf)
+    term.copy_to(buf[raw.size, term.size])
+    buf
+  end
+
   # `ensure_head_terminator`'s blank line, written into the BUFFER at send prep (beside
-  # `downgrade_h2_request_lines`), the way auto-CL is reflected: the row ^R saves is then the
+  # `downgrade_h2_request_line`), the way auto-CL is reflected: the row ^R saves is then the
   # request it sends. Otherwise the tab sent a terminated head while the saved text stayed
   # unterminated, and `gori run repeater send`, MCP `{repeater_id}`, retest steps and macros
   # sent that row as written and waited on an origin waiting for more headers.
@@ -305,9 +317,26 @@ class Gori::Tui::RepeaterView
     @inflight = value
   end
 
+  # This tab went out with the last marked send: the strip shows its answer beside its name for
+  # as long as it stays marked (`RepeaterController#strip_answer`).
+  property? sent_marked = false
+
+  # The answer in as few cells as the strip has: a status code, `err`, or `…` while in flight.
+  # nil when there is nothing to say (an answer another version stored has no parsed status).
+  def answer_token : String?
+    return "…" if inflight?
+    if ws_mode?
+      return @ws_result.try { |r| r.ok? ? "ok" : "err" }
+    end
+    return nil unless res = @result
+    status = res.response.try(&.status)
+    status ? status.to_s : (res.error ? "err" : nil)
+  end
+
   # When the send in flight started: the empty RESPONSE pane's clock (`not_sent_hint`), redrawn
   # by the spinner tick that runs while any send is in flight (P6: no timer of its own). Every
-  # send path goes through `inflight=`, so a group, a race and a WebSocket connect have one too.
+  # send path goes through `inflight=`, so a member of a marked send and a WebSocket connect have
+  # one too.
   property inflight_since = Time.instant
 
   # Did the LAST send's wire go out with an unterminated head (#1075)?
@@ -384,7 +413,7 @@ class Gori::Tui::RepeaterView
   end
 
   # Does `^R` send this request as a field list (HTTP/2 or HTTP/3) rather than h1 bytes? The
-  # h1-only machinery — the send group, the version-line downgrade, `sync_cl_head` — asks this.
+  # h1-only machinery — the one-connection send, the version-line downgrade, `sync_cl_head` — asks this.
   def field_framed? : Bool
     @http2 || @http3
   end
@@ -409,29 +438,12 @@ class Gori::Tui::RepeaterView
   # user reads, so display and wire must agree, exactly as ^V and auto-CL already keep
   # them. Refused in the byte-exact/own-framing modes; `downgrade_version_line` is itself
   # narrow enough to leave a deliberate version alone.
-  #
-  # `group` says whether a lone `%%%` line starts a new request. It does for a send-group
-  # (each chunk carries its own request line, and every one of them rides the same h1
-  # connection); for a single ^R the whole buffer is ONE request, so a `%%%` there is body
-  # text and the lines under it must not be touched.
-  def downgrade_h2_request_lines(*, group : Bool) : Bool
+  def downgrade_h2_request_line : Bool
     return false if field_framed? || @req_hex_edit || @grpc_mode || ws_mode?
-    changed = false
-    at_request_line = true # line 0 starts a request; with `group`, so does the line after a `%%%`
-    @editor.lines_snapshot.each_with_index do |line, i|
-      stripped = line.strip
-      if group && Repeater::Minimize.group_sep?(line)
-        at_request_line = true
-        next
-      end
-      next unless at_request_line
-      next if stripped.empty? # blank padding around a separator — the request line is below it
-      at_request_line = false
-      next unless updated = Repeater::FlowRequest.downgrade_version_line(line)
-      @editor.replace_line(i, updated)
-      changed = true
-    end
-    return false unless changed
+    lines = @editor.lines_snapshot
+    return false unless i = lines.index { |l| !l.strip.empty? }
+    return false unless updated = Repeater::FlowRequest.downgrade_version_line(lines[i])
+    @editor.replace_line(i, updated)
     @dirty = true
     reflect_content_length_in_editor if @auto_content_length
     true
@@ -597,10 +609,7 @@ class Gori::Tui::RepeaterView
     return "a WebSocket tab has no HTTP body or method to change" if ws_mode?
     return "a gRPC tab sends protobuf, not a form, JSON, multipart or XML body" if @grpc_mode
     return "a SAML tab — change the request in a tab of its own" if @decode_kind == :saml
-    if group_document?(@editor.wire_lines)
-      return "request holds a %%% separator, so the rewrite would drop every request after the first"
-    end
-    nil
+    legacy_group_refusal("the rewrite would drop every request after the first")
   end
 
   # Why this tab cannot take the introspection query, or nil. `ws_mode?`, not `@ws_mode`: a
@@ -618,11 +627,7 @@ class Gori::Tui::RepeaterView
     return "a WebSocket tab has no HTTP body to #{action} in" if ws_mode?
     return "a gRPC tab sends protobuf, not a GraphQL query" if @grpc_mode
     return "a SAML tab — open the GraphQL endpoint in a tab of its own" if @decode_kind == :saml
-    if group_document?(@editor.wire_lines)
-      return "request holds a %%% separator, so the rewrite would drop every request after the " \
-             "first — #{action} in a tab of its own"
-    end
-    nil
+    legacy_group_refusal("the rewrite would drop every request after the first")
   end
 
   # `remember: false` for a send gori refused before dialling: it never reached the wire, so it
@@ -639,14 +644,13 @@ class Gori::Tui::RepeaterView
     @prev_result = @result
     # A resend is read against the last answer, so the pane stays where it was; the first draw
     # brings it back inside a shorter response (`settle_resend`).
-    kept = {@scroll, @scroll_sub} if result.ok? && @group_results.nil? && !undrawn_stream?(result)
+    kept = {@scroll, @scroll_sub} if result.ok? && !undrawn_stream?(result)
     mode = @resp_mode
     @result = result
     @result_stopped = @live.try(&.stopped?) || false # before `remember_send`, which keeps it
     remember_send(result) if remember
     @result_times = @live.try(&.times) # the stream this result ends keeps its arrival times
     live_end
-    @group_results = nil # a single ^R send takes the pane back from a group transcript
     # The rpc path this result belongs to, frozen at send time so the gRPC transcript's `.proto`
     # lens describes the response it is drawing rather than whatever the editor says later (#823).
     @grpc_sent_target = grpc_method_target

@@ -25,6 +25,15 @@ private def aggressive
   Gori::Probe::Active::Options.new(allow_unsafe: true, aggressive: true)
 end
 
+private def json_flow(store, body : String) : Gori::Store::FlowDetail
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api", method: "POST",
+    req_headers: "Content-Type: application/json\r\n", req_body: body)
+end
+
+private def json_body(request : Bytes) : String
+  String.new(request).partition("\r\n\r\n")[2]
+end
+
 describe "Gori::Probe::Active::InsertionPoints" do
   describe ".enumerate" do
     it "enumerates query params in order" do
@@ -59,7 +68,23 @@ describe "Gori::Probe::Active::InsertionPoints" do
         js = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
           req_headers: "Content-Type: application/json\r\n", req_body: %({"id":"42","n":7}))
         IP.enumerate(js, unsafe, [Loc::Query, Loc::Form, Loc::Json])
-          .not_nil!.slots.map { |s| {s.loc.label, s.name} }.should eq([{"json", "id"}]) # only string field
+          .not_nil!.slots.map { |s| {s.loc.label, s.name} }.should eq([{"json", "id"}]) # numbers stand apart
+      end
+    end
+
+    it "reaches nested and numeric JSON values, the root's own first, one element per array" do
+      with_store do |store|
+        flow = json_flow(store, %({"f":{"q":"x","n":-1.5},"id":7,"on":true,"z":null,"s":"y","l":[{"k":"1"},{"k":"2"}],"a/b":{"c~d":"v"}}))
+        s = IP.enumerate(flow, unsafe, [Loc::Json]).not_nil!
+        s.slots.map { |x| {x.name, x.raw_name, x.key, x.nested} }.should eq([
+          {"s", "/s", "s", false}, {"f.q", "/f/q", "q", true},
+          {"a/b.c~d", "/a~1b/c~0d", "c~d", true}, {"l[0].k", "/l/0/k", "k", true},
+        ])
+        s.numbers.map { |x| {x.name, x.value} }.should eq([{"id", "7"}, {"f.n", "-1.5"}])
+        # Past the cap only the root's own values are read.
+        big = json_flow(store, %({"pad":"#{"x" * IP::NESTED_JSON_CAP}","f":{"q":"x"},"id":7}))
+        s = IP.enumerate(big, unsafe, [Loc::Json]).not_nil!
+        (s.slots + s.numbers).map(&.name).should eq(["pad", "id"])
       end
     end
 
@@ -229,6 +254,72 @@ describe "Gori::Probe::Active::InsertionPoints" do
         String.new(IP.build(d, IP::NO_CHANGES)).should end_with(body)
       end
     end
+
+    it "splices nested and numeric values where they stand, every other byte kept" do
+      with_store do |store|
+        body = %({ "f" : {"q":"x", "n":1.0e2}, "id":7 ,"l":[3,4]})
+        d = json_flow(store, body)
+        s = IP.enumerate(d, unsafe, [Loc::Json]).not_nil!
+        q = s.slots[0]
+        id, n, l = s.numbers
+        build = ->(changes : Array({IP::Slot, IP::Change})) { String.new(IP.build(d, changes)).partition("\r\n\r\n")[2] }
+        build.call([{q, IP::Change.new(replace: "C")}, {id, IP::Change.new(suffix: "%27")}, {l, IP::Change.new(wrap: {"[", "]"})}])
+          .should eq(%({ "f" : {"q":"C", "n":1.0e2}, "id":"7'" ,"l":[[3],4]}))
+        build.call([{n, IP::Change.new(prefix: "%5C")}]).should eq(%({ "f" : {"q":"x", "n":"\\\\1.0e2"}, "id":7 ,"l":[3,4]}))
+        build.call([{id, IP::Change.new(prefix: "")}]).should eq(body) # nothing added, still a number
+      end
+    end
+  end
+
+  describe "multipart bodies" do
+    form = "--B1\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n" \
+           "--B1\r\nContent-Disposition: form-data; name=\"pic\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n\xFF\xD8name=\"x\"\r\n" \
+           "--B1\r\ncontent-disposition: form-data; name=\"id\"\r\n\r\n\r\n--B1--\r\n"
+    flow = ->(store : Gori::Store, body : String) do
+      probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/up", method: "POST",
+        req_headers: "Content-Type: multipart/form-data; boundary=B1\r\n", req_body: body)
+    end
+
+    it "gives a slot to each field, never to a file, and splices a value in place" do
+      with_store do |store|
+        d = flow.call(store, form)
+        s = IP.enumerate(d, unsafe, IP::DEFAULT_LOCATIONS).not_nil!
+        s.slots.map { |x| {x.loc.label, x.name, x.value, x.index} }.should eq([{"multipart", "title", "Hi", 0}, {"multipart", "id", "", 2}])
+        json_body(IP.build(d, [{s.slots[0], IP::Change.new(suffix: "%27%22")}, {s.slots[1], IP::Change.new(replace: "a b")}]))
+          .should eq(form.sub("Hi", "Hi'\"").sub("name=\"id\"\r\n\r\n", "name=\"id\"\r\n\r\na b"))
+        json_body(IP.build(d, IP::NO_CHANGES)).should eq(form)
+      end
+    end
+
+    it "reads nothing past a part it cannot frame" do
+      with_store do |store|
+        IP.enumerate(flow.call(store, form.gsub("\r\n", "\n")), unsafe, IP::DEFAULT_LOCATIONS).not_nil!.slots.should be_empty
+        IP.enumerate(flow.call(store, form.rchop("--B1--\r\n")), unsafe, IP::DEFAULT_LOCATIONS).not_nil!.slots.map(&.name).should eq(["title"])
+      end
+    end
+
+    it "sends an operator under the field's own name" do
+      with_store do |store|
+        d = flow.call(store, form)
+        plan = Gori::Probe::Active::NosqlOperatorInjection.new.plan(d, unsafe).not_nil!
+        json_body(plan.followups[1]).should eq(form.sub("name=\"title\"", "name=\"title[$ne]\""))
+      end
+    end
+  end
+
+  describe ".application_slots" do
+    it "leaves out what a GraphQL or JSON-RPC envelope is read by" do
+      with_store do |store|
+        [{ %({"operationName":"U","query":"# c\\nquery U($id: ID!) { u(id: $id) { id } }","variables":{"id":"3"},"extensions":{"p":{"h":"x"}}}), ["variables.id"] },
+         { %([{"query":"{ me { id } }","variables":{"a":"1"}}]), ["[0].variables.a"] },
+         { %({"jsonrpc":"2.0","method":"user.get","params":{"name":"bob"},"id":1}), ["params.name"] },
+         { %({"query":"red shoes","method":"fast","id":1}), ["query", "method", "id"] },
+        ].each do |body, names|
+          s = IP.enumerate(json_flow(store, body), unsafe, [Loc::Json]).not_nil!
+          IP.application_slots(s.slots + s.numbers).map(&.name).should eq(names)
+        end
+      end
+    end
   end
 end
 
@@ -279,6 +370,86 @@ describe "insertion-point coverage (body params)" do
       dets = rule.detections_all(plan, [resp("x#{c}49#{e}y"), resp("x#{c}56#{e}y")], detail)
       dets.size.should eq(1)
       dets.first.code.should eq("ssti")
+    end
+  end
+
+  it "sends a JSON number as a string to a rule that asks one parameter at a time" do
+    with_store do |store|
+      detail = json_flow(store, %({"note":"x","id":3,"f":{"n":9}}))
+      plan = Gori::Probe::Active::ErrorBasedSqli.new.plan(detail, unsafe).not_nil!
+      plan.params.map(&.name).should eq(["note", "id", "f.n"])
+      plan.followups[2..].map { |r| json_body(r) }
+        .should eq([%({"note":"x","id":"3'\\"","f":{"n":9}}), %({"note":"x","id":3,"f":{"n":"9'\\""}})])
+      nosql = Gori::Probe::Active::NosqlOperatorInjection.new.plan(json_flow(store, %({"f":{"n":9}})), unsafe).not_nil!
+      json_body(nosql.followups[1]).should eq(%({"f":{"n":{"\\u0024ne":9}}}))
+    end
+  end
+
+  it "gives the cap to the application's parameters before paging and cache busters" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/u?utm_source=a&page=1&limit=10&sort=name&q=x&id=3")
+      plan = Gori::Probe::Active::ErrorBasedSqli.new.plan(flow, Gori::Probe::Active::Options::DEFAULT).not_nil!
+      plan.params.map(&.name).should eq(["sort", "q", "id"])
+    end
+  end
+
+  it "asks the nested JSON values in a second request, numbers untouched" do
+    with_store do |store|
+      detail = json_flow(store, %({"q":"x","id":3,"f":{"sort":"asc"}}))
+      flat = json_flow(store, %({"q":"x","id":3}))
+      {Gori::Probe::Active::ReflectedParam.new => 2, Gori::Probe::Active::CrlfInjection.new => 2,
+       Gori::Probe::Active::Ssti.new => 4, Gori::Probe::Active::CmdInjection.new => 4}.each do |rule, sent|
+        plan = rule.plan(detail, unsafe).not_nil!
+        plan.dedup_key.should eq(rule.dedup_key(detail, unsafe))
+        bodies = [plan.request, *plan.followups].map { |r| json_body(r) }
+        bodies.size.should eq(sent)
+        bodies.each(&.should contain(%("id":3)))
+        first, second = bodies[0], bodies[1]
+        first.should contain(%("f":{"sort":"asc"}))
+        second.should start_with(%({"q":"x",))
+        second.should_not contain(%("sort":"asc"))
+        rule.plan(flat, unsafe).not_nil!.followups.size.should eq(sent // 2 - 1)
+      end
+    end
+  end
+
+  it "reports a nested reflection with the request that showed it" do
+    with_store do |store|
+      rule = Gori::Probe::Active::ReflectedParam.new
+      detail = json_flow(store, %({"q":"x","user":{"name":"bob"}}))
+      plan = rule.plan(detail, unsafe).not_nil!
+      echo = ->(i : Int32) { resp("<p>#{Gori::Probe::Active::ReflectedParam.probe_value(plan.params[i].canary)}</p>") }
+      dets = rule.detections_all(plan, [resp("no"), echo.call(1)], detail)
+      dets.map(&.evidence).should eq([%(user.name (json, "'<> survived))])
+      dets.map(&.leg).should eq([1])
+      # The first of two equal findings stands.
+      rule.detections_all(plan, [echo.call(0), echo.call(1)], detail).map(&.leg).should eq([0])
+    end
+  end
+
+  it "confirms a nested template and shell evaluation across both products" do
+    with_store do |store|
+      detail = json_flow(store, %({"q":"x","user":{"name":"bob"}}))
+      ssti = Gori::Probe::Active::Ssti.new
+      plan = ssti.plan(detail, unsafe).not_nil!
+      c = plan.params[1].canary
+      e = json_body(plan.followups[0])[/gq[0-9a-f]{8}(?="\})/]
+      a, b, none = resp("#{c}49#{e}"), resp("#{c}56#{e}"), resp("no")
+      ssti.stop_after?(plan, [none]).should be_false
+      ssti.stop_after?(plan, [none, none]).should be_true
+      ssti.stop_after?(plan, [none, a]).should be_false
+      ssti.detections_all(plan, [none, a, none, b], detail).map { |d| {d.evidence, d.leg} }.should eq([{"user.name", 1}])
+      ssti.detections_all(plan, [none, a, none, none], detail).should be_empty
+      ssti.detections_all(plan, [none, a], detail).should be_empty
+
+      cmd = Gori::Probe::Active::CmdInjection.new
+      plan = cmd.plan(detail, unsafe).not_nil!
+      c = plan.params[1].canary
+      a, b = resp("#{c}u#{plan.params.last.name}#{c}u"), resp("#{c}u#{plan.params.last.canary}#{c}u")
+      cmd.stop_after?(plan, [none]).should be_false
+      cmd.stop_after?(plan, [none, none]).should be_true
+      cmd.detections_all(plan, [none, a, none, b], detail).map { |d| {d.evidence, d.leg} }.should eq([{"user.name", 1}])
+      cmd.detections_all(plan, [none, a, none, a], detail).should be_empty
     end
   end
 

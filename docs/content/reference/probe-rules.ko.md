@@ -42,19 +42,19 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. |
 | `auth` | Insecure authentication | `headers` | 평문 http://로 보내는 Basic 인증과 Bearer 토큰을 표시합니다. |
 | `graphql_introspection` | GraphQL introspection | `infoleak` | 켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다. |
-| `jwt` | JWT weaknesses | `headers` | Authorization/Cookie/Set-Cookie에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락, 민감한 클레임 이름을 표시합니다. |
+| `jwt` | JWT weaknesses | `headers` | Authorization, Cookie, Set-Cookie 또는 토큰 헤더(`x-access-token`)에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락, 민감한 클레임 이름을 표시합니다. |
 | `sourcemap` | Source map exposure | `infoleak` | 소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. |
 | `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다. |
-| `directory_listing` | Directory listing | `infoleak` | Apache/nginx가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
+| `directory_listing` | Directory listing | `infoleak` | 웹 서버(Apache, nginx, IIS, Tomcat, Jetty, Python, `serve-index`)가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
 | `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 설정·진단 파일을 탐지합니다(.env, .git/config, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env). |
-| `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. 끝까지 파싱되는데 뒤에 MAC이 없는 ASP.NET ViewState도 표시합니다(`viewstate_mac_disabled`, High). |
-| `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러를 탐지합니다(Symfony, Werkzeug/Flask, Django, Laravel, Rails, ASP.NET). |
+| `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. ASP.NET ViewState는 MAC이 있으면 Low이고, 끝까지 파싱되는데 뒤에 MAC이 없으면 High입니다(`viewstate_mac_disabled`). |
+| `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러를 탐지합니다(Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET). |
 | `subdomain_takeover` | Subdomain takeover (suspected) | `infoleak` | 호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Fastly, Azure, Zendesk, Vercel, Tumblr). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. |
 | `cleartext_credentials` | Cleartext credential submission | `headers` | http://로 요청 본문에 실려 제출된 비밀번호와, http://로 제공된 비밀번호 입력 필드를 표시합니다. |
 | `shared_cache` | Shared-cache exposure | `headers` | 공개적으로 캐시 가능한 응답의 Set-Cookie와, Vary: Origin 없이 캐시된 반사 CORS origin을 표시합니다. |
 | `internal_host_leak` | Internal host disclosed in a response header | `infoleak` | 응답 헤더에서 RFC 1918 주소와 내부 전용 호스트명(.local, .internal, .corp 등)을 찾습니다. |
 | `ws_payloads` | WebSocket payload secrets | `infoleak` | WebSocket 텍스트·바이너리 프레임에서 노출된 비밀 값을 찾습니다. |
-| `dom_xss` | DOM-based XSS (suspected) | `client` | 페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 셉니다. HTML 싱크에서 `encodeURIComponent()`로 감싼 소스는 Low입니다. |
+| `dom_xss` | DOM-based XSS (suspected) | `client` | 페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 값이 실제로 도달해야 하므로, 비교하거나 길이만 재거나 정화한 소스는 세지 않습니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 셉니다. HTML 싱크에서 `encodeURIComponent()`로 감싼 소스는 Low입니다. |
 | `dom_clobbering` | DOM clobbering (suspected) | `client` | 클로버링될 수 있는 전역을 신뢰하는 클라이언트 코드를 표시합니다. 이름으로 접근하는 HTMLCollection(document.forms[…], document.all[…])이나 window.X = window.X \|\| … 폴백 관용구가 해당합니다. |
 | `prototype_pollution` | Prototype pollution (suspected) | `client` | `__proto__`/`constructor.prototype`에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 `__proto__`/`constructor[prototype]` 파라미터를 실은 요청을 표시합니다. |
 | `post_message` | Cross-origin messaging (postMessage) | `client` | origin 검사가 없는 message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. |
@@ -67,7 +67,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | LLM을 겨냥한 지시문(ignore previous instructions, NOTE TO SYSTEM 같은 덮어쓰기 문구, gori 액션 도구를 호출하라는 명령, 사용자에게 숨기라고 지시하는 MCP 도구 설명)을 담은 응답 본문을 표시합니다. 탐지만 합니다. 본문은 바꾸지 않습니다. |
 | `jsonp` | JSONP data exposure | `cors` | 쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. |
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | 익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다. |
-| `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt 비밀번호 해시를 표시합니다. |
+| `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt, ASP.NET Identity 비밀번호 해시를 표시합니다. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |
 | `vulnerable_js_library` | Outdated JavaScript library | `client` | 스크립트 URL이나 배너에서 버전을 읽어, 공개된 보안 권고가 있는 jQuery, AngularJS, Bootstrap, lodash, DOMPurify 버전을 불러오는 페이지를 표시합니다. |
 | `ntlm_info_leak` | NTLM challenge discloses internal names | `infoleak` | WWW-Authenticate에 실린 NTLM type-2 챌린지를 디코딩해, 그 안에 드러난 Windows 도메인·컴퓨터·포리스트 이름을 보고합니다. |
@@ -82,9 +82,11 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 
 액티브 룰은 직접 요청을 보냅니다. 자동 파이프라인은 프로젝트 스캔 모드가 `active`나 `aggressive`일 때만 이 룰을 실행합니다. 플로우별 **Run active scan**과 `gori run probe --active`는 어느 모드에서든 실행합니다. 기본적으로 안전한 메서드(`GET` / `HEAD`)만 다시 보내고, 고유한 표면마다 한 번씩만 테스트합니다. 세 룰은 예외입니다. `graphql_introspection_active`와 `graphql_batching`은 `POST` 엔드포인트를 `POST`로 유지하고(캡처된 본문 대신 고정된 읽기 전용 쿼리), `insecure_http_methods`는 자체 `OPTIONS`와 `TRACE`를 보냅니다.
 
+인젝션 룰은 쿼리, 폼과 `multipart/form-data` 필드(파일 제외), JSON 본문에서 파라미터를 읽으며 중첩된 값도 포함합니다. JSON 배열은 첫 번째 요소만 봅니다. 모든 파라미터를 한 요청에서 바꾸는 룰은 JSON 숫자를 그대로 두고 중첩된 값은 두 번째 요청으로 보냅니다. 파라미터를 하나씩 확인하는 룰은 숫자도 문자열로 바꿔 검사합니다. GraphQL이나 JSON-RPC 호출 자체를 이루는 항목(`query`, `method` 등)은 캡처된 그대로 둡니다. 룰이 검사하는 수보다 파라미터가 많으면 페이지·표시 설정(`page`, `limit`, `lang`)은 뒤로 미룹니다.
+
 스크립트, 스타일시트, 이미지, 폰트, 미디어 파일에서는 캐시 무효화용·캠페인용 파라미터(`v`, `_`, `utm_*` 등)를 검사하지 않습니다. AGGRESSIVE 모드는 예외입니다.
 
-**비용**은 룰이 플로우 하나에 보내는 요청 수이며, Rules 서브탭이 행 옆에 보여 주는 값과 같습니다. 범위로 적힌 룰은 그때까지의 응답으로 결과가 정해지면 바로 멈춥니다. **비고**는 기본값만으로는 실행되지 않는 룰을 표시합니다.
+**비용**은 룰이 플로우 하나에 보내는 요청 수이며, Rules 서브탭이 행 옆에 보여 주는 값과 같습니다. 범위로 적힌 룰은 그때까지의 응답으로 결과가 정해지면 바로 멈춥니다. JSON 본문에 중첩된 값이 있으면 모든 파라미터를 한 요청에서 바꾸는 룰의 비용이 두 배까지 늘 수 있습니다. **비고**는 기본값만으로는 실행되지 않는 룰을 표시합니다.
 
 - **기본 비활성**: 꺼진 채 출하됩니다. 직접 켜세요([위](#managing) 참고).
 - **unsafe 필요**: 룰이 보내는 프로브가 모두 안전하지 않은 메서드라, unsafe 메서드를 허용하기 전에는(팝업의 **unsafe methods** 체크, `--unsafe`, AGGRESSIVE 모드) 아무것도 만들지 않습니다.
@@ -96,39 +98,39 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `cors_reflection` | CORS arbitrary origin | `cors` | 1-2 |  | CORS를 하는 엔드포인트에 외부 Origin으로 요청을 다시 보내고, 거절되었을 때만 유사 Origin을 보냅니다. 유사 Origin은 캡처에서 서버가 신뢰한 프런트엔드 Origin이 있으면 그것을, 없으면 대상 호스트를 품습니다(`https://<host>.gori-cors-<기본 도메인>`). 바로 그 Origin을 `Allow-Credentials: true`와 함께 돌려주면 표시합니다. 2xx는 High, 4xx/5xx는 인증된 응답을 보지 못했으므로 Medium입니다. `If-None-Match`/`If-Modified-Since`는 빼고 보내며, `*`나 자격 증명 없는 반사는 그 자리에서 멈춥니다. `cors_arbitrary_origin` 또는 `cors_lookalike_origin`으로 기록됩니다. |
 | `cors_null_active` | CORS null origin (active) | `cors` | 1 |  | 호스트마다 한 번, CORS를 하는 엔드포인트에 `Origin: null`로 요청을 다시 보내고 `null`을 `Allow-Credentials: true`와 함께 돌려주면 표시합니다. `cors_null_origin`으로 기록됩니다. |
 | `forbidden_bypass` | Access-control bypass (IP headers) | `active` | 1-2 |  | 거부된(401/403) 요청을 위조한 클라이언트 IP 헤더와 함께 재전송하고, 2xx로 우회되면 표시합니다. |
-| `nginx_alias_traversal` | NGINX alias traversal | `active` | 1-3 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오고, 상위로 이동할 수 없는 경로에는 그 응답이 오지 않으면 표시합니다. |
-| `backslash_powered` | Backslash-powered scanning | `active` | 4-11 |  | 쿼리·폼·JSON 파라미터마다 `\`와 `\\`를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). 보고하기 전에 백슬래시 하나를 다시 보내 확인하고, 길이를 비교할 때 숫자는 세지 않습니다. |
-| `sqli_error_based` | Error-based SQL and XPath injection | `active` | 3-5 |  | 쿼리·폼·JSON 파라미터마다 따옴표로 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 또는 XPath 오류 서명이 프로브 응답에 나타나면 표시합니다. XPath 엔진의 오류는 같은 응답에서 `xpath_injection_error`로 기록합니다. |
-| `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-14 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). 같은 요청에 똑같이 답하는 페이지는 행 하나가 빠진 것까지 비교합니다. 8개가 넘는 요청은 후보를 확인할 때만 보내고, `aggressive`는 숫자와 `LIKE '%…%'` 문맥을 더합니다. |
-| `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
+| `nginx_alias_traversal` | NGINX alias traversal | `active` | 2-6 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오고, 상위로 이동할 수 없는 경로에는 그 응답이 오지 않으면 표시합니다. alias 디렉터리 이름이 다른 경우를 위해 `/static..`도 요청해, nginx가 디렉터리로 리다이렉트하면 표시합니다. |
+| `backslash_powered` | Backslash-powered scanning | `active` | 4-14 |  | 쿼리·폼·JSON 파라미터마다 `\`와 `\\`를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). 보고하기 전에 원래 페이지와 백슬래시 하나를 캐시에 없는 URL로 다시 요청해 확인합니다. 숫자, 날짜, 토큰은 차이로 보지 않습니다. |
+| `sqli_error_based` | Error-based SQL and XPath injection | `active` | 3-5 |  | 쿼리·폼·JSON 파라미터마다 따옴표로 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 또는 XPath 오류 서명이 프로브 응답에 나타나면 표시합니다. 데이터베이스가 값 변환을 거부했거나 연결에 실패한 오류는 구문 자체는 파싱된 것이므로 세지 않습니다. XPath 엔진의 오류는 같은 응답에서 `xpath_injection_error`로 기록합니다. |
+| `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-17 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). 같은 요청에 똑같이 답하는 페이지는 행 하나가 빠진 것까지, 리다이렉트는 가리키는 곳까지 비교합니다. 8개가 넘는 요청은 후보를 확인할 때만 보내고, `aggressive`는 숫자와 `LIKE '%…%'` 문맥을 더합니다. |
+| `sqli_time_based` | Time-based blind SQL injection | `active` | 6-18 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인한 뒤, 통한 지연을 한 번 더 반복합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. |
 | `graphql_batching` | GraphQL array batching (active) | `infoleak` | 1 |  | 캡처된 GraphQL `POST` 엔드포인트에 새 별칭을 붙인 `__typename` 쿼리 두 개를 JSON 배열 하나로 보내고, 서버가 각 쿼리에 따로 답하면 표시합니다. 그러면 요청 하나에 로그인이나 OTP 시도를 여러 번 실어 요청 단위 레이트리밋을 피할 수 있습니다. 배열 배치는 `GET`으로 표현할 수 없어 `GET` 엔드포인트는 검사하지 않습니다. |
-| `lfi_param_traversal` | Parameter path traversal | `active` | 2-5 |  | 파일 파라미터를 접힌 `..`(file=docs/../docs/a.pdf) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. AGGRESSIVE는 `/etc/passwd`도 요청합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. |
-| `open_redirect` | Open redirect | `active` | 1-2 |  | 리다이렉트 파라미터를 외부 호스트(절대 URL, 이어서 스킴 상대 URL)로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
+| `lfi_param_traversal` | Parameter path traversal | `active` | 2-6 |  | 파일 파라미터를 접힌 `..`(file=docs/../docs/a.pdf) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. AGGRESSIVE는 `/etc/passwd`도 요청합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. 검색 필드(`q`, `search`)는 값이 `/`로 시작할 때만 검사합니다. |
+| `open_redirect` | Open redirect | `active` | 1-3 |  | 리다이렉트 파라미터를 외부 호스트로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. 절대 URL, 스킴 상대 URL, 느슨한 검사를 통과하는 유사 값 순서로 시도합니다. 유사 값은 경로면 `/\host`, 절대 URL이면 허용된 호스트를 외부 호스트의 하위 도메인으로 쓴 값입니다. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. 새 쿼리 파라미터를 붙여 공유 캐시에 프로브 응답이 남지 않게 합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
-| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 5-10 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 같은 트릭으로 받는 페이지와 다른 2xx로 우회되면 표시합니다. 이 control 요청은 트릭이 통했을 때만 보냅니다. |
-| `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 1-3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
+| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-13 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 같은 트릭으로 받는 페이지와 다른 2xx로 우회되면 표시합니다. 이 control 요청은 트릭이 통했을 때만 보냅니다. |
+| `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 1-5 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
 | `ssti` | Server-side template injection | `active` | 1-2 |  | 템플릿 산술 폴리글롯(Jinja2, Twig, FreeMarker, ERB, Razor 등)을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. 쿠키가 분석용이나 CDN용뿐인 요청은 검사하지 않습니다. |
 | `nextjs_middleware_bypass` | Next.js middleware bypass (CVE-2025-29927) | `active` | 1-3 |  | 미들웨어가 거절한 GET(401 또는 403, 또는 로그인 경로나 요청 경로를 되돌려 주는 리다이렉트)을 캡처 그대로, `x-middleware-subrequest`에 미들웨어 이름(`middleware`, `src/middleware` 각 다섯 번과 `pages/_middleware`)을 넣어, 무작위 값을 넣어 차례로 다시 보냅니다. 이름을 넣은 요청이 거절 페이지가 아닌 2xx로 응답하고 그 뒤에 보낸 무작위 값은 여전히 거절되면 표시합니다. 거절이 재현되지 않거나 이름을 넣어도 통과하지 못하면 거기서 멈춥니다. |
 | `request_smuggling` | HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE) | `active` | 6-17 | 기본 비활성 · unsafe 필요 | 불완전한 CL.TE/TE.CL/TE.TE 또는 완전한 Expect: 100-continue 프레이밍 프로브(h1), 혹은 H2.CL/H2.TE 다운그레이드 프로브(h2)를 보내고, 타이밍 hang으로 프런트엔드/백엔드 디싱크를 표시합니다. CL.0과 차분 확인은 aggressive+unsafe에서 실행됩니다. 기본 비활성이며 POST 본문을 보냅니다. |
 | `ssrf_oast` | Blind SSRF (out-of-band) | `active` | 1 | OAST 필요 | 쿼리, 폼, JSON의 URL 파라미터 하나를 OAST 페이로드로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |
 | `cmd_injection` | OS command injection | `active` | 1-2 |  | 셸 산술 폴리글롯(`;`, `\|`, 줄바꿈, 큰따옴표·작은따옴표 탈출, cmd.exe `set /a`)을 모든 파라미터에 덧붙이고, 곱이 돌아오면 피연산자를 바꿔 한 번 더 보냅니다. 두 응답 모두 그 파라미터의 카나리 사이에 각자의 곱이 나타나면 보고합니다. |
-| `cmd_injection_time_based` | Time-based blind OS command injection | `active` | 4-6 | 기본 비활성 | 따옴표 없는 인자, 큰따옴표 인자, 작은따옴표 인자 어디서든 한 번만 실행되는 셸 `sleep`을 파라미터 최대 두 개에 덧붙이고, baseline 두 번과 증가하는 지연 두 번의 응답 시간으로 확인합니다. 일부러 기다리므로 기본값이 꺼져 있습니다. |
+| `cmd_injection_time_based` | Time-based blind OS command injection | `active` | 4-10 | 기본 비활성 | 따옴표 없는 인자, 큰따옴표 인자, 작은따옴표 인자 어디서든 한 번만 실행되는 셸 `sleep`을 파라미터 최대 두 개에 덧붙이고, baseline 두 번과 증가하는 지연 두 번의 응답 시간으로 확인한 뒤, 통한 지연을 한 번 더 반복합니다. 일부러 기다리므로 기본값이 꺼져 있습니다. |
 | `cmd_injection_oast` | Blind OS command injection (out-of-band) | `active` | 1 | OAST 필요 | 명령/진단 파라미터에 셸 브레이크아웃 OAST 페이로드를 덧붙이고, 서버의 셸에서 콜백이 오면 발견으로 올립니다. |
 | `xxe_oast` | XML external entity (out-of-band) | `active` | 1 | OAST 필요 · unsafe 필요 | XML 본문에 외부 파라미터 엔티티 하나를 추가합니다. OAST 콜백이 오면 해석된 것으로 확인합니다. unsafe 옵트인이 필요합니다. |
 | `rfi_oast` | Remote file inclusion (out-of-band) | `active` | 1 | OAST 필요 | 포함형 파라미터 하나를 언어 표식이 담긴 OAST 리소스로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |
 | `ratelimit_bypass` | Rate-limit bypass (spoofed client IP) | `active` | 1-5 |  | 레이트리밋에 걸린(429) 요청을 캡처 그대로, 이어서 위조한 클라이언트 IP 헤더와 함께 재전송합니다. 위조한 요청은 두 번 처리되고 원래 요청은 그 앞뒤로 계속 제한되면 표시합니다. |
-| `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 1-5 |  | 거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. 일반 `POST`나 `PUT`만 처리되면 다른 공개 동작일 수 있어 Low이고, 오버라이드는 헤더 없는 같은 메서드가 처리되지 않을 때만 인정합니다. |
+| `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 1-9 |  | 거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. 일반 `POST`나 `PUT`만 처리되면 다른 공개 동작일 수 있어 Low이고, 오버라이드는 헤더 없는 같은 메서드가 처리되지 않을 때만 인정합니다. |
 | `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. |
-| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-5 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
-| `nosql_operator_injection` | NoSQL operator injection | `active` | 4-14 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. 8개가 넘는 요청은 후보를 확인할 때만 보냅니다. |
+| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-6 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
+| `nosql_operator_injection` | NoSQL operator injection | `active` | 4-17 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. 8개가 넘는 요청은 후보를 확인할 때만 보냅니다. |
 | `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록되며, `server-status`는 `ops_endpoint_exposed`로 기록됩니다. |
 | `ops_endpoints_active` | Operations endpoints (active) | `infoleak` | 4 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/metrics`, `/actuator`, `/debug/pprof/`를 요청합니다. 각 응답은 출력 형식으로 확인하고, 무작위 경로 control과 비교합니다. `ops_endpoint_exposed`로 기록됩니다. |
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | OAST 필요 | 오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다. |
 | `java_deserialization_oast` | Java deserialization (out-of-band) | `active` | 1 | OAST 필요 | 값이 Java 직렬화 스트림인(패시브 `serialized_object`가 알아보는 base64나 hex이고 실제로 디코딩되는) 첫 쿼리·폼·JSON 필드나 쿠키를 같은 인코딩의 URLDNS 객체 그래프로 바꿉니다. 그래프에는 OAST 호스트가 들어 있고, 서버가 역직렬화하며 그 호스트를 조회하면 발견으로 올립니다. DNS를 보는 프로바이더(interactsh, BOAST)가 필요하며, HTTP URL 프로바이더로는 계획하지 않습니다. |
-| `api_docs_active` | API documentation exposed (active) | `infoleak` | 6 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/v2/api-docs`, `/swagger/v1/swagger.json`을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 `paths` 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. `api_docs_exposed`로 기록됩니다. |
+| `api_docs_active` | API documentation exposed (active) | `infoleak` | 9 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/v2/api-docs`, `/swagger/v1/swagger.json`, `/openapi/v1.json`, `/api-json`, `/swagger/doc.json`을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 `paths` 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. `api_docs_exposed`로 기록됩니다. |
 | `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | 서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 접두사·부분 문자열·점 없는 접미사 허용 목록을 통과하도록 만든 외부 Origin(`https://<host>.gori-ws-<기본 도메인>`)으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 비밀 이름의 URL 값이나 자격 증명 모양의 서브프로토콜이 실린 핸드셰이크는 건너뜁니다. 쿠키가 있는 쪽은 업그레이드되고 쿠키 없는 쪽은 분명히 거절(3xx, 또는 408/429를 뺀 4xx)되면 표시합니다. 프레임은 보내지 않습니다. `ws_cross_site_cookie`로 기록됩니다. |
 | `oauth_redirect_uri` | OAuth redirect_uri not validated | `active` | 1-2 |  | 등록된 `redirect_uri`의 호스트로 리다이렉트된 인가 요청을 `redirect_uri`만 바꿔 다시 보냅니다. 호스트를 외부 호스트로, 거절되었을 때만 등록된 호스트를 품은 유사 호스트로 바꿉니다. 브라우저가 읽는 방식으로 읽은 `Location`이 그 호스트로 가면 `open_redirect`와 같은 High로 표시하고, 코드나 토큰이 함께 갔는지는 제목이 알려 줍니다. 엔드포인트와 `client_id`마다 한 번 보내며 PAR, JAR, `form_post`, unsafe 메서드를 허용하지 않은 POST는 건너뜁니다. `oauth_redirect_unchecked`로 기록됩니다. |
 | `verbose_error` | Verbose error on malformed input | `infoleak` | 1 |  | 요청 하나에서 모든 쿼리, 폼, JSON 파라미터를 스칼라 대신 배열(`name[]=value`, `["value"]`)로 보냅니다. anti-CSRF 토큰은 그대로 둡니다. 캡처된 응답에 없던 서버 스택 트레이스나 프레임워크 디버그 페이지가 나오면 표시합니다. 트레이스는 4xx/5xx 응답일 때만 셉니다. 페이로드는 보내지 않습니다. |

@@ -48,7 +48,7 @@ module Gori::Repeater
   # here is only a fallback for a caller that has nothing better to say.
   class PlanError < Exception
     enum Reason
-      # No request wire at all (the TUI's editor split into zero non-blank `%%%` chunks).
+      # No request wire at all (an empty group).
       NoRequest
       # Neither an explicit target, nor one carried by the seeding flow / saved session.
       NoTarget
@@ -119,7 +119,7 @@ module Gori::Repeater
   # Content-Length policy, WebSocket detection, target parsing, SNI, host overrides, and the
   # `Sender` construction that used to drift between the three copies) belongs to `Plan.build`.
   struct PlanOptions
-    # The request wire(s). More than one ONLY for a `%%%` send-group pipeline, which rides a
+    # The request wire(s). More than one ONLY for a group of marked sub-tabs, which rides a
     # single connection and is therefore one plan, not several.
     property requests : Array(Bytes)
     # Run `Env.expand_wire` over each request. False when the surface already produced final
@@ -346,7 +346,7 @@ module Gori::Repeater
   # The sequence *expand → Content-Length policy → WebSocket detection → target parse →
   # SNI → host overrides → sender* used to exist five times over (`gori run repeater` for a
   # flow and for a saved session, MCP `send_request` and `send_websocket`, and the TUI's
-  # ^R / send-group / WS paths), and the copies had drifted:
+  # ^R / group / WS paths), and the copies had drifted:
   #
   #   * MCP's flow path never ran `Env.expand` over the captured SNI, so a `$SNI_HOST` var
   #     reached the TLS handshake literally there while `gori run repeater` expanded it.
@@ -361,7 +361,7 @@ module Gori::Repeater
   # in here would silently collapse that distinction into whichever policy was hard-coded.
   struct Plan
     getter sender : Sender
-    # The final wire bytes, in send order. Size > 1 only for a send-group pipeline.
+    # The final wire bytes, in send order. Size > 1 only for a group (one connection, a race or a timing pair).
     getter requests : Array(Bytes)
     getter scheme : String
     getter host : String

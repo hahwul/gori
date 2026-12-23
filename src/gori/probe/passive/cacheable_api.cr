@@ -39,7 +39,11 @@ module Gori
             end
             return
           end
+          # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
+          # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
+          return unless ctx.req.method.in?("GET", "HEAD")
           return unless authenticated?(ctx, resp)
+          return if public_document?(ctx, resp)
 
           parts = ctx.cache_control
           return if CacheControl.directive?(parts, "no-store")
@@ -81,8 +85,12 @@ module Gori
                             "optanonconsent", "optanonalertboxclosed", "cookieconsent_status",
                             "__cf_bm", "__cflb", "_cfuvid", "cf_clearance", "awsalb", "awsalbcors",
                             "awsalbtg", "awsalbtgcors", "awselb", "awselbcors", "arraffinity",
-                            "arraffinitysamesite", "_abck", "ak_bmsc", "bm_sz", "bm_sv", "bm_mi", "datadome"}.map(&.to_slice)
-        TRACKING_PREFIXES = {"_ga_", "_gat_", "_hj", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_",
+                            "arraffinitysamesite", "_abck", "ak_bmsc", "bm_sz", "bm_sv", "bm_mi", "datadome",
+                            "__gads", "__gpi", "__eoi", "hubspotutk", "__hstc", "__hssc", "__hssrc", "_dd_s",
+                            "cookieconsent", "cookieyes-consent", "euconsent-v2", "__stripe_mid", "__stripe_sid",
+                            "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
+                            "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2"}.map(&.to_slice)
+        TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_",
                              "bigipserver", "incap_ses_", "visid_incap_", "nlbi_"}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
@@ -109,6 +117,18 @@ module Gori
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&
             AsciiBytes.starts_with_ci?(name[name.size - MIXPANEL_SUFFIX.size, MIXPANEL_SUFFIX.size], MIXPANEL_SUFFIX)
+        end
+
+        # The same bytes for everyone, whatever cookie came along: the discovery documents of
+        # RFC 8615, and a `.json` FILE a web server read from disk (a translation bundle), which
+        # says so with `Last-Modified` and byte ranges. A request that sent `Authorization` keeps
+        # the finding, since the server may have checked it before opening the file.
+        private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          return false if ctx.req.headers.get?("Authorization")
+          path = ctx.req.target.partition('?')[0]
+          return true if path.starts_with?("/.well-known/")
+          path.ends_with?(".json") && !resp.headers.get?("Last-Modified").nil? &&
+            resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes"
         end
 
         private def success?(resp : Proxy::Codec::RawResponse) : Bool

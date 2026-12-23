@@ -38,6 +38,24 @@ describe Gori::Probe::Passive::Cspt do
     end
   end
 
+  it "reads a value taken from the page's own address, at the front or inside the URL" do
+    with_store do |store|
+      {
+        %(fetch(location.href.split("path=")[1] + "/data");)           => "location.href → fetch",
+        %(fetch("/api/" + location.pathname.split("/")[2] + "/x");)    => "location.href → fetch",
+        %(fetch(["/api", location.pathname.split("/")[2]].join("/"));) => "location.href → fetch",
+        %(fetch("/api/".concat(location.pathname.split("/")[2]));)     => "location.href → fetch",
+      }.each { |code, evidence| cspt_dets(store, code).map(&.evidence).should eq([evidence]), code }
+      # The page asks for itself.
+      cspt_dets(store, %(fetch(location.href);)).should be_empty
+      cspt_dets(store, %(fetch(`${window.location.pathname}?page=2`);)).should be_empty
+      # Behind a value of the app, or with a part taken, it does not.
+      cspt_dets(store, %(fetch(`${base}/x/${location.pathname}`);)).size.should eq(1)
+      cspt_dets(store, %(fetch(`${location.hash.slice(1)}/x`);)).size.should eq(1)
+      cspt_dets(store, %(fetch(`${location.pathname.split("/")[2]}/x`);)).size.should eq(1)
+    end
+  end
+
   it "counts e.data as postMessage data only in a script with a message listener" do
     with_store do |store|
       cspt_dets(store, %(axios.get("/api/me").then(e=>fetch("/api/org/"+e.data.orgId));)).should be_empty

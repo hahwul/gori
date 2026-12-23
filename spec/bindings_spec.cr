@@ -403,10 +403,10 @@ describe Gori::Bindings do
     end
 
     # Binding values resolve at SEND time, after every plan builder has already framed the
-    # request. Without this the declared length described the UNEXPANDED body: on a pipelined
-    # send-group the origin read the declared prefix and the remainder became the front of the
-    # NEXT request line — gori desyncing its own connection and putting the session token on
-    # the wire as a method.
+    # request. Without this the declared length described the UNEXPANDED body: with several
+    # requests on one connection the origin read the declared prefix and the remainder became
+    # the front of the NEXT request line — gori desyncing its own connection and putting the
+    # session token on the wire as a method.
     it "moves the Content-Length by what a body substitution added" do
       with_store do |store|
         b = Gori::Bindings.load(store)

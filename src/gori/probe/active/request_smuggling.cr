@@ -12,7 +12,7 @@ module Gori
       #
       # A smuggling vulnerability exists when a front-end and a back-end DISAGREE on where one
       # request's body ends — because they read the Content-Length / Transfer-Encoding framing
-      # differently. gori can already *send* deliberate CL/TE conflicts (Repeater "send group",
+      # differently. gori can already *send* deliberate CL/TE conflicts (Repeater "One connection",
       # the codec's own rejection paths); this rule is the AUTOMATED detector that was the ironic
       # gap for a framing-centric tool. It is a pure `Active::Rule`: it crafts its OWN synthetic
       # `POST /` bytes (the captured method/body are irrelevant — only host/port/scheme and the
@@ -209,12 +209,12 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           t_base = stable_baseline(results) || return [] of Detection
           # Per-family differential confirms (h1 only; absent/empty pipeline ⇒ false everywhere).
-          clte_poison = differential_poison(results, DIFF_SMUGGLE_IDX, DIFF_BENIGN_IDX)
+          clte_poison = differential_poison(results, DIFF_SMUGGLE_IDX, DIFF_BENIGN_IDX) unless chunked_front?(results, t_base)
           cl0_poison = differential_poison(results, CL0_SMUGGLE_IDX, CL0_BENIGN_IDX)
           # The Expect leads' EXACT control answered fast — so a hang is attributable to the Expect
           # header, not to a target slow on a body-bearing POST. False ⇒ both Expect variants decline.
           control_ok = expect_control_fast?(results, t_base)
-          out = [] of Detection
+          found = [] of Detection
           variants_for(detail).each_with_index do |(code, label, combo), i|
             a = results[BASELINE_COUNT + i * 2]?
             b = results[BASELINE_COUNT + i * 2 + 1]?
@@ -225,20 +225,23 @@ module Gori
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
             poison = expect_variant?(code) ? nil : clte_poison
-            out << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
+            found << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
           end
           # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison (Critical).
-          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
+          found << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
             leg: CL0_SMUGGLE_IDX) if cl0_poison
-          # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
-          # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
-          if clte_poison && out.none? { |d| d.code == H1_VARIANTS[0][0] }
-            c, l, combo = H1_VARIANTS[0]
-            out << detection(detail, c, l, combo, t_base, clte_poison, timing: false, leg: DIFF_SMUGGLE_IDX)
-          end
-          out
+          pin_clte_poison(found, detail, t_base, clte_poison) if clte_poison
+          found
         rescue
           [] of Detection
+        end
+
+        # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
+        # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
+        private def pin_clte_poison(found : Array(Detection), detail : Store::FlowDetail, t_base : Int64, poison : String) : Nil
+          code, label, combo = H1_VARIANTS[0]
+          return if found.any? { |d| d.code == code }
+          found << detection(detail, code, label, combo, t_base, poison, timing: false, leg: DIFF_SMUGGLE_IDX)
         end
 
         # The probe that shows variant `i`: the confirmed poison, else the first of its two hangs.
@@ -375,6 +378,19 @@ module Gori
           ctl.ok? && !ctl.incomplete? && !hung?(ctl, t_base)
         end
 
+        # Whether the tier on the socket reads a CL+TE request by Transfer-Encoding: it refused the
+        # invalid chunk after the Content-Length in both CL.TE probes, at once. The bytes behind the
+        # `0`-chunk of the differential are then a second request on this connection, which HTTP
+        # pipelining allows, and the follow-up behind them proves no back-end. (A server that
+        # answers before it reads the body does not show itself here.)
+        private def chunked_front?(results : Array(Repeater::Result), t_base : Int64) : Bool
+          {BASELINE_COUNT, BASELINE_COUNT + 1}.all? do |i|
+            r = results[i]? || next false
+            next false if hung?(r, t_base)
+            r.ok? ? probe_status(r) == 400 && probe_status(results[0]) != 400 : r.head.empty?
+          end
+        end
+
         # What the differential leg observed when it confirmed a poison, else nil: the COMPLETE
         # smuggle got its own complete response on a connection the origin kept open (so the benign
         # follow-up really rode behind it), AND that follow-up came back ANOMALOUS — silent, cut
@@ -452,31 +468,36 @@ module Gori
           "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: 0\r\n\r\n".to_slice
         end
 
-        # CL.TE timing probe: front-end honours Content-Length (reads the whole 6-byte body and
-        # forwards it), back-end honours Transfer-Encoding (reads chunk `1`=`Z`, then BLOCKS waiting
-        # for the terminating `0`-chunk that never comes). CL == the exact body length, so a
-        # CL-only server answers fast; only a TE-reading tier hangs.
+        # CL.TE timing probe: front-end honours Content-Length (reads the 6-byte body and forwards
+        # it), back-end honours Transfer-Encoding (reads chunk `1`=`Z`, then BLOCKS waiting for the
+        # chunk that never comes). A CL-only server has all of its 6 bytes and answers fast. So does
+        # a server that reads the socket by Transfer-Encoding: `SPLIT_TAIL`, past the
+        # Content-Length, is its next chunk, and not a valid one. Only a tier behind a
+        # Content-Length front-end never sees that tail.
         private def clte_probe(hdr : String) : Bytes
-          body = "1\r\nZ\r\n" # 6 bytes: one 1-byte chunk, no 0-terminator
-          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: #{body.bytesize}\r\nTransfer-Encoding: chunked\r\n\r\n#{body}".to_slice
+          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: #{SPLIT_BODY.bytesize}\r\nTransfer-Encoding: chunked\r\n\r\n#{SPLIT_BODY}#{SPLIT_TAIL}".to_slice
         end
+
+        SPLIT_BODY = "1\r\nZ\r\n" # 6 bytes: one 1-byte chunk, no 0-terminator
+        SPLIT_TAIL = "Q\r\n\r\n"
 
         # TE.CL timing probe: front-end honours Transfer-Encoding (the `0`-chunk ends the request),
         # back-end honours Content-Length (waits for 6 body bytes but only 5 — `0\r\n\r\n` — arrive,
-        # so it BLOCKS for the missing byte). A TE-only server answers fast; only a CL-reading tier
-        # hangs. CL is deliberately one greater than the bytes sent.
+        # so it BLOCKS for the missing byte). A TE-only server answers fast, and so does a server
+        # that reads the socket by Content-Length, which gets the sixth byte. Only a tier behind a
+        # Transfer-Encoding front-end never sees that byte.
         private def tecl_probe(hdr : String) : Bytes
-          body = "0\r\n\r\n" # 5 bytes: the terminating chunk only
-          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: #{body.bytesize + 1}\r\nTransfer-Encoding: chunked\r\n\r\n#{body}".to_slice
+          body = "0\r\n\r\nX" # the terminating chunk, then one byte past it
+          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: #{body.bytesize}\r\nTransfer-Encoding: chunked\r\n\r\n#{body}".to_slice
         end
 
         # TE.TE timing probe: an OBFUSCATED Transfer-Encoding (whitespace before the colon) that a
         # lenient tier strips and honours (reads chunked → blocks on the incomplete chunk) while a
         # strict tier cannot match the field name and falls back to Content-Length (reads 6 bytes →
-        # complete). `Http1.obfuscated_header?` sees the space-before-colon (self-validated).
+        # complete). `Http1.obfuscated_header?` sees the space-before-colon (self-validated). The
+        # tail does for a lone lenient server what it does in `clte_probe`.
         private def tete_probe(hdr : String) : Bytes
-          body = "1\r\nZ\r\n"
-          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nTransfer-Encoding : chunked\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}".to_slice
+          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nTransfer-Encoding : chunked\r\nContent-Length: #{SPLIT_BODY.bytesize}\r\n\r\n#{SPLIT_BODY}#{SPLIT_TAIL}".to_slice
         end
 
         # 0.CL-by-Expect timing probe (plain): a COMPLETE, cleanly-framed POST — `Content-Length: 1`

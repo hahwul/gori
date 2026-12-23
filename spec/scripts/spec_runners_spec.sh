@@ -7,7 +7,7 @@ mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
 cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order}.py "$tmp/scripts/"
 cd "$tmp"
-unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR
+unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -360,6 +360,61 @@ diff -u <(groups < local-plan | sort) <(sort ci-groups)
 for size in 0 257 invalid; do
   if GORI_SPEC_BATCH_FILES=$size scripts/run_specs.sh local spec/demo; then exit 1; fi
 done
+
+# Installing the optional compiler must invalidate a cached stock build.
+# Debug, Windows, custom compiler flags and small batches still use Crystal.
+mkdir -p scripts/spec_compiler bin/spec-compiler
+cat > scripts/spec_compiler/build.sh <<'EOF_LOOKUP'
+#!/usr/bin/env bash
+[[ $1 == --path ]] || exit 1
+if [[ -n ${INSTALL_DURING_LOOKUP:-} && ! -e installed ]]; then
+  touch installed
+  exit 0
+fi
+echo bin/spec-compiler/fixture
+EOF_LOOKUP
+cat > bin/spec-compiler/fixture <<'EOF_DRIVER'
+#!/usr/bin/env bash
+set -eu
+[[ $# == 1 && -n $MALLOC_CONF && $GC_MARKERS == 4 ]]
+count=$(awk 'END { print NR }')
+echo "driver $count $GC_FREE_SPACE_DIVISOR" >> steps
+[[ -z ${BUILD_FAIL:-} ]]
+cat > "$1" <<'RUN'
+#!/usr/bin/env bash
+set -eu
+[[ -z ${GC_FREE_SPACE_DIVISOR:-} && -z ${MALLOC_CONF:-} && -z ${GC_MARKERS:-} ]]
+echo run >> steps
+RUN
+chmod +x "$1"
+EOF_DRIVER
+chmod +x scripts/spec_compiler/build.sh bin/spec-compiler/fixture
+: > steps
+if INSTALL_DURING_LOOKUP=1 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:21}" 2>lookup-error; then
+  exit 1
+fi
+grep -q 'Spec compiler changed' lookup-error
+[[ ! -s steps ]]
+GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
+for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
+scripts/run_specs.sh ci "${many[@]:0:21}"
+scripts/run_specs.sh ci "${many[@]:0:20}"
+CRYSTAL_OPTS=--error-trace scripts/run_specs.sh ci "${many[@]:0:21}"
+if BUILD_FAIL=1 scripts/run_specs.sh ci "${many[@]:0:21}"; then exit 1; fi
+diff -u - steps <<'EXPECTED'
+build
+run
+driver 129 22
+run
+run
+driver 21 8
+run
+build
+run
+build
+run
+driver 21 8
+EXPECTED
 
 # A Windows shard must compile only what its per-file driver receives.
 cat > bin/crystal <<'EOF_BUILD'

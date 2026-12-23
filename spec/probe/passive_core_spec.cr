@@ -255,6 +255,29 @@ describe "Gori::Probe::Passive (FP reduction)" do
     end
   end
 
+  # Flask and Express label a preflight answer HTML, and PHP labels an empty beacon answer so.
+  it "does not flag document headers on an HTML label with no page behind it" do
+    with_store do |store|
+      preflight = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", method: "OPTIONS")
+      beacon = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n")
+      [preflight, beacon].each do |found|
+        probe_codes_of(found).should_not contain("missing_csp")
+        probe_codes_of(found).should_not contain("missing_x_frame_options")
+        probe_codes_of(found).should contain("missing_hsts")
+      end
+      head = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n", method: "HEAD")
+      probe_codes_of(head).should contain("missing_csp")
+    end
+  end
+
+  # Apache sends only the validators with a 304, and the browser keeps the headers of its 200.
+  it "does not read a 304 as a missing HSTS header" do
+    with_store do |store|
+      found = probe_analyze(store, resp_head: "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\n\r\n", status: 304, content_type: nil)
+      probe_codes_of(found).should_not contain("missing_hsts")
+    end
+  end
+
   it "does not flag document headers on a 3xx redirect (not rendered), but still on an error page" do
     with_store do |store|
       # A 302 with text/html (the ubiquitous "Redirecting…" body) is FOLLOWED, never rendered,
@@ -644,6 +667,75 @@ describe "Gori::Probe::Passive (secret in URL)" do
     end
   end
 
+  # What a vendor's own page puts there on purpose: the key every visitor reads, or a signed
+  # protocol message. The same names with any other value keep their severity.
+  it "judges the value once the name matched" do
+    google = "AIza" + "SyD3f7Kq9LmN2pRsTuVwXyZ01234aBcDeFg"
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig"
+    high = Gori::Store::Severity::High
+    low = Gori::Store::Severity::Low
+    cases = {
+      "/__/auth/iframe?apiKey=#{google}&appName=x"        => low,
+      "/v4/a.json?access_token=pk.eyJ1IjoiYWNtZSJ9.abcde" => nil,
+      "/v4/a.json?access_token=sk.eyJ1IjoiYWNtZSJ9.abcde" => high,
+      "/authorize?client_id=a&state=#{jwt}"               => nil,
+      "/cb?code=abc&state=#{jwt}"                         => nil,
+      "/cb?code=abc&state=#{jwt}&access_token=s3cr3t"     => high,
+      "/p?state=#{jwt}"                                   => high,
+      "/authorize?client_id=a&request=#{jwt}"             => nil,
+      "/p?request=#{jwt}"                                 => high,
+      "/logout?id_token_hint=#{jwt}"                      => low,
+      "/logout?id_token_hint=#{jwt}&token=s3cr3t"         => high,
+      "/cdn-cgi/access/login/a.test?meta=#{jwt}"          => nil,
+      "/p?meta=#{jwt}"                                    => high,
+      "/socket.io/?EIO=4&transport=polling&sid=aBcD12"    => Gori::Store::Severity::Info,
+      "/action/0?ti=1&Ver=2&mid=a-b&sid=c0ffee"           => nil,
+      "/i?e=pv&tv=js-3.5&duid=a&sid=b"                    => nil,
+      "/x?sid=aBcD12"                                     => Gori::Store::Severity::Medium,
+    }
+    with_store do |store|
+      cases.each do |target, sev|
+        found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+          .find(&.code.==("secret_in_url"))
+        {target, found.try(&.severity)}.should eq({target, sev})
+      end
+      storage = ->(host : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", host: host, content_type: nil,
+          target: "/v0/b/a/o/x.png?alt=media&token=1b9d6bcd").find(&.code.==("secret_in_url")).try(&.severity)
+      end
+      storage.call("firebasestorage.googleapis.com").should eq(low)
+      storage.call("acme.test").should eq(high)
+    end
+  end
+
+  it "reads the password names a form uses" do
+    with_store do |store|
+      code = ->(query : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/x?#{query}",
+          content_type: nil)).includes?("secret_in_url")
+      end
+      ["user=a&pass=Hunter2", "userPassword=Hunter2", "new_password=Hunter2", "password_new=Hunter2",
+       "password1=Hunter2", "db_pass=Hunter2", "email=a%40b.c&pass=Hunter2", "passphrase=Hunter2", "user%5Bpassword%5D=Hunter2"].each do |q|
+        {q, code.call(q)}.should eq({q, true})
+      end
+      ["pass=weekend&qty=2", "pass=2&frame=10", "change_password=success", "mustChangePassword=Y", "boarding_pass=1234", "bypass=x9", "compass=north", "password_hint=dog", "show_password=x",
+       "reset_password=start", "passport=M123", "pass_count=3x"].each do |q|
+        {q, code.call(q)}.should eq({q, false})
+      end
+    end
+  end
+
+  # A page can send the browser to this with one `<img>`.
+  it "reads a URL of ten thousand session parameters in one pass" do
+    with_store do |store|
+      ["", "EIO=4&transport=polling&"].each do |lead|
+        target = "/x?#{lead}#{"sid=a&" * 10_000}#{"sid=1700000000&" * 5_000}"
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+        Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, detail) }.should be < 1.second
+      end
+    end
+  end
+
   it "rates signed-URL params Low and ignores benign code/key params" do
     with_store do |store|
       sig = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?sig=xyz", content_type: nil)
@@ -878,6 +970,45 @@ describe "Gori::Probe::Passive (new patterns)" do
           content_type: "application/json", body: %({"stores":[]}))).should_not contain("cacheable_json")
         probe_codes_of(probe_analyze(store, resp_head: set.call("Set-Cookie: __cf_bm=abc; path=/\r\nSet-Cookie: sid=1\r\n"),
           content_type: "application/json", body: %({"stores":[]}))).should contain("cacheable_json")
+      end
+    end
+
+    # RFC 9110 §9.3.3: an answer to anything but GET or HEAD is not reused unless the server named a
+    # lifetime and the URL it stands for.
+    it "does not flag an answer to a method a cache does not reuse" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"].each do |method|
+          probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json", method: method,
+            body: %({"data":{"me":1}}), req_headers: authed)).should_not contain("cacheable_json")
+        end
+      end
+    end
+
+    it "does not treat ad, support-chat and payment-widget cookies as authentication" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        ["__gads=ID", "hubspotutk=a", "_dd_s=rum", "_gcl_aw=GCL", "CookieConsent=x", "__stripe_mid=a",
+         "AMCV_0123%40AdobeOrg=1", "intercom-device-id-abc=1"].each do |cookie|
+          probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+            body: %({"stores":[]}), req_headers: "Cookie: #{cookie}\r\n")).should_not contain("cacheable_json")
+        end
+      end
+    end
+
+    it "does not flag a JSON file read from disk or a discovery document" do
+      with_store do |store|
+        code = ->(target : String, extra : String, req : String) do
+          probe_codes_of(probe_analyze(store, target: target, content_type: "application/json",
+            resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{extra}\r\n",
+            body: %({"hello":"Hallo"}), req_headers: req)).includes?("cacheable_json")
+        end
+        file = "Last-Modified: Tue, 01 Dec 2026 00:00:00 GMT\r\nAccept-Ranges: bytes\r\n"
+        code.call("/locales/de.json?v=3", file, authed).should be_false
+        code.call("/.well-known/openid-configuration", "Cache-Control: public, max-age=60\r\n", authed).should be_false
+        code.call("/api/me.json", "", authed).should be_true
+        code.call("/api/me", file, authed).should be_true
+        code.call("/export.json", file, "Authorization: Bearer x\r\n").should be_true
       end
     end
 

@@ -13,6 +13,24 @@ describe Gori::Probe::Passive::Auth do
     end
   end
 
+  it "reads a token under the schemes frameworks use, or under none" do
+    with_store do |store|
+      code = ->(auth : String) do
+        probe_codes_of(probe_analyze(store, scheme: "http", req_headers: "Authorization: #{auth}\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\n\r\n")).includes?("insecure_bearer_auth")
+      end
+      ["Token 9944b09199c62bcf", "JWT #{PROBE_JWT}", PROBE_JWT].each { |auth| {auth, code.call(auth)}.should eq({auth, true}) }
+      ["Token", "eyJub3Q", "Digest a", "Tokenised x"].each { |auth| {auth, code.call(auth)}.should eq({auth, false}) }
+    end
+  end
+
+  it "names the scheme it saw" do
+    with_store do |store|
+      probe_analyze(store, scheme: "http", req_headers: "Authorization: Token 9944b0\r\n", resp_head: "HTTP/1.1 200 OK\r\n\r\n")
+        .find!(&.code.==("insecure_bearer_auth")).evidence.should eq("request Authorization: Token (token redacted)")
+    end
+  end
+
   it "ignores empty tokens, scheme lookalikes, challenges and TLS-protected submissions" do
     with_store do |store|
       ["Bearer", "Bearer   ", "BearerExtra secret", "Digest secret"].each do |auth|

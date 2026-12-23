@@ -47,7 +47,7 @@ module Gori
       end
 
       private def merged_repeater_request(h, id : Int64, stored : String, auto_cl : Bool) : String | Result
-        if Repeater::Minimize.group_document?(stored)
+        if Repeater::LegacyGroup.group?(stored)
           return err("repeater #{id} holds a %%% separator, so it is several requests and an edit cannot say " \
                      "which one it means — pass the whole text as 'request'. Nothing was saved.",
             "INVALID_ARGUMENT", field: "id")

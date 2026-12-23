@@ -26,6 +26,7 @@ require "./controllers/project_controller"
 require "./controllers/activity_controller"
 require "./navigation_hints"
 require "./tab_history"
+require "./repeater_send_card"
 require "./timing_report_overlay"
 require "./controllers/repeater_controller"
 require "./controllers/fuzzer_controller"
@@ -6862,7 +6863,7 @@ module Gori::Tui
       "repeater.rename-subtab", "fuzz.rename-subtab", "mine.rename-subtab",
       "sequence.rename-subtab", "decoder.rename-subtab", "jwt.rename-subtab",
       "cookie.rename-subtab", "comparer.rename-subtab",
-      "repeater.minimize", "repeater.open-browser", "repeater.send-group",
+      "repeater.minimize", "repeater.open-browser",
       "fuzz.run", "fuzz.stop", "mine.run", "mine.stop", "sequence.run", "sequence.stop",
     }
 

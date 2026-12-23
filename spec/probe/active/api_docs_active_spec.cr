@@ -76,7 +76,7 @@ describe A::ApiDocsActive do
         d.evidence.should eq("OpenAPI/Swagger specification")
         d.severity.should eq(Gori::Store::Severity::Low)
         d.url.should eq("https://acme.test/openapi.json")
-        origin.wire.size.should eq(6)
+        origin.wire.size.should eq(9)
         path_of(origin.wire.first).should match(/\A\/gori-[0-9a-f]{16}\.json\z/)
         origin.wire.each do |w|
           w.should start_with("GET ")
@@ -286,7 +286,7 @@ describe A::ApiDocsActive do
       probe_run_only(ID, page_flow(store, target: "/cart"), again, seen: seen).should be_empty
       again.wire.should be_empty
       rule.dedup_key(page_flow(store, host: "api.acme.test")).should_not eq(key)
-      rule.requests_per_flow.should eq(6..6)
+      rule.requests_per_flow.should eq(9..9)
     end
   end
 end

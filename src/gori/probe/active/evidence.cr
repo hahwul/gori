@@ -10,6 +10,17 @@ module Gori
         def self.complete?(result : Repeater::Result) : Bool
           result.ok? && !result.incomplete? && !result.timed_out?
         end
+
+        # Statuses that a limiter, a timeout or a failing upstream sends in place of the answer.
+        TRANSIENT = {408, 425, 429, 502, 503, 504}
+
+        # An answer about the request itself. A control needs one: what a limiter says to the
+        # control explains nothing about the leg before it, which it let through.
+        def self.answered?(result : Repeater::Result) : Bool
+          return false unless complete?(result)
+          status = (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status
+          !TRANSIENT.includes?(status)
+        end
       end
     end
   end

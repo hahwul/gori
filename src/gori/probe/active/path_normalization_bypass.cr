@@ -1,7 +1,7 @@
 require "./types"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
-require "../../discover/fingerprint"
+require "./differential"
 
 module Gori
   module Probe
@@ -9,7 +9,7 @@ module Gori
       # Active access-control bypass probe via PATH NORMALIZATION (sibling of ForbiddenBypass, which
       # forges client-IP headers; this one mangles the path). A gateway and its backend often disagree
       # on how a path normalizes: the proxy enforces the ACL on the literal `/admin` but the backend
-      # collapses `/admin/..;/admin`, `/./admin`, `/%2e/admin`, a trailing `%2e`/`%20`, … back to
+      # collapses `/x/..;/admin`, `/./admin`, `/%2e/admin`, a trailing `%2e`/`%20`, … back to
       # `/admin` and serves it. Passive analysis cannot tell such a control apart from any 401/403.
       #
       # For one in-scope flow whose captured response was 401/403, it re-requests the SAME resource
@@ -37,24 +37,28 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 5 variants (+1 under aggressive). A 2xx among them costs the canonical-path control, the
+        # 6 variants (+1 under aggressive). A 2xx among them costs the canonical-path control, the
         # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control.
         def requests_per_flow : Range(Int32, Int32)
-          5..10
+          6..13
         end
 
         # Appended to the denied path for the soft-404 control. No normalization folds it back to
         # the gated resource, so whatever answers it is what the server serves an unknown path.
         SOFT_404_SUFFIX = "-gori-nx"
 
+        # `path` with that marker in its last segment. In front of a number: `/orders/5-gori-nx` is
+        # order 5 to every handler that reads the digits and stops (Rails, `intval`, `parseInt`).
+        def self.unknown_path(path : String) : String
+          at = (path.rindex('/') || -1) + 1
+          path[at]?.try(&.ascii_number?) ? "#{path[0...at]}gori-nx-#{path[at..]}" : "#{path}#{SOFT_404_SUFFIX}"
+        end
+
         # The tricks that change how the path BEGINS. A gate on a prefix (`/api/*`) no longer matches
         # them, so a catch-all page answers `/./api/users` while `/api/users-gori-nx` is still
         # denied and cannot show it. Each gets a soft-404 control of its own, the same trick on the
         # unknown path. The other tricks keep the prefix, so the plain control stands for them.
-        PREFIX_TRICKS = {"leading-dot-slash", "leading-encoded-dot"}
-
-        # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
-        SIMHASH_DISTANCE = 3
+        PREFIX_TRICKS = {"..;", "leading-dot-slash", "leading-encoded-dot", "encoded-letter"}
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
@@ -74,7 +78,7 @@ module Gori
           # `params` keeps indexing results 0..n-1 and the control lands at results[params.size].
           requests << at.call(path)
           # The soft-404 control rides after it, at results[params.size + 1].
-          unknown = "#{path}#{SOFT_404_SUFFIX}"
+          unknown = PathNormalizationBypass.unknown_path(path)
           requests << at.call(unknown)
           # Then one per PREFIX_TRICKS, in that order, from results[params.size + 2].
           variants(unknown, false).each do |(label, np)|
@@ -153,17 +157,20 @@ module Gori
 
         # Indexes of the variants that answered 2xx with something other than the soft-404 page.
         private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
-          soft_fp = control_page(results, plan.params.size + 1)
+          soft_index = plan.params.size + 1
+          return [] of Int32 if refused_control?(results[soft_index]?)
+          soft_fp = control_page(plan, results, soft_index)
           hits = [] of Int32
           plan.params.each_with_index do |param, i|
             r = results[i]?
             next unless r && Evidence.complete?(r)
             next unless (200..299).includes?(probe_status(r))
-            page = fingerprint(r)
-            next if soft_fp && same_page?(page, soft_fp)
+            page = fingerprint(plan, results, i)
+            next if soft_fp && page.same?(soft_fp)
             if trick = PREFIX_TRICKS.index(param.name)
-              own = control_page(results, plan.params.size + 2 + trick)
-              next if own && same_page?(page, own)
+              next if refused_control?(results[soft_index + 1 + trick]?)
+              own = control_page(plan, results, soft_index + 1 + trick)
+              next if own && page.same?(own)
             end
             hits << i
           end
@@ -174,33 +181,45 @@ module Gori
           Evidence.complete?(control) && {401, 403}.includes?(probe_status(control))
         end
 
-        private def control_page(results : Array(Repeater::Result), index : Int32) : {Int32, UInt64}?
+        # A limiter cut in before this control: what an unknown path gets was never seen.
+        private def refused_control?(control : Repeater::Result?) : Bool
+          !!control && Evidence.complete?(control) && !Evidence.answered?(control)
+        end
+
+        private def control_page(plan : Plan, results : Array(Repeater::Result), index : Int32) : Differential::Page?
           control = results[index]?
-          control && Evidence.complete?(control) ? fingerprint(control) : nil
+          control && Evidence.complete?(control) ? fingerprint(plan, results, index) : nil
         end
 
-        # Status plus a SimHash of the body, not its size: a not-found page that echoes the
-        # requested path differs by a few bytes per variant and is still the same page.
-        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty, skip_mixed_tokens: false)}
-        end
-
-        private def same_page?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
-          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
+        # The page without the path it was asked for, as sent and as the server decoded it: a
+        # not-found page prints it, so on a short one no two requests would get the same page. The
+        # gated path goes from every page, since a catch-all may link to it (`/app/main.js`), and only
+        # some of the tricks decode to it.
+        private def fingerprint(plan : Plan, results : Array(Repeater::Result), index : Int32) : Differential::Page
+          result = results[index]
+          body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+          request = index == 0 ? plan.request : plan.followups[index - 1]
+          own, gated = {request, plan.followups[plan.params.size - 1]}.map do |r|
+            path_only(Proxy::Codec::Http1.parse_request_line(r)[1])
+          end
+          {own, URI.decode(own), gated}.each { |p| body = body.gsub(p, "").gsub(p.gsub("/", "\\/"), "") }
+          Differential.page(probe_status(result), body.to_slice)
         end
 
         # Deterministic normalization variants of `path` (each {short label, rewritten path}). Every
         # one survives a naive proxy ACL yet collapses to the ORIGINAL `path` (never `path/`) on a
         # lenient backend — see the class comment for why `path/`-equivalents are excluded. Aggressive
-        # adds the `;`-path-param variant (still ≤ 7 total).
+        # adds the `;`-path-param variant (7 in all).
         private def variants(path : String, aggressive : Bool) : Array({String, String})
           base = [
-            {"..;", "#{path}/..;#{path}"},          # /admin/..;/admin -> /admin (Tomcat ;-param + ..)
+            {"..;", "/x/..;#{path}"},               # /x/..;/admin -> /admin (Tomcat ;-param + ..)
             {"leading-dot-slash", "/.#{path}"},     # /./admin -> /admin
             {"leading-encoded-dot", "/%2e#{path}"}, # /%2e/admin -> /admin
             {"encoded-dot", "#{path}%2e"},          # /admin%2e -> /admin. (distinct literal, never /admin/)
             {"encoded-space", "#{path}%20"},        # /admin%20 -> trailing space stripped -> /admin
           ]
+          # /%61dmin -> /admin: a gate that compares the raw path never sees its prefix.
+          base << {"encoded-letter", "/%#{path[1].ord.to_s(16)}#{path[2..]}"} if path[1].ascii_alphanumeric?
           base << {"semicolon", "#{path};"} if aggressive # /admin; -> /admin (empty path param)
           base
         end

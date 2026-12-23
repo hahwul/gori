@@ -92,7 +92,7 @@ module Gori
             next if RefererCredentials.joined_value.matches?(value)
             return "Named credential parameter in Referer" if CREDENTIAL_NAMES.includes?(name.downcase.delete("-_"))
             return Secrets.jwt[1] if Secrets.jwt[0].matches?(value)
-            if match = Secrets.patterns.find { |pattern, _| pattern.matches?(value) }
+            if match = Secrets.patterns.find { |pattern, _| Secrets.leaked?(pattern, nil, value) }
               return match[1]
             end
           end

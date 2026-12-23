@@ -2,6 +2,7 @@ require "json"
 require "../../store"
 require "../../scope"
 require "../../repeater/minimize"
+require "../../repeater/legacy_group"
 require "../../repeater/flow_request"
 require "../../repeater/ws_engine"
 require "../../env"
@@ -230,13 +231,11 @@ module Gori
           return err("repeater #{id} contains §fuzz§ markers — remove them first, or use fuzz_start to sweep them",
             "INVALID_ARGUMENT", field: "repeater_id")
         end
-        # The TUI refuses this too (repeater_view.cr#minimize_refusal). A saved request
-        # holding a lone `%%%` line is SEVERAL requests: minimize reads it as one, strips
-        # lines out of the operator's second request and reports them as removals from the
-        # first — and apply:true then stores the remnant over the session. An agent calling
-        # this would destroy the operator's group and be told it optimised it.
-        if Repeater::Minimize.group_document?(text)
-          return err("repeater #{id} holds a %%% separator — it is several requests, and minimize would read them as one (apply:true would store the remnant); split them into one session each",
+        # The TUI refuses this too (RepeaterView#minimize_refusal). An old `%%%` session is
+        # SEVERAL requests: read as one, minimize strips lines out of the second and apply:true
+        # then stores the remnant over the session.
+        if Repeater::LegacyGroup.group?(text)
+          return err("repeater #{id} holds several requests separated by %%%, and minimize would read them as one (apply:true would store the remnant); create one session for each",
             "INVALID_ARGUMENT", field: "repeater_id")
         end
         # Minimize dials `Fuzz::Sender` directly rather than through `Repeater::Plan`, by

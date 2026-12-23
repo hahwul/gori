@@ -252,7 +252,9 @@ describe Gori::Probe::Active::RequestSmuggling do
       s = String.new(clte)
       s.should contain("Content-Length: 6")
       s.should contain("Transfer-Encoding: chunked")
-      s.should contain("1\r\nZ\r\n") # one 1-byte chunk, NO terminating 0-chunk
+      # One 1-byte chunk and NO terminating 0-chunk inside the length, then an invalid chunk that
+      # answers for a server reading the socket by Transfer-Encoding.
+      s.should end_with("\r\n\r\n1\r\nZ\r\nQ\r\n\r\n")
       framing_raises?(clte).should be_true
     end
 
@@ -260,8 +262,8 @@ describe Gori::Probe::Active::RequestSmuggling do
       plan = rule.plan(frontended_detail, UNSAFE).not_nil!
       tecl = plan.followups[3]
       s = String.new(tecl)
-      s.should contain("Content-Length: 6") # one greater than the 5 body bytes sent
-      s.should contain("0\r\n\r\n")         # terminating chunk only
+      s.should contain("Content-Length: 6") # one greater than the terminating chunk
+      s.should end_with("\r\n\r\n0\r\n\r\nX")
       framing_raises?(tecl).should be_true
     end
 
@@ -559,6 +561,22 @@ describe Gori::Probe::Active::RequestSmuggling do
       dets = rule.detections_all(plan, res, detail)
       dets.map(&.code).should eq(["request_smuggling_clte"])
       dets[0].severity.should eq(S::Severity::Critical)
+    end
+
+    # nginx before 1.21.1 alone: it reads CL+TE by Transfer-Encoding and keeps the connection, so
+    # the bytes behind the `0`-chunk are a pipelined request of ours.
+    it "does NOT confirm CL.TE when the server on the socket read the chunks itself" do
+      refused = r_answer("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n", "")
+      { {refused, refused}, {r_error, r_error} }.each do |pair|
+        res = results_for(clte: pair, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast}, diff: {r_ok_complete, r_reflects_canary})
+        rule.detections_all(plan, res, detail).should be_empty
+      end
+      # One of the two is jitter, and a server that refuses every POST says nothing about chunks.
+      res = results_for(clte: {refused, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast}, diff: {r_ok_complete, r_reflects_canary})
+      rule.detections_all(plan, res, detail).size.should eq(1)
+      res = results_for(clte: {refused, refused}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast}, diff: {r_ok_complete, r_reflects_canary},
+        baseline: refused, baseline2: refused)
+      rule.detections_all(plan, res, detail).size.should eq(1)
     end
 
     # ── CL.0 (differential-only; pipeline indices [10],[11]) ──────────────────────────────

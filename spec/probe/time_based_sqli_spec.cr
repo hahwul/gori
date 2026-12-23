@@ -14,6 +14,11 @@ end
 
 private T0 = 100_000_i64 # baseline latency, 0.1 s
 
+# The legs with the confirming pairs answered as fast as the first ones.
+private def confirmed(results : Array(Gori::Repeater::Result)) : Array(Gori::Repeater::Result)
+  results + results[2..]
+end
+
 describe "Gori::Probe::Active::TimeBlindSqli" do
   rule = Gori::Probe::Active::TimeBlindSqli.new
 
@@ -29,12 +34,13 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
-      plan.followups.size.should eq(5)                                                    # 2nd baseline + 2 families × (long, short)
+      plan.followups.size.should eq(9)                                                    # 2nd baseline + 2 families × (long, short), twice
       String.new(plan.request).should contain("/s?id=42 ")                                # baseline: no delay
       String.new(plan.followups[0]).should contain("/s?id=42 ")                           # 2nd baseline: no delay
       String.new(plan.followups[1]).should contain("id=42%20AND%20SLEEP%284%29--%20-")    #  AND SLEEP(4)
       String.new(plan.followups[2]).should contain("id=42%20AND%20SLEEP%282%29--%20-")    #  AND SLEEP(2)
       String.new(plan.followups[3]).should contain("id=42%27%20AND%20SLEEP%284%29--%20-") # ' AND SLEEP(4)
+      String.new(plan.followups[5]).should contain("id=42%20AND%20SLEEP%2804%29--%20- ")  # again, spelled anew
     end
   end
 
@@ -47,7 +53,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       results = [tresp(T0), tresp(T0),
                  tresp(T0), tresp(T0),                         # mysql-numeric: no delay
                  tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)] # mysql-string: scales
-      dets = rule.detections_all(plan, results, detail)
+      dets = rule.detections_all(plan, confirmed(results), detail)
       dets.size.should eq(1)
       dets.first.code.should eq("sqli_time_based")
       dets.first.severity.should eq(Gori::Store::Severity::Critical)
@@ -65,7 +71,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       # scaling check — the whole point of two increasing delays — rejects it.
       slow = 5_000_000_i64
       results = [tresp(T0), tresp(T0), tresp(slow), tresp(slow), tresp(slow), tresp(slow)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -76,7 +82,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       # The short leg answered at baseline speed, so the short-delta floor fails: a one-off spike on
       # the long leg alone is not an injected delay.
       results = [tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0), tresp(T0 + 4_100_000), tresp(T0)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -87,7 +93,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       plan = rule.plan(detail).not_nil!
       results = [tresp(T0), tresp(T0), tresp(T0 + 1_000_000), tresp(T0 + 2_000_000),
                  tresp(T0 + 3_000_000), tresp(T0 + 4_000_000)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -99,7 +105,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       plan = rule.plan(detail).not_nil!
       results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0),
                  tresp(T0 + 8_100_000), tresp(T0 + 4_100_000)] # two rows: 2 × 4 s, 2 × 2 s
-      rule.detections_all(plan, results, detail).size.should eq(1)
+      rule.detections_all(plan, confirmed(results), detail).size.should eq(1)
     end
   end
 
@@ -112,7 +118,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       timed_out = Gori::Repeater::Result.new("HTTP/1.1 200 X\r\n\r\n".to_slice, nil, nil, 10_000_000_i64,
         "read timeout", true, timed_out: true)
       results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), timed_out, tresp(T0 + 6_100_000)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -124,7 +130,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       plan = rule.plan(detail).not_nil!
       results = [tresp(T0 + 2_000_000), tresp(T0), tresp(T0), tresp(T0),
                  tresp(T0 + 6_100_000), tresp(T0 + 4_100_000)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -135,7 +141,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       plan = rule.plan(detail).not_nil!
       results = [tresp(T0), tresp(T0 + 900_000), tresp(T0), tresp(T0),
                  tresp(T0 + 4_000_000), tresp(T0 + 1_800_000)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -148,7 +154,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       results = [tresp(T0), tresp(T0 + 2_000_000),
                  tresp(T0), tresp(T0),
                  tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]
-      rule.detections_all(plan, results, detail).should be_empty
+      rule.detections_all(plan, confirmed(results), detail).should be_empty
     end
   end
 
@@ -159,7 +165,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       results = [tresp(T0), tresp(T0),
                  tresp(0, error: "reset"), tresp(0, error: "reset"), # mysql-numeric: errored legs
                  tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]       # mysql-string: scales
-      rule.detections_all(plan, results, detail).size.should eq(1)
+      rule.detections_all(plan, confirmed(results), detail).size.should eq(1)
     end
   end
 
@@ -170,10 +176,10 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       rule.detections_all(plan, [] of Gori::Repeater::Result, detail).should be_empty
       # First baseline errored.
       b1 = [tresp(0, error: "dns"), tresp(T0), tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]
-      rule.detections_all(plan, b1, detail).should be_empty
+      rule.detections_all(plan, confirmed(b1), detail).should be_empty
       # Second baseline errored.
       b2 = [tresp(T0), tresp(0, error: "dns"), tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]
-      rule.detections_all(plan, b2, detail).should be_empty
+      rule.detections_all(plan, confirmed(b2), detail).should be_empty
     end
   end
 
@@ -181,7 +187,7 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       agg = rule.plan(detail, P::Active::Options.new(aggressive: true)).not_nil!
-      agg.followups.size.should eq(13) # 2nd baseline + 6 families × (long, short), one param
+      agg.followups.size.should eq(25) # 2nd baseline + 6 families × (long, short) twice, one param
       joined = agg.followups.map { |b| String.new(b) }.join(" ")
       joined.should contain("PG_SLEEP")
       joined.should contain("WAITFOR")
@@ -226,7 +232,21 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
-  it "requests_per_flow is bounded at 6..10 (default posture)" do
-    rule.requests_per_flow.should eq(6..10)
+  it "requests_per_flow is 6..10, and up to 18 with a candidate (default posture)" do
+    rule.requests_per_flow.should eq(6..18)
+  end
+
+  it "drops a delay the confirming pair does not repeat, and one shorter than the sleep asked for" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      first = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]
+      rule.stop_after?(plan, first).should be_false
+      rule.detections_all(plan, first + [tresp(T0)] * 4, detail).should be_empty
+      # A server that sleeps 4 s cannot answer in 3.
+      quick = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), tresp(T0 + 3_000_000), tresp(T0 + 1_500_000)]
+      rule.detections_all(plan, confirmed(quick), detail).should be_empty
+      rule.stop_after?(plan, quick).should be_true
+    end
   end
 end

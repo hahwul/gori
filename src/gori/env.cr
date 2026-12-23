@@ -1325,7 +1325,7 @@ module Gori
     # request — `Repeater::Plan` runs `resync_content_length`, `Fuzz::Generator#emit` runs
     # `ContentLength.sync`, both over bytes that still hold the literal `$NAME`. Nothing
     # re-framed afterwards, so a `$NAME` in a BODY shipped a Content-Length describing the
-    # UNEXPANDED body: on a pipelined send-group the origin read the declared prefix and the
+    # UNEXPANDED body: on one connection for several requests the origin read the declared prefix and the
     # remainder became the front of the next request line — gori desyncing its own connection
     # and putting the session token on the wire as a method. A value shorter than the token
     # hangs the connection instead. On h2 a `content-length` disagreeing with the DATA frames

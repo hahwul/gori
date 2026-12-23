@@ -11,6 +11,11 @@ end
 
 private T0 = 100_000_i64
 
+# The legs with the confirming pairs answered as fast as the first ones.
+private def confirmed(results : Array(Gori::Repeater::Result)) : Array(Gori::Repeater::Result)
+  results + results[2..]
+end
+
 private def flow(store, target = "/diag?host=example.org")
   probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
 end
@@ -26,7 +31,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
   it "plans two baselines and a long then short sleep per parameter, appended to the value" do
     with_store do |store|
       plan = rule.plan(flow(store)).not_nil!
-      plan.followups.size.should eq(3)
+      plan.followups.size.should eq(5)
       String.new(plan.request).should contain("/diag?host=example.org ")
       String.new(plan.followups[0]).should contain("/diag?host=example.org ")
       String.new(plan.followups[1]).should contain("host=example.org%24%28sleep%204%29%20%23%27%3Bsleep%204%3B%23 ")
@@ -39,7 +44,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
       plan = rule.plan(flow(store, "/d?a=1&b=2&c=3&d=4")).not_nil!
       plan.params.size.should eq(Rule::MAX_PROBE_PARAMS)
       (plan.followups.size + 1).should eq(rule.requests_per_flow.end)
-      rule.requests_per_flow.should eq(4..6)
+      rule.requests_per_flow.should eq(4..10)
       rule.dedup_key(flow(store)).should eq(rule.plan(flow(store)).try(&.dedup_key))
     end
   end
@@ -62,7 +67,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
       with_store do |store|
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
-        dets = rule.detections_all(plan, [tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)], detail)
+        dets = rule.detections_all(plan, confirmed([tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]), detail)
         dets.map(&.code).should eq(["cmd_injection_time_based"])
         dets.first.severity.should eq(Gori::Store::Severity::Critical)
         dets.first.evidence.should eq("param `host`")
@@ -74,7 +79,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
         detail = flow(store, "/d?a=1&host=x")
         plan = rule.plan(detail).not_nil!
         results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), tresp(T0 + 4_200_000), tresp(T0 + 2_200_000)]
-        rule.detections_all(plan, results, detail).map(&.evidence).should eq(["param `host`"])
+        rule.detections_all(plan, confirmed(results), detail).map(&.evidence).should eq(["param `host`"])
       end
     end
   end
@@ -92,7 +97,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
           [tresp(T0), tresp(T0), tresp(T0 + 4_100_000, "timed out"), tresp(T0 + 2_100_000)],
           [tresp(T0, "connection reset"), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)],
         }.each do |results|
-          rule.detections_all(plan, results, detail).should be_empty
+          rule.detections_all(plan, confirmed(results), detail).should be_empty
         end
       end
     end
@@ -104,7 +109,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
         results = [tresp(T0 + 2_000_000), tresp(T0), tresp(T0 + 6_100_000), tresp(T0 + 4_100_000)]
-        rule.detections_all(plan, results, detail).should be_empty
+        rule.detections_all(plan, confirmed(results), detail).should be_empty
       end
     end
 
@@ -114,7 +119,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
         results = [tresp(T0), tresp(T0 + 900_000), tresp(T0 + 4_000_000), tresp(T0 + 1_800_000)]
-        rule.detections_all(plan, results, detail).should be_empty
+        rule.detections_all(plan, confirmed(results), detail).should be_empty
       end
     end
 

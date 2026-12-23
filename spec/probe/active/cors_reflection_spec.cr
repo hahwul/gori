@@ -308,4 +308,33 @@ describe A::CorsNullOrigin do
       rule.plan(probe_capture_flow(store, star)).should_not be_nil
     end
   end
+
+  # nginx drops `Access-Control-Allow-Origin $http_origin` when no Origin came. Starlette with
+  # `allow_origins=["*"]` and credentials adds nothing at all, and echoes to a cookie.
+  it "probes an endpoint that shows only the other CORS headers, and one private JSON answer per origin" do
+    with_store do |store|
+      reflect = ->(req : String) {
+        origin = req[/^Origin: (\S+)/m, 1]?
+        {"200 OK", origin ? "Access-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n" : "", %({"id":7})}
+      }
+      json = ->(headers : String, target : String, cookie : String) {
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{headers}\r\n", target: target,
+          content_type: "application/json", req_headers: cookie)
+      }
+      sibling = json.call("Access-Control-Allow-Methods: GET\r\n", "/api/me", "")
+      probe_run_only("cors_reflection", sibling, ProbeSimOrigin.new(reflect)).map(&.code).should eq(["cors_arbitrary_origin"])
+
+      session = "Cookie: session=8f3a0c1b2d4e5f60\r\n"
+      seen = Set(String).new
+      first = ProbeSimOrigin.new(reflect)
+      probe_run_only("cors_reflection", json.call("", "/api/me", session), first, seen: seen).size.should eq(1)
+      again = ProbeSimOrigin.new(reflect)
+      probe_run_only("cors_reflection", json.call("", "/api/orders", session), again, seen: seen).should be_empty
+      again.wire.should be_empty
+      # Neither an anonymous answer nor the host's one null probe is spent on it.
+      rule = Gori::Probe::Active::CorsReflection.new
+      rule.plan(json.call("", "/api/me", "Cookie: _ga=GA1.1.2\r\n")).should be_nil
+      Gori::Probe::Active::CorsNullOrigin.new.dedup_key(json.call("", "/api/me", session)).should be_nil
+    end
+  end
 end

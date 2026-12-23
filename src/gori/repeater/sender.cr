@@ -13,7 +13,7 @@ require "./ws_session"
 
 module Gori
   module Repeater
-    # The dial seam for a single HAND-AUTHORED send: Repeater's ^R / send-group / WebSocket
+    # The dial seam for a single HAND-AUTHORED send: Repeater's ^R / marked group / WebSocket
     # replay in the TUI, `gori run repeater send|flow`, and MCP send_request/send_websocket.
     #
     # These paths dial `Engine`/`H2Engine`/`WsEngine` straight from the UI, bypassing the
@@ -318,7 +318,7 @@ module Gori
         nil
       end
 
-      # The first refusal across a whole send-group, or nil when every request may proceed.
+      # The first refusal across a whole group, or nil when every request may proceed.
       # A group is ONE connection carrying a deliberate sequence (smuggling / keep-alive
       # desync probes), so one blocked member refuses the whole batch rather than sending a
       # partial, misleading sequence.

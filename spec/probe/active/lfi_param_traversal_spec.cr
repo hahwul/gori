@@ -24,7 +24,9 @@ describe Lfi do
   it "folds through the value's own first directory, which exists" do
     with_store do |store|
       rule = Lfi.new
-      lines(rule.plan(flow(store, "/f?file=docs/a.pdf")).not_nil!).should eq(
+      sent = lines(rule.plan(flow(store, "/f?file=docs/a.pdf")).not_nil!)
+      sent.pop.should start_with("/f?file=docs/a.pdf&__gori_cache_bust=")
+      sent.should eq(
         ["/f?file=docs/../docs/a.pdf", "/f?file=docs/%2e%2e/docs/a.pdf", "/f?file=docs/zzznope/docs/a.pdf",
          "/f?file=docs/zzzgone/docs/a.pdf", "/f?file=docs/a.pdf"])
       lines(rule.plan(flow(store, "/f?file=/srv/www/a.pdf")).not_nil!).first(2).should eq(
@@ -55,6 +57,17 @@ describe Lfi do
     end
   end
 
+  # No server percent-decodes a part of a form.
+  it "folds a multipart value by its text" do
+    with_store do |store|
+      body = "--B1\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\ndocs/a.pdf\r\n--B1--\r\n"
+      detail = flow(store, "/f", method: "POST", req_body: body,
+        req_headers: "Content-Type: multipart/form-data; boundary=B1\r\nContent-Length: #{body.bytesize}\r\n")
+      plan = Lfi.new.plan(detail, Options.new(allow_unsafe: true)).not_nil!
+      String.new(plan.request).should contain("\r\n\r\ndocs/../docs/a.pdf\r\n--B1--")
+    end
+  end
+
   it "asks for /etc/passwd under aggressive only, and reports it as a read outside the directory" do
     with_store do |store|
       detail = flow(store, "/f?file=a.pdf")
@@ -67,6 +80,11 @@ describe Lfi do
       miss = reply(404, "no such file")
       det = rule.detections_all(plan, [miss, miss, miss, miss, reply(200, PASSWD)], detail)
       det.map(&.severity).should eq([Gori::Store::Severity::Critical])
+      # Wherever the page puts it, but not the tail of another name.
+      ["<pre>#{PASSWD.lines.last}</pre>", {content: PASSWD}.to_json, {content: PASSWD.lines.last}.to_json].each do |body|
+        rule.detections_all(plan, [miss, miss, miss, miss, reply(200, body)], detail).size.should eq(1), body
+      end
+      rule.detections_all(plan, [miss, miss, miss, miss, reply(200, "chroot:x:0:0:")], detail).should be_empty
       det[0].leg.should eq(4)
       det[0].evidence.not_nil!.should contain("absolute path")
       rule.detections_all(plan, [miss] * 8, detail).should be_empty

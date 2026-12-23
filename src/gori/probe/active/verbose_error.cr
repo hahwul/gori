@@ -56,7 +56,7 @@ module Gori
       #
       # Known misses: a trace past the first 64 KiB of the answer, a handler whose parameters all
       # sit past the cap or that accepts arrays for every one it reads, a JSON body with no string
-      # member (no slot, so nothing gates it in), a stack whose error page matches no signature
+      # or number of its own (no slot, so nothing gates it in), a stack whose error page matches no signature
       # in the shared tables, and an API that returns its trace inside a 200 envelope (refused
       # above with the unfiltered listing it cannot be told apart from).
       class VerboseError < Rule
@@ -82,7 +82,9 @@ module Gori
         end
 
         def limits(detail : Store::FlowDetail, opts : Options) : String?
-          param_cap_limit(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE)
+          s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
+          return nil if array_slots(s, detail, opts).size <= opts.max_params
+          "only the first #{opts.max_params} parameters were probed"
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -106,9 +108,17 @@ module Gori
         end
 
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
-          s, slots = injectables(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE) || return nil
+          s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
+          return nil unless diff_method_allowed?(s.method, opts)
+          slots = array_slots(s, detail, opts).first(opts.max_params)
           return nil if slots.empty? || !clean_baseline?(detail)
           {s, slots}
+        end
+
+        # The query and form parameters and the JSON root's own values, which are what `reshaped`
+        # turns into arrays.
+        private def array_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail, opts : Options) : Array(InsertionPoints::Slot)
+          probe_slots((surface.slots + surface.numbers).reject(&.nested), detail, opts)
         end
 
         # "3 params sent as arrays (query: q, page; json: name)".
@@ -119,10 +129,10 @@ module Gori
         end
 
         # The first signature present in some view of the answer and in no view of `refused`; an
-        # `OnError` one only when the answer is an error (`error`).
+        # one that is not `Inline` only when the answer is an error (`error`).
         private def signature(answer : Array(String), refused : Array(String), error : Bool) : String?
           VerboseError.signatures.each do |(prefilters, pattern, label, shown)|
-            next if shown.on_error? && !error
+            next unless error || shown.inline?
             next unless answer.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
             return label unless refused.any? { |t| pattern.matches?(t) }
           end

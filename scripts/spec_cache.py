@@ -17,6 +17,8 @@ ROOTS = ["src", "spec", "lib", "scripts", "eval", "docs/content/playbooks", ".qu
 # budget. Decompress only the current batch, with a bounded copy buffer.
 MAX_BYTES = 640 * 1024 * 1024
 BUFFER = 128 * 1024
+# The optional compiler's path includes the toolchain and source digest.
+COMPILER_KEY = os.environ.pop("GORI_SPEC_COMPILER_KEY", "")
 
 
 def inputs():
@@ -60,6 +62,7 @@ def snapshot(source, mode):
     digest = hashlib.sha256(source)
     compiler = shutil.which("crystal")
     config = [os.getcwd(), compiler, os.stat(compiler).st_mtime_ns,
+              COMPILER_KEY,
               os.getenv("PKG_CONFIG_PATH"), os.getenv("CC"), os.getenv("LDFLAGS")]
     digest.update(json.dumps(config).encode())
     digest.update(subprocess.check_output(["crystal", "env"]))
@@ -169,7 +172,7 @@ def run(files, mode):
         else:
             print("Spec cache miss", flush=True)
             # The compiler flags live in run_specs.sh, included in snapshot().
-            build = ["scripts/run_specs.sh", "compile", str(len(files)), target]
+            build = ["scripts/run_specs.sh", "compile", str(len(files)), target, COMPILER_KEY]
             result = subprocess.run(build, input=source)
             if result.returncode:
                 return result.returncode

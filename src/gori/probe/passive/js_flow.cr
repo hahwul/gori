@@ -1,0 +1,579 @@
+module Gori
+  module Probe
+    module Passive
+      # Does the VALUE of a taint source reach the sink it shares a statement with? Being in one
+      # statement is not enough: a source is just as often tested (`location.hash&&go()`), written
+      # (`location.hash="#2",el.innerHTML="2"`), measured, or made harmless on its way
+      # (`parseInt(location.hash.slice(1))`). Everything here reads STRIPPED code (`strip`).
+      module JsScan
+        # What the value is for. A cleaning call that serves one does nothing for another.
+        private enum Use
+          Markup
+          Code
+          Navigation
+          Request
+        end
+
+        private enum Reach
+          No
+          Encoded
+          Yes
+        end
+
+        # Appended to a source's label when every occurrence in the statement is wrapped in
+        # `encodeURIComponent(…)`.
+        ENCODED = " (URI-encoded)"
+
+        NAV_SINKS = {NAV_ASSIGN, NAV_CALL, NAV_OPEN}
+
+        # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
+        # leave a single-quoted string and call something, so it is no defence there.
+        CODE_SINKS = {"eval", "Function", TIMER}
+
+        # Sinks that use every argument. The others use the first alone
+        # (`setTimeout(restore, 300, location.pathname)`).
+        EVERY_ARGUMENT = {"insertAdjacentHTML", "document.write", "Function"}
+
+        # The first source, in SOURCES order, whose value reaches the sink matched at [from, to), or
+        # nil. The caller knows one is in the statement (`source_beside?`).
+        private def self.source_reaching(code : String, twin : Twin?, sources : SourceIndex,
+                                         from : Int32, to : Int32, sink : String) : String?
+          bytes = code.to_slice
+          lo, stop = statement_bounds(bytes, from, to)
+          hi = value_end(bytes, to, stop, EVERY_ARGUMENT.includes?(sink))
+          use = sink_use(sink)
+          return nil if use.navigation? && twin && JsScan.own_host.matches?(twin.text_at(to, OWN_HOST_WINDOW))
+          return nil if sink == TIMER && function?(bytes, sources, to, hi)
+          before = calls_in(bytes, lo, from)
+          given = [{to, hi}, handed_in(bytes, lo, from, hi, stop)].compact.map { |(a, z)| {a, z, calls_in(bytes, a, z)} }
+          encoded = nil
+          sources.each do |(spans, label)|
+            each_span_in(spans, lo, from) do |b, e|
+              next unless hands_on?(bytes, before, label, lo, b, e, from, hi)
+              reach = reach(bytes, before, use, label, lo, b, e, from)
+              return label if reach.yes?
+              encoded ||= label if reach.encoded?
+            end
+            given.each do |(a, z, calls)|
+              each_span_in(spans, a, z) do |b, e|
+                reach = reach(bytes, calls, use, label, a, b, e, z)
+                return label if reach.yes?
+                encoded ||= label if reach.encoded?
+              end
+            end
+          end
+          encoded.try { |label| "#{label}#{ENCODED}" }
+        end
+
+        private def self.sink_use(sink : String) : Use
+          return Use::Navigation if NAV_SINKS.includes?(sink)
+          CODE_SINKS.includes?(sink) ? Use::Code : Use::Markup
+        end
+
+        # How the source at [b, e) arrives, in a side of the statement that spans [lo, hi) and
+        # holds `calls`.
+        private def self.reach(bytes : Bytes, calls : Array(Call), use : Use, label : String,
+                               lo : Int32, b : Int32, e : Int32, hi : Int32) : Reach
+          return Reach::No if judged?(bytes, calls, lo, b, e, hi)
+          reach = cleaned(bytes, calls, use, b)
+          return reach unless use.navigation? && reach.yes?
+          steers?(bytes, calls, label, b, e, hi) ? reach : Reach::No
+        end
+
+        # What the calls around the source leave of it. Innermost first: `decodeURIComponent(
+        # escape(…))` gives back what `escape` took.
+        private def self.cleaned(bytes : Bytes, calls : Array(Call), use : Use, b : Int32) : Reach
+          reach = Reach::Yes
+          calls.each do |call|
+            next unless call.holds?(b)
+            case call.kind
+            when .number? then return Reach::No
+            when .url?
+              # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
+              return Reach::No if call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
+            when .decoder? then reach = Reach::Yes
+            when .markup?  then reach = Reach::No if use.markup?
+            when .encoder? then reach = percent_encoded(reach, use)
+            end
+          end
+          reach
+        end
+
+        EMPTY_STRING = 2 # `""`
+
+        private def self.percent_encoded(reach : Reach, use : Use) : Reach
+          return Reach::No if use.navigation? || use.request?
+          use.markup? && reach.yes? ? Reach::Encoded : reach
+        end
+
+        # What a navigation URL opens with when the app chose its host: a path, a query or a
+        # relative file on its own, a whole origin, or a scheme that opens another program. Not a
+        # lone `"/"`, which `/evil.test` turns into another host, nor a literal that is only compared
+        # (`"/login"===location.pathname?next:"/"`).
+        class_getter own_host : Regex do
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):)})
+        end
+
+        OWN_HOST_WINDOW = 120
+
+        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
+        # `.substring(location.protocol.length)` of an http→https redirect.
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
+
+        URL_PART_WINDOW = 120
+
+        # Can the source at [b, e) decide where a navigation goes? Sending the page to its own URL
+        # (`location.href = location.href.split("?")[0]`) or carrying the query along whole
+        # (`"/login" + location.search`) stays on a URL the app wrote. A value taken OUT of the URL
+        # (`.slice(1)`, `.split("next=")[1]`) or handed to a call
+        # (`new URL(location.href).searchParams.get(…)`) does not.
+        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Bool
+          whole_url = WHOLE_URL.includes?(label)
+          return true unless whole_url || label.in?("location.search", "location.hash")
+          return true if calls.any? { |call| !call.kind.condition? && call.holds?(b) }
+          k = skip_space(bytes, e, hi)
+          return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
+          !whole_url || part_taken?(bytes, k, hi)
+        end
+
+        # Does what follows a whole URL at `e` take a part out of it? A short copy, not a match at an
+        # offset: PCRE re-validates the whole script per call.
+        private def self.part_taken?(bytes : Bytes, e : Int32, hi : Int32) : Bool
+          JsScan.url_part.matches?(Utf8.text(bytes[e, {hi - e, URL_PART_WINDOW}.min]))
+        end
+
+        # The calls that matter by name. The HTML escapers are the names libraries and apps share
+        # (`DOMPurify.sanitize`, `_.escape`, `escapeHtml`), and jQuery's `.text(…)`.
+        private enum CallKind
+          Plain
+          Condition # `if (…)`: tested, not used
+          Request   # `fetch(…)`, `$.get(…)`: a URL, for what that brings back
+          Url       # `new URL(…, base)`
+          Encoder
+          Decoder
+          Markup
+          Number
+        end
+
+        CALL_KINDS = {
+          "if" => CallKind::Condition, "while" => CallKind::Condition, "for" => CallKind::Condition,
+          "switch" => CallKind::Condition, "URL" => CallKind::Url, "encodeURIComponent" => CallKind::Encoder,
+          "decodeURIComponent" => CallKind::Decoder, "decodeURI" => CallKind::Decoder, "unescape" => CallKind::Decoder,
+          "sanitize" => CallKind::Markup, "sanitizeHtml" => CallKind::Markup, "sanitizeHTML" => CallKind::Markup,
+          "escape" => CallKind::Markup, "escapeHtml" => CallKind::Markup, "escapeHTML" => CallKind::Markup,
+          "text" => CallKind::Markup, "parseInt" => CallKind::Number, "parseFloat" => CallKind::Number,
+          "Number" => CallKind::Number, "test" => CallKind::Number,
+          "fetch" => CallKind::Request, "get" => CallKind::Request, "post" => CallKind::Request,
+          "getJSON" => CallKind::Request, "ajax" => CallKind::Request,
+        }.map { |name, kind| {name.to_slice, kind} }
+
+        # A call's parentheses, as the byte offsets of `(`, of `)` and of the first `,` between its
+        # arguments.
+        private record Call, open : Int32, close : Int32, comma : Int32?, kind : CallKind do
+          def holds?(pos : Int32) : Bool
+            open < pos < close
+          end
+        end
+
+        # The calls in [lo, hi), inner before outer, one never closed there running to `hi`. A
+        # plain group is no call. One pass for the whole side: walking back from each source
+        # instead made a script that is one long comma-joined statement 16x slower.
+        #
+        # Stripped code keeps its regex literals, so `/\)/` and `/[^)]/` hold brackets that belong to
+        # no call: one behind a backslash is skipped, and a `)` closes nothing that a `[` opened.
+        private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
+          calls = [] of Call
+          opened = [] of {Int32, Int32?}
+          i = lo
+          while i < hi
+            case bytes[i]
+            when '\\'.ord         then i += 1
+            when '('.ord, '['.ord then opened << {i, nil}
+            when ')'.ord
+              close_call(calls, bytes, lo, opened.pop, i) if opened.last?.try { |(open, _)| bytes[open] == '('.ord }
+            when ']'.ord
+              opened.rindex { |(open, _)| bytes[open] == '['.ord }.try { |at| opened.truncate(0, at) }
+            when ','.ord
+              if (last = opened.last?) && last[1].nil?
+                opened[-1] = {last[0], i}
+              end
+            end
+            i += 1
+          end
+          opened.reverse_each { |entry| close_call(calls, bytes, lo, entry, hi) }
+          calls
+        end
+
+        private def self.close_call(calls : Array(Call), bytes : Bytes, lo : Int32, entry : {Int32, Int32?}, at : Int32) : Nil
+          open, comma = entry
+          return unless bytes[open] == '('.ord
+          kind = call_kind(bytes, lo, open) || return
+          calls << Call.new(open, at, comma, kind)
+        end
+
+        # What the `(` at `pos` calls, or nil when it only groups.
+        private def self.call_kind(bytes : Bytes, lo : Int32, pos : Int32) : CallKind?
+          stop = skip_space_back(bytes, pos, lo)
+          return nil unless stop > lo
+          return CallKind::Plain if bytes[stop - 1].in?(')'.ord, ']'.ord) # `f()(…)`, `t[0](…)`
+          word = bytes[(start = word_start(bytes, stop, lo)), stop - start]
+          return nil if word.empty? || word == RETURN
+          CALL_KINDS.each { |(name, kind)| return kind if name == word }
+          CallKind::Plain
+        end
+
+        RETURN = "return".to_slice
+
+        # Methods that say something about a string and give none of it back.
+        MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt"}.map(&.to_slice)
+        LENGTH   = "length".to_slice
+
+        # Is the source at [b, e) only written, compared, measured or tested? Follows the value out
+        # of the members and calls around it: `new URLSearchParams(location.search).get("a")==="1"`.
+        private def self.judged?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          return true if compared_before?(bytes, lo, b)
+          k = e
+          loop do
+            k, measured = member_end(bytes, k, hi)
+            return true if measured || tested_at?(bytes, k, hi)
+            return false unless k < hi && bytes[k] == ')'.ord
+            return false unless calls.any? { |call| call.close == k && !call.kind.condition? }
+            k += 1
+          end
+        end
+
+        # `"#debug"===window.location.hash`
+        private def self.compared_before?(bytes : Bytes, lo : Int32, b : Int32) : Bool
+          i = skip_space_back(bytes, b, lo)
+          while i > lo && bytes[i - 1] == '.'.ord
+            i = skip_space_back(bytes, word_start(bytes, i - 1, lo), lo)
+          end
+          i - 2 >= lo && bytes[i - 1] == '='.ord && bytes[i - 2].in?('='.ord, '!'.ord)
+        end
+
+        # The end of the `.name`, `?.name`, `(…)` and `[…]` that follow a value at `k`, and whether
+        # the last of them only measures it.
+        private def self.member_end(bytes : Bytes, k : Int32, hi : Int32) : {Int32, Bool}
+          measured = false
+          while (i = skip_space(bytes, k, hi)) < hi
+            i += 1 if bytes[i] == '?'.ord && i + 1 < hi && bytes[i + 1] == '.'.ord
+            case bytes[i]
+            when '.'.ord
+              start = skip_space(bytes, i + 1, hi)
+              k = word_end(bytes, start, hi)
+              called = (paren = skip_space(bytes, k, hi)) < hi && bytes[paren] == '('.ord
+              name = bytes[start, k - start]
+              measured = called ? MEASURES.includes?(name) : name == LENGTH
+            when '('.ord then k = close_of(bytes, i, hi)
+            when '['.ord
+              k = close_of(bytes, i, hi)
+              measured = false
+            else return {i, measured}
+            end
+          end
+          {hi, measured}
+        end
+
+        # Just past the bracket that closes the one at `i`, or `hi`.
+        private def self.close_of(bytes : Bytes, i : Int32, hi : Int32) : Int32
+          closed_at(bytes, i, hi) || hi
+        end
+
+        # The same, or nil when it is not closed before `hi`. What stands in square brackets is
+        # skipped whole, for the `)` in `/[^)]/`.
+        private def self.closed_at(bytes : Bytes, i : Int32, hi : Int32) : Int32?
+          open = bytes[i]
+          close = open == '('.ord ? ')'.ord : ']'.ord
+          depth = 0
+          while i < hi
+            case bytes[i]
+            when '\\'.ord then i += 1
+            when open     then depth += 1
+            when close    then return i + 1 if (depth -= 1) == 0
+            when '['.ord
+              i = close_of(bytes, i, hi)
+              next
+            end
+            i += 1
+          end
+          nil
+        end
+
+        # Does the operator at `k` write or test what stands before it? `=>` does neither, nor do
+        # `?.`, `??` and `||`, which hand the value on.
+        private def self.tested_at?(bytes : Bytes, k : Int32, hi : Int32) : Bool
+          return false unless k < hi
+          after = k + 1 < hi ? bytes[k + 1].unsafe_chr : ' '
+          case bytes[k].unsafe_chr
+          when '='      then after != '>'
+          when '!', '+' then after == '='
+          when '<', '>' then true
+          when '&'      then after == '&'
+          when '?'      then after != '.' && after != '?'
+          else               false
+          end
+        end
+
+        # A source in front of the sink. Joined to it (`$(location.hash).html(x)`,
+        # `fetch(location.hash.slice(1)).then(t=>el.innerHTML=t)`) it counts. In a condition, or
+        # behind a `,` or a `?`, it is another expression, whose value goes on only through a name:
+        # `e=location.hash.slice(1),el.innerHTML=e`.
+        private def self.hands_on?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32,
+                                   b : Int32, e : Int32, from : Int32, hi : Int32) : Bool
+          return carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
+          if request = calls.find { |call| call.kind.request? && call.holds?(b) }
+            # The page's own URL brings back the page (a PJAX refresh).
+            return false if WHOLE_URL.includes?(label) && !part_taken?(bytes, e, from)
+            return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
+          end
+          joined?(bytes, e, from) || carried?(bytes, lo, b, e, hi)
+        end
+
+        # Does the expression with a source that ends at `e` go on into the sink at `from`: as the
+        # sink's own receiver, or around it, as the callback of a chain? A link further along the
+        # chain has nothing of it (`$(a).attr("href", location.href).find(b).html(x)`).
+        private def self.joined?(bytes : Bytes, e : Int32, from : Int32) : Bool
+          apart = false
+          left = nil # just past the last bracket that held the source
+          i = e
+          while i < from
+            case bytes[i]
+            when '\\'.ord then i += 1
+            when '('.ord, '['.ord
+              stop = closed_at(bytes, i, from) || return !apart
+              left = stop if bytes[i] == '['.ord && left && skip_space(bytes, left, from) == i
+              i = stop
+              next
+            when ')'.ord, ']'.ord
+              apart = false
+              left = i + 1
+            else apart ||= separates?(bytes, i)
+            end
+            i += 1
+          end
+          !apart && (left.nil? || skip_space(bytes, left, from) == from)
+        end
+
+        # `,`, `&&`, `||` and the `?` of a ternary: what follows is another expression.
+        private def self.separates?(bytes : Bytes, i : Int32) : Bool
+          case bytes[i]
+          when ','.ord          then true
+          when '&'.ord, '|'.ord then bytes[i + 1] == bytes[i]
+          when '?'.ord          then bytes[i + 1] != '.'.ord
+          else                       false
+          end
+        end
+
+        # Names tried for one source, which bounds what a run of `a=a=a=…` costs.
+        MAX_NAMES = 8
+
+        # Is the source at [b, e) given to a name that the rest of the statement, up to `hi`, reads?
+        # Tries each name an `=` in front of it assigns, the variable of a `for(n of …)`, and the
+        # array of an `o.push(…)`. All of them, since the first `=` may be one in a regex literal
+        # (`e=/[?&]q=([^&]*)/.exec(location.search)`).
+        private def self.carried?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          names = 0
+          each_around(bytes, lo, b) do |i|
+            if bytes[i] == '('.ord
+              return true if call_carries?(bytes, lo, i, b, e, hi)
+            elsif at = operator_start(bytes, lo, i)
+              return true if assigns?(bytes, lo, at, e, hi)
+              return false if (names += 1) == MAX_NAMES
+            end
+          end
+          false
+        end
+
+        # Walks back from the source at `b` and yields each `(` that is open around it and each `=` in
+        # front of it, but not one left of a `,`, which is another expression.
+        private def self.each_around(bytes : Bytes, lo : Int32, b : Int32, & : Int32 ->) : Nil
+          closers = [] of UInt8 # of the brackets closed on the way, not yet opened
+          other = false         # left of a `,`, until the bracket around both
+          i = b
+          while (i -= 1) >= lo
+            c = bytes[i]
+            if i > lo && bytes[i - 1] == '\\'.ord
+              i -= 1 # escaped, in a regex literal
+            elsif c.in?(')'.ord, ']'.ord)
+              closers << c
+            elsif c.in?('('.ord, '['.ord)
+              next unless opens(closers, c)
+              yield i if c == '('.ord
+              other = false
+            elsif closers.empty?
+              other = true if c == ','.ord
+              yield i if c == '='.ord && !other
+            end
+          end
+        end
+
+        # Takes the closer that the bracket `c` opens off `closers`. True when there is none: `c` is
+        # open around the source. A `(` under a `]` is text in a regex class.
+        private def self.opens(closers : Array(UInt8), c : UInt8) : Bool
+          return true if closers.empty?
+          if c == '['.ord
+            closers.rindex(']'.ord.to_u8).try { |at| closers.truncate(0, at) }
+          elsif closers.last == ')'.ord
+            closers.pop
+          end
+          false
+        end
+
+        # Where the assignment operator that ends with the `=` at `i` starts (`||=`, `+=`), or nil for
+        # `==`, `<=` and `=>`.
+        private def self.operator_start(bytes : Bytes, lo : Int32, i : Int32) : Int32?
+          return nil if bytes[i + 1].in?('='.ord, '>'.ord)
+          return nil if i > lo && bytes[i - 1].in?('='.ord, '!'.ord, '<'.ord, '>'.ord)
+          while i > lo && COMPOUND.includes?(bytes[i - 1])
+            i -= 1
+          end
+          i
+        end
+
+        COMPOUND = "+-*/%&|^?".to_slice
+
+        # Does [e, hi) read what the `=` at `at` assigns: `x=`, `o.x=`, `o["x"]=`, `[,x]=`?
+        private def self.assigns?(bytes : Bytes, lo : Int32, at : Int32, e : Int32, hi : Int32) : Bool
+          stop = skip_space_back(bytes, at, lo)
+          if stop > lo && bytes[stop - 1] == ']'.ord
+            open = stop - 1
+            while open > lo && bytes[open] != '['.ord
+              open -= 1
+            end
+            holder = word_start(bytes, open, lo)
+            return any_word_in?(bytes, open, stop, e, hi) if holder == open
+            stop = open
+          end
+          start = word_start(bytes, stop, lo)
+          start < stop && word_in?(bytes, bytes[start, stop - start], e, hi)
+        end
+
+        # Does the call whose `(` is at `open`, around the source at `b`, hand it to a name of its own?
+        private def self.call_carries?(bytes : Bytes, lo : Int32, open : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          stop = skip_space_back(bytes, open, lo)
+          start = word_start(bytes, stop, lo)
+          case bytes[start, stop - start]
+          when FOR then any_word_in?(bytes, open, b, e, hi)
+          when PUSH, UNSHIFT
+            holder = skip_space_back(bytes, start - 1, lo)
+            from = word_start(bytes, holder, lo)
+            from < holder && word_in?(bytes, bytes[from, holder - from], e, hi)
+          else false
+          end
+        end
+
+        FOR     = "for".to_slice
+        PUSH    = "push".to_slice
+        UNSHIFT = "unshift".to_slice
+
+        # Is any word of [from, to) one of [lo, hi) too?
+        private def self.any_word_in?(bytes : Bytes, from : Int32, to : Int32, lo : Int32, hi : Int32) : Bool
+          tried = 0
+          i = from
+          while i < to && tried < MAX_NAMES
+            stop = word_end(bytes, i, to)
+            return true if stop > i && word_in?(bytes, bytes[i, stop - i], lo, hi)
+            tried += 1 if stop > i
+            i = stop + 1
+          end
+          false
+        end
+
+        # Is `name` a whole word somewhere in [lo, hi)?
+        private def self.word_in?(bytes : Bytes, name : Bytes, lo : Int32, hi : Int32) : Bool
+          i = lo
+          while i < hi
+            if ident_char?(bytes[i].unsafe_chr)
+              stop = word_end(bytes, i, hi)
+              return true if bytes[i, stop - i] == name
+              i = stop
+            else
+              i += 1
+            end
+          end
+          false
+        end
+
+        # Where the value a sink takes at `to` ends: the `)` of its call, or the `,` after it.
+        private def self.value_end(bytes : Bytes, to : Int32, hi : Int32, every_argument : Bool) : Int32
+          i = to
+          while i < hi
+            case bytes[i]
+            when '\\'.ord then i += 1
+            when '('.ord, '['.ord
+              i = close_of(bytes, i, hi)
+              next
+            when ')'.ord, ']'.ord then return i
+            when ','.ord          then return i unless every_argument
+            end
+            i += 1
+          end
+          hi
+        end
+
+        # The arguments of an arrow function called on the spot around the sink, whose value ends at
+        # `hi`: `(e=>el.innerHTML=e)(location.hash)`, `(e=>eval(e))(location.hash)`.
+        private def self.handed_in(bytes : Bytes, lo : Int32, from : Int32, hi : Int32, stop : Int32) : {Int32, Int32}?
+          return nil unless hi < stop && bytes[hi] == ')'.ord && arrow_at(bytes, lo, from)
+          k = skip_space(bytes, hi + 1, stop)
+          k = skip_space(bytes, k + 1, stop) if k < stop && bytes[k] == ')'.ord # the sink's own
+          return nil unless k < stop && bytes[k] == '('.ord
+          {k + 1, {close_of(bytes, k, stop) - 1, k + 1}.max}
+        end
+
+        private def self.arrow_at(bytes : Bytes, lo : Int32, hi : Int32) : Int32?
+          (lo...hi - 1).find { |k| bytes[k] == '='.ord && bytes[k + 1] == '>'.ord }
+        end
+
+        # A timer given a function runs that, not a string. An arrow behind a source is only a part of
+        # the string (`"go("+location.hash.split("&").map(e=>+e)+")"`).
+        private def self.function?(bytes : Bytes, sources : SourceIndex, to : Int32, hi : Int32) : Bool
+          i = skip_space(bytes, to, hi)
+          return true if bytes[i, word_end(bytes, i, hi) - i] == FUNCTION
+          arrow = arrow_at(bytes, i, hi) || return false
+          sources.none? { |(spans, _)| span_within?(spans, to, arrow) }
+        end
+
+        FUNCTION = "function".to_slice
+
+        private def self.skip_space(bytes : Bytes, i : Int32, hi : Int32) : Int32
+          while i < hi && bytes[i].unsafe_chr.ascii_whitespace?
+            i += 1
+          end
+          i
+        end
+
+        # Just past the last non-space byte before `i`, or `lo`.
+        private def self.skip_space_back(bytes : Bytes, i : Int32, lo : Int32) : Int32
+          while i > lo && bytes[i - 1].unsafe_chr.ascii_whitespace?
+            i -= 1
+          end
+          i
+        end
+
+        # Where the identifier that ends at `stop` starts; `stop` when there is none.
+        private def self.word_start(bytes : Bytes, stop : Int32, lo : Int32) : Int32
+          while stop > lo && ident_char?(bytes[stop - 1].unsafe_chr)
+            stop -= 1
+          end
+          stop
+        end
+
+        private def self.word_end(bytes : Bytes, i : Int32, hi : Int32) : Int32
+          while i < hi && ident_char?(bytes[i].unsafe_chr)
+            i += 1
+          end
+          i
+        end
+
+        # Is `word` the identifier ending just before `pos` (whitespace skipped), not the tail of
+        # a longer one? Bounded below by `lo`.
+        private def self.word_before?(bytes : Bytes, lo : Int32, pos : Int32, word : Bytes) : Bool
+          stop = skip_space_back(bytes, pos, lo)
+          start = word_start(bytes, stop, lo)
+          bytes[start, stop - start] == word
+        end
+      end
+    end
+  end
+end

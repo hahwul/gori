@@ -236,19 +236,18 @@ describe "Gori::Verbs.register_history" do
       ctx = on(:history)
       %w[repeater.send repeater.new repeater.paste-curl repeater.minimize repeater.insert-marker
         repeater.auto-mark repeater.toggle-hex repeater.toggle-http2 repeater.toggle-http3
-        repeater.send-group repeater.toggle-diff].each do |id|
+        repeater.toggle-diff].each do |id|
         r[id].available?(ctx).should be_false
         r[id].available?(on(:repeater)).should be_true
       end
     end
 
-    it "routes send / new / minimize / group-send to their own intents" do
+    it "routes send / new / minimize to their own intents" do
       verb_intents(r, "repeater.send").should eq([:repeater_send])
       verb_intents(r, "repeater.new").should eq([:repeater_new])
       verb_intents(r, "repeater.paste-curl").should eq([:repeater_paste_curl])
       r["repeater.paste-curl"].menu_key.should eq('U')
       verb_intents(r, "repeater.minimize").should eq([:repeater_minimize])
-      verb_intents(r, "repeater.send-group").should eq([:repeater_send_group])
     end
 
     it "routes Copy through read_copy (the single smart copy), gated on a read pane" do

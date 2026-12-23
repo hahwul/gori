@@ -69,7 +69,6 @@ class Gori::Tui::RepeaterView
     @resp_hex_bytes = nil
     @ws_lines_cache = nil
     @grpc_lines_cache = nil
-    @group_lines_cache = nil
   end
 
   # The transcript caches bake Theme colours into each row, so a runtime palette

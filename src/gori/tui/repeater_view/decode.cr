@@ -71,7 +71,7 @@ class Gori::Tui::RepeaterView
     @http3 = detail.http_version == "HTTP/3"
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
-    seed_draft_baselines
+    adopt_evidence_env_seed
     @decoded.set_text(payload)
     @req_pane = :envelope
     @decoded_dirty = false

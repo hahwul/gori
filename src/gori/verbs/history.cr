@@ -306,9 +306,11 @@ module Gori
       end
 
       r.register Verb::Definition.new(
-        "repeater.send", "Send request", "Resend the request byte-exact and diff the response",
+        "repeater.send", "Send request",
+        "Resend the request byte-exact and diff the response. With two or more sub-tabs marked (t on the strip) a card asks how they go out: separately, on one connection, at once as a race, or as a timing comparison of two",
         Verb::Scope::Repeater, [Verb::Chord.new("r", ctrl: true)],
-        available: REPEATER_SESSION, intent: :run) { |ctx| ctx.repeater_send; nil }
+        available: REPEATER_SESSION, intent: :run,
+        keywords: ["race", "group", "timing", "one connection", "parallel", "single packet"]) { |ctx| ctx.repeater_send; nil }
       # Send's other half (#1631): an event stream reads until the origin ends it, so the TUI
       # sends one unbounded and this is the bound. No chord: every other tool's Stop is `^X`,
       # which the Repeater spends on the hex lenses.
@@ -663,18 +665,6 @@ module Gori
         "repeater.grpc-add-field", "Add gRPC field",
         "gRPC: set or ADD one field on the request message from path=value — declared names with a loaded .proto (is_admin=true, profile.role=ADMIN), field numbers with or without one (7:varint=1; types varint, i32, i64, string, bytes, or a .proto scalar). The spec `gori run repeater send --grpc-field` and MCP grpc_fields take. Unary calls",
         Verb::Scope::Repeater, available: REPEATER_SESSION, section: :request, menu: :palette) { |ctx| ctx.repeater_grpc_add_field; nil }
-      r.register Verb::Definition.new(
-        "repeater.send-group", "Send group (one connection)",
-        "Pipeline every request (split on a lone %%% line) over ONE keep-alive connection — active request-smuggling / keep-alive reuse — and show each response",
-        Verb::Scope::Repeater, available: REPEATER_SESSION, mnemonic: 'g', section: :request) { |ctx| ctx.repeater_send_group; nil }
-      r.register Verb::Definition.new(
-        "repeater.send-race", "Race marked sub-tabs",
-        "Fire the MARKED sub-tabs (mark with t) as one synchronized race — N DISTINCT requests on the wire together to hit a multi-endpoint TOCTOU window (h1 last-byte-sync, h2 single-packet). One origin, one transport; shows each response with its timing",
-        Verb::Scope::Repeater, available: REPEATER_SESSION, mnemonic: 'G', section: :request) { |ctx| ctx.repeater_send_race; nil }
-      r.register Verb::Definition.new(
-        "repeater.timing-analysis", "Timing analysis (A vs B)",
-        "Differential TIMING analysis of EXACTLY two marked sub-tabs (mark with t): send the A/B pair many times and decide which is CONSISTENTLY slower by response ORDER and quartiles, not eyeballed latency (PortSwigger \"Listen to the whispers\"). Each pair is released together (h2 single-packet / h1 last-byte-sync) so common network/load noise cancels. One origin, one transport; the result is a verdict + per-variant quartiles + distribution, never a single number",
-        Verb::Scope::Repeater, available: REPEATER_SESSION, mnemonic: 'B', section: :request) { |ctx| ctx.repeater_timing_analysis; nil }
 
       # --- RESPONSE pane (diff / pretty via keymap so rebind works; hex stays
       # controller-owned on the response pane because plain `x` is also select-line

@@ -21,7 +21,10 @@ module Gori
       # redirects to OUR probe host. Only when that answer is negative does it send a SECOND, the
       # same host scheme-relative (`//gori-redir-probe.example`): the common return-URL guard
       # refuses a value with a scheme and follows anything starting with `/`, and a browser
-      # resolves `Location: //host` off-site. 1..2 requests per flow.
+      # resolves `Location: //host` off-site. A THIRD follows two negatives, for the guard the
+      # captured value suggests: `/\host` where a path was allowed and `//` was not (a browser reads
+      # the backslash as a slash), and `https://<allowed host>.gori-redir-probe.example` where a host
+      # was compared by its first characters. 1..3 requests per flow.
       #
       # Low-FP by construction:
       #   * gated to a parameter whose value already accounts for the captured redirect target — a
@@ -42,11 +45,17 @@ module Gori
         RELATIVE_LITERAL = "//gori-redir-probe.example"
         RELATIVE_VALUE   = "%2F%2Fgori-redir-probe.example"
 
+        # And behind a slash and a backslash, for the third leg of a parameter that held a path.
+        BACKSLASH_LITERAL = "/\\gori-redir-probe.example"
+        BACKSLASH_VALUE   = "%2F%5Cgori-redir-probe.example"
+        # How the evidence names each leg.
+        LEGS = {"", " (scheme-relative)", " (look-alike)"}
+
         REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
         def info : RuleInfo
           RuleInfo.new("open_redirect", "Open redirect",
-            "Replaces a redirect parameter with an external host, absolute then scheme-relative, and flags a Location that follows it.",
+            "Replaces a redirect parameter with an external host (absolute, scheme-relative, then a look-alike) and flags a Location that follows it.",
             Category::ACTIVE)
         end
 
@@ -56,7 +65,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..2 # absolute probe, then the scheme-relative one only if the first was negative
+          1..3 # absolute probe, then scheme-relative and look-alike, each only after a negative
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -67,11 +76,26 @@ module Gori
             with_replaced(pairs, idx, literal ? PROBE_LITERAL : PROBE_VALUE))
           relative = rebuild_query(detail.request_head, detail.request_body, path,
             with_replaced(pairs, idx, literal ? RELATIVE_LITERAL : RELATIVE_VALUE))
-          Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name), [relative])
+          lookalike = rebuild_query(detail.request_head, detail.request_body, path,
+            with_replaced(pairs, idx, lookalike(pairs[idx].partition('=')[2], literal)))
+          Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name), [relative, lookalike])
         end
 
+        # The third leg's value: the captured absolute URL's own host with ours behind it, else ours
+        # behind `/\`.
+        private def lookalike(raw : String, literal : Bool) : String
+          value = decode(raw).scrub
+          host = Active.url_authority(value).try(&.[0])
+          return literal ? BACKSLASH_LITERAL : BACKSLASH_VALUE unless host && LOOKALIKE_HOST.matches?(host)
+          scheme = value.lstrip.downcase.starts_with?("http://") ? "http" : "https"
+          literal ? "#{scheme}://#{host}.#{PROBE_HOST}" : "#{scheme}%3A%2F%2F#{host}.#{PROBE_HOST}"
+        end
+
+        # A plain host name, safe to repeat in a query as it is.
+        LOOKALIKE_HOST = /\A[a-z0-9.\-]{1,200}\z/
+
         # The page's scheme is not in reach here and decides how `https:/host` reads, so this stops
-        # only on a hit under both readings. A hit under one costs the second leg, never a finding.
+        # only on a hit under both readings. A hit under one costs the next leg, never a finding.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           results.any? { |r| {"http", "https"}.all? { |scheme| redirects_to_probe?(r, scheme) } }
         end
@@ -93,15 +117,14 @@ module Gori
           raw.includes?('/')
         end
 
-        # results = [absolute probe, scheme-relative probe?]; the second is absent when the first
-        # already redirected to the probe host (`stop_after?`).
+        # results = [absolute probe, scheme-relative probe?, look-alike probe?]; a leg is absent when
+        # one before it already redirected to the probe host (`stop_after?`).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          leg = results.first(2).index { |r| redirects_to_probe?(r, detail.row.scheme) } || return [] of Detection
+          leg = results.first(LEGS.size).index { |r| redirects_to_probe?(r, detail.row.scheme) } || return [] of Detection
           name = plan.params.first?.try(&.name) || "?"
-          via = leg == 0 ? "" : " (scheme-relative)"
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
             "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{PROBE_HOST}#{via}"[0, 120], detail.row.id, leg: leg)]
+            "param `#{name}` redirected to #{PROBE_HOST}#{LEGS[leg]}"[0, 120], detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
@@ -115,7 +138,7 @@ module Gori
           return false unless REDIRECT_STATUSES.includes?(resp.status)
           loc = resp.headers.get?("Location") || return false
           to = Url.redirect_target(loc, page_scheme) || return false
-          to[0].in?("http", "https") && to[1] == PROBE_HOST
+          to[0].in?("http", "https") && (to[1] == PROBE_HOST || to[1].ends_with?(".#{PROBE_HOST}"))
         rescue
           false
         end

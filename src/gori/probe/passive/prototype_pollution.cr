@@ -28,15 +28,20 @@ module Gori
           ([
             {/\.__proto__\s*=(?!=)/, "__proto__ assignment"},
             {/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)/, "__proto__ key assignment"},
-            {/\bconstructor\s*\.\s*prototype\s*\[/, "constructor.prototype[] write"},
-            {/\bObject\s*\.\s*prototype\s*\[/, "Object.prototype[] write"},
+            {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write"},
+            {/\bObject\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write"},
             {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge"},
-            {/\b_\s*\.\s*(?:merge|mergeWith|defaultsDeep|set|setWith)\s*\(/, "lodash deep merge/set"},
+            {/(?:(?<![\w$.])|(?<=\bwindow\.)|(?<=\bself\.)|(?<=\bglobalThis\.))_\s*\.\s*(?:merge|mergeWith|defaultsDeep|set|setWith)\s*\(/, "lodash deep merge/set"},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
+        # `constructor[prototype]…` / `constructor.prototype…` in a request target, bare, as a nested
+        # key (`user[constructor][prototype]`) or in JSON, percent-encoded once or twice. The two words
+        # alone are any page about them (`/docs/object/constructor?see=prototype`).
+        class_getter target_constructor : Regex { Utf8.tolerant(/constructor(?:[\]\["'{:.\s+]|%(?:25)?[0-9A-Fa-f]{2}){1,12}prototype/) }
+
         # A prototype key inside a request body region (urlencoded / JSON / bracketed).
-        class_getter req_body_proto : Regex { Utf8.tolerant(/(?:["'\[]\s*__proto__|__proto__\s*[\]"':=]|constructor(?:\[|%5[Bb]).{0,12}prototype|["']constructor["']\s*:\s*\{\s*["']prototype["']\s*:)/i) }
+        class_getter req_body_proto : Regex { Utf8.tolerant(/(?:["'\[]\s*__proto__|__proto__\s*[\]"':=]|constructor(?:\]|%5D)?(?:\[|%5B).{0,12}prototype|["']constructor["']\s*:\s*\{\s*["']prototype["']\s*:)/i) }
 
         # Every alternative of REQ_BODY_PROTO needs one of these two literals, so their absence
         # from the body is proof the pattern cannot match. Lowercase because the pattern is /i and
@@ -63,7 +68,7 @@ module Gori
           # text is already scrubbed, so the regex there is safe.
           target = ctx.req.target
           hit = target.includes?("__proto__") ||
-                (target.includes?("constructor") && target.includes?("prototype"))
+                (target.includes?("constructor") && PrototypePollution.target_constructor.matches?(target.scrub))
           hit ||= body_has_proto_key?(ctx)
           return unless hit
           acc << Detection.new("prototype_pollution_param", Category::CLIENT, ctx.host, ctx.url,

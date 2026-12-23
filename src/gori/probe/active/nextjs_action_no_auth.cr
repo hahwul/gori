@@ -1,4 +1,5 @@
 require "./types"
+require "./differential"
 require "../passive/cacheable_api"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
@@ -104,17 +105,14 @@ module Gori
           # In-band rejection (a 200 whose payload is an unauthorized/sign-in notice) → not a bypass.
           return [] of Detection if AUTH_FAIL.matches?("#{head_text}\n#{body_text}")
 
-          # Similarity guard: a real bypass hands back the SAME privileged payload to the
-          # credential-less client. Both lengths are RAW decoded byte counts (symmetric — neither
-          # scrubbed, so a non-UTF-8 body can't inflate one side), capped identically.
-          stripped_len = stripped.size
-          return [] of Detection if stripped_len == 0
-          orig_len = capped_decoded(detail.response_head, detail.response_body).size
-          # No authenticated payload to compare against (a 204 / empty 200): the "same privileged
-          # data returned without creds" evidence is absent, so don't flag on an arbitrary body.
+          # A real bypass hands the SAME payload to the credential-less client. A refusal the words
+          # above do not name (`{"error":"Your session has expired"}`, `null`) is another one.
+          # No authenticated payload to compare against (a 204 / empty 200) is no evidence either.
           # (An empty-bodied mutation bypass isn't detectable by response diffing — accepted FN.)
-          return [] of Detection if orig_len == 0
-          return [] of Detection if stripped_len < (orig_len // 2)
+          answer = action_result(stripped)
+          original = action_result(capped_decoded(detail.response_head, detail.response_body))
+          return [] of Detection if answer.empty? || original.empty?
+          return [] of Detection unless Differential.page(200, answer).same?(Differential.page(200, original))
 
           aid = action_id(Proxy::Codec::Http1.parse_request_head(detail.request_head))
           [Detection.new("nextjs_action_no_auth", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -123,6 +121,14 @@ module Gori
             detail.row.id)]
         rescue
           [] of Detection
+        end
+
+        # The RSC payload without row 0, `0:{"a":"$@1","f":"","b":"<build id>"}`. Next.js sends that
+        # row for every action, so on a short result it outweighs the result.
+        private def action_result(body : Bytes) : Bytes
+          return body unless body.size > 3 && body[0] == '0'.ord && body[1] == ':'.ord && body[2] == '{'.ord
+          eol = body.index('\n'.ord.to_u8) || return Bytes.empty
+          body[(eol + 1)..]
         end
 
         # The Next-Action header value (the server-action hash id), stripped; nil when absent or

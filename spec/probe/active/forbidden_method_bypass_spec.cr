@@ -2,8 +2,8 @@ require "../../spec_helper"
 require "../../support/probe_harness"
 require "../../support/probe_sim_origin"
 
-private def fm_result(status : String)
-  Gori::Repeater::Result.new("HTTP/1.1 #{status}\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+private def fm_result(status : String, body : String = "answer of the admin page")
+  Gori::Repeater::Result.new("HTTP/1.1 #{status}\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
 end
 
 describe Gori::Probe::Active::ForbiddenMethodBypass do
@@ -26,9 +26,10 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       plan.params.map(&.name).should eq(["case"])
       # The case-variant flips the first letter of the method; a case-sensitive ACL misses it.
       String.new(plan.request).each_line.first.should start_with("gET /admin ")
-      # followups = [control]; the control is the captured request (GET) unchanged.
-      plan.followups.size.should eq(1)
-      String.new(plan.followups[0]).each_line.first.should start_with("GET /admin ")
+      # The control is the captured request (GET) unchanged; then the leg on an unknown path.
+      plan.followups.map { |r| String.new(r).each_line.first }.should eq([
+        "GET /admin HTTP/1.1", "gET /admin-gori-nx HTTP/1.1",
+      ])
     end
   end
 
@@ -66,7 +67,7 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
       denied = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/session", status: 401, content_type: nil)
       login = ProbeSimOrigin.new(->(req : String) {
-        req.starts_with?("POST ") ? {"200 OK", "", "ok"} : {"401 Unauthorized", "", "denied"}
+        req.starts_with?("POST /session ") ? {"200 OK", "", "ok"} : {"401 Unauthorized", "", "denied"}
       })
       hit = probe_run_only("forbidden_method_bypass", denied, login, opts: unsafe)
       hit.map { |d| {d.severity, d.evidence} }.should eq([
@@ -77,7 +78,8 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
         if req.starts_with?("GET ") || req.starts_with?("gET ")
           {"401 Unauthorized", "", "denied"}
         else
-          req.includes?("X-HTTP-Method-Override: GET") ? {"200 OK", "", "ok"} : {"405 Method Not Allowed", "", ""}
+          served = req.includes?("X-HTTP-Method-Override: GET") && req.includes?(" /session ")
+          served ? {"200 OK", "", "ok"} : {"405 Method Not Allowed", "", ""}
         end
       })
       hit = probe_run_only("forbidden_method_bypass", denied, honored, opts: unsafe)
@@ -97,6 +99,43 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       override = String.new(plan.followups[1])
       override.should start_with("PUT /admin ")
       override.should contain("X-HTTP-Method-Override: POST")
+    end
+  end
+
+  # The method is allowed by its exact name, and the REST handler behind it answers with no body.
+  it "counts a 204 as served when an unknown path is refused" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/users/5", status: 403,
+        method: "DELETE", content_type: nil)
+      origin = ProbeSimOrigin.new(->(req : String) {
+        method, path, _ = req.split(' ', 3)
+        if method.in?("DELETE", "PUT", "POST")
+          {"403 Forbidden", "", "denied"}
+        else
+          # Reads the leading digits of the id.
+          path.lchop("/users/").to_i?(strict: false) == 5 ? {"204 No Content", "", ""} : {"404 Not Found", "", "no such user"}
+        end
+      })
+      hit = probe_run_only("forbidden_method_bypass", denied, origin, opts: unsafe)
+      hit.map(&.evidence).should eq(["403 → 2xx via case; control still denied"])
+    end
+  end
+
+  # A PHP `switch` on the method without a default, and an app that serves its shell for any
+  # method it does not know.
+  it "does not fire on an empty 2xx, or on the page an unknown path gets" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/admin?id=7", status: 401, content_type: nil)
+      { {"200 OK", ""}, {"204 No Content", ""}, {"200 OK", "<html><title>App</title><div id=root></div></html>"} }.each do |(status, body)|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.starts_with?("GET ") ? {"401 Unauthorized", "", "denied"} : {status, "", body}
+        })
+        probe_run_only("forbidden_method_bypass", denied, origin).should be_empty
+        served = !body.empty? || status.starts_with?("204")
+        origin.wire.size.should eq(served ? 3 : 1)
+        origin.wire.last.should start_with("gET /admin-gori-nx?id=7 ") if served
+      end
     end
   end
 end
