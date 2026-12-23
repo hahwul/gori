@@ -28,11 +28,8 @@ module Gori
           raise Gori::Error.new("this looks like an Insomnia v5 (YAML) export — re-export as \"Insomnia v4 (JSON)\"")
         end
         resources = resources_of(raw, pace)
-        vars = environment_table(resources)
-        groups = request_groups(resources)
-        # One layered table per folder, not per request: the export decides how many requests a
-        # folder holds, and re-flattening its environment for each one multiplied that cost.
-        folder_tables = {} of String => Vars::Table
+        budget = Budget.new(raw.bytesize)
+        folders = Folders.new(resources, Vars::Scope.new(environment_table(resources, budget, pace)), budget)
         now = Time.utc.to_unix * 1_000_000
         pairs = [] of Builder::FlowPair
         missing = Set(String).new
@@ -51,10 +48,14 @@ module Gori
           found += 1
           # One bad request skips; the rest of the export still imports.
           begin
-            table = folder_tables.put_if_absent(h["parentId"]?.to_s) { folder_vars(h, groups, vars) }
+            scope = folders.scope(h["parentId"]?.to_s)
             notes = [] of String
-            pairs << Vars.per_entry { resource_to_flow(now, h, table, missing, prov, notes) }
+            pair = Vars.per_entry(budget) { resource_to_flow(now, h, scope, missing, prov, notes) }
+            budget.spend(pair)
+            pairs << pair
             notes.each { |n| skips.note("request #{found}: #{n}") }
+          rescue ex : Budget::Exceeded | Pace::Cancelled
+            raise ex
           rescue ex
             skips.add("request #{found}", ex)
           end
@@ -85,7 +86,7 @@ module Gori
       # the workspace, plus sub-environments parented to that base. Merge base first, then the
       # first sub-environment — merging every sub would make the winner depend on export
       # order, which is worse than picking one deterministically.
-      private def self.environment_table(resources : Array(JSON::Any)) : Vars::Table
+      private def self.environment_table(resources : Array(JSON::Any), budget : Budget, pace : Pace) : Vars::Table
         envs = resources.compact_map do |res|
           h = res.as_h?
           next unless h
@@ -96,67 +97,83 @@ module Gori
         base, subs = envs.partition { |h| !ids.includes?(h["parentId"]?.to_s) }
         table = Vars::Table.new
         (base + subs.first(1)).each do |h|
+          pace.tick
           data = h["data"]?.try(&.as_h?)
           next unless data
-          flatten_into(table, data)
+          # A later environment REPLACES an object wholesale, so the dotted keys an earlier one
+          # filed under that name go first: in one pass over the table per environment, since a
+          # pass per key was quadratic in the key count.
+          budget.spend(table.size)
+          table.reject! { |name, _| Vars.under_key?(name, data) }
+          flatten_into(table, data, budget)
         end
         table
       end
 
       # Nunjucks resolves `{{ _.api.host }}` through nested objects, so a nested value is also
-      # filed under its dotted path. A later environment REPLACES an object wholesale, so the
-      # dotted keys an earlier one filed under that name go first: in one pass over the table
-      # per environment, since a pass per key was quadratic in the key count. Every object is
-      # also filed whole, so the walk stops at MAX_DEPTH: each level holds a copy of the
-      # subtree under it, and a 500-deep nest made one 2 MB export cost a gigabyte.
+      # filed under its dotted path. Every object is also filed whole, so the walk stops at
+      # MAX_DEPTH: each level holds a copy of the subtree under it, and a 500-deep nest made one
+      # 2 MB export cost a gigabyte. The keys are charged too, for one long name over many fields.
       MAX_DEPTH = 32
 
-      private def self.flatten_into(table : Vars::Table, data : Hash(String, JSON::Any), prefix : String = "", depth : Int32 = 0) : Nil
-        if prefix.empty? && !table.empty?
-          table.reject! { |name, _| replaced_under?(name, data) }
-        end
+      protected def self.flatten_into(table : Vars::Table, data : Hash(String, JSON::Any), budget : Budget,
+                                      prefix : String = "", depth : Int32 = 0) : Nil
         data.each do |k, v|
           key = prefix.empty? ? k : "#{prefix}.#{k}"
-          table[key] = Vars.value_to_s(v)
+          table[key] = value = Vars.value_to_s(v)
+          budget.spend(key.bytesize + value.bytesize)
           next if depth >= MAX_DEPTH
-          v.as_h?.try { |nested| flatten_into(table, nested, key, depth + 1) }
+          v.as_h?.try { |nested| flatten_into(table, nested, budget, key, depth + 1) }
         end
-      end
-
-      # Whether `name` is a dotted path under one of `data`'s top-level keys.
-      private def self.replaced_under?(name : String, data : Hash(String, JSON::Any)) : Bool
-        i = 0
-        while i = name.byte_index('.'.ord, i)
-          return true if data.has_key?(name.byte_slice(0, i))
-          i += 1
-        end
-        false
-      end
-
-      # The `request_group` (folder) resources by id, for `folder_vars` to walk.
-      private def self.request_groups(resources : Array(JSON::Any)) : Hash(String, Hash(String, JSON::Any))
-        resources.compact_map { |r| (h = r.as_h?) && h["_type"]?.to_s == "request_group" ? {h["_id"]?.to_s, h} : nil }.to_h
       end
 
       # Insomnia layers each enclosing folder's `environment` over the workspace's, outermost
-      # first, so a request's `{{ _.base_url }}` may be defined on its folder alone.
-      private def self.folder_vars(res : Hash(String, JSON::Any), groups : Hash(String, Hash(String, JSON::Any)),
-                                   vars : Vars::Table) : Vars::Table
-        chain = [] of Hash(String, JSON::Any)
-        seen = Set(String).new
-        id = res["parentId"]?.to_s
-        while (group = groups[id]?) && seen.add?(id) # `seen`: a parentId cycle ends the walk
-          chain << group
-          id = group["parentId"]?.to_s
+      # first, so a request's `{{ _.base_url }}` may be defined on its folder alone. One scope
+      # per folder, holding that folder's variables only.
+      private class Folders
+        # A lookup walks the scopes one by one, so a chain longer than any real workspace's is
+        # flattened, at about this many bytes a variable.
+        MAX_NESTED = 64
+        ENTRY_COST = 64
+
+        def initialize(resources : Array(JSON::Any), @base : Vars::Scope, @budget : Budget)
+          @groups = {} of String => Hash(String, JSON::Any)
+          resources.each do |r|
+            h = r.as_h?
+            @groups[h["_id"]?.to_s] = h if h && h["_type"]?.to_s == "request_group"
+          end
+          @scopes = {} of String => Vars::Scope
         end
-        return vars if chain.empty?
-        table = vars.dup
-        chain.reverse_each { |g| g["environment"]?.try(&.as_h?).try { |env| flatten_into(table, env) } }
-        table
+
+        # The variables a resource whose `parentId` is `id` sees.
+        def scope(id : String) : Vars::Scope
+          chain = [] of {String, Hash(String, JSON::Any)}
+          seen = Set(String).new
+          while !(known = @scopes[id]?) && (group = @groups[id]?) && seen.add?(id) # `seen`: a parentId cycle ends the walk
+            chain << {id, group}
+            id = group["parentId"]?.to_s
+          end
+          scope = known || @base
+          chain.reverse_each { |(folder, group)| @scopes[folder] = scope = layer(group, scope) }
+          scope
+        end
+
+        private def layer(group : Hash(String, JSON::Any), outer : Vars::Scope) : Vars::Scope
+          env = group["environment"]?.try(&.as_h?)
+          return outer if env.nil? || env.empty?
+          if outer.depth >= MAX_NESTED
+            flat = outer.flatten
+            @budget.spend(flat.size.to_i64 * ENTRY_COST)
+            outer = Vars::Scope.new(flat)
+          end
+          own = Vars::Table.new
+          Insomnia.flatten_into(own, env, @budget)
+          Vars::Scope.new(own, outer, nested: true)
+        end
       end
 
       private def self.resource_to_flow(now : Int64, res : Hash(String, JSON::Any),
-                                        vars : Vars::Table, missing : Set(String),
+                                        vars : Vars::Scope, missing : Set(String),
                                         prov : Provenance, notes : Array(String)) : Builder::FlowPair
         method = res["method"]?.to_s.presence || "GET"
         url = resolve_url(res, vars, missing)
@@ -188,20 +205,20 @@ module Gori
       # message names the unset variable — `Builder::HOST_VALID` would refuse
       # `{{ _.base_url }}` as a host as well, but only as a generic bad-host skip.
       private def self.resolve_url(res : Hash(String, JSON::Any),
-                                   vars : Vars::Table, missing : Set(String)) : String
+                                   vars : Vars::Scope, missing : Set(String)) : String
         url = Vars.expand(res["url"]?.to_s.strip, vars)
         query = query_string(res["parameters"]?, vars)
         Vars.checked_url(Builder.append_query(url, query), missing)
       end
 
-      private def self.query_string(node : JSON::Any?, vars : Vars::Table) : String
+      private def self.query_string(node : JSON::Any?, vars : Vars::Scope) : String
         URI::Params.build { |f| named(node, vars).each { |(k, v)| f.add(k, v) } }
       end
 
       # Insomnia's rows are `{name, value, disabled}` (Postman uses `key`); `Vars.merge!`
       # already accepts either, but headers and params must keep their ORDER and may repeat,
       # so they are collected as a list rather than a table.
-      private def self.named(node : JSON::Any?, vars : Vars::Table) : Array({String, String})
+      private def self.named(node : JSON::Any?, vars : Vars::Scope) : Array({String, String})
         arr = node.try(&.as_a?)
         return [] of {String, String} unless arr
         arr.compact_map do |item|
@@ -214,13 +231,13 @@ module Gori
         end
       end
 
-      private def self.header_list(node : JSON::Any?, vars : Vars::Table) : Builder::Headers
+      private def self.header_list(node : JSON::Any?, vars : Vars::Scope) : Builder::Headers
         list = Builder::Headers.new
         named(node, vars).each { |pair| list << pair }
         list
       end
 
-      private def self.body_of(node : JSON::Any?, vars : Vars::Table, notes : Array(String)) : {Bytes?, String?}
+      private def self.body_of(node : JSON::Any?, vars : Vars::Scope, notes : Array(String)) : {Bytes?, String?}
         h = node.try(&.as_h?)
         return {nil, nil} unless h
         mime = h["mimeType"]?.to_s
@@ -241,7 +258,7 @@ module Gori
         end
       end
 
-      private def self.auth_headers(node : JSON::Any?, vars : Vars::Table) : Builder::Headers
+      private def self.auth_headers(node : JSON::Any?, vars : Vars::Scope) : Builder::Headers
         list = Builder::Headers.new
         h = node.try(&.as_h?)
         return list unless h

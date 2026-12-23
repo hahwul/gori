@@ -236,7 +236,7 @@ module Gori
     # time and this writes them a chunk at a time, so neither the parsed tree nor the flow
     # pairs of a 200 MB file are ever all in memory, and the fiber yields on the way (the
     # walk paces itself; the store write does). The other formats keep the parse-then-insert
-    # shape, and yield while they parse (`Pace`).
+    # shape: they yield while they parse (`Pace`), and `Budget` bounds what they may hold.
     #
     # `progress` gets a nil total — a stream does not know its length. A file that turns out
     # to be invalid JSON PAST some entries has already had those written; the error says so,
