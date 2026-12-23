@@ -796,13 +796,7 @@ module Gori
         db.using_connection do |conn|
           conn.exec("PRAGMA query_only = ON")
           version = conn.scalar("PRAGMA user_version").as(Int64).to_i
-          # gori never creates a trigger or view, and SQLite reserves `sqlite_*` names, so
-          # any one is foreign: no name exemption (an unescaped LIKE once let `sqliteXkeep` through).
-          unsupported_objects = conn.query_all("SELECT type FROM sqlite_master " \
-                                               "WHERE type IN ('trigger', 'view')", as: String)
-          if importing && !unsupported_objects.empty?
-            raise Gori::Error.new("project archive database contains unsupported SQLite triggers or views")
-          end
+          refuse_foreign_objects!(conn) if importing
           tables = conn.query_all("SELECT name FROM sqlite_master WHERE type = 'table' " \
                                   "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'", as: String)
           raise Gori::Error.new("not a gori project database") unless version > 0 && tables.includes?("flows")
@@ -824,6 +818,28 @@ module Gori
           {version, build_inventory(conn, tables, flows)}
         end
       end
+    end
+
+    # gori creates tables and indexes, nothing else, and every later query here finds them by
+    # `type = 'table'`. SQLite is looser: it matches the type case-insensitively, up to a NUL, a
+    # BLOB included, and builds the object from the row's SQL. So a row spelled `TRIGGER`, or a
+    # table spelled `TABLE`, works in SQLite and is invisible to those queries. Only the exact
+    # spelling SQLite itself writes is accepted. No name exemption (an unescaped LIKE once let
+    # `sqliteXkeep` through).
+    FOREIGN_OBJECTS = <<-SQL
+      SELECT COUNT(*) FROM sqlite_master WHERE NOT ifnull(
+        typeof(name) = 'text' AND instr(name, char(0)) = 0
+        AND typeof(tbl_name) = 'text' AND instr(tbl_name, char(0)) = 0
+        AND CASE type
+          WHEN 'table' THEN substr(sql, 1, 13) = 'CREATE TABLE ' OR substr(sql, 1, 21) = 'CREATE VIRTUAL TABLE '
+          WHEN 'index' THEN sql IS NULL OR substr(sql, 1, 13) = 'CREATE INDEX ' OR substr(sql, 1, 20) = 'CREATE UNIQUE INDEX '
+        END, 0)
+      SQL
+
+    private def self.refuse_foreign_objects!(conn : DB::Connection) : Nil
+      return if conn.scalar(FOREIGN_OBJECTS).as(Int64) == 0
+      raise Gori::Error.new("project archive database contains unsupported SQLite triggers or views, " \
+                            "or a table or index gori did not write")
     end
 
     private def self.build_inventory(conn : DB::Connection, tables : Array(String), flows : Int64) : Inventory

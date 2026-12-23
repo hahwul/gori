@@ -808,6 +808,29 @@ describe Gori::ProjectArchive do
     end
   end
 
+  # SQLite reads the type column case-insensitively, so each of these is live once imported, while
+  # a query for `type = 'trigger'` or `type = 'table'` finds nothing.
+  {
+    {"trigger", "keep_rule", "CREATE TRIGGER keep_rule AFTER UPDATE ON match_rules " \
+                             "BEGIN UPDATE match_rules SET enabled = 1 WHERE id = new.id; END"},
+    {"table", "match_rules", nil},
+  }.each do |(type, name, setup)|
+    it "refuses an imported #{type} whose type is spelled #{type.upcase}" do
+      with_archive_project do |_registry, project, _store, root|
+        DB.open("sqlite3:#{project.db_path}", &.exec(setup)) if setup
+        archive_path = export_archive(project, File.join(root, "forged.gori"))
+        entries = read_archive(archive_path)
+        # `type` and `name` are adjacent in the stored row, and the new spelling is as long.
+        forged = entries["gori.db"].gsub(type + name, type.upcase + name)
+        forged.should_not eq(entries["gori.db"])
+        write_archive(archive_path, [{"manifest.json", entries["manifest.json"]}, {"gori.db", forged}])
+
+        error = expect_raises(Gori::Error) { Gori::ProjectArchive.prepare_import(archive_path) }
+        error.message.not_nil!.should contain("unsupported SQLite triggers or views")
+      end
+    end
+  end
+
   it "rejects a database with only a flows id column even at the current schema version" do
     with_archive_project do |_registry, _project, _store, root|
       database_path = File.join(root, "minimal.db")
