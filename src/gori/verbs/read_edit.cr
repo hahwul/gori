@@ -139,6 +139,11 @@ module Gori
         Verb::Scope::OastCallbacks, [Verb::Chord.new("y")],
         available: in_oast_detail, intent: :copy, section: :detail) { |ctx| ctx.read_copy; nil }
 
+      # No key for select-line: `⇧X` clears this tab's events, and a bare `x` under a wipe's
+      # shift is what the wipe family keeps free.
+      read_trio r, "dom", Verb::Scope::Dom, ->(ctx : Verb::ExecContext) { ctx.dom_detail_readable? },
+        section: :detail, send_section: :detail, select_chords: [] of Verb::Chord
+
       # A Probe issue's detail, which is TWO read panes — AFFECTED URLS and DESCRIPTION — and
       # these verbs act on whichever holds focus. `ProbeView` routes them through one `pane`
       # accessor for exactly that reason, so the wording here has to stay pane-neutral: `y` on

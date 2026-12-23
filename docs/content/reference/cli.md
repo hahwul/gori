@@ -79,6 +79,7 @@ gori run <subcommand> [verb] [options]
 | `probe [QL]` | Passive security scan (no requests) |
 | `probe issues` · `show` · `dismiss` · `promote` · `delete` | Triage persisted Probe findings |
 | `probe rules` · `mode` | List / arm scan rules; get or set the scan mode |
+| `dom` · `listeners` · `show` · `delete` · `clear` | What hooked pages wrote to DOM sinks, and their `message` listeners |
 | `discover` | Spider and brute-force endpoints into the Sitemap |
 | `wordlist` (`list`) · `show` · `save` · `rename` · `delete` | The global wordlist catalog: named lists any `--wordlist` / `-w` takes by name (`delete` needs `--yes`) |
 | `import` | Bulk-import flows into History from a HAR / URL list / OpenAPI / Postman / Insomnia / Burp / WSDL / GraphQL introspection file, or a curl command |
@@ -193,6 +194,7 @@ gori run capture --port 8070 --format json --for 5m
 | `--max=N` | Stop after N completed flows; upgraded tunnels count after they close |
 | `--ready-file=PATH` | Once listening, write `{"host","port","listening","ca","pid","db","applied_generation"}` to PATH atomically, and remove it on exit. For a program that starts the capture: wait for the file instead of reading the banner. `-p 0` picks a free port, and the file names it |
 | `--parent-pid=PID` | Stop once process PID exits, checked every second, and exit `4`. A PID that is not running is refused at start |
+| `--dom-hooks` | Add gori's script to HTML pages in scope and record what they write to dangerous sinks, as the DOM tab does ([what it changes](/guide/scanning/#dom-hooks)). Refused with exit `1` when the project has no scope include rule |
 | `--exit-on-stdin-close` | Stop when STDIN reaches end of file, as it does at once when the program holding its other end exits, and exit `4`. Without the flag STDIN is not read, so a capture started with `< /dev/null` keeps running |
 
 A capture stops cleanly on SIGINT, SIGTERM and SIGHUP: held requests are released, pending flows are closed, and the project's capture status and the `--ready-file` are removed. It stops the same way when the reader of its STDOUT goes away (exit `141`, on the next flow it would print) and, with `--parent-pid` or `--exit-on-stdin-close`, when the program that started it is gone (exit `4`), saying why in one STDERR line. After SIGKILL both files stay behind, but the capture lock goes with the process, so the next capture starts normally and overwrites them. Check `pid` before trusting an old ready file.
@@ -1019,6 +1021,27 @@ gori run probe mode passive                      # off | passive | active | aggr
 | `delete <id>` (`rm`) | Or `--all --yes` |
 | `rules [list\|enable\|disable\|add\|update\|delete]` | `list` takes `--kind=passive\|active\|custom`; `enable`/`disable`/`delete` take a `<rule-id>` from that list (the built-ins are in [Probe rules](/reference/probe-rules/)); `add` takes `-t`/`--title` (required), `-p`/`--pattern` (required), `--description`, `--side` (`request`\|`response`, default `response`), `--region` (`whole`\|`header`\|`body`, default `body`), `--regex`, `--exec` (run `--pattern` as a [process hook](/guide/scripting/#process-hooks): exit 0 raises the finding, stdout is the evidence), `-s`/`--severity` (default `info`); `update <custom-rule-id>` edits a project custom rule (`custom_p_N`) in place and takes `add`'s flags plus `--string` (match `--pattern` literally, the `add` default). A flag left out keeps the stored value, `--description ''` clears it, and `--string`/`--regex`/`--exec` are mutually exclusive |
 | `mode [off\|passive\|active\|aggressive]` | Print the project's scan mode, or set it |
+
+### run dom
+
+What pages did in the browser while the [DOM hooks](/guide/scanning/#dom) were on. This command reads the project and sends nothing. Turn the hooks on with `gori run capture --dom-hooks` or with `m` in the DOM tab.
+
+```bash
+gori run dom                      # writes whose value came from outside the page
+gori run dom --all --host app.example.com
+gori run dom listeners            # message listeners and how each checks the origin
+gori run dom show 12              # one event with its call stack and flows
+```
+
+| Command | Description |
+| -------- | ------------- |
+| `dom` (`events`) | Writes to `innerHTML`, `document.write`, `script.src` and other sinks, last seen first. `--all` adds the writes whose value matched nothing the page received |
+| `listeners` | The `message` listeners the pages registered |
+| `show <id>` | The value, the call stack, and the ids of the page's and the script's flows. A long value is cut to about 2,000 characters around the part that matched |
+| `delete <id>` (`rm`) | Delete one event. It comes back if a hooked page does the same again |
+| `clear` | Delete every event and listener of the project (needs `--yes`) |
+
+`events` and `listeners` take `--host=HOST`, `--limit=N` (default 100), and `--format` `text` (default), `json` or `jsonl`. The rest take `text` or `json`. Every command takes `--project` and `--db`. When `redact default` is on, `events`, `listeners` and `show` redact values, messages and URL fragments unless you pass `--include-sensitive`.
 
 ### run discover
 

@@ -3,6 +3,7 @@ require "./bind_address"
 require "./project"
 require "./capture_lock"
 require "./capture_status"
+require "./dom"
 require "./store"
 require "./flow_mapper"
 require "./rules"
@@ -68,6 +69,9 @@ module Gori
     # gated through `Outbound.interactive` — the TUI's own Layer 1, Sandbox still applying.
     getter refresher : SessionRefresh::Runner
     getter scope : Scope
+    # The DOM hooks: off on every open, and turned on by the operator only. The proxy reaches
+    # them through `rules.page_hook`.
+    getter dom : Dom::Hooks
     getter host_overrides : HostOverrides
     getter interceptor : Interceptor
     # Which History rows get painted, and how (display only). Shared the way `scope` and
@@ -319,6 +323,8 @@ module Gori
       @listeners_applied = Settings.listeners.dup
       @retired_listeners = [] of Proxy::Server
       @colormarker = Colormarker.load(@store)
+      @dom = Dom::Hooks.new(@scope, @store)
+      @rules.page_hook = @dom
       scope = @scope
       @refresher = SessionRefresh::Runner.new(@store, @bindings, -> { Outbound.interactive(scope) },
         overrides: @host_overrides, verify: !@config.insecure_upstream?).install

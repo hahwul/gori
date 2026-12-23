@@ -29,6 +29,7 @@ Press `Space` to browse common commands for the current pane or `Ctrl-P` to sear
 | **Rewriter** | Match & Replace rules that rewrite traffic in flight |
 | **Colormarker** | Row-colour rules for History, by query |
 | **Probe** | Passive & light-touch active security scanner |
+| **DOM** | What pages write to dangerous sinks in the browser, and their `message` listeners |
 | **Authorize** | Replay a request under several identities to find broken access control |
 | **Issues** | Triage results by severity and status |
 | **Evidence** | Request and response snapshots saved in the project |

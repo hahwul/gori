@@ -561,8 +561,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       unread: @notifications.unread, capturing: @session.capture_endpoint.listening,
       write_failures: @session.store.write_failures, bypass: Settings.passthrough_count,
       listeners: listener_chip_count, listener_errors: @session.listener_errors.size,
-      authorize: authorize_chip_label, session: session_slot_chip, agents: agent_chip,
-      asks: answerable_questions.size, project: @session.project.name)
+      authorize: authorize_chip_label, dom: dom_chip_label, session: session_slot_chip,
+      agents: agent_chip, asks: answerable_questions.size, project: @session.project.name)
     return false unless tag
     run_top_bar_chip(tag)
     true
@@ -583,6 +583,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when :listen    then toggle_capture
     when :palette   then open_palette
     when :settings  then open_preferences
+    else                 focus_tab(tag) # `:dom`, the one chip named for the tab it opens
     end
   end
 

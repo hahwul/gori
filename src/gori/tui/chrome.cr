@@ -27,6 +27,7 @@ module Gori::Tui
       {:rewriter, "Rewriter"},
       {:colormarker, "Colormarker"},
       {:probe, "Probe"},
+      {:dom, "DOM"},
       {:authorize, "Authorize"},
       {:issues, "Issues"},
       {:evidence, "Evidence"},
@@ -60,6 +61,7 @@ module Gori::Tui
       :rewriter    => "match & replace rules on live traffic",
       :colormarker => "colour History rows by your own rules",
       :probe       => "passive and active checks on captures",
+      :dom         => "what pages write to dangerous sinks",
       :authorize   => "replay one request as another identity",
       :issues      => "what you found, ranked and written up",
       :evidence    => "frozen snapshots the project archived",
@@ -89,6 +91,7 @@ module Gori::Tui
       :rewriter    => ["match and replace", "tamper"],
       :colormarker => ["highlight"],
       :probe       => ["scanner", "audit", "live scan", "passive scan", "vulnerability"],
+      :dom         => ["dom invader", "dom xss", "postmessage"],
       :authorize   => ["autorize", "authz", "idor", "access control"],
       :issues      => ["vulnerabilities", "findings"],
       :notes       => ["notepad", "organizer"],
@@ -130,13 +133,13 @@ module Gori::Tui
     # to slot a NEW tab next to its catalog neighbours in an existing config, so it has to keep
     # meaning "where this tab lives relative to the others", not "the default bar".
     DEFAULT_HIDDEN = [:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
-                      :rewriter, :colormarker, :authorize, :evidence, :help]
+                      :rewriter, :colormarker, :dom, :authorize, :evidence, :help]
 
     # The default set BEFORE the nine slots. Kept so a saved layout that was never customised
     # can be RECOGNISED (`legacy_default?`) and handed the new default, rather than truncated
     # by position into a bar that is neither the old one nor the new one — see
     # `Runner.settle_tab_slots`. Delete this once no config in the wild predates the slots.
-    LEGACY_DEFAULT_HIDDEN = [:activity, :miner, :sequencer, :colormarker, :authorize, :cookie, :evidence]
+    LEGACY_DEFAULT_HIDDEN = [:activity, :miner, :sequencer, :colormarker, :dom, :authorize, :cookie, :evidence]
 
     # The bar is NINE NUMBERED SLOTS and nothing more. `1`-`9` is the primary way to move
     # between tabs, so a slot without a digit — or a digit without a slot — is a bar that
@@ -415,7 +418,7 @@ module Gori::Tui
                             unread : Int32 = 0, capturing : Bool = true,
                             write_failures : Int32 = 0, bypass : Int32 = 0,
                             listeners : Int32 = 0, listener_errors : Int32 = 0,
-                            authorize : String = "", session : String = "",
+                            authorize : String = "", dom : String = "", session : String = "",
                             agents : String = "", asks : Int32 = 0) : Nil
       # Logo row sits flush on the canvas — no lifted panel band (tabs/status keep panel).
       screen.fill(rect, Theme.bg)
@@ -444,7 +447,7 @@ module Gori::Tui
         sandbox: sandbox, listen: listen, unread: unread, capturing: capturing,
         write_failures: write_failures, bypass: bypass,
         listeners: listeners, listener_errors: listener_errors, authorize: authorize,
-        session: session, agents: agents, asks: asks)
+        dom: dom, session: session, agents: agents, asks: asks)
 
       chips = fit_top_chips(chips, rect, name_x, project)
       # Bound the project name and floor the chips past it, so neither overwrites the
@@ -475,7 +478,7 @@ module Gori::Tui
     # Safety-critical readouts (`:sandbox`, `:intercept`, `:ask`, error `:listeners`, and
     # `:listen` carrying Capture OFF / DB write failures) stay pinned on screen rather than
     # getting clipped off the right edge by `render_chips`.
-    TOP_OVERFLOW_YIELDING = {:agents, :session, :scope, :probe, :authorize, :listeners_ok, :bypass}
+    TOP_OVERFLOW_YIELDING = {:agents, :session, :scope, :probe, :authorize, :listeners_ok, :bypass, :dom}
 
     private def self.fit_top_chips(chips : Array(Chip), rect : Rect, name_x : Int32, project : String) : Array(Chip)
       want = {Screen.display_width("· #{project}"), TOP_NAME_RESERVE}.min
@@ -511,7 +514,7 @@ module Gori::Tui
                                    unread : Int32, capturing : Bool,
                                    write_failures : Int32, bypass : Int32 = 0,
                                    listeners : Int32 = 0, listener_errors : Int32 = 0,
-                                   authorize : String = "", session : String = "",
+                                   authorize : String = "", dom : String = "", session : String = "",
                                    agents : String = "", asks : Int32 = 0) : Array(Chip)
       chips = Array(Chip).new(8)
       chips << Chip.new(:notify, "notify:#{unread}", Theme.accent, clickable: true) if unread > 0
@@ -542,6 +545,9 @@ module Gori::Tui
       # WITHOUT sending", and this mode is the opposite — the word would name two opposite
       # behaviours on one bar. `replay` says what leaves the machine.
       chips << Chip.new(:authorize, authorize, Theme.orange) unless authorize.empty?
+      # The DOM hooks, in the same orange and absent when off for the same reason: gori is
+      # changing the pages the browser receives. Clickable: opens the tab that turns them off.
+      chips << Chip.new(:dom, dom, Theme.orange, clickable: true) unless dom.empty?
       # The ACTIVE SESSION SLOT — the identity every send goes out as. Beside authorize
       # because they read the same list from two ends: that tab replays under ALL of them,
       # this names the ONE a Repeater/Fuzzer send wears.
@@ -652,14 +658,14 @@ module Gori::Tui
                              capturing : Bool = true, write_failures : Int32 = 0,
                              bypass : Int32 = 0, listeners : Int32 = 0,
                              listener_errors : Int32 = 0, authorize : String = "",
-                             session : String = "", agents : String = "", asks : Int32 = 0,
+                             dom : String = "", session : String = "", agents : String = "", asks : Int32 = 0,
                              project : String = "") : Symbol?
       return nil unless rect.contains?(mx, my)
       chips = top_bar_chips(scope: scope, probe: probe, rules: rules, intercept: intercept,
         sandbox: sandbox, listen: listen, unread: unread, capturing: capturing,
         write_failures: write_failures, bypass: bypass,
         listeners: listeners, listener_errors: listener_errors, authorize: authorize,
-        session: session, agents: agents, asks: asks)
+        dom: dom, session: session, agents: agents, asks: asks)
       name_x = rect.x + 1 + Screen.display_width(WORDMARK) + 1
       chips = fit_top_chips(chips, rect, name_x, project)
       each_chip_rect(rect, chips, name_x + 1) do |chip, box|

@@ -58,14 +58,18 @@ class Gori::Proxy::H2::StreamGate
     @heads.latch(block) # suppressing a block desyncs HPACK exactly as reordering one does
     @assembler.note_short_circuit(block.stream_id, stub.ref, stub.error)
     project(block)
-    @stubbed << block.stream_id
-    @stubbed.delete(@stubbed.min) if @stubbed.size > MAX_REFUSED_STREAMS
+    note_stubbed(block.stream_id)
     @stubs[block.stream_id] = Stubbed.new(stub, method == "HEAD")
     # A client asking for `100-continue` sends no body until it hears back, so it is answered
     # now and its body (if it sends one anyway) is swallowed, as h1's fault path leaves it unread.
     expects = HeadCodec.pseudo_of(block.fields, "expect").try(&.downcase) == "100-continue"
     @answers << block.stream_id if block.first.end_stream? || expects
     true
+  end
+
+  private def note_stubbed(stream_id : UInt32) : Nil
+    @stubbed << stream_id
+    @stubbed.delete(@stubbed.min) if @stubbed.size > MAX_REFUSED_STREAMS
   end
 
   # A later header block on a stubbed stream: the request's trailers.

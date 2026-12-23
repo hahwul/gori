@@ -74,14 +74,14 @@ describe "Chrome.reconcile" do
     out.find { |(s, _, _)| s == :history }.not_nil![2].should be_true # inserted visible
   end
 
-  it "slots a newly-added catalog tab at its catalog-relative position (Probe left of Authorize)" do
+  it "slots a newly-added catalog tab at its catalog-relative position (Probe left of DOM)" do
     # An older config saved before Probe existed: the catalog order minus :probe. Reconcile
     # must place Probe where the catalog puts it (immediately left of its catalog neighbour,
-    # Authorize), not at the end.
+    # DOM), not at the end.
     prefs = Chrome::TABS.reject { |(s, _)| s == :probe }
       .map { |(s, _)| {s.to_s, !Chrome::DEFAULT_HIDDEN.includes?(s)} }
     order = Chrome.reconcile(prefs).map(&.first)
-    order.index(:probe).not_nil!.should eq(order.index(:authorize).not_nil! - 1)
+    order.index(:probe).not_nil!.should eq(order.index(:dom).not_nil! - 1)
     order.index(:probe).not_nil!.should be > order.index(:comparer).not_nil!
   end
 
@@ -164,7 +164,7 @@ describe "Chrome.split_tabs hidden list" do
   it "returns the specialised tabs hidden from the bar by default" do
     hid = Chrome.split_tabs([] of {String, Bool})[1].map(&.first)
     hid.should eq([:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
-                   :rewriter, :colormarker, :authorize, :evidence, :help])
+                   :rewriter, :colormarker, :dom, :authorize, :evidence, :help])
     hid.size.should eq(Chrome::TABS.size - Chrome::MAX_SLOTS)
   end
 

@@ -3,6 +3,7 @@ require "./hpack"
 require "./head_codec"
 require "./assembler"
 require "../head_rewriter"
+require "../page_hook"
 require "../../alt_svc"
 require "../../dictionary_transport"
 require "../upstream"
@@ -122,6 +123,16 @@ module Gori::Proxy::H2
       # that cannot be decoded is a head whose URL cannot be scope-tested. Without it the
       # sandbox would fail OPEN on exactly the input most likely to be hostile.
       abstract def undecodable(stream_id : UInt32) : Nil
+
+      # The DOM hooks' hold on the page request under `head`, the client's own, before anything
+      # is built from it. nil when the hooks do not take it.
+      def page(stream_id : UInt32, head : Bytes, authority : String?) : PageHook::Page?
+      end
+
+      # Whether `page` could take anything now. Asked of every request (P6).
+      def pages? : Bool
+        false
+      end
     end
 
     # Set by `StreamGate` when intercept is wired in. Deliberately a property rather than a
@@ -525,6 +536,9 @@ module Gori::Proxy::H2
         note_alt_svc_kept(emit_fields, stream_id)
       end
       note_dictionary_strip(dictionary_removed, emit_fields, stream_id) if dictionary_removed
+      if request && head && (asked = page_fields(emit_fields, head, stream_id))
+        rewritten = emit_fields = asked
+      end
       # `stripped` forces the re-encode branch: the passthrough one forwards `snapshot`, the
       # frames exactly as they ARRIVED, which still carry the field a strip just removed.
       built = if rewritten.nil? && !stripped && !@engaged
@@ -563,6 +577,16 @@ module Gori::Proxy::H2
         frames[0] = lead(frames[0])
       end
       {frames, built.pre}
+    end
+
+    # The request fields for a page the DOM hooks took, asking for a body gori can read, or nil to
+    # leave `fields` alone. After the rules, as on h1.
+    private def page_fields(fields : Array(HPACK::Field), head : Bytes, stream_id : UInt32) : Array(HPACK::Field)?
+      deferrer = @deferrer
+      return nil unless deferrer && deferrer.pages? && HeadCodec.h1_unfaithful_reason(fields, true).nil?
+      page = deferrer.page(stream_id, head, HeadCodec.pseudo_of(fields, ":authority")) || return nil
+      asked = HeadCodec.parse_request(page.request_head(synth(fields, true)), fields)
+      asked == fields ? nil : asked
     end
 
     # A block this direction could not read. The frames go out exactly as they arrived (from the

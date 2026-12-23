@@ -370,6 +370,12 @@ class FakeExecContext < Gori::Verb::ExecContext
     intercept_copyable
   end
 
+  property? dom_row_selected : Bool = false
+  property? dom_events_shown : Bool = true
+  property? dom_page_flow : Bool = false
+  property? dom_script_flow : Bool = false
+  property? dom_detail_readable : Bool = false
+
   def oast_detail_readable? : Bool
     @oast_detail
   end

@@ -440,7 +440,7 @@ module Gori
         :repeater => "Repeater", :fuzzer => "Fuzzer", :miner => "Miner", :oast => "OAST",
         :sequencer => "Sequencer", :decoder => "Decoder", :jwt => "JWT", :cookie => "Cookie",
         :comparer => "Comparer", :evidence => "Evidence",
-        :probe => "Probe", :authorize => "Authorize", :issues => "Issues", :notes => "Notes",
+        :probe => "Probe", :dom => "DOM", :authorize => "Authorize", :issues => "Issues", :notes => "Notes",
         :rewriter => "Rewriter", :colormarker => "Colormarker",
       }.each do |tab, label|
         # `keywords:` are the names OTHER tools gave this job (`Chrome::TAB_KEYWORDS`): the

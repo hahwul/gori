@@ -8,7 +8,7 @@ group = "Core"
 shot = "probe"
 +++
 
-gori includes automated analysis that runs alongside your manual testing. **Probe** watches traffic for issues, the **Param Miner** discovers hidden inputs, and **Issues** is where results get triaged.
+gori includes automated analysis that runs alongside your manual testing. **Probe** watches traffic for issues, **DOM** records what pages do with input in the browser, the **Param Miner** discovers hidden inputs, and **Issues** is where results get triaged.
 
 ## Probe: the Scanner
 
@@ -82,6 +82,50 @@ In the TUI, select the flow in History, press `Ctrl-P`, and run **Check cache fo
 `gori run cache-poisoning <flow-id>… --header NAME --param NAME` (MCP `cache_poisoning_check`) checks whether an input the cache leaves out of its key changes a response the cache then serves to others. Name the candidates, usually from the [Param Miner](#param-miner). A value defaults to `{canary}`, and one you write as `NAME:VALUE` or `NAME=VALUE` must contain it. For each input gori sends the flow with a unique canary under a fresh cache-busting query, then requests the same buster without the input, then a new buster without it. The verdict is `poisoned` when the canary came back on the second request but not the third. It is `reflected` when only the first response carried it (the input is keyed, or nothing was cached), `clean` when no response carried it, and `review` when the third request carried it too. Two preflights first request fresh busters with no input. If either one is a cache hit, the buster is not part of the cache key, so gori injects nothing and every input reads `review`. A cache hit on a later fresh buster stops the remaining inputs the same way. When no response carries a cache signal, `buster_keyed` is unknown, because an ignored buster cannot be ruled out. Every send drops the request's `Cache-Control` and `Pragma`. When the capture carries `Cookie` or `Authorization`, gori re-requests the poisoned buster without them, and an entry only the captured session receives reads `review`. Only `GET`/`HEAD`/`OPTIONS` are checked unless you pass `--unsafe-methods`.
 
 In the TUI, select a header or query finding in a Miner session that was mined from a History flow, press `Ctrl-P`, and run **Check cache poisoning**. The finding's name is the input, and the check runs against the mined flow in the background. The verdict arrives as a notification, and a `poisoned` verdict is also recorded as a Probe finding to promote. The TUI checks safe methods only. Use the CLI for `--unsafe-methods`.
+
+## DOM: What Pages Do With Input {#dom}
+
+Some bugs never show in a response: a page reads the URL or a message in the browser and writes it into its own HTML. The **DOM** tab records those writes while you browse. It also lists the `message` listeners a page registers and how each one checks the sender.
+
+1. In **Project → Scope**, add an include rule for the app. Only pages in scope are touched.
+2. Press `0`, type `dom`, and open the tab. Press `m` to turn the hooks on. The top bar shows `dom:hooks` while they are on.
+3. Browse the app through gori. Reload pages that were already open.
+
+The hooks are off each time you open a project. For a headless capture, start it with `gori run capture --dom-hooks`.
+
+**Events** has one row for each sink, page, source and script position. `SEEN` counts how often it ran.
+
+| Column | What it says |
+|--------|--------------|
+| **SINK** | `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, `document.writeln`, `iframe.srcdoc`, `script.src`, `script.text`, or `setTimeout` / `setInterval` given a string |
+| **FROM** | Where the value came from: `query:name`, `hash:name`, `message`, `window.name` or `referrer` |
+| **VALUE** · **AT** · **PAGE** | What was written, the script position, and the page |
+
+The list holds only writes whose value was found in something the page received. Press `u` to list the others too.
+
+**Listeners** has one row for each handler. `ORIGIN CHECK` is read from the handler's source: `none seen`, `origin !==`, `origin.indexOf()` and so on. A handler that passes the event to another function reads `none seen` even if that function checks, so read the code before you report it.
+
+In either list, `p` opens the page's flow, `s` opens the script's, and `⇧F` files an issue. A row says that a value reached a sink. It does not say the value runs, and a page can send false rows, so confirm it in a browser.
+
+```bash
+gori run capture --dom-hooks --project acme   # record while the capture runs
+gori run dom --project acme                   # writes whose value came from outside
+gori run dom listeners --project acme --format json
+gori run dom show 12 --project acme           # the value, the call stack and the flows
+```
+
+MCP reads the same rows with `list_dom_events`. No MCP tool turns the hooks on.
+
+### What the hooks change {#dom-hooks}
+
+The hooks change the pages your browser receives, so turn them off when you test caching or the Content-Security-Policy itself.
+
+- gori adds one inline script to the HTML page, and allows it and its reports in the page's Content-Security-Policy.
+- The page is requested uncompressed and without `If-None-Match` or `If-Modified-Since`, and the browser is told not to cache it.
+- The script reports to a path under `/__gori_dom/` on the same origin. gori answers it. Nothing is sent to the server or kept in History.
+- History keeps the response the server sent. A note on the flow says that the browser got a hooked page, or why it did not.
+
+Not hooked: XHTML and UTF-16 pages, a page the server compresses anyway, a response over 16 MiB, one with no declared length that has not ended after 5 seconds, a page from the browser's cache or a service worker, and `srcdoc` frames. On HTTP/2, a response held in Intercept is not hooked. On any version, a page you edit there is sent exactly as you wrote it. `eval` and assignments to `location` are not recorded.
 
 ## Param Miner
 

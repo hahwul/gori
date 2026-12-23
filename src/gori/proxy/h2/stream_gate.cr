@@ -19,6 +19,7 @@ require "./stream_gate/sandbox"
 require "./stream_gate/body"
 require "./stream_gate/body_rule"
 require "./stream_gate/stub"
+require "./stream_gate/page_hook"
 
 module Gori::Proxy::H2
   # One direction's writer, and the intercept + sandbox gates in front of it (#492 steps 3-4).
@@ -265,7 +266,7 @@ module Gori::Proxy::H2
                    @assembler : Assembler, @host : String, @port : Int32,
                    @interceptor : Gori::Interceptor, @heads : HeadRewrite,
                    @extract : Extract? = nil, @body_rewriter : Proxy::HeadRewriter? = nil,
-                   @scheme : String = "https", *, @stop : Channel(Nil)? = nil)
+                   @scheme : String = "https", *, @stop : Channel(Nil)? = nil, @page_hook : PageHook? = nil)
       # `@scheme` is the connection's TRANSPORT scheme, never a stream's `:scheme`. The bytes go
       # over this one connection whatever the peer spells there, so a gate that judged the
       # pseudo-header let `HTTPS`, `http` or a string carrying an in-scope URL prefix pick the
@@ -319,7 +320,9 @@ module Gori::Proxy::H2
         @assembler.feed(@direction, reset)
       end
       run_cross(cross)
+      announce_retirement
       answer_stubs
+      answer_reports
       run_flow
       refund_swallowed
     end
@@ -350,8 +353,8 @@ module Gori::Proxy::H2
       ending = capture_stopped ? "capture stopped" : "the h2 connection closed"
       slots.each do |slot|
         project_held(slot)
-        owned = @flow.try(&.owned.has_key?(slot.stream_id))
-        reason = owned ? "its body was still buffered for a Match&Replace body rule" : "held at intercept"
+        own = @flow.try(&.owned[slot.stream_id]?)
+        reason = own ? "its body was still buffered for #{own.purpose}" : "held at intercept"
         @assembler.drop_stream(slot.stream_id, "#{reason} when #{ending}") if slot.pending
         # Clear the queue row and wake the wait fiber, which sees the closed gate.
         slot.item.try { |it| @interceptor.drop(it.id) }
@@ -364,6 +367,11 @@ module Gori::Proxy::H2
     # are inside `accept_locked` → `@heads.accept`). Returning true takes ownership of the
     # block's frames.
     def defer?(block : HeadRewrite::Block) : Bool
+      report_locked(block) || retired_locked(block) || gated_locked(block)
+    end
+
+    # `defer?` for a block that is the origin's or the client's own traffic.
+    private def gated_locked(block : HeadRewrite::Block) : Bool
       opener = note_opener(block)
       promise = decided_first_locked(block, opener)
       return promise unless promise.nil?
@@ -380,7 +388,7 @@ module Gori::Proxy::H2
       queued = ordered && !@opens.empty?
       # A body rule's stream (#1628). A declared length has to describe the body that goes out,
       # so that head waits for it. A held stream's rule runs inside the hold instead.
-      own = plan_body(block, take_pre_credit(block))
+      own = plan_body(block, take_pre_credit(block), !held.nil?)
       waits = waits_for_body?(own, held)
       unless held || queued || waits
         adopt_locked(own, nil)
@@ -624,7 +632,7 @@ module Gori::Proxy::H2
         # was charged for these bytes, so refund it after releasing the gate lock.
         @swallowed += frame.payload.size if frame.frame_type == Frame::Type::Data
       elsif @stubbed.includes?(frame.stream_id)
-        stub_frame_locked(frame)
+        stub_frame_locked(frame) unless report_frame_locked(frame)
       elsif forwarded_client_reset?(frame, slot)
         write(frame, pre, project: false) unless flow && own_frame_locked(frame, project_reset: false)
         return {NO_CROSS, frame}
@@ -1150,7 +1158,8 @@ module Gori::Proxy::H2
         frames = moved ? b.frames.map { |f| without_end_stream(f) } : b.frames
         last = frames.size - 1
         verbatim = slot.verbatim?
-        frames.each_with_index { |f, i| write(f, i == last ? b.pre : nil, verbatim: verbatim) }
+        seen = !hooked?(slot) # a hooked page's head is gori's; `release_owned_locked` feeds the origin's
+        frames.each_with_index { |f, i| write(f, i == last ? b.pre : nil, observe: seen, verbatim: verbatim, project: seen) }
       end
       if body
         write_rebuilt(slot, body)
@@ -1244,9 +1253,7 @@ module Gori::Proxy::H2
     private def write(frame : Frame::Header, pre : Assembler::HeadBlock?, observe : Bool = true,
                       verbatim : Bool = false, project : Bool = true) : Nil
       frame = lead_locked(frame) unless verbatim
-      @dst.write(frame.wire_bytes)
-      @dst.flush
-      @flow.try { |fc| note_written(fc, frame) }
+      put(frame)
       @sink.on_h2_frame(@conn_id, @direction, frame.type, frame.flags, frame.stream_id, frame.payload)
       # Session-binding extraction (#501 slice 2), on the frames that were actually WRITTEN.
       # A head the sandbox suppressed or the operator dropped goes to `project`, not here, so
@@ -1257,6 +1264,12 @@ module Gori::Proxy::H2
       # exchange inside `feed`, which deletes the stream the extractor needs to scope on.
       @extract.try(&.observe(frame, pre)) if observe
       @assembler.feed(@direction, frame, pre) if project
+    end
+
+    private def put(frame : Frame::Header) : Nil
+      @dst.write(frame.wire_bytes)
+      @dst.flush
+      @flow.try { |fc| note_written(fc, frame) }
     end
 
     # The frame about to be written, led by the peer's table size updates the far decoder is still
@@ -1386,16 +1399,17 @@ module Gori::Proxy::H2
     # Written on the PEER's leg, because that is the one facing the sender — the same
     # `@peer` seam `write_cross_rst` uses, and with `@mutex` released for the same reason.
     protected def refund_swallowed : Nil
-      n, streams = @mutex.synchronize do
+      n, streams, reports = @mutex.synchronize do
         v = @swallowed
         @swallowed = 0
         taken = @flow.try { |fc| fc.refunds.empty? ? nil : fc.refunds.dup.tap { fc.refunds.clear } }
-        {v, taken}
+        {v, taken, take_report_credit_locked}
       end
       peer = @peer
       return unless peer
       peer.write_cross_window_update(n) if n > 0
       streams.try &.each { |id, credit| peer.write_cross_window_update(credit, id) }
+      reports.try &.each { |id, credit| peer.write_cross_window_update(credit, id) }
     end
 
     # Called by the OPPOSITE direction's gate. Takes this gate's lock and nothing else — the

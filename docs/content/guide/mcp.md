@@ -91,7 +91,7 @@ A group gates tools, and more than one group can put bytes on the wire. With **I
 
 ### Features from Settings {#features-from-preferences}
 
-**Settings → AI → MCP features** narrows the catalogue by workbench tab instead of by capability. It has one checkbox per tab (Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, Authorize, Issues, Evidence, Notes), all on by default. Unchecking a tab hides that tab's tools from `tools/list`, reads and writes alike, and refuses them with `TOOL_DISABLED` if called anyway. The handshake instructions name the tabs you turned off. Core tools belong to no tab and are always served: History and flow reading, QL, saved views, projects, scope, env, host overrides, session slots, wordlists, the GraphQL and gRPC schema tools, `list_jobs` / `get_job` / `stop_job`, links, and the operator channel.
+**Settings → AI → MCP features** narrows the catalogue by workbench tab instead of by capability. It has one checkbox per tab (Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, DOM, Authorize, Issues, Evidence, Notes), all on by default. Unchecking a tab hides that tab's tools from `tools/list`, reads and writes alike, and refuses them with `TOOL_DISABLED` if called anyway. The handshake instructions name the tabs you turned off. Core tools belong to no tab and are always served: History and flow reading, QL, saved views, projects, scope, env, host overrides, session slots, wordlists, the GraphQL and gRPC schema tools, `list_jobs` / `get_job` / `stop_job`, links, and the operator channel.
 
 A tool is served only when `--tools`, `--read-only`, MCP permissions and MCP features all allow it, so a feature switch never turns on a tool another gate withholds. Like the permissions, the switches are read when a `gori mcp` process starts. If that start cannot read the settings file, every tab is off and only the core tools are served.
 
@@ -101,8 +101,8 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 205 | ~216 KB | ~55k | Everything (the default when run by hand) |
-| `--read-only` | 66 | ~67 KB | ~17k | Read tools and pure compute; no live requests |
+| `gori mcp` | 206 | ~218 KB | ~56k | Everything (the default when run by hand) |
+| `--read-only` | 67 | ~69 KB | ~18k | Read tools and pure compute; no live requests |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
 | `--tools=@recon` | 40 | ~53 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
 | `--tools=@recon --read-only` | 29 | ~39 KB | ~10k | `@recon` minus what `--read-only` disables |
@@ -310,6 +310,7 @@ A poll that would come back empty can wait instead. `list_history` with `since`,
 | `list_issues` / `get_issue` | Read triaged issues. Put filters in `query`. For open issues with “poster” in the title, pass `{"query":"title:poster status:open"}` to `list_issues`. A bare word matches the title or host. `list_issues{format:"markdown"\|"sarif"}` exports the queried page through the same report exporters as the CLI; the default stays JSON. `get_issue{format:"nuclei"}` returns one issue as a Nuclei template, with `notes` saying when it is status-only or redacted (`include_sensitive` keeps credential headers and profile-redacted body values, and fills a retest draft's `$ENV` and binding tokens). A template over 64 KiB is refused with `QUOTA_EXCEEDED`; write it with `gori run issues show <id> --format nuclei` |
 | `probe_scan` | Rescan captured flows and Repeater tabs. Passive (zero requests) unless `active:true`, which needs write access and is scope-gated. `persist:true` also writes the findings into the triage list `probe_issues` reads, merged the way the live scanner merges them (refused under `--read-only`). An active scan returns `coverage`: the checks that did not run, the ones that covered only part of a request, endpoints outside the scope, and probes that got no answer. `active_tested` is `false` when no probe got an answer |
 | `probe_issues` | The Probe tab's persisted findings, as triage state (open by default) |
+| `list_dom_events` | What pages wrote to DOM sinks while the operator had the [DOM hooks](/guide/scanning/#dom) on, and with `kind:"listener"` their `message` listeners. `id` adds the call stack and the flows behind one event. The hooks are turned on in gori, never by a tool |
 | `list_probe_rules` | Every scan rule (passive, active, custom), which are enabled, and the project's scan mode |
 | `list_scope` | Current scope include/exclude rules |
 | `list_links` | Evidence pointers from an issue or note to a flow, Repeater session, or job |

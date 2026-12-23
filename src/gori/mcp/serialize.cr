@@ -1449,6 +1449,40 @@ module Gori
 
       # --- frozen evidence (#1038) --------------------------------------------
 
+      # One DOM event (`gori run dom`, `list_dom_events`). Every text in it is the page's own.
+      def self.dom_event(j : JSON::Builder, e : Store::DomEvent) : Nil
+        j.field "id", e.id
+        j.field "kind", e.kind.label
+        j.field "host", e.host
+        j.field "page", e.page
+        j.field "page_url", e.page_url
+        if e.kind.sink?
+          j.field "sink", e.name
+          j.field "from", e.source.presence
+          j.field "value", e.value
+          j.field "value_size", e.value_size
+        else
+          j.field "origin_check", e.name
+          j.field "handler", e.value
+          j.field "last_origin", e.origin.presence
+          j.field "last_message", e.message.presence
+        end
+        j.field "at", e.location.presence
+        j.field "hits", e.hits
+        j.field "first_seen_iso", Gori.iso_micros(e.first_at)
+        j.field "last_seen_iso", Gori.iso_micros(e.last_at)
+      end
+
+      # The event with its call stack and the captured flows it leads to.
+      def self.dom_event_detail(j : JSON::Builder, e : Store::DomEvent, page_flow : Int64?, script_flow : Int64?) : Nil
+        dom_event(j, e)
+        j.field "stack" do
+          j.array { e.frames.each { |f| j.object { j.field "function", f.function.presence; j.field "url", f.url; j.field "line", f.line; j.field "column", f.column } } }
+        end
+        j.field "page_flow_id", page_flow
+        j.field "script_flow_id", script_flow
+      end
+
       # One frozen copy's provenance — `Issues::Export.evidence_fields`, the object every
       # surface emits, plus the ISO spelling of the freeze time that every MCP timestamp gets.
       def self.evidence_meta(j : JSON::Builder, m : Store::IssueEvidenceMeta) : Nil

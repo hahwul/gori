@@ -289,6 +289,15 @@ module Gori::Tui
         Item.new("{oast.copy-callback} · {space:oast.copy}", "detail: copy the callback · list: copy the last generated payload URL"),
         Item.new("{space:repeater.oast-insert}", "Repeater · Fuzzer: insert an OAST payload into the focused editor", "repeater.oast-insert"),
       ]},
+      {"DOM", [
+        Item.new("m", "turn the hooks on / off: they add gori's script to HTML pages in scope", "dom.hooks"),
+        Item.new("↑/↓ · ↵", "select · open the detail"),
+        Item.new("{dom.open-page} · {dom.open-script}", "open the page's flow · the script's flow in History"),
+        Item.new("u", "Events: also list writes that match nothing the page received", "dom.show-all"),
+        Item.new("⇧F", "file the selected row as an Issue", "dom.issue"),
+        Item.new("d", "delete the selected row", "dom.delete"),
+        Item.new("⇧X", "clear every event and listener of the project (asks first)", "dom.clear"),
+      ]},
       {"SEQUENCER", [
         Item.new("{space:history.sequence}", "Send to Sequencer, from History/Repeater/Sitemap — replay + analyze a token", "history.sequence"),
         Item.new("Send selection to…", "Choose Sequencer to use selected text as manual token samples"),
@@ -591,6 +600,7 @@ module Gori::Tui
       Verb::Scope::IssuesDetail    => "issue detail",
       Verb::Scope::ProbeDetail     => "Probe detail",
       Verb::Scope::OastCallbacks   => "OAST",
+      Verb::Scope::Dom             => "DOM",
       Verb::Scope::Jwt             => "JWT",
       Verb::Scope::Diff            => "Retest diff",
       Verb::Scope::ProjectDesc     => "Project",
