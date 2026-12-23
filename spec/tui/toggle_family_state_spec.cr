@@ -155,9 +155,13 @@ describe "toggle-family row state (#1274 WP9)" do
       probe.menu_state("probe.toggle-closed").should eq("off")
       probe.probe_toggle_closed
       probe.menu_state("probe.toggle-closed").should eq("on")
-      probe.menu_state("probe.toggle-group").should eq("on") # grouped by default
+      probe.menu_state("probe.toggle-group").should eq("check") # a value, not on/off
       probe.probe_toggle_group
-      probe.menu_state("probe.toggle-group").should eq("off")
+      probe.menu_state("probe.toggle-group").should eq("site")
+      probe.probe_toggle_group
+      probe.menu_state("probe.toggle-group").should eq("off") # drawn as ○ like any toggle
+      probe.probe_toggle_group
+      probe.menu_state("probe.toggle-group").should eq("check")
 
       target = TargetController.new(host)
       target.jump_subtab(TargetController::SUBS.index("Params").not_nil!)
