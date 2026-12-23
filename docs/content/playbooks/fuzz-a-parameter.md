@@ -60,7 +60,7 @@ Keep a list you will use again in the [wordlist catalog](/guide/repeater-and-fuz
 
 ## 4. Set a matcher and run
 
-A matcher decides which responses the results table shows. Filter on status, size, words, round-trip time, or a body regex, ffuf-style (lines, a response-head substring and gRPC status are headless-only), and turn on **auto-calibration** so a noisy baseline (a soft 404, a catch-all 200) doesn't drown the real hits. Press `Ctrl-R` to run.
+A matcher decides which responses the results table shows. Filter on status, size, words, round-trip time, or a body regex, ffuf-style (lines, a response-head substring and gRPC status are headless-only), and turn on **auto-calibration** so a noisy baseline (a soft 404, a catch-all 200) doesn't drown the real hits. It keeps a row whose HTML gives a payload's `<` or `"` back unescaped. Press `Ctrl-R` to run.
 
 Headless, the matcher flags are `--mc`/`--fc` (status), `--ms`/`--fs` (size), `--mw`/`--fw` (words), `--ml`/`--fl` (lines), `--mt`/`--ft` (round-trip time in ms), `--mr`/`--fr` (body regex), `--mh`/`--fh` (a case-insensitive substring of the response head), `--mg`/`--fg` (gRPC status), and `--ac` to auto-calibrate:
 
@@ -87,6 +87,8 @@ gori run fuzz <flow-id> --auto -w sleep-payloads.txt --mt '>=4500' --timeout 15
 ```
 
 The unit is milliseconds. A send that timed out counts as a match on `--mt`, since a payload that pushed the origin past your timeout is the strongest form of the signal. A refused or unreachable send is still not a result, and combining `--mt` with `--mc 200` still needs a response, which a timeout does not have. On a `--mt` run, `--retries` does not re-send a timeout, because that row is the finding.
+
+Without `--mt`, the headless summary still names one row that is far slower than the rest (`slowest: #12 25.0s (median 40.0ms), payload …`).
 
 Timing is noisy (a shared origin, a slow hop, one unlucky pause). Re-send a `--mt` row by hand before trusting it, as with any other match.
 
