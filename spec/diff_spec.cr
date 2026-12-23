@@ -545,6 +545,10 @@ describe Gori::Diff::Render do
     end
     ctx = Gori::Diff::Record::Context.new(name, "B")
     Gori::Diff::Record.body(row_for(Gori::Diff::Verdict::Gone), ctx).should_not contain("![x](")
+    Gori::Diff::Record.draft(row_for(Gori::Diff::Verdict::Gone), ctx).note_text.should_not contain("![x](")
+
+    # Nor do two values on one line make an image between them.
+    Gori::Markdown.escape("](http://evil.test/i.png)").should eq("\\](http://evil.test/i.png)")
   end
 
   it "emits JSON an agent can read the verdict and the drill-down flow out of" do

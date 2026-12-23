@@ -127,10 +127,10 @@ describe Gori::Issues::Export do
         issues = store.issues
         md = Gori::Issues::Export.markdown(issues, store, "proj")
         named = Gori::Issues::Export.markdown(issues, store, "Acme ![x](http://evil.test/i.png)")
-        named.should start_with("# Issues — Acme !\\[x](") # an imported archive names its own project
+        named.should start_with("# Issues — Acme !\\[x\\](") # an imported archive names its own project
         md.should contain("## [low] Server: \\<img src=//e.test>\n")
         md.should contain("- **Host:** `<b>.test`\n")
-        md.should contain("- **hist** `http://h.test#{target}` — GET h.test/a?q=!\\[x](http://e.test/i.png)")
+        md.should contain("- **hist** `http://h.test#{target}` — GET h.test/a?q=!\\[x\\](http://e.test/i.png)")
         md.should contain("** GET `http://h.test#{target}` — hist")
         md.should contain("See [the ticket](https://t.test/1).")
         sarif = JSON.parse(Gori::Issues::Export.sarif(issues, store, "proj"))

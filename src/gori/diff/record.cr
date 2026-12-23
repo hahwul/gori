@@ -90,7 +90,7 @@ module Gori::Diff
       # what `Notes.title` names the sub-tab from — without it every note filed from one
       # diff would carry the identical "Retest diff — q1 → q3" name.
       def note_text : String
-        "#{title}\n\n#{body}"
+        "#{Markdown.escape(title)}\n\n#{body}"
       end
     end
 

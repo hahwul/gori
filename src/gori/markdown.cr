@@ -19,7 +19,7 @@ module Gori
     def self.escape(s : String) : String
       s = one_line(s)
       return s unless active?(without_code_spans(s))
-      s.gsub(/[\\`*_\[<&~]/) { |c| "\\#{c}" }
+      s.gsub(/[\\`*_\[\]<&~]/) { |c| "\\#{c}" } # `]` too: a `![x` beside it on the line is another value's
     end
 
     # A value to copy: a URL, a host, a method. One line, as it is or in a code span, never with a

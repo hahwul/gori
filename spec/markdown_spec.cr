@@ -15,12 +15,12 @@ describe Gori::Markdown do
 
   it "escapes prose a renderer would read as markup" do
     {
-      "PHP/5 [click](javascript:alert(1)) ![x](http://e.test/i.png)" => "PHP/5 \\[click](javascript:alert(1)) !\\[x](http://e.test/i.png)",
+      "PHP/5 [click](javascript:alert(1)) ![x](http://e.test/i.png)" => "PHP/5 \\[click\\](javascript:alert(1)) !\\[x\\](http://e.test/i.png)",
       "Server: <img src=http://e.test/i>"                            => "Server: \\<img src=http://e.test/i>",
       "<http://e.test>"                                              => "\\<http://e.test>",
       "</h2><!-- x"                                                  => "\\</h2>\\<!-- x",
       "&lt;b&gt; &#60;"                                              => "\\&lt;b\\&gt; \\&#60;",
-      "\\[a](b)"                                                     => "\\\\\\[a](b)",
+      "\\[a](b)"                                                     => "\\\\\\[a\\](b)",
       "__proto__ and */*"                                            => "\\_\\_proto\\_\\_ and \\*/\\*",
       "~~gone~~"                                                     => "\\~\\~gone\\~\\~",
       "a ` b"                                                        => "a \\` b",
