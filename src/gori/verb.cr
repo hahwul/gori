@@ -36,6 +36,7 @@ module Gori
       Probe           # the Probe scan-issue list has focus
       ProbeDetail     # a Probe issue's detail is open
       ProbeRules      # the Probe tab's Rules sub-tab has focus (built-in + custom rule list)
+      Dom             # the DOM tab (events and listeners) has focus
       Authorize       # the Authorize (access-control / multi-identity) tab has focus
       Intercept       # the Intercept queue tab has focus
       Rewriter        # the Rewriter (Match & Replace rules) tab has focus

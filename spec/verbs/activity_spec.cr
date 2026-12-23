@@ -73,7 +73,7 @@ describe "Gori::Verbs.register_activity" do
   it "spells the wipe the way every other clear-all verb does" do
     wipes = r.select(&.group.==(:wipe))
     wipes.map(&.id).sort!.should eq(
-      %w[activity.clear authorize.clear history.clear issues.clear probe.clear])
+      %w[activity.clear authorize.clear dom.clear history.clear issues.clear probe.clear])
     wipes.each do |v|
       v.chords.should eq([shift_chord('X')]), v.id
       v.menu_key.should eq('X'), v.id

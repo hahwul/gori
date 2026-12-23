@@ -52,6 +52,7 @@ describe "one key, one meaning" do
      Gori::Verb::Scope::IssuesDetail => "issue.goto-link",
      Gori::Verb::Scope::Probe        => "probe.open-evidence",
      Gori::Verb::Scope::ProbeDetail  => "probe.open-flow",
+     Gori::Verb::Scope::Dom          => "dom.open-script",
     }.each do |scope, id|
       keymap.lookup(Gori::Verb::Chord.new("s"), scope).should eq(id), scope.to_s
     end
@@ -189,7 +190,7 @@ describe "one key, one meaning" do
   # `s` had seven meanings and shadowed the Global scope lens in all of them. It reduces to
   # two: GO TO SOURCE where a row has one, and the Global lens everywhere it is not shadowed.
   it "`s` means go-to-source or the Global lens, and `w` swaps A ⇄ B" do
-    sources = {"evidence.source", "issue.goto-link", "probe.open-evidence", "probe.open-flow"}
+    sources = {"evidence.source", "issue.goto-link", "probe.open-evidence", "probe.open-flow", "dom.open-script"}
     Gori::Verb::Scope.each do |scope|
       next unless id = keymap.lookup(Gori::Verb::Chord.new("s"), scope)
       next if id == "scope.toggle-lens" # the Global L2 breath key, unshadowed

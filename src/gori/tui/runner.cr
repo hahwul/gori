@@ -31,6 +31,7 @@ require "./controllers/repeater_controller"
 require "./controllers/fuzzer_controller"
 require "./controllers/miner_controller"
 require "./controllers/oast_controller"
+require "./controllers/dom_controller"
 require "./controllers/sequencer_controller"
 require "./controllers/comparer_controller"
 require "./controllers/decoder_controller"
@@ -165,6 +166,7 @@ require "./runner/history"
 require "./runner/host_overrides"
 require "./runner/intercept"
 require "./runner/intercept_bridge"
+require "./runner/dom"
 require "./runner/issues"
 require "./runner/jwt"
 require "./runner/cookie"
@@ -436,6 +438,7 @@ module Gori::Tui
         FuzzerController.new(self),
         MinerController.new(self),
         OastController.new(self),
+        DomController.new(self),
         SequencerController.new(self),
         ComparerController.new(self),
         DecoderController.new(self),
@@ -452,7 +455,7 @@ module Gori::Tui
     # actions, the shell's ExecContext delegates) is downcast here, ONCE per tab, so
     # call sites stay cast-free. The key is always present after initialize, so `.as`
     # never raises in practice (a missing key would be a registry-wiring bug).
-    {% for tab in %w(help target intercept notes history issues evidence probe project activity repeater fuzzer miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
+    {% for tab in %w(help target intercept notes history issues evidence probe dom project activity repeater fuzzer miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
       private def {{ tab.id }}_controller : {{ tab.camelcase.id }}Controller
         @tabs[:{{ tab.id }}].as({{ tab.camelcase.id }}Controller)
       end
@@ -3491,8 +3494,8 @@ module Gori::Tui
         unread: @notifications.unread, capturing: @session.capture_endpoint.listening,
         write_failures: @session.store.write_failures, bypass: Settings.passthrough_count,
         listeners: listener_chip_count, listener_errors: @session.listener_errors.size,
-        authorize: authorize_chip_label, session: session_slot_chip, agents: agent_chip,
-        asks: answerable_questions.size)
+        authorize: authorize_chip_label, dom: dom_chip_label, session: session_slot_chip,
+        agents: agent_chip, asks: answerable_questions.size)
       Chrome.render_rule(screen, layout.rule)
       # One reconcile per frame: the menu strip, the off-bar count AND the slot numbers all
       # derive from the same tab reconcile — split_tabs computes them in a single pass.
@@ -7024,6 +7027,7 @@ module Gori::Tui
       when :comparer  then comparer_controller.comparer_copy
       when :intercept then intercept_controller.intercept_preview_copy
       when :oast      then oast_controller.oast_detail_copy
+      when :dom       then dom_controller.dom_copy
       when :probe     then probe_controller.probe_copy
       when :sequencer then sequencer_controller.sequencer_copy
       when :miner     then miner_controller.miner_copy
