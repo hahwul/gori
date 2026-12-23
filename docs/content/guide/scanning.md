@@ -180,7 +180,7 @@ Marks survive a filter change, a re-sort (including the one your own severity ed
 Two more tools support analysis:
 
 - **Notes**: free-form, per-project Markdown documents (multiple notes per project). Create, edit, and close notes from the Notes tab. Headless, `gori run notes` / `gori run notes --all` list or dump them and `gori run notes create` / `update` / `append` / `delete` write them. Agents can manage notes over MCP (`list_notes`, `get_note`, `create_note`, …).
-- **Comparer**: load two messages into slots A and B for a side-by-side diff, useful for spotting how a response changed between requests. The tab is off the bar by default: press **`0`** and type "comparer", or send a flow to it.
+- **Comparer**: load two messages into slots A and B for a side-by-side diff, useful for spotting how a response changed between requests. One-line JSON bodies are laid out one member per line first, and the footer says so. The tab is off the bar by default: press **`0`** and type "comparer", or send a flow to it.
 
   A slot is filled from anywhere that holds a request and a response: `Space` `>` `c` (**Send flow to…** → **Send to Comparer**) from History, the Sitemap, a Repeater tab (its last send) or a Fuzzer result row, or `a` / `b` on the Comparer tab itself to pick a captured flow. That picker follows the active Scope lens, like History and the Sitemap, so turn the lens off to reach an out-of-scope flow. A Repeater send and a fuzz row leave no capture behind, so this is the only route those two have into a diff.
 

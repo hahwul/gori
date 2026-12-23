@@ -25,7 +25,7 @@ A source can also be a raw request file (`--request`) or stdin, but a captured f
 
 ## 2. Mark a position
 
-The Fuzzer sends the template verbatim except where you mark a position. Wrap the value to vary in `§…§` markers: put the cursor on it and press `Ctrl-A` to auto-mark the common params (query keys, form and JSON fields), or type the markers by hand around anything else (a header value, a path segment).
+The Fuzzer sends the template verbatim except where you mark a position. Wrap the value to vary in `§…§` markers: put the cursor on it and press `Ctrl-A` to auto-mark the common params (query keys, form and JSON fields), or select anything else (a header value, a path segment) and press `Space` → **Insert marker** to wrap it.
 
 How markers and payloads combine is the **mode**, set in CONFIG:
 
@@ -88,7 +88,7 @@ gori run fuzz <flow-id> --auto -w sleep-payloads.txt --mt '>=4500' --timeout 15
 
 The unit is milliseconds. A send that timed out counts as a match on `--mt`, since a payload that pushed the origin past your timeout is the strongest form of the signal. A refused or unreachable send is still not a result, and combining `--mt` with `--mc 200` still needs a response, which a timeout does not have. On a `--mt` run, `--retries` does not re-send a timeout, because that row is the finding.
 
-Without `--mt`, the headless summary still names one row that is far slower than the rest (`slowest: #12 25.0s (median 40.0ms), payload …`).
+Without `--mt`, the headless summary and the TUI's closing notice still name one row that is far slower than the rest (`slowest: #12 25.0s (median 40.0ms), payload …`).
 
 Timing is noisy (a shared origin, a slow hop, one unlucky pause). Re-send a `--mt` row by hand before trusting it, as with any other match.
 

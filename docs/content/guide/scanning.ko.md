@@ -180,7 +180,7 @@ History와 같은 방식으로 표시합니다. `t`를 누르면 커서의 이�
 분석을 거드는 도구가 두 가지 더 있습니다.
 
 - **Notes**: 자유 형식의 프로젝트별 마크다운 문서(프로젝트당 여러 노트). Notes 탭에서 노트를 만들고, 편집하고, 닫습니다. 헤드리스에서는 `gori run notes` / `gori run notes --all`로 목록을 보거나 덤프하고, `gori run notes create` / `update` / `append` / `delete`로 작성합니다. 에이전트는 MCP(`list_notes`, `get_note`, `create_note`, …)로 노트를 관리합니다.
-- **Comparer**: 두 메시지를 슬롯 A와 B에 불러와 나란히 diff합니다. 요청 간 응답이 어떻게 바뀌었는지 파악하는 데 유용합니다. 이 탭은 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "comparer"를 입력하거나, 플로우를 보내 여세요.
+- **Comparer**: 두 메시지를 슬롯 A와 B에 불러와 나란히 diff합니다. 요청 간 응답이 어떻게 바뀌었는지 파악하는 데 유용합니다. 한 줄짜리 JSON 본문은 필드마다 줄을 나눈 뒤 비교하고, 그 사실을 아래쪽에 표시합니다. 이 탭은 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "comparer"를 입력하거나, 플로우를 보내 여세요.
 
   슬롯은 요청과 응답이 있는 곳이면 어디서든 채울 수 있습니다. History, Sitemap, Repeater 탭(마지막 전송), Fuzzer 결과 행에서 `Space` `>` `c`(**Send flow to…** → **Send to Comparer**), 또는 Comparer 탭에서 `a` / `b`로 캡처된 플로우를 직접 고르면 됩니다. 이 피커는 History·Sitemap과 마찬가지로 활성 Scope 렌즈를 따르므로, 스코프 밖 플로우를 고르려면 렌즈를 꺼야 합니다. Repeater 전송과 퍼즈 결과는 캡처를 남기지 않으므로, 그 둘이 diff로 들어올 수 있는 경로는 이것뿐입니다.
 

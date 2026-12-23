@@ -7370,3 +7370,23 @@ the slowest row when it is a second and five times over the run's median, from a
 fixed histogram, so a long run keeps nothing per row. A timed-out send counts; a
 refused one does not. The line gives numbers and the payload and no verdict,
 since a slow hop looks the same.
+
+### 2026-12-23 — Help search ends with the actions it did not explain
+
+Help's sheet is written by hand and holds the keys worth learning, so a search
+for an action outside it said "no matching entries" for something gori does. A
+word search now ends with an ACTIONS section built from the registry: keys,
+title, tab. The sheet at rest is unchanged. An action is matched on its title and
+keywords only, since its keys or tab name would put most of a tab under any short
+word. A search for a key or a section name lists none, and an action a shown row
+already names is left out.
+
+### 2026-12-23 — Encoding a selection is a palette action
+
+Encode selection is on the Repeater and the Fuzzer as `menu: :palette` verbs, not
+in `Scope::Editor`, whose verbs the palette does not list. `ReadEdit` replays
+keystrokes, and a paste has no CR, so this one edits the buffer itself
+(`SelectionEdit`): it encodes the bytes the selection is sent as, a CRLF as two
+and an escaped `§§` as one `§`, and writes one undo step. It replaces only when
+the selection is still what the picker was opened on. Both it and Insert marker
+refuse a selection that takes part of a marker, and never repair one.

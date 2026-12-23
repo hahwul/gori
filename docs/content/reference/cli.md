@@ -418,7 +418,7 @@ Both sides' `status · size · time` and the A→B delta print above the diff, s
    "active": true
 ```
 
-It applies when both bodies are JSON objects or arrays and at least one of them sits on a single line. Only whitespace between tokens changes: duplicate keys, key order, `1` against `1.0` and escape spellings still show. A line on STDERR says it was done, and `--format=json` adds `json_layout` (`reindented`) with `json_layout_note`. The bodies keep their own lines in two more cases, which the same note names: they differ only in whitespace (`whitespace_only`), or the re-indented change would pass the 1500-line limit of a diff (`too_long`). A body too large (4 MiB re-indented) or too deeply nested is compared as it is. `--raw-lines` turns the re-indent off. The Comparer tab does not re-indent.
+It applies when both bodies are JSON objects or arrays and at least one of them sits on a single line. Only whitespace between tokens changes: duplicate keys, key order, `1` against `1.0` and escape spellings still show. A line on STDERR says it was done, and `--format=json` adds `json_layout` (`reindented`) with `json_layout_note`. The bodies keep their own lines in two more cases, which the same note names: they differ only in whitespace (`whitespace_only`), or the re-indented change would pass the 1500-line limit of a diff (`too_long`). A body too large (4 MiB re-indented) or too deeply nested is compared as it is. `--raw-lines` turns the re-indent off. The Comparer tab and the Repeater's diff do the same, without the switch.
 
 ### run diff
 
