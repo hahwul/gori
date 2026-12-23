@@ -24,6 +24,21 @@ describe Gori::Fuzz::HistoryRecord do
   end
 
   describe ".record" do
+    it "says on the flow that a followed redirect answered it" do
+      with_store do |store|
+        r = result_with("GET /hit HTTP/1.1\r\nHost: t.test\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", matched: true)
+        notes = {0, 1, 3}.map do |hops|
+          r.redirects = hops
+          id = Gori::Fuzz::HistoryRecord.record(store, r, scheme: "https", host: "t.test", port: 443, http2: false,
+            source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Cli) { }.not_nil!
+          store.get_flow(id).not_nil!.row.advisory
+        end
+        notes[0].should be_nil
+        notes[1].should eq("the response is from the last of 1 redirect gori followed, not from this request")
+        notes[2].to_s.should contain("last of 3 redirects")
+      end
+    end
+
     it "writes the rendered request + response as one flow" do
       with_store do |store|
         r = result_with("GET /hit?q=1 HTTP/1.1\r\nHost: t.test\r\n\r\n",

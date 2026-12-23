@@ -96,7 +96,7 @@ module Gori::Tui
 
     # Writes the flows this issue is about and returns their ids, the primary one first; empty
     # when the write did not commit. For a source whose results are not History rows
-    # (Authorize), which records them only once the issue is really filed.
+    # (Authorize, a Fuzzer result), which records them only once the issue is really filed.
     property on_evidence : Proc(Array(Int64))?
     getter? evidence_recorded : Bool = false
 

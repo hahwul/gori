@@ -212,6 +212,50 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     true
   end
 
+  # Link… on a Fuzzer result: the row's exchange, and the session it came from. The flow is
+  # written when something takes it, so leaving the card or the form writes nothing.
+  private def link_fuzz_result(session : {Store::LinkRefKind, Int64}, result : FuzzExchange) : Nil
+    lp = LinkPicker.new(link_picker_rows, freezable: true, subject: "RESULT ##{result.index}",
+      linked: @session.store.ref_linked?(*session))
+    lp.on_commit = -> { fuzz_result_picked(lp, session, result) }
+    open_overlay(lp)
+  end
+
+  private def fuzz_result_picked(lp : LinkPicker, session : {Store::LinkRefKind, Int64},
+                                 result : FuzzExchange) : Bool
+    if lp.selected_create.try(&.issue?)
+      typed = lp.query.strip
+      lp.on_close = -> { open_issue_form_for_result(session, result, typed) }
+      return true
+    end
+    row = lp.selected_row
+    return true unless row || lp.selected_create
+    flow = result.record(@session.store)
+    # An owner that exists takes the session here, so the one toast is about the result.
+    unless flow && (row.nil? || @session.store.ensure_link(row.kind, row.id, *session))
+      @toast = "could not link the result (store busy): ↵ to retry"
+      return false
+    end
+    refs = [{Store::LinkRefKind::Flow, flow}]
+    refs << session unless row
+    link_picked(lp, refs, evidence_snapshots(refs))
+  end
+
+  private def open_issue_form_for_result(session : {Store::LinkRefKind, Int64}, result : FuzzExchange,
+                                         typed : String) : Nil
+    with_freeze_gates([result.snapshot], "a new issue") do |copies|
+      form = IssueForm.new(typed.presence || result.title, result.host, link_ref: session, notes: result.notes)
+      form.on_evidence = -> do
+        ids = [result.record(@session.store)].compact
+        unless copies.empty?
+          form.snapshots.concat(evidence_snapshots(ids.map { |id| {Store::LinkRefKind::Flow, id} }).compact_map(&.snapshot))
+        end
+        ids
+      end
+      open_issue_form(form)
+    end
+  end
+
   # Transition from the link picker into the NEW ISSUE form. Ownership of the ref moves
   # INTO the form (C3's `link_ref:`), so dropping the form — esc, click-away — drops the
   # pending link with it; nothing is parked on the Runner. `typed` is whatever was in the

@@ -274,6 +274,16 @@ A 10,000-row sweep is usually a handful of distinct answers. **Group by shape** 
 
 The same clusters are on the headless surfaces: `gori run fuzz show RUN_ID --clusters` (and `--cluster ID` for one cluster's results) for a saved run, and `fuzz_results{clusters: true}` / `get_fuzz_run{clusters: true}` over MCP. A cluster id belongs to its run. The same answer usually gets the same id in another run, but it can differ when a payload is also a word of the page.
 
+### Filing a Result as an Issue
+
+Select a row in RESULTS, or open its detail, and choose **Link…** (`Space` `L`). The card reads `LINK RESULT #17 TO`. `+ New issue…` opens the issue form with the request line as the title, the host, and the payload in the notes. An existing issue takes the result as one more piece of evidence, and a note can link it too.
+
+A Fuzzer result is not a History flow. gori writes its request and response to History (`src:fuzzer`) when you save the issue or pick the issue or note, and freezes a copy on an issue. Leaving the card or the form writes nothing, and linking the same row again while the run is open uses the same flow. The Fuzzer session is linked beside it.
+
+Some rows have no exchange to keep: a request gori held back (scope, budget or a failed macro), a WebSocket session, a run that did not keep its requests, or a row too large or too old for the display window. **Link…** then attaches the session alone and says why. From the other panes, the sub-tab strip and the tab bar it always means the session.
+
+With **Follow redirects** on, a row holds the payload's request and the last redirect's response. The issue notes and the History flow say so.
+
 ### Saving and Reopening Runs
 
 During a TUI run, gori writes every result to a private temporary SQLite spool while the pane keeps a bounded display window: at most 5,000 rows and 64 MiB of dynamic result data. The newest rows remain interactive. An individually oversized row is shown as metrics only. If even its payload/error text exceeds the window, the display truncates and labels those fields and disables Send to Repeater/Comparer. The spool still holds the complete row. It is owner-only, cleaned in small background transactions when a run is discarded, and removed when the project closes. A spool failure never stops outbound traffic. It only makes that run unavailable for permanent saving.

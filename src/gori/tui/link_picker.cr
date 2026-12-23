@@ -65,8 +65,10 @@ module Gori::Tui
     # freeze candidate at all (`Evidence.freezable?`), which is why those carry no refusal.
     getter freeze_refusal : String?
 
+    # `subject` names what is being attached when the tab alone does not say it: a Fuzzer tab
+    # links its session, or the result under the cursor.
     def initialize(@rows : Array(Row), *, @freezable : Bool = false, @freeze_refusal : String? = nil,
-                   @linked : Bool = true)
+                   @linked : Bool = true, @subject : String? = nil)
       @indexed = @rows.map { |r| {r, haystack(r)} }
       @filtered = @rows
       # Prefer the first existing owner when there is one (create is always at the top), so a
@@ -116,7 +118,7 @@ module Gori::Tui
     end
 
     def title : String
-      "LINK TO"
+      (what = @subject) ? "LINK #{what} TO" : "LINK TO"
     end
 
     # What ↵ does to the HIGHLIGHTED row, said before it does it. It has to move with the

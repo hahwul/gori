@@ -298,6 +298,7 @@ What `↵` does depends on what you are attaching and where:
 |-----|---------|--------|
 | flow / Repeater tab with a response | link + freeze | link only |
 | pending flow / never-sent Repeater tab | link only; the toast says `not frozen: …` and why | link only |
+| result selected in the Fuzzer | recorded in History, then link + freeze; the session is linked too | recorded in History, then link to it and the session |
 | fuzz / miner session | link only (no single exchange) | link only |
 
 A note owns no evidence, so it always takes the pointer alone. A missing exchange never blocks the link, and a toast names why no copy was taken (`linked to issue #3 · not frozen: repeater #2 has never been sent…`). The drift and byte-cost questions still come first, and answering "no" to either still files the link. `⇧F` (**Add issue**) from History freezes the same way: the marked flows are copied as the form opens.
