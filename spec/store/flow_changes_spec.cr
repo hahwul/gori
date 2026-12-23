@@ -119,12 +119,13 @@ describe "Store#flow_changes" do
     writes = /\b(?:INSERT (?:OR \w+ )?INTO|UPDATE(?: OR \w+)?|DELETE FROM) (?:flows|ws_messages|flow_rule_hits|flow_clients|intercept_originals|intercept_response_originals)\b/
     found = Set(String).new
     glob_files(root, "**", "*.cr").each do |path|
-      next if path.ends_with?("store/schema.cr") # migrations run before any reader exists
+      file = Path.new(path).relative_to(root).to_posix.to_s # Windows globs with `\`
+      next if file == "store/schema.cr"                     # migrations run before any reader exists
       method = ""
       File.each_line(path) do |line|
         next if line.lstrip.starts_with?('#')
         method = $1 if line =~ /^\s*(?:(?:private|protected) )?def (?:self\.)?([\w?!]+)/
-        found << "#{Path.new(path).relative_to(root).to_posix} #{method}" if line.matches?(writes)
+        found << "#{file} #{method}" if line.matches?(writes)
       end
     end
     found.to_a.sort!.should eq([
