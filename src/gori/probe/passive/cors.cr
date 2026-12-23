@@ -1,4 +1,5 @@
 require "./rule"
+require "../active/look_alike"
 
 module Gori
   module Probe
@@ -41,10 +42,28 @@ module Gori
             # The server echoes a CROSS-ORIGIN request Origin AND allows credentials — the classic
             # exploitable reflected-origin CORS misconfiguration. A same-origin echo (the page's
             # own scheme+host+port) is legitimate and suppressed to avoid the common false positive.
-            acc << cors(ctx, "cors_reflected_origin",
-              "CORS reflects a cross-origin request Origin with credentials",
-              Store::Severity::High, origin.strip[0, 80])
+            acc << reflected(ctx, origin)
           end
+        end
+
+        # A site's own front end calling its API (`app.acme.com` → `api.acme.com`) gets the same
+        # answer from a sound allowlist, so that one is Low; the active `cors_reflection` asks with a
+        # foreign Origin and reports a server that trusts any as High.
+        private def reflected(ctx : Context, origin : String) : Detection
+          sibling = sibling_origin?(origin, ctx)
+          cors(ctx, "cors_reflected_origin",
+            sibling ? "CORS allows a same-site Origin with credentials" : "CORS reflects a cross-origin request Origin with credentials",
+            sibling ? Store::Severity::Low : Store::Severity::High, origin.strip[0, 80])
+        end
+
+        # The browser says so (it knows the public suffixes, and that http and https are two sites),
+        # and the names agree: a request whose Origin was edited by hand still carries the old
+        # `Sec-Fetch-Site`.
+        private def sibling_origin?(origin : String, ctx : Context) : Bool
+          return false unless ctx.req.headers.get_all("Sec-Fetch-Site") == ["same-site"]
+          host = origin.strip.scrub.downcase.match(%r{\Ahttps?://(\[[^\]]+\]|[^/:]+)(?::\d+)?\z}).try(&.[1]) || return false
+          own = ctx.host.downcase
+          host == own || Active::LookAlike.base_domain(host) == Active::LookAlike.base_domain(own)
         end
 
         # https://fetch.spec.whatwg.org/#cors-protocol-and-credentials requires the

@@ -199,6 +199,64 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
 
+    # Every bundle that compiles classes carries one of these.
+    it "does NOT flag the class-inheritance helper of Babel and TypeScript" do
+      with_store do |store|
+        babel6 = <<-JS
+          function _inherits(subClass, superClass) {
+            if (typeof superClass !== "function" && superClass !== null) {
+              throw new TypeError("Super expression must either be null or a function, not " + typeof superClass);
+            }
+            subClass.prototype = Object.create(superClass && superClass.prototype, {
+              constructor: { value: subClass, enumerable: false, writable: true, configurable: true }
+            });
+            if (superClass) Object.setPrototypeOf ? Object.setPrototypeOf(subClass, superClass) : subClass.__proto__ = superClass;
+          }
+          JS
+        {
+          "var e = Object.setPrototypeOf || ({ __proto__: [] } instanceof Array && function (d, b) { d.__proto__ = b; }) || f;",
+          "function _s(o, p) { _s = Object.setPrototypeOf || function _s(o, p) { o.__proto__ = p; return o; }; return _s(o, p); }",
+          "function r(t,e){return(r=Object.setPrototypeOf||function(t,e){return t.__proto__=e,t})(t,e)}",
+          "const s=(t,e)=>(t.__proto__=e,t);",
+          "function _l(sub, sup) { sub.prototype = Object.create(sup.prototype); sub.prototype.constructor = sub; sub.__proto__ = sup; }",
+          babel6,
+        }.each do |code|
+          proto_sink_count(js_dets(store, code)).should eq(0), code
+        end
+      end
+    end
+
+    it "still flags a __proto__ write the helper's shape does not explain" do
+      with_store do |store|
+        helper = "function (d, b) { d.__proto__ = b; }"
+        {
+          "x = #{helper}; obj.__proto__ = payload;",
+          "function (d, b) { d.__proto__ = b.proto; }",
+          "function (d, b) { d.__proto__ = JSON.parse(b); }",
+          "function (d, b) { d[b.key].__proto__ = b; }",
+          "function (k, v) { target.__proto__ = v; }",
+          "function (d, b) { this.d.__proto__ = b; }",
+          "function (d) { d.__proto__ = b; }",
+          "x = #{helper};" * 65,
+        }.each do |code|
+          proto_sink_count(js_dets(store, code)).should eq(1), code[0, 80]
+        end
+      end
+    end
+
+    it "does NOT flag lodash set with a literal path, and flags one built from a value" do
+      with_store do |store|
+        [%(_.set(state, "user.name", v);), %(_.set(this.cfg, 'a', JSON.parse(x));), "_.setWith(o, `a.b`, v, Object);",
+         %(_.set({}, "a[0].b", v);)].each do |code|
+          proto_sink_count(js_dets(store, code)).should eq(0), code
+        end
+        [%(_.set(o, "a." + key, v);), "_.set(o, `a.${key}`, v);", %(_.set(o, ["a", key], v);), "_.set(o, path, v);",
+         %(_.set(o, "a.b", v); _.set(o, path, v);), %(_.merge(o, "a", v);)].each do |code|
+          proto_sink_count(js_dets(store, code)).should eq(1), code
+        end
+      end
+    end
+
     it "produces no sink detection for an empty or sink-free script" do
       with_store do |store|
         proto_sink_count(js_dets(store, "")).should eq(0)

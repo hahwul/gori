@@ -22,16 +22,42 @@ module Gori
             Category::CLIENT)
         end
 
+        PROTO_ASSIGNMENT = "__proto__ assignment"
+
+        # The class-inheritance helper Babel and TypeScript put in every bundle: a function that
+        # links its two parameters (`function (d, b) { d.__proto__ = b; }`). It sets the prototype of
+        # the one object it was given. Read back from each assignment over a bounded window, which
+        # holds the longest of them (Babel 6's `_inherits`).
+        class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*[\w$]*/) }
+        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])\1\s*\.__proto__\s*=\s*\2\z/) }
+        HELPER_WINDOW = 800
+        # Assignments read before the script is reported as it stands.
+        MAX_ASSIGNMENTS = 64
+
+        # Is every `x.__proto__ =` in `code` such a helper?
+        def self.only_inherits?(code : String) : Bool
+          bytes = code.to_slice
+          count = 0
+          code.scan(proto_assignment) do |m|
+            stop = m.byte_end(0)
+            return false if (count += 1) > MAX_ASSIGNMENTS || (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
+            from = {m.byte_begin(0) - HELPER_WINDOW, 0}.max
+            return false unless inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
+          end
+          true
+        end
+
         # Assignment into a prototype key, dot or (possibly quoted) bracket form, plus the
         # deep-merge/assign APIs most commonly behind real CVEs.
         class_getter sink_patterns : Array({Regex, String}) do
           ([
-            {/\.__proto__\s*=(?!=)/, "__proto__ assignment"},
+            {/\.__proto__\s*=(?!=)/, PROTO_ASSIGNMENT},
             {/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)/, "__proto__ key assignment"},
             {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write"},
             {/\bObject\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write"},
             {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge"},
-            {/(?:(?<![\w$.])|(?<=\bwindow\.)|(?<=\bself\.)|(?<=\bglobalThis\.))_\s*\.\s*(?:merge|mergeWith|defaultsDeep|set|setWith)\s*\(/, "lodash deep merge/set"},
+            # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside.
+            {/(?:(?<![\w$.])|(?<=\bwindow\.)|(?<=\bself\.)|(?<=\bglobalThis\.))_\s*\.\s*(?:(?:merge|mergeWith|defaultsDeep)\s*\(|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,))/, "lodash deep merge/set"},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
@@ -56,6 +82,7 @@ module Gori
           ctx.client_scripts_nocomment.each do |code| # keep string keys, drop comments (no commented-out-code FPs)
             PrototypePollution.sink_patterns.each do |(re, label)|
               next unless re.matches?(code)
+              next if label == PROTO_ASSIGNMENT && PrototypePollution.only_inherits?(code)
               next unless seen.add?(label)
               acc << Detection.new("prototype_pollution", Category::CLIENT, ctx.host, ctx.url,
                 "Prototype-pollution sink in client script", Store::Severity::Low, label, ctx.fid)
