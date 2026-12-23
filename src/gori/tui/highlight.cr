@@ -666,6 +666,7 @@ module Gori::Tui
       first = '\0'
       owner = -1
       cluster = nil.as(String::Builder?)
+      size = 1
       line.each_with_index do |span, index|
         reader = Char::Reader.new(span.text, index == 0 ? start_byte : 0)
         while reader.has_next?
@@ -677,7 +678,8 @@ module Gori::Tui
             first = ch
             owner = index
             cluster = nil
-          else
+            size = 1
+          elsif (size += 1) <= UnicodeReveal::SCREEN_MAX
             cluster ||= String::Builder.new << first
             cluster << ch
           end

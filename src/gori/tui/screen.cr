@@ -375,7 +375,7 @@ module Gori::Tui
     def self.each_measured_grapheme(str : String, &) : Nil
       offset = 0
       each_cluster_end(str, 0) do |stop, chars, last, invalid|
-        glyph = chars == 1 ? last : display_cluster(str, offset, stop, invalid)
+        glyph = chars == 1 ? last : display_cluster(str, offset, stop, chars, invalid)
         yield glyph, visible_grapheme_width(glyph), stop, chars
         offset = stop
       end
@@ -383,7 +383,12 @@ module Gori::Tui
 
     # Only the display copy gets replacement characters. Clipping and
     # selection continue to index the unmodified source bytes.
-    private def self.display_cluster(str : String, start : Int32, stop : Int32, scrub : Bool = true) : String
+    private def self.display_cluster(str : String, start : Int32, stop : Int32, chars : Int32, scrub : Bool = true) : String
+      if chars > UnicodeReveal::SCREEN_MAX
+        reader = Char::Reader.new(str, start)
+        UnicodeReveal::SCREEN_MAX.times { reader.next_char }
+        stop = reader.pos
+      end
       glyph = str.byte_slice(start, stop - start)
       scrub ? glyph.scrub : glyph
     end
@@ -626,7 +631,7 @@ module Gori::Tui
       return reader.current_char if count == 1
       start = reader.pos
       count.times { reader.next_char }
-      display_cluster(str, start, reader.pos)
+      display_cluster(str, start, reader.pos, count)
     end
 
     # Columns one grapheme occupies when drawn by `#text` / `Highlight.draw` and when the
@@ -1089,7 +1094,7 @@ module Gori::Tui
       end
       while cluster = window.pop?
         offset, chars = cluster
-        glyph = chars == 1 ? Char::Reader.new(value, offset).current_char : display_cluster(value, offset, stop)
+        glyph = chars == 1 ? Char::Reader.new(value, offset).current_char : display_cluster(value, offset, stop, chars)
         budget -= {visible_grapheme_width(glyph), 1}.max
         break if budget < 0
         c -= chars

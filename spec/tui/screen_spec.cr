@@ -388,4 +388,21 @@ describe Gori::Tui::Screen do
     s.inked?.should be_true
     b.row(0).should eq("cde…")
   end
+
+  # A body can be one letter with a million accents: one glyph, which used to reach the terminal
+  # whole.
+  it "gives no cell more than a glyph's worth of one endless grapheme" do
+    line = "a" + "\u{0301}" * 200_000
+    [false, true].each do |styled|
+      b = MemoryBackend.new(20, 1)
+      if styled
+        Highlight.draw(Screen.new(b), 0, 0, [Highlight::Span.new(line, Theme.text)])
+      else
+        Screen.new(b).text(0, 0, line, Theme.text)
+      end
+      b.cluster_grid[0].max_of(&.size).should eq(Gori::UnicodeReveal::GLYPH_MAX)
+      b.row(0).rstrip.should end_with("⟨…⟩")
+    end
+    Screen.draw_width(line).should eq(4)
+  end
 end
