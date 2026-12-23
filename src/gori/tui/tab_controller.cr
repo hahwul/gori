@@ -3,6 +3,7 @@ require "termisu"
 require "../verb"
 require "../session"
 require "../hotkeys"
+require "./selection_edit"
 require "./keybind"
 require "../repeater/subtab_filter"
 require "./subtab_marks"
@@ -1846,6 +1847,12 @@ module Gori::Tui
     # pane's after-edit work (the Repeater's Content-Length, the Fuzzer's § guard, a note's
     # save) runs exactly as it does for typing.
     def editor_text_buffer : {TextArea, TextReadState}?
+      nil
+    end
+
+    # The focused request pane's selection as wire bytes, for an edit in place. Not for the other
+    # editors: they have no head, no markers and no such verb.
+    def selection_edit : SelectionEdit?
       nil
     end
 

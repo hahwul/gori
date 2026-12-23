@@ -69,6 +69,16 @@ class Gori::Tui::RepeaterView
     mark_req_edit
   end
 
+  # The REQUEST selection, for an edit in place (Encode selection), in whichever buffer the
+  # pane shows. Only the request text has a head and markers.
+  def selection_edit : SelectionEdit?
+    return nil unless @focus == :request && (buf = read_edit_buffer)
+    area, read = buf
+    http = area.same?(@editor) && !@field_list_mode
+    SelectionEdit.at(area, read, !pane_insert?(:request), request: http,
+      markers: http && req_marker_editable? && markers_live?, after: -> { mark_req_edit })
+  end
+
   # Characters the last `edit_insert` replaced — see TextArea#last_replaced.
   def edit_last_replaced : Int32
     req_editor.last_replaced

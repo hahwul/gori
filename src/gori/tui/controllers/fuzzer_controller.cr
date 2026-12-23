@@ -943,6 +943,10 @@ module Gori::Tui
     end
 
     # Template only: the target is a one-line field with no undo stack.
+    def selection_edit : SelectionEdit?
+      current_view.try(&.selection_edit)
+    end
+
     def editor_undo : Bool
       return false unless (v = current_view) && v.focus == :template
       v.template_read_undo

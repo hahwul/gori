@@ -986,8 +986,15 @@ module Gori::Tui
     # span — part of a token, or a region crossing delimiters that word-detection
     # would never pick. An odd marker count means a position is still "open"; move
     # the cursor and fire again to close it. (parse treats a dangling § as literal.)
+    # Over a selection it is one press: the selection is the region.
     def insert_marker : String
       return "mark point works on the TEMPLATE pane — Tab to it" unless @focus == :template
+      if span = (pane_insert?(:template) ? @editor.selection_span : @template_read.selection_span(@editor))
+        case refused = mark_selection(span, live: true)
+        when String then return refused
+        when nil    then return "marked selection — #{Gori.plural(position_count, "position")}"
+        end
+      end
       @editor.insert(Fuzz::Template::MARKER)
       @editor.set_preedit("")
       @dirty = true
@@ -997,6 +1004,13 @@ module Gori::Tui
         n = Fuzz::Template.parse(@editor.text).position_count
         "marked point — #{Gori.plural(n, "position")}"
       end
+    end
+
+    # The TEMPLATE selection, for an edit in place (Encode selection).
+    def selection_edit : SelectionEdit?
+      return nil unless @focus == :template
+      SelectionEdit.at(@editor, @template_read, !pane_insert?(:template), request: true, markers: true,
+        after: -> { @dirty = true; nil })
     end
 
     def clear_marks : String

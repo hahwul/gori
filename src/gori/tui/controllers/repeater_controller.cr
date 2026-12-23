@@ -1531,6 +1531,10 @@ module Gori::Tui
 
     # Request only: the target is a one-line field with no undo stack, and `edit_undo` is the
     # same entry point the INS-side `^Z` guard uses.
+    def selection_edit : SelectionEdit?
+      current_view.try(&.selection_edit)
+    end
+
     def editor_undo : Bool
       return false unless (v = current_view) && v.focus == :request
       v.edit_undo
