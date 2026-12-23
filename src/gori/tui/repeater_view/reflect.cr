@@ -56,8 +56,8 @@ class Gori::Tui::RepeaterView
     synced = sync_content_length(source)
     return if synced == source
 
-    head = String.new(synced).split("\r\n\r\n", limit: 2).first
-    head.split("\r\n").find { |l| l.lstrip.downcase.starts_with?("content-length:") }
+    synced_head = String.new(synced).split("\r\n\r\n", limit: 2).first
+    synced_head.split("\r\n").find { |l| l.lstrip.downcase.starts_with?("content-length:") }
   end
 
   # Whether any `§value¦chain§` in this buffer would run an EXTERNAL COMMAND (#818) — the one
