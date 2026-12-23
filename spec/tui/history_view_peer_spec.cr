@@ -116,6 +116,33 @@ describe "HistoryController — the active view under a peer" do
     end
   end
 
+  # The poll sees this process's own commits as well, and those need no new search.
+  it "leaves the list alone for its own commit and searches again for a peer's" do
+    with_history_controller do |ctrl, _host, session|
+      ctrl.view.reload_handler = nil
+      ctrl.view.reload(session.store)
+      session.store.set_setting("heartbeat", "0")
+      session.store.flush
+      2.times { ctrl.on_external_change } # adopts the tab's search, then the store's position
+      ctrl.view.reload(session.store)
+      ctrl.on_external_change
+      ctrl.view.@filter_dirty.should be_false
+
+      session.store.set_setting("heartbeat", "1")
+      ctrl.on_external_change
+      ctrl.view.@filter_dirty.should be_false
+
+      peer = Gori::Store.open(session.project.db_path)
+      begin
+        add_peer_history_flow(peer, "/new", "x", 1_i64)
+      ensure
+        peer.close
+      end
+      ctrl.on_external_change
+      ctrl.view.@filter_dirty.should be_true
+    end
+  end
+
   # `on_external_change` goes to the active tab only, so a clear while History was in the
   # background has to be caught on the way back in.
   it "drops a reused-id mark on returning to the tab" do

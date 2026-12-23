@@ -266,7 +266,10 @@ module Gori
     # that has to explain an empty page can name what it looked at instead of implying it read
     # the whole feed, and a caller that ACCUMULATES it across pages gets a number that stays a
     # count of events rather than of window widths (see the derivation in `events_recent`).
-    record EventPage, rows : Array(EventRow), next_before : Int64?, window : Int32 = 0
+    # `through` is the newest id the page answers for, a match or not: what a later call may
+    # pass back as `seen`.
+    record EventPage, rows : Array(EventRow), next_before : Int64?, window : Int32 = 0,
+      through : Int64 = 0_i64
 
     # How far back one `events_recent` page may scan: the store's own retention cap.
     #
@@ -303,28 +306,39 @@ module Gori
     # stored cannot be respelled. A filter that matched one spelling would silently hide the
     # other, so this stays for as long as those rows can still be in a feed.
     #
+    # `seen` is the caller's word that it already holds every match at or below that id under
+    # this same narrowing, so only the ids above it are read. Rows are never edited and an id is
+    # never reused, so the page is otherwise the one a full scan returns. The Activity tab polls
+    # with it: a narrowing that matches little read all 50k rows (27 ms) on every tick.
+    #
     # Does NOT rescue. `recent_agent_actions` degrades to `[]` because it garnishes a
     # notification that must go out either way; here the read IS the answer, so a swallowed
     # error would render as "no activity" — the operator's cue to stop looking.
     def events_recent(limit : Int32, before_id : Int64? = nil, *,
                       source : String? = nil, levels : Array(String)? = nil,
-                      actor : String? = nil, query : String? = nil) : EventPage
+                      actor : String? = nil, query : String? = nil,
+                      seen : Int64? = nil) : EventPage
       limit = limit.clamp(1, 500)
       # Both ends of the primary key, in one index-served round trip: `anchor` opens the page
-      # and `min_id` is what decides whether `next_before` names a real place or the end.
+      # and `min_id` is what decides whether `next_before` names a real place or the end. Two
+      # subqueries, because SQLite seeks only for a lone MIN or MAX: both in one SELECT scanned
+      # the whole table.
       max_id, min_id = @db.query_one(
-        "SELECT COALESCE(MAX(id), 0), COALESCE(MIN(id), 0) FROM events", as: {Int64, Int64})
+        "SELECT COALESCE((SELECT MAX(id) FROM events), 0), COALESCE((SELECT MIN(id) FROM events), 0)",
+        as: {Int64, Int64})
       return EventPage.new([] of EventRow, nil) if max_id == 0
       anchor = before_id || max_id + 1
       floor = anchor - event_scan_window
-
-      conds, args = event_narrowing(anchor, floor, source, levels, actor, query)
-      args << limit.to_i64
+      above = {floor, seen || floor}.max
 
       rows = [] of EventRow
-      @db.query("SELECT #{EVENT_COLS} FROM events WHERE #{conds.join(" AND ")} " \
-                "ORDER BY id DESC LIMIT ?", args: args) do |rs|
-        rs.each { rows << read_event(rs) }
+      if above < anchor - 1
+        conds, args = event_narrowing(anchor, above, source, levels, actor, query)
+        args << limit.to_i64
+        @db.query("SELECT #{EVENT_COLS} FROM events WHERE #{conds.join(" AND ")} " \
+                  "ORDER BY id DESC LIMIT ?", args: args) do |rs|
+          rs.each { rows << read_event(rs) }
+        end
       end
       # Filled the page → resume below its last row. Short page → the window, not the feed, is
       # what ran out, so resume at the window edge (`floor + 1`, since the scan was `id > floor`).
@@ -338,7 +352,7 @@ module Gori
       # cut short read floor+1 .. anchor-1 — one fewer id than `anchor - floor`.
       lowest_read = rows.size == limit ? nxt : {floor + 1, min_id}.max
       scanned = {anchor - lowest_read, 0}.max
-      EventPage.new(rows, nxt <= min_id ? nil : nxt, scanned.to_i32)
+      EventPage.new(rows, nxt <= min_id ? nil : nxt, scanned.to_i32, anchor - 1)
     end
 
     # The WHERE clause `events_recent` scans under, as `{conditions, args}`. Every narrowing the
@@ -866,10 +880,10 @@ module Gori
     # `{"deleted": true}` with the row still there. The batch form got this and the singular
     # did not. Returns whether the delete actually committed.
     def delete_flow(id : Int64) : Bool
-      exec_task_ok ->(c : DB::Connection) {
+      exec_task_ok(->(c : DB::Connection) {
         delete_flow_set(c, [id])
         nil
-      }
+      }, flows: true)
     end
 
     # Batch form of delete_flow — the History list's multi-select delete (#442). ONE
@@ -890,10 +904,10 @@ module Gori
     # the delete actually committed.
     def delete_flows(ids : Array(Int64)) : Bool
       return true if ids.empty?
-      exec_task_ok ->(c : DB::Connection) {
+      exec_task_ok(->(c : DB::Connection) {
         ids.each_slice(ID_CHUNK) { |slice| delete_flow_set(c, slice) }
         nil
-      }
+      }, flows: true)
     end
 
     # Wipe every captured History flow in this project (and their WS/FTS/h2 logs, flow
@@ -909,7 +923,7 @@ module Gori
     # done is the worst of the three, because the operator moves on believing the project is
     # empty.
     def clear_flows : Bool
-      exec_task_ok ->(c : DB::Connection) {
+      exec_task_ok(->(c : DB::Connection) {
         # Captured WS only — WebSocket-Repeater output is keyed by repeater_id.
         c.exec("DELETE FROM ws_messages WHERE repeater_id IS NULL")
         # contentless FTS: per-row DELETE is a tombstone; wipe the whole index in one go
@@ -937,7 +951,7 @@ module Gori
         # No index backlog bookkeeping to undo: a pending re-index is the row's own
         # `fts_dirty` flag, so deleting the rows deletes the backlog with them.
         nil
-      }
+      }, flows: true)
     end
 
     # Cascade for a set of flow ids, at most ID_CHUNK of them (writer connection). Shared by
@@ -1161,6 +1175,31 @@ module Gori
       @db.scalar("PRAGMA data_version").as(Int64)
     rescue
       0_i64 # never crash the run loop over a poll
+    end
+
+    # What changed in the captured flows WITHOUT a FlowEvent saying so. A reader that applies
+    # every event and finds this unmoved has missed nothing, so a `data_version` move it sees
+    # is this process's own, already described commit and the list need not be queried again.
+    #
+    # `peer` moves for another process's commit: `PRAGMA data_version` read on the WRITER's
+    # connection leaves out that connection's own commits, which is exactly what `data_version`
+    # above cannot do. It carries the connection's number too, because a replacement starts a
+    # new count. `silent` moves for this process's deletes, clears and retention sweeps, and
+    # for an event dropped on a full channel. `indexed` moves as the trigram index catches up,
+    # which only a `uses_fts?` filter can see.
+    #
+    # `spec/store/flow_changes_spec.cr` lists every statement that writes these tables, so a
+    # new silent one cannot be added unnoticed.
+    record FlowChanges, peer : {Int32, Int64}, silent : Int64, indexed : Int64
+
+    # nil when it cannot be told (no writer connection yet, or one about to be replaced): the
+    # caller must then assume everything changed.
+    def flow_changes : FlowChanges?
+      return nil if @writer_conn_suspect || !(conn = @writer_conn)
+      version = conn.scalar("PRAGMA data_version").as(Int64)
+      FlowChanges.new({@writer_conn_epoch, version}, @silent_flow_changes, @flows_indexed)
+    rescue
+      nil
     end
 
     # Earliest flow timestamp (unix MICROSECONDS — the flows.created_at unit) for
