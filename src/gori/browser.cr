@@ -1,5 +1,6 @@
 require "./bind_address"
 require "./paths"
+require "./program_path"
 require "./settings"
 require "./proxy/tls/key_pair"
 
@@ -353,7 +354,7 @@ module Gori
     def self.nss_certutil(path : String? = ENV["PATH"]?, system_root : String? = ENV["SystemRoot"]?,
                           delimiter : Char = Process::PATH_DELIMITER) : String?
       root = system_root.presence
-      return Process.find_executable("certutil", path) unless root
+      return ProgramPath.find("certutil", path) unless root
       # Each directory by name, never a bare `certutil`: Windows tries the current directory before
       # PATH, and an elevated shell starts in System32.
       path.try &.split(delimiter).each do |dir|
@@ -551,7 +552,7 @@ module Gori
         path = loc.starts_with?('~') ? Path.home.join(loc[2..]).to_s : loc
         File.exists?(path) ? path : nil
       else
-        Process.find_executable(loc)
+        ProgramPath.find(loc)
       end
     end
   end

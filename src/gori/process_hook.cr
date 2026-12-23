@@ -1,3 +1,5 @@
+require "./program_path"
+
 module Gori
   # An external process as a byte transform: bytes in on stdin, replacement bytes out on
   # stdout (#818).
@@ -270,7 +272,7 @@ module Gori
 
       process =
         begin
-          Process.new(argv[0], argv[1..], env: env, clear_env: false, shell: false,
+          Process.new(ProgramPath.to_run(argv[0]), argv[1..], env: env, clear_env: false, shell: false,
             input: Process::Redirect::Pipe,
             output: Process::Redirect::Pipe,
             error: Process::Redirect::Pipe)
