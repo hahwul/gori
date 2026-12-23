@@ -89,6 +89,11 @@ module Gori
           String.new(bytes)
         end
 
+        # Bytes this request holds on its own, for the import's `Budget`.
+        def cost : Int64
+          @head.size.to_i64 + (@body.try(&.size) || 0) + @notes.sum(0_i64, &.bytesize)
+        end
+
         # `scheme://host[:port]` — the dial origin, the default port left out.
         def origin : String
           "#{@scheme}://#{Builder.host_header(@scheme, @host, @port)}"
@@ -123,6 +128,7 @@ module Gori
       # `pace` is for an import on a fiber of its own; the paste box parses on the UI's.
       def self.parse(text : String, boundary : String? = nil, pace : Pace? = nil) : Parsed
         refuse_windows_cmd(text)
+        budget = Budget.new(text.bytesize)
         commands = Shell.commands(text)
         requests = [] of Request
         skipped = [] of String
@@ -140,24 +146,31 @@ module Gori
           end
           saw_curl = true
           notes << "ignored a redirection (> file) — gori stores the request, it writes no output" if cmd.redirected
-          begin
-            split_next(words[1..]).each do |args|
-              requests.concat(Invocation.new(args, boundary).requests)
-            end
-          rescue ex : Gori::Error
-            skipped << (ex.message || "not a usable curl command")
-          rescue
-            skipped << "could not parse cURL command safely"
-          end
+          read_command(words, boundary, budget, requests).try { |why| skipped << why }
         end
         return Parsed.new(requests, skipped, notes) if saw_curl
-        bare_url(commands, text) || raise Gori::Error.new("not a curl command — paste a command starting with `curl` (or a single URL)")
+        bare_url(commands, text, budget) || raise Gori::Error.new("not a curl command — paste a command starting with `curl` (or a single URL)")
       rescue ex : Gori::Error | Pace::Cancelled
         raise ex
       rescue
         # Public callers only handle Gori::Error; malformed bytes must not escape as stdlib
         # UTF-8 or numeric exceptions.
         raise Gori::Error.new("could not parse cURL paste safely")
+      end
+
+      # One command's requests, added to `requests`; the reason when it is refused.
+      private def self.read_command(words : Array(String), boundary : String?, budget : Budget,
+                                    requests : Array(Request)) : String?
+        split_next(words[1..]).each do |args|
+          requests.concat(Invocation.new(args, boundary).requests(budget))
+        end
+        nil
+      rescue ex : Budget::Exceeded
+        raise ex
+      rescue ex : Gori::Error
+        ex.message || "not a usable curl command"
+      rescue
+        "could not parse cURL command safely"
       end
 
       # The ONE request a paste must hold — the Repeater shape, where a session is one request.
@@ -208,7 +221,7 @@ module Gori
       # A lone URL is also read as the TEXT itself when it holds no whitespace or shell quoting:
       # the shell grammar splits an unquoted query at its `&` (`?x=1&y=2` is two commands), which
       # is right inside a curl command but not for a pasted address.
-      private def self.bare_url(commands : Array(Shell::Command), text : String) : Parsed?
+      private def self.bare_url(commands : Array(Shell::Command), text : String, budget : Budget) : Parsed?
         word = if commands.size == 1 && commands[0].words.size == 1
                  commands[0].words[0]
                elsif (raw = text.strip).includes?('&') && raw.each_char.none? { |c| c.whitespace? || c.in?('\'', '"', '\\', '`', '$', ';', '|', '<', '>', '(', ')') }
@@ -217,7 +230,7 @@ module Gori
         return nil unless word
         return nil if word.starts_with?('-')
         inv = Invocation.new([word], nil, default_scheme: "https")
-        Parsed.new(inv.requests, [] of String, [] of String)
+        Parsed.new(inv.requests(budget), [] of String, [] of String)
       end
 
       # --- one invocation ------------------------------------------------------------------
@@ -374,17 +387,24 @@ module Gori
         @notes = [] of String
         @follows_redirects = false
         @h2_prior = false
+        @options_size : Int64
 
         def initialize(args : Array(String), @boundary : String? = nil, @default_scheme : String = "http")
           read(args)
+          @options_size = args.sum(0_i64, &.bytesize) - @urls.sum(0_i64, &.bytesize)
         end
 
-        def requests : Array(Request)
+        # Every URL gets the whole command's options again, so one large `-d` beside thousands of
+        # URLs is charged for each, both to read and to hold.
+        def requests(budget : Budget) : Array(Request)
           raise Gori::Error.new("the curl command names no URL") if @urls.empty?
           if !@data.empty? && !@form.empty?
             raise Gori::Error.new("the command mixes -d and -F — curl refuses that too (one body shape per request)")
           end
-          @urls.map { |u| build(u) }
+          @urls.map do |u|
+            budget.spend(@options_size)
+            build(u).tap { |req| budget.spend(req.cost) }
+          end
         end
 
         private def read(args : Array(String)) : Nil

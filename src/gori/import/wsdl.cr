@@ -58,6 +58,9 @@ module Gori
       # operations across a handful of ports.
       MAX_FLOWS = 2_000
 
+      # What rendering one operation is charged on top of the markup it writes.
+      OP_COST = 1024
+
       # --- the model -----------------------------------------------------------
 
       # `Part` and `Op` keep their node and resolve a QName on use, inside `render`'s
@@ -119,7 +122,9 @@ module Gori
       # --- entry point ---------------------------------------------------------
 
       def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
-        root = XmlMini.parse(File.read(path))
+        raw = File.read(path)
+        budget = Budget.new(raw.bytesize)
+        root = XmlMini.parse(raw)
         check_root!(root, path)
         doc = build(root)
         if doc.ports.empty?
@@ -152,15 +157,20 @@ module Gori
           binding.ops.each do |bop|
             break if pairs.size >= MAX_FLOWS
             pace.tick
+            # Ports × operations, and a repeat of an earlier request never reaches MAX_FLOWS.
+            budget.spend(OP_COST)
+            budget.start_entry
             # ONE malformed operation — an unresolvable input message, a part declaring
             # neither `element=` nor `type=`, a body that blows the node budget — skips.
             # It must never take the other 39 operations of a working service with it.
             begin
-              action, body = render(doc, loc, binding, pt, bop)
+              action, body = render(doc, loc, binding, pt, bop, budget)
               next unless seen.add?(dedupe_key(loc, binding.version, action, body))
               pairs << Builder.pending_request(now, loc, "POST",
                 headers_for(binding.version, action), body.to_slice,
                 source_surface: prov.surface, source_ref: prov.ref)
+            rescue ex : Budget::Exceeded | Pace::Cancelled
+              raise ex
             rescue ex
               skips.add("operation #{bop.name.inspect}", ex)
             end
@@ -425,7 +435,7 @@ module Gori
 
       # {soapAction, envelope}
       private def self.render(doc : Doc, loc : String, binding : Binding,
-                              pt : PortType, bop : BindingOp) : {String, String}
+                              pt : PortType, bop : BindingOp, budget : Budget) : {String, String}
         op = find_op(pt, bop) ||
              raise Gori::Error.new("operation #{bop.name.inspect} is not declared on portType #{pt.name.inspect}")
         msg_qn = op.input ||
@@ -433,7 +443,7 @@ module Gori
         msg = doc.messages[msg_qn]? ||
               raise Gori::Error.new("operation #{bop.name.inspect} names an undefined input message")
 
-        w = Writer.new(doc.schemas)
+        w = Writer.new(doc.schemas, budget)
         parts = select_parts(msg, bop)
         rpc = bop.style == "rpc"
         # SOAP 1.2 dropped §5 encoding, so `use="encoded"` there is a generator artefact:
