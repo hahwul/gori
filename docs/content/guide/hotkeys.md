@@ -482,7 +482,7 @@ and stays out of both cards.
 | `m` · `v` · `G` | Fuzzer: matched only · distribution · group by shape | `t` | TLS fingerprint |
 | `t` · `z` | Comparer: requests/responses · fold unchanged | `o` · `b` | WebSocket live session · Engine.IO heartbeat |
 | `a` | Show all: Probe's closed findings, the Params tab's standard headers, the DOM tab's unmatched writes | | |
-| `C` | Probe: group by check (on by default) | | |
+| `C` | Probe: group by check (default), by site, or off | | |
 | `S` | History detail: request beside response (on by default, saved) | | |
 | `r` | [Reflected values](/guide/proxy/#reflected-values) in a response, in the History detail and the Repeater (saved) | | |
 

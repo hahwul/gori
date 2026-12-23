@@ -50,11 +50,13 @@ module Gori
         "probe.toggle-closed", "Show closed", "Toggle between open-only and all findings (incl. dismissed)",
         Verb::Scope::Probe, [Verb::Chord.new("a")], group: :view, intent: :show_all) { |ctx| ctx.probe_toggle_closed; nil }
 
-      # Display… → fold a check that fired on several hosts into one row; ↵/→ expands it and
-      # ←/h folds it again. Menu-only: a view lens, like the scope toggle below.
+      # Display… → what the list folds on: a check that fired on several hosts, a site, or
+      # nothing. One row that cycles, drawing its value (`TabController#menu_state`); ↵/→ expands
+      # a fold and ←/h closes it again. Menu-only: a view lens, like the scope toggle below.
       r.register Verb::Definition.new(
-        "probe.toggle-group", "Group by check", "Fold a check that fired on several hosts into one row",
-        Verb::Scope::Probe, [] of Verb::Chord, group: :view, intent: :group_by_check) { |ctx| ctx.probe_toggle_group; nil }
+        "probe.toggle-group", "Group by", "Fold the findings by check, by site, or not at all (cycles)",
+        Verb::Scope::Probe, [] of Verb::Chord, group: :view, intent: :group_by,
+        keywords: ["group by check", "group by site", "group by host", "ungroup"]) { |ctx| ctx.probe_toggle_group; nil }
 
       r.register Verb::Definition.new(
         "probe.collapse", "Collapse group", "Fold the group the cursor is on", Verb::Scope::Probe,

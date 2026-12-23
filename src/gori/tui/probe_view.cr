@@ -22,8 +22,8 @@ module Gori::Tui
   # The Probe tab: a passive/active scan-issue list (already grouped by code+host at the
   # store) + a per-issue detail (affected URLs, remediation, sample evidence), topped by a
   # MODE band (OFF / PASSIVE / ACTIVE) and a detected-technologies summary. Mirrors
-  # IssuesView structurally. The DB upserts one row per (code, host); with grouping on, the
-  # list folds a code seen on several hosts into one row (`ProbeRow`).
+  # IssuesView structurally. The DB upserts one row per (code, host); the list folds those by
+  # check or by site (`ProbeGrouping`, `ProbeRow`).
   class ProbeView
     @registry : Verb::Registry? = nil
     include QueryBarPopup # the `/` bar: edits, ⌃/⌥←→ word motion, Home/End, Delete, ⌥⌫, `↓` dropdown
@@ -65,10 +65,11 @@ module Gori::Tui
       # cursor, the scroll and `PreviewPane`'s hit-tests index.
       @findings = [] of Store::ProbeIssueRow
       @issues = [] of ProbeRow
-      # Group by check (Display…), on by default and session-only like the closed lens. The
-      # expanded groups are keyed by code, so a live reload keeps them open.
-      @grouped = true
-      @expanded = Set(String).new
+      # Group by (Display…): by check by default, and session-only like the closed lens. The
+      # expanded groups are kept per grouping and by key (code or host), so a live reload or a
+      # turn round the groupings keeps them open.
+      @grouping = ProbeGrouping::Check
+      @expanded = Hash(ProbeGrouping, Set(String)).new { |h, k| h[k] = Set(String).new }
       @counts = StaticArray(Int32, 5).new(0) # severity tallies (Info..Critical) over @all
       @tech = [] of String
       @mode = Probe::Mode::Passive
@@ -221,14 +222,19 @@ module Gori::Tui
     end
 
     private def recount(base : Array(Store::ProbeIssueRow)) : Nil
-      @counts = StaticArray(Int32, 5).new(0)
-      base.each do |i|
+      @counts = severity_counts(base)
+    end
+
+    private def severity_counts(rows : Array(Store::ProbeIssueRow)) : StaticArray(Int32, 5)
+      counts = StaticArray(Int32, 5).new(0)
+      rows.each do |i|
         v = i.severity.value
         # Enum.new doesn't validate, so a probe_issues row from a foreign/newer/corrupt DB can
         # carry a severity outside 0..4; guard the fixed-size tally so an out-of-range value
         # can't raise IndexError and crash the TUI render.
-        @counts[v] += 1 if v >= 0 && v < @counts.size
+        counts[v] += 1 if v >= 0 && v < counts.size
       end
+      counts
     end
 
     # The default lens shows only OPEN issues; triaged (dismissed/confirmed/resolved) rows
@@ -244,7 +250,7 @@ module Gori::Tui
       @pre_scope_empty = base.empty?
       base = base.select { |i| @scope.try(&.host_in_scope?(i.host)) == true } if scope_active?
       recount(base)
-      @findings = filter.apply(base)
+      @findings = ProbeRow.order(filter.apply(base), @grouping)
       rebuild_rows(prev)
     end
 
@@ -252,8 +258,9 @@ module Gori::Tui
     # (not index) so a data_version reload under live capture doesn't move the highlight to a
     # different issue when the list order/count shifts.
     private def rebuild_rows(prev : ProbeRow?) : Nil
-      @issues = ProbeRow.build(@findings, @grouped, @expanded)
-      @selected = prev.try { |r| row_index(r) } || @selected.clamp(0, {@issues.size - 1, 0}.max)
+      offset = member_offset
+      @issues = ProbeRow.build(@findings, @grouping, @expanded[@grouping])
+      @selected = prev.try { |r| row_index(r, offset) } || @selected.clamp(0, {@issues.size - 1, 0}.max)
       # Keep the viewport valid when the list shrinks (dismiss/filter) or grows while
       # scrolled — otherwise a live reload can leave @scroll past the last row and look
       # like "nothing changed" until the next full enter.
@@ -261,20 +268,28 @@ module Gori::Tui
     end
 
     # Where `row` sits in the rebuilt list: the same finding by id, else (grouped only) the
-    # first row of its code — the group it folded into, the group again, or the one host a
-    # group thinned to. The flat list keeps its old answer: by id, or clamp.
-    private def row_index(row : ProbeRow) : Int32?
-      unless row.group? && @grouped # a group toggled flat lands on its first host
+    # first row of its group — the group it folded into, the group again, or the one host a
+    # check thinned to. The flat list keeps its old answer: by id, or clamp.
+    private def row_index(row : ProbeRow, offset : Int32 = 0) : Int32?
+      unless row.group? && !@grouping.off? # a group toggled flat lands on its first member
         idx = @issues.index { |r| !r.group? && r.issue.id == row.issue.id }
         return idx if idx
       end
-      return unless @grouped
-      # A host gone from an expanded group (dismissed, deleted): stay on the row that took its
-      # place when that is still one of the group's hosts, as the flat list keeps the index, so
-      # `c c c` walks the hosts instead of landing on the group's dismiss-all.
-      cur = @issues[@selected]?
-      return @selected if row.child? && cur && cur.child? && cur.code == row.code
-      @issues.index { |r| r.code == row.code }
+      return unless key = @grouping.key(row.issue)
+      return unless head = @issues.index { |r| @grouping.key(r.issue) == key }
+      return head unless row.child? && @issues[head].group? && expanded?(key)
+      # A finding gone from an expanded group (dismissed, deleted): stay on the member that took
+      # its place, or the last one, so `c c c` walks the members instead of landing on the
+      # group's dismiss-all. Counted from the group's row, not the list's top: a site that lost
+      # its worst finding ranks lower and moves.
+      head + offset.clamp(1, @issues[head].members.try(&.size) || 1)
+    end
+
+    # How far below its group's row the cursor is; 0 on any row that is not a member.
+    private def member_offset : Int32
+      return 0 unless @issues[@selected]?.try(&.child?)
+      head = @issues.rindex(offset: @selected, &.group?)
+      head ? @selected - head : 0
     end
 
     private def scope_active? : Bool
@@ -292,40 +307,42 @@ module Gori::Tui
       @show_closed
     end
 
-    getter? grouped : Bool
+    getter grouping : ProbeGrouping
 
-    # Display… → Group by check. Off is the flat list exactly as it was: one row per finding.
-    def toggle_grouped : Bool
-      @grouped = !@grouped
+    # Display… → Group by. Off is one row per finding, in the store's triage order.
+    def grouping=(by : ProbeGrouping) : ProbeGrouping
+      @grouping = by
+      @preview_scroll = 0
       apply_filter
-      @grouped
+      by
     end
 
-    # ↵/→/l on a group row: show its hosts. Already shown: nothing moves — a second click on the
-    # row must not walk the cursor off the row under the pointer; ↓ reaches the hosts.
+    # ↵/→/l on a group row: show its members. Already shown: nothing moves — a second click on
+    # the row must not walk the cursor off the row under the pointer; ↓ reaches the members.
     # False on any other row, which opens as it always did.
     def expand_selected : Bool
       row = @issues[@selected]?
-      return false unless row && row.group?
-      if @expanded.add?(row.code)
+      return false unless row && row.group? && (key = @grouping.key(row.issue))
+      if @expanded[@grouping].add?(key)
         rebuild_rows(row)
         @preview_scroll = 0
       end
       true
     end
 
-    # ←/h on a group row or one of its hosts: fold the group and land on it.
+    # ←/h on a group row or one of its members: fold the group and land on it.
     def collapse_selected : Bool
       row = @issues[@selected]?
-      return false unless row && (row.group? || row.child?)
-      @expanded.delete(row.code)
+      return false unless row && (row.group? || row.child?) && (key = @grouping.key(row.issue))
+      @expanded[@grouping].delete(key)
       rebuild_rows(row)
       @preview_scroll = 0
       true
     end
 
-    def expanded?(code : String) : Bool
-      @expanded.includes?(code)
+    # Whether the group under `key` (a check code, or a host when grouped by site) is open.
+    def expanded?(key : String) : Bool
+      @expanded[@grouping].includes?(key)
     end
 
     # Re-fetch the open detail (its status/affected may have changed) and its sample flow, and
@@ -390,9 +407,23 @@ module Gori::Tui
       @detail.nil? && @issues[@selected]?.try(&.group?) == true
     end
 
-    # The check code an action targets: the open detail's, else the cursor row's, group or not.
+    # The check code an action targets: the open detail's, else the cursor row's, a check group
+    # included. nil on a SITE row, whose findings are different checks: its first member's code
+    # would dismiss one the operator never picked, on every other site too.
     def target_code : String?
+      return if site_selected?
       (@detail || @issues[@selected]?.try(&.issue)).try(&.code)
+    end
+
+    # The host an action targets, a site row included. nil on a check group, which is several.
+    def target_host : String?
+      return if group_selected? && !site_selected?
+      (@detail || @issues[@selected]?.try(&.issue)).try(&.host)
+    end
+
+    # The list cursor is on a site's row.
+    def site_selected? : Bool
+      @grouping.site? && group_selected?
     end
 
     def selected_index : Int32
@@ -951,6 +982,7 @@ module Gori::Tui
     # A group row's preview: the check once, then each host it fired on with its count.
     private def group_preview_lines(row : ProbeRow) : Array({Color, String})
       members = row.members || return [] of {Color, String}
+      return site_preview_lines(row, members) if @grouping.site?
       issue = row.issue
       lines = [] of {Color, String}
       lines << {Theme.text_bright, "#{severity_badge(row.severity)}  #{issue.title}"}
@@ -959,6 +991,24 @@ module Gori::Tui
       lines << {Theme.muted, rem} unless rem.empty?
       lines << {Theme.accent, "HOSTS (#{members.size}) · → expands"}
       members.first(8).each { |m| lines << {Theme.text, "#{m.host}  ×#{m.affected_count}"} }
+      more = members.size - 8
+      lines << {Theme.muted, "… +#{more} more"} if more > 0
+      lines
+    end
+
+    # A site row's preview: its tallies and detected technologies, then its worst findings.
+    private def site_preview_lines(row : ProbeRow, members : Array(Store::ProbeIssueRow)) : Array({Color, String})
+      host = row.issue.host
+      lines = [] of {Color, String}
+      lines << {Theme.text_bright, "#{severity_badge(row.severity)}  #{ProbeRow.site_label(host)}"}
+      tallies = tally_parts(severity_counts(members)).map(&.[0]).join(' ')
+      lines << {Theme.muted, "#{Gori.plural(members.size, "finding")}  ·  #{tallies}"}
+      tech = Probe.tech_summary(@tech_rows.compact_map { |(code, h, ev)| {code, ev} if h.compare(host, case_insensitive: true) == 0 })
+      lines << {Theme.green, "tech  #{tech.join(' ')}"} unless tech.empty?
+      lines << {Theme.accent, "FINDINGS (#{members.size}) · → expands"}
+      members.first(8).each do |m|
+        lines << {Theme.text, "#{severity_badge(m.severity).ljust(4)}  #{m.title}  ×#{m.affected_count}"}
+      end
       more = members.size - 8
       lines << {Theme.muted, "… +#{more} more"} if more > 0
       lines
@@ -991,8 +1041,9 @@ module Gori::Tui
       lines
     end
 
-    # A finding row, a GROUP row (`▸`/`▾`, its host count where the host goes, the summed
-    # `×N`, no status: its hosts may differ), or a group's host row (indented `· host`).
+    # A finding row, a GROUP row (`▸`/`▾`; a check's host count and summed `×N`, or a site's
+    # tallies and finding count), or a member row (indented `· host` under a check, `· title`
+    # under a site). A column the group row already says is left blank on its members.
     private def draw_row(screen : Screen, rect : Rect, row : ProbeRow,
                          y : Int32, selected : Bool, focused : Bool) : Nil
       issue = row.issue
@@ -1002,19 +1053,23 @@ module Gori::Tui
         screen.cell(rect.x, y, '▎', Theme.accent, bg)
       end
       screen.text(rect.x + 1, y, severity_badge(row.severity), severity_color(row.severity), bg, Attribute::Bold)
-      screen.text(rect.x + 7, y, cat_tag(issue.category), Theme.muted, bg, width: 6) unless row.child?
-      rx = draw_row_cluster(screen, rect, row, y, bg)
+      one_category = @grouping.site? ? !row.group? : !row.child?
+      screen.text(rect.x + 7, y, cat_tag(issue.category), Theme.muted, bg, width: 6) if one_category
       title_x = rect.x + 14
+      title = row_title(row)
+      rx = draw_row_cluster(screen, rect, row, y, bg, title_x + Screen.display_width(title))
       tw = {rx - title_x, 0}.max
-      title = if row.group?
-                "#{expanded?(row.code) ? '▾' : '▸'} #{issue.title}"
-              else
-                row.child? ? "  · #{issue.host}" : issue.title
-              end
       screen.text(title_x, y, title, selected ? Theme.text_bright : Theme.text, bg, width: tw)
     end
 
-    # The right-to-left cluster: status · host · ×N(affected). Returns where the title must stop.
+    private def row_title(row : ProbeRow) : String
+      issue = row.issue
+      name = @grouping.site? ? ProbeRow.site_label(issue.host) : issue.title
+      return "#{(key = @grouping.key(issue)) && expanded?(key) ? '▾' : '▸'} #{name}" if row.group?
+      return issue.title unless row.child?
+      "  · #{@grouping.site? ? issue.title : issue.host}"
+    end
+
     # The status a row draws: its own, or the one a group's hosts all share — a mixed group
     # draws none (expand it to see).
     private def row_status(row : ProbeRow) : Store::Status?
@@ -1023,7 +1078,9 @@ module Gori::Tui
       statuses.first if statuses.size == 1
     end
 
-    private def draw_row_cluster(screen : Screen, rect : Rect, row : ProbeRow, y : Int32, bg : Color) : Int32
+    # The right-to-left cluster: status · host · ×N(affected), or a site's counts. Returns where
+    # the title must stop; `title_end` is where it would stop by itself.
+    private def draw_row_cluster(screen : Screen, rect : Rect, row : ProbeRow, y : Int32, bg : Color, title_end : Int32) : Int32
       issue = row.issue
       rx = rect.right - 1
       # The "open" tag is redundant in the default open-only lens (every visible row is
@@ -1034,6 +1091,9 @@ module Gori::Tui
         st = status_tag(status)
         screen.text(rx - st.size, y, st, status_color(status), bg)
         rx -= st.size + 1
+      end
+      if @grouping.site? && (members = row.members)
+        return draw_site_counts(screen, members, rx, y, bg, title_end)
       end
       host = row.members.try { |m| "#{m.size} hosts" } || (row.child? ? "" : issue.host)
       if !host.empty?
@@ -1051,6 +1111,25 @@ module Gori::Tui
         rx = cx - 1
       end
       rx
+    end
+
+    # A site row's `H:1 M:4  5 findings`, right-aligned at `rx`. The host is the row's name, so
+    # it is never cut for them: the total goes first (the tallies add up to it), then both. The
+    # total is padded to `NN findings` so the tallies of every site end in one column.
+    private def draw_site_counts(screen : Screen, members : Array(Store::ProbeIssueRow), rx : Int32,
+                                 y : Int32, bg : Color, title_end : Int32) : Int32
+      parts = tally_parts(severity_counts(members))
+      tallies_w = parts.sum { |(s, _)| s.size + 1 } - 1
+      room = rx - title_end - 1
+      return rx if parts.empty? || tallies_w > room
+      total = Gori.plural(members.size, "finding").rjust(11)
+      if tallies_w + total.size + 2 <= room
+        screen.text(rx - total.size, y, total, Theme.muted, bg)
+        rx -= total.size + 2
+      end
+      x = left = rx - tallies_w
+      parts.each { |(s, color)| x = screen.text(x, y, s, color, bg) + 1 }
+      left - 1
     end
 
     # The first token in the bar that is shaped like a field this backend does not have.
@@ -1120,11 +1199,11 @@ module Gori::Tui
 
     # The severity tallies, as `{label, colour}` in draw order. Shared by the draw and by the
     # geometry `tech` is clipped against, so the two cannot drift.
-    private def tally_parts : Array({String, Color})
+    private def tally_parts(counts : StaticArray(Int32, 5) = @counts) : Array({String, Color})
       labels = {4 => "C", 3 => "H", 2 => "M", 1 => "L", 0 => "I"}
       parts = [] of {String, Color}
       labels.each do |val, lab|
-        n = @counts[val]
+        n = counts[val]
         parts << {"#{lab}:#{n}", severity_color(Store::Severity.new(val))} if n > 0
       end
       parts

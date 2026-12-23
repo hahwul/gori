@@ -56,12 +56,12 @@ module Gori::Tui
       @probe.detail_open? ? Verb::Scope::ProbeDetail : Verb::Scope::Probe
     end
 
-    # Display…'s rows (#1295): whether dismissed and promoted issues are listed too, and
-    # whether a check seen on several hosts folds into one row.
+    # Display…'s rows (#1295): whether dismissed and promoted issues are listed too, and what
+    # the list folds on (`check` / `site`, or off).
     def menu_state(verb_id : String) : String?
       case verb_id
       when "probe.toggle-closed" then SpaceMenu.on_off(@probe.show_closed?)
-      when "probe.toggle-group"  then SpaceMenu.on_off(@probe.grouped?)
+      when "probe.toggle-group"  then @probe.grouping.label
       end
     end
 
@@ -576,22 +576,22 @@ module Gori::Tui
       @probe.open_detail(@host.session.store)
     end
 
-    # ←/h on a group row or one of its hosts: fold the group.
+    # ←/h on a group row or one of its members: fold the group.
     def probe_collapse : Nil
       @probe.collapse_selected
     end
 
-    # Display… → Group by check.
+    # Display… → Group by: check → site → off.
     def probe_toggle_group : Nil
-      on = @probe.toggle_grouped
-      @host.status(on ? "grouping findings by check" : "one row per finding")
+      by = (@probe.grouping = @probe.grouping.next)
+      @host.status(by.off? ? "one row per finding" : "grouping findings by #{by.label}")
     end
 
-    # A single-finding action on a GROUP row would have to pick one of its hosts at random, so
+    # A single-finding action on a GROUP row would have to pick one of its members at random, so
     # it refuses with the way forward instead. True when it refused.
     def refuse_group? : Bool
       return false if rules_tab? || !@probe.group_selected?
-      @host.status("expand the group and pick a host")
+      @host.status(@probe.site_selected? ? "expand the site and pick a finding" : "expand the group and pick a host")
       true
     end
 
@@ -648,7 +648,7 @@ module Gori::Tui
 
     # `c`: toggle dismiss (open ↔ false-positive) on the open/selected issue.
     def probe_dismiss : Nil
-      # A group row is every host of one check: dismissing it is "dismiss all with this code".
+      # A group row is every finding under it: dismiss (or re-open) the ones it shows.
       return probe_dismiss_group if @probe.group_selected?
       return unless @probe.target_issue
       was_st = @probe.toggle_dismiss(@host.session.store)
@@ -690,27 +690,33 @@ module Gori::Tui
     # group from the cursor at answer time then dismissed every open issue sharing the OTHER
     # issue's code — and the toast took its count from the re-resolved issue and its code from
     # the prompt, so one sentence reported two different groups.
-    # `c` on a group row: the hosts the row stands for, and nothing else. `dismiss_open_by_code`
-    # ignores the `/` query and the closed lens, so it muted hosts the row did not show and
-    # could never re-open a dismissed group. The ids are captured before the confirm, for the
-    # reason `probe_dismiss_code` gives below. Any open member → dismiss the open ones; none
-    # open (show-closed) → re-open them all.
+    # `c` on a group row: the findings the row stands for, and nothing else.
+    # `dismiss_open_by_code` and `dismiss_open_by_host` ignore the `/` query and the closed
+    # lens, so they muted findings the row did not show and could never re-open a dismissed
+    # group. The ids are captured before the confirm, for the reason `probe_dismiss_code` gives
+    # below. Any open member → dismiss the open ones; none open (show-closed) → re-open the
+    # dismissed ones. A promoted finding beside them stays promoted: re-opened, it could be
+    # promoted into a second Issue. A group with nothing dismissed re-opens whole, as a single
+    # row's `c` does.
     private def probe_dismiss_group : Nil
-      return unless (members = @probe.selected_row.try(&.members)) && (code = members.first?.try(&.code))
+      return unless (members = @probe.selected_row.try(&.members)) && (first = members.first?)
       open = members.select(&.status.open?)
       reopen = open.empty?
-      ids = (reopen ? members : open).map(&.id)
+      dismissed = members.select(&.status.false_positive?)
+      ids = (reopen ? (dismissed.empty? ? members : dismissed) : open).map(&.id)
       verb = reopen ? "re-open" : "dismiss"
-      @host.confirm("DISMISS GROUP", "#{verb.capitalize} #{Gori.plural(ids.size, "finding")} of “#{code}”?",
+      of = @probe.site_selected? ? "on #{ProbeRow.site_label(first.host)}" : "of “#{first.code}”"
+      @host.confirm("DISMISS GROUP", "#{verb.capitalize} #{Gori.plural(ids.size, "finding")} #{of}?",
         confirm_label: verb, danger: false) do
         landed = reopen ? Store::Status::Open : Store::Status::FalsePositive
         n = ids.count { |id| @host.session.store.update_probe_issue_status(id, landed) }
         @probe.reload(@host.session.store)
-        @host.status("#{reopen ? "re-opened" : "dismissed"} #{Gori.plural(n, "finding")} of “#{code}”")
+        @host.status("#{reopen ? "re-opened" : "dismissed"} #{Gori.plural(n, "finding")} #{of}")
       end
     end
 
     def probe_dismiss_code : Nil
+      return if @probe.site_selected? && refuse_group? # a site's findings share no code
       return unless code = @probe.target_code
       @host.confirm("DISMISS GROUP", "Dismiss all open “#{code}” findings?", confirm_label: "dismiss", danger: false) do
         n = ProbeController.dismiss_open_by_code(@host.session.store, @host.session.scope, code)
@@ -720,13 +726,13 @@ module Gori::Tui
     end
 
     def probe_dismiss_host : Nil
-      return if refuse_group?
-      return unless i = @probe.target_issue
-      host = i.host
-      @host.confirm("DISMISS GROUP", "Dismiss all open findings on #{host}?", confirm_label: "dismiss", danger: false) do
+      # A site row names its host; a check's row is several of them.
+      return if !@probe.site_selected? && refuse_group?
+      return unless host = @probe.target_host
+      @host.confirm("DISMISS GROUP", "Dismiss all open findings on #{ProbeRow.site_label(host)}?", confirm_label: "dismiss", danger: false) do
         n = ProbeController.dismiss_open_by_host(@host.session.store, host)
         @probe.reload(@host.session.store)
-        @host.status("dismissed #{Gori.plural(n, "finding")} on #{host}")
+        @host.status("dismissed #{Gori.plural(n, "finding")} on #{ProbeRow.site_label(host)}")
       end
     end
 
@@ -1058,7 +1064,7 @@ module Gori::Tui
       return probe_detail_copy if probe_detail_readable?
       return unless probe_issue_selected?
       if members = @probe.selected_row.try(&.members)
-        # A group: one report line per host, the shape a single row's head line has.
+        # A group: one report line per finding, the shape a single row's head line has.
         return copy_text(members.join('\n') { |m| "[#{m.severity}] #{m.title} · #{m.host}" }, "finding group")
       end
       # The list row carries only the URL COUNT; the copy wants the URLs, read fresh by id.

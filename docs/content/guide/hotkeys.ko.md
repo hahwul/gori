@@ -465,7 +465,7 @@ History에서 이 동작들은 예전에 `c` `z` `m` `q` `u` `d` `⇧B`였습니
 | `m` · `v` · `G` | Fuzzer: 매치만 · 분포 · 응답 모양별 묶기 | `t` | TLS 지문 |
 | `t` · `z` | Comparer: 요청/응답 · 변경 없는 구간 접기 | `o` · `b` | WebSocket 라이브 세션 · Engine.IO 하트비트 |
 | `a` | 모두 보기: Probe의 닫힌 탐지 결과, Params 탭의 표준 헤더, DOM 탭의 출처 없는 쓰기 | | |
-| `C` | Probe: 체크별로 묶기(기본 켜짐) | | |
+| `C` | Probe: 체크별(기본), 사이트별로 묶기 또는 끄기 | | |
 | `S` | History 상세: 요청과 응답 나란히(기본 켜짐, 저장됨) | | |
 | `r` | 응답의 [반사된 값](/ko/guide/proxy/#reflected-values) 표시. History 상세와 Repeater 공통(저장됨) | | |
 

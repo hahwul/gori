@@ -41,7 +41,7 @@ describe "Probe live list refresh (generation poll)" do
 
       dirty.should be_true
       resized.should be_true
-      view.@issues.any?(&.code.==("reflected_param")).should be_true
+      view.@issues.any?(&.issue.code.==("reflected_param")).should be_true
 
       # --- paint: list must contain the title ---
       backend = MemoryBackend.new(100, 30)
@@ -107,7 +107,7 @@ describe "Probe live list refresh (generation poll)" do
 
       view = Gori::Tui::ProbeView.new
       view.reload(store)
-      view.@issues.any?(&.code.==("reflected_param")).should be_false
+      view.@issues.any?(&.issue.code.==("reflected_param")).should be_false
     ensure
       store.close
       File.delete?(path)

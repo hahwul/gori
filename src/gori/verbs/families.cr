@@ -56,9 +56,9 @@ module Gori
       {:compare_pane, 't'},
       {:fold_unchanged, 'z'},
       {:show_all, 'a'},
-      {:group_by_check, 'C'}, # Probe: one row per check seen on several hosts
-      {:split_detail, 'S'},   # History detail: request beside response
-      {:reflected, 'r'},      # a response's own request values, marked
+      {:group_by, 'C'},     # Probe: one row per check, per site, or per finding
+      {:split_detail, 'S'}, # History detail: request beside response
+      {:reflected, 'r'},    # a response's own request values, marked
     ], sticky: true)
 
     # "Protocol…" (`P`) holds the per-request transport settings of the Repeater and the
