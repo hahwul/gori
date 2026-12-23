@@ -7327,3 +7327,18 @@ capture's own tokens stay literal and only the caller's expand.
 
 `url` stays refused. It can name another origin, and the capture's cookies would
 go there. `repeater_id` stays refused too: a session has `update_repeater`.
+
+### 2026-12-23 — A diff of one-line JSON is laid out first, by whitespace only
+
+A line diff of two minified bodies showed the whole body removed and added, so
+the one changed field had to be found by eye. `Repeater::MessageDiff` re-indents
+both bodies when both are JSON and at least one is on a single line. It uses
+`RawJson.reindent` and never a parse and pretty-print: duplicate keys, key order,
+number and escape spelling are what the comparison is for (P7).
+
+The layout may not hide anything. A pair that differs only in whitespace goes
+back to its raw lines. So does one whose changed part passes the line cap where
+the raw lines fit. Every surface says which happened (`json_layout`), and
+`--raw-lines` / `raw_lines` turns it off. Redaction runs before the re-indent, on
+the body its rules were written for, and the count and the verdict still come
+from the captured bytes.
