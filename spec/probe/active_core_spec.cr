@@ -657,13 +657,13 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # Nothing floods a single flow with probes. The exceptions are the OFF-BY-DEFAULT, opt-in
       # rules, which run only when the operator explicitly enables them: request_smuggling (an h1
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
-      # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
+      # Expect-obf] + 1 Expect control + the differential's 2 controls and 4 members = 19) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
       # Five default rules reach past 8 only when a probe already looks like a hit: backslash_powered
       # repeats a leg per param, sqli_boolean_based and nosql_operator_injection repeat the pairs
       # (each after three controls, and the time-based rules repeat theirs),
       # path_normalization_bypass and forbidden_method_bypass add their controls.
-      cap = {"request_smuggling" => 17, "backslash_powered" => 14, "sqli_boolean_based" => 29,
+      cap = {"request_smuggling" => 19, "backslash_powered" => 14, "sqli_boolean_based" => 29,
              "nosql_operator_injection" => 17, "path_normalization_bypass" => 13, "forbidden_method_bypass" => 9,
              "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
@@ -696,8 +696,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["path_normalization_bypass"].should eq(6..13)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
-    # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
-    by_id["request_smuggling"].should eq(6..17)
+    # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + the differential's 2 controls and 4 members = 19).
+    by_id["request_smuggling"].should eq(6..19)
     by_id["reflected_param"].should eq(1..1)
     # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
     # `null` once per host, in cors_null_active.
