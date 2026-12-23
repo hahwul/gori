@@ -91,7 +91,7 @@ gori mcp --read-only
 
 ### Settings에서 기능 고르기 {#features-from-preferences}
 
-**Settings → AI → MCP features**는 능력이 아니라 워크벤치 탭 단위로 카탈로그를 줄입니다. 탭마다 체크박스가 하나씩 있고(Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, Authorize, Issues, Evidence, Notes), 기본은 모두 켜져 있습니다. 탭의 체크를 끄면 그 탭의 도구가 읽기·쓰기 구분 없이 `tools/list`에서 빠지고, 그래도 호출하면 `TOOL_DISABLED`로 거부됩니다. 핸드셰이크 instructions가 어떤 탭이 꺼졌는지 알려줍니다. 코어 도구는 어느 탭에도 속하지 않고 항상 제공됩니다. History와 flow 읽기, QL, 저장한 뷰, 프로젝트, scope, env, host override, 세션 슬롯, 워드리스트, GraphQL·gRPC 스키마 도구, `list_jobs` / `get_job` / `stop_job`, 링크, 운영자 채널이 그렇습니다.
+**Settings → AI → MCP features**는 능력이 아니라 워크벤치 탭 단위로 카탈로그를 줄입니다. 탭마다 체크박스가 하나씩 있고(Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, DOM, Authorize, Issues, Evidence, Notes), 기본은 모두 켜져 있습니다. 탭의 체크를 끄면 그 탭의 도구가 읽기·쓰기 구분 없이 `tools/list`에서 빠지고, 그래도 호출하면 `TOOL_DISABLED`로 거부됩니다. 핸드셰이크 instructions가 어떤 탭이 꺼졌는지 알려줍니다. 코어 도구는 어느 탭에도 속하지 않고 항상 제공됩니다. History와 flow 읽기, QL, 저장한 뷰, 프로젝트, scope, env, host override, 세션 슬롯, 워드리스트, GraphQL·gRPC 스키마 도구, `list_jobs` / `get_job` / `stop_job`, 링크, 운영자 채널이 그렇습니다.
 
 도구는 `--tools`, `--read-only`, MCP permissions, MCP features가 모두 허용할 때만 제공되므로, 기능 스위치가 다른 관문이 막은 도구를 켜는 일은 없습니다. 권한 스위치처럼 `gori mcp` 프로세스가 시작할 때 읽습니다. 그 시점에 설정 파일을 읽지 못하면 모든 탭이 꺼지고 코어 도구만 제공됩니다.
 
@@ -101,8 +101,8 @@ gori mcp --read-only
 
 | 시작 방법 | 도구 | `tools/list` | 토큰 | 용도 |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 205 | ~216 KB | ~55k | 전부 (직접 실행할 때의 기본값) |
-| `--read-only` | 66 | ~67 KB | ~17k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
+| `gori mcp` | 206 | ~218 KB | ~56k | 전부 (직접 실행할 때의 기본값) |
+| `--read-only` | 67 | ~69 KB | ~18k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
 | `--tools=@recon` | 40 | ~53 KB | ~13k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
 | `--tools=@recon --read-only` | 29 | ~39 KB | ~10k | `--read-only`가 끄는 도구를 뺀 `@recon` |
@@ -309,6 +309,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `list_issues` / `get_issue` | 분류한 이슈를 읽습니다. 제목에 “poster”가 들어간 열린 이슈를 찾으려면 `list_issues`에 `{"query":"title:poster status:open"}`을 전달하세요. `title:` 없이 검색하면 제목과 호스트를 모두 검색합니다. `list_issues{format:"markdown"\|"sarif"}`는 조회한 페이지를 CLI와 같은 보고서 내보내기로 렌더링합니다. 기본값은 JSON입니다. `get_issue{format:"nuclei"}`는 이슈 하나를 Nuclei 템플릿으로 돌려주며, 상태 코드만 보거나 값을 가렸으면 `notes`가 알려 줍니다(`include_sensitive`면 인증 헤더 값과 마스킹 프로필이 가릴 본문 값을 그대로 두고, retest 초안의 `$ENV`·바인딩 토큰도 값으로 채움). 64 KiB를 넘는 템플릿은 `QUOTA_EXCEEDED`로 거부하므로 `gori run issues show <id> --format nuclei`로 쓰세요 |
 | `probe_scan` | 캡처된 플로우와 Repeater 탭 재스캔. `active:true`가 아니면 패시브(요청 0건)이고, 액티브는 쓰기 권한이 필요하며 스코프 게이트를 거침. `persist:true`면 찾은 결과를 라이브 스캐너와 같은 방식으로 합쳐 `probe_issues`가 읽는 판정 목록에도 기록(`--read-only`에서는 거절). 액티브 스캔은 `coverage`로 실행하지 않은 체크, 요청의 일부만 다룬 체크, 응답을 받지 못한 프로브를 알려 줌 |
 | `probe_issues` | Probe 탭에 저장된 발견 항목을 트리아지 상태로 조회(기본은 open만) |
+| `list_dom_events` | 운영자가 [DOM 훅](/ko/guide/scanning/#dom)을 켠 동안 페이지가 DOM 싱크에 쓴 값. `kind:"listener"`는 `message` 리스너를, `id`는 이벤트 하나의 호출 스택과 관련 플로우를 돌려줍니다. 훅은 gori에서만 켤 수 있고, 켜는 도구는 없습니다 |
 | `list_probe_rules` | 모든 스캔 규칙(패시브, 액티브, 커스텀)과 활성화 여부, 프로젝트의 스캔 모드 |
 | `list_scope` | 현재 스코프 include/exclude 규칙 |
 | `list_links` | 이슈나 노트에서 플로우, Repeater 세션, 잡으로 이어지는 증거 포인터 |

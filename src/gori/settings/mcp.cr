@@ -275,6 +275,8 @@ module Gori::Settings
       "History colour rules and custom colours"),
     McpFeature.new("probe", "Probe",
       "passive/active scanner, findings and custom scan rules"),
+    McpFeature.new("dom", "DOM",
+      "what hooked pages wrote to DOM sinks"),
     McpFeature.new("authorize", "Authorize",
       "multi-identity access-control replay and cache deception"),
     McpFeature.new("issues", "Issues",
@@ -289,7 +291,7 @@ module Gori::Settings
   # only when its value IS a literal. spec/mcp/tool_features_spec.cr holds the two in step.
   MCP_FEATURE_KEYS = %w[
     target intercept repeater fuzzer miner oast sequencer decoder jwt cookie comparer
-    rewriter colormarker probe authorize issues evidence notes
+    rewriter colormarker probe dom authorize issues evidence notes
   ]
 
   # Every feature is exposed by default, matching what `gori mcp` served before these switches

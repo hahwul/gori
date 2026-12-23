@@ -78,11 +78,11 @@ module Gori
     # Events of one kind, last seen first. `sourced` leaves out the sink writes whose value
     # matched nothing the page received.
     def dom_events(kind : Dom::Kind, *, sourced : Bool = false, host : String? = nil,
-                   limit : Int32 = DOM_EVENTS_CAP) : Array(DomEvent)
+                   limit : Int32 = DOM_EVENTS_CAP, offset : Int32 = 0) : Array(DomEvent)
       where, args = dom_events_where(kind, sourced, host)
       rows = [] of DomEvent
-      @db.query("SELECT #{DOM_EVENT_COLUMNS} FROM dom_events WHERE #{where} ORDER BY last_at DESC, id DESC LIMIT ?",
-        args: args + [limit.as(DB::Any)]) do |rs|
+      @db.query("SELECT #{DOM_EVENT_COLUMNS} FROM dom_events WHERE #{where} ORDER BY last_at DESC, id DESC LIMIT ? OFFSET ?",
+        args: args + [limit.as(DB::Any), offset.as(DB::Any)]) do |rs|
         rs.each { rows << read_dom_event(rs) }
       end
       rows
