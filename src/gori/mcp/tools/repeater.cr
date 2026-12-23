@@ -742,6 +742,11 @@ module Gori
           return with_event(busy("repeater NOT updated (store busy or unwritable); it is unchanged"), repeater_feed(id, target))
         end
 
+        # What the session SENDS changed, so a slot that replays it on its own stops doing so.
+        # Here, before the writes below: each of them can refuse and return.
+        rewired = ws_msgs || target != existing.target || sni != existing.sni || request != String.new(existing.request)
+        disarmed = rewired ? disarm_slots_refreshing(id) : [] of String
+
         # These three are checked, but NOT with :466's wording: by the time they run the
         # request-side update has already COMMITTED, so "it is unchanged" would be a lie. Each
         # is its own writer batch, so the first rollback also means the ones after it were
@@ -774,9 +779,6 @@ module Gori
         end
 
         summary = repeater_summary(request)
-        # What the session SENDS changed, so a slot that replays it on its own stops doing so.
-        rewired = ws_msgs || target != existing.target || sni != existing.sni || request != String.new(existing.request)
-        disarmed = rewired ? disarm_slots_refreshing(id) : [] of String
 
         with_event(Result.new(JSON.build { |j|
           j.object do
