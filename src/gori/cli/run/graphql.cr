@@ -131,16 +131,17 @@ module Gori
         end
         status = result.response.try(&.status)
         if e = result.error
-          abort "#{prefix}: #{CLI::Output.term_line(e)}"
+          network_abort("#{prefix}: #{CLI::Output.term_line(e)}", e)
         end
         if result.incomplete?
           abort "#{prefix}: the endpoint's response was cut short (closed early or past the read cap, " \
-                "status #{status || "?"}), so the schema is incomplete"
+                "status #{status || "?"}), so the schema is incomplete", "failed", "INTROSPECTION_FAILED"
         end
         parsed = Graphql::Schema.parse(result.head, result.body)
         if parsed.is_a?(String)
           abort "#{prefix}: the endpoint did not return a schema (status #{status || "?"}): " \
-                "#{CLI::Output.term_line(parsed)}#{legacy || !Graphql::Schema.rejected?(parsed) ? "" : " — an older server may take --legacy"}"
+                "#{CLI::Output.term_line(parsed)}#{legacy || !Graphql::Schema.rejected?(parsed) ? "" : " — an older server may take --legacy"}",
+            "failed", "INTROSPECTION_FAILED"
         end
         {parsed, status}
       end

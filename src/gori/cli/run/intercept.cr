@@ -280,7 +280,8 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, long_running: true) do |store|
           bridge = store.intercept_bridge_state
-          abort "gori run intercept get: no capturing gori instance is publishing intercept state" unless bridge
+          not_found_abort("gori run intercept get", "no capturing gori instance is publishing intercept state",
+            format, store) unless bridge
           row = store.intercept_held_item(bridge, item_id)
           not_found_abort("gori run intercept get", "held item #{item_id} is not currently held " \
                                                     "(already forwarded/dropped, or never held)", format, store) unless row
@@ -613,7 +614,7 @@ module Gori
         payload = (file.try { |f| read_input_file(f, "#{cmd}: --file") } || data || "").to_slice
         project = resolve_read_project(proj.name, proj.db)
         status, detail = with_store(project, long_running: true) do |store|
-          flow = store.get_flow(flow_id) || abort "#{cmd}: flow #{flow_id} not found"
+          flow = store.get_flow(flow_id) || not_found_abort(cmd, "flow #{flow_id} not found")
           if refusal = Proxy::WS::Live.flow_refusal(String.new(flow.request_head))
             abort "#{cmd}: #{refusal}"
           end
@@ -623,7 +624,10 @@ module Gori
           outbound.close
           outcome = store.send_ws_inject(flow_id, direction, opcode, payload)
           next {outcome.status, outcome.detail} if outcome.is_a?(Store::InterceptAck)
-          abort "#{cmd}: #{intercept_inject_refusal(outcome)}"
+          reason = intercept_inject_refusal(outcome)
+          # Not retryable once it was handed over: the write may still land, and a retry injects twice.
+          abort_closing(store, "#{cmd}: #{reason}", "failed", "NOT_CONFIRMED") if outcome.not_confirmed?
+          busy_abort(cmd, reason, store)
         end
         emit_intercept_ack(status, detail, format)
       end

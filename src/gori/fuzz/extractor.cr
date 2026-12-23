@@ -123,5 +123,10 @@ module Gori::Fuzz
       return nil unless value
       value.size > DisplayColumns::CELL_MAX ? "#{value[0, DisplayColumns::CELL_MAX]}…" : value
     end
+
+    # Whether `cap` cut this value.
+    def self.cut?(value : String) : Bool
+      value.size > DisplayColumns::CELL_MAX
+    end
   end
 end

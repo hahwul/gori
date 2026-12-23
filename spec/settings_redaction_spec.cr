@@ -2,7 +2,7 @@ require "./spec_helper"
 require "file_utils"
 
 # The `redaction` section of settings.json (#1035): what a hand-edited file can and cannot do
-# to it, what an untouched install writes, and the one-time salt mint.
+# to it, what an untouched install writes, and the key file behind the placeholder tags.
 #
 # Driven through a REAL file under a per-example GORI_HOME, the way the rest of
 # spec/settings_spec.cr is: `load` and `save` are where the tolerance and the 3-way merge live,
@@ -23,6 +23,15 @@ private def with_settings_home(json : String? = nil, &)
     Gori::Settings.redaction_active = ""
     Gori::Settings.redaction_default = false
   end
+end
+
+# `Redact.salt` is process-wide, so an example that makes a key starts with none and leaves none.
+private def with_no_key(&)
+  before = Gori::Redact.salt
+  Gori::Redact.salt = ""
+  yield
+ensure
+  Gori::Redact.salt = before if before
 end
 
 describe "Settings redaction section" do
@@ -67,13 +76,9 @@ describe "Settings redaction section" do
 
   it "writes no redaction section for an untouched install" do
     with_settings_home do
-      before = Gori::Redact.salt
-      begin
-        Gori::Redact.salt = "" # a salt another example minted would legitimately keep it alive
+      with_no_key do
         Gori::Settings.save.should be_true
         JSON.parse(File.read(Gori::Settings.path))["redaction"]?.should be_nil
-      ensure
-        Gori::Redact.salt = before
       end
     end
   end
@@ -93,42 +98,88 @@ describe "Settings redaction section" do
   end
 
   describe "the placeholder salt" do
-    it "is minted once, persisted, and read back on the next load" do
+    it "is made once, in a file of its own, and read back by the next process" do
       with_settings_home do
-        before = Gori::Redact.salt
-        begin
-          Gori::Redact.salt = ""
+        with_no_key do
           Gori::Settings.arm_redaction.should be_true
-          minted = Gori::Redact.salt
-          minted.should_not be_empty
-          JSON.parse(File.read(Gori::Settings.path))["redaction"]["salt"].as_s.should eq minted
-          # A second arm does not re-mint: the tags in yesterday's export have to keep meaning
+          made = Gori::Redact.salt
+          made.should match(/\A[0-9a-f]{64}\z/)
+          File.read(Gori::Paths.redaction_key_file).should eq(made)
+          {% unless flag?(:win32) %}
+            File.info(Gori::Paths.redaction_key_file).permissions.value.should eq(0o600)
+          {% end %}
+          # A second arm does not make another: the tags in yesterday's export have to keep meaning
           # the same thing as the ones in today's.
           Gori::Settings.arm_redaction
-          Gori::Redact.salt.should eq minted
+          Gori::Redact.salt.should eq made
           Gori::Redact.salt = ""
-          Gori::Settings.load
-          Gori::Redact.salt.should eq minted
-        ensure
-          Gori::Redact.salt = before
+          Gori::Settings.arm_redaction.should be_true
+          Gori::Redact.salt.should eq made
+        end
+      end
+    end
+
+    # `app.cr` starts the first-run wizard when there is no settings.json, and saving one that does
+    # not parse replaces it with the defaults.
+    it "never makes or rewrites settings.json, whatever is in it" do
+      {nil, "", "{\n  \"network\": {\"bind_port\": 9191},\n}\n", %({"theme": "dark"})}.each do |content|
+        with_settings_home(content) do
+          with_no_key do
+            Gori::Settings.arm_header_tags
+            Gori::Redact.salt.should_not be_empty
+            (File.read(Gori::Settings.path) if File.exists?(Gori::Settings.path)).should eq(content)
+          end
+        end
+      end
+    end
+
+    it "stays out of a settings.json this process saves later" do
+      with_settings_home do
+        with_no_key do
+          Gori::Settings.arm_redaction.should be_true
+          Gori::Settings.redaction_active = "p"
+          Gori::Settings.save.should be_true
+          JSON.parse(File.read(Gori::Settings.path))["redaction"].as_h.keys.should eq(["active"])
+        end
+      end
+    end
+
+    it "is the one settings.json holds, in an install that has one there" do
+      with_settings_home(%({"redaction":{"salt":"old-salt"}})) do
+        Gori::Settings.arm_redaction.should be_true
+        Gori::Redact.salt.should eq("old-salt")
+        File.exists?(Gori::Paths.redaction_key_file).should be_false
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(Gori::Settings.path))["redaction"]["salt"].as_s.should eq("old-salt")
+      end
+    end
+
+    it "is dropped by a read that could not save it, so no tag looks like it will match later" do
+      with_settings_home do
+        with_no_key do
+          Dir.mkdir(Gori::Paths.redaction_key_file) # neither a file to read nor one to replace
+          Gori::Settings.arm_header_tags
+          Gori::Redact.salt.should be_empty
+          Gori::Settings.arm_redaction.should be_false
+          Gori::Redact.salt.should_not be_empty # an asked-for redaction still runs, and says so
         end
       end
     end
 
     it "survives a factory reset, so artifacts already written keep correlating" do
+      with_settings_home(%({"redaction":{"salt":"old-salt","active":"gone"}})) do
+        Gori::Settings.reset_to_factory
+        Gori::Settings.redaction_active.should eq ""
+        Gori::Settings.save
+        JSON.parse(File.read(Gori::Settings.path))["redaction"]["salt"].as_s.should eq "old-salt"
+      end
       with_settings_home do
-        before = Gori::Redact.salt
-        begin
-          Gori::Redact.salt = ""
+        with_no_key do
           Gori::Settings.arm_redaction
-          minted = Gori::Redact.salt
-          Gori::Settings.redaction_active = "gone"
+          made = Gori::Redact.salt
           Gori::Settings.reset_to_factory
-          Gori::Settings.redaction_active.should eq ""
           Gori::Settings.save
-          JSON.parse(File.read(Gori::Settings.path))["redaction"]["salt"].as_s.should eq minted
-        ensure
-          Gori::Redact.salt = before
+          File.read(Gori::Paths.redaction_key_file).should eq made
         end
       end
     end

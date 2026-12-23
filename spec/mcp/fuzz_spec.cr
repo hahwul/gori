@@ -459,6 +459,33 @@ describe "MCP fuzz tools" do
     end
   end
 
+  # `max_head_bytes` is the caller's, so a tag of what it kept would be a tag of a prefix they chose.
+  it "gives no tag to a credential max_head_bytes cut" do
+    with_store do |store|
+      Gori::Redact.salt = "spec-salt"
+      run_id = store.insert_fuzz_run(nil, "http://cut.test", "sniper", 1_i64)
+      request = "GET / HTTP/1.1\r\nAuthorization: Bearer secret-token\r\n\r\n"
+      head = "HTTP/1.1 200 OK\r\nSet-Cookie: sid=secret-token\r\n\r\n"
+      row = Gori::Store::FuzzResultWrite.new(0_i64, %(["p"]), 0, 200, 0_i64,
+        0, 0, 1_i64, nil, true, false, nil, request.to_slice,
+        head.to_slice, Bytes.empty, wire: request.to_slice)
+      store.insert_fuzz_results(run_id, [row]).should be_true
+      store.finish_fuzz_run(run_id, 1_i64, 1_i64, 0_i64, "done").should be_true
+      tools = Gori::MCP::Tools.new(store, allow_actions: false, verify_upstream: false)
+      read = ->(cap : Int32) do
+        got = call_json(tools, "get_fuzz_run", {run_id: run_id, result_index: 0, include_content: true, max_head_bytes: cap}.to_json)["result"]
+        {got["request"]["head"].as_s, got["wire"]["head"].as_s, got["response_head"].as_s}
+      end
+      cut = read.call(42)
+      cut[0].should eq("GET / HTTP/1.1\r\nAuthorization: [REDACTED]")
+      cut[1].should eq(cut[0])
+      cut[2].should eq("HTTP/1.1 200 OK\r\nSet-Cookie: [REDACTED]")
+      whole = read.call(4096)
+      whole[0].should contain("Authorization: #{Gori::Redact.mask("Bearer secret-token")}\r\n")
+      whole[2].should contain("Set-Cookie: sid=#{Gori::Redact.mask("secret-token")}\r\n")
+    end
+  end
+
   it "redacts a sensitive first line in malformed saved heads" do
     with_store do |store|
       run_id = store.insert_fuzz_run(nil, "http://malformed.test", "sniper", 1_i64)

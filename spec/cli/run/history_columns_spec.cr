@@ -130,7 +130,7 @@ describe "gori run history --format json — sensitive History columns" do
     src.should contain("DisplayColumns.sensitive?(c)")
     src.should contain("include_sensitive : Bool,")
     src.should contain("matcher : Redact::Matcher?) : {Array({String, String}), Bool}?")
-    src.should contain("prepared.row_values(store, row.id, matcher)")
+    src.should contain("prepared.row_values(store, row.id, matcher, mask: !include_sensitive)")
     sites = src.lines.select(&.includes?("row_columns(store, r, prepared"))
     sites.size.should eq(2)
     sites.each { |l| l.should match(/row_columns\(store, r, prepared, (include_sensitive, matcher|include_sensitive: true, matcher: matcher)\)/) }

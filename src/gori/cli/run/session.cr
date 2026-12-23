@@ -27,9 +27,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_session_list(args)
           else
-            STDERR.puts "gori run session: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run session [list] | show <name> | add | from-flow <id> | from-request <id> | edit <name> | rm|delete <name> | baseline <name> | refresh <name>"
-            exit 1
+            usage_abort "gori run session: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run session [list] | show <name> | add | from-flow <id> | from-request <id> | edit <name> | rm|delete <name> | baseline <name> | refresh <name>"
           end
         end
       end
@@ -154,7 +153,7 @@ module Gori
         return unless ids
         ids.each do |id|
           next if store.get_repeater(id)
-          abort "#{cmd}: no Repeater session ##{id} in this project (`gori run repeater list` shows them)"
+          not_found_abort(cmd, "no Repeater session ##{id} in this project (`gori run repeater list` shows them)")
         end
       end
 
@@ -378,8 +377,8 @@ module Gori
                   "Names are compared case-insensitively"
           end
           detail = store.get_flow(flow_id)
-          abort "gori run session from-flow: no flow ##{flow_id} in this project " \
-                "(`gori run history` lists them)" unless detail
+          not_found_abort("gori run session from-flow", "no flow ##{flow_id} in this project " \
+                                                        "(`gori run history` lists them)") unless detail
           drafted = Gori::SessionFromFlow.draft(detail)
           if refusal = drafted.as?(Gori::SessionFromFlow::Refusal)
             abort "gori run session from-flow: flow ##{flow_id} — #{refusal.message}"
@@ -457,8 +456,8 @@ module Gori
                   "Names are compared case-insensitively"
           end
           detail = store.get_flow(flow_id)
-          abort "gori run session from-request: no flow ##{flow_id} in this project " \
-                "(`gori run history` lists them)" unless detail
+          not_found_abort("gori run session from-request", "no flow ##{flow_id} in this project " \
+                                                           "(`gori run history` lists them)") unless detail
           drafted = Gori::SessionFromFlow.draft_request(detail, copy_headers)
           if refusal = drafted.as?(Gori::SessionFromFlow::Refusal)
             abort "gori run session from-request: flow ##{flow_id} — #{refusal.message}"
@@ -719,7 +718,7 @@ module Gori
           io << "  (as captured — no overlay)" if slot.passthrough?
           io << '\n'
           slot.set_headers.each do |(n, v)|
-            io << "  set     " << CLI::Output.term_safe(n) << ": " << (show_values ? CLI::Output.term_safe(v) : "[REDACTED]") << '\n'
+            io << "  set     " << CLI::Output.term_safe(n) << ": " << (show_values ? CLI::Output.term_safe(v) : Redact.mask(v)) << '\n'
           end
           slot.remove_headers.each { |n| io << "  remove  " << CLI::Output.term_safe(n) << '\n' }
           slot.rules.each { |n| io << "  rule    " << Env.spell(n, Env::Namespace::Bind) << '\n' }
@@ -749,7 +748,7 @@ module Gori
               slot.set_headers.each do |(n, v)|
                 j.object do
                   j.field "name", n
-                  j.field "value", show_values ? v : "[REDACTED]"
+                  j.field "value", show_values ? v : Redact.mask(v)
                 end
               end
             end

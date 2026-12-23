@@ -69,7 +69,7 @@ module Gori
         report = begin
           sitemap_params_report(store, opts, in_scope)
         rescue ex
-          abort "gori run sitemap params: query #{query.inspect} failed: #{ex.message}"
+          failed_abort("gori run sitemap params: query #{query.inspect} failed: #{ex.message}")
         ensure
           store.close
         end
@@ -117,7 +117,7 @@ module Gori
         end
         if err = fts_backlog_error(store, filter,
              "#{query.inspect} would leave #{lost} with nothing saying so. Nothing was printed;")
-          abort_closing(store, "gori run #{sub}: #{err}")
+          fts_backlog_abort(store, "gori run #{sub}: #{err}")
         end
         filter
       end

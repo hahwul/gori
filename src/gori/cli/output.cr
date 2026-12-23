@@ -215,7 +215,7 @@ module Gori
       # the same field, RFC 9110 §5.1) and folds into the same array; the FIRST spelling seen
       # is the key, so the object reads like the wire it came from.
       #
-      # Authorization/Cookie/Set-Cookie/API-key VALUES are `[REDACTED]` unless the caller
+      # Authorization/Cookie/Set-Cookie/API-key VALUES are masked (`Redact.mask`) unless the caller
       # passed `include_sensitive` (#1002): this block rides along on an INVENTORY row, so a
       # `gori run history --format json` run to answer "what did I capture?" was placing
       # session material in whatever log or agent transcript read the listing. Redacted per
@@ -227,7 +227,7 @@ module Gori
       # prints a secret. Redaction keys off the DOWNCASED name, not the emitted key, because
       # the fold emits the first spelling seen — `COOKIE:` has to redact too.
       #
-      # A repeated sensitive name stays an ARRAY of `[REDACTED]`, one per occurrence: the
+      # A repeated sensitive name stays an ARRAY of masks, one per occurrence: the
       # count is the shape of the message (a split `Cookie`), not the secret, and collapsing
       # it would make the redacted listing disagree with the unredacted one about what the
       # wire held. Returns whether anything was redacted, for the row's marker field.
@@ -282,9 +282,9 @@ module Gori
             sensitive = !include_sensitive && Redact.sensitive_header?(name)
             redacted ||= sensitive
             if values.size == 1
-              j.field name.scrub, sensitive ? "[REDACTED]" : values[0].scrub
+              j.field name.scrub, sensitive ? Redact.mask(values[0]) : values[0].scrub
             else
-              j.field(name.scrub) { j.array { values.each { |v| j.string(sensitive ? "[REDACTED]" : v.scrub) } } }
+              j.field(name.scrub) { j.array { values.each { |v| j.string(sensitive ? Redact.mask(v) : v.scrub) } } }
             end
           end
         end

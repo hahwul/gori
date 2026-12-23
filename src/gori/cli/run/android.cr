@@ -72,7 +72,7 @@ module Gori
       private def self.android_or_abort(&)
         yield
       rescue ex : Gori::Error
-        abort "gori run android: #{ex.message}"
+        failed_abort("gori run android: #{ex.message}")
       end
 
       private def self.android_undo(adb : String, picked : Android::Device, probe : Android::Probe,

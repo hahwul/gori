@@ -153,12 +153,12 @@ module Gori
           not_found_abort("gori run retest add", "no repeater session ##{rid} (ids from `gori run repeater list`)", store: store) unless store.get_repeater(rid)
           id, status = store.add_retest_step(iid, role, Store::LinkRefKind::Repeater, rid, parsed.to_s)
           case status
-          in .issue_gone? then abort "gori run retest add: issue ##{iid} was deleted before the step was written"
-          in .step_gone?  then abort "gori run retest add: the step disappeared before it could be written"
+          in .issue_gone? then not_found_abort("gori run retest add", "issue ##{iid} was deleted before the step was written")
+          in .step_gone?  then not_found_abort("gori run retest add", "the step disappeared before it could be written")
           in .busy?       then busy_abort("gori run retest add", "nothing added (project busy or unwritable)")
           in .ok?         then nil
           end
-          step = store.get_retest_step(id) || abort("gori run retest add: step ##{id} vanished before it could be read back")
+          step = store.get_retest_step(id) || not_found_abort("gori run retest add", "step ##{id} vanished before it could be read back")
           planned = Retest.plan(store, [step]).first
           if format == :json
             puts(JSON.build { |j| j.object { MCP::Serialize.retest_planned(j, planned) } })
@@ -197,12 +197,12 @@ module Gori
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           not_found_abort("gori run retest update", "no retest step with id #{id}", store: store) unless store.get_retest_step(id)
           case store.update_retest_step(id, role: role, assertion: stored_assertion)
-          in .issue_gone? then abort "gori run retest update: the issue was deleted before the edit landed"
-          in .step_gone?  then abort "gori run retest update: step ##{id} was deleted before the edit landed"
+          in .issue_gone? then not_found_abort("gori run retest update", "the issue was deleted before the edit landed")
+          in .step_gone?  then not_found_abort("gori run retest update", "step ##{id} was deleted before the edit landed")
           in .busy?       then busy_abort("gori run retest update", "NOT updated (project busy or unwritable)")
           in .ok?         then nil
           end
-          step = store.get_retest_step(id) || abort("gori run retest update: step ##{id} vanished before it could be read back")
+          step = store.get_retest_step(id) || not_found_abort("gori run retest update", "step ##{id} vanished before it could be read back")
           puts "Updated step ##{step.id} of issue ##{step.issue_id}: #{retest_step_line(Retest.plan(store, [step]).first)}"
         end
       end
@@ -226,7 +226,7 @@ module Gori
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           step = store.get_retest_step(id) || not_found_abort("gori run retest remove", "no retest step with id #{id}", format, store)
           case store.remove_retest_step(id)
-          in .issue_gone?, .step_gone? then abort "gori run retest remove: step ##{id} was already gone"
+          in .issue_gone?, .step_gone? then not_found_abort("gori run retest remove", "step ##{id} was already gone")
           in .busy?                    then busy_abort("gori run retest remove", "NOT removed (project busy or unwritable)")
           in .ok?                      then nil
           end
@@ -264,11 +264,11 @@ module Gori
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           not_found_abort("gori run retest move", "no retest step with id #{id}", store: store) unless store.get_retest_step(id)
           case store.move_retest_step(id, pos)
-          in .issue_gone?, .step_gone? then abort "gori run retest move: step ##{id} was deleted before the move landed"
+          in .issue_gone?, .step_gone? then not_found_abort("gori run retest move", "step ##{id} was deleted before the move landed")
           in .busy?                    then busy_abort("gori run retest move", "NOT moved (project busy or unwritable)")
           in .ok?                      then nil
           end
-          step = store.get_retest_step(id) || abort("gori run retest move: step ##{id} vanished before it could be read back")
+          step = store.get_retest_step(id) || not_found_abort("gori run retest move", "step ##{id} vanished before it could be read back")
           # ONE `plan` over the whole list — it takes the array, and is what every other
           # surface calls. Per-step it allocated a throwaway `[s]` and re-read the store N
           # times to print one listing.
@@ -299,7 +299,7 @@ module Gori
           n = store.count_retest_steps(iid)
           abort "gori run retest clear: issue ##{iid} has no retest steps" if n == 0
           unless yes
-            abort "gori run retest clear: this would delete #{Gori.plural(n, "step")} from issue ##{iid} — pass --yes to do it"
+            usage_abort("gori run retest clear: this would delete #{Gori.plural(n, "step")} from issue ##{iid} — pass --yes to do it", "CONFIRM_REQUIRED")
           end
           busy_abort("gori run retest clear", "NOT cleared (project busy or unwritable)") unless store.clear_retest_steps(iid)
           puts "Cleared #{n} retest step#{n == 1 ? "" : "s"} from issue ##{iid}."
@@ -360,12 +360,12 @@ module Gori
           not_found_abort("gori run retest run", "no issue with id #{iid}", store: store) unless store.get_issue(iid)
           planned = Retest.plan(store, iid)
           if planned.empty?
-            abort "gori run retest run: issue ##{iid} has no retest steps — add one with " \
-                  "`gori run retest add --issue=#{iid} --repeater=<id> --role=baseline`"
+            not_found_abort("gori run retest run", "issue ##{iid} has no retest steps — add one with " \
+                                                   "`gori run retest add --issue=#{iid} --repeater=<id> --role=baseline`", store: store)
           end
           if (note = Retest.confirm_note(planned)) && !yes
-            STDERR.puts "gori run retest run: #{CLI::Output.term_safe(note)}"
-            abort "gori run retest run: refusing without --yes"
+            usage_abort("gori run retest run: #{CLI::Output.term_safe(note)}\n" \
+                        "gori run retest run: refusing without --yes", "CONFIRM_REQUIRED", store)
           end
           # After `open_store` (which installs `Env.layer`) and before anything builds bytes:
           # `Repeater::Sender` reads the active slot at the send seam.

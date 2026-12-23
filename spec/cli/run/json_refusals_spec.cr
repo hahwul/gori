@@ -31,13 +31,6 @@ module JsonRefusals
 
   BUSY = /busy|unwritable|not writable|could not (be )?writ|failed to persist|failed to delete|did not commit|did not persist|nothing was saved/i
 
-  # Left on purpose, each with its reason. An entry that stops matching fails below, so a fix
-  # deletes its own line.
-  ALLOWED = {
-    {"project.cr", "could not write archive"},                      # the archive path, not the project
-    {"project_default.cr", "could not write \#{default_pin_path}"}, # the pin file
-  }
-
   # Each `abort`/`abort_closing` call, with the string continuation lines that follow it.
   def self.abort_calls(path : String) : Array(String)
     lines = File.read_lines(path)
@@ -67,21 +60,15 @@ end
 
 describe "gori run — a write that did not commit answers --json" do
   it "leaves no bare abort carrying a busy phrasing, in any command file" do
-    seen = Set({String, String}).new
     left = [] of String
     glob_files(JsonRefusals::ROOT, "*.cr").sort.each do |path|
       file = File.basename(path)
       JsonRefusals.abort_calls(path).each do |call|
-        next unless call =~ JsonRefusals::BUSY
-        if hit = JsonRefusals::ALLOWED.find { |(f, s)| f == file && call.includes?(s) }
-          seen << hit
-        else
-          left << "#{file}: #{call.strip}"
-        end
+        next if call.includes?("retryable: ") # coded by hand, with more to say than `busy_abort`
+        left << "#{file}: #{call.strip}" if call =~ JsonRefusals::BUSY
       end
     end
     left.should eq([] of String)
-    (JsonRefusals::ALLOWED.to_set - seen).should be_empty
   end
 
   it "builds repeater's write-failure aborts through busy_abort" do
@@ -269,8 +256,7 @@ describe "gori run --json — the refusals that printed nothing" do
   it "gives send's pre-send refusals the delivered:false object" do
     body = JsonRefusals.method("send.cr", "send_arg_abort")
     body.should contain(%(failure_json(reason, "invalid_argument", "INVALID_ARGUMENT", delivered: false)))
-    # The helper's own line is the only bare one left.
-    File.read(File.join(JsonRefusals::ROOT, "send.cr")).scan(%(abort "gori run send: )).size.should eq(1)
+    File.read(File.join(JsonRefusals::ROOT, "send.cr")).should_not contain(%(abort "gori run send: ))
   end
 
   it "routes unreadable request files and command usage through the JSON refusal helpers" do
@@ -289,7 +275,7 @@ describe "gori run --json — the refusals that printed nothing" do
       {"cmd_notes_create", "usage_abort(\"gori run notes create: pass the text"},
       {"cmd_notes_create", "usage_abort(\"gori run notes create: no note text"},
       {"note_update_position", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
-      {"cmd_notes_delete", %(usage_abort("gori run notes delete: \#{err}", store: store))},
+      {"cmd_notes_delete", %(usage_abort("gori run notes delete: \#{err}", "CONFIRM_REQUIRED", store))},
       {"note_created_output", "not_found_abort(\"gori run notes create\""},
     }.each do |method, call|
       JsonRefusals.method("notes.cr", method).should contain(call)
@@ -308,7 +294,7 @@ describe "local note and project argument errors" do
     JsonRefusals.method("notes.cr", "parse_note_id").should contain("|| usage_abort(")
     JsonRefusals.method("project.cr", "cmd_project_create").scan("usage_abort ").size.should eq(2)
     JsonRefusals.method("project.cr", "create_project_entry").should contain("usage_abort ")
-    JsonRefusals.method("project.cr", "project_create_failure").should contain("failure_json(")
+    JsonRefusals.method("project.cr", "project_create_failure").should contain(%("open_failed", "NO_PROJECT"))
   end
 end
 
@@ -332,5 +318,62 @@ describe "gori run argument refusals" do
       body.lines.reject(&.lstrip.starts_with?('#')).join("\n").should_not match(/(?<!\w)abort[ (]/), failure_message: name
     end
     JsonRefusals.method("decoder.cr", "parse_render_mode").should contain("usage_abort")
+  end
+end
+
+# Half of the refused `--json` calls still printed nothing: each bare `abort` had to remember the
+# object by itself. `Run.abort` now prints it for all of them.
+describe "gori run --json — every abort answers" do
+  it "gives the reason without the command it starts with" do
+    {
+      "gori run fuzz: no §…§ positions"                    => "no §…§ positions",
+      "gori run project scope add: invalid rule"           => "invalid rule",
+      "gori: --db needs a path"                            => "--db needs a path",
+      "gori run fuzz --message-frame: expected text"       => "gori run fuzz --message-frame: expected text",
+      "could not open the project: gori run is not a word" => "could not open the project: gori run is not a word",
+    }.each { |line, want| Gori::CLI::Run.refusal_reason(line).should eq(want) }
+  end
+
+  it "prints the object in one place, once, and never beside a report already printed" do
+    src = File.read(File.join(JsonRefusals::ROOT, "..", "run.cr"))
+    body = src[src.index!("def self.refuse(")..][0, 400]
+    # The line first: with nobody reading stdout, the write of the object can end the process.
+    body.index!("STDERR.puts message").should be < body.index!("puts object")
+    body.should contain("if object && !answered?")
+    src[src.index!("def self.puts(")..][0, 200].should contain("self.answered = true")
+    # Nothing else prints the object, and the top-level `abort`, which prints none, is not used.
+    (glob_files(JsonRefusals::ROOT, "*.cr") << File.join(JsonRefusals::ROOT, "..", "run.cr")).each do |path|
+      File.read(path).should_not match(/^ *(puts failure_json|::abort)/), failure_message: path
+    end
+  end
+
+  it "codes a backlog, a peer that did not answer and a missing row as MCP does" do
+    glob_files(JsonRefusals::ROOT, "*.cr").each do |path|
+      File.read(path).each_line.with_index do |line, i|
+        next unless line.includes?("if err = fts_backlog_error(")
+        File.read_lines(path)[i, 4].join.should contain("fts_backlog_abort("), failure_message: "#{path}:#{i + 1}"
+      end
+    end
+    JsonRefusals.method("history.cr", "fts_backlog_abort").should contain(%("FTS_BACKLOG", retryable: true))
+    JsonRefusals.method("issues.cr", "refuse_missing_issue_evidence").should contain("not_found_abort")
+    JsonRefusals.method("notes.cr", "cmd_notes_delete").should contain(%("CONFIRM_REQUIRED"))
+    JsonRefusals.method("capture.cr", "refuse_capture").should contain(%(retryable: kind == "busy"))
+  end
+
+  it "drops the command from every line of a reason that has two" do
+    Gori::CLI::Run.refusal_reason("gori run steps run: 3 requests.\ngori run steps run: refusing without --yes")
+      .should eq("3 requests.\nrefusing without --yes")
+  end
+
+  it "refuses an unknown subcommand through usage_abort, not a line on stderr alone" do
+    glob_files(JsonRefusals::ROOT, "*.cr").each do |path|
+      File.read(path).should_not match(/STDERR\.puts "gori run [^"]*unknown subcommand/), failure_message: path
+    end
+  end
+
+  it "codes a WebSocket session refusal by its cause" do
+    body = JsonRefusals.method("repeater.cr", "cmd_repeater_ws")
+    body.should contain(%(scope_abort("gori run repeater ws", err.lchop("gori run repeater ws: "), format) if code == "SCOPE_BLOCKED"))
+    body.should contain(%(code == "INTERNAL" ? failed_abort(err) : abort(err)))
   end
 end

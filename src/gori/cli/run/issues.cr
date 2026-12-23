@@ -153,7 +153,7 @@ module Gori
           begin
             write_issues_file(path, project, content.ends_with?('\n') ? content : "#{content}\n")
           rescue ex : IO::Error
-            abort "gori run issues: cannot write to #{path}: #{ex.message}"
+            failed_abort("gori run issues: cannot write to #{path}: #{ex.message}")
           end
           stderr.puts "exported #{Gori.plural(count, "issue")} → #{path}"
         else
@@ -382,9 +382,7 @@ module Gori
 
         project = resolve_read_project(proj.name, proj.db)
         with_store(project) do |store|
-          if err = issue_evidence_error(store, flow_id, repeater_id)
-            abort_closing(store, "gori run issues create: #{err}")
-          end
+          refuse_missing_issue_evidence(store, flow_id, repeater_id, "gori run issues create")
           masked_title = Env.mask_secrets(t)
           # No --host: the filing flow's, as the TUI form pre-fills it, so `host:` filters and the
           # report do not miss an issue filed with only --flow.
@@ -428,7 +426,7 @@ module Gori
           end
         end
         issue = store.get_issue(id) ||
-                abort_closing(store, "gori run issues create: issue ##{id} was created, but it was gone before it could be read back")
+                not_found_abort("gori run issues create", "issue ##{id} was created, but it was gone before it could be read back", store: store)
         Issues::Export.issue_json(issue, store)
       end
 
@@ -479,8 +477,10 @@ module Gori
       end
 
       # `--flow` then `--repeater`, the two evidence pointers both commands check before writing.
-      private def self.issue_evidence_error(store : Store, flow_id : Int64?, repeater_id : Int64?) : String?
-        issue_flow_error(store, flow_id) || issue_repeater_error(store, repeater_id)
+      private def self.refuse_missing_issue_evidence(store : Store, flow_id : Int64?, repeater_id : Int64?, prefix : String) : Nil
+        issue_flow_range_error(flow_id).try { |err| abort_closing(store, "#{prefix}: #{err}") }
+        err = issue_flow_error(store, flow_id) || issue_repeater_error(store, repeater_id)
+        not_found_abort(prefix, err, store: store) if err
       end
 
       # Link the issue to `--repeater`, through `Store#ensure_link` as MCP does; abort with
@@ -517,7 +517,7 @@ module Gori
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           refuse_missing_issues(store, ids, "gori run issues delete", "deleted", format)
           if err = issue_delete_confirmation_error(ids, yes)
-            abort_closing(store, "gori run issues delete: #{err}")
+            usage_abort("gori run issues delete: #{err}", "CONFIRM_REQUIRED", store: store)
           end
           busy_abort("gori run issues delete", "#{issue_noun(ids)} NOT deleted (store busy or unwritable)", store) unless store.delete_issues(ids)
           puts format == :json ? deleted_json(ids) : "#{issue_noun(ids).capitalize} deleted."
@@ -640,9 +640,7 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project) do |store|
           refuse_missing_issues(store, ids, "gori run issues update", "updated")
-          if err = issue_evidence_error(store, flow_id, repeater_id)
-            abort_closing(store, "gori run issues update: #{err}")
-          end
+          refuse_missing_issue_evidence(store, flow_id, repeater_id, "gori run issues update")
 
           fields = !(title.nil? && severity.nil? && notes.nil? && status.nil? && cvss.nil? && !clear_cvss &&
                      host.nil? && !clear_host && flow_id.nil? && !clear_flow)

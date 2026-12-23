@@ -765,6 +765,24 @@ describe "MCP repeater writes that carry gori's mask" do
     end
   end
 
+  it "refuses the tagged mask a read now shows" do
+    with_store do |store|
+      before = Gori::Redact.salt
+      Gori::Redact.salt = "spec-salt"
+      begin
+        tools = tools_for(store)
+        id = store.insert_repeater("https://h.test", EDIT_REQ.to_slice, false, true, nil, 0)
+        shown = mcp_ok_json(tools, "get_repeater_context", %({"id":#{id},"include_content":true}))["sessions"][0]["request"].as_s
+        shown.should match(/Cookie: \[REDACTED:[0-9a-f]{8}\]/)
+        r = tools.call("update_repeater", JSON.parse({"id" => id, "request" => shown.sub("/v1/me", "/v1/you")}.to_json))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        stored_request(store, id).should eq(EDIT_REQ)
+      ensure
+        Gori::Redact.salt = before
+      end
+    end
+  end
+
   it "leaves a mask the session already held out of an edit that does not touch it" do
     with_store do |store|
       tools = tools_for(store)

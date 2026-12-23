@@ -7762,3 +7762,26 @@ and the History detail. One engine (`src/gori/reflections.cr`) answers for the T
 
 Left out: path segments (short and everywhere, so mostly noise), values whose case the server
 changed, and the hex, diff, whitespace and transcript views, which draw other lines.
+
+### 2026-12-24 — A masked header says which value it hides
+
+Every credential header read `[REDACTED]`, so an agent comparing two users' requests, or
+looking for the login that set a cookie, could not tell one value from another without
+`include_sensitive`, which is the exposure the mask exists to avoid. `Redact.mask` now writes
+the tag body redaction already used (`[REDACTED:<8 hex>]`, an HMAC under the install's key)
+wherever a header's value is masked. Env values, provider tokens, proxy passwords and the
+samples of a parameter listing keep the plain mask, since each stands beside the name that
+identifies it.
+
+A tag is a claim that two values are equal, so a value gori does not hold whole gets none: one
+cut by a reply cap or kept short by a Fuzzer extract, and one that is not valid UTF-8. A cap
+the caller chooses would also let them read a tag for each prefix. A History column cell is
+masked before it is cut.
+
+The key is needed the first time a mask is printed, and that is a read. It lives in
+`redaction.key`, not in `settings.json`. Saving settings from a read replaced a file with a
+typo in it by the factory defaults, brought back a section another process had removed, and
+wrote the secret into a `--config` a team shares. `redaction.salt` in an install that has one
+still wins, so its old tags keep their meaning, and it stays where it is. When the key cannot
+be written the mask carries no tag, because a tag from a key that dies with the process would
+say "different" about equal values in the next one.

@@ -66,7 +66,7 @@ module Gori
           begin
             ShellEnv.build(target.authority, target.ca_cert_path, keep_no_proxy: keep_no_proxy, client_tag: client_tag)
           rescue ex : ShellEnv::Error
-            abort "gori run shell: #{ex.message}"
+            failed_abort("gori run shell: #{ex.message}")
           end
 
         if print && format == :json

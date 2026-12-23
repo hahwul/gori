@@ -166,14 +166,65 @@ module Gori
       # OptionParser reaches the last format option.
       class_property? json_stdout : Bool = false
 
+      # Whether the command has printed an answer on stdout (`puts` below), so a refusal after it
+      # adds nothing: a second document behind a preview would make both unparseable.
+      class_property? answered : Bool = false
+
       TARGET_FLAGS = {"--project", "--db"}
 
       def self.dispatch(args : Array(String)) : Nil
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
+        self.answered = false
         args = hoist_target_flags(args)
         args = local_help_args(args)
         dispatch_subcommand(args)
+      rescue ex : Gori::Error
+        # `CLI.run` prints the same line for every surface; here it answers `--json` too. Coded as
+        # MCP codes a raised one: it is about a value the caller gave, not a broken gori.
+        abort "gori: #{ex.message.presence || ex.class}"
+      end
+
+      # stdout is a command's answer. `abort` needs to know whether one is already out.
+      def self.puts(*objects) : Nil
+        self.answered = true
+        ::puts(*objects)
+      end
+
+      # A refusal: inside this module a bare `abort` is this method, so no command has to
+      # remember `--json`, under which stdout gets the failed-call object.
+      #
+      # The default code is MCP's for a bad argument, which most refusals are. A refusal a script
+      # would act on differently names its own: `not_found_abort`, `scope_abort`, `busy_abort`,
+      # `network_abort`, `failed_abort`, or `code: "CONFIRM_REQUIRED"` for one that `--yes` answers.
+      def self.abort(message : String, kind : String = "invalid_argument",
+                     code : String = "INVALID_ARGUMENT", retryable : Bool = false) : NoReturn
+        # argv and file names can contain arbitrary bytes. PCRE validates the entire
+        # string even when the prefix we strip is ASCII.
+        message = message.scrub
+        refuse message, (failure_json(refusal_reason(message), kind, code, retryable) if json_stdout?)
+      end
+
+      # Where every refusal ends: the line on STDERR, `object` on stdout unless an answer is
+      # already there, exit 1. In that order: with no reader on stdout (`| jq` and no jq, `>&-`)
+      # the write can end the process, and the reason has to be out by then.
+      def self.refuse(message : String, object : String?) : NoReturn
+        STDERR.puts message rescue nil # a closed STDERR must not cost stdout its object
+        if object && !answered?
+          begin
+            puts object
+            STDOUT.flush
+          rescue IO::Error
+          end
+        end
+        exit 1
+      end
+
+      # The sentence without the command each of its lines starts with: a script knows what it
+      # ran. A flag in front of the colon (`gori run fuzz --message-frame: …`) says what was
+      # wrong, so it stays.
+      def self.refusal_reason(message : String) : String
+        message.gsub(/^gori(?: run(?: [a-z][\w-]*)*)?: /m, "")
       end
 
       # Only rewrite exact help paths. Passing arbitrary words on to a write
@@ -287,11 +338,20 @@ module Gori
       # A usage refusal: the line on STDERR, and under `--json` the failed-call object on stdout
       # (`INVALID_ARGUMENT`, or `QUERY_SYNTAX` for a query, as MCP codes them).
       def self.usage_abort(message : String, code : String = "INVALID_ARGUMENT", store : Store? = nil) : NoReturn
-        # argv and file names can contain arbitrary bytes. PCRE validates the entire
-        # string even when the prefix we strip is ASCII.
-        message = message.scrub
-        puts failure_json(message.sub(/\Agori run[^:]*: /, ""), "invalid_argument", code) if json_stdout?
-        abort_closing(store, message)
+        abort_closing(store, message, code: code)
+      end
+
+      # A call that was fine and still did not work: a query SQLite refused, a file that could not
+      # be written. MCP codes these `INTERNAL`.
+      def self.failed_abort(message : String, store : Store? = nil) : NoReturn
+        abort_closing(store, message, kind: "failed", code: "INTERNAL")
+      end
+
+      # The peer did not answer, coded from `error` as a failed send is (`Repeater::SendError`).
+      def self.network_abort(message : String, error : String?, store : Store? = nil) : NoReturn
+        kind = Repeater::SendError.kind(error) || "other"
+        code = Repeater::SendError.code(kind)
+        abort_closing(store, message, kind, code, Repeater::SendError.retryable?(code, delivered: false))
       end
 
       # `--project`/`--db` anywhere among the leading words — before the subcommand
@@ -735,6 +795,11 @@ module Gori
         nil
       end
 
+      # `explicit_db_error` as the refusal, coded as a `--db` that names nothing is on a read.
+      private def self.refuse_unopenable_db(path : String, prefix : String) : Nil
+        explicit_db_error(path, prefix).try { |message| abort message, "not_found", "NOT_FOUND" }
+      end
+
       # --db wins → else --project resolved via ProjectRegistry#find (exact short id
       # → exact dir slug or display name → unique id-prefix, all case-insensitive)
       # → else the most-recently-active project. Aborts when nothing resolves, and when
@@ -774,8 +839,7 @@ module Gori
       # `switch_project`), `INVALID_ARGUMENT` for one that matches two, `NO_PROJECT` when there
       # is none to default to.
       private def self.project_abort(reason : String, kind : String, code : String) : NoReturn
-        puts failure_json(reason, kind, code) if json_stdout?
-        abort "gori run: #{reason}"
+        abort "gori run: #{reason}", kind, code
       end
 
       # Whether this process has already said which project it defaulted to.
@@ -834,7 +898,7 @@ module Gori
         if path = db_path
           # Catch the unopenable cases up front with a clean message — otherwise
           # SQLite raises a raw DB::ConnectionRefused backtrace deep in Session.open.
-          explicit_db_error(path, "gori run capture").try { |message| abort message }
+          refuse_unopenable_db(path, "gori run capture")
           return Project.new(File.basename(File.dirname(path)), path)
         end
         # create() rejects a name that slugifies to nothing (blank / punctuation-only)
@@ -862,7 +926,7 @@ module Gori
         rescue ex : Gori::Error
           abort "gori run capture: #{ex.message} (#{CLI::Output.term_safe(name).inspect})"
         rescue ex : File::Error
-          abort "gori run capture: could not create project #{CLI::Output.term_safe(name).inspect}: #{ex.message}"
+          failed_abort("gori run capture: could not create project #{CLI::Output.term_safe(name).inspect}: #{ex.message}")
         end
       end
 
@@ -1122,12 +1186,11 @@ module Gori
       rescue ex : DB::Error | SQLite3::Exception
         raise ex unless abort_on_failure
         message = open_failure_message(ex, project, read_only)
-        puts open_failure_json(ex, message.lchop("gori run: "), read_only) if json_stdout?
-        abort message
+        refuse message, (open_failure_json(ex, message.lchop("gori run: "), read_only) if json_stdout?)
       rescue ex : Gori::Error
-        # Not a database, or one a newer gori wrote: `CLI.run` prints the line, as it always did.
-        puts failure_json(ex.message.to_s, "open_failed", "NO_PROJECT") if abort_on_failure && json_stdout?
-        raise ex
+        raise ex unless abort_on_failure
+        # Not a database, or one a newer gori wrote.
+        abort "gori: #{ex.message.presence || ex.class}", "open_failed", "NO_PROJECT"
       end
 
       # Whether this process has already checked (and, if over, said) its project's retention cap.
@@ -1227,9 +1290,10 @@ module Gori
       # `abort` for a refusal raised while `store` is open. `abort` calls `exit`, which skips the
       # caller's `ensure store.close`, so the store is closed HERE — its writer fiber stopped and
       # its open-lock released — before the process goes. nil for a path that opened no project.
-      private def self.abort_closing(store : Store?, message : String) : NoReturn
+      private def self.abort_closing(store : Store?, message : String, kind : String = "invalid_argument",
+                                     code : String = "INVALID_ARGUMENT", retryable : Bool = false) : NoReturn
         store.try &.close
-        abort message
+        abort message, kind, code, retryable
       end
 
       # The refusal for an id (or name) a single-document reader could not find. Under `--format
@@ -1240,8 +1304,9 @@ module Gori
       # A caller with no `format` in reach leaves it to `json_stdout?`, which `format_flag` keeps.
       def self.not_found_abort(prefix : String, reason : String, format : Symbol = (json_stdout? ? :json : :text),
                                store : Store? = nil) : NoReturn
-        puts failure_json(reason, "not_found", "NOT_FOUND") if format.in?(:json, :jsonl)
-        abort_closing(store, "#{prefix}: #{reason}")
+        store.try &.close
+        json = format.in?(:json, :jsonl) || json_stdout?
+        refuse "#{prefix}: #{reason}", (failure_json(reason, "not_found", "NOT_FOUND") if json)
       end
 
       # The refusal for a write that would duplicate an existing row (a scope rule's triple, a
@@ -1250,8 +1315,9 @@ module Gori
       # `existing_id`, so a script that meant "make sure this exists" can go on with it.
       def self.duplicate_abort(prefix : String, reason : String, existing_id : Int64, format : Symbol,
                                store : Store? = nil) : NoReturn
-        puts failure_json(reason, "duplicate", "INVALID_ARGUMENT", existing_id: existing_id) if format.in?(:json, :jsonl)
-        abort_closing(store, "#{prefix}: #{reason}")
+        store.try &.close
+        json = format.in?(:json, :jsonl) || json_stdout?
+        refuse "#{prefix}: #{reason}", (failure_json(reason, "duplicate", "INVALID_ARGUMENT", existing_id: existing_id) if json)
       end
 
       # The refusal for a write that did not commit: a peer gori holds the project's writer slot,
@@ -1259,8 +1325,8 @@ module Gori
       # MCP codes both (`PROJECT_BUSY`, retryable — see `Tools#busy`). It reads `json_stdout?`
       # instead of taking a `format`, so the command that prints no JSON never prints this one.
       def self.busy_abort(prefix : String, reason : String, store : Store? = nil) : NoReturn
-        puts failure_json(reason, "busy", "PROJECT_BUSY", retryable: true) if json_stdout?
-        abort_closing(store, "#{prefix}: #{reason}")
+        store.try &.close
+        refuse "#{prefix}: #{reason}", (failure_json(reason, "busy", "PROJECT_BUSY", retryable: true) if json_stdout?)
       end
 
       # `open_store`'s refusal as the failed-call object. A peer's lock clears by itself, so it
@@ -1501,7 +1567,7 @@ module Gori
         scope = begin
           Gori::Scope.load(store)
         rescue ex
-          abort_closing(store, "gori run: could not load project scope (refusing to send unscoped): #{ex.message}")
+          failed_abort("gori run: could not load project scope (refusing to send unscoped): #{ex.message}", store)
         end
         # Every caller takes --allow-unscoped, so a refusal worded by the Outbound itself (gRPC
         # reflection, a retest step) names it as the remedy, as `guard_outbound` does.
@@ -1522,8 +1588,8 @@ module Gori
         return unless verdict.blocked?
         passes = send && outbound.send_passes_exclude?
         outbound.close
-        abort "#{cmd}: #{host} is out of the project scope — " \
-              "#{Gori::Outbound.remedy(verdict, "--allow-unscoped", waiver_passes_exclude: passes)}"
+        scope_abort(cmd, "#{host} is out of the project scope — " \
+                         "#{Gori::Outbound.remedy(verdict, "--allow-unscoped", waiver_passes_exclude: passes)}")
       end
 
       # ── the active session slot, headless ────────────────────────────────────────────
@@ -1568,8 +1634,8 @@ module Gori
         unless slots.activate(name)
           known = slots.names
           have = known.empty? ? "this project has no session slots saved" : "it has #{known.join(", ")}"
-          abort "#{cmd}: --slot: no session slot named #{name.inspect} — #{have}. " \
-                "List them with `gori run session list`"
+          not_found_abort(cmd, "--slot: no session slot named #{name.inspect} — #{have}. " \
+                               "List them with `gori run session list`")
         end
         @@active_slot = name
         # Said on STDERR, always: which identity a sweep went out as is the single fact that
@@ -1788,7 +1854,7 @@ module Gori
         detail, overrides = with_store(resolve_read_project(project_name, db_path), read_only: true) do |store|
           {store.get_flow(flow_id), Gori::HostOverrides.load(store)}
         end
-        abort "#{cmd}: --bind-from: no flow ##{flow_id}" unless detail
+        not_found_abort(cmd, "--bind-from: no flow ##{flow_id}") unless detail
         built = Repeater::FlowRequest.build(detail)
         scheme, host, port = Repeater::FlowRequest.parse_target(built.target)
         bindings = Env.layer.as?(Gori::Bindings)
@@ -1813,7 +1879,7 @@ module Gori
         # `bind_from_seed_block` for the exclude this closes.
         if err = bind_from_seed_block(outbound, gs, gh, gt, gp)
           outbound.close
-          abort "#{cmd}: --bind-from: #{err}"
+          scope_abort(cmd, "--bind-from: #{err}")
         end
         # `evidence: true` is not conditional here and cannot be: `built` is
         # `Repeater::FlowRequest.build(detail)`, which reads `request_head`/`request_body` and
@@ -1835,12 +1901,12 @@ module Gori
           evidence: true)
         result = sender.send(built.bytes)
         if err = result.error
-          abort "#{cmd}: --bind-from: replaying flow ##{flow_id} failed: #{CLI::Output.term_line(err)}"
+          network_abort("#{cmd}: --bind-from: replaying flow ##{flow_id} failed: #{CLI::Output.term_line(err)}", err)
         end
         bound = bindings.values.keys
         if bound.empty?
-          abort "#{cmd}: --bind-from: " \
-                "#{bind_from_nothing_bound(bindings, flow_id, result.response.try(&.status))}"
+          failed_abort("#{cmd}: --bind-from: " \
+                       "#{bind_from_nothing_bound(bindings, flow_id, result.response.try(&.status))}")
         end
         STDERR.puts "bind-from: flow ##{flow_id} replayed → bound #{Env.token_list(bound, ns: Env::Namespace::Bind)}"
         # The seed replay ran with the table still EMPTY — that is what it is for — so the
@@ -2819,7 +2885,7 @@ module Gori
         STDOUT.puts ""
         STDOUT.puts "--- trailers ---"
         trailers.each do |(name, value)|
-          value = "[REDACTED]" if !include_sensitive && Redact.sensitive_header?(name)
+          value = Redact.mask(value) if !include_sensitive && Redact.sensitive_header?(name)
           STDOUT.puts(CLI::Output.term_safe_multiline("#{name}: #{value}".scrub))
         end
       end

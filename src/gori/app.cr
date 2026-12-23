@@ -91,6 +91,16 @@ module Gori
     alias StopCause = Signal | CaptureStop
     record CaptureEnd, cause : StopCause?, output_stuck : Bool
 
+    # A capture that did not start: the whole STDERR text, and the error code of
+    # `gori run capture --format json`. Raised so the command answers it like its other refusals.
+    class CaptureRefused < Gori::Error
+      getter code : String
+
+      def initialize(message : String, @code : String, cause : Exception? = nil)
+        super(message, cause)
+      end
+    end
+
     # Signals the interactive TUI must not be killed by outright: the same set. HUP matters most
     # here, because only this path leaves a terminal's line discipline altered: an SSH drop
     # delivers HUP to a gori whose tmux/screen session OUTLIVES it, so the pane is handed back in
@@ -317,7 +327,11 @@ module Gori
         rescue ex : DB::Error | SQLite3::Exception
           # Mirror the read-side commands: a --db that isn't a SQLite database (or is
           # unreadable) gets a clean error, not a raw DB::ConnectionRefused backtrace.
-          abort "gori run capture: cannot open database #{project.db_path}: #{ex.message.presence || "not a valid SQLite database (or unreadable)"}"
+          raise CaptureRefused.new("gori run capture: cannot open database #{project.db_path}: " \
+                                   "#{ex.message.presence || "not a valid SQLite database (or unreadable)"}", "NO_PROJECT", ex)
+        rescue ex : Gori::Error
+          # Not a database, or one a newer gori wrote.
+          raise CaptureRefused.new("gori: #{ex.message}", "NO_PROJECT")
         end
       # The open-time token-grammar reconcile, on this surface's channel. `Log` rather than a bare
       # STDERR line so it lands in the same stream as the rest of a capture's diagnostics — and
@@ -328,13 +342,16 @@ module Gori
         Log.warn { App.over_retention_line(n, Settings.retention_flows) }
       end
       if err = session.bind_error
-        # `rescue nil`: with STDERR's reader gone the write raises, and `session.close` and the
-        # exit status behind it must still run.
-        STDERR.puts "gori: not capturing — #{err}" rescue nil
         # The lock is the project's, so --port cannot help that one.
-        STDERR.puts(session.capturing_lock_held? ? "  check --listen, or free the port (another program may hold it) or pass --port." : "  close that instance first.") rescue nil
+        fix, code = if session.capturing_lock_held?
+                      {"check --listen, or free the port (another program may hold it) or pass --port.", "INTERNAL"}
+                    elsif session.capture_lock_unavailable?
+                      {"check write permission on the project dir.", "INTERNAL"}
+                    else
+                      {"close that instance first.", "PROJECT_BUSY"}
+                    end
         session.close
-        exit 1
+        raise CaptureRefused.new("gori: not capturing — #{err}\n  #{fix}", code)
       end
       enable_dom_hooks(session) if dom_hooks
       # Before the ready file exists: a host that sends TERM the moment it appears must reach
@@ -353,10 +370,9 @@ module Gori
     # `--dom-hooks`: refused rather than ignored when no scope says whose pages to change.
     private def enable_dom_hooks(session : Session) : Nil
       return if session.dom.enable
-      STDERR.puts "gori: --dom-hooks needs a scope include rule, so gori knows whose pages to change" rescue nil
-      STDERR.puts "  add one with `gori run project scope add`." rescue nil
       session.close
-      exit 1
+      raise CaptureRefused.new("gori: --dom-hooks needs a scope include rule, so gori knows whose pages to change\n" \
+                               "  add one with `gori run project scope add`.", "INVALID_ARGUMENT")
     end
 
     # The capture once its listener is up: the ready file, the printer, the reload loop, the

@@ -362,7 +362,7 @@ module Gori
           scenario = steps_scenario!(store, id, cmd)
           plan = steps_plan!(store, scenario, only, cmd)
           unless yes
-            abort_closing(store, "#{cmd}: #{CLI::Output.term_safe(plan.confirm_note)}\n#{cmd}: refusing without --yes")
+            usage_abort("#{cmd}: #{CLI::Output.term_safe(plan.confirm_note)}\n#{cmd}: refusing without --yes", "CONFIRM_REQUIRED", store: store)
           end
           activate_slot(slot, cmd)
           backend = Gori::Steps::LiveBackend.new(store, project_outbound(project, allow_unscoped), plan,

@@ -530,7 +530,7 @@ module Gori
               slot.set_headers.each do |(n, v)|
                 j.object do
                   j.field "name", n
-                  j.field "value", include_sensitive ? v : "[REDACTED]"
+                  j.field "value", include_sensitive ? v : Redact.mask(v)
                 end
               end
             end

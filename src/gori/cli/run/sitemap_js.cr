@@ -50,7 +50,7 @@ module Gori
           sitemap_js_unpack(store, project, o) if unpacking
           sitemap_js_list(store, o)
         rescue ex
-          abort "gori run sitemap js: #{ex.message}"
+          failed_abort("gori run sitemap js: #{ex.message}")
         ensure
           store.close
         end

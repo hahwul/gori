@@ -3,8 +3,8 @@ require "random/secure"
 require "../redact"
 
 # REDACTION section (settings.json "redaction"): the named profiles safe evidence export
-# applies, which one is active, whether it applies without being asked, and the per-install
-# secret behind every placeholder tag (#1035). See settings.cr for the load/save/serialize
+# applies, which one is active, whether it applies without being asked, and how to find the
+# per-install secret behind every placeholder tag (#1035). See settings.cr for the load/save/serialize
 # orchestration, and `Gori::Redact` for what a profile means.
 #
 # Global here, per-project in the project DB (`Store::REDACTION_KEY` — see
@@ -33,35 +33,74 @@ module Gori::Settings
   # from then on `--no-redact` is the explicit path back to raw, exactly as asked.
   class_property? redaction_default : Bool = false
 
-  # The HMAC key behind every placeholder tag lives in `Redact.salt` and NOWHERE else — this
-  # section reads it on load, writes it on save, and mints it on first use. One variable rather
-  # than a persisted copy beside the engine's live one, because the two can only ever disagree
-  # in the direction that matters: a stale copy here would write the wrong key to disk, and the
-  # placeholders in every artifact after that would stop correlating with the ones before it.
+  # The HMAC key behind every placeholder tag lives in `Redact.salt` and nowhere else in memory.
+  # On disk it is `Paths.redaction_key_file`, made on first use, or `redaction.salt` here in an
+  # install that has one from before that file: that one wins, so its old tags keep their meaning.
   #
-  # It is a SECRET, kept in settings.json beside `env`'s token values on the same terms (the
-  # tree is 0700 and the file 0600). One consequence worth stating where the value is declared:
-  # `gori settings export --sections redaction` carries it, so a profile shared that way also
-  # shares the ability to re-derive every tag this install has ever written. Export the profiles
-  # alone (`gori run redact profiles --format json`) to hand somebody the RULES without the key.
+  # Not in settings.json, because a plain read of a credential header needs the key
+  # (`Redact.mask`), and saving that file from a read cost the operator more than a tag is worth:
+  # a file with a typo in it came back as factory defaults, hand formatting was lost, and a
+  # `--config` shared by a team received the secret.
+  #
+  # It is a SECRET, on the terms of `env`'s token values (the tree is 0700 and the file 0600), and
+  # `settings export` never carries it (`INSTALL_LOCAL_KEYS`).
 
-  # 32 bytes. The tag is 32 bits of an HMAC-SHA256 and the salt only has to be unguessable;
+  # 32 bytes. The tag is 32 bits of an HMAC-SHA256 and the key only has to be unguessable;
   # this is simply a comfortable margin over the digest's block-fill.
-  REDACTION_SALT_BYTES = 32
+  REDACTION_KEY_BYTES = 32
 
-  # Arm the redaction engine for this process: make sure a salt exists, minting and persisting
-  # one if not. Every surface about to sanitize calls this first.
+  # The salt settings.json held at load, "" for none. It keeps that one and is never given another.
+  @@redaction_salt_here = ""
+
+  # Arm the redaction engine for this process: make sure there is a key. Every surface about to
+  # sanitize calls this first.
   #
-  # Returns whether the salt is on DISK. `false` means this process minted one it could not
-  # write (a read-only config, a partial load `save` refuses — see `Settings.save`), so the
-  # placeholders it is about to produce are internally consistent and will NOT correlate with
-  # any other session's. That is a fact worth a line on STDERR, not a reason to refuse the
-  # export, so it is reported rather than raised. A salt already in memory reads as persisted:
-  # the only way one gets there is a load from disk or a save from here.
+  # Returns whether the key is on DISK. `false` means this process made one it could not write
+  # (a read-only home), so the placeholders it is about to produce are internally consistent and
+  # will NOT correlate with any other session's. That is a fact worth a line on STDERR, not a
+  # reason to refuse the export, so it is reported rather than raised. A key already in memory
+  # reads as persisted: the only way one gets there is from disk.
   def self.arm_redaction : Bool
     return true unless Redact.salt.empty?
-    Redact.salt = Random::Secure.hex(REDACTION_SALT_BYTES)
-    save
+    key = saved_redaction_key
+    Redact.salt = key || new_redaction_key
+    !key.nil?
+  end
+
+  # The key for `Redact.mask`, which a plain read reaches. Nobody asked for redaction there, so
+  # there is no notice to carry "these tags match no other session": a key that could not be saved
+  # is dropped, and the masks print without a tag.
+  def self.arm_header_tags : Nil
+    return unless Redact.salt.empty?
+    Redact.salt = "" unless arm_redaction
+  end
+
+  private def self.new_redaction_key : String
+    Random::Secure.hex(REDACTION_KEY_BYTES)
+  end
+
+  # The key file's content, made under a lock when there is none, so two processes that start
+  # together share one. nil when it can be neither read nor written; a file that is there and
+  # cannot be read is left alone.
+  private def self.saved_redaction_key : String?
+    path = Paths.redaction_key_file
+    read_redaction_key(path) || begin
+      Paths.ensure_dir(File.dirname(path), tighten: false)
+      File.open("#{path}.lock", "a", 0o600) do |lock|
+        next nil unless OpenLock.acquire_exclusive(lock)
+        read_redaction_key(path) || new_redaction_key.tap do |key|
+          DurableFile.write(path, key, perm: File::Permissions.new(0o600))
+        end
+      end
+    end
+  rescue IO::Error | Gori::Error
+    nil
+  end
+
+  private def self.read_redaction_key(path : String) : String?
+    File.read(path).strip.presence
+  rescue File::NotFoundError
+    nil
   end
 
   # Tolerant parse, like every other list section: a non-object node keeps the current values,
@@ -72,7 +111,9 @@ module Gori::Settings
     h = node.try(&.as_h?) || return
     h["active"]?.try(&.as_s?).try { |v| self.redaction_active = v.strip }
     self.redaction_default = load_bool(h, "default", redaction_default?)
-    h["salt"]?.try(&.as_s?).try(&.strip).try { |v| Redact.salt = v unless v.empty? }
+    if salt = h["salt"]?.try(&.as_s?).try(&.strip).presence
+      Redact.salt = @@redaction_salt_here = salt
+    end
     h["profiles"]?.try(&.as_a?).try { self.redaction_profiles = Redact::Profile.list_from_json(h["profiles"]) }
   end
 
@@ -89,17 +130,17 @@ module Gori::Settings
   end
 
   # Omitted entirely at the factory default, like the other optional sections, so an untouched
-  # install keeps a settings.json free of values nobody chose. A minted salt alone is enough to
-  # write the section: it is the one value in here gori chooses for itself, and losing it would
-  # cost the operator the correlation between yesterday's export and today's.
+  # install keeps a settings.json free of values nobody chose. A salt it already holds is enough
+  # to write the section: losing it would cost the operator the correlation between yesterday's
+  # export and today's.
   private def self.serialize_redaction(j : JSON::Builder) : Nil
-    return if redaction_profiles.empty? && redaction_active.empty? &&
-              !redaction_default? && Redact.salt.empty?
+    salt = Redact.salt == @@redaction_salt_here ? Redact.salt : ""
+    return if redaction_profiles.empty? && redaction_active.empty? && !redaction_default? && salt.empty?
     j.field "redaction" do
       j.object do
         j.field "active", redaction_active unless redaction_active.empty?
         j.field "default", true if redaction_default?
-        j.field "salt", Redact.salt unless Redact.salt.empty?
+        j.field "salt", salt unless salt.empty?
         unless redaction_profiles.empty?
           j.field "profiles" do
             j.array { redaction_profiles.each(&.build_json(j)) }

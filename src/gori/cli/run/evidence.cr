@@ -69,18 +69,18 @@ module Gori
           if snap.is_a?(String)
             # The drift gate names the flag this command passed it; every other refusal is
             # `snapshot_for`'s missing or unsendable ref, which MCP answers NOT_FOUND.
-            abort_closing(store, "gori run evidence freeze: #{snap}") if snap.includes?("--allow-drift")
+            usage_abort("gori run evidence freeze: #{snap}", "CONFIRM_REQUIRED", store: store) if snap.includes?("--allow-drift")
             not_found_abort("gori run evidence freeze", snap, format, store)
           end
           id, status = store.freeze_evidence(iid, snap, link: link)
           case status
-          in .issue_gone? then abort "gori run evidence freeze: issue ##{iid} was deleted before the copy was written"
+          in .issue_gone? then not_found_abort("gori run evidence freeze", "issue ##{iid} was deleted before the copy was written")
           in .quota?
-            abort "gori run evidence freeze: evidence quota reached (#{store.evidence_bytes} of #{Evidence::QUOTA_BYTES} bytes used) — delete a frozen copy first"
+            abort "gori run evidence freeze: evidence quota reached (#{store.evidence_bytes} of #{Evidence::QUOTA_BYTES} bytes used) — delete a frozen copy first", "quota", "QUOTA_EXCEEDED"
           in .busy?            then busy_abort("gori run evidence freeze", "nothing frozen (project busy or unwritable)")
           in .ok?, .duplicate? then nil
           end
-          meta = store.get_evidence_meta(id) || abort("gori run evidence freeze: frozen evidence ##{id} vanished before it could be read back")
+          meta = store.get_evidence_meta(id) || not_found_abort("gori run evidence freeze", "frozen evidence ##{id} vanished before it could be read back")
           dup = status.duplicate?
           if format == :json
             puts(JSON.build { |j| j.object { MCP::Serialize.evidence_meta(j, meta); j.field "linked", link; j.field("already_frozen", true) if dup } })
@@ -266,8 +266,8 @@ module Gori
           # Gated like every other destructive verb here (`issues delete`, `notes delete`, …),
           # and for the reason the help gives: a frozen copy is the one that cannot come back.
           unless yes
-            abort "gori run evidence delete: refusing to delete frozen evidence ##{id} without --yes; " \
-                  "its bytes cannot be recovered"
+            usage_abort("gori run evidence delete: refusing to delete frozen evidence ##{id} without --yes; " \
+                        "its bytes cannot be recovered", "CONFIRM_REQUIRED")
           end
           busy_abort("gori run evidence delete", "NOT deleted (project busy or unwritable) — the copy is unchanged") unless store.delete_evidence(id)
           linked = meta.issue_ids.empty? ? " (orphaned)" : " linked to #{meta.issue_ids.map { |iid| "issue ##{iid}" }.join(", ")}"

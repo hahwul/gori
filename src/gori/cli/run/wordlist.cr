@@ -38,6 +38,7 @@ module Gori
       private def self.wordlist_error(verb : String, ex : WordlistCatalog::Error, format : Symbol = :text) : NoReturn
         not_found_abort("gori run wordlist #{verb}", ex.message.to_s, format) if ex.reason.not_found?
         hint = ex.reason.exists? ? " (--overwrite replaces it)" : ""
+        failed_abort("gori run wordlist #{verb}: #{ex.message}") if ex.reason.io?
         abort "gori run wordlist #{verb}: #{ex.message}#{hint}"
       end
 
@@ -291,6 +292,11 @@ module Gori
           end
           return WordlistCatalog.save_io(name, STDIN, overwrite: overwrite)
         end
+        # Asked here because the catalog has one reason for a source it cannot read and a list it
+        # cannot write, and only the first is about the argument.
+        unless File::Info.readable?(src)
+          abort "gori run wordlist save: cannot read #{src}: #{File.exists?(src) ? "permission denied" : "no such file"}"
+        end
         WordlistCatalog.save_file(name, src, overwrite: overwrite)
       end
 
@@ -340,8 +346,8 @@ module Gori
                  raise WordlistCatalog::Error.new(WordlistCatalog::Error::Reason::NotFound,
                    "no wordlist named #{name.inspect} in #{Paths.wordlists_dir}", name)
           unless yes
-            abort "gori run wordlist delete: refusing to delete #{name.inspect} " \
-                  "(#{CLI::Output.human_size(info.bytes)}) without --yes"
+            usage_abort("gori run wordlist delete: refusing to delete #{name.inspect} " \
+                        "(#{CLI::Output.human_size(info.bytes)}) without --yes", "CONFIRM_REQUIRED")
           end
           WordlistCatalog.delete(name)
           puts format == :json ? deleted_json("name", name) : "deleted #{CLI::Output.term_safe(name)}"

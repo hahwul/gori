@@ -428,14 +428,22 @@ describe "gori run repeater ws (#1660)" do
 
           unresolved_id = insert_ws_repeater(store, refusing_origin.port,
             target: "http://$UNSET_WS_HOST:#{refusing_origin.port}")
-          ok, err = Gori::CLI::Run.open_and_run_ws_session(unresolved_id, project, allow_unscoped: true)
+          ok, err, code = Gori::CLI::Run.open_and_run_ws_session(unresolved_id, project, allow_unscoped: true)
           ok.should be_false
           err.not_nil!.should contain("UNSET_WS_HOST")
+          code.should eq("INVALID_ARGUMENT")
 
           refused_id = insert_ws_repeater(store, refusing_origin.port)
-          ok, err = Gori::CLI::Run.open_and_run_ws_session(refused_id, project, allow_unscoped: true)
+          ok, err, code = Gori::CLI::Run.open_and_run_ws_session(refused_id, project, allow_unscoped: true)
           ok.should be_false
           err.not_nil!.should contain("status 403")
+          code.should eq("INTERNAL")
+
+          store.add_scope_rule("include", "host", "other.test")
+          ok, err, code = Gori::CLI::Run.open_and_run_ws_session(refused_id, project)
+          ok.should be_false
+          err.not_nil!.should contain("out of the project scope")
+          code.should eq("SCOPE_BLOCKED")
         end
       ensure
         refusing_origin.close

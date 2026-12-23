@@ -70,8 +70,25 @@ module Gori
         ended = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file,
           parent: parent, stdin_close_exits: stdin_close_exits, dom_hooks: dom_hooks)
         exit_capture(ended)
+      rescue ex : App::CaptureRefused
+        refuse_capture(ex)
       ensure
         parent.try(&.close)
+      end
+
+      private def self.refuse_capture(ex : App::CaptureRefused) : NoReturn
+        line = ex.message.to_s
+        case cause = ex.cause
+        when DB::Error, SQLite3::Exception
+          refuse line, (open_failure_json(cause, refusal_reason(line), false) if json_stdout?)
+        end
+        kind = case ex.code
+               when "PROJECT_BUSY" then "busy"
+               when "NO_PROJECT"   then "open_failed"
+               when "INTERNAL"     then "failed"
+               else                     "invalid_argument"
+               end
+        abort line, kind, ex.code, retryable: kind == "busy"
       end
 
       private def self.parse_parent_pid(value : String) : Int64
@@ -87,7 +104,7 @@ module Gori
         abort "gori run capture: --parent-pid #{pid} is not running" if parent.gone?
         parent
       rescue ex : RuntimeError
-        abort "gori run capture: cannot watch --parent-pid #{pid}: #{ex.message}"
+        failed_abort("gori run capture: cannot watch --parent-pid #{pid}: #{ex.message}")
       end
 
       # Returns only for a run its own `--for` / `--max` ended, which exits 0 as before.

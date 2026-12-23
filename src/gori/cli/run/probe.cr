@@ -174,7 +174,7 @@ module Gori
           ids = begin
             Probe::Scan.flow_ids(store, filter)
           rescue ex
-            abort "gori run probe: query #{truncate_query(query).inspect} failed: #{ex.message}"
+            failed_abort("gori run probe: query #{truncate_query(query).inspect} failed: #{ex.message}")
           end
           meter = STDERR.tty?
           # --aggressive implies --unsafe (it also raises caps + widens bypass sets).
@@ -527,7 +527,8 @@ module Gori
         sc = outbound.check_request(target.scheme, target.host, target.path, target.port)
         if sc.blocked?
           outbound.close
-          abort_closing(store, "gori run probe confirm: #{Outbound.remedy(sc, "--allow-unscoped")}")
+          store.close
+          scope_abort("gori run probe confirm", Outbound.remedy(sc, "--allow-unscoped"))
         end
         stopping = false
         Run.install_interrupt_trap("probe-confirm-interrupt", "interrupted: no more requests are sent") { stopping = true }
@@ -591,7 +592,7 @@ module Gori
       private def self.probe_delete_all(store : Store, yes : Bool, format : Symbol) : Nil
         n = store.count_probe_issues
         unless yes
-          abort "gori run probe delete: refusing to delete #{Gori.plural(n, "finding")} (and every suppression) without --yes"
+          usage_abort("gori run probe delete: refusing to delete #{Gori.plural(n, "finding")} (and every suppression) without --yes", "CONFIRM_REQUIRED")
         end
         busy_abort("gori run probe delete", "NOT cleared (project busy) — every finding is still there") unless store.clear_probe_issues
         puts format == :json ? deleted_count_json(n.to_i64) : "Deleted #{Gori.plural(n, "finding")} and cleared every suppression."
@@ -664,7 +665,7 @@ module Gori
         id = positional.first? || abort("gori run probe rules #{verb}: <rule-id> is required (see `gori run probe rules`)")
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           entry = Probe::RuleCatalog.load(store).find { |e| e.id == id } ||
-                  abort("gori run probe rules #{verb}: no scan rule with id '#{id}' (see `gori run probe rules`)")
+                  not_found_abort("gori run probe rules #{verb}", "no scan rule with id '#{id}' (see `gori run probe rules`)")
           # Both writers now answer whether the toggle COMMITTED, so this stops claiming a
           # scan rule was muted (or unmuted) over a busy/locked project that kept the old
           # setting — the same refusal `probe dismiss` and `probe delete` already make in this
@@ -821,7 +822,7 @@ module Gori
         row_id = probe_custom_row_id(id) ||
                  abort("#{cmd}: '#{id}' is not a project custom rule (only project custom rules are editable)")
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
-          prev = store.probe_custom_rules.find { |r| r.id == row_id } || abort_closing(store, "#{cmd}: no custom rule with id '#{id}'")
+          prev = store.probe_custom_rules.find { |r| r.id == row_id } || not_found_abort(cmd, "no custom rule with id '#{id}'", store: store)
           r = probe_rule_update(f, prev)
           abort_closing(store, "#{cmd}: #{r}") if r.is_a?(String)
           unless store.update_probe_custom_rule(row_id, r.title, r.description, r.side, r.region, r.kind, r.pattern, r.severity)
@@ -842,7 +843,7 @@ module Gori
         code = "custom_p_#{id}"
         return "Custom rule '#{code}' created." unless format == :json
         entry = Probe::RuleCatalog.load(store).find { |e| e.id == code } ||
-                abort_closing(store, "gori run probe rules add: rule '#{code}' was created, but it was gone before it could be read back")
+                not_found_abort("gori run probe rules add", "rule '#{code}' was created, but it was gone before it could be read back", store: store)
         JSON.build { |j| Probe::RuleCatalog.entry_json(j, entry) }
       end
 

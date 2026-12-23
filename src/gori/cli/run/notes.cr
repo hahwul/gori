@@ -33,9 +33,8 @@ module Gori
           cmd_notes_read(args)
         end
       rescue Notes::RevisionConflict
-        reason = "project or notes changed — read notes --json --meta and check the result before retrying"
-        puts failure_json(reason, "conflict", "REVISION_CONFLICT") if json_stdout?
-        abort "gori run notes: #{reason}"
+        abort "gori run notes: project or notes changed — read notes --json --meta and check the result before retrying",
+          "conflict", "REVISION_CONFLICT"
       end
 
       private def self.note_revision_option(p : OptionParser, &set : String ->) : Nil
@@ -366,7 +365,7 @@ module Gori
           # POSITION, so the note this refusal names would no longer be the note the second
           # handle deletes. One handle is what keeps the name honest.
           if err = note_delete_confirmation_error(n, target, yes)
-            usage_abort("gori run notes delete: #{err}", store: store)
+            usage_abort("gori run notes delete: #{err}", "CONFIRM_REQUIRED", store)
           end
           target_id = target.id
           case Notes.delete(store, target_id, expected: expected)

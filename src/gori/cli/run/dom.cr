@@ -147,7 +147,7 @@ module Gori
         end
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           count = Dom::Kind.values.sum { |kind| store.dom_event_count(kind) }
-          abort_closing(store, "gori run dom clear: refusing to delete #{Gori.plural(count, "DOM event")} without --yes") unless yes
+          usage_abort("gori run dom clear: refusing to delete #{Gori.plural(count, "DOM event")} without --yes", "CONFIRM_REQUIRED", store: store) unless yes
           busy_abort("gori run dom clear", "NOT cleared (project busy or unwritable)", store) unless store.clear_dom_events
           puts format == :json ? deleted_count_json(count) : "Deleted #{Gori.plural(count, "DOM event")}."
         end

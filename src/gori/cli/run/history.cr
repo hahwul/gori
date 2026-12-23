@@ -144,12 +144,12 @@ module Gori
         if err = fts_backlog_error(store, filter,
              "#{q.inspect} cannot see all of them and this delete would silently spare some. " \
              "NOTHING was deleted;")
-          abort_closing(store, "gori run history delete: #{err}")
+          fts_backlog_abort(store, "gori run history delete: #{err}")
         end
         ids = begin
           matching_flow_ids(store, filter)
         rescue ex
-          abort_closing(store, "gori run history delete: query #{q.inspect} failed: #{ex.message}")
+          failed_abort("gori run history delete: query #{q.inspect} failed: #{ex.message}", store)
         end
 
         begin
@@ -159,7 +159,7 @@ module Gori
             return
           end
           if err = delete_confirmation_error(q, ids.size, yes)
-            abort "gori run history delete: #{err}"
+            usage_abort("gori run history delete: #{err}", "CONFIRM_REQUIRED")
           end
           deleted = 0
           # Batched, not one transaction for the whole match set: a query can name every flow
@@ -230,6 +230,11 @@ module Gori
         "#{Gori.plural(pending, "flow")} could not be indexed for free-text search " \
         "(this project's writer is busy — another gori is capturing it), so #{consequence} " \
         "Retry in a moment."
+      end
+
+      # Coded as MCP codes it: the query is fine, and the backlog drains by itself.
+      private def self.fts_backlog_abort(store : Store, message : String) : NoReturn
+        abort_closing(store, message, "busy", "FTS_BACKLOG", retryable: true)
       end
 
       # Flows per delete transaction. Big enough that a routine cleanup is one or two fsyncs,
@@ -334,7 +339,7 @@ module Gori
           n = store.count?
           busy_abort("gori run history clear", "could not count the flows (project busy) — nothing deleted") unless n
           unless yes
-            abort "gori run history clear: refusing to delete #{Gori.plural(n, "flow")} without --yes"
+            usage_abort("gori run history clear: refusing to delete #{Gori.plural(n, "flow")} without --yes", "CONFIRM_REQUIRED")
           end
           busy_abort("gori run history clear", "NOT cleared (project busy) — every flow is still there") unless store.clear_flows
           puts format == :json ? deleted_count_json(n) : "Deleted #{Gori.plural(n, "flow")}."
@@ -481,7 +486,7 @@ module Gori
           if vn = view_name
             unless view = SavedViews.resolve_by_name(store, vn)
               known = SavedViews.names(store).join(", ")
-              abort_closing(store, "gori run history: no view named #{vn.inspect} (known: #{known})")
+              not_found_abort("gori run history", "no view named #{vn.inspect} (known: #{known})", store: store)
             end
             # A view whose query compiles to nothing is REFUSED, not applied. `QL.and` folds an
             # EMPTY side away, so applying it would list EVERY flow while the command line says
@@ -540,7 +545,7 @@ module Gori
             # answer — a caveat on STDERR is gone the moment the rows are piped to a file.
             if err = fts_backlog_error(store, combined,
                  "#{q.inspect} would silently omit them. Nothing was #{count_only ? "counted" : "listed"};")
-              abort_closing(store, "gori run history: #{err}")
+              fts_backlog_abort(store, "gori run history: #{err}")
             end
           elsif in_scope || view_filter != QL::EMPTY || hide_static
             # `view_filter` belongs in this condition and not only in the AND above: without
@@ -553,7 +558,7 @@ module Gori
             # to use `body:`, and this listing IS the answer.
             if err = fts_backlog_error(store, combined,
                  "the #{view_name.inspect} view would silently omit them. Nothing was #{count_only ? "counted" : "listed"};")
-              abort_closing(store, "gori run history: #{err}")
+              fts_backlog_abort(store, "gori run history: #{err}")
             end
           end
           if count_only
@@ -571,13 +576,13 @@ module Gori
               begin
                 store.ranked(combined, by, limit_probe(limit))
               rescue ex
-                abort_closing(store, "gori run history: #{failed} failed: #{ex.message}")
+                failed_abort("gori run history: #{failed} failed: #{ex.message}", store)
               end
             elsif c = combined
               begin
                 store.search(c, limit_probe(limit), before_id, since_id, raise_on_error: true)
               rescue ex
-                abort_closing(store, "gori run history: #{failed} failed: #{ex.message}")
+                failed_abort("gori run history: #{failed} failed: #{ex.message}", store)
               end
             else
               store.recent_flows(limit_probe(limit), before_id, since_id)
@@ -756,7 +761,7 @@ module Gori
           begin
             scope_unconfigured ? 0_i64 : store.count_matching(combined || QL::EMPTY)
           rescue ex
-            abort_closing(store, "gori run history: #{failed} failed: #{ex.message}")
+            failed_abort("gori run history: #{failed} failed: #{ex.message}", store)
           end
         puts format.in?(:json, :jsonl) ? {count: n}.to_json : n
         if n.zero? && (hint = query.try { |q| QL.searched_as_text_hint(q) })
@@ -781,21 +786,19 @@ module Gori
       # an EMPTY value is left alone, so a column that found nothing still reads as nothing
       # rather than claiming a secret was there.
       #
-      # Applied here, where the column DESCRIPTORS are: `Output.columns_json` sees only
-      # `{label, value}` and cannot tell a header column from a jsonpath one.
+      # Applied by `Prepared#values`, which has the column DESCRIPTORS and the value before the cell
+      # is cut: `Output.columns_json` sees only `{label, value}` and cannot tell a header column
+      # from a jsonpath one.
       private def self.row_columns(store : Store, row : Store::FlowRow,
                                    prepared : DisplayColumns::Prepared,
                                    include_sensitive : Bool,
                                    matcher : Redact::Matcher?) : {Array({String, String}), Bool}?
         return nil if prepared.empty?
-        values = prepared.row_values(store, row.id, matcher)
+        values = prepared.row_values(store, row.id, matcher, mask: !include_sensitive)
         redacted = false
         pairs = prepared.columns.map_with_index do |c, i|
           v = values[i]? || ""
-          if !include_sensitive && !v.empty? && DisplayColumns.sensitive?(c)
-            redacted = true
-            v = DisplayColumns.redacted(c, v)
-          end
+          redacted ||= !include_sensitive && !v.empty? && DisplayColumns.sensitive?(c)
           {c.label, v}
         end
         {pairs, redacted}

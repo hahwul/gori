@@ -72,7 +72,7 @@ module Gori
         result = begin
           Export::OpenApi.build(store, opts)
         rescue ex
-          abort "gori run sitemap export: query #{query.inspect} failed: #{ex.message}"
+          failed_abort("gori run sitemap export: query #{query.inspect} failed: #{ex.message}")
         ensure
           store.close
         end
@@ -130,7 +130,7 @@ module Gori
           io.puts "#{cmd}: redaction pattern skipped, it does not compile — #{e}"
         end
         unless c.salt_persisted
-          io.puts "#{cmd}: the placeholder salt could not be saved to #{Settings.path}, so these " \
+          io.puts "#{cmd}: the key behind the tags could not be saved to #{Paths.redaction_key_file}, so these " \
                   "tags are consistent within this export and will NOT match another session's"
         end
       end

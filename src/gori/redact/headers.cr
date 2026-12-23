@@ -1,3 +1,5 @@
+require "../redact"
+
 module Gori
   module Redact
     # Header names whose VALUES carry credentials or session material — the ONE list behind
@@ -10,19 +12,55 @@ module Gori
     SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
                          "x-api-key", "api-key", "x-auth-token", "x-amz-security-token"}
 
-    # What a withheld value prints as.
+    # What a withheld value prints as when it carries no tag, and how one that does begins.
     PLACEHOLDER = "[REDACTED]"
+    TAGGED      = "[REDACTED:"
+
+    # Finds or makes the tag key the first time a mask needs it (`Settings.arm_header_tags`, set by
+    # `CLI.run`), and is asked once. Without a key the masks carry no tag.
+    class_property mint : Proc(Nil)? = nil
+
+    # One withheld header value: `[REDACTED:<tag>]`, the placeholder body redaction writes, so a
+    # reader can tell two users' cookies apart and see one token come back without being shown
+    # either. Trimmed first, because some callers hold the raw line and some the parsed value, and
+    # both have to give one value one tag.
+    #
+    # No tag for a value that is not valid UTF-8: some callers hold it scrubbed, where two
+    # different values can read the same. A value that already is a mask stays as it is: a tag of a
+    # tag would match nothing.
+    def self.mask(value : String) : String
+      return PLACEHOLDER if !value.valid_encoding? || value.includes?(Char::REPLACEMENT)
+      value = value.strip
+      return value if mask?(value)
+      if salt.empty? && (ask = mint)
+        self.mint = nil
+        ask.call
+      end
+      salt.empty? ? PLACEHOLDER : placeholder(value)
+    end
+
+    private def self.mask?(value : String) : Bool
+      return true if value == PLACEHOLDER
+      return false unless value.bytesize == TAGGED.bytesize + TAG_HEX + 1
+      value.starts_with?(TAGGED) && value.ends_with?(']') &&
+        value.byte_slice(TAGGED.bytesize, TAG_HEX).each_char.all?(&.hex?)
+    end
+
+    # Whether text holds gori's mask, with a tag or without.
+    def self.holds_mask?(text : String) : Bool
+      text.includes?(PLACEHOLDER) || text.includes?(TAGGED)
+    end
 
     # The sensitive headers of `head` that hold the placeholder where a value belongs, one entry
     # a line: a masked read written back.
     def self.placeholder_headers(head : String) : Array(String)
-      return [] of String unless head.includes?(PLACEHOLDER)
-      sensitive_values(head).select { |(_, value)| value.includes?(PLACEHOLDER) }.map(&.[0].downcase)
+      return [] of String unless holds_mask?(head)
+      sensitive_values(head).select { |(_, value)| holds_mask?(value) }.map(&.[0].downcase)
     end
 
     # The sensitive headers of `head` that hold a value of their own.
     def self.valued_headers(head : String) : Array(String)
-      sensitive_values(head).reject { |(_, value)| value.blank? || value.includes?(PLACEHOLDER) }
+      sensitive_values(head).reject { |(_, value)| value.blank? || holds_mask?(value) }
         .map(&.[0].downcase).uniq!
     end
 
@@ -59,7 +97,8 @@ module Gori
     end
 
     # Project just the header lines, preserving line endings, public fields and any body.
-    # A clipped sensitive field cannot safely identify even a Set-Cookie attribute.
+    # A clipped sensitive field cannot safely identify even a Set-Cookie attribute, and the tag of
+    # half a value would say it differs from the whole one.
     def self.redact_head(text : String, include_sensitive : Bool = false, *, truncated : Bool = false) : String
       redact_head_with_status(text, include_sensitive, truncated: truncated)[0]
     end
@@ -102,7 +141,7 @@ module Gori
           indent += 1
         end
         buffer.write(line[0, indent])
-        buffer << "[REDACTED]"
+        buffer << (truncated ? PLACEHOLDER : mask(String.new(line[indent..])))
         return true
       end
       # A malformed head can start directly with a credential field.
@@ -110,7 +149,7 @@ module Gori
         name = String.new(line[0, colon]).scrub
         if sensitive_header?(name)
           buffer.write(line[0, colon])
-          buffer << ": " << (truncated ? "[REDACTED]" : redacted_value(name, String.new(line[colon + 1..]).scrub.strip))
+          buffer << ": " << (truncated ? PLACEHOLDER : redacted_value(name, String.new(line[colon + 1..]).scrub.strip))
           return true
         end
       end
@@ -122,7 +161,7 @@ module Gori
     COOKIE_ATTRIBUTES = {"path", "domain", "expires", "max-age", "secure", "httponly", "samesite",
                          "partitioned", "priority"}
 
-    # What a sensitive header's value prints as. `[REDACTED]`, except a Set-Cookie keeps its
+    # What a sensitive header's value prints as: one `mask`, except a Set-Cookie keeps its
     # cookie name and its attributes: whether a cookie is `HttpOnly`, `Secure` or `SameSite` is
     # what a tester reads it for, and only the value is session material. An agent shown
     # `Set-Cookie: [REDACTED]` fetched flow after flow and still could not say which cookies
@@ -130,18 +169,18 @@ module Gori
     # not a known attribute, or an attribute value holding `=` (a comma-folded second cookie,
     # `a=1; Path=/, b=2`), is redacted too.
     def self.redacted_value(name : String, value : String) : String
-      return "[REDACTED]" unless name.strip.downcase == "set-cookie"
+      return mask(value) unless name.strip.downcase == "set-cookie"
       first, *attrs = value.split(';')
-      cookie, eq, _ = first.partition('=')
-      parts = [eq.empty? ? "[REDACTED]" : "#{cookie.strip}=[REDACTED]"]
+      cookie, eq, secret = first.partition('=')
+      parts = [eq.empty? ? mask(first) : "#{cookie.strip}=#{mask(secret)}"]
       attrs.each do |seg|
         attr, aeq, avalue = seg.strip.partition('=')
         parts << if !COOKIE_ATTRIBUTES.includes?(attr.downcase)
-          "[REDACTED]"
+          mask(seg)
         elsif aeq.empty?
           attr
         elsif avalue.includes?('=')
-          "#{attr}=[REDACTED]"
+          "#{attr}=#{mask(avalue)}"
         else
           "#{attr}=#{avalue}"
         end

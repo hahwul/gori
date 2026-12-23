@@ -426,8 +426,7 @@ module Gori
       end
 
       private def self.project_create_failure(reason : String) : NoReturn
-        puts failure_json(reason, "open_failed", "NO_PROJECT") if json_stdout?
-        abort "gori run project create: #{reason}"
+        abort "gori run project create: #{reason}", "open_failed", "NO_PROJECT"
       end
 
       # Export first makes a WAL-safe snapshot, then shows the sensitive-data inventory before
@@ -441,19 +440,19 @@ module Gori
         rescue ex : ProjectRegistry::Ambiguous
           abort "gori run project export: #{ex.message}"
         end
-        abort "gori run project export: no project matching '#{terminal_project_name(name)}'" unless project
+        not_found_abort("gori run project export", "no project matching '#{terminal_project_name(name)}'") unless project
 
         approved = begin
           ProjectArchive::ExportDestination.new(ProjectArchive.expand_archive_path(output_path))
         rescue ex : File::Error
-          abort "gori run project export: could not inspect destination: #{ex.message}"
+          failed_abort("gori run project export: could not inspect destination: #{ex.message}")
         end
         prepared = begin
           ProjectArchive.prepare_export(project)
         rescue ex : Gori::Error
           abort "gori run project export: #{ex.message}"
         rescue ex : File::Error | IO::Error | DB::Error | SQLite3::Exception
-          abort "gori run project export: could not snapshot #{terminal_project_name(project.name, quoted: true)}: #{ex.message}"
+          failed_abort("gori run project export: could not snapshot #{terminal_project_name(project.name, quoted: true)}: #{ex.message}")
         end
         begin
           STDERR.puts "gori run project export: #{terminal_project_name(project.name, quoted: true)} — " \
@@ -470,7 +469,7 @@ module Gori
             abort "gori run project export: #{ex.message}"
           rescue ex : File::Error | IO::Error | DB::Error | SQLite3::Exception
             prepared.close
-            abort "gori run project export: could not write archive: #{ex.message}"
+            failed_abort("gori run project export: could not write archive: #{ex.message}")
           end
           if format == :json
             puts archive_json(registry, project, destination, File.info?(destination).try(&.size))
@@ -531,7 +530,7 @@ module Gori
         rescue ex : Gori::Error
           abort "gori run project import: #{ex.message}"
         rescue ex : File::Error | IO::Error | DB::Error | SQLite3::Exception
-          abort "gori run project import: could not read archive: #{ex.message}"
+          failed_abort("gori run project import: could not read archive: #{ex.message}")
         end
         begin
           STDERR.puts "gori run project import: #{terminal_project_name(prepared.manifest.project_name, quoted: true)} — " \
@@ -544,7 +543,7 @@ module Gori
             abort "gori run project import: #{import_error_message(ex.message || "", name)}"
           rescue ex : File::Error | IO::Error
             prepared.close
-            abort "gori run project import: could not register project: #{ex.message}"
+            failed_abort("gori run project import: could not register project: #{ex.message}")
           end
           if format == :json
             puts archive_json(registry, project, Path[positional.first].expand(home: true).to_s, prepared.archive_bytes)
@@ -623,7 +622,7 @@ module Gori
         rescue ex : Gori::Error
           abort "gori run project delete: #{ex.message}"
         rescue ex : File::Error | IO::Error
-          abort "gori run project delete: could not remove #{project.dir}: #{ex.message}"
+          failed_abort("gori run project delete: could not remove #{project.dir}: #{ex.message}")
         end
 
         if format == :json
@@ -707,7 +706,7 @@ module Gori
         end
 
         print_prune_report(yes ? deleted : targets, skipped, yes, format)
-        abort "gori run project prune: #{targets.size} project(s) would be deleted — re-run with --yes" if !yes && !targets.empty?
+        usage_abort("gori run project prune: #{targets.size} project(s) would be deleted — re-run with --yes", "CONFIRM_REQUIRED") if !yes && !targets.empty?
         exit 1 unless skipped.empty?
       end
 
@@ -992,9 +991,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_scope_list(args)
           else
-            STDERR.puts "gori run project scope: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run project scope [list options] | add | update|edit <rule-id> | delete|rm <rule-id> | enable | disable | sync --from FILE|-"
-            exit 1
+            usage_abort "gori run project scope: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run project scope [list options] | add | update|edit <rule-id> | delete|rm <rule-id> | enable | disable | sync --from FILE|-"
           end
         end
       end
@@ -1441,7 +1439,7 @@ module Gori
               # Committed, then gone before the read — a peer deleted it in between. Refused like
               # every other create's read-back: an `"id": null` a script feeds to `scope delete`
               # fails there, far from the cause.
-              abort_closing(store, "gori run project scope add: the rule was added, but another gori removed it before it could be read back")
+              not_found_abort("gori run project scope add", "the rule was added, but another gori removed it before it could be read back", store: store)
             end
             puts(JSON.build { |j| scope_rule_json(j, rule) })
           else
@@ -1547,9 +1545,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_sandbox_status(args)
           else
-            STDERR.puts "gori run project sandbox: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run project sandbox [status options] | on|enable | off|disable"
-            exit 1
+            usage_abort "gori run project sandbox: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run project sandbox [status options] | on|enable | off|disable"
           end
         end
       end
@@ -1641,9 +1638,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_env_list(args)
           else
-            STDERR.puts "gori run project env: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run project env [list options] | set KEY=value | delete|rm KEY"
-            exit 1
+            usage_abort "gori run project env: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run project env [list options] | set KEY=value | delete|rm KEY"
           end
         end
       end
@@ -1815,9 +1811,8 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_host_override_list(args)
           else
-            STDERR.puts "gori run project host-override: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run project host-override [list options] | add | update | delete|rm"
-            exit 1
+            usage_abort "gori run project host-override: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run project host-override [list options] | add | update | delete|rm"
           end
         end
       end
@@ -1914,7 +1909,7 @@ module Gori
           key = OverrideHost.key(h)
           e = ov.entries.find { |x| x.host == key }
           if format == :json
-            e || abort_closing(store, "gori run project host-override add: the override was added, but it was gone before it could be read back")
+            e || not_found_abort("gori run project host-override add", "the override was added, but it was gone before it could be read back", store: store)
             puts(JSON.build { |j| host_override_json(j, e.id, e.host, e.ip) })
           elsif e
             puts "Host override ##{e.id} added: #{e.ip} → #{e.host}"

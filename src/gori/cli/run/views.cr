@@ -25,11 +25,10 @@ module Gori
         when nil            then cmd_views_list(args)
         else
           if verb_token?(sub)
-            STDERR.puts "gori run views: unknown subcommand '#{sub}'"
-            STDERR.puts "Usage: gori run views [list options] | add <name> --query=QL | rm <name>"
-            STDERR.puts "       gori run views rename <name> --to=NAME | set <name> --query=QL"
-            STDERR.puts "       gori run views scope <name> --to=project|global"
-            exit 1
+            usage_abort "gori run views: unknown subcommand '#{sub}'\n" \
+                        "Usage: gori run views [list options] | add <name> --query=QL | rm <name>\n" \
+                        "       gori run views rename <name> --to=NAME | set <name> --query=QL\n" \
+                        "       gori run views scope <name> --to=project|global"
           else
             cmd_views_list(args)
           end

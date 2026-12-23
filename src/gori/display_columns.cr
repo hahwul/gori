@@ -79,9 +79,9 @@ module Gori
 
     # What a sensitive column's value prints as: a header column through `Redact.redacted_value`
     # (a `set-cookie` column keeps its attributes), a cookie column — a value by construction —
-    # wholly `[REDACTED]`.
+    # one mask, whose tag is the one its `Set-Cookie` shows.
     def self.redacted(c : Store::DisplayColumn, value : String) : String
-      c.kind.header? ? Redact.redacted_value(c.selector, value) : "[REDACTED]"
+      c.kind.header? ? Redact.redacted_value(c.selector, value) : Redact.mask(value)
     end
 
     # A column set with its regexes already compiled — the shape every row loop should hold.
@@ -137,11 +137,11 @@ module Gori
       # values come from the sanitized derivative `get_flow` serves, so a `jsonpath:` or `regex:`
       # column cannot read back a body secret the profile withholds. A flow deleted since the
       # search yields blanks: the row matched, and the listing has to say so.
-      def row_values(store : Store, id : Int64, matcher : Redact::Matcher? = nil) : Array(String)
+      def row_values(store : Store, id : Int64, matcher : Redact::Matcher? = nil, *, mask : Bool = false) : Array(String)
         detail = store.get_flow(id, body_max: body_scoped? ? BODY_CAP : 0)
         return Array.new(@columns.size, "") unless detail
         detail = Redact::Wire.flow(detail, matcher)[0] if matcher
-        values(detail)
+        values(detail, mask: mask)
       end
 
       # One value per column, in column order, for the first `count` columns. A descriptor that
@@ -155,7 +155,10 @@ module Gori
       #
       # The two subjects are built at most once each, so N columns over one flow parse the head
       # once per side rather than once per column.
-      def values(detail : Store::FlowDetail, count : Int32 = @columns.size) : Array(String)
+      #
+      # `mask` withholds the sensitive ones, and does it HERE because the cell is cut below: two
+      # long tokens that differ past the cut would otherwise get one tag.
+      def values(detail : Store::FlowDetail, count : Int32 = @columns.size, *, mask : Bool = false) : Array(String)
         n = count.clamp(0, @columns.size)
         return [] of String if n == 0
         req = nil.as(ExtractSubject?)
@@ -168,7 +171,9 @@ module Gori
             else
               res ||= ExtractSubject.response(detail.response_head, detail.response_body, BODY_CAP)
             end
-          DisplayColumns.display_safe(TokenExtract.extract(subject, c.token_loc, @regexes[i]))
+          value = TokenExtract.extract(subject, c.token_loc, @regexes[i])
+          value = DisplayColumns.redacted(c, value) if mask && value && !value.empty? && DisplayColumns.sensitive?(c)
+          DisplayColumns.display_safe(value)
         end
       end
     end

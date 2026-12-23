@@ -341,12 +341,12 @@ module Gori
         # mirrors fuzz/mine/sequence and MCP minimize's scope_refusal (#406).
         verdict = outbound.check_request(scheme, host, target, port)
         if verdict.blocked?
-          abort "gori run repeater minimize: #{host} is out of the project scope — #{Gori::Outbound.remedy(verdict, "--allow-unscoped")}"
+          scope_abort("gori run repeater minimize", "#{host} is out of the project scope — #{Gori::Outbound.remedy(verdict, "--allow-unscoped")}")
         end
         # Layer 2 (Sandbox / exclude): applies even under --allow-unscoped, in the sweep form every
         # candidate send is held to (Fuzz::Sender), so an excluded target is refused up front.
         if reason = outbound.sweep_block(scheme, host, target, port)
-          abort "gori run repeater minimize: #{reason}"
+          scope_abort("gori run repeater minimize", reason)
         end
         {scheme, host, port}
       end
