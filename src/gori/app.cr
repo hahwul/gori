@@ -846,7 +846,7 @@ module Gori
           j.field "applied_generation", applied_generation
         end
       end
-      DurableFile.write(path, payload, perm: File::Permissions.new(0o644))
+      DurableFile.write(path, payload, perm: File::Permissions.new(0o644), follow: false)
     end
 
     # The headless surfaces' one STDERR sink — terminal-safe and EPIPE-proof (`CLI::StderrLog`).
