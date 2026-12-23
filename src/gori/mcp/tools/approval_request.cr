@@ -7,36 +7,146 @@ require "../../sourcemap"
 module Gori
   module MCP
     class Tools
-      # What an approval card says a sending call puts on the wire. The tool name and the host
-      # read the same for a GET and a DELETE, so the operator could not tell what they allowed.
+      # What an approval card says a call does. The tool name reads the same for a GET and a
+      # DELETE, for a passive scan and an active one, and for any host, so the operator could not
+      # tell what they allowed.
       #
       # The method and path are named as History lists them. A header the call sets is named and
       # never shown with its value, and a body is only measured: those are where a secret sits.
 
-      # Seeds a card names before `+N more`, and header names before the same.
-      APPROVAL_SEEDS_SHOWN = 3
-      APPROVAL_NAMES_SHOWN = 6
+      # Seeds (and origins) a card names before `+N more`, header names and arguments before the
+      # same.
+      APPROVAL_SEEDS_SHOWN =  3
+      APPROVAL_NAMES_SHOWN =  6
+      APPROVAL_ARGS_SHOWN  = 10
 
-      # The card's lines about the request, or nil for a call that sends none it can name.
-      # Never raises: an argument it cannot read is the handler's to refuse.
-      private def approval_request(name : String, h : Hash(String, JSON::Any)) : String?
-        return nil unless TOOL_PERMISSIONS[name]? == "send"
-        seeds = approval_seeds(name, h)
+      # Flags that widen a call: the value that does it, and what it does in the operator's words.
+      APPROVAL_FLAGS = {
+        "active"         => {true, "active checks"},
+        "aggressive"     => {true, "aggressive checks"},
+        "unsafe"         => {true, "state-changing methods probed too"},
+        "unsafe_methods" => {true, "unsafe methods allowed"},
+        "insecure"       => {true, "TLS not verified"},
+        "verify"         => {false, "TLS not verified"},
+        "allow_unscoped" => {true, "scope check waived"},
+      }
+
+      # The arguments whose VALUE a card may show, in its order: which row, which mode, which name
+      # or place. Any other is only named and measured, so an argument added later cannot put a
+      # secret on a card by default.
+      APPROVAL_SHOWN_ARGS = %w[mode enable enabled everywhere all dry_run direction containment item_id id ids
+        job_id issue_id run_id variant_id variant_ids provider_id repeater_id repeater_ids flow_id flow_ids
+        ref_kind ref_id owner_kind owner_id key name new_name title project kind op target part side region
+        match match_kind host ip server endpoint path output_path dir body_file overwrite query object_param scope
+        new_scope role category severity status preset respond fault code tag method provider sni tls_preset
+        max_requests persist save apply save_as_repeater allow_cleanup keep_going confirm]
+
+      # The ones that hold a URL, shown as its origin: the rest of one can hold a secret.
+      APPROVAL_PLACE_ARGS = %w[target host server endpoint]
+
+      # Already on the card of a call that sends, in its `Request:` or `Goes to:` line.
+      APPROVAL_SEED_ARGS = %w[flow_id flow_ids repeater_id repeater_ids target server method path query active]
+
+      # Already told by `approval_changes`.
+      APPROVAL_CHANGE_ARGS = %w[headers remove_headers grpc_fields body body_base64 body_as payloads wordlist messages identities]
+
+      # The card's lines about the call. Never raises: an argument it cannot read is the
+      # handler's to refuse. `host_card`: the question already names the host.
+      private def approval_request(name : String, h : Hash(String, JSON::Any), host_card : Bool) : String?
+        sends = TOOL_PERMISSIONS[name]? == "send" || call_sends?(name, h)
+        seeds = sends ? approval_seeds(name, h) : [] of String
+        more = seeds.size - APPROVAL_SEEDS_SHOWN
+        origins = sends && !host_card ? approval_origins(name, h, steps: more > 0) : approval_resolved_targets(h).compact_map { |t| approval_origin(t) }
         lines = [] of String?
+        # Not through `approval_clip`, which writes an env value back as its name.
+        lines << "Goes to: #{approval_first(origins.uniq, APPROVAL_SEEDS_SHOWN)}" unless origins.empty?
         lines.concat seeds.first(APPROVAL_SEEDS_SHOWN).map { |s| "Request: #{s}" }
-        lines << "… and #{seeds.size - APPROVAL_SEEDS_SHOWN} more" if seeds.size > APPROVAL_SEEDS_SHOWN
+        lines << "… and #{more} more" if more > 0
         lines << approval_steps_run(h) if name == "run_steps"
-        changes = approval_changes(h)
-        lines << "This call sets: #{changes.join(" · ")}" unless changes.empty?
+        told = sends && !(seeds.empty? && origins.empty?) ? APPROVAL_SEED_ARGS : [] of String
+        lines << approval_sets(approval_changes(h) + approval_args(name, h, told, sends))
         lines.compact.join('\n').presence
       rescue Gori::Error
-        nil
+        approval_sets(approval_args(name, h, [] of String, false))
+      end
+
+      private def approval_sets(changes : Array(String)) : String?
+        "This call sets: #{changes.join(" · ")}" unless changes.empty?
+      end
+
+      # The first `max` of a list whose entries are ready to show, and how many are not.
+      private def approval_first(list : Array(String), max : Int32, sep : String = ", ") : String
+        list.size > max ? "#{list.first(max).join(sep)} +#{list.size - max} more" : list.join(sep)
+      end
+
+      # Every origin a call that sends dials. A step names its own on its `Request:` line, so
+      # `steps` asks for theirs only when some of those lines are not shown.
+      private def approval_origins(name : String, h, *, steps : Bool) : Array(String)
+        # `url` sets the origin of a request that a flow or a session only seeds.
+        named = approval_url_args(h).compact_map { |v| approval_origin(Env.expand(v)) }
+        return named unless named.empty?
+        ids = approval_named_repeaters(h)
+        ids += approval_step_repeaters(name, h)[0] if steps
+        origins = ids.compact_map { |id| store.get_repeater(id).try { |r| approval_origin(Env.expand(r.target)) } }
+        approval_flow_ids(h).each do |id|
+          store.flow_row(id).try { |f| origins << approval_origin(f.scheme, f.host, f.port) }
+        end
+        str(h, "job_id").try { |id| @ws_jobs[id]? }.try { |job| approval_origin(job.audit.target).try { |o| origins << o } }
+        origins
+      end
+
+      # What the call was given besides its request, `skip` being told elsewhere on the card.
+      private def approval_args(name : String, h, skip : Array(String), sends : Bool) : Array(String)
+        return [] of String if approval_facts_whole?(name)
+        declared = declared_args[name]? || return [] of String
+        given = h.keys.select { |k| declared.includes?(k) && !h[k].raw.nil? } - skip - APPROVAL_CHANGE_ARGS
+        # A client that fills every property sends "" beside what it means, but a lone "" is the
+        # call: `intercept_set_filter{query:""}` clears the filter.
+        keys = given.select { |k| describes_value?(h[k]) }
+        keys = given if keys.empty? && !sends
+        wide = APPROVAL_FLAGS.compact_map { |k, (value, text)| text if keys.includes?(k) && bool_value(h[k]) == value }
+        rest = (keys - APPROVAL_FLAGS.keys).sort_by! { |k| {APPROVAL_SHOWN_ARGS.index(k) || APPROVAL_SHOWN_ARGS.size, k} }
+        told = rest.compact_map { |k| approval_arg(k, h[k], sends) }
+        wide.uniq!
+        wide << approval_first(told, APPROVAL_ARGS_SHOWN, " · ") unless told.empty?
+        wide
+      end
+
+      # One argument: its value when it is one a card may show, else its name and size. A sending
+      # call's others are left out, since its request is described above.
+      private def approval_arg(key : String, value : JSON::Any, sends : Bool) : String?
+        if APPROVAL_SHOWN_ARGS.includes?(key) && (shown = approval_arg_value(key, value))
+          return "#{key} #{shown}"
+        end
+        return nil if sends
+        case raw = value.raw
+        when String      then "#{key} #{Gori.plural(raw.size, "char")}"
+        when Array, Hash then "#{key} #{Gori.plural(raw.size, "item")}"
+        else                  "#{key} set"
+        end
+      end
+
+      private def approval_arg_value(key : String, value : JSON::Any) : String?
+        if list = value.as_a?
+          return nil if list.any? { |v| container_shape(v) }
+          return approval_names(list.map(&.to_s))
+        end
+        return nil if value.as_h?
+        text = value.to_s
+        place = approval_origin(text) if text.includes?("://") && APPROVAL_PLACE_ARGS.includes?(key)
+        place || (text.empty? ? %("") : approval_clip(text))
       end
 
       # `METHOD path` of each request the call sends or starts from.
       private def approval_seeds(name : String, h) : Array(String)
-        fids = id_list_arg(h, "flow_id") + id_list_arg(h, "flow_ids")
-        return fids.map { |id| approval_sourcemap_seed(id) } if name == "unpack_sourcemap"
+        fids = approval_flow_ids(h)
+        case name
+        when "unpack_sourcemap" then return fids.map { |id| approval_sourcemap_seed(id) }
+        when "graphql_schema"   then return fids.map { |id| approval_introspection_seed(id) }
+        when "ws_inject"        then return fids.map { |id| approval_inject_seed(h, id) }
+        when "probe_scan"       then return [approval_probe_seed(h)]
+        when "set_probe_mode"   then return ["active checks on in-scope traffic, as it is captured"]
+        end
         seeds = approval_named_repeaters(h).map { |id| approval_repeater_seed(h, id) }
         seeds.concat(fids.map { |id| approval_flow_seed(h, id) })
         # `authorize_start`: every row it finds is replayed too, whatever its method.
@@ -48,6 +158,25 @@ module Gori
         end
         steps, what = approval_step_repeaters(name, h)
         seeds.concat(steps.map { |id| approval_line({} of String => JSON::Any, repeater_line(id), approval_step_from(id, what)) })
+      end
+
+      private def approval_flow_ids(h) : Array(Int64)
+        id_list_arg(h, "flow_id") + id_list_arg(h, "flow_ids")
+      end
+
+      # An active scan's targets are whatever was captured: no argument names a host.
+      private def approval_probe_seed(h) : String
+        query = str(h, "query").presence
+        "active checks on every #{query ? "flow matching #{approval_clip(query)}" : "captured flow"} and every Repeater tab" \
+        "#{bool_arg(h, "allow_unscoped", false) ? ", in scope or not" : " in scope"}"
+      end
+
+      # The frame, not the handshake of the socket it goes into.
+      private def approval_inject_seed(h, id : Int64) : String
+        payload = ws_inject_payload(h)
+        size = payload.is_a?(Bytes) ? Gori.plural(payload.size, "byte") : "unreadable"
+        way = str(h, "direction").try(&.strip) == "in" ? "server → client" : "client → server"
+        "a #{approval_clip(str(h, "opcode").presence || "text", 20)} WebSocket frame (#{size}, #{way}) into #{approval_flow_seed(h, id)}"
       end
 
       # How often `run_steps` sends the requests above, and what it does to them.
@@ -88,7 +217,7 @@ module Gori
         from = "#{what}, repeater ##{id}"
         return from unless target = store.get_repeater(id).try(&.target)
         scheme, host, port = Repeater::FlowRequest.parse_target(Env.expand(target))
-        host.empty? ? from : "#{from}, #{approval_line_safe(Repeater::FlowRequest.build_target(scheme, host, port), 80)}"
+        host.empty? ? from : "#{from}, #{approval_origin(scheme, host, port)}"
       end
 
       private def repeater_line(id : Int64) : {String, String}?
@@ -112,6 +241,12 @@ module Gori
         approval_line(h, line, "flow ##{id}")
       end
 
+      # `graphql_schema` rewrites its flow: always a POST, without a GET query's parameters.
+      private def approval_introspection_seed(id : Int64) : String
+        target = store.flow_row(id).try { |f| Graphql::Introspection.post_target(f.target) } || "(no such request)"
+        "GraphQL introspection as POST #{approval_clip(target)} (flow ##{id})"
+      end
+
       # `unpack_sourcemap` does not replay its flow: it requests the URL the flow's body names,
       # which the page chose, so the card names that one.
       private def approval_sourcemap_seed(id : Int64) : String
@@ -126,16 +261,23 @@ module Gori
       # Where the call's own URL arguments go once their `$ENV` names resolve, when that is not
       # what they say: any `write` call can change a name between the card and the retry.
       private def approval_resolved_targets(h) : Array(String)
-        APPROVAL_TARGET_ARGS.flat_map do |key|
-          values = h[key]?.try { |v| v.as_a?.try(&.compact_map(&.as_s?)) || [v.as_s?].compact } || [] of String
-          values.compact_map { |v| Env.expand(v).try { |to| to unless to == v } }
-        end
+        approval_url_args(h, APPROVAL_TARGET_ARGS).compact_map { |v| Env.expand(v).try { |to| to unless to == v } }
+      end
+
+      private def approval_url_args(h, keys : Array(String) = %w[url urls target server]) : Array(String)
+        keys.flat_map do |key|
+          h[key]?.try { |v| v.as_a?.try(&.compact_map(&.as_s?)) || [v.as_s?].compact } || [] of String
+        end.reject(&.blank?)
       end
 
       # A resolved target on a card: its origin alone, since the rest can hold a secret.
       private def approval_origin(target : String) : String?
         scheme, host, port = Repeater::FlowRequest.parse_target(target)
-        host.empty? ? nil : approval_line_safe(Repeater::FlowRequest.build_target(scheme, host, port), 80)
+        host.empty? ? nil : approval_origin(scheme, host, port)
+      end
+
+      private def approval_origin(scheme : String, host : String, port : Int32) : String
+        approval_line_safe(Repeater::FlowRequest.build_target(scheme, host, port), APPROVAL_HOST_SHOWN)
       end
 
       # A stored request's line with the call's own `method` / `path` over it.
@@ -191,10 +333,18 @@ module Gori
         end
         lists = approval_wordlists(h)
         changes << "wordlist #{lists.first(APPROVAL_NAMES_SHOWN).join(", ") { |f| approval_clip(f) }}" unless lists.empty?
-        changes << "unsafe methods allowed" if bool_arg(h, "unsafe_methods", false)
+        who = approval_identities(h)
+        changes << "identities #{approval_names(who)}" unless who.empty?
         frames = h["messages"]?.try(&.as_a?).try(&.size) || (describes?(h, "messages") ? 1 : 0)
         changes << Gori.plural(frames, "WebSocket message") if frames > 0
         changes
+      end
+
+      # The names in `authorize_start`'s identities. Their headers are credentials.
+      private def approval_identities(h) : Array(String)
+        v = h["identities"]? || return [] of String
+        list = v.as_a? || v.as_s?.try { |s| (JSON.parse(s) rescue nil).try(&.as_a?) } || return [] of String
+        list.map { |i| i.as_h?.try(&.["name"]?).try(&.as_s?).presence || "(unnamed)" }
       end
 
       # The files whose lines a run sends. A path reads as one only when it is on the card.
@@ -215,8 +365,7 @@ module Gori
       end
 
       private def approval_names(names : Array(String)) : String
-        shown = names.first(APPROVAL_NAMES_SHOWN).join(", ") { |n| approval_clip(n.strip, 40) }
-        names.size > APPROVAL_NAMES_SHOWN ? "#{shown} +#{names.size - APPROVAL_NAMES_SHOWN} more" : shown
+        approval_first(names.map { |n| approval_clip(n.strip, 40) }, APPROVAL_NAMES_SHOWN)
       end
 
       # One line of a card. A control byte in a captured or agent-written value would start a

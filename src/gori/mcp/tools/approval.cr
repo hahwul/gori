@@ -97,8 +97,13 @@ module Gori
       private def approval_fact_keys(name : String, h : Hash(String, JSON::Any)) : Array(String)
         declared = declared_args[name]? || return [] of String
         keys = h.keys.select { |k| declared.includes?(k) }
-        return keys if TOOL_PERMISSIONS[name]? == "scope" || FENCE_TOOLS.includes?(name)
+        return keys if approval_facts_whole?(name)
         bool_value(h["allow_unscoped"]?) ? keys & APPROVAL_TARGET_ARGS : [] of String
+      end
+
+      # A fence writer's card shows its arguments whole, so nothing else on it lists them.
+      private def approval_facts_whole?(name : String) : Bool
+        TOOL_PERMISSIONS[name]? == "scope" || FENCE_TOOLS.includes?(name)
       end
 
       # The arguments that say where a waived call goes.
@@ -188,7 +193,7 @@ module Gori
         # Counted before the card is written, as `AgentPresence.tui_windows?` asks.
         windows = AgentPresence.tui_windows?(@db_path)
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_shown(tool)), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_shown(tool, host_card: !host.nil?)), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
@@ -198,12 +203,9 @@ module Gori
 
       # What the card says the call does: the command first, since it is what an `exec` answer
       # allows, then the request.
-      private def approval_shown(tool : String) : String?
+      private def approval_shown(tool : String, host_card : Bool) : String?
         command = @calling_command.try { |c| "Runs or serves: #{approval_clip(c, APPROVAL_COMMAND_MAX)}" }
-        origins = approval_resolved_targets(@calling_args).compact_map { |t| approval_origin(t) }.uniq!
-        # Not through `approval_clip`, which writes an env value back as its name.
-        goes_to = "Goes to: #{origins.first(APPROVAL_NAMES_SHOWN).join(", ")}" unless origins.empty?
-        [command, approval_request(tool, @calling_args), goes_to].compact.join('\n').presence
+        [command, approval_request(tool, @calling_args, host_card)].compact.join('\n').presence
       end
 
       # What to add when the card may be in front of nobody: "waiting" alone reads as if

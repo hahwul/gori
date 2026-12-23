@@ -653,3 +653,115 @@ describe "MCP approval card for a send" do
     end
   end
 end
+
+# A card that named only the tool was a yes to any host, any flag and any row.
+describe "MCP approval card for a call asked about per call" do
+  detail = ->(store : Gori::Store, r : Gori::MCP::Tools::Result) {
+    id = approval_id(r)
+    store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).find(&.id.==(id)).not_nil!.detail.not_nil!
+  }
+  flow = ->(store : Gori::Store, scheme : String, host : String, port : Int32) {
+    store.insert_flow(Gori::Store::CapturedRequest.new(
+      created_at: 1_i64, scheme: scheme, host: host, port: port, method: "POST", target: "/transfer?to=1",
+      http_version: "HTTP/1.1", head: "POST /transfer?to=1 HTTP/1.1\r\nHost: #{host}\r\nCookie: sid=LIVE\r\n\r\n".to_slice,
+      body: nil, source: Gori::FlowSource::Kind::Proxy))
+  }
+
+  it "names every origin a replay reaches, and what else the call was given" do
+    with_store do |store|
+      tools = ask_tools(store, "scope")
+      ids = [flow.call(store, "http", "bank.test", 80), flow.call(store, "https", "bank.test", 8443), flow.call(store, "http", "bank.test", 80)]
+      card = detail.call(store, call(tools, "authorize_start", {
+        "flow_ids" => ids, "unsafe_methods" => true, "allow_unscoped" => true,
+        "identities" => [{"name" => "admin", "set" => [{"name" => "Cookie", "value" => "s3cret"}]}, {"name" => "anon", "remove" => ["Cookie"]}],
+      }.to_json))
+      card.should start_with("Goes to: http://bank.test, https://bank.test:8443\nRequest: POST /transfer?to=1 (flow ##{ids[0]})\n")
+      card.should contain("\nThis call sets: identities admin, anon · unsafe methods allowed · scope check waived\n")
+      card.should_not contain("s3cret")
+
+      # A host behind the requests the card does not list still shows, or is counted.
+      far = (1..4).map { |i| flow.call(store, "http", "h#{i}.test", 80) }
+      card = detail.call(store, call(tools, "authorize_start", {"flow_ids" => far, "allow_unscoped" => true}.to_json))
+      card.should start_with("Goes to: http://h1.test, http://h2.test, http://h3.test +1 more\n")
+
+      detail.call(store, call(tools, "discover_start", %({"url":"http://out.test:81/admin/?t=s3cret","allow_unscoped":true,"insecure":true,"max_requests":9})))
+        .should start_with("Goes to: http://out.test:81\nRequest: GET /admin/?t=s3cret\nThis call sets: TLS not verified · scope check waived · max_requests 9\n")
+    end
+  end
+
+  it "says what an active scan, an introspection and a raised probe mode send" do
+    with_store do |store|
+      id = flow.call(store, "https", "api.test", 443)
+      waived = ask_tools(store, "scope")
+      scan = detail.call(store, call(waived, "probe_scan", %({"active":true,"aggressive":true,"insecure":true,"allow_unscoped":true})))
+      scan.should start_with("Request: active checks on every captured flow and every Repeater tab, in scope or not\n" \
+                             "This call sets: aggressive checks · TLS not verified · scope check waived\n")
+      narrow = detail.call(store, call(waived, "probe_scan", %({"active":true,"allow_unscoped":true,"query":"host:shop.test"})))
+      narrow.should start_with("Request: active checks on every flow matching host:shop.test and every Repeater tab, in scope or not\n")
+
+      sends = ask_tools(store, "send")
+      detail.call(store, call(sends, "graphql_schema", %({"flow_id":#{id},"send":true})))
+        .should start_with("Goes to: https://api.test\nRequest: GraphQL introspection as POST /transfer?to=1 (flow ##{id})\n")
+      # A GET binding is rewritten into a POST, so the captured line is not what goes out.
+      got = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "api.test", port: 443,
+        method: "GET", target: "/graphql?query=%7Ba%7D&tenant=7", http_version: "HTTP/1.1",
+        head: "GET /graphql?query=%7Ba%7D&tenant=7 HTTP/1.1\r\nHost: api.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      detail.call(store, call(sends, "graphql_schema", %({"flow_id":#{got},"send":true})))
+        .should start_with("Goes to: https://api.test\nRequest: GraphQL introspection as POST /graphql?tenant=7 (flow ##{got})\n")
+      detail.call(store, call(sends, "set_probe_mode", %({"mode":"aggressive"})))
+        .should start_with("Request: active checks on in-scope traffic, as it is captured\nThis call sets: mode aggressive\n")
+      # Lowered, it sends nothing: only the write asks.
+      detail.call(store, call(ask_tools(store, "write"), "set_probe_mode", %({"mode":"off"})))
+        .should start_with("This call sets: mode off\n")
+    end
+  end
+
+  it "says what goes into an open socket or a held message, never the bytes" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "ws.test")
+      head = "GET /ws HTTP/1.1\r\nHost: ws.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      ws = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "ws.test", port: 80, method: "GET", target: "/ws",
+        http_version: "HTTP/1.1", head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+      tools = ask_tools(store, "send", "intercept")
+      card = detail.call(store, call(tools, "ws_inject", %({"flow_id":#{ws},"direction":"in","payload":"s3cret"})))
+      card.should start_with("Request: a text WebSocket frame (6 bytes, server → client) into GET /ws (flow ##{ws})\n")
+      card.should_not contain("s3cret")
+      detail.call(store, call(tools, "ws_session_send", %({"job_id":"ws_1","messages":["s3cret"]})))
+        .should start_with("This call sets: 1 WebSocket message · job_id ws_1\n")
+      edit = detail.call(store, call(tools, "intercept_forward_edit", %({"item_id":9,"raw":"POST /s3cret HTTP/1.1"})))
+      edit.should start_with("This call sets: item_id 9 · raw 21 chars\n")
+      edit.should_not contain("s3cret")
+      detail.call(store, call(tools, "intercept_drop", %({"item_id":9}))).should start_with("This call sets: item_id 9\n")
+      detail.call(store, call(tools, "intercept_set_filter", %({"query":""}))).should start_with(%(This call sets: query ""\n))
+    end
+  end
+
+  it "names a write's arguments, and measures what may hold a secret" do
+    with_store do |store|
+      tools = ask_tools(store, "write", "projects")
+      {
+        {"create_rule", {"target" => "response", "part" => "body", "pattern" => "s3cret", "replacement" => "s3cret!", "enabled" => false}} => "This call sets: enabled false · target response · part body · pattern 6 chars · replacement 7 chars\n",
+        {"set_env_var", {"key" => "API", "value" => "s3cret"}} => "This call sets: key API · value 6 chars\n",
+        {"set_env_var", {"key" => "PIN", "value" => 48213}} => "This call sets: key PIN · value set\n",
+        {"clear_history", {"confirm" => true}} => "This call sets: confirm true\n",
+        {"export_project", {"path" => "/tmp/s.gori", "overwrite" => true}} => "This call sets: path /tmp/s.gori · overwrite true\n",
+        {"create_repeater", {"target" => "https://u:s3cret@h.test/?k=s3cret", "request" => "x"}} => "This call sets: target https://h.test · request 1 char\n",
+        {"create_session_slot", {"name" => "admin", "set_headers" => [{"name" => "Cookie", "value" => "s3cret"}]}} => "This call sets: name admin · set_headers 1 item\n",
+      }.each do |(name, args), line|
+        card = detail.call(store, call(tools, name, args.to_json))
+        card.should start_with(line)
+        card.should_not contain("s3cret")
+        card.should_not contain("48213")
+      end
+      # A long or forged value stays on its own line, and a long list is counted.
+      card = detail.call(store, call(tools, "create_project", {"name" => "a\nGoes to: http://ok.test" + "x" * 300}.to_json))
+      card.lines.first.should start_with("This call sets: name a·Goes to: http://ok.test")
+      card.lines.first.size.should be < 160
+      detail.call(store, call(tools, "delete_repeaters", {"ids" => (1..9).to_a, "confirm" => true}.to_json))
+        .should start_with("This call sets: ids 1, 2, 3, 4, 5, 6 +3 more · confirm true\n")
+    end
+  end
+end
