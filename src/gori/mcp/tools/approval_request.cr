@@ -115,8 +115,12 @@ module Gori
       # `unpack_sourcemap` does not replay its flow: it requests the URL the flow's body names,
       # which the page chose, so the card names that one.
       private def approval_sourcemap_seed(id : Int64) : String
-        url = store.get_flow(id).try { |flow| Sourcemap.fetch_url(flow) }
-        url ? "GET #{approval_line_safe(url, APPROVAL_FACT_MAX)} (the source map flow ##{id} names)" : "nothing (flow ##{id} names no source map to fetch)"
+        flow = store.get_flow(id)
+        url = flow.try { |f| Sourcemap.fetch_url(f) }
+        return "nothing (flow ##{id} names no source map to fetch)" unless flow && url
+        # A waiver given on the card does not reach it, so the card must not read as if it did.
+        other = ", on another origin: refused unless the scope includes it" unless Sourcemap.own_origin?(flow, url)
+        "GET #{approval_line_safe(url, APPROVAL_FACT_MAX)} (the source map flow ##{id} names#{other})"
       end
 
       # Where the call's own URL arguments go once their `$ENV` names resolve, when that is not

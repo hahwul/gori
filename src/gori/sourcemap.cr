@@ -24,7 +24,8 @@ module Gori
   # js --unpack`, and the TUI History verb all call `unpack`. The map FETCH is a
   # gori-originated request, so it goes out through `Repeater::Sender` over the `Outbound`
   # chokepoint — the same scope gate every active send answers to (refused out-of-scope unless
-  # the surface waived Layer 1 with allow_unscoped). An INLINE `data:` map is already in the
+  # the surface waived Layer 1 with allow_unscoped). A map on another origin than the script is
+  # gated like a redirect hop instead (`elsewhere`). An INLINE `data:` map is already in the
   # captured bytes, so it is parsed in place and sends nothing.
   #
   # The map is attacker-shaped JSON, so the parse is bounded three ways: the fetched body is
@@ -58,11 +59,14 @@ module Gori
     # `origin` — how the map was obtained (nil when there was no reference to act on);
     # `sources` — `sourcesContent` entries read; `sources_capped` / `refs_capped` — a bound cut
     # the work short; `stored` — the references were written to the store; `error` — a refusal,
-    # a fetch failure, or a parse failure (`refs` is then empty).
+    # a fetch failure, or a parse failure (`refs` is then empty); `elsewhere` — the map's host
+    # when it is not on the script's own origin, for a surface to name.
     record Report, refs : Array(Store::JsRef), reference : String?, origin : Origin?,
-      sources : Int32, sources_capped : Bool, refs_capped : Bool, stored : Bool, error : String? do
-      def self.empty(reference : String? = nil, origin : Origin? = nil, error : String? = nil) : Report
-        new([] of Store::JsRef, reference, origin, 0, false, false, false, error)
+      sources : Int32, sources_capped : Bool, refs_capped : Bool, stored : Bool, error : String?,
+      elsewhere : String? = nil do
+      def self.empty(reference : String? = nil, origin : Origin? = nil, error : String? = nil,
+                     elsewhere : String? = nil) : Report
+        new([] of Store::JsRef, reference, origin, 0, false, false, false, error, elsewhere)
       end
 
       def ok? : Bool
@@ -97,12 +101,28 @@ module Gori
       Discover::Url.parse(detail.row.url).try { |page| Discover::Url.resolve(page, ref) }
     end
 
+    # Whether `url` (`fetch_url`'s) is on the origin `detail`'s script came from, which is what
+    # the caller chose and a scope waiver covers.
+    def own_origin?(detail : Store::FlowDetail, url : String) : Bool
+      page = Discover::Url.parse(detail.row.url)
+      parts = Discover::Url.parse(url)
+      page && parts ? own_origin?(page, parts) : false
+    end
+
+    private def own_origin?(page : Discover::Url::Parts, parts : Discover::Url::Parts) : Bool
+      page.scheme == parts.scheme && page.port == parts.port && page.host.compare(parts.host, case_insensitive: true) == 0
+    end
+
     # Resolve and unpack a flow's source map. Reads the flow's `sourceMappingURL`, fetches (or
     # inline-parses) the `.map`, extracts the endpoints its `sourcesContent` reveals through
     # `JsRefs`, and — when `persist` — appends them to the flow's stored references so they
     # surface in the Sitemap and `list_js_endpoints` beside the ones the body scan found.
+    #
+    # `outbound` is the caller's decision about the flow it named. `elsewhere` builds the gate for
+    # a map on any other origin, one with no scope waiver, as `Repeater::Redirect.follow` takes it:
+    # the page chose that origin, and `169.254.169.254` is as easy to write as a CDN.
     def unpack(store : Store, detail : Store::FlowDetail, outbound : Gori::Outbound, *,
-               verify : Bool = true, overrides : Gori::HostOverrides? = nil,
+               elsewhere : Proc(Gori::Outbound), verify : Bool = true, overrides : Gori::HostOverrides? = nil,
                timeout : Time::Span? = nil, persist : Bool = true) : Report
       ref = reference(detail)
       return Report.empty(error: "no source map reference in this response") unless ref
@@ -110,24 +130,26 @@ module Gori
       return Report.empty(clip(ref), error: "could not resolve the source's base URL") unless base_pair
       base, base_kind = base_pair
 
-      text, origin =
+      text, origin, other_host =
         if inline = inline_json(ref)
-          {inline, Origin::Inline}
+          {inline, Origin::Inline, nil}
         else
-          fetched = fetch(detail, ref, outbound, verify, overrides, timeout)
+          fetched = fetch(detail, ref, outbound, elsewhere, verify, overrides, timeout)
           return fetched if fetched.is_a?(Report)
-          {fetched, Origin::Fetched}
+          {fetched[0], Origin::Fetched, fetched[1]}
         end
 
       refs, sources, sources_capped, refs_capped = endpoints(text, base, base_kind)
       stored = persist && !refs.empty? ? store.add_js_refs(detail.row.id, refs) : false
-      Report.new(refs, clip(ref), origin, sources, sources_capped, refs_capped, stored, nil)
+      Report.new(refs, clip(ref), origin, sources, sources_capped, refs_capped, stored, nil, other_host)
     end
 
     # Fetch the `.map` the reference names, resolved against the bundle's URL, through the
-    # Outbound gate. A scope refusal or a network failure comes back as an error Report.
+    # Outbound gate: its text, and its host when that is not the script's own origin. A scope
+    # refusal or a network failure comes back as an error Report.
     private def fetch(detail : Store::FlowDetail, ref : String, outbound : Gori::Outbound,
-                      verify : Bool, overrides : Gori::HostOverrides?, timeout : Time::Span?) : String | Report
+                      elsewhere : Proc(Gori::Outbound), verify : Bool, overrides : Gori::HostOverrides?,
+                      timeout : Time::Span?) : {String, String?} | Report
       page = Discover::Url.parse(detail.row.url) ||
              return Report.empty(clip(ref), error: "the bundle's URL could not be parsed")
       map_url = Discover::Url.resolve(page, ref) ||
@@ -139,17 +161,37 @@ module Gori
 
       # The page wrote this URL and picked its host, so nothing in it expands, and the active
       # session slot's credentials go only to the origin the bundle came from.
-      own = page.scheme == parts.scheme && page.port == parts.port && page.host.compare(parts.host, case_insensitive: true) == 0
+      own = own_origin?(page, parts)
+      request = build_get(parts)
+      unless own
+        other_host = host_of(parts)
+        outbound = elsewhere.call
+        if why = elsewhere_refusal(outbound, parts, request)
+          return Report.empty(clip(ref), origin: Origin::Fetched, error: why, elsewhere: other_host)
+        end
+      end
       sender = Repeater::Sender.new(outbound, scheme: parts.scheme, host: host_of(parts),
         port: parts.port, verify: verify, overrides: overrides, timeout: timeout,
         evidence: true, slot_overlay: own)
-      result = sender.send(build_get(parts))
+      result = sender.send(request)
       if err = result.error
-        return Report.empty(clip(ref), origin: Origin::Fetched, error: err)
+        return Report.empty(clip(ref), origin: Origin::Fetched, error: err, elsewhere: other_host)
       end
       body = Entity.bytes(result.head, result.body, MAX_MAP_BYTES)
-      return Report.empty(clip(ref), origin: Origin::Fetched, error: "the source map response was empty") if body.nil? || body.empty?
-      JsRefs.offset_text(body)
+      if body.nil? || body.empty?
+        return Report.empty(clip(ref), origin: Origin::Fetched, error: "the source map response was empty", elsewhere: other_host)
+      end
+      {JsRefs.offset_text(body), other_host}
+    end
+
+    # Why a map on another origin is not fetched, or nil: the two layers a redirect hop passes
+    # (`Repeater::Redirect.preflight_refusal`). Layer 2 is the sweep's, which holds an exclude rule
+    # too, because the page chose the target and nobody typed it.
+    private def elsewhere_refusal(outbound : Gori::Outbound, parts : Discover::Url::Parts, request : Bytes) : String?
+      host, target = host_of(parts), Gori::Outbound.request_target(request)
+      verdict = outbound.check_request(parts.scheme, host, target, parts.port)
+      why = verdict.blocked? ? outbound.refusal(verdict) : outbound.sweep_block(parts.scheme, host, target, parts.port).try { |held| "#{host} is #{held}" }
+      "#{Repeater::Sender::SCOPE_REFUSAL_PREFIX} — #{why} (the page named this host: its map is on another origin than the script)" if why
     end
 
     # `Discover::Url.parse` brackets an IPv6 literal; a dial wants it bare.

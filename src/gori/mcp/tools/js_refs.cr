@@ -97,7 +97,8 @@ module Gori
       # Fetch (or inline-parse) the source map a captured JS response points at and feed its
       # recovered ORIGINAL sources through the same extractor `scan_js_endpoints` uses, so the
       # endpoints a minified bundle hid surface. ACTIVE: unless the map is an inline `data:` URI,
-      # it makes ONE real outbound request, gated by scope (refused unless allow_unscoped). The
+      # it makes ONE real outbound request, gated by scope (refused unless allow_unscoped, which
+      # does not reach a map on another origin than the script: the page chose that one). The
       # recovered references are stored against the flow, so `list_js_endpoints` then lists them.
       @[Tool("unpack_sourcemap", gated: true, agent_action: true, permission: "send", feature: "target")]
       private def unpack_sourcemap(h) : Result
@@ -106,12 +107,13 @@ module Gori
         detail = store.get_flow(id)
         return not_found("no flow with id #{id}") unless detail
         ob = agent_outbound(Scope.load(store), bool_arg(h, "allow_unscoped", false))
-        report = Sourcemap.unpack(store, detail, ob,
+        strict = -> { agent_outbound(Scope.load(store), false, waiver: false) }
+        report = Sourcemap.unpack(store, detail, ob, elsewhere: strict,
           verify: !bool_arg(h, "insecure", false) && @verify_upstream,
           overrides: HostOverrides.load(store))
         if err = report.error
           if err.starts_with?(Repeater::Sender::SCOPE_REFUSAL_PREFIX)
-            return err(err, "SCOPE_BLOCKED", field: "allow_unscoped")
+            return err(err, "SCOPE_BLOCKED", field: report.elsewhere ? nil : "allow_unscoped")
           end
           # A missing reference / unreachable map / malformed JSON is a clean outcome, not a
           # tool failure: the call succeeded, there was just nothing to recover.
@@ -266,7 +268,7 @@ module Gori
           "The recovered references are stored against the flow, " \
           "so list_js_endpoints then lists them." do |s|
           s.field "flow_id", intprop("the captured JS flow whose source map to unpack (required)")
-          s.field "allow_unscoped", boolprop("fetch even when the map's host is outside (or without) a configured scope (default false)")
+          s.field "allow_unscoped", boolprop("fetch out of scope (default false); a map on another origin than the script still needs the scope")
           s.field "insecure", boolprop("skip upstream TLS verification when fetching the map (default false)")
         end
       end

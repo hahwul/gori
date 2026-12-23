@@ -127,6 +127,8 @@ describe "MCP agent guards" do
         body: "//# sourceMappingURL=http://intranet.test/admin?reboot=1\n".to_slice, content_type: "application/javascript"))
       guard_call(ask_guard_tools(store, "scope"), "unpack_sourcemap", {flow_id: flow, allow_unscoped: true}).error_code.should eq("APPROVAL_PENDING")
       card_detail(store).should contain("GET http://intranet.test/admin?reboot=1")
+      # The waiver the card asks for does not reach that host.
+      card_detail(store).should contain("on another origin: refused unless the scope includes it")
     end
   end
 
