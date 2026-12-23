@@ -222,9 +222,9 @@ module Gori
         sources.each do |src|
           origin = src.origin.reflection? ? "reflection" : "file"
           if err = src.error
-            puts "  #{origin} #{src.path}: #{err}"
+            puts "  #{Output.term_line("#{origin} #{src.path}: #{err}")}"
           else
-            puts "  #{origin} #{src.path}: #{src.messages} message(s), #{src.methods} rpc(s)"
+            puts "  #{Output.term_line("#{origin} #{src.path}: #{src.messages} message(s), #{src.methods} rpc(s)")}"
           end
         end
       end
