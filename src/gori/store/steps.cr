@@ -115,14 +115,6 @@ module Gori
       }
     end
 
-    # The strip's order, as ids. An id left out keeps its position.
-    def reorder_steps_scenarios(ids : Array(Int64)) : Bool
-      exec_task_ok ->(c : DB::Connection) {
-        ids.each_with_index { |id, i| c.exec("UPDATE steps_scenarios SET position = ? WHERE id = ?", i, id) }
-        nil
-      }
-    end
-
     # ── steps ─────────────────────────────────────────────────────────────────
 
     def steps_items(scenario_id : Int64) : Array(StepsItem)
@@ -194,10 +186,6 @@ module Gori
         StepsWrite::Ok
       end
       wrote.ok? ? ids : [] of Int64
-    end
-
-    def rename_steps_variant(id : Int64, name : String) : Bool
-      exec_row("UPDATE steps_variants SET name = ? WHERE id = ?", name, id)
     end
 
     def delete_steps_variant(id : Int64) : Bool

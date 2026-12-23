@@ -22,6 +22,7 @@ module Gori
       HistoryDetail   # a flow's detail view is open
       Repeater        # the Repeater tab has focus
       Fuzzer          # the Fuzzer tab has focus
+      Steps           # the Steps tab has focus
       Miner           # the Miner (param-mining) tab has focus
       OastCallbacks   # the OAST tab's Callbacks sub-tab has focus
       OastProviders   # the OAST tab's Providers sub-tab has focus

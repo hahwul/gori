@@ -14,6 +14,7 @@ module Gori
     SEND_FLOW = Verb::Family.new(:send_flow, "Send flow to…", '>', :send, chord: Verb::Chord.new(">"), letters: [
       {:to_repeater, Verb::TOOL_LETTERS[:repeater]},
       {:to_fuzzer, Verb::TOOL_LETTERS[:fuzzer]},
+      {:to_steps, Verb::TOOL_LETTERS[:steps]},
       {:to_comparer, Verb::TOOL_LETTERS[:comparer]},
       {:to_miner, Verb::TOOL_LETTERS[:miner]},
       {:to_sequencer, Verb::TOOL_LETTERS[:sequencer]},

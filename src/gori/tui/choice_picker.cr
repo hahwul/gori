@@ -101,6 +101,9 @@ module Gori::Tui
         # Evidence's issue picker asks WHICH issue for the act its title names (open the linked
         # one, link to one): nothing is set. "↵ set" over OPEN LINKED ISSUE named a write.
       when :evidence_issue then "pick"
+      when :steps_scenario then "send"
+      when :steps_variant  then "add"
+      when :steps_run      then "show"
       else                      "set"
       end
     end

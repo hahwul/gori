@@ -29,6 +29,7 @@ require "./context/colormarker"
 require "./context/scope"
 require "./context/sequencer"
 require "./context/sitemap"
+require "./context/steps"
 
 module Gori
   module Verb

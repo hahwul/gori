@@ -10,6 +10,7 @@ module Gori
       :comparer  => 'c',
       :miner     => 'm',
       :sequencer => 's',
+      :steps     => 'S',
       :authorize => 'a',
       :discover  => 'D',
       :browser   => 'b',

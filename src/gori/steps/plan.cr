@@ -145,8 +145,11 @@ module Gori::Steps
     def confirm_note : String
       variants = runnable.size
       then_ = variants == 0 ? "" : ", then #{Gori.plural(variants, "variant")}"
-      n = state_changing
-      changing = n == 0 ? "None of them changes state" : "#{n} of them change state"
+      changing = case n = state_changing
+                 when 0        then "None of them changes state"
+                 when requests then "All of them change state"
+                 else               "#{n} of them change state"
+                 end
       "#{Gori.plural(requests, "request")}: the normal run twice#{then_}. #{changing}."
     end
   end

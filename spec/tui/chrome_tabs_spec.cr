@@ -163,7 +163,7 @@ end
 describe "Chrome.split_tabs hidden list" do
   it "returns the specialised tabs hidden from the bar by default" do
     hid = Chrome.split_tabs([] of {String, Bool})[1].map(&.first)
-    hid.should eq([:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
+    hid.should eq([:activity, :steps, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
                    :rewriter, :colormarker, :dom, :authorize, :evidence, :help])
     hid.size.should eq(Chrome::TABS.size - Chrome::MAX_SLOTS)
   end

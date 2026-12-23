@@ -438,7 +438,7 @@ module Gori
       # default-hidden ones (Miner, Sequencer) — stays reachable from the command palette.
       {
         :project => "Project", :activity => "Activity", :target => "Target", :history => "History", :intercept => "Intercept",
-        :repeater => "Repeater", :fuzzer => "Fuzzer", :miner => "Miner", :oast => "OAST",
+        :repeater => "Repeater", :fuzzer => "Fuzzer", :steps => "Steps", :miner => "Miner", :oast => "OAST",
         :sequencer => "Sequencer", :decoder => "Decoder", :jwt => "JWT", :cookie => "Cookie",
         :comparer => "Comparer", :evidence => "Evidence",
         :probe => "Probe", :dom => "DOM", :authorize => "Authorize", :issues => "Issues", :notes => "Notes",

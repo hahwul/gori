@@ -17,6 +17,7 @@ module Gori::Tui
       {:intercept, "Intercept"},
       {:repeater, "Repeater"},
       {:fuzzer, "Fuzzer"},
+      {:steps, "Steps"},
       {:miner, "Miner"},
       {:oast, "OAST"},
       {:sequencer, "Sequencer"},
@@ -51,6 +52,7 @@ module Gori::Tui
       :intercept   => "hold requests and edit them in flight",
       :repeater    => "hand-edit a request and send it again",
       :fuzzer      => "payload lists over a marked request",
+      :steps       => "requests in order, with steps changed",
       :miner       => "find parameters a page never shows",
       :oast        => "out-of-band callbacks, caught live",
       :sequencer   => "token randomness, sampled and analysed",
@@ -83,6 +85,7 @@ module Gori::Tui
       :intercept   => ["breakpoint"],
       :repeater    => ["replay", "resend", "requester"],
       :fuzzer      => ["intruder", "turbo intruder", "automate", "bruteforce", "brute force"],
+      :steps       => ["sequence repeater", "stepper", "macro", "workflow", "business logic"],
       :miner       => ["param miner", "arjun", "guess params", "guess headers"],
       :oast        => ["collaborator", "interactsh", "oob", "out-of-band"],
       :sequencer   => ["entropy", "randomness"],
@@ -132,14 +135,14 @@ module Gori::Tui
     # `TABS` is deliberately NOT reordered to achieve this: its order is what reconcile uses
     # to slot a NEW tab next to its catalog neighbours in an existing config, so it has to keep
     # meaning "where this tab lives relative to the others", not "the default bar".
-    DEFAULT_HIDDEN = [:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
+    DEFAULT_HIDDEN = [:activity, :steps, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
                       :rewriter, :colormarker, :dom, :authorize, :evidence, :help]
 
     # The default set BEFORE the nine slots. Kept so a saved layout that was never customised
     # can be RECOGNISED (`legacy_default?`) and handed the new default, rather than truncated
     # by position into a bar that is neither the old one nor the new one — see
     # `Runner.settle_tab_slots`. Delete this once no config in the wild predates the slots.
-    LEGACY_DEFAULT_HIDDEN = [:activity, :miner, :sequencer, :colormarker, :dom, :authorize, :cookie, :evidence]
+    LEGACY_DEFAULT_HIDDEN = [:activity, :steps, :miner, :sequencer, :colormarker, :dom, :authorize, :cookie, :evidence]
 
     # The bar is NINE NUMBERED SLOTS and nothing more. `1`-`9` is the primary way to move
     # between tabs, so a slot without a digit — or a digit without a slot — is a bar that

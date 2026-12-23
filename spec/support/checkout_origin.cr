@@ -84,36 +84,48 @@ class CheckoutOrigin
   end
 end
 
-# The checkout as a project: five Repeater sessions, the two extract rules that carry the
-# session and the cart from one to the next, and a scenario over them. Yields the scenario id
+# Fill a project with the checkout: five Repeater sessions, the two extract rules that carry the
+# session and the cart from one to the next, and a scenario over them. Returns the scenario id
 # and its steps by name.
-def with_checkout(&)
+def checkout_project(store : Gori::Store, bindings : Gori::Bindings, port : Int32) : {Int64, Hash(String, Int64)}
+  target = "http://127.0.0.1:#{port}"
+  ids = [
+    {"login", %({"user":"alice"})}, {"cart", "{}"}, {"coupon", %({"cart":"$BIND.CART"})},
+    {"pay", %({"cart":"$BIND.CART"})}, {"confirm", %({"cart":"$BIND.CART"})},
+  ].map_with_index do |(name, body), i|
+    cookie = name == "login" ? "" : "Cookie: sid=$BIND.SID\r\n"
+    request = "POST /#{name} HTTP/1.1\r\nHost: 127.0.0.1\r\n#{cookie}Content-Length: #{body.bytesize}\r\n\r\n#{body}"
+    id = store.insert_repeater(target, request.to_slice, false, true, nil, i)
+    store.set_repeater_name(id, name)
+    id
+  end
+  bindings.add("SID", "", Gori::ExtractKind::Cookie, "sid").should be_nil
+  bindings.add("CART", "path:/cart", Gori::ExtractKind::JsonPath, "cart").should be_nil
+  scenario = store.create_steps_scenario("checkout", ids)
+  {scenario, {"login", "cart", "coupon", "pay", "confirm"}.to_a.zip(store.steps_items(scenario).map(&.id)).to_h}
+end
+
+# The checkout origin, in the syntax whose `$BIND.NAME` its requests carry.
+def with_checkout_origin(&)
   origin = CheckoutOrigin.new
   syntax = Gori::Settings.env_syntax
   Gori::Settings.env_syntax = Gori::Env::Syntax::Namespaced
   begin
-    with_store_env do |store|
-      target = "http://127.0.0.1:#{origin.port}"
-      ids = [
-        {"login", %({"user":"alice"})}, {"cart", "{}"}, {"coupon", %({"cart":"$BIND.CART"})},
-        {"pay", %({"cart":"$BIND.CART"})}, {"confirm", %({"cart":"$BIND.CART"})},
-      ].map_with_index do |(name, body), i|
-        cookie = name == "login" ? "" : "Cookie: sid=$BIND.SID\r\n"
-        request = "POST /#{name} HTTP/1.1\r\nHost: 127.0.0.1\r\n#{cookie}Content-Length: #{body.bytesize}\r\n\r\n#{body}"
-        id = store.insert_repeater(target, request.to_slice, false, true, nil, i)
-        store.set_repeater_name(id, name)
-        id
-      end
-      bindings = Gori::Bindings.load(store, Gori::SessionSlots.load(store))
-      bindings.add("SID", "", Gori::ExtractKind::Cookie, "sid").should be_nil
-      bindings.add("CART", "path:/cart", Gori::ExtractKind::JsonPath, "cart").should be_nil
-      Gori::Env.layer = bindings
-      scenario = store.create_steps_scenario("checkout", ids)
-      steps = {"login", "cart", "coupon", "pay", "confirm"}.to_a.zip(store.steps_items(scenario).map(&.id)).to_h
-      yield origin, store, scenario, steps
-    end
+    yield origin
   ensure
     Gori::Settings.env_syntax = syntax
     origin.close
+  end
+end
+
+# The same in a project of its own: yields the scenario id and its steps by name.
+def with_checkout(&)
+  with_checkout_origin do |origin|
+    with_store_env do |store|
+      bindings = Gori::Bindings.load(store, Gori::SessionSlots.load(store))
+      scenario, steps = checkout_project(store, bindings, origin.port)
+      Gori::Env.layer = bindings
+      yield origin, store, scenario, steps
+    end
   end
 end

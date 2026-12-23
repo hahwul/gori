@@ -242,7 +242,7 @@ describe Gori::Steps::Plan do
       store.add_steps_variants(scenario, [{"", [S::Edit.skip(steps["pay"])]}, {"", [S::Edit.repeat(steps["coupon"], 3)]}])
       ready = plan(store, scenario)
       ready.problem.should be_nil
-      ready.confirm_note.should eq("21 requests: the normal run twice, then 2 variants. 21 of them change state.")
+      ready.confirm_note.should eq("21 requests: the normal run twice, then 2 variants. All of them change state.")
     end
   end
 

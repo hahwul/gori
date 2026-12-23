@@ -135,6 +135,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     case @active_tab
     when :repeater then repeater_controller.repeater_new
     when :fuzzer   then fuzzer_controller.fuzz_new
+    when :steps    then steps_controller.steps_new
     when :decoder  then decoder_controller.decoder_new
     when :jwt      then jwt_controller.new_session
     when :cookie   then cookie_controller.new_session
@@ -147,8 +148,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # — its sessions are seeded by a background job, not ^N — so the strip hint omits ^N new.
   private def subtab_new_supported? : Bool
     case @active_tab
-    when :repeater, :fuzzer, :decoder, :jwt, :cookie, :notes, :comparer then true
-    else                                                                     false
+    when :repeater, :fuzzer, :steps, :decoder, :jwt, :cookie, :notes, :comparer then true
+    else                                                                             false
     end
   end
 
@@ -157,8 +158,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # in step with the one below.
   private def subtab_close_supported? : Bool
     case @active_tab
-    when :repeater, :fuzzer, :miner, :sequencer, :decoder, :jwt, :cookie, :notes, :comparer then true
-    else                                                                                         false
+    when :repeater, :fuzzer, :steps, :miner, :sequencer, :decoder, :jwt, :cookie, :notes, :comparer then true
+    else                                                                                                 false
     end
   end
 
@@ -166,6 +167,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     case @active_tab
     when :repeater  then repeater_controller.request_close
     when :fuzzer    then fuzzer_controller.request_close
+    when :steps     then steps_controller.request_close
     when :miner     then miner_controller.request_close
     when :sequencer then sequencer_controller.request_close
     when :decoder   then decoder_controller.decoder_close
@@ -348,6 +350,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     case @active_tab
     when :repeater  then resolve_emptiable_subtab(repeater_controller.empty?)
     when :fuzzer    then resolve_emptiable_subtab(fuzzer_controller.empty?)
+    when :steps     then resolve_emptiable_subtab(steps_controller.empty?)
     when :miner     then resolve_emptiable_subtab(miner_controller.empty?)
     when :sequencer then resolve_emptiable_subtab(sequencer_controller.empty?)
     else                 focus_pane(:body) unless subtabs_shown? # Notes/Decoder always keep ≥1 session
