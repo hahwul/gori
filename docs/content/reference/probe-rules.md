@@ -82,9 +82,11 @@ Passive rules read traffic you have already captured (History flows and Repeater
 
 Active rules send requests of their own. The automatic pipeline runs them only once the project's scan mode is `active` or `aggressive`. A per-flow **Run active scan** and `gori run probe --active` run them in any mode. By default they re-send only safe methods (`GET` / `HEAD`), and each unique surface is tested once. Three rules are exceptions: `graphql_introspection_active` and `graphql_batching` keep a `POST` endpoint a `POST` (a fixed read-only query in place of the captured body), and `insecure_http_methods` sends its own `OPTIONS` and `TRACE`.
 
+The injection rules read parameters from the query, form and `multipart/form-data` fields (not files), and JSON bodies, nested values included. Of a JSON array they take the first element. A rule that changes every parameter in one request leaves JSON numbers as they are and sends nested values in a second request; a rule that asks one parameter at a time tests numbers too, sent as strings. The members that carry a GraphQL or JSON-RPC call (`query`, `method` and the like) stay as captured. When there are more parameters than a rule tests, paging and display settings (`page`, `limit`, `lang`) come after the rest.
+
 On a script, stylesheet, image, font or media file, cache-busting and campaign parameters (`v`, `_`, `utm_*` and similar) are not probed, except in AGGRESSIVE mode.
 
-**Cost** is the number of requests the rule sends for one flow, the same figure the Rules sub-tab shows beside the row. With a range, the rule stops as soon as the answers so far decide the result. **Notes** marks the rules that do not run on the defaults alone:
+**Cost** is the number of requests the rule sends for one flow, the same figure the Rules sub-tab shows beside the row. With a range, the rule stops as soon as the answers so far decide the result. A JSON body with nested values can double the cost of a rule that changes every parameter in one request. **Notes** marks the rules that do not run on the defaults alone:
 
 - **off by default**: the rule ships disabled. Enable it yourself (see [above](#managing)).
 - **needs unsafe**: every probe the rule sends uses an unsafe method, so it builds nothing until unsafe methods are allowed (the popup's **unsafe methods** box, `--unsafe`, or AGGRESSIVE mode).
