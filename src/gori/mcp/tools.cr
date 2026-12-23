@@ -58,6 +58,7 @@ require "./tools/links"
 require "./tools/evidence"
 require "./tools/dom"
 require "./tools/retest"
+require "./tools/steps"
 require "./tools/mine"
 require "./tools/minimize"
 require "./tools/notes"
@@ -1667,6 +1668,7 @@ module Gori
         "update_rule"          => {"id", "scope"},
         "update_scope_rule"    => {"id"},
         "update_session_slot"  => {"name"},
+        "update_steps"         => {"id"},
         "update_view"          => {"name", "scope"},
       }
 
@@ -1818,6 +1820,7 @@ module Gori
           list_links_tools j
           list_evidence_tools j
           list_retest_tools j
+          list_steps_tools j
           list_context_tools j
           list_env_tools j
           list_host_overrides_tools j
@@ -1871,6 +1874,8 @@ module Gori
       #                     additionally refused after a cancel (see the tool).
       #   run_retest        yes — `Retest::Engine` polls it before every step; the steps that
       #                     did run keep their History rows (P7: record the wire).
+      #   run_steps         yes — `Steps::Engine` polls it before every request; the answers
+      #                     that did come are kept as the run, with why it stopped.
       #   timing_requests   yes — `Repeater::Timing.run` polls it between pairs; up to
       #                     MAX_ITERATIONS pairs of real requests to the target.
       #   jwt_crack         yes — `SecretCrack.search` polls it between candidates, after
@@ -2975,7 +2980,10 @@ module Gori
       #
       # Duplicates are collapsed, order preserved: a caller that names one id twice means one
       # object, and leaving the repeat in would double every per-id line of the report.
-      private def id_list_arg(h, key : String) : Array(Int64)
+      #
+      # `unique: false` keeps the repeats, for the one list where they mean something: a flow
+      # that sends the same request twice.
+      private def id_list_arg(h, key : String, *, unique : Bool = true) : Array(Int64)
         ids = [] of Int64
         seen = Set(Int64).new
         str_list(h, key).each do |entry|
@@ -2984,7 +2992,7 @@ module Gori
             next if t.empty?
             id = t.to_i64? || integral_id(t) || raise Gori::Error.new(
               "invalid #{key.inspect} entry #{t.inspect} (expected an integer id)")
-            next if seen.includes?(id)
+            next if unique && seen.includes?(id)
             seen << id
             ids << id
           end

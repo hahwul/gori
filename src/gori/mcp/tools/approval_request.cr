@@ -56,6 +56,9 @@ module Gori
         when "run_retest"
           steps = int(h, "issue_id").try { |id| store.retest_steps(id) } || [] of Store::RetestStep
           {steps.select(&.ref_kind.repeater?).map(&.ref_id), "retest step"}
+        when "run_steps"
+          steps = int(h, "id").try { |id| store.steps_items(id) } || [] of Store::StepsItem
+          {steps.map(&.repeater_id), "step"}
         when "refresh_session_slot"
           {str(h, "name").try { |slot| fresh_slots.find(slot) }.try(&.refresh) || [] of Int64, "refresh step"}
         else

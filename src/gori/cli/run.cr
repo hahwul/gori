@@ -449,6 +449,8 @@ module Gori
         "delete_probe_rule"       => "probe rules",
         "get_retest_run"          => "retest runs",
         "delete_retest_run"       => "retest",
+        "get_steps"               => "steps show",
+        "create_steps_issue"      => "steps issue",
         "link_evidence"           => "evidence",
         "list_rule_presets"       => "rewriter preset",
         "create_rule_from_preset" => "rewriter preset",
