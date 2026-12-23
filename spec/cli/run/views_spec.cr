@@ -23,6 +23,14 @@ describe "gori run views — text rows" do
       .should start_with("● · All")
   end
 
+  # A shared settings file or an imported project can name a view anything.
+  it "prints no control or bidi byte of a view's name and query" do
+    v = view(name: "a\e]0;x\a\u009b2J", query: "path:/\u202e")
+    row = Gori::CLI::Run.view_row(v, nil, Gori::CLI::Run.view_name_width([v]))
+    row.each_char.any? { |c| c.control? || c == '\u202e' }.should be_false
+    row.should contain("path:/")
+  end
+
   it "marks the view this project is looking through" do
     v = view
     Gori::CLI::Run.view_row(v, v, 11).should start_with("● P")

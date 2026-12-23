@@ -1033,7 +1033,7 @@ module Gori
               puts "No scope rules configured."
             else
               scope.rules.each do |r|
-                puts "##{r.id}  #{r.kind.ljust(8)}  #{r.match_type.ljust(6)}  #{CLI::Output.term_line(r.pattern)}"
+                puts "##{r.id}  #{CLI::Output.term_line(r.kind).ljust(8)}  #{CLI::Output.term_line(r.match_type).ljust(6)}  #{CLI::Output.term_line(r.pattern)}"
               end
             end
           end
@@ -1291,7 +1291,7 @@ module Gori
       private def self.print_scope_sync(diff : Scope::SyncDiff, dry_run : Bool, generation : Int64) : Nil
         return puts "Scope unchanged: it already matches the document (generation #{generation})." if diff.none?
         diff.add.each { |(k, t, pt)| puts "+ #{k.ljust(8)}  #{t.ljust(6)}  #{CLI::Output.term_line(pt)}" }
-        diff.remove.each { |r| puts "- ##{r.id}  #{r.kind.ljust(8)}  #{r.match_type.ljust(6)}  #{CLI::Output.term_line(r.pattern)}" }
+        diff.remove.each { |r| puts "- ##{r.id}  #{CLI::Output.term_line(r.kind).ljust(8)}  #{CLI::Output.term_line(r.match_type).ljust(6)}  #{CLI::Output.term_line(r.pattern)}" }
         on_off = ->(b : Bool) { b ? "on" : "off" }
         diff.enabled.try { |(a, b)| puts "  scope filtering: #{on_off.call(a)} -> #{on_off.call(b)}" }
         diff.sandbox.try { |(a, b)| puts "  sandbox: #{on_off.call(a)} -> #{on_off.call(b)}" }

@@ -254,7 +254,7 @@ module Gori
                 # because `repeater create --tls-preset`'s refusal of an unknown name argues
                 # that a stored preset is visible ("`repeater list` and the TUI chip both name
                 # a browser") — a claim that was not true of this listing.
-                tls = r.tls_preset.try { |t| "  tls:#{t}" } || ""
+                tls = r.tls_preset.try { |t| "  tls:#{Output.term_line(t)}" } || ""
                 # The one thing on this line that is not a setting but a DEFECT, so it is
                 # appended last and only when it fires. `repeater send` prints the sentence;
                 # here there is room for the fact alone, which is all this listing has to do —

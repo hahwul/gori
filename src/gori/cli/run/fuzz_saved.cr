@@ -40,10 +40,10 @@ module Gori
         session = run.session_id.try { |id| " session:#{id}" } || ""
         # "N of M kept" for a filtered archive, so `keep: interesting` reads as a policy rather
         # than a run that lost most of its rows.
-        rows = run.filtered? ? "#{stored} of #{run.sent} rows (keep:#{run.keep})" : "#{stored} rows"
+        rows = run.filtered? ? "#{stored} of #{run.sent} rows (keep:#{CLI::Output.term_line(run.keep)})" : "#{stored} rows"
         # Beside the rows, as the index `fuzz show RUN_ID RESULT_INDEX` takes (issue #1270).
         stop = run.stop_idx.try { |idx| "  stop:##{idx}" } || ""
-        "##{run.id}  [#{run.status}] [#{run.proto_label}]  #{run.mode}  " \
+        "##{run.id}  [#{CLI::Output.term_line(run.status)}] [#{run.proto_label}]  #{CLI::Output.term_line(run.mode)}  " \
         "#{run.hit_label}  #{rows}#{stop}#{session}  " \
         "→ #{CLI::Output.term_safe(run.target)}"
       end
@@ -259,12 +259,12 @@ module Gori
       # a LEGACY run says so here too — this is the command the picker's own refusal sends the
       # operator to.
       private def self.fuzz_saved_run_header(run : Store::FuzzRunRecord) : String
-        keep = run.filtered? ? " · keep:#{run.keep}" : ""
+        keep = run.filtered? ? " · keep:#{CLI::Output.term_line(run.keep)}" : ""
         # A page can hold thousands of rows; the header names the one the run ended on
         # (issue #1270), as the RESULT_INDEX that shows it.
         stop = run.stop_idx.try { |idx| " · stopped on result #{idx}" } || ""
         found = run.match_rules == false ? "no match rule" : "#{run.matched} hit"
-        "fuzz run ##{run.id} · #{run.status} · #{run.proto_label} · #{run.mode} · " \
+        "fuzz run ##{run.id} · #{CLI::Output.term_line(run.status)} · #{run.proto_label} · #{CLI::Output.term_line(run.mode)} · " \
         "#{run.sent} sent · #{found} · #{run.errors} errors#{keep}#{stop}"
       end
 

@@ -99,7 +99,7 @@ module Gori
       def self.view_row(view : SavedViews::View, active : SavedViews::View?, w : Int32) : String
         mark = (active ? active.key == view.key : view.key == SavedViews.all_view.key) ? "●" : " "
         query = view.narrowing? ? view.query : "(everything — no source term)"
-        "#{mark} #{view.badge} #{CLI::Output.pad(view.name, w)}  #{query}"
+        "#{mark} #{view.badge} #{CLI::Output.pad(CLI::Output.term_line(view.name), w)}  #{CLI::Output.term_line(query)}"
       end
 
       # The name column's width for one listing, in TERMINAL CELLS — the measure `view_row`
@@ -108,7 +108,7 @@ module Gori
       # the column and step the query beside it out of line on that row alone. Never below 4,
       # so a library of short names keeps the shape it has always had.
       def self.view_name_width(views : Array(SavedViews::View)) : Int32
-        {views.max_of? { |v| CLI::Output.cell_width(v.name) } || 4, 4}.max
+        {views.max_of? { |v| CLI::Output.cell_width(CLI::Output.term_line(v.name)) } || 4, 4}.max
       end
 
       # Public for the same reason as the row above.
@@ -163,9 +163,9 @@ module Gori
         if format == :json
           JSON.build { |j| view_json(j, created, SavedViews.active(store)) }
         elsif created.global?
-          "Global view '#{created.name}' added — it appears in every project."
+          "Global view '#{CLI::Output.term_line(created.name)}' added — it appears in every project."
         else
-          "View '#{created.name}' added."
+          "View '#{CLI::Output.term_line(created.name)}' added."
         end
       end
 
@@ -196,7 +196,7 @@ module Gori
             busy_abort("gori run views rm", "failed to delete the view (#{views_write_hint(scope)}); " \
                                             "if it was the project's active view, that is All now")
           in SavedViews::DeleteOutcome::PointerLeft
-            STDERR.puts "gori run views rm: warning: another gori made '#{view.name}' the project's active view " \
+            STDERR.puts "gori run views rm: warning: another gori made '#{CLI::Output.term_line(view.name)}' the project's active view " \
                         "meanwhile and that pointer could not be reset (#{views_write_hint("project")}); it names " \
                         "the deleted id, which the next project view created can take"
           in SavedViews::DeleteOutcome::Deleted
@@ -204,7 +204,7 @@ module Gori
           if format == :json
             puts deleted_json("name", view.name)
           else
-            puts scope == "global" ? "Global view '#{view.name}' deleted — from every project." : "View '#{view.name}' deleted."
+            puts scope == "global" ? "Global view '#{CLI::Output.term_line(view.name)}' deleted — from every project." : "View '#{CLI::Output.term_line(view.name)}' deleted."
           end
         end
       end
@@ -230,7 +230,7 @@ module Gori
           unless SavedViews.update(store, view, dest, view.query)
             busy_abort("gori run views rename", "failed to rename the view (#{views_write_hint(scope)})")
           end
-          puts "View '#{view.name}' renamed to '#{dest.strip}'."
+          puts "View '#{CLI::Output.term_line(view.name)}' renamed to '#{dest.strip}'."
         end
       end
 
@@ -253,7 +253,7 @@ module Gori
           unless SavedViews.update(store, view, view.name, q)
             busy_abort("gori run views set", "failed to update the view (#{views_write_hint(scope)})")
           end
-          puts "View '#{view.name}' now matches #{q}."
+          puts "View '#{CLI::Output.term_line(view.name)}' now matches #{CLI::Output.term_line(q)}."
         end
       end
 
@@ -276,9 +276,9 @@ module Gori
 
         with_views_store(proj.name, proj.db) do |store|
           view = views_find_or_abort(store, name, from, "scope")
-          abort "gori run views scope: '#{view.name}' is already #{dest}" if view.scope == dest
+          abort "gori run views scope: '#{CLI::Output.term_line(view.name)}' is already #{dest}" if view.scope == dest
           if SavedViews.name_taken?(store, view.name, dest)
-            abort "gori run views scope: a #{dest} view named '#{view.name}' already exists"
+            abort "gori run views scope: a #{dest} view named '#{CLI::Output.term_line(view.name)}' already exists"
           end
           unless moved = SavedViews.set_scope(store, view, dest)
             busy_abort("gori run views scope", "failed to move the view (#{views_write_hint(dest)}); it was left where it was")
@@ -290,10 +290,10 @@ module Gori
           # never a failure: a retry would find the view already moved (MCP answers the same way).
           unless SavedViews.repoint_active_if(store, view, moved)
             STDERR.puts "gori run views scope: warning: the project's active view was not re-pointed to " \
-                        "'#{moved.name}' (#{views_write_hint("project")}) and still names its old id, which the " \
+                        "'#{CLI::Output.term_line(moved.name)}' (#{views_write_hint("project")}) and still names its old id, which the " \
                         "next project view created can take"
           end
-          puts "View '#{moved.name}' moved to #{dest}."
+          puts "View '#{CLI::Output.term_line(moved.name)}' moved to #{dest}."
         end
       end
 

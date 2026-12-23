@@ -191,13 +191,13 @@ module Gori
         name = r.name.empty? ? "" : " [#{CLI::Output.term_safe(r.name)}]"
         scope = "#{r.scope.badge}#{r.overridden? ? "*" : ""}"
         cond = r.match_filter.empty? ? "(every flow)" : CLI::Output.term_safe(r.match_filter)
-        "#{scope}##{r.id} [#{mark}] #{r.style.label.ljust(5)} #{CLI::Output.pad(r.color, color_w)}#{name}  #{cond}"
+        "#{scope}##{r.id} [#{mark}] #{r.style.label.ljust(5)} #{CLI::Output.pad(CLI::Output.term_safe(r.color), color_w)}#{name}  #{cond}"
       end
 
       # The colour column's width for one listing: the longest colour name in it, never narrower
       # than the built-in default so a list of built-ins keeps the shape it has always had.
       def self.colormarker_color_width(rules : Array(Store::ColorRule)) : Int32
-        {rules.max_of? { |r| CLI::Output.cell_width(r.color) } || 6, 6}.max
+        {rules.max_of? { |r| CLI::Output.cell_width(CLI::Output.term_safe(r.color)) } || 6, 6}.max
       end
 
       # A colour LABEL: one of the six built-in words, or the name of a user-defined custom

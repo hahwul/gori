@@ -211,8 +211,8 @@ module Gori
           return
         end
         configs.each do |c|
-          tok = c.token.nil? ? "" : "  token=#{show_tokens ? c.token : "[REDACTED]"}"
-          puts "#{c.enabled ? "[on ]" : "[off]"} #{CLI::Output.pad(c.key, 12)} #{c.kind.ljust(13)} #{CLI::Output.pad(CLI::Output.term_line(c.name), 24)} #{CLI::Output.term_line(c.host)}#{tok}"
+          tok = c.token.nil? ? "" : "  token=#{show_tokens ? CLI::Output.term_line(c.token.to_s) : "[REDACTED]"}"
+          puts "#{c.enabled ? "[on ]" : "[off]"} #{CLI::Output.pad(c.key, 12)} #{CLI::Output.term_line(c.kind).ljust(13)} #{CLI::Output.pad(CLI::Output.term_line(c.name), 24)} #{CLI::Output.term_line(c.host)}#{tok}"
         end
       end
 
@@ -478,7 +478,7 @@ module Gori
         end
         sessions.each do |s|
           last = s.last_poll_at.try { |t| LocalTime.of(t).to_s("%Y-%m-%d %H:%M") } || "never"
-          puts "##{s.id.to_s.ljust(5)} #{CLI::Output.pad(CLI::Output.term_line(s.provider), 24)} #{s.kind.ljust(13)} " \
+          puts "##{s.id.to_s.ljust(5)} #{CLI::Output.pad(CLI::Output.term_line(s.provider), 24)} #{CLI::Output.term_line(s.kind).ljust(13)} " \
                "#{CLI::Output.pad(CLI::Output.term_line(s.payload_host), 34)} #{s.hits.to_s.rjust(5)} hits  " \
                "started #{LocalTime.of(s.created_at).to_s("%Y-%m-%d %H:%M")}  last poll #{last}"
         end

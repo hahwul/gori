@@ -69,7 +69,8 @@ module Gori
 
     def self.bind_log_file : Nil
       io = (@@log_io ||= File.open(File.join(Gori::Paths.home_dir, "gori.log"), "a"))
-      ::Log.setup(:info, ::Log::IOBackend.new(io))
+      # The headless sink's format: a log line quotes peer bytes, and the file gets `cat`ed.
+      ::Log.setup(:info, ::Log::IOBackend.new(io, formatter: CLI::TerminalSafeLogFormat))
     rescue
       # No writable log file (a read-only or missing home). Silence is the only other safe
       # answer: the default backend writes to STDOUT, and a diagnostic that lands on the

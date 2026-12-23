@@ -208,6 +208,17 @@ describe Gori::CLI::Output do
     txt.should contain("https://api.test/a")
     txt.should contain("(+2 more)") # 3 affected − 1 shown
   end
+
+  # Fields gori writes from its own enums, read back from a project file anybody can author.
+  it "badges the control bytes of a stored probe code and category" do
+    osc = "x\e]0;PWNED\a"
+    g = Gori::Probe::Group.new(osc, "headers", "h.test", "t", Gori::Store::Severity::Low, 1, ["https://h.test/"], nil, nil)
+    Gori::CLI::Output.probe_group_text(g).should_not contain('\e')
+    issue = Gori::Store::ProbeIssue.new(1_i64, osc, osc, "h.test", "t", Gori::Store::Severity::Low,
+      Gori::Store::Status::Open, 1_i64, ["https://h.test/"], nil, nil, 0_i64, 0_i64)
+    Gori::CLI::Output.probe_issue_text(issue).should_not contain('\e')
+    Gori::CLI::Output.probe_issue_detail_text(issue).should_not contain('\e')
+  end
 end
 
 def notes_spec_entries(texts : Array(String)) : Array(Gori::Notes::NoteEntry)
