@@ -288,3 +288,63 @@ describe "Fuzz::Shape.masked_metrics" do
     end
   end
 end
+
+# `[{payload, body}]` through ONE matcher, as a run builds its rows.
+private def run_shapes(rows : Array({String, String})) : Array(Int64)
+  head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+  m = F::Matcher.new(keep_bodies: :none)
+  rows.map_with_index do |(payload, body), i|
+    raw = Gori::Repeater::Result.new(head.to_slice, body.to_slice,
+      Gori::Proxy::Codec::Http1.parse_response_head(head.to_slice), 1000_i64, nil)
+    m.build(F::Job.new(i.to_i64, [payload], 0, "GET / HTTP/1.1\r\n\r\n".to_slice), raw).shape.not_nil!
+  end
+end
+
+# Masking rewrites a payload's word wherever it is, so on a page that echoes nothing the payload
+# `admin` alone changed the static "admin" and headed the rarest-first list.
+describe Gori::Fuzz::Shape::Ids do
+  static = "<a href=/admin>admin</a><p>guest area: no such user</p>"
+
+  it "keeps identical responses in one shape when a payload is a word of the page" do
+    words = ["foo", "admin", "guest", "bar", "user"]
+    words.permutations.each do |order|
+      run_shapes(order.map { |w| {w, static} }).uniq.size.should eq(1), order.join(",")
+    end
+  end
+
+  it "still clusters a page that echoes, and keeps its rare answer apart" do
+    page = ->(w : String) { {w, "<p>No results for #{w}</p>"} }
+    ids = run_shapes([page.call("foo"), page.call("a longer one"), {"root", "<p>Welcome back root</p>"}, page.call("bar")])
+    [ids[0], ids[1], ids[3]].uniq.size.should eq(1)
+    ids[2].should_not eq(ids[0])
+  end
+
+  # "Welcome admin" is the same response for `foo` and `admin`, and the same echo for `admin`
+  # and `guest`. Passing the id along both ways would file `foo` and `guest` together.
+  it "never joins two different answers through a row that resembles both" do
+    rows = [{"foo", "<p>Welcome admin</p>"}, {"admin", "<p>Welcome admin</p>"}, {"guest", "<p>Welcome guest</p>"}]
+    rows.permutations.each do |order|
+      by_payload = order.map(&.[0]).zip(run_shapes(order)).to_h
+      by_payload["foo"].should_not eq(by_payload["guest"]), order.map(&.[0]).join(",")
+      [by_payload["foo"], by_payload["guest"]].should contain(by_payload["admin"])
+    end
+  end
+
+  it "gives a shape the id it always had, and falls back to it past the cap" do
+    ids = F::Shape::Ids.new(1)
+    ids.id(10_i64, 1_i64).should eq(10_i64)
+    ids.id(10_i64, 2_i64).should eq(10_i64)
+    ids.id(20_i64, 3_i64).should eq(20_i64)
+    ids.id(21_i64, 3_i64).should eq(21_i64) # untracked: the masked key, as before
+  end
+
+  it "starts over in a run's own copy of the matcher" do
+    m = F::Matcher.new
+    raw = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, static.to_slice,
+      Gori::Proxy::Codec::Http1.parse_response_head("HTTP/1.1 200 OK\r\n\r\n".to_slice), 1_i64, nil)
+    build = ->(on : F::Matcher, p : String) { on.build(F::Job.new(0_i64, [p], 0, Bytes.empty), raw).shape }
+    first = build.call(m, "admin")
+    build.call(m, "foo").should eq(first)
+    build.call(m.snapshot, "foo").should_not eq(first)
+  end
+end

@@ -480,6 +480,7 @@ module Gori::Fuzz
     # Rows the origin answered as a rate limit (`Fuzz::Progress#limited`). Counted here because
     # `build` is the one place every row's raw response passes.
     getter limited : Int64 = 0_i64
+    @shape_ids = Shape::Ids.new
 
     def initialize(@keep_bodies : Symbol = :matched, @auto_calibrate : Bool = false)
     end
@@ -502,6 +503,7 @@ module Gori::Fuzz
       @extract_res = @extract_res.dup
       @calibrations = @calibrations.dup
       @stop_condition = @stop_condition.try(&.snapshot)
+      @shape_ids = Shape::Ids.new
     end
 
     # Every calibration sample, in the order the sets were assigned.
@@ -716,8 +718,8 @@ module Gori::Fuzz
       keep = keep?(matched) || stop_hit
       # The response-shape key `Fuzz::Clusters` groups by (#1351), on this same decode and
       # before the bytes below are dropped by the retention policy.
-      shape = Shape.compute(status, grpc_status, raw.error, raw.incomplete?, raw.timed_out?,
-        raw.head, body, needles)
+      shape = @shape_ids.id(*Shape.keys(status, grpc_status, raw.error, raw.incomplete?,
+        raw.timed_out?, raw.head, body, needles))
 
       Result.new(
         index: job.index, payloads: job.payloads, position: job.position,

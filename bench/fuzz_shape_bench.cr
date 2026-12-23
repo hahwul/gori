@@ -11,6 +11,9 @@
 # Time: ~0.6 µs on the small answer, ~46 µs on anything past the scan window — flat from 184 KB
 # to 1.2 MB because only the first `BODY_UNITS` normalized units are read.
 #
+# A response that holds the payload pays `Shape.keys`' second pass, as much again: `Matcher#build`
+# is ~210 µs on the 184 KB page, against ~95 µs for the decode and word count alone.
+#
 # Build: crystal build bench/fuzz_shape_bench.cr -o bin/fuzz_shape_bench --release
 # Run:   bin/fuzz_shape_bench
 require "benchmark"
@@ -51,6 +54,10 @@ puts "body sizes: huge=#{HUGE.size} big=#{BIG.size} small=#{SMALL.size}"
   Benchmark.ips do |x|
     x.report("#{name}: Shape.compute (masking)") do
       Shape.compute(200, nil, nil, false, false, HEAD, body, NEEDLES)
+    end
+    # What `Matcher#build` pays: a second, unmasked pass when a needle occurred.
+    x.report("#{name}: Shape.keys (masking)") do
+      Shape.keys(200, nil, nil, false, false, HEAD, body, NEEDLES)
     end
     x.report("#{name}: Shape.compute (no needles)") do
       Shape.compute(200, nil, nil, false, false, HEAD, body)
