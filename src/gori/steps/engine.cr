@@ -78,17 +78,18 @@ module Gori::Steps
       @note = nil.as(String?)
       @warning = nil.as(String?)
       @unsteady = {} of Int64 => Array(String)
+      @base_notes = {} of Int64 => String?
     end
 
     def run : Report
-      started_at = Time.utc.to_unix_ms * 1000_i64
+      started_at = now_us
       @backend.halt = @stop
       begin
         send_all
       ensure
         @backend.finish
       end
-      Report.new(@cells, started_at, Time.utc.to_unix_ms * 1000_i64, @requests, @note || @warning, @unsteady)
+      Report.new(@cells, started_at, now_us, @requests, @note || @warning, @unsteady)
     end
 
     private def send_all : Nil
@@ -200,7 +201,10 @@ module Gori::Steps
       reply = answer.reply
       return Cell.new(id, label, shot, Outcome::Error, answer, detail: answer.error || "no response") unless reply
       comparison = references.try(&.[shot.step.id]?).try(&.compare(reply))
-      notes = [answer.note, answer.error, comparison.try(&.note)].compact
+      # What the normal run did too is said once, there.
+      said = answer.note unless id != BASE && answer.note == @base_notes[shot.step.id]?
+      @base_notes[shot.step.id] = answer.note if id == BASE
+      notes = [said, answer.error, comparison.try(&.note)].compact
       Cell.new(id, label, shot, Outcome::Sent, answer, comparison, notes.empty? ? nil : notes.join(" · "))
     end
 
@@ -208,6 +212,10 @@ module Gori::Steps
       @cells << cell
       @on_cell.try(&.call(cell))
       cell
+    end
+
+    private def now_us : Int64
+      (Time.utc - Time::UNIX_EPOCH).total_microseconds.to_i64
     end
 
     private def stopped? : Bool

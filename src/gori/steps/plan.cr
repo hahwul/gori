@@ -33,7 +33,8 @@ module Gori::Steps
   record Shot, step : Step, slot : String? = nil, nth : Int32 = 1, times : Int32 = 1
 
   # One pass over the scenario. `id` is the variant's row id; the normal run has 0.
-  record Pass, id : Int64, label : String, shots : Array(Shot), skipped : Array(Step) = [] of Step, problem : String? = nil
+  record Pass, id : Int64, label : String, shots : Array(Shot), skipped : Array(Step) = [] of Step, problem : String? = nil,
+    edits : Array(Edit) = [] of Edit
 
   # What a run will send, resolved against the project as it is now. Every surface's preflight
   # (the list, the request count, the refusals) is this one answer.
@@ -89,7 +90,7 @@ module Gori::Steps
       end
       shots, skipped = apply(edits, steps)
       problem = "it leaves nothing to send" if shots.empty?
-      Pass.new(variant.id, name, shots, skipped, problem)
+      Pass.new(variant.id, name, shots, skipped, problem, edits)
     end
 
     private def self.trouble(edits : Array(Edit), steps : Array(Step), slots : Array(String)) : String?

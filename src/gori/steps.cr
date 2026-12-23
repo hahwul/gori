@@ -1,5 +1,9 @@
 require "./steps/engine"
+require "./steps/grid"
+require "./steps/issue"
 require "./steps/live_backend"
+require "./steps/redaction"
+require "./steps/request"
 
 module Gori
   # Steps: testing a flow of several requests by changing its order and state.
