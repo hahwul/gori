@@ -204,6 +204,11 @@ module Gori::Tui
       overlay == :detail
     end
 
+    # A flow detail opened from another tab was just closed: go back to where it was opened.
+    # CONCRETE for the spec doubles, which drive one tab each; Runner overrides it.
+    def return_to_detail_origin : Nil
+    end
+
     # A toast WITH a status-strip glyph: `:busy` (spinner), `:done` (✓) or `:error` (✗) — see
     # `Runner#format_status_message` for why the glyph is a kind on the call and not a prefix
     # of the text. CONCRETE with a plain-toast fallback for the same reason `subtab_find_focused?`

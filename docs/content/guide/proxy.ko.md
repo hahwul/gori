@@ -378,6 +378,12 @@ TUI에서 기록되고(`gori run`에서는 요청 시), 퍼즈 스윕도 기록�
 응답 시간, content type, 캡처 시각도 함께 실리며 어느 패널에서든 같은 자리에 있습니다. 패널
 자체는 와이어의 바이트 그대로입니다.
 
+다른 탭에서도 플로우를 이 화면으로 엽니다. Sitemap, Discover, Params, Probe, Activity, Steps, DOM 탭,
+그리고 이슈나 노트의 링크가 그렇습니다. 이때 맨 윗줄에 `‹ SITEMAP · HISTORY 3/4`처럼 돌아갈
+곳이 표시됩니다. `Esc`를 누르거나 그 부분을 클릭하면 보던 상태 그대로 그 탭으로 돌아가며,
+History에서 선택한 행은 바뀌지 않습니다. 직접 다른 탭으로 옮겨 갔다면 그 뒤의 `Esc`는
+평소처럼 History 목록으로 갑니다.
+
 [`src:`](/ko/reference/query-language/#src-provenance)로 필터링합니다.
 
 ```text

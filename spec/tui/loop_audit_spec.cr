@@ -266,7 +266,7 @@ describe "the core-loop hints" do
       opening = body.index("detail_opens == origin.opened")
       opening.should_not be_nil
       opening.not_nil!.should be < spend.not_nil!
-      runner_src.should contain("label, issues_controller.view.detail_opens)")
+      runner_src.should contain("label, issues_controller.view.detail_opens, flow, back)")
     end
 
     it "leaves the open/stay question where it is still a question — a NOTE" do

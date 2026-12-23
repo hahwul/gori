@@ -159,6 +159,7 @@ require "./runner/decoder"
 require "./runner/diff"
 require "./runner/params"
 require "./runner/discover"
+require "./runner/flow_detail"
 require "./runner/activity"
 require "./runner/env"
 require "./runner/external_open"
@@ -1190,11 +1191,14 @@ module Gori::Tui
     # Braille spinner frames (U+2800–U+28FF: EAW-Neutral width 1, no emoji/VS16).
     SPINNER = ['⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷']
 
-    # The flow the user is looking at, but only where that's meaningful — the History list.
+    # The flow the user is looking at, but only where that's meaningful — History: the one its
+    # detail shows (a guest from another tab leaves the list's cursor on a flow nobody opened),
+    # else the list's cursor.
     # Repeater/Fuzzer/etc. carry their own selection semantics (session ids, not flow ids), so we
     # don't conflate them under one "selected flow" that get_current_context would misreport.
     private def current_selected_flow_id : Int64?
-      @active_tab == :history ? history_controller.selected_flow_id : nil
+      return unless @active_tab == :history
+      detail_shown? ? history_controller.view.detail_flow_id : history_controller.selected_flow_id
     end
 
     # A cheap identity of "what the user is viewing" for change detection — no timestamp,
@@ -2918,8 +2922,12 @@ module Gori::Tui
     # piece of the origin that does not live in a controller: the list's cursor, the open
     # flow and the Repeater's sub-tab index all survive on their own, so restoring is a
     # matter of pointing focus back at them.
+    #
+    # `flow` is the one that drill-in had open and `back` where IT was opened from: following
+    # the issue's evidence into History takes over the one detail slot, and then both have to
+    # be put back.
     record FilingOrigin, issue_id : Int64, tab : Symbol, focus : Symbol, drill_in : Bool, label : String,
-      opened : Int32 = 0
+      opened : Int32 = 0, flow : Int64? = nil, back : DetailOrigin? = nil
 
     @filing_origin : FilingOrigin? = nil
 
@@ -2956,7 +2964,9 @@ module Gori::Tui
       return " · kept the open Issues draft" unless issues_controller.prepare_detail_departure
       origin_tab = @active_tab
       origin_focus = @focus
-      drill_in = origin_tab == :history && !history_controller.view.detail_flow_id.nil?
+      drill_in = origin_tab == :history && detail_shown?
+      flow = history_controller.view.detail_flow_id if drill_in
+      back = @detail_origin if history_controller.view.detail_from
       label = Runner.filing_origin_label(origin_tab)
       history_controller.cancel_searches if origin_tab == :history
       @active_tab = :issues
@@ -2969,7 +2979,7 @@ module Gori::Tui
       # Filed FROM the Issues tab (its own `n`): there is nowhere to send esc back to, so the
       # detail closes into the list the ordinary way and the toast promises nothing.
       return "" if origin_tab == :issues
-      @filing_origin = FilingOrigin.new(id, origin_tab, origin_focus, drill_in, label, issues_controller.view.detail_opens)
+      @filing_origin = FilingOrigin.new(id, origin_tab, origin_focus, drill_in, label, issues_controller.view.detail_opens, flow, back)
       Runner.filing_return_hint(label)
     end
 
@@ -2993,8 +3003,19 @@ module Gori::Tui
       @filing_origin = nil
       issues_controller.view.close_detail
       @active_tab, @focus, @overlay = Runner.filing_return_state(origin)
+      restore_filing_flow(origin) if origin.drill_in
       @toast = "back to #{origin.label}"
       true
+    end
+
+    # The list, when the flow was deleted meanwhile.
+    private def restore_filing_flow(origin : FilingOrigin) : Nil
+      view = history_controller.view
+      from = origin.back.try(&.label)
+      @detail_origin = origin.back
+      return if view.detail_flow_id == origin.flow && view.detail_from == from
+      reopened = origin.flow.try { |id| view.open_detail_id(id, @session.store, from: from) }
+      @overlay = OverlayKind::None unless reopened
     end
 
     # The IssueForm's injected commit. Returns true when the shell should close the form.
@@ -3024,6 +3045,10 @@ module Gori::Tui
         issues_controller.view.resync(@session.store)
         @toast = "issue updated"
       else
+        unless form.record_evidence
+          @toast = "could not write the exchanges to History (store busy), nothing was filed: ↵ to retry"
+          return false
+        end
         new_id = @session.store.insert_issue(title, form.severity, form.host.try { |h| Env.mask_secrets(h) },
           form.flow_id, cvss: cvss_val, notes: Env.mask_secrets(form.notes))
         # `insert_issue` returns 0 — NOT nil — when the write never committed, and 0 is TRUTHY
@@ -3033,7 +3058,11 @@ module Gori::Tui
         # create-and-link path, put up an "issue #0 created and linked" confirm). Nothing was
         # written, so keep the form: its title is the only copy left.
         if new_id == 0
-          @toast = "could not file the issue (store busy) — nothing was written, ↵ to retry"
+          @toast = if form.evidence_recorded?
+                     "issue not filed (store busy), ↵ to retry — its exchanges are in History"
+                   else
+                     "could not file the issue (store busy) — nothing was written, ↵ to retry"
+                   end
           return false
         end
         # The form's notes ride the INSERT (#1019), so there is no half landing to name: the
@@ -5871,8 +5900,8 @@ module Gori::Tui
     end
 
     # The flow a detail.* jump verb was READING when it closed the overlay, held for the rest
-    # of the event that closed it. Those verbs (`detail.repeater`, `.fuzz`, `.mine`,
-    # `.sequence`) run `close_detail` first so the overlay does not float over
+    # of the event that closed it. Those verbs (`detail.repeater`, `.fuzz`)
+    # run `close_detail` first so the overlay does not float over
     # the destination tab — and with `@overlay` already `:none` the two resolvers above and
     # below fell back to the marks (or to a cursor follow mode had moved to the newest capture),
     # sending flows the operator never had on screen. `Runner#close_detail` sets it and
@@ -6763,7 +6792,7 @@ module Gori::Tui
     # honest base title there too — it used to be excluded because with no selection it
     # only ever copied the caret's line.
     READ_COPY_VERBS = %w[
-      notes.copy repeater.copy decoder.copy issue.copy project.copy fuzzer.copy detail.copy
+      notes.copy repeater.copy decoder.copy issue.copy project.copy fuzzer.copy detail.copy authorize.copy
     ]
 
     # The `S` verbs, which are listed whether or not anything is selected (#F17) and send the
@@ -6772,7 +6801,7 @@ module Gori::Tui
     READ_SEND_VERBS = %w[
       notes.send-to repeater.send-to decoder.send-to fuzzer.send-to jwt.send-to cookie.send-to
       issue.send-to project.send-to rewriter.send-to comparer.send-to intercept.send-to
-      oast.send-to probe.send-to sequence.send-to mine.send-to detail.send-to
+      oast.send-to probe.send-to sequence.send-to mine.send-to detail.send-to authorize.send-to
     ]
 
     # The ●/○ (or value) a toggle-family row draws (#1274 WP9). Pretty and whitespace are the

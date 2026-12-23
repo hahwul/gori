@@ -383,13 +383,19 @@ module Gori::Tui
         text = err ? "(no response — #{err})" : "(no response)"
         return [[Highlight::Span.new(text.scrub, Theme.muted)] of Highlight::Span]
       end
+      EvidenceViewer.message_lines(head, body, pane == :request)
+    end
+
+    # One message as styled lines: the head, then the body as its ENTITY, cut at
+    # `DISPLAY_BODY_CAP` with a line saying so. Shared with the Authorize detail.
+    def self.message_lines(head : Bytes, body : Bytes?, request : Bool) : Array(Highlight::Line)
       shown = Entity.bytes(head, body)
       cut = false
       if shown && shown.size > DISPLAY_BODY_CAP
         shown = Utf8.trim_incomplete_end(shown[0, DISPLAY_BODY_CAP])
         cut = true
       end
-      out = Highlight.message(head, shown, pane == :request)
+      out = Highlight.message(head, shown, request)
       out << [Highlight::Span.new(TRUNCATED_NOTE, Theme.yellow)] of Highlight::Span if cut
       out
     end

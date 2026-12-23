@@ -7569,3 +7569,35 @@ step does. The variants are not sent when the normal flow is refused with a 4xx 
 
 Left out: steps sent at the same instant (the race does that), dropping a parameter
 from a step, and suggesting the extract rules a flow needs.
+
+### 2026-12-23 — A flow opened from another tab is a guest on History
+
+Most tabs open a flow in History's detail, and leaving it dropped the operator on the
+History list with the row and `follow` moved. The detail now remembers who opened it
+(`Runner::DetailOrigin`), names that tab in its crumb and returns to it, reopening the
+Probe or Issues detail it came from. History's cursor and `follow` are not touched, since
+the flow is not a choice made in that list. Every way out does the same: `Esc`, `q`, `↑`
+off the top, `←` off the first pane and a click on the crumb. Going to another tab by hand
+forgets the way back, because by then it would be a surprise. Go to flow… is such a move: it
+goes to History and selects the row there.
+
+A verb that only asks something first (Mine parameters, Send to Sequencer, Send to Steps)
+leaves the detail up under its card, so `Esc` on the card lands on the flow. The flow shared
+with an agent (`selected_flow_id`) is the one the detail shows, not the list's cursor.
+
+### 2026-12-23 — Authorize results become History flows only when an issue needs them
+
+A result could be read a few lines at a time and handed to nothing. It now opens over the
+tab, and the selected identity's exchange goes to the Repeater, the Fuzzer, the Comparer
+and an issue. A run still records nothing: a queue under four identities would write four
+flows a request, and most results say "enforced". Evidence has to outlive the session, so
+filing an issue writes exactly the two exchanges it is about (`src:authorize`, the identity
+in `source_ref`) and links both. A cancelled form writes nothing, and a retry after a busy
+store does not write them twice. The rows carry the time each request was sent, and a request
+gori refused to send is not an exchange, so it is never filed.
+
+The request handed to the Repeater or the Fuzzer is a capture's bytes under another identity,
+so the tab is evidence, linked to that capture: `$NAME` and `§` in it stay literal.
+
+Add issue takes the lexicon's `a`, so Run all moves to `A` in the space menu. `⇧R` is
+unchanged. Send to Repeater is in the family only: `r` and `⇧R` both run this tab.

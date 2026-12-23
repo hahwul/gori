@@ -9,6 +9,8 @@ module Gori
       idle = ->(ctx : Verb::ExecContext) {
         ctx.current_tab == :authorize && ctx.authorize_has_target? && !ctx.authorize_running?
       }
+      # Every hand-off acts on the selected identity's result, in the list and in an opened one.
+      result = ->(ctx : Verb::ExecContext) { ctx.current_tab == :authorize && ctx.authorize_result_selected? }
       busy = ->(ctx : Verb::ExecContext) { ctx.current_tab == :authorize && ctx.authorize_running? }
 
       # ^R / ^X are what every other workbench binds run / stop to (fuzz, mine, sequence,
@@ -25,7 +27,7 @@ module Gori
         "authorize.run-all", "Run all",
         "Replay every queued request, re-sending the ones that already have a result",
         Verb::Scope::Authorize, [Verb::Chord.new("r", shift: true)],
-        available: idle, mnemonic: 'a') { |ctx| ctx.authorize_run_all; nil }
+        available: idle, mnemonic: 'A') { |ctx| ctx.authorize_run_all; nil }
 
       # `t` for "this", NOT Enter: `Verb::Reserved` holds Enter for activate/open across the
       # whole app, and a run is not an open. (Enter would also be exempt from the reserved
@@ -68,12 +70,33 @@ module Gori
         available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :authorize },
         mnemonic: 'p') { |ctx| ctx.authorize_toggle_passive; nil }
 
+      # Not `pinned:` as Send to Repeater is elsewhere: `r` runs this tab and `⇧R` runs all of it.
+      r.register Verb::Definition.new(
+        "authorize.repeater", "Send to Repeater", "Open the selected identity's request in Repeater",
+        Verb::Scope::Authorize, available: result, intent: :to_repeater, group: :send) { |ctx| ctx.authorize_to_repeater; nil }
+
+      r.register Verb::Definition.new(
+        "authorize.fuzzer", "Send to Fuzzer", "Open the selected identity's request in Fuzzer",
+        Verb::Scope::Authorize, available: result, intent: :to_fuzzer, group: :send,
+        keywords: ["send to intruder", "send to automate"]) { |ctx| ctx.authorize_to_fuzzer; nil }
+
+      r.register Verb::Definition.new(
+        "authorize.comparer", "Send to Comparer",
+        "Compare the selected identity's response with the baseline's",
+        Verb::Scope::Authorize, available: result, intent: :to_comparer, group: :send) { |ctx| ctx.authorize_to_comparer; nil }
+
+      r.register Verb::Definition.new(
+        "authorize.issue", "Add issue",
+        "File an issue about the selected identity's result, with its request and the baseline's as evidence",
+        Verb::Scope::Authorize, [Verb::Chord.new("f", shift: true)],
+        available: result, intent: :file_issue, keywords: ["new issue"]) { |ctx| ctx.authorize_issue; nil }
+
       r.register Verb::Definition.new(
         "authorize.filter", "Filter requests", "Filter the queue by method / host / path / verdict",
         Verb::Scope::Authorize, [Verb::Chord.new("/")], available: queued, intent: :filter) { |ctx| ctx.authorize_filter; nil }
 
       r.register Verb::Definition.new(
-        "authorize.copy", "Copy", "Copy the selected request as `METHOD host/path`",
+        "authorize.copy", "Copy", "Copy the selected request as `METHOD host/path`, or in an opened result the selected text or the whole message",
         Verb::Scope::Authorize, [Verb::Chord.new("y")], available: queued, intent: :copy) { |ctx| ctx.read_copy; nil }
 
       r.register Verb::Definition.new(

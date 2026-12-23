@@ -4,7 +4,10 @@ abstract class Gori::Verb::ExecContext
   # History view
   abstract def move_selection(delta : Int32) : Nil
   abstract def open_detail : Nil
+  # Close the detail on the way to another tool (`detail.repeater`, …).
   abstract def close_detail : Nil
+  # Leave the detail for where it was opened: the list, or the tab that opened the flow.
+  abstract def leave_detail : Nil
   # `⇧N`/`⇧P` inside the drill-in — open the next/previous flow without returning to the list.
   abstract def detail_step_item(delta : Int32) : Nil
   abstract def toggle_follow : Nil

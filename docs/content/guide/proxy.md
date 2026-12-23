@@ -379,6 +379,12 @@ produced it. That strip also carries the exchange's facts (status, protocol, req
 response size, latency, content type and capture time) under every pane, so the panes
 themselves stay the wire's bytes.
 
+Other tabs open flows here too: the Sitemap, Discover, Params, Probe, Activity, Steps, the DOM tab,
+and the links of an issue or a note. The top line then names the way back, for example
+`‹ SITEMAP · HISTORY 3/4`. `Esc` or a click on it returns to that tab as you left it, and
+History keeps its own selected row. If you move to another tab yourself, `Esc` in the detail
+goes to the History list as usual.
+
 Filter on it with [`src:`](/reference/query-language/#src-provenance):
 
 ```text

@@ -40,13 +40,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def probe_open_flow : Nil
     return unless i = probe_target_now
     if fid = i.evidence_flow_id
-      if history_controller.view.open_detail_id(fid, @session.store)
-        @active_tab = :history
-        @focus = :body
-        @overlay = OverlayKind::Detail
-      else
-        @toast = "evidence no longer captured (pruned)"
-      end
+      @toast = "evidence no longer captured (pruned)" unless show_flow_detail(fid)
       return
     end
     if rid = i.sample_repeater_id
@@ -77,10 +71,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return (@toast = "no captured flow for that URL")
     end
     fid, evidence = found
-    if history_controller.view.open_detail_id(fid, @session.store)
-      @active_tab = :history
-      @focus = :body
-      @overlay = OverlayKind::Detail
+    if show_flow_detail(fid)
       @toast = "latest request to this URL, not the finding's evidence" unless evidence
     else
       @toast = "evidence no longer captured (pruned)"

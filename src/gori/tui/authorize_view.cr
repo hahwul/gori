@@ -7,6 +7,7 @@ require "./theme"
 require "./fmt"
 require "../url"
 require "./traffic_empty_state"
+require "./authorize_detail"
 require "../authorize/engine"
 require "../authorize/object_ids"
 require "../authorize/passive"
@@ -21,7 +22,8 @@ module Gori::Tui
   #
   # Two-level like Burp Autorize / Caido: the top pane is one row per REQUEST with an aggregate
   # verdict; the bottom pane drills into the selected request's identities. `Tab` moves the
-  # identity sub-cursor so each identity's response can be read.
+  # identity sub-cursor so each identity's response can be read, and `Enter` opens that result
+  # over the whole body (`AuthorizeDetail`).
   #
   # MVP ships two built-in identities — the request as-captured (baseline) and an anonymous one
   # that strips Cookie/Authorization — which already answers "is this endpoint protected at
@@ -166,7 +168,36 @@ module Gori::Tui
       @vis_key = {-1, ""}
       @trial_scroll = 0
       @detail_scroll = 0
+      # The request whose result is open over the body, and the pane it is read in.
+      @open_id = nil.as(Int32?)
+      @detail = AuthorizeDetail.new
+      @crumb_hit = nil.as(Rect?)
       @stop_requested = false
+    end
+
+    # --- the opened result ------------------------------------------------------------------
+
+    getter detail : AuthorizeDetail
+
+    # Pinned to its REQUEST: a `/` lens can move the cursor off it when a run re-labels rows,
+    # and a removed or re-tested row has no result left to read. Either closes it.
+    def detail_open? : Bool
+      return false unless id = @open_id
+      return false unless (e = selected_entry) && e.id == id
+      (e.target.try(&.trials.size) || 0) > 0
+    end
+
+    # Open the selected identity's result, on its response. False when there is none yet.
+    def open_detail : Bool
+      clamp_trial
+      return false unless selected_trial
+      @open_id = selected_entry.try(&.id)
+      @detail = AuthorizeDetail.new
+      true
+    end
+
+    def close_detail : Nil
+      @open_id = nil
     end
 
     def any_requests? : Bool
@@ -187,9 +218,10 @@ module Gori::Tui
       id = (@next_id += 1)
       @entries << Entry.new(id, detail, object_test)
       touch
-      # Land on the new seed — unless the lens hides it, in which case the cursor and scroll
-      # stay untouched on the row the operator is already reading.
-      if idx = visible.index(@entries.size - 1)
+      # Land on the new seed — unless the lens hides it or a result is open, in which case the
+      # cursor and scroll stay untouched on the row the operator is already reading. (Passive
+      # replay adds rows on its own.)
+      if !detail_open? && (idx = visible.index(@entries.size - 1))
         @sel = idx
         anchor_sel
         @tsel = 0
@@ -371,13 +403,23 @@ module Gori::Tui
     def apply_result(id : Int32, target : Authorize::Target, rev : Int32 = @identity_rev) : Nil
       touch
       return unless e = entry_by_id(id)
+      reading = selected_trial if @sel_id == e.id && detail_open?
       e.target = target
       e.state = :done
       e.error = nil
       e.skip_reason = nil
       e.result_rev = rev
-      # An object id result opens on what it found rather than on the first owner's own answer.
-      if e.object_test && @sel_id == e.id
+      settle_trial_cursor(e, target, reading) if @sel_id == e.id
+    end
+
+    # Where the identity cursor goes when the selected request's answers are replaced. A result
+    # that is open stays on the identity (and object id) being read, wherever its row is now. An
+    # object id result otherwise lands on what it found rather than on the first owner's own
+    # answer.
+    private def settle_trial_cursor(e : Entry, target : Authorize::Target, reading : Authorize::Trial?) : Nil
+      if reading && (at = target.trials.index { |t| t.identity == reading.identity && t.object == reading.object })
+        @tsel = at
+      elsif e.object_test
         @tsel = target.trials.index(&.verdict.same?) || target.trials.index(&.note) || 0
         @detail_scroll = 0
       end
@@ -507,6 +549,7 @@ module Gori::Tui
     def move_row(delta : Int32) : Nil
       n = visible.size
       return if n == 0
+      close_detail
       @sel = (@sel + delta).clamp(0, n - 1)
       anchor_sel
       @tsel = 0
@@ -599,9 +642,12 @@ module Gori::Tui
       # Published for the hit-tests below; cleared first so a frame that draws no list (empty,
       # nothing matching) cannot leave last frame's rows clickable.
       @list_rows_rect = Rect.new(0, 0, 0, 0)
-      @detail_rect = Rect.new(0, 0, 0, 0)
+      @trial_rows_rect = Rect.new(0, 0, 0, 0)
+      @crumb_hit = nil
       return render_empty(screen, rect) if @entries.empty?
       clamp_trial
+      return render_open(screen, rect, focused) if detail_open?
+      close_detail # one that closed itself must not come back with the cursor
       y = render_header(screen, rect, rect.y)
       # At rest the filter rides the pane's own top border, one row above and one column out.
       @filter.render_label(screen, rect.x + 1, rect.y - 1, RowFilter.label_limit(rect), @entries.size, key: {@registry, "authorize.filter"})
@@ -627,14 +673,13 @@ module Gori::Tui
       render_list(screen, rect, y, list_bottom, focused)
       divider_y = list_bottom
       render_divider(screen, rect, divider_y)
-      @detail_rect = Rect.new(rect.x, divider_y + 1, rect.w, {rect.bottom - divider_y - 1, 0}.max)
       render_detail(screen, rect.x, divider_y + 1, rect.right, rect.bottom, focused)
     end
 
     # --- mouse hit-tests, against the geometry the LAST frame drew --------------------
 
     @list_rows_rect = Rect.new(0, 0, 0, 0)
-    @detail_rect = Rect.new(0, 0, 0, 0)
+    @trial_rows_rect = Rect.new(0, 0, 0, 0)
 
     # The VISIBLE index of the request row under (mx, my), or nil off the list. The window is
     # the one `render_list` drew (`@list_scroll`), never re-derived here — a hit-test must
@@ -644,6 +689,22 @@ module Gori::Tui
       return nil if r.empty? || !r.contains?(mx, my)
       i = @list_scroll + (my - r.y)
       i >= 0 && i < visible.size ? i : nil
+    end
+
+    # The identity row under (mx, my), in the table below the list or above an opened result.
+    def trial_at(mx : Int32, my : Int32) : Int32?
+      r = @trial_rows_rect
+      return nil if r.empty? || !r.contains?(mx, my)
+      i = @trial_scroll + (my - r.y)
+      i < (selected_entry.try(&.target).try(&.trials.size) || 0) ? i : nil
+    end
+
+    def select_trial(i : Int32) : Nil
+      move_trial(i - @tsel)
+    end
+
+    def crumb_at?(mx : Int32, my : Int32) : Bool
+      @crumb_hit.try(&.contains?(mx, my)) || false
     end
 
     def list_contains?(mx : Int32, my : Int32) : Bool
@@ -656,11 +717,40 @@ module Gori::Tui
     def select_row(i : Int32) : Nil
       n = visible.size
       return if n == 0
+      close_detail
       @sel = i.clamp(0, n - 1)
       anchor_sel
       @tsel = 0
       @trial_scroll = 0
       @detail_scroll = 0
+    end
+
+    # The fewest rows an opened message keeps (chips, rule and text) for the identity table to
+    # be drawn above it. Under that the crumb names the identity instead.
+    OPEN_MIN_H = 9
+
+    # {identity rows, the message pane} of an opened result.
+    private def open_split(rect : Rect, count : Int32) : {Rect?, Rect}
+      rows = {count, {3, rect.h // 4}.max}.min
+      return {nil, rect} if rect.h < rows + 1 + OPEN_MIN_H
+      {Rect.new(rect.x, rect.y, rect.w, rows),
+       Rect.new(rect.x, rect.y + rows + 1, rect.w, rect.h - rows - 1)}
+    end
+
+    # The selected result over the whole body: every identity's row, and one message under them.
+    private def render_open(screen : Screen, rect : Rect, focused : Bool) : Nil
+      return unless (e = selected_entry) && (t = e.target) && (trial = selected_trial)
+      table, body = open_split(rect, t.trials.size)
+      if table
+        idw, dw = trial_widths(rect.w, t)
+        render_trial_rows(screen, table, t, idw, dw, focused)
+        Frame.inner_divider(screen, rect, table.bottom, border: Frame.pane_border(focused))
+      end
+      who = trial.object ? "#{trial.identity} · id #{trial.object}" : trial.identity
+      crumb = Frame::Crumb.new("AUTHORIZE", "#{e.method} #{e.host_path}", table ? nil : who)
+      Frame.crumb(screen, body, crumb)
+      @crumb_hit = Frame.crumb_hit_rect(body, crumb)
+      @detail.render(screen, body, trial, focused)
     end
 
     # The shared onboarding card (figure + card, degrading to lines on a short pane), the same
@@ -773,31 +863,41 @@ module Gori::Tui
     private def render_trials(screen : Screen, x : Int32, y : Int32, right : Int32, bottom : Int32,
                               t : Authorize::Target, focused : Bool) : Int32
       return y if y >= bottom
-      idw = object_id_width(t)
-      dw = trial_delta_width(right - x - (idw + idw.sign), t.trials.max_of? { |tr| Screen.draw_width(tr.delta || "—") } || 0)
+      idw, dw = trial_widths(right - x, t)
       id_hdr = idw > 0 ? "#{fit("ID", idw)} " : ""
       hdr = "  #{fit("IDENTITY", 14)} #{id_hdr}#{fit("STATUS", 7)} #{fit("SIZE", 9)} #{fit("Δ VS BASELINE", dw)} VERDICT"
       screen.text(x, y, hdr, Theme.muted, Theme.bg, Attribute::Bold, width: right - x)
       y += 1
-      rows = {bottom - y, 0}.max
-      @trial_scroll = Viewport.scroll_to_show(@tsel, @trial_scroll, rows, t.trials.size)
-      top = y
-      rows.times do |n|
+      render_trial_rows(screen, Rect.new(x, y, right - x, {bottom - y, 0}.max), t, idw, dw, focused)
+    end
+
+    # The ID and Δ columns of `t`'s table at width `w`.
+    private def trial_widths(w : Int32, t : Authorize::Target) : {Int32, Int32}
+      idw = object_id_width(t)
+      {idw, trial_delta_width(w - (idw + idw.sign), t.trials.max_of? { |tr| Screen.draw_width(tr.delta || "—") } || 0)}
+    end
+
+    # The identity rows alone, windowed on the sub-cursor. Returns the y past the last one.
+    private def render_trial_rows(screen : Screen, rect : Rect, t : Authorize::Target,
+                                  idw : Int32, dw : Int32, focused : Bool) : Int32
+      x, y = rect.x, rect.y
+      @trial_scroll = Viewport.scroll_to_show(@tsel, @trial_scroll, rect.h, t.trials.size)
+      @trial_rows_rect = rect
+      rect.h.times do |n|
         i = @trial_scroll + n
         break unless trial = t.trials[i]?
         sub = i == @tsel
         bg = (sub && focused) ? Theme.accent_bg : Theme.bg
-        screen.fill(Rect.new(x, y, right - x, 1), bg) if sub && focused
+        screen.fill(Rect.new(x, y, rect.w, 1), bg) if sub && focused
         screen.text(x, y, sub ? "▎" : " ", Theme.focus_gold, bg)
         cols = trial_columns(trial, idw, dw)
-        screen.text(x + 1, y, cols, Theme.text, bg, width: right - (x + 1))
+        screen.text(x + 1, y, cols, Theme.text, bg, width: rect.right - (x + 1))
         vx = x + 1 + Screen.draw_width(cols)
         screen.text(vx, y, trial_verdict_label(trial.verdict), trial_verdict_color(trial.verdict), bg,
-          Attribute::Bold, width: right - vx)
+          Attribute::Bold, width: rect.right - vx)
         y += 1
       end
-      Frame.scroll_gauge(screen, Rect.new(x, top, right - x, rows), t.trials.size,
-        @trial_scroll, focused) do |pos|
+      Frame.scroll_gauge(screen, rect, t.trials.size, @trial_scroll, focused) do |pos|
         move_trial(pos.row - @tsel)
         @trial_scroll = pos.top
       end
@@ -855,17 +955,13 @@ module Gori::Tui
     private def response_lines(trial : Authorize::Trial, error : String?) : Array(String)
       head = trial.response_head
       body = trial.response_body
-      if (memo = @resp_lines_memo) && same_bytes?(memo[0], head) && same_bytes?(memo[1], body) && memo[2] == error
+      if (memo = @resp_lines_memo) && AuthorizeDetail.same_bytes?(memo[0], head) &&
+         AuthorizeDetail.same_bytes?(memo[1], body) && memo[2] == error
         return memo[3]
       end
       lines = Repeater::MessageLines.of(head, body, decode: true, error: error)
       @resp_lines_memo = {head, body, error, lines}
       lines
-    end
-
-    private def same_bytes?(a : Bytes?, b : Bytes?) : Bool
-      return a.nil? && b.nil? unless a && b
-      a.to_unsafe == b.to_unsafe && a.size == b.size
     end
 
     # ── labels / colours ────────────────────────────────────────────────────────

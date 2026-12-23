@@ -407,6 +407,9 @@ module Gori::Tui
       ]},
       {"AUTHORIZE", [
         Item.new("↑/↓ · ↹", "choose request · switch identity"),
+        Item.new("↵", "open the selected result; ↹ keeps the line you are reading"),
+        Item.new("{space:authorize.comparer}", "compare the selected identity with the baseline"),
+        Item.new("{authorize.issue}", "file an issue with both exchanges attached"),
         Item.new("{authorize.run} · {authorize.run-all}", "run pending · run all"),
         Item.new("{authorize.identities}", "manage identities"),
         Item.new("⇧X", "clear queue and results", "authorize.clear"),

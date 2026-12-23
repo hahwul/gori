@@ -259,6 +259,9 @@ class FakeExecContext < Gori::Verb::ExecContext
     false
   end
 
+  property? authorize_result_selected : Bool = false
+  property? authorize_detail_readable : Bool = false
+
   # --- retest diff (two PROJECTS at endpoint scale) ---
 
   property diff_rows_shown : Bool = false

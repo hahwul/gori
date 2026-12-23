@@ -1960,12 +1960,13 @@ module Gori::Tui
       @host.status(marked ? "fuzzer: #{view.summary} — #{marked}" : "fuzzer: #{view.summary} — #{setup_hint}")
     end
 
-    # Turn a Repeater request (or any reconstructed request) into a fuzz session.
+    # Turn a Repeater request (or any reconstructed request) into a fuzz session. `flow_id` as in
+    # `RepeaterController#repeater_from_request`: that capture's bytes re-sent, not a draft.
     def fuzz_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
-                          http3 : Bool = false) : Nil
+                          http3 : Bool = false, flow_id : Int64? = nil) : Nil
       view = new_fuzzer_view
-      view.load_request(target, request_text, http2, sni || "", http3)
-      open_session(view, nil)
+      view.load_request(target, request_text, http2, sni || "", http3, evidence: !flow_id.nil?)
+      open_session(view, flow_id)
       @host.status("fuzzer ← request — #{setup_hint}")
     end
 

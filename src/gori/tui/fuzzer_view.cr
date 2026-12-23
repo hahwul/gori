@@ -474,7 +474,7 @@ module Gori::Tui
     end
 
     def load_request(target : String, request_text : String, http2 : Bool, sni : String,
-                     http3 : Bool = false) : Nil
+                     http3 : Bool = false, evidence : Bool = false) : Nil
       @target = target
       @tcx = target.size
       @http2 = http2 && !http3
@@ -483,10 +483,12 @@ module Gori::Tui
       @scx = @sni.size
       @target_field = :url
       @link_host_to_target = false
-      @editor.set_text(request_text)
       # A Repeater/reconstruction seed and ^N are DRAFTS: the operator authored (or gori
-      # rebuilt) those bytes, so a `$KEY` in them is a variable reference they meant.
-      @evidence = false
+      # rebuilt) those bytes, so a `$KEY` in them is a variable reference they meant. `evidence`
+      # is a request gori has already sent off a capture, seeded as `load` seeds the capture.
+      request_text = String.new(Fuzz::Template.escape_literal_markers(request_text.to_slice)) if evidence
+      @editor.set_text(request_text)
+      @evidence = evidence
       seed_env_baseline
       @focus = :template
       @loaded = true

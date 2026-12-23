@@ -722,9 +722,9 @@ module Gori
       # implied. It used to clamp there instead, so one arrow meant three things across the
       # three tabs that have a drill-in, and the only one that pointed at a way out was dead.
       r.register Verb::Definition.new(
-        "detail.close", "Close detail", "Return to the History list", Verb::Scope::HistoryDetail,
-        [Verb::Chord.new("escape"), Verb::Chord.new("q")],
-        hidden: true) { |ctx| ctx.close_detail; nil }
+        "detail.close", "Close detail", "Return to where the flow was opened: the History list, or the tab it came from",
+        Verb::Scope::HistoryDetail, [Verb::Chord.new("escape"), Verb::Chord.new("q")],
+        hidden: true) { |ctx| ctx.leave_detail; nil }
 
       r.register Verb::Definition.new(
         "detail.next-pane", "Next pane →", "Move to the next detail pane (REQ → RES → FRAMES)",
@@ -1148,7 +1148,7 @@ module Gori
         Verb::Scope::Body, available: history_targets, intent: :to_miner, group: :send) { |ctx| ctx.mine_selected; nil }
       r.register Verb::Definition.new(
         "detail.mine", "Mine parameters", "Discover hidden parameters for this flow",
-        Verb::Scope::HistoryDetail, intent: :to_miner, group: :send) { |ctx| ctx.close_detail; ctx.mine_selected; nil }
+        Verb::Scope::HistoryDetail, intent: :to_miner, group: :send) { |ctx| ctx.mine_selected; nil }
       r.register Verb::Definition.new(
         "repeater.mine", "Mine parameters", "Discover hidden parameters for this repeater request",
         Verb::Scope::Repeater, available: REPEATER_SESSION, intent: :to_miner) { |ctx| ctx.mine_from_repeater; nil }

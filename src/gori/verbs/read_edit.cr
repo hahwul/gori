@@ -144,6 +144,10 @@ module Gori
       read_trio r, "dom", Verb::Scope::Dom, ->(ctx : Verb::ExecContext) { ctx.dom_detail_readable? },
         section: :detail, send_section: :detail, select_chords: [] of Verb::Chord
 
+      # No key here either, for the same reason: `⇧X` empties the Authorize queue.
+      read_trio r, "authorize", Verb::Scope::Authorize, ->(ctx : Verb::ExecContext) { ctx.authorize_detail_readable? },
+        section: :detail, send_section: :detail, select_chords: [] of Verb::Chord
+
       read_trio r, "steps", Verb::Scope::Steps, ->(ctx : Verb::ExecContext) { ctx.steps_detail_readable? },
         section: :detail, send_section: :detail, clear_desc: "Clear the detail's text selection"
 

@@ -178,8 +178,6 @@ describe "Gori::Verbs.register_history" do
     it "closes the detail before jumping to another tab" do
       verb_intents(r, "detail.repeater").should eq([:close_detail, :repeater_selected])
       verb_intents(r, "detail.fuzz").should eq([:close_detail, :fuzz_selected])
-      verb_intents(r, "detail.mine").should eq([:close_detail, :mine_selected])
-      verb_intents(r, "detail.sequence").should eq([:close_detail, :sequence_selected])
     end
 
     # A verb that only raises a card stays on History, so the card opens OVER the flow and
@@ -187,6 +185,8 @@ describe "Gori::Verbs.register_history" do
     # the list instead.
     it "keeps the in-place actions from closing the detail" do
       verb_intents(r, "detail.issue").should eq([:issue_create])
+      verb_intents(r, "detail.mine").should eq([:mine_selected])
+      verb_intents(r, "detail.sequence").should eq([:sequence_selected])
       verb_intents(r, "detail.probe-active").should eq([:probe_active_selected])
       verb_intents(r, "detail.mock-response").should eq([:mock_response_from_flow])
       verb_intents(r, "detail.compare").should eq([:comparer_add_selected])
@@ -211,7 +211,7 @@ describe "Gori::Verbs.register_history" do
       r["detail.up"].call(ctx)
       ctx.args_for(:scroll_detail).should eq(["-1"])
       verb_intents(r, "detail.toggle-pane").should eq([:toggle_detail_pane])
-      verb_intents(r, "detail.close").should eq([:close_detail])
+      verb_intents(r, "detail.close").should eq([:leave_detail])
     end
 
     it "leaves the view toggles visible so they front the detail's space menu" do

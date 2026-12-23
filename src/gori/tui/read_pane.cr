@@ -186,6 +186,26 @@ module Gori::Tui
       drop_text_caches
     end
 
+    # Where the reader is: the viewport anchor and the caret. A pane that swaps one text for a
+    # comparable one (the Authorize detail, one identity's response for the next) carries it
+    # across `source`, which only keeps what the new text is long enough to hold.
+    record Place, scroll : Int32, sub : Int32, cy : Int32, cx : Int32
+
+    def place : Place
+      Place.new(@scroll, @scroll_sub, @cursor.cy, @cursor.cx)
+    end
+
+    # Clamped to the text in hand, and with no selection: that belonged to the other text.
+    def place=(at : Place) : Nil
+      @word_press = nil
+      return if empty?
+      cy = at.cy.clamp(0, @size - 1)
+      text = line(cy)
+      @cursor.move_to(cy, Screen.cluster_start(text, at.cx.clamp(0, text.size)))
+      @scroll = at.scroll.clamp(0, @size - 1)
+      @scroll_sub = @scroll == at.scroll ? at.sub : 0
+    end
+
     # --- keyboard -------------------------------------------------------------
 
     def move(dr : Int32, dc : Int32, selecting : Bool = false) : Nil

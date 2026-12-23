@@ -17,10 +17,12 @@ private def ctx_for(v : Gori::Verb::Definition) : FakeExecContext
   ctx.miner_has_issue = true
   ctx.selected_evidence = 1_i64
   ctx.intercept_selected = 3_i64 # a hold under the queue cursor (intercept.repeater)
+  ctx.authorize_result_selected = true
   ctx.current_tab = case v.scope
                     when .fuzzer?    then :fuzzer
                     when .miner?     then :miner
                     when .intercept? then :intercept
+                    when .authorize? then :authorize
                     else                  :history
                     end
   ctx
@@ -62,8 +64,14 @@ describe "Send flow to… (#1274 WP9)" do
     end
   end
 
+  # Authorize is the one tab with no level-1 letter for it: `r` runs the queue there and `⇧R`
+  # runs all of it, so neither spelling is free.
   it "keeps Send to Repeater on its level-1 letter wherever it was one" do
     members(:to_repeater).each do |v|
+      if v.scope.authorize?
+        v.pinned?.should be_false
+        next
+      end
       v.pinned?.should be_true, v.id
       v.menu_key.should eq(v.scope.fuzzer? || v.scope.miner? ? 'R' : 'r'), v.id
     end

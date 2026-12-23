@@ -209,7 +209,7 @@ module Gori::Tui
       # "leave" must win over any pane hit-test a stray column might also match.
       if (c = @history.detail_crumb) && Frame.crumb_hit_rect(inner, c).try(&.contains?(mx, my))
         @host.focus_body
-        close_detail
+        leave_detail
         return
       end
       # A rail row: open THAT flow, staying in the drill-in. The rail shows the list, so a
@@ -441,7 +441,7 @@ module Gori::Tui
       when key.left?, key.lower_h?             then detail_pane_back
       when key.right?, key.lower_l?            then @history.detail_pane_advance(1)
       when key.down?, key.lower_j?, key.enter? then @history.set_detail_focus(:body)
-      when key.up?, key.lower_k?               then close_detail
+      when key.up?, key.lower_k?               then leave_detail
       else
         return false
       end
@@ -688,9 +688,18 @@ module Gori::Tui
       @host.request_overlay(:detail) if @history.open_detail(@host.session.store)
     end
 
+    # Drops the detail and stays on this tab: what the verbs that jump on to another tool call.
     def close_detail : Nil
       @host.request_overlay(:none)
       @history.close_detail
+    end
+
+    # Every way OUT of the detail (esc, q, ← at the first pane, ↑ off the strip, the crumb): the
+    # list when it was opened there, else the tab it was opened from.
+    def leave_detail : Nil
+      guest = @history.detail_from
+      close_detail
+      @host.return_to_detail_origin if guest
     end
 
     # `⇧N`/`⇧P` inside the drill-in: open the next/previous flow of the list behind WITHOUT
@@ -716,11 +725,12 @@ module Gori::Tui
       strip = @history.detail_strip_focus?
       # The displayed row may have been deleted since the list loaded. Only a successful
       # open should move the list cursor, reset its mark anchor and drop the preview.
-      unless @history.open_detail_id(id, @host.session.store)
+      guest = @history.detail_from
+      unless @history.open_detail_id(id, @host.session.store, from: guest)
         @host.status("flow no longer available")
         return
       end
-      @history.select_row(target)
+      @history.select_row(target) unless guest
       @history.set_detail_pane_public(pane)
       # …and the LEVEL, not just the pane. `open_detail_id` lands every open on the chip
       # strip, so a step out of a response body used to put ↑/↓ back on pane-switching — and
@@ -1140,10 +1150,12 @@ module Gori::Tui
       # A rolled-back write (cross-process SQLite busy/lock) leaves the flows AND the marks in
       # place — say so instead of reporting a delete that didn't happen, so the set is still
       # there to retry.
+      guest = @history.detail_from if @host.overlay == :detail
       unless @history.delete_ids(@host.session.store, ids)
         return @host.status("flow NOT deleted (project busy) — the marks are kept, try again")
       end
       @host.request_overlay(:none) if @host.overlay == :detail
+      @host.return_to_detail_origin if guest
       @host.status("flow deleted: #{name}")
     end
 
@@ -1230,7 +1242,7 @@ module Gori::Tui
     # this contract exists to remove.
     def move_detail_pane(dir : Int32) : Nil
       return if @history.detail_pane_advance(dir)
-      close_detail if dir < 0
+      leave_detail if dir < 0
     end
 
     def toggle_detail_hex : Nil

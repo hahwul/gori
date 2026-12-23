@@ -163,16 +163,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "no captured request for this path — capture it, or use Discover"
       return
     end
-    if history_controller.view.open_detail_id(id, @session.store)
-      @active_tab = :history
-      @focus = :body
-      @overlay = OverlayKind::Detail
-    else
-      # The resolve above just saw this id, so only a prune racing between the two reads
-      # lands here — say so rather than repeating "no captured request", which would read
-      # as "this path was never captured".
-      @toast = "that request was pruned since the tree was built"
-    end
+    # The resolve above just saw this id, so only a prune racing between the two reads
+    # lands here — say so rather than repeating "no captured request", which would read
+    # as "this path was never captured".
+    @toast = "that request was pruned since the tree was built" unless show_flow_detail(id)
   end
 
   # The sighting a JavaScript-only row stands for: the newest one read in CODE, else the newest
@@ -192,7 +186,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "that reference is gone since the tree was built (its flow was deleted)"
       return
     end
-    unless history_controller.view.open_detail_id(s.flow_id, @session.store)
+    unless show_flow_detail(s.flow_id)
       @toast = "that script was pruned since the tree was built"
       return
     end
@@ -200,9 +194,6 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # not a display line once the head, pretty-printing and wrap are drawn above and around it,
     # so the toast names the line and byte instead of landing somewhere near them.
     history_controller.view.set_detail_pane_public(:response)
-    @active_tab = :history
-    @focus = :body
-    @overlay = OverlayKind::Detail
     comment = s.flags & JsRefs::FLAG_COMMENT != 0 ? " (in a comment)" : ""
     @toast = "referenced at line #{s.line}, byte #{s.offset}#{comment}: #{DisplayColumns.display_safe(s.literal)}"
   end

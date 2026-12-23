@@ -668,7 +668,7 @@ end
 # the geometry the LAST frame drew (the `OastController#callback_row_at` rule: invert the
 # window, never move it). The only list-bearing tab that took no click at all until now.
 describe AuthorizeView, "mouse geometry" do
-  it "maps a click to the visible row under it, and the pane below to the detail" do
+  it "maps a click to the visible row under it" do
     v = AuthorizeView.new
     v.add(flow("GET", "/one"))
     v.add(flow("GET", "/two"))
@@ -680,10 +680,21 @@ describe AuthorizeView, "mouse geometry" do
     v.list_row_at(5, 4).should eq(2)
     v.list_row_at(5, 5).should be_nil # past the three rows
     v.list_contains?(5, 3).should be_true
-    v.@detail_rect.contains?(5, 20).should be_true
-    v.@detail_rect.contains?(5, 3).should be_false
+    v.list_row_at(5, 20).should be_nil
     v.select_row(2)
     v.selected_entry.not_nil!.host_path.should contain("/three")
+  end
+
+  it "maps a click below the list to the identity row under it" do
+    v = AuthorizeView.new
+    v.apply_result(v.add(flow), target(true))
+    v.trial_at(5, 7).should be_nil # nothing drawn yet
+    be = render_to(v)
+    anonymous = (0...30).find! { |y| be.row(y).includes?("anonymous") && be.row(y).includes?("same") }
+    v.trial_at(5, anonymous).should eq(1)
+    v.trial_at(5, anonymous + 1).should be_nil
+    v.select_trial(1)
+    v.selected_trial.not_nil!.identity.should eq("anonymous")
   end
 
   it "forgets last frame's rows when a frame draws no list" do
