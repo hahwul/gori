@@ -754,6 +754,24 @@ module Gori
         end
       end
 
+      # `probe show`: the list row, then what the row has no width for.
+      def self.probe_issue_detail_text(i : Store::ProbeIssue) : String
+        String.build do |io|
+          io << "##{i.id} [#{i.severity.label}] " << term_safe(i.title) << " — " << term_safe(i.host) << '\n'
+          io << i.code << " · " << i.category << " · " << i.status.label << " · ×" << i.hit_count
+          Probe.cwe(i.code).try { |(n, name)| io << " · CWE-" << n << ' ' << name }
+          i.evidence.try { |ev| io << "\n\nevidence  " << term_safe(ev) }
+          io << "\n\nseen at"
+          i.affected.each { |url| io << "\n  " << term_safe(url) }
+          io << "\n  (the list stops at #{Store::PROBE_AFFECTED_CAP})" if i.affected.size >= Store::PROBE_AFFECTED_CAP
+          Probe.remediation(i.code).presence.try { |fix| io << "\n\nfix  " << fix }
+          io << '\n'
+          i.proof_flow_id.try { |f| io << "\nproof     flow #" << f << " — the request that proved it (gori run show " << f << ')' }
+          i.sample_flow_id.try { |f| io << "\nseen in   flow #" << f << " (gori run show " << f << ')' }
+          i.sample_repeater_id.try { |r| io << "\nseen in   repeater #" << r << " (gori run repeater show " << r << ')' }
+        end.rstrip
+      end
+
       # --- scan rule catalog --------------------------------------------------
 
       # "[on ] passive  secret_in_url    Secret in URL          infoleak"

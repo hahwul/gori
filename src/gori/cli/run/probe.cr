@@ -12,6 +12,7 @@ module Gori
       # --query. The dispatch below is generated from this list so the two cannot drift.
       PROBE_SUBCOMMANDS = {
         "issues"  => ->(a : Array(String)) { cmd_probe_issues(a) },
+        "show"    => ->(a : Array(String)) { cmd_probe_show(a) },
         "dismiss" => ->(a : Array(String)) { cmd_probe_dismiss(a) },
         "promote" => ->(a : Array(String)) { cmd_probe_promote(a) },
         "delete"  => ->(a : Array(String)) { cmd_probe_delete(a) },
@@ -23,6 +24,7 @@ module Gori
       @[Subcommand("probe", help: [
         {"probe [QL]", "Passively scan captured flows for issues (zero requests)"},
         {"probe issues", "List persisted probe findings (the TUI Probe tab's list)"},
+        {"probe show", "Show one persisted finding, with its URLs, evidence and fix"},
         {"probe dismiss", "Mute a finding by id, or bulk by --code / --host"},
         {"probe promote", "Promote a finding to a human-confirmed Issue"},
         {"probe delete", "Hard-delete a finding (or --all)"},
@@ -66,7 +68,7 @@ module Gori
                      "introspection, SSTI, etc.). QL filters apply to History only; all Repeater\n" \
                      "tabs with a stored response are scanned.\n\n" \
                      "Triage the findings the live scanner already persisted (the TUI Probe tab's\n" \
-                     "list) with: probe issues · probe dismiss · probe promote · probe delete.\n" \
+                     "list) with: probe issues · probe show · probe dismiss · probe promote · probe delete.\n" \
                      "Manage which checks run with: probe rules · probe mode.\n" \
                      "Those words are reserved as the first argument — to scan with a QL query\n" \
                      "starting with one, pass it as --query."
@@ -104,8 +106,11 @@ module Gori
         # `--format=json delete 5` lands here because reserved verbs are recognised only
         # as args.first? (a leading `--project`/`--db` is moved past them first). `delete 5` is not a QL filter; it is the discarded mutation.
         if err = Run.reserved_query_verb_error(positional, "probe",
-             PROBE_SUBCOMMANDS.keys.to_a, "issues, dismiss, promote, delete/rm, rules, mode")
+             PROBE_SUBCOMMANDS.keys.to_a, "issues, show, dismiss, promote, delete/rm, rules, mode")
           abort err
+        end
+        if err = probe_bare_id_error(positional, neg_terms)
+          usage_abort err
         end
         Run.refuse_unknown_query_fields("probe", query, lenient)
 
@@ -277,6 +282,10 @@ module Gori
           # Distinguish "nothing found" from "filters removed everything" — else an empty result
           # under --severity/--category/--in-scope looks like the QL query itself matched no flows.
           STDERR.puts((min_sev || category || in_scope) ? "no issues match the --severity/--category/--in-scope filter#{where}" : "no issues#{where}")
+          # No flow was scanned at all: the query is what found nothing, as `history` says it.
+          if flow_n.zero? && (hint = query.try { |q| QL.searched_as_text_hint(q) })
+            STDERR.puts "gori run probe: #{hint}"
+          end
         else
           groups.each { |g| puts CLI::Output.probe_group_text(g) }
         end
@@ -304,7 +313,7 @@ module Gori
           p.on("--host=HOST", "Only show findings for this exact host") { |v| host = v }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
-        refuse_list_leftovers(leftover, "probe issues", "dismiss, promote, delete/rm, list")
+        refuse_list_leftovers(leftover, "probe issues", "show, dismiss, promote, delete/rm, list")
 
         issues = with_store(resolve_read_project(proj.name, proj.db), read_only: true) do |store|
           list = store.probe_issues(category, host.try(&.strip).presence, min_sev)
@@ -319,6 +328,33 @@ module Gori
           STDERR.puts Gori.plural(issues.size, "finding")
           issues.each { |i| puts CLI::Output.probe_issue_text(i) }
         end
+      end
+
+      # `probe 4` read the id off `probe issues` as a text search, found nothing and said "no
+      # issues". Only a lone positional: `-q 4` and `4 host:a` are searches somebody spelled out.
+      def self.probe_bare_id_error(positional : Array(String), neg_terms : Array(String)) : String?
+        return nil unless positional.size == 1 && neg_terms.empty?
+        id = positional.first
+        return nil unless id.lchop('#').matches?(/\A[0-9]{1,18}\z/)
+        n = id.lchop('#')
+        "gori run probe: '#{id}' looks like an id — `gori run probe show #{n}` shows finding ##{n}, " \
+        "`gori run show #{n}` shows flow ##{n}. To scan flows containing the text, pass -q '#{id}'"
+      end
+
+      private def self.cmd_probe_show(args : Array(String)) : Nil
+        proj = ProjectFlags.new
+        format = :text
+        positional = one_positional_list(args, "gori run probe show", "<id>") do |p|
+          p.banner = "Usage: gori run probe show <id>\n\n" \
+                     "Show one persisted finding: where it was seen, its evidence, how to fix it, and\n" \
+                     "the flows behind it. Ids come from `gori run probe issues`."
+          project_options(p, proj, "read")
+          format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
+        end
+        id = parse_probe_issue_id(positional.first?, "gori run probe show") || usage_abort("gori run probe show: missing <id>")
+        issue = with_store(resolve_read_project(proj.name, proj.db), read_only: true, &.get_probe_issue(id)) ||
+                not_found_abort("gori run probe show", "no probe finding with id #{id}", format)
+        puts format == :json ? JSON.build { |j| Probe.issue_json(j, issue) } : CLI::Output.probe_issue_detail_text(issue)
       end
 
       private def self.cmd_probe_dismiss(args : Array(String)) : Nil

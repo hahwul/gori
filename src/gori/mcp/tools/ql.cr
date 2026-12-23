@@ -271,8 +271,8 @@ module Gori
                            "empty query to get the most recent rows"
                 end
                 j.string unknown_fields_warning(unknown, refused_by) unless unknown.empty?
-                if hint = QL.missing_colon_hint(query)
-                  j.string hint
+                {QL.missing_colon_hint(query), QL.lowercase_operator_hint(query)}.each do |hint|
+                  j.string hint if hint
                 end
                 splits.each { |(empty, rest)| j.string QL.split_value_message(empty, rest) }
                 j.string "dropped (broadens results): #{broadening.join(", ")}" unless broadening.empty?

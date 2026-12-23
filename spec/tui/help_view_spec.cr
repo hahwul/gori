@@ -25,6 +25,12 @@ describe Gori::Tui::HelpView do
     end
   end
 
+  it "finds a row by the words its action answers to in the palette" do
+    rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+    HelpView.search_rows(rows, "csrf", shortcuts: true).any?(&.b.includes?("copy as…")).should be_true
+    HelpView.search_rows(HelpView.shortcut_rows(nil), "csrf", shortcuts: true).should be_empty
+  end
+
   it "keeps a long description beside its key and wraps wide text in terminal cells" do
     text = "전송 " * 12 + "완료"
     row = HelpView::Row.new(:item, "v", text, Shortcut.new("v", "v"), "v")

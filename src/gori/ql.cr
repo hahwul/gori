@@ -666,6 +666,25 @@ module Gori
       nil
     end
 
+    # `host:a or host:b`: AND, OR and NOT count only in capitals, so the lowercase word is one
+    # more term the row has to contain, and the answer is nearly always empty. It stays a word
+    # (someone searches for "or"); this names the operator form. nil for a quoted or negated one,
+    # and for a query that is only that word.
+    def self.lowercase_operator_hint(query : String) : String?
+      terms = FilterAst.terms(FilterAst.parse(query))
+      return nil if terms.size < 2
+      word = terms.find do |t|
+        !t.negate? && !t.source.includes?('"') && t.text.upcase.in?("AND", "OR", "NOT")
+      end
+      word.try { |t| "`#{t.text}` is searched as a word — write `#{t.text.upcase}` for the operator" }
+    end
+
+    # A query whose words were read as text where syntax was meant: the hint for a surface that
+    # names a dropped term elsewhere. `query_hint` is the whole set.
+    def self.searched_as_text_hint(query : String) : String?
+      missing_colon_hint(query) || lowercase_operator_hint(query)
+    end
+
     # A known field written with its separator and then whitespace before the value (`path~` on
     # one line, `^/login` on the next). Whitespace is AND, so that is two terms: the empty
     # `path~` is DROPPED and `^/login` survives as FREE TEXT, a literal substring search of
@@ -777,10 +796,10 @@ module Gori
     end
 
     # Why a query that RAN might have come back empty for the way it was typed: a comparison
-    # missing its colon, or a field whose value whitespace split off. Every surface that explains
+    # missing its colon, a lowercase `or`, or a field whose value whitespace split off. Every surface that explains
     # an empty answer asks this, so a new trap is named on all of them at once.
     def self.query_hint(query : String) : String?
-      missing_colon_hint(query) || split_value_hint(query)
+      searched_as_text_hint(query) || split_value_hint(query)
     end
 
     # Is this dropped term a known field written with no value (`path~`, `-host:`)? Such a term

@@ -759,7 +759,7 @@ module Gori
             abort_closing(store, "gori run history: #{failed} failed: #{ex.message}")
           end
         puts format.in?(:json, :jsonl) ? {count: n}.to_json : n
-        if n.zero? && (hint = query.try { |q| QL.missing_colon_hint(q) })
+        if n.zero? && (hint = query.try { |q| QL.searched_as_text_hint(q) })
           listing_notice "gori run history: #{hint}"
         end
       end
@@ -821,7 +821,7 @@ module Gori
         static = hide_static ? " (static assets hidden)" : ""
         # Not `QL.query_hint`: a split value is a DROPPED term, and `Run.query_terms_warning`
         # already named it on the way in.
-        hint = query.try { |q| QL.missing_colon_hint(q) }.try { |h| " (#{h})" }
+        hint = query.try { |q| QL.searched_as_text_hint(q) }.try { |h| " (#{h})" }
         "no flows#{query ? " match #{query.inspect}" : ""}#{scoped}#{viewed}#{static}#{hint}"
       end
 

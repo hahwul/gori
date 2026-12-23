@@ -290,6 +290,8 @@ login                                 free-text search
 
 `AND`, `OR` and `NOT` are recognised uppercase only, so searching for the words
 "and", "or" or "not" still works. Quote them to force a literal even in caps.
+When a query with a lowercase `or` finds nothing, the empty result says that the
+word was searched and how to write the operator.
 
 Double quotes keep spaces inside one term:
 

@@ -77,7 +77,7 @@ gori run <subcommand> [verb] [options]
 | `cache-deception [<flow-id>…]` | 플로우의 웹 캐시 디셉션 검사: 인증·익명 요청 후 캐시 무효화 익명 요청과 비교 |
 | `cache-poisoning [<flow-id>…]` | 지정한 키 없는 헤더와 쿼리 매개변수로 플로우의 웹 캐시 포이즈닝 검사 |
 | `probe [QL]` | 패시브 보안 스캔 (요청 없음) |
-| `probe issues` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
+| `probe issues` · `show` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
 | `probe rules` · `mode` | 스캔 규칙 목록 / 무장, 스캔 모드 조회 및 설정 |
 | `discover` | 엔드포인트를 스파이더링 & 브루트포스하여 Sitemap으로 반영 |
 | `wordlist` (`list`) · `show` · `save` · `rename` · `delete` | 전역 wordlist 카탈로그: 모든 `--wordlist` / `-w`가 이름으로 받는 이름 붙은 목록(`delete`는 `--yes` 필요) |
@@ -962,6 +962,7 @@ gori run probe -a
 
 ```bash
 gori run probe issues --severity high            # 아래 동사들이 받는 id가 함께 나오는 트리아지 목록
+gori run probe show 12                           # 발견 항목 하나: URL, 근거, 고치는 방법, 관련 플로우
 gori run probe promote 12                        # 하나를 Issue로 확정
 gori run probe dismiss --code missing_hsts       # 발견 코드나 --host로 일괄 무시
 gori run probe delete --all --yes
@@ -974,6 +975,7 @@ gori run probe mode passive                      # off | passive | active | aggr
 | Verb | Options |
 |------|---------|
 | `issues` | `-a`/`--all`(무시·확정·해결된 항목 포함), `--severity`, `--category`, `--host` |
+| `show <id>` | 발견 항목 하나를 발견된 모든 URL, 근거, 고치는 방법, 증명한 플로우와 함께 보여 줍니다. `probe 12`처럼 숫자만 쓰면 이 명령을 안내하며 거부합니다. 그 텍스트가 든 플로우를 스캔하려면 `-q 12`를 쓰세요 |
 | `dismiss <id>` | id를 주면 그 발견 항목을 무시 ⇄ 열림으로 토글하고, `--code=CODE` / `--host=HOST`는 그 값을 공유하는 열린 항목을 모두 무시합니다. 코드는 룰 id가 아니라 발견의 코드(`probe issues`에 나오는 `missing_hsts` 같은 값)이며 정확히 일치해야 합니다. 프로젝트에 쓰지 못한 dismiss는 항목을 바꾸지 않고 `1`로 끝납니다 |
 | `promote <id>` | 발견 항목을 사람이 확인한 Issue로 승격. `--format json`(`--json`)은 MCP `probe_promote`와 같은 `{"id","promoted","issue_id"}`를, 이미 승격된 항목이면 `{"id","promoted":false,"reason"}`을 출력합니다 |
 | `delete <id>` (`rm`) | 또는 `--all --yes` |

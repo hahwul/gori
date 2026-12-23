@@ -615,19 +615,21 @@ module Gori::Tui
           desc = "#{verb.title} — #{desc}"
         end
       end
-      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc, aliases))
+      # The words the palette finds the same action by ("csrf poc" for Copy as…).
+      keywords = registry && id ? registry[id]?.try(&.keywords) : nil
+      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc, aliases, keywords))
     end
 
     # Fold only when searched. The two Help surfaces share the same rows;
     # a keymap reload replaces them and their cached spellings together.
     class Lookup
-      def initialize(@shortcut : Shortcut, @desc : String, @aliases : Array(String)? = nil)
+      def initialize(@shortcut : Shortcut, @desc : String, @aliases : Array(String)? = nil, @keywords : Array(String)? = nil)
       end
 
-      def_equals_and_hash @shortcut, @desc, @aliases
+      def_equals_and_hash @shortcut, @desc, @aliases, @keywords
 
       getter text : String do
-        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)} #{@aliases.try(&.join(' '))}".downcase
+        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)} #{@aliases.try(&.join(' '))} #{@keywords.try(&.join(' '))}".downcase
       end
 
       private getter keys : Array(String) do

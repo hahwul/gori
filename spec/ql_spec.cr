@@ -1937,6 +1937,17 @@ describe "Gori::QL.query_hint" do
     Gori::QL.query_hint("path~^/login").should be_nil
   end
 
+  it "names a lowercase operator, which is searched as a word" do
+    ["host:a or host:b", "(host:a) or (host:b)", "login Or signup", "not host:a"].each do |q|
+      word = q.split(/[ ()]+/).find!(&.upcase.in?("OR", "NOT"))
+      Gori::QL.query_hint(q).should eq("`#{word}` is searched as a word — write `#{word.upcase}` for the operator")
+    end
+    # The operator itself, the word asked for in quotes or excluded, and a search for one word.
+    ["host:a OR host:b", %(host:a "or" host:b), "host:a -or", "or", "order path:/and"].each do |q|
+      Gori::QL.query_hint(q).should be_nil
+    end
+  end
+
   # The run used to be found by a substring test on the query text, which a quote could satisfy.
   it "pairs only words typed as one run, not text inside a quote" do
     Gori::QL.missing_colon_hint(%(x "status >= 400" OR status OR >= OR 400)).should be_nil
