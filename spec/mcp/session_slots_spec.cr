@@ -664,6 +664,43 @@ describe "MCP session slot refresh (#1233)" do
     end
   end
 
+  # A step's target may be an `$ENV` name, so its value is part of what the step sends.
+  it "disarms automatic refresh when an env var a step names is changed or deleted" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      with_store_env do |store|
+        t = tools_for(store)
+        call_json(t, "set_env_var", %({"key":"BASE","value":"http://127.0.0.1:1"}))
+        id = store.insert_repeater("$ENV.BASE", "GET /login HTTP/1.1\r\nX-A: $ENV.KEY\r\n\r\n".to_slice, false, true, nil, 0)
+        call_json(t, "create_session_slot", %({"name":"a","refresh":[#{id}]}))
+        off = -> { Gori::SessionSlots.load(store).find("a").not_nil!.refresh_before.off? }
+        arm = -> {
+          registry = Gori::SessionSlots.load(store)
+          registry.update("a", registry.find("a").not_nil!.copy_with(refresh_before: Slot::RefreshBefore.parse?("ttl=10m").not_nil!)).should be_true
+        }
+        arm.call
+        # A name no step uses, and the value it already has, change nothing the step sends.
+        call_json(t, "set_env_var", %({"key":"OTHER","value":"x"}))["auto_refresh_disarmed"]?.should be_nil
+        call_json(t, "set_env_var", %({"key":"BASE","value":"http://127.0.0.1:1"}))["auto_refresh_disarmed"]?.should be_nil
+        # A project value equal to the global one it covers changes nothing either.
+        global = Gori::Settings.env_vars
+        begin
+          Gori::Settings.env_vars = [{"KEY", "g"}]
+          call_json(t, "set_env_var", %({"key":"KEY","value":"g"}))["auto_refresh_disarmed"]?.should be_nil
+        ensure
+          Gori::Settings.env_vars = global
+        end
+        off.call.should be_false
+        call_json(t, "set_env_var", %({"key":"BASE","value":"http://127.0.0.1:2"}))["auto_refresh_disarmed"].as_a.map(&.as_s).should eq(["a"])
+        off.call.should be_true
+        arm.call
+        call_json(t, "set_env_var", %({"key":"KEY","value":"v"}))["auto_refresh_disarmed"].as_a.map(&.as_s).should eq(["a"])
+        arm.call
+        call_json(t, "delete_env_var", %({"key":"BASE"}))["auto_refresh_disarmed"].as_a.map(&.as_s).should eq(["a"])
+        off.call.should be_true
+      end
+    end
+  end
+
   it "disarms automatic refresh when minimize_repeater applies a smaller request" do
     with_store_env do |store|
       server = TCPServer.new("127.0.0.1", 0)

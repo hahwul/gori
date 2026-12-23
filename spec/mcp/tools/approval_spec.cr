@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/mcp_harness"
 require "file_utils"
 require "http/server"
 
@@ -556,6 +557,69 @@ describe "MCP approval card for a send" do
     end
   end
 
+  # The card shows the operator where the request really goes; the agent reads the same event.
+  it "keeps an env value on the card out of list_events" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      with_store_env do |store|
+        tools, writer = ask_tools(store, "send"), ask_tools(store, "scope")
+        store.add_scope_rule("include", "host", "s3cr3t-tenant.h.test")
+        mcp_ok_json(writer, "set_env_var", %({"key":"TENANT","value":"s3cr3t-tenant"}))
+        step = store.insert_repeater("https://$ENV.TENANT.h.test", "GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, true, nil, 0)
+        issue = mcp_ok_json(writer, "create_issue", %({"title":"t"}))["id"].as_i64
+        mcp_ok_json(writer, "add_retest_step", %({"issue_id":#{issue},"repeater_id":#{step},"role":"variant","assertion":"status:200"}))
+        asked = call(tools, "run_retest", %({"issue_id":#{issue}}))
+        detail.call(store, asked).should contain("https://s3cr3t-tenant.h.test")
+        events = call(tools, "list_events", "{}").text
+        events.should contain("$ENV.TENANT.h.test")
+        events.should_not contain("s3cr3t-tenant")
+
+        # A value that also spells a JSON literal leaves the card readable as JSON.
+        mcp_ok_json(writer, "set_env_var", %({"key":"FLAG","value":"true"}))
+        cards = JSON.parse(call(tools, "list_events", "{}").text)["events"].as_a.select(&.["kind"].as_s.==("agent_question"))
+        cards.should_not be_empty
+        cards.each { |card| JSON.parse(card["payload"].as_s)["approval"].as_bool.should be_true }
+      end
+    end
+  end
+
+  it "asks again when an env var a stored WebSocket message names was changed" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      with_store_env do |store|
+        tools, writer = ask_tools(store, "send"), ask_tools(store, "scope")
+        head = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+               "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        id = store.insert_repeater("http://127.0.0.1:9", head.to_slice, false, true, nil, 0)
+        store.update_repeater_ws_messages(id, [Gori::Store::WsOutMessage.new(1, "$ENV.CMD".to_slice)])
+        store.add_scope_rule("include", "host", "127.0.0.1")
+        mcp_ok_json(writer, "set_env_var", %({"key":"CMD","value":"list"}))
+        first = call(tools, "send_websocket", %({"repeater_id":#{id}}))
+        mcp_ok_json(writer, "set_env_var", %({"key":"CMD","value":"delete"}))
+        approval_id(call(tools, "send_websocket", %({"repeater_id":#{id}}))).should_not eq(approval_id(first))
+      end
+    end
+  end
+
+  # The agent can set the variable the stored target is spelled with.
+  it "asks again when an env var the stored request names was changed under an open approval" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      with_store_env do |store|
+        store.add_scope_rule("include", "host", "127.0.0.1")
+        tools, writer = ask_tools(store, "send"), ask_tools(store, "scope")
+        mcp_ok_json(writer, "set_env_var", %({"key":"BASE","value":"http://127.0.0.1:9"}))
+        step = store.insert_repeater("$ENV.BASE", "POST /login HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, true, nil, 0)
+        issue = mcp_ok_json(writer, "create_issue", %({"title":"t"}))["id"].as_i64
+        mcp_ok_json(writer, "add_retest_step", %({"issue_id":#{issue},"repeater_id":#{step},"role":"variant","assertion":"status:200"}))
+        first = call(tools, "run_retest", %({"issue_id":#{issue}}))
+        detail.call(store, first).should contain("Request: POST /login (retest step, repeater ##{step}, http://127.0.0.1:9)")
+        answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_ONCE)
+        mcp_ok_json(writer, "set_env_var", %({"key":"BASE","value":"http://localhost:9"}))
+        again = call(tools, "run_retest", %({"issue_id":#{issue}}))
+        approval_id(again).should_not eq(approval_id(first))
+        detail.call(store, again).should contain("repeater ##{step}, http://localhost:9)")
+      end
+    end
+  end
+
   it "asks again when a WebSocket session's frames, or a retest step's session, were rewritten" do
     with_store do |store|
       store.add_scope_rule("include", "host", "127.0.0.1")
@@ -575,7 +639,7 @@ describe "MCP approval card for a send" do
       issue = mcp_ok_json(writer, "create_issue", %({"title":"t"}))["id"].as_i64
       mcp_ok_json(writer, "add_retest_step", %({"issue_id":#{issue},"repeater_id":#{step},"role":"variant","assertion":"status:200"}))
       run = call(tools, "run_retest", %({"issue_id":#{issue}}))
-      detail.call(store, run).should contain("Request: GET /check (retest step, repeater ##{step})")
+      detail.call(store, run).should contain("Request: GET /check (retest step, repeater ##{step}, http://127.0.0.1:9)")
       mcp_ok_json(writer, "update_repeater", %({"id":#{step},"sni":"other.internal"}))
       approval_id(call(tools, "run_retest", %({"issue_id":#{issue}}))).should_not eq(approval_id(run))
 
@@ -583,7 +647,7 @@ describe "MCP approval card for a send" do
       mcp_ok_json(writer, "update_repeater", %({"id":#{step},"name":"login"}))
       mined = %({"flow_id":#{flow.call(store)},"macro_steps":["login"]})
       macro_card = call(tools, "mine_start", mined)
-      detail.call(store, macro_card).should contain("\nRequest: GET /check (macro step, repeater ##{step})\n")
+      detail.call(store, macro_card).should contain("\nRequest: GET /check (macro step, repeater ##{step}, http://127.0.0.1:9)\n")
       mcp_ok_json(writer, "update_repeater", %({"id":#{step},"path":"/logout"}))
       approval_id(call(tools, "mine_start", mined)).should_not eq(approval_id(macro_card))
     end

@@ -101,8 +101,27 @@ module Gori
         # success. `ENV_REFRESH_TOOLS` re-reads the table before we get here, which narrows
         # the window to the store round-trip and does not close it: the gap is between the
         # two STATEMENTS. `Env.set_project_var` puts the read inside the write transaction.
-        return busy("env var NOT saved (store busy or unwritable); the previous value is unchanged") unless Env.set_project_var(store, key, value)
-        Result.new({key: key, set: true}.to_json)
+        return busy("env var NOT saved (store busy or unwritable); the previous value is unchanged") unless rewired = env_var_written(key, value) { Env.set_project_var(store, key, value) }
+        env_var_reply(key, "set", rewired)
+      end
+
+      # Runs the write and turns off the slots it repoints: a refresh step's target may be an
+      # `$ENV` name, so changing the value is changing the step (`disarm_slots_refreshing`).
+      # nil when the write did not land.
+      private def env_var_written(key : String, value : String?, & : -> Bool) : Array(String)?
+        before = Env.effective_vars[key]?
+        return nil unless yield
+        before == Env.effective_vars[key]? ? [] of String : disarm_slots_naming(key)
+      end
+
+      private def env_var_reply(key : String, done : String, disarmed : Array(String)) : Result
+        Result.new(JSON.build do |j|
+          j.object do
+            j.field "key", key
+            j.field done, true
+            emit_auto_refresh_disarmed(j, disarmed)
+          end
+        end)
       end
 
       @[Tool("delete_env_var", gated: true, agent_action: true, env_refresh: true, permission: "write", open_world: false)]
@@ -114,8 +133,8 @@ module Gori
         # retries forever. The write itself is transactional, so deleting OUR key can no
         # longer take a peer's newly-set key with it.
         return not_found("no env var named '#{key}'") unless Settings.project_env_vars.any? { |(k, _)| k == key }
-        return busy("env var NOT deleted (store busy or unwritable); it is unchanged") unless Env.delete_project_var(store, key)
-        Result.new({key: key, deleted: true}.to_json)
+        return busy("env var NOT deleted (store busy or unwritable); it is unchanged") unless rewired = env_var_written(key, nil) { Env.delete_project_var(store, key) }
+        env_var_reply(key, "deleted", rewired)
       end
 
       # The tools/list schemas for the environment-variable tools, kept beside the handlers that

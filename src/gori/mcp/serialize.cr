@@ -367,7 +367,8 @@ module Gori
           j.field "goto_tab", text(row.goto_tab)
           j.field "goto_session_id", row.goto_session_id
           j.field "flow_id", row.flow_id
-          j.field "payload", text(row.payload)
+          # An approval card names the host it asks about resolved, for the operator to read.
+          j.field "payload", text(row.kind == AgentQuestion::KIND ? row.payload.try { |p| mask_card(p) } : row.payload)
           # WHICH SURFACE acted (#864): `tui` / `cli` / `mcp`, or null for a row written before
           # the column existed or by a background engine on no surface's behalf. The agent reads
           # the same field the human's Activity pane renders, so both can tell its OWN writes
@@ -375,6 +376,23 @@ module Gori
           j.field "actor", text(row.actor)
           # Which MCP client, on an agent action or denial: `"<client> pid <pid>"` (#1587).
           j.field "actor_label", text(row.actor_label)
+        end
+      end
+
+      # A card's JSON with the env values in its strings masked. String by string: a value of
+      # `true` or `1234` also spells the JSON around them, and one holding a `"` is escaped there.
+      private def self.mask_card(payload : String) : String
+        mask_strings(JSON.parse(payload)).to_json
+      rescue JSON::ParseException
+        Env.mask_secrets(payload)
+      end
+
+      private def self.mask_strings(value : JSON::Any) : JSON::Any
+        case raw = value.raw
+        when String then JSON::Any.new(Env.mask_secrets(raw))
+        when Array  then JSON::Any.new(raw.map { |v| mask_strings(v) })
+        when Hash   then JSON::Any.new(raw.transform_values { |v| mask_strings(v) })
+        else             value
         end
       end
 
