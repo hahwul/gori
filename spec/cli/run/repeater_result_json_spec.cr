@@ -15,14 +15,19 @@ module Gori::CLI::Run
                                   saved_repeater_id : Int64? = nil,
                                   repeater_write : WriteOutcome? = nil,
                                   repeater_response_write : WriteOutcome? = nil) : String
-    repeater_json(result, nil, false, recorded_flow_id, nil,
+    repeater_json(result, nil, recorded_flow_id, nil,
       response_write: response_write, history_write: history_write,
       saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
       repeater_response_write: repeater_response_write)
   end
 
-  def self.repeater_diff_json_for_spec(result : Repeater::Result, diff : Array(Repeater::DiffLine)) : String
+  def self.repeater_diff_json_for_spec(result : Repeater::Result, diff : Repeater::MessageDiff::Comparison) : String
     repeater_json(result, diff)
+  end
+
+  def self.response_diff_for_spec(base_head : Bytes?, base_body : Bytes?, new_head : Bytes, new_body : Bytes?,
+                                  cap : BodyCap = BodyCap.new, raw_lines : Bool = false)
+    response_diff(base_head, base_body, new_head, new_body, cap, raw_lines)
   end
 
   def self.ws_result_json_for_spec(id : Int64, result : Repeater::WsEngine::Result,
@@ -296,10 +301,34 @@ describe "gori run repeater --diff --format json" do
             Gori::Repeater::DiffLine.new(Gori::Repeater::DiffKind::Del, "a"),
             Gori::Repeater::DiffLine.new(Gori::Repeater::DiffKind::Add, "b")]
     j = JSON.parse(Gori::CLI::Run.repeater_diff_json_for_spec(
-      result_of("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n".to_slice, "b".to_slice), diff))
+      result_of("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n".to_slice, "b".to_slice),
+      Gori::Repeater::MessageDiff::Comparison.new([] of String, [] of String, diff, false,
+        Gori::Repeater::MessageDiff::Layout::Raw)))
     j["changed_lines"].as_i.should eq(2)
     j["diff"].as_a.map { |r| {r["kind"].as_s, r["text"].as_s} }.should eq(
       [{"same", "HTTP/1.1 200 OK"}, {"del", "a"}, {"add", "b"}])
+    j["json_layout"]?.should be_nil
+  end
+
+  it "re-indents one-line JSON bodies and says so, unless --raw-lines" do
+    head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_slice
+    old = %(f\r\n{"id":1,"ok":0}\r\n0\r\n\r\n).to_slice # the baseline is stored as sent
+    new = %({"id":1,"ok":1}).to_slice
+    diff = Gori::CLI::Run.response_diff_for_spec(chunked, old, head, new)
+    j = JSON.parse(Gori::CLI::Run.repeater_diff_json_for_spec(result_of(head, new), diff))
+    j["json_layout"].as_s.should eq("reindented")
+    j["json_layout_note"].as_s.should contain("--raw-lines")
+    j["diff"].as_a.map(&.["text"].as_s).should contain(%(  "ok": 0))
+
+    raw = Gori::CLI::Run.response_diff_for_spec(chunked, old, head, new, raw_lines: true)
+    raw.rows.map(&.text).should contain(%({"id":1,"ok":0}))
+  end
+
+  it "compares the heads alone under --headers-only" do
+    head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    cap = Gori::CLI::Run::BodyCap.new(omit: true)
+    Gori::CLI::Run.response_diff_for_spec(head, "a".to_slice, head, "b".to_slice, cap).change_count.should eq(0)
   end
 end
 

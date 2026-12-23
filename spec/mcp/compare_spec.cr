@@ -5,14 +5,14 @@ require "json"
 # sibling tools (`import`'s kind, `intercept`'s direction) already do. The diff itself is
 # pinned in spec/mcp/repeater_tools_spec.cr.
 
-private def cmp_flow(store : Gori::Store, created_at : Int64) : Int64
+private def cmp_flow(store : Gori::Store, created_at : Int64, body : String = "same") : Int64
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: created_at, scheme: "https", host: "a.test", port: 443,
     method: "GET", target: "/x", http_version: "HTTP/1.1",
     head: "GET /x HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice,
     source: Gori::FlowSource::Kind::Proxy))
   store.update_response(Gori::Store::CapturedResponse.new(
-    flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: "same".to_slice))
+    flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: body.to_slice))
   id
 end
 
@@ -44,6 +44,57 @@ describe "MCP compare_flows argument errors" do
       res = cmp_call(store, %(,"pane":"Request","context":0))
       res.is_error.should be_false
       JSON.parse(res.text)["pane"].as_s.should eq("request")
+    end
+  end
+end
+
+private def cmp_bodies(store : Gori::Store, body_a : String, body_b : String, extra : String = "") : JSON::Any
+  a = cmp_flow(store, 1_i64, body_a)
+  b = cmp_flow(store, 2_i64, body_b)
+  JSON.parse(tools_for(store).call("compare_flows", JSON.parse(%({"flow_id_a":#{a},"flow_id_b":#{b}#{extra}}))).text)
+end
+
+describe "MCP compare_flows over one-line JSON bodies" do
+  it "returns the changed field, names the layout and takes raw_lines" do
+    with_store do |store|
+      res = cmp_bodies(store, %({"id":1,"n":1}), %({"id":1,"n":1.0}), %(,"changes_only":true))
+      res["diff"].as_a.map(&.["text"].as_s).should eq([%(  "n": 1), %(  "n": 1.0)])
+      res["json_layout"].as_s.should eq("reindented")
+      res["json_layout_note"].as_s.should contain("raw_lines:true")
+
+      raw = cmp_bodies(store, %({"id":1,"n":1}), %({"id":1,"n":1.0}), %(,"changes_only":true,"raw_lines":true))
+      raw["diff"].as_a.map(&.["text"].as_s).should eq([%({"id":1,"n":1}), %({"id":1,"n":1.0})])
+      raw["json_layout"]?.should be_nil
+    end
+  end
+
+  it "never calls a whitespace-only pair identical" do
+    with_store do |store|
+      res = cmp_bodies(store, %({"id":1}), %({"id": 1}))
+      res["identical"].as_bool.should be_false
+      res["changed_lines"].as_i.should eq(2)
+      res["json_layout"].as_s.should eq("whitespace_only")
+    end
+  end
+
+  # Thousands of unchanged rows come first, so the reply bound would cut the only change.
+  it "folds a long re-indented body rather than cutting its change off" do
+    with_store do |store|
+      body = ->(last : String) { "[#{(1..20_000).join(',')},#{last}]" }
+      res = cmp_bodies(store, body.call(%("a")), body.call(%("b")))
+      res["truncated"].as_bool.should be_false
+      res["diff"].as_a.map(&.["kind"].as_s).should contain("fold")
+      res["diff"].as_a.select(&.["kind"].as_s.in?("add", "del")).map(&.["text"].as_s).should eq([%(  "a"), %(  "b")])
+    end
+  end
+
+  it "bounds the rows of a context too wide to help" do
+    with_store do |store|
+      body = ->(last : String) { "[#{(1..20_000).join(',')},#{last}]" }
+      res = cmp_bodies(store, body.call(%("a")), body.call(%("b")), %(,"context":50000))
+      res["truncated"].as_bool.should be_true
+      res["diff"].as_a.size.should eq(Gori::MCP::Tools::COMPARE_MAX_ROWS)
+      res["changed_lines"].as_i.should eq(2)
     end
   end
 end

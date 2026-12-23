@@ -39,6 +39,11 @@ describe "gori run repeater — output caps and --path" do
 
     # `--max-body` cuts the body the diff still compares whole, so the two answers could not
     # be read against each other; the head-only diff is what `--headers-only --diff` means.
+    it "refuses --raw-lines without --diff" do
+      Gori::CLI::Run.output_diff_error(Gori::CLI::Run::BodyCap.new, false, true).not_nil!.should contain("--diff")
+      Gori::CLI::Run.output_diff_error(Gori::CLI::Run::BodyCap.new, true, true).should be_nil
+    end
+
     it "refuses --max-body with --diff and allows --headers-only with it" do
       Gori::CLI::Run.output_diff_error(Gori::CLI::Run::BodyCap.new(max: 5), true).not_nil!.should contain("--diff")
       Gori::CLI::Run.output_diff_error(Gori::CLI::Run::BodyCap.new(omit: true), true).should be_nil

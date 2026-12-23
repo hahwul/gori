@@ -13,11 +13,18 @@ private def flow_detail(request_head : String, request_body : Bytes? = nil,
     response_head.try(&.to_slice), response_body)
 end
 
-# `compare_lines` / `emit_compare_result` are private CLI glue (compare_lines mirrors the
-# TUI Comparer's lines_for) — reopen the module for bare-call wrappers.
+# `compare_side` / `compare_messages` are private CLI glue — reopen the module for bare-call
+# wrappers.
 module Gori::CLI::Run
   def self.compare_lines_for_spec(d : Gori::Store::FlowDetail, pane : Symbol) : Array(String)
-    compare_lines(d, pane)
+    compare_side(d, pane).lines
+  end
+
+  # What the command prints for two flows: {captured, shown}, through its own redaction step.
+  def self.compare_messages_for_spec(a : Gori::Store::FlowDetail, b : Gori::Store::FlowDetail, pane : Symbol,
+                                     matcher : Gori::Redact::Matcher? = nil, raw : Bool = false)
+    shown_a, shown_b, reports = compare_redaction(a, b, matcher)
+    compare_messages({a, b}, reports.empty? ? nil : {shown_a, shown_b}, pane, raw)
   end
 
   def self.compare_redaction_for_spec(a : Gori::Store::FlowDetail, b : Gori::Store::FlowDetail,
@@ -77,6 +84,91 @@ describe "gori run compare" do
     diff = Gori::Repeater::Diff.lines(a, b)
     Gori::Repeater::Diff.change_count(diff).should be > 0
     Gori::Repeater::Diff.change_count(Gori::Repeater::Diff.lines(a, a)).should eq(0)
+  end
+end
+
+describe "gori run compare over one-line JSON bodies" do
+  head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+  pair = ->(body_a : String, body_b : String) do
+    {flow_detail("POST / HTTP/1.1\r\n\r\n", body_a.to_slice, head, body_a.to_slice),
+     flow_detail("POST / HTTP/1.1\r\n\r\n", body_b.to_slice, head, body_b.to_slice)}
+  end
+  changed = ->(cmp : Gori::Repeater::MessageDiff::Comparison) do
+    cmp.rows.reject(&.kind.same?).map { |r| {r.kind.to_s, r.text} }
+  end
+
+  it "prints one changed field, on either pane" do
+    a, b = pair.call(%({"id":1,"role":"user","ok":true}), %({"id":1,"role":"admin","ok":true}))
+    [:request, :response].each do |pane|
+      captured, shown = Gori::CLI::Run.compare_messages_for_spec(a, b, pane)
+      changed.call(shown).should eq([{"Del", %(  "role": "user",)}, {"Add", %(  "role": "admin",)}])
+      captured.change_count.should eq(2)
+      shown.note("--raw-lines").not_nil!.should contain("--raw-lines")
+    end
+  end
+
+  it "keeps the bodies on one line under --raw-lines" do
+    a, b = pair.call(%({"id":1,"n":2}), %({"id":1,"n":3}))
+    _, shown = Gori::CLI::Run.compare_messages_for_spec(a, b, :response, raw: true)
+    changed.call(shown).should eq([{"Del", %({"id":1,"n":2})}, {"Add", %({"id":1,"n":3})}])
+    shown.note("--raw-lines").should be_nil
+  end
+
+  it "folds the re-indented rows like any other" do
+    members = (1..40).map { |i| %("k#{i}":#{i}) }
+    a, b = pair.call("{#{members.join(',')}}", "{#{members.join(',').sub(%("k20":20), %("k20":0))}}")
+    _, shown = Gori::CLI::Run.compare_messages_for_spec(a, b, :response)
+    kept = Gori::Repeater::Diff.fold(shown.rows, 1).compact_map(&.line).map(&.text)
+    kept.should eq([%(  "k19": 19,), %(  "k20": 20,), %(  "k20": 0,), %(  "k21": 21,)])
+  end
+
+  describe "under a redaction profile" do
+    redacted = ->(a : Gori::Store::FlowDetail, b : Gori::Store::FlowDetail) do
+      salt = Gori::Redact.salt
+      Gori::Redact.salt = "spec-salt"
+      begin
+        Gori::CLI::Run.compare_messages_for_spec(a, b, :response, Gori::Redact::Matcher.new(Gori::Redact::DEFAULT_PROFILE))
+      ensure
+        Gori::Redact.salt = salt
+      end
+    end
+
+    it "shows a changed token as a change, never as its value" do
+      a, b = pair.call(%({"id":1,"token":"aaa-secret","ok":true}), %({"id":1,"token":"bbb-secret","ok":true}))
+      captured, shown = redacted.call(a, b)
+      captured.change_count.should eq(2)
+      (shown.rows.map(&.text) + shown.a + shown.b).join("\n").should_not contain("secret")
+      rows = changed.call(shown)
+      rows.map(&.[0]).should eq(["Del", "Add"])
+      rows.each { |(_, text)| text.should start_with(%(  "token": "[REDACTED)) }
+    end
+
+    it "shows the visible change beside an unchanged token" do
+      a, b = pair.call(%({"token":"aaa-secret","role":"user"}), %({"token":"aaa-secret","role":"admin"}))
+      _, shown = redacted.call(a, b)
+      shown.rows.map(&.text).join("\n").should_not contain("secret")
+      # The sanitized head carries the new length, so that row differs as well.
+      changed.call(shown).reject(&.[1].starts_with?("Content-Length"))
+        .should eq([{"Del", %(  "role": "user")}, {"Add", %(  "role": "admin")}])
+    end
+
+    # Redaction rebuilds the JSON, so a respelled value reads the same in both copies. The
+    # captured pair still counts it.
+    it "still counts a change the redacted copies no longer show" do
+      a, b = pair.call(%({"token":"aaa-secret","n":"A"}), %({"token":"aaa-secret","n":"\\u0041"}))
+      captured, shown = redacted.call(a, b)
+      captured.change_count.should eq(2)
+      shown.change_count.should eq(0)
+      shown.rows.map(&.text).join("\n").should_not contain("secret")
+    end
+
+    it "says a whitespace-only pair is one, after redaction made the copies equal" do
+      a, b = pair.call(%({"token":"aaa-secret"}), %({"token": "aaa-secret"}))
+      captured, shown = redacted.call(a, b)
+      captured.change_count.should eq(2)
+      shown.layout.whitespace_only?.should be_true
+      shown.rows.map(&.text).join("\n").should_not contain("secret")
+    end
   end
 end
 

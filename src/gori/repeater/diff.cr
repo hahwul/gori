@@ -83,9 +83,18 @@ module Gori
         m = Math.min(a.size, MAX_LINES)
         n = Math.min(b.size, MAX_LINES)
 
-        # Common prefix, then common suffix of what's left. Peeling the prefix is
-        # exactly what the greedy backtrack does; peeling the suffix likewise keeps
-        # the diff optimal (identical trailing lines are always Same).
+        p, s = common_ends(a, b, m, n)
+        acc = Array(DiffLine).new(m + n - p - s)
+        p.times { |k| acc << DiffLine.new(DiffKind::Same, a[k]) }
+        emit_middle(acc, a, b, p, m - p - s, n - p - s)
+        s.times { |k| acc << DiffLine.new(DiffKind::Same, a[m - s + k]) }
+        drop_cut_tail(acc, a, b)
+      end
+
+      # Common prefix of `a[0, m]` and `b[0, n]`, then common suffix of what's left. Peeling the
+      # prefix is exactly what the greedy backtrack does; peeling the suffix likewise keeps
+      # the diff optimal (identical trailing lines are always Same).
+      private def self.common_ends(a : Array(String), b : Array(String), m : Int32, n : Int32) : {Int32, Int32}
         p = 0
         while p < m && p < n && a[p] == b[p]
           p += 1
@@ -94,12 +103,23 @@ module Gori
         while s < m - p && s < n - p && a[m - 1 - s] == b[n - 1 - s]
           s += 1
         end
+        {p, s}
+      end
 
-        acc = Array(DiffLine).new(m + n - p - s)
-        p.times { |k| acc << DiffLine.new(DiffKind::Same, a[k]) }
-        emit_middle(acc, a, b, p, m - p - s, n - p - s)
-        s.times { |k| acc << DiffLine.new(DiffKind::Same, a[m - s + k]) }
-        drop_cut_tail(acc, a, b)
+      # `lines` with the cap counted over the CHANGED middle only, and whether even that was
+      # cut. For two documents gori itself split into many lines (`MessageDiff`): one changed
+      # field at line 4000 is a short diff between two long equal runs, and `lines` would cut
+      # it off. The table stays bounded, since the equal ends never enter it. A cut diff keeps
+      # no common suffix, so its rows stay contiguous from the first line.
+      def self.lines_past_cap(a : Array(String), b : Array(String)) : {Array(DiffLine), Bool}
+        return {lines(a, b), false} unless truncated?(a, b)
+        p, s = common_ends(a, b, a.size, b.size)
+        cut = a.size - p - s > MAX_LINES || b.size - p - s > MAX_LINES
+        s = 0 if cut
+        acc = Array(DiffLine).new(p) { |k| DiffLine.new(DiffKind::Same, a[k]) }
+        acc.concat(lines(a[p, a.size - p - s], b[p, b.size - p - s]))
+        s.times { |k| acc << DiffLine.new(DiffKind::Same, a[a.size - s + k]) }
+        {acc, cut}
       end
 
       # A previous insertion can push the other side's last lines past the

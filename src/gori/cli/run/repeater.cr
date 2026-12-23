@@ -42,8 +42,10 @@ module Gori
 
       # nil unless the output flags and `--diff` disagree. `--max-body` cuts a body the diff
       # would still compare in full, so the two answers could not be read side by side;
-      # `--headers-only` with `--diff` is the head-only comparison and is allowed.
-      def self.output_diff_error(cap : BodyCap, diff : Bool) : String?
+      # `--headers-only` with `--diff` is the head-only comparison and is allowed. `--raw-lines`
+      # shapes the diff alone, so without one it would be silently ignored.
+      def self.output_diff_error(cap : BodyCap, diff : Bool, raw_lines : Bool = false) : String?
+        return "--raw-lines applies to --diff" if raw_lines && !diff
         return nil unless diff && cap.max
         "--max-body cannot be combined with --diff — the diff compares whole messages " \
         "(--headers-only --diff compares the heads alone)"
@@ -1794,6 +1796,7 @@ module Gori
         proj = ProjectFlags.new
         insecure = false
         do_diff = false
+        raw_lines = false
         format = :text
         timeout : Time::Span? = nil
         sse = SseFlags.new
@@ -1834,6 +1837,7 @@ module Gori
           p.on("--timeout=SEC", "Per-operation connect + idle timeout (seconds). Ignored on the WebSocket path, which paces itself with --idle-ms") { |v| timeout = parse_count(v, "--timeout").seconds }
           sse_options(p, sse, Repeater::StreamBound::SEND)
           p.on("--diff", "Diff the new response against the session's last stored response") { do_diff = true }
+          raw_lines_option(p, "With --diff: ") { raw_lines = true }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (the Sandbox still applies)") { allow_unscoped = true }
           p.on("--verbatim", "Send the stored bytes EXACTLY: no token expansion (project env vars, session bindings, or generators — a $ENV.KEY, $BIND.NAME, or $GEN.UUID token stays literal on the wire; bare syntax: $KEY / $NAME), no bare-LF→CRLF promotion, no Content-Length resync, no HTTP/2→1.1 version fix, and on h2 no field-name lowercasing. Nothing interprets the token grammar, so an escape ($$ENV.KEY, or $$name in bare syntax) is not consumed either — write the literal token itself. A token the APP owns ($where, $filter, $IFS) needs this flag only under the bare syntax; namespaced, nothing but $ENV./$BIND./$GEN. is a reference. The active --slot's header overlay still applies: it answers a different question (send this AS WHOM) — pass no --slot to send the stored headers. It also waives the §…§ refusal: a stored § stays literal instead of being refused as an unrendered marker") { verbatim = true }
           p.on("--slot=NAME", "Send as this SESSION SLOT — its header overlay, and its binding table for $BIND.NAME tokens (bare syntax: $NAME)") { |v| slot = v.strip }
@@ -1864,7 +1868,7 @@ module Gori
         usage_abort("gori run repeater send: too many arguments (expected one <repeater-id>, got: #{positional.join(" ")})") if positional.size > 1
         id = positional[0].to_i64? || usage_abort("gori run repeater send: invalid repeater id '#{positional[0]}'")
         cap = body_cap(headers_only, max_body, "gori run repeater send")
-        if err = output_diff_error(cap, do_diff)
+        if err = output_diff_error(cap, do_diff, raw_lines)
           usage_abort("gori run repeater send: #{err}")
         end
         if err = path_override_error(path_override)
@@ -2016,17 +2020,12 @@ module Gori
         outbound.close
 
         new_body, _ = decode_body(result.head, result.body)
-        diff = nil.as(Array(Repeater::DiffLine)?)
-        diff_capped = false
+        diff = nil.as(Repeater::MessageDiff::Comparison?)
         if do_diff && rec.response_head.nil?
           STDERR.puts "gori run repeater send: --diff: session ##{id} has no stored response to compare against yet"
         end
         if do_diff && (base_head = rec.response_head)
-          # `--headers-only --diff` compares the two HEADS: status and headers, no body lines.
-          orig = message_lines(base_head, cap.omit ? nil : display_body(base_head, rec.response_body))
-          fresh = message_lines(result.head, cap.omit ? nil : new_body)
-          diff_capped = Repeater::Diff.truncated?(orig, fresh)
-          diff = Repeater::Diff.lines(orig, fresh)
+          diff = response_diff(base_head, rec.response_body, result.head, new_body, cap, raw_lines)
         end
         # BOTH writes BEFORE the emit, so their outcome can go INSIDE the one result object
         # `--format json` has always printed (`WriteOutcome`). Printing a second top-level
@@ -2058,7 +2057,7 @@ module Gori
           response_write = WriteOutcome.new(persist_repeater_response(id, result.head, result.body, result.error,
             result.duration_us, project, Evidence.request_digest(rec.request)))
         end
-        emit_repeater_result(result, new_body, diff, format, diff_capped, recorded_flow_id,
+        emit_repeater_result(result, new_body, diff, format, recorded_flow_id,
           tls_preset: sent_tls_preset(plan), response_write: response_write, history_write: history_write,
           cap: cap, request_target: path_override && Gori::Outbound.request_target(wire),
           prefix: "gori run repeater send", applied_rules: applied_rules)
@@ -2807,12 +2806,19 @@ module Gori
         plan.scheme == "https" ? plan.tls_preset : nil
       end
 
+      # `--diff`: the new response against the one it is compared to. `new_body` is decoded already.
+      # `--headers-only --diff` compares the two HEADS: status and headers, no body lines.
+      private def self.response_diff(base_head : Bytes?, base_body : Bytes?, new_head : Bytes, new_body : Bytes?,
+                                     cap : BodyCap, raw_lines : Bool) : Repeater::MessageDiff::Comparison
+        base = cap.omit ? Repeater::MessageDiff::Side.new(base_head, nil) : Repeater::MessageDiff::Side.decoded(base_head, base_body)
+        Repeater::MessageDiff.compare(base, Repeater::MessageDiff::Side.new(new_head, cap.omit ? nil : new_body), raw: raw_lines)
+      end
+
       # The binary-body marker's route to exact bytes: a send has no `--format raw` (#1708).
       SEND_EXACT_BYTES = "--format json for exact bytes (body.base64, or body.text when it is UTF-8)"
 
       private def self.emit_repeater_result(result : Repeater::Result, new_body : Bytes?,
-                                            diff : Array(Repeater::DiffLine)?, format : Symbol,
-                                            diff_capped : Bool = false,
+                                            diff : Repeater::MessageDiff::Comparison?, format : Symbol,
                                             recorded_flow_id : Int64? = nil,
                                             tls_preset : String? = nil,
                                             response_write : WriteOutcome? = nil,
@@ -2835,7 +2841,7 @@ module Gori
         # forty `→ 200` lines otherwise, with nothing tying each to the request it answered.
         at = request_target.try { |t| " · #{CLI::Output.term_safe(t)}" } || ""
         if format == :json
-          puts repeater_json(result, diff, diff_capped, recorded_flow_id, tls_preset,
+          puts repeater_json(result, diff, recorded_flow_id, tls_preset,
             response_write: response_write, history_write: history_write, cap: cap,
             request_target: request_target, applied_rules: applied_rules,
             saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
@@ -2847,15 +2853,15 @@ module Gori
         elsif result.ok?
           STDERR.puts "→ #{result.response.try(&.status) || "?"} in #{CLI::Output.human_us(result.duration_us)}#{at}#{result.incomplete? ? " (#{incomplete_reason(result, result.timed_out?)})" : ""}"
           if d = diff
-            print_diff(d)
-            n = Repeater::Diff.change_count(d)
+            print_diff(d.rows)
+            d.note("--raw-lines").try { |note| STDERR.puts "(#{note})" }
             # Never a bare "no differences" over a CUT diff: `Diff.lines` caps both sides at
             # MAX_LINES, so a change past the cut is absent from the diff AND from the count
             # — and a longer new response (an appended payload, a stack trace) puts its extra
             # lines exactly there. "no differences" is the answer an operator acts on, so the
             # verdict line itself says when it only covers the compared part (`compare_verdict`).
-            STDERR.puts compare_verdict(n, diff_capped)
-            STDERR.puts "(diff truncated to #{Repeater::Diff::MAX_LINES} lines/side — lines past the cut were not compared)" if diff_capped
+            STDERR.puts compare_verdict(d.change_count, d.truncated?)
+            STDERR.puts "(diff truncated to #{Repeater::Diff::MAX_LINES} lines/side — lines past the cut were not compared)" if d.truncated?
           else
             print_message_text(result.head, new_body, result.body, cap, SEND_EXACT_BYTES)
           end
@@ -3153,6 +3159,7 @@ module Gori
         protocol : Symbol? = nil
         insecure = false
         do_diff = false
+        raw_lines = false
         format = :text
         headers = [] of String
         removed_headers = [] of String
@@ -3194,6 +3201,7 @@ module Gori
           sse_options(p, sse, Repeater::StreamBound::SEND)
           p.on("-k", "--insecure-upstream", "Do not verify the upstream TLS certificate") { insecure = true }
           p.on("--diff", "Diff the new response against the captured one") { do_diff = true }
+          raw_lines_option(p, "With --diff: ") { raw_lines = true }
           p.on("-XMETHOD", "--method=METHOD", "Replace the captured request's method (the rest of the request line is kept)") { |v| method_override = v }
           p.on("-HHEADER", "--header=HEADER", "Custom header to overwrite/add. Repeat the SAME name to send duplicate header lines. An explicit Content-Length is honored verbatim (no auto-resync) for CL-mismatch testing") { |v| headers << v }
           p.on("--rm-header=NAME", "Delete every header with this name (repeatable). Removing Content-Length suppresses the auto-resync; removing Host suppresses the --target sync") { |v| removed_headers << v }
@@ -3215,7 +3223,7 @@ module Gori
         refresh_verify_upstream(!insecure)
         id = take_flow_id(positional, "repeater")
         cap = body_cap(headers_only, max_body, "gori run repeater")
-        if err = output_diff_error(cap, do_diff) || path_override_error(path_override)
+        if err = output_diff_error(cap, do_diff, raw_lines) || path_override_error(path_override)
           abort "gori run repeater: #{err}"
         end
         body_override = data.empty? ? nil : data.join('&')
@@ -3410,14 +3418,9 @@ module Gori
         # baseline isn't free for large bodies). The JSON path decodes independently
         # inside emit_body_json, from the raw head+body, to match MCP's contract.
         new_body, _ = decode_body(result.head, result.body)
-        diff = nil.as(Array(Repeater::DiffLine)?)
-        diff_capped = false
+        diff = nil.as(Repeater::MessageDiff::Comparison?)
         if do_diff
-          # `--headers-only --diff` compares the two HEADS: status and headers, no body lines.
-          orig = message_lines(detail.response_head, cap.omit ? nil : display_body(detail.response_head, detail.response_body))
-          fresh = message_lines(result.head, cap.omit ? nil : new_body)
-          diff_capped = Repeater::Diff.truncated?(orig, fresh)
-          diff = Repeater::Diff.lines(orig, fresh)
+          diff = response_diff(detail.response_head, detail.response_body, result.head, new_body, cap, raw_lines)
         end
 
         # A NEW flow, like `gori run send --record-history` (#1384): the replay is its own
@@ -3435,7 +3438,7 @@ module Gori
         end
         # The target as it went out (after `Env.expand`), read the way the scope gate read it —
         # not the `--path` argument, whose `$ENV.ID` the wire no longer carries.
-        emit_repeater_result(result, new_body, diff, format, diff_capped, recorded.as?(Int64),
+        emit_repeater_result(result, new_body, diff, format, recorded.as?(Int64),
           tls_preset: sent_tls_preset(plan), history_write: history_write,
           cap: cap, request_target: path_override && Gori::Outbound.request_target(plan.bytes),
           applied_rules: applied_rules, saved_repeater_id: saved_repeater_id,
@@ -3493,8 +3496,8 @@ module Gori
         j.field("transformed", transformed) if transformed
       end
 
-      private def self.repeater_json(result : Repeater::Result, diff : Array(Repeater::DiffLine)?,
-                                     diff_capped : Bool = false, recorded_flow_id : Int64? = nil,
+      private def self.repeater_json(result : Repeater::Result, diff : Repeater::MessageDiff::Comparison?,
+                                     recorded_flow_id : Int64? = nil,
                                      tls_preset : String? = nil, *,
                                      response_write : WriteOutcome? = nil,
                                      history_write : WriteOutcome? = nil,
@@ -3574,15 +3577,16 @@ module Gori
             end
             emit_body_json(j, "body", result.head, result.body, result.incomplete?, cap)
             if d = diff
-              j.field "changed_lines", Repeater::Diff.change_count(d)
+              j.field "changed_lines", d.change_count
               # Sibling to changed_lines, exactly as `cmd_compare`'s JSON carries it: a
               # consumer reading changed_lines: 0 has to be able to tell "identical" from
               # "compared only the first MAX_LINES lines".
-              j.field "truncated", diff_capped
+              j.field "truncated", d.truncated?
+              d.emit_layout(j, "--raw-lines")
               # The diff itself, in `compare --format json`'s row shape: the text mode prints
               # it, and the JSON used to carry only the count.
               j.field "diff" do
-                j.array { d.each { |dl| j.object { j.field "kind", dl.kind.to_s.downcase; j.field "text", dl.text } } }
+                j.array { d.rows.each { |dl| j.object { j.field "kind", dl.kind.to_s.downcase; j.field "text", dl.text } } }
               end
             end
           end

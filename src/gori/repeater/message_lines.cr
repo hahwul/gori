@@ -37,7 +37,11 @@ module Gori
       # the binary / UTF-8 handling. That split is deliberately NOT applied in here: a captured
       # head that simply has no body can hold a bare-LF blank line INSIDE it (the proxy ends a
       # head only at CRLFCRLF), and splitting there would misread the rest of it as a body.
-      def of(head : Bytes?, body : Bytes?, *, decode : Bool, error : String? = nil) : Array(String)
+      #
+      # `body_text` is the body laid out another way (`MessageDiff` re-indents JSON). It replaces
+      # the body's own lines only: the notes below still describe the body itself.
+      def of(head : Bytes?, body : Bytes?, *, decode : Bool, error : String? = nil,
+             body_text : String? = nil) : Array(String)
         b = decode ? display_body(head, body) : body
         lines = error ? ["error: #{error}"] : [] of String
         lines.concat(head_lines(head))
@@ -53,7 +57,7 @@ module Gori
             lines << "— binary body (#{b.size} bytes, sha256 #{short_digest(b)}) — not shown as text —"
           else
             text = String.new(b)
-            lines.concat(text_lines(text))
+            lines.concat(text_lines(body_text || text))
             # `.scrub` maps every invalid byte to the same U+FFFD, so two bodies differing only
             # in those bytes would split to identical lines. The digest line is what tells them
             # apart; a valid-UTF-8 body never gets one.

@@ -26,7 +26,7 @@ require "../repeater/flow_request"
 require "../repeater/diff"
 require "../repeater/minimize"
 require "../repeater/draft_markers"
-require "../repeater/message_lines"
+require "../repeater/message_diff"
 require "../repeater/send_error"
 require "../repeater/request_rules"
 require "../fuzz"
@@ -2772,12 +2772,6 @@ module Gori
         n = {bytes.size, 8192}.min
         n.times { |i| return true if bytes[i] == 0u8 }
         false
-      end
-
-      # head lines + blank + body lines, for the --diff line comparison. The shared projection,
-      # so a binary or non-UTF-8 body carries its digest here as in `compare` (#1162).
-      private def self.message_lines(head : Bytes?, body : Bytes?) : Array(String)
-        Repeater::MessageLines.of(head, body, decode: false)
       end
 
       # Each line through `term_safe`, as `show` prints the same bytes: a diff line is a slice
