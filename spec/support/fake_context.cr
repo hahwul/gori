@@ -376,7 +376,7 @@ class FakeExecContext < Gori::Verb::ExecContext
   property? dom_script_flow : Bool = false
   property? dom_detail_readable : Bool = false
 
-  property? steps_scenario : Bool = true
+  property? steps_scenario : Bool = false
   property? steps_running : Bool = false
   property? steps_step : Bool = false
   property? steps_variant : Bool = false

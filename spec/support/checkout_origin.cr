@@ -1,5 +1,6 @@
 require "json"
 require "socket"
+require "./settings_defaults"
 
 # A small shop with the flaws a Steps run looks for: `/confirm` answers for a cart nobody paid
 # and to a user who does not own it, and `/coupon` takes the same coupon again.
@@ -111,12 +112,9 @@ end
 # The checkout origin, in the syntax whose `$BIND.NAME` its requests carry.
 def with_checkout_origin(&)
   origin = CheckoutOrigin.new
-  syntax = Gori::Settings.env_syntax
-  Gori::Settings.env_syntax = Gori::Env::Syntax::Namespaced
   begin
-    yield origin
+    with_env_syntax(Gori::Env::Syntax::Namespaced) { yield origin }
   ensure
-    Gori::Settings.env_syntax = syntax
     origin.close
   end
 end
