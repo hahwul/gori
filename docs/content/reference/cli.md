@@ -510,7 +510,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 
 | Option | Description |
 | -------- | ------------- |
-| `--target=URL` | Send to a different origin; path and query are kept |
+| `--target=URL` | Send to a different origin; path and query are kept (a path in the URL is not used, and STDERR says so) |
 | `--path=TARGET` | Send to a different request-target (path and query, e.g. `/api/v1/items/42?lang=en`) on the same origin. Everything else on the request line, every header and the body are kept byte-exact; the value goes on the line as written |
 | `--http2` / `--http3` / `--http1` (`--no-http2`) | Force a protocol; the default follows how the flow was captured, HTTP/3 included. Naming two is refused. `--http3` needs an `https://` target |
 | `--sni=HOST` | TLS SNI override |
@@ -527,7 +527,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--verbatim` | Send your overrides as typed: no token expansion in `-H`/`-d`/`-b`/`--path`/`-X`, and on HTTP/2 or HTTP/3 no field-name lowercasing. The captured bytes are never expanded either way |
 | `--record-history` | Also write the replay to History as a new flow and print its id |
 | `--save-as-repeater` | Also save the request and response as a new Repeater session and print its id (`saved_repeater_id` in JSON) |
-| `--apply-rules` | Run the project's enabled Match & Replace rules (request side) over the request first, as the live proxy would. Off by default: a direct send is byte-exact |
+| `--apply-rules` | Run the project's enabled Match & Replace rules (request side) over the request first, as the live proxy would. Off by default: a direct send is byte-exact. STDERR names each rule that did not apply and why |
 | `--keep-request-line` | Send the stored request line as-is; do not rewrite an absolute-form line (`GET http://h/p`) to origin-form |
 | `--grpc-field=PATH=VALUE` | gRPC: set or add a field on the flow's unary message for this send, or remove one with `-PATH`, before `-H` applies (repeatable; the spec `repeater send --grpc-field` takes) |
 | `--diff` | Diff against the original response. One-line JSON bodies are re-indented first, as in [`compare`](#run-compare) |
@@ -580,7 +580,8 @@ It does **not** cover the stdin sources gori falls back to when no flag was give
 `mine`, `sequence`, `decoder`, `jwt`, `cookie`, `notes`). There a terminal means "no source was
 given", and those commands print their own usage line instead. They report an
 unreadable stdin (fd 0 closed by a cron or systemd unit) as a one-line error, not a
-backtrace, as the flag sources do.
+backtrace, as the flag sources do. When a pipe has not ended after a second, they say on
+STDERR what they are waiting for.
 
 | Option | Description |
 | -------- | ------------- |

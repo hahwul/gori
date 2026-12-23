@@ -1665,7 +1665,7 @@ module Gori::Tui
       @preedit_live = !text.empty?
       return if preedit_swallowed?
       if @search_open # ^F find — IME composing text
-        @search_preedit = text
+        search_compose(text)
         return
       end
       if @rename_open # sub-tab rename — IME composing text (e.g. a Hangul name)

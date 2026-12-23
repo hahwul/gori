@@ -1433,18 +1433,21 @@ module Gori
       # json` both print it. `when`, not `match_filter`: the field mirrors the CLI flag
       # (`--when`) and the MCP argument of the same name, which is what a caller has in front
       # of them.
-      def self.extract_rule(j : JSON::Builder, r : Store::ExtractRule) : Nil
-        {
-          id:        r.id,
-          enabled:   r.enabled?,
-          name:      r.name,
-          when:      r.match_filter,
-          host:      r.host,
-          kind:      r.kind.label,
-          selector:  r.selector,
-          pos_start: r.pos_start,
-          pos_end:   r.pos_end,
-        }.to_json(j)
+      # `bound`: whether the process answering holds a value for it, nil where that says nothing
+      # (a CLI listing, whose process observed no response).
+      def self.extract_rule(j : JSON::Builder, r : Store::ExtractRule, bound : Bool? = nil) : Nil
+        j.object do
+          j.field "id", r.id
+          j.field "enabled", r.enabled?
+          j.field "name", r.name
+          j.field "when", r.match_filter
+          j.field "host", r.host
+          j.field "kind", r.kind.label
+          j.field "selector", r.selector
+          j.field "pos_start", r.pos_start
+          j.field "pos_end", r.pos_end
+          j.field "bound", bound unless bound.nil?
+        end
       end
 
       # --- frozen evidence (#1038) --------------------------------------------

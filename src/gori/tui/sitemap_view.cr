@@ -452,7 +452,7 @@ module Gori::Tui
       end
       # The bar as typed, not the residual: `FilterAst.partition` rejoins what is left with
       # spaces, so the words either side of a `tag:` would read as one run.
-      if hint = QL.query_hint(@query)
+      if hint = QL.query_hint(@query, {"tag"})
         return hint
       end
       # Same note History carries, for the same reason: an empty tree cannot say WHY it is empty.

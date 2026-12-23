@@ -973,10 +973,52 @@ module Gori
       # backtrace on all seven of these while the five flag doors printed a sentence.
       #
       # `noun` names what was being read, so the refusal reads like the command that spoke.
-      def self.read_stdin_fallback(io : IO, what : String, noun : String) : String
+      #
+      # Nobody asked for stdin by name here, so a pipe that stays open (a script, an agent's
+      # shell) looked like a hung command: after `STDIN_NOTICE_AFTER` it says what it waits for.
+      def self.read_stdin_fallback(io : IO, what : String, noun : String, *, err : IO = STDERR,
+                                   notice_after : Time::Span = STDIN_NOTICE_AFTER) : String
+        waiting = true
+        spawn(name: "gori-stdin-notice") do
+          sleep notice_after
+          listing_notice("#{what}: waiting for the #{noun} on stdin, and stdin has not ended yet", err) if waiting
+        end
         io.gets_to_end
       rescue ex : IO::Error
         usage_abort "#{what}: cannot read the #{noun} from stdin: #{ex.message}"
+      ensure
+        waiting = false
+      end
+
+      STDIN_NOTICE_AFTER = 1.second
+
+      # `--target` says where a request goes; what it asks for is the request line's. A path in
+      # it was dropped in silence, so `--target https://h/api/login` tested whatever path the
+      # request already had. nil when there is no path, or it is the one the request sends.
+      def self.target_path_note(target : String?, request : String?) : String?
+        return nil unless target
+        dropped = after_authority(target.strip)
+        return nil if dropped.empty? || dropped == "/"
+        # Read the way the send does: past leading blank lines, and an absolute-form target by its
+        # path. One that is only the request's own path without the query is no surprise either.
+        line = request.try(&.each_line.find { |l| !l.blank? })
+        asked = line.try(&.split[1]?).try { |t| after_authority(t) }
+        return nil if asked && (dropped == asked || dropped == asked.partition('?')[0])
+        "--target sets only the origin: #{CLI::Output.term_line(dropped)} in it is not used, " \
+        "and the request keeps its own path"
+      end
+
+      # What follows `scheme://host:port`, "" when nothing does. An origin-form target is all path.
+      # Scrubbed: the bytes are the operator's, and a regex raises on ones that are not UTF-8.
+      private def self.after_authority(target : String) : String
+        rest = target.scrub
+        return rest if rest.starts_with?('/')
+        rest = rest.sub(%r{\A[^/?#]+://}, "")
+        rest.index(/[\/?#]/).try { |at| rest[at..] } || ""
+      end
+
+      def self.warn_target_path(cmd : String, target : String?, request : String?) : Nil
+        target_path_note(target, request).try { |note| listing_notice("#{cmd}: #{note}") }
       end
 
       # nil when `io` is the pipe/redirect an explicit stdin flag (or a `-` path) asks for;
@@ -1654,6 +1696,12 @@ module Gori
         "(`#{Env.spell(first, Env::Namespace::Bind, Env::Syntax::Bare)}`), this install reads " \
         "#{EnvMigration.spelling(Env::Syntax::Namespaced)} and the remedy is the spelling: write " \
         "`#{Env.spell(first, Env::Namespace::Bind)}`"
+      end
+
+      # A send's `$BIND` references that went out as text (`Env.unresolved_bind`).
+      private def self.report_unresolved_bind(cmd : String, plan : Repeater::Plan) : Nil
+        return if plan.unresolved_bind.empty?
+        listing_notice("#{cmd}: sent as text: #{CLI::Output.term_line(plan.unresolved_bind.join(", "))}")
       end
 
       # Drain and SAY it, for a `gori run` surface that has just printed its summary. Silent

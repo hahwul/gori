@@ -66,8 +66,10 @@ req.body~(?i)password                 regex over the request body only
 NOT (req.body:token OR resp.body:token)
 ```
 
-`res.` is a synonym of `resp.`, and `req.size` / `resp.size` are synonyms of `reqsize` /
-`respsize`. Fields that have only one side (`host`, `method`, `status`, …) take no prefix.
+`request.` is a synonym of `req.`, `response.` and `res.` are synonyms of `resp.`, and
+`req.size` / `resp.size` are synonyms of `reqsize` / `respsize`. `host`, `port`, `path`, `url`,
+`method`, `scheme` and `status` have only one side, so the prefix of that side changes nothing:
+`response.status:404` is `status:404`. The other side is refused.
 
 ## Source: `src:` {#src-provenance}
 

@@ -29,6 +29,7 @@ module Gori
         return {plan, false} unless rules.active?
         head, body = Env.split_head_body(plan.bytes)
         hits = [] of Store::RuleRef
+        refused = rules.skipped = [] of Rules::Skipped
         new_head = rules.rewrite_request(head, plan.host, hits)
         rules.settle_hits(hits, 0, head, new_head) { |h| h } # as the proxy names them
         new_body = body.try { |b| rewrite_body(rules, head, new_head, b, plan.host, hits) }
@@ -43,18 +44,26 @@ module Gori
         # A short-circuit rule is NOT run here — a direct send always dials — but the proxy
         # would have answered this request without dialing, so name the rule rather than let
         # "the rules applied" stand. Asked of the rewritten head, as the proxy asks it.
-        hit = rules.short_circuit(new_head, plan.host)
-        stub = hit.try(&.rule_id)
+        skipped = refused.map { |s| skipped_rule(s) }
+        if (hit = rules.short_circuit(new_head, plan.host)) && (id = hit.rule_id)
+          skipped << Plan::SkippedRule.new(id, hit.ref || "rule ##{id}", SHORT_CIRCUIT)
+        end
         if rewritten == plan.bytes
-          plan.skipped_stub_rule = stub
-          plan.skipped_stub_ref = hit.try(&.ref)
+          plan.skipped_rules = skipped
           return {plan, false}
         end
         sent = plan.with_requests([rewritten])
         sent.rewrite = Store::Rewrite.new(hits, head, new_body == body ? nil : body)
-        sent.skipped_stub_rule = stub
-        sent.skipped_stub_ref = hit.try(&.ref)
+        sent.skipped_rules = skipped
         {sent, true}
+      end
+
+      SHORT_CIRCUIT = "short_circuit: the live proxy would answer this request from the rule " \
+                      "without dialing; a direct send does not short-circuit, so it goes upstream"
+
+      private def self.skipped_rule(s : Rules::Skipped) : Plan::SkippedRule
+        Plan::SkippedRule.new(s.rule.id,
+          "#{s.rule.scope.label} rule ##{s.rule.id} · #{s.rule.name.presence || s.rule.pattern}", s.reason)
       end
 
       # The body as the proxy's body rule sees it (`ClientConn#apply_body_rewrite`): a

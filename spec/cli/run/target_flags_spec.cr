@@ -320,3 +320,34 @@ describe "gori run — a target flag before the verbs" do
     unchecked.should be_empty
   end
 end
+
+# `--target` is the dial origin; the path belongs to the request line, and one written in the
+# flag used to vanish without a word.
+describe "Gori::CLI::Run.target_path_note" do
+  it "names a path the request will not use" do
+    note = Gori::CLI::Run.target_path_note("https://a.test/api/login?x=1", "GET / HTTP/1.1\r\n\r\n").not_nil!
+    note.should contain("/api/login?x=1")
+    note.should contain("not used")
+    Gori::CLI::Run.target_path_note("$ENV.BASE/api", nil).not_nil!.should contain("/api")
+    Gori::CLI::Run.target_path_note("https://a.test?x=1", nil).not_nil!.should contain("?x=1")
+  end
+
+  it "says nothing for an origin, or for the path the request already sends" do
+    ["https://a.test", "a.test:8443", "https://a.test/", "https://[::1]:8443"].each do |t|
+      Gori::CLI::Run.target_path_note(t, nil).should be_nil, t
+    end
+    Gori::CLI::Run.target_path_note(nil, "GET / HTTP/1.1").should be_nil
+    Gori::CLI::Run.target_path_note("https://a.test/api", "GET /api?q=§x§ HTTP/1.1\r\n\r\n").should be_nil
+    Gori::CLI::Run.target_path_note("https://a.test/api?q=1", "GET /api?q=1 HTTP/1.1\r\n\r\n").should be_nil
+    # However the request line spells that path: absolute-form, after a blank line, two spaces.
+    ["GET https://a.test/api HTTP/1.1\r\n\r\n", "\r\nGET /api HTTP/1.1\r\n\r\n", "GET  /api HTTP/1.1\r\n\r\n"].each do |req|
+      Gori::CLI::Run.target_path_note("https://a.test/api", req).should be_nil, req
+    end
+  end
+
+  it "reads a target that is not UTF-8" do
+    raw = String.new(Bytes[0x2f, 0xff])
+    Gori::CLI::Run.target_path_note("http://a.test#{raw}", nil).not_nil!.should contain("not used")
+    Gori::CLI::Run.target_path_note("http://a.test#{raw}", "GET #{raw} HTTP/1.1\r\n\r\n").should be_nil
+  end
+end

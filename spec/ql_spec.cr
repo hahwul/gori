@@ -940,10 +940,28 @@ describe "Gori::Store#search (QL)" do
     Gori::QL.invalid_regex_terms("res.body~[bad").should eq(["res.body~[bad"])
   end
 
-  # Advertising a namespace invites guesses at the rest of it. `resp.status:` is not a typo the
+  # A field only one side has can mean nothing else under that side's prefix, spelled either way.
+  it "reads a one-sided field under its own side's prefix, and request./response. as req./resp." do
+    {"resp.status:404"          => "status:404",
+     "response.status:>=500"    => "status:>=500",
+     "request.method:POST"      => "method:POST",
+     "req.host~^api"            => "host~^api",
+     "response.header:x"        => "resp.header:x",
+     "request.body:x"           => "req.body:x",
+     "response.size:>10"        => "respsize:>10",
+     "-response.status:200 a:b" => "-status:200 a:b",
+    }.each do |alias_q, plain|
+      Gori::QL.parse(alias_q).should eq(Gori::QL.parse(plain)), alias_q
+      Gori::QL.analyze(alias_q).ignored.should be_empty
+    end
+    Gori::QL::FIELDS.should_not contain("resp.status") # accepted, not offered
+    Gori::QL.substring_terms("req.host:a.test").should eq([{"req.host:a.test", %q(host~(?i)^a\.test$)}])
+  end
+
+  # Advertising a namespace invites guesses at the rest of it. `resp.code:` is not a typo the
   # way `hsot:` is — it is someone applying the rule the hint row and Help page just taught them.
-  it "REPORTS a side prefix on a field that has no side, instead of free-texting it to zero" do
-    %w[resp.status:200 resp.code:200 req.method:POST res.host:acme].each do |q|
+  it "REPORTS a side prefix on a field that side lacks, instead of free-texting it to zero" do
+    %w[req.status:200 resp.code:200 response.method:POST res.host:acme request.code:2].each do |q|
       a = Gori::QL.analyze(q)
       a.ignored.should eq([q]), "#{q} should be reported as dropped"
       a.applied.should be_empty
@@ -973,6 +991,11 @@ describe "Gori::Store#search (QL)" do
       Gori::QL.field_shaped?("localhost", "8080").should be_false
       Gori::QL.field_shaped?("api", "3000").should be_false
       Gori::QL.field_shaped?("acme.test", "8443").should be_false
+      # A host may start like a side prefix; a field has at most one dot.
+      Gori::QL.field_shaped?("request.acme.test", "8443").should be_false
+      Gori::QL.parse("request.acme.test:8443").sql.should eq(Gori::QL.parse("other.acme.test:8443").sql)
+      Gori::QL.field_shaped?("request.statsu", "500").should be_true
+      Gori::QL.field_shaped?("request.acme.test", "x").should be_true
       Gori::QL.fields_used("localhost:8080").should be_empty
     end
 
@@ -1245,7 +1268,7 @@ describe "Gori::Store#search (QL)" do
       Gori::QL.reject_empty_reason("proto:xyz").not_nil!.should contain("proto expects #{Gori::QL::PROTO_VALUES.join(", ")}")
       Gori::QL.reject_empty_reason("cache:xyz").not_nil!.should contain("cache expects #{Gori::QL::CACHE_VALUES.join(", ")}")
       Gori::QL.reject_empty_reason("status~5..").not_nil!.should contain("regex matching (`~`) not supported for `status`")
-      Gori::QL.reject_empty_reason("resp.status:200").not_nil!.should contain("side prefix not supported on status")
+      Gori::QL.reject_empty_reason("resp.code:200").not_nil!.should contain("side prefix not supported on code")
       Gori::QL.reject_empty_reason("req.status:200").not_nil!.should contain("side prefix not supported on status")
       Gori::QL.reject_empty_reason("id:1").not_nil!.should contain("QL has no `id:` field")
     end
@@ -1629,6 +1652,20 @@ describe "Gori::Store#search (QL)" do
         store.search(Gori::QL.parse("-cache:hit"), 50).map(&.id).should_not contain(hit)
       end
     end
+  end
+end
+
+describe "Gori::QL.port_text_hint" do
+  it "names a term read as host:port, and leaves fields, typos and quoted words alone" do
+    Gori::QL.port_text_hint("host:a localhost:8080")
+      .should eq("`localhost:8080` is searched as text, not as a field — an address is `host:localhost port:8080`")
+    Gori::QL.query_hint("acme.test:8443").not_nil!.should contain("`host:acme.test port:8443`")
+    ["status:404", "stauts:500", "12:34", %("localhost:8080"), "-localhost:8080", "http://a.test/x"].each do |q|
+      Gori::QL.port_text_hint(q).should be_nil, q
+    end
+    # A field the surface answers itself (the Sitemap's `tag:`) is not one read as text.
+    Gori::QL.query_hint("tag:404").should_not be_nil
+    Gori::QL.query_hint("tag:404", {"tag"}).should be_nil
   end
 end
 

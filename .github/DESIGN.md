@@ -7481,3 +7481,20 @@ is taken from the request that carried the report, never from its body.
 
 `Dom::OriginCheck` reads a listener's source and reports the comparison it saw,
 not a verdict. A handler that passes the event on reads `none seen`.
+
+### 2026-12-23 — A side prefix on a one-sided field is that field
+
+`resp.status:404` was refused with "did you mean `status:`", and `response.status:404`
+was searched as text and found nothing. An agent writes both, because every HTTP
+library spells them so. The prefix of the only side a field has adds no meaning, so
+both now read as the bare field. The wrong side (`req.status:`) is still refused: it
+asks for something that does not exist.
+
+### 2026-12-23 — A resend keeps the reader's place
+
+The Repeater opened every new answer at its first row, so watching one field across
+payloads meant searching again after each send. The pane now stays on its row and is
+only pulled back inside a shorter answer. An error or an event stream is a new
+document and still opens at its top. `Ctrl-F` reopens with the last query selected.
+It highlights and does not move, since in an editor a jump would take the caret away
+before anything was typed.

@@ -65,7 +65,7 @@ req.body~(?i)password                 요청 본문 정규식(한쪽만)
 NOT (req.body:token OR resp.body:token)
 ```
 
-`res.`는 `resp.`의 동의어이고, `req.size` / `resp.size`는 `reqsize` / `respsize`와 같습니다. 방향이 하나뿐인 필드(`host`, `method`, `status` 등)에는 접두사를 붙이지 않습니다.
+`request.`는 `req.`의, `response.`와 `res.`는 `resp.`의 동의어이고, `req.size` / `resp.size`는 `reqsize` / `respsize`와 같습니다. `host`, `port`, `path`, `url`, `method`, `scheme`, `status`는 방향이 하나뿐이라 그 방향의 접두사를 붙여도 뜻이 같습니다. `response.status:404`는 `status:404`입니다. 반대 방향의 접두사는 거부합니다.
 
 ## 출처: `src:` {#src-provenance}
 

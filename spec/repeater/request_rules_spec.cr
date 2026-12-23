@@ -25,10 +25,52 @@ describe Gori::Repeater::RequestRules do
       rules = Gori::Rules.new(store, [stub, head_rule("X-A: 1", "X-A: 2")])
       sent, changed = Gori::Repeater::RequestRules.apply(rules_plan("GET /mock HTTP/1.1\r\nHost: t.test\r\nX-A: 1\r\n\r\n"), rules)
       changed.should be_true
-      sent.skipped_stub_rule.should eq(7_i64)
-      sent.skipped_stub_ref.not_nil!.should start_with("project rule #7")
+      sent.skipped_rules.map(&.rule_id).should eq([7_i64])
+      sent.skipped_rules[0].rule.should start_with("project rule #7")
+      sent.skipped_rules[0].reason.should start_with("short_circuit")
       quiet, _ = Gori::Repeater::RequestRules.apply(rules_plan("GET /real HTTP/1.1\r\nHost: t.test\r\n\r\n"), rules)
-      quiet.skipped_stub_rule.should be_nil
+      quiet.skipped_rules.should be_empty
+    end
+  end
+
+  # The reason used to reach only the event feed, so the caller read an unauthenticated 401.
+  it "names a rule whose binding has no value, with the event row's reason" do
+    with_store_env do |store|
+      bindings = Gori::Bindings.new(store, [] of Gori::Store::ExtractRule)
+      bindings.add("SID", "", Gori::ExtractKind::Cookie, "session").should be_nil
+      Gori::Env.layer = bindings
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        rule = Gori::Store::MatchRule.new(3_i64, true, Gori::Store::RuleTarget::Request,
+          Gori::Store::RulePart::Head, "Cookie", "sid=$BIND.SID", Gori::Store::RuleOp::SetHeader)
+        sent, changed = Gori::Repeater::RequestRules.apply(
+          rules_plan("GET / HTTP/1.1\r\nHost: t.test\r\n\r\n"), Gori::Rules.new(store, [rule]))
+        changed.should be_false
+        sent.skipped_rules.map { |s| {s.rule_id, s.rule, s.reason} }
+          .should eq([{3_i64, "project rule #3 · Cookie", "$BIND.SID is not bound yet"}])
+        store.events_after(0_i64, 10).map(&.message)
+          .should eq([%(rewrite rule "Cookie" not applied: $BIND.SID is not bound yet)])
+      end
+    end
+  end
+
+  # Such a rule changed nothing because it had nothing to change, bound or not.
+  it "does not name a refused rule that would not have touched this request" do
+    with_store_env do |store|
+      bindings = Gori::Bindings.new(store, [] of Gori::Store::ExtractRule)
+      bindings.add("SID", "", Gori::ExtractKind::Cookie, "session").should be_nil
+      Gori::Env.layer = bindings
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        rule = ->(id : Int64, pattern : String, kind : Gori::Store::MatchKind) do
+          Gori::Store::MatchRule.new(id, true, Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+            pattern, "$BIND.SID", Gori::Store::RuleOp::Replace, kind)
+        end
+        literal, regex = Gori::Store::MatchKind::Literal, Gori::Store::MatchKind::Regex
+        rules = Gori::Rules.new(store, [rule.call(1_i64, "ABSENT", literal), rule.call(2_i64, "ABS[A-Z]+", regex),
+                                        rule.call(3_i64, "SESS", literal), rule.call(4_i64, "SES[A-Z]", regex)])
+        sent, _ = Gori::Repeater::RequestRules.apply(
+          rules_plan("GET / HTTP/1.1\r\nHost: t.test\r\nCookie: s=SESS\r\n\r\n"), rules)
+        sent.skipped_rules.map(&.rule_id).should eq([3_i64, 4_i64])
+      end
     end
   end
 

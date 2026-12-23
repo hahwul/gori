@@ -118,6 +118,7 @@ module Gori
         # A capture's SNI (when it is not just the host) is a default: an explicit --sni wins, and
         # it goes with the capture's origin, never onto a `--target` (as `run fuzz --flow` has it).
         sni ||= src_sni unless target_override
+        warn_target_path("gori run sequence", target_override, String.new(bytes))
         # A blank request dialled empty connections, as `mine`'s did; MCP refuses it too.
         abort "gori run sequence: the request must not be empty" if bytes.all?(&.unsafe_chr.ascii_whitespace?)
         token_loc = build_token_loc(k, selector)

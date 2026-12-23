@@ -757,7 +757,8 @@ describe Gori::MCP::Server do
     end
 
     # The rule object `gori run rewriter extract --format json` prints too, key for key and in
-    # the same order — one listing, two surfaces.
+    # the same order — one listing, two surfaces. `bound` is this server's own: a CLI listing is a
+    # process that observed no response.
     it "lists an extract rule under the CLI's field names, in the CLI's order" do
       with_store do |store|
         id = store.insert_extract_rule("CSRF", "path:/login", Gori::ExtractKind::Position,
@@ -767,7 +768,7 @@ describe Gori::MCP::Server do
         payload = JSON.parse(r.text)
         payload["count"].as_i.should eq(1)
         rule = payload["rules"][0]
-        rule.as_h.keys.should eq(%w[id enabled name when host kind selector pos_start pos_end])
+        rule.as_h.keys.should eq(%w[id enabled name when host kind selector pos_start pos_end bound])
         rule["id"].as_i64.should eq(id)
         rule["enabled"].as_bool.should be_false
         rule["name"].as_s.should eq("CSRF")

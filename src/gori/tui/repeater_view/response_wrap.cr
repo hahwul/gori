@@ -146,12 +146,25 @@ class Gori::Tui::RepeaterView
   # band, the search overdraw) on one model in both modes.
   private def resp_rows(cw : Int32, h : Int32, size : Int32, line_at : Int32 -> String) : Array(Wrap::Row)
     return [] of Wrap::Row if size <= 0 || h <= 0 || cw <= 0
+    settle_resend(size, h, cw, line_at)
     @scroll = @scroll.clamp(0, size - 1)
     unless resp_wrap?
       @scroll = @scroll.clamp(0, {size - h, 0}.max)
       return Wrap.plain_rows(@scroll, h, size, line_at)
     end
     Wrap.rows(@scroll, @scroll_sub, h, size, resp_layout_fn(cw, line_at))
+  end
+
+  @resend_unsettled = false
+
+  # The position `apply` kept, against the rows it now addresses: no further down than the last
+  # full page, so a shorter response is not one row at the top of an empty pane.
+  private def settle_resend(size : Int32, h : Int32, cw : Int32, line_at : Int32 -> String) : Nil
+    return unless @resend_unsettled
+    @resend_unsettled = false
+    return unless resp_wrap?
+    last = Wrap.max_anchor(size, h, resp_layout_fn(cw, line_at))
+    @scroll, @scroll_sub = last if ({@scroll, @scroll_sub} <=> last) > 0
   end
 
   # Rows for a response card that is NOT the one holding the cursor — only ever the WS

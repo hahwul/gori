@@ -26,6 +26,8 @@ shot = "jwt"
 
 `Space` → **Load decoded claims**는 현재 Decode 쪽에서 디코드된 토큰을 Encode 편집기로 불러와 claim을 고치고 재서명할 수 있게 합니다. 결과는 `y`로 복사하세요.
 
+**KEY**에 `VERIFIED`로 표시된 HMAC 시크릿은 직접 입력했든 워드리스트로 찾았든 Encode로 넘어갈 때 SECRET 카드에 채워집니다. 직접 입력한 SECRET은 바꾸지 않습니다. gori가 채운 SECRET은 다른 키로 서명된 토큰으로 넘어가면 비웁니다. SECRET이 비어 있으면 OUTPUT이 빈 키로 서명했다고 경고합니다.
+
 > 디코드 결과로는 토큰에 담긴 주장만 알 수 있고, 신뢰할 수 있는지는 알 수 없습니다. KEY에 키를 넣기 전에는 signature를 확인하지 않은 상태입니다.
 
 ## signature 확인 {#check-the-signature}

@@ -629,7 +629,7 @@ module Gori
         notes << "an rpc: or llm: term reads only the first #{BODY_SCAN_MAX // 1024} KiB of the request " \
                  "body here, so a call whose \"method\" or \"model\" key comes later is not painted."
       end
-      if terms.any? { |u| u.name == "host" && !u.regex }
+      if terms.any? { |u| QL.canonical_field(u.name) == "host" && !u.regex }
         notes << "`host:` is a substring here, not a DNS-label glob: `host:alpha.test` also matches `xalpha.test`."
       end
       if fields.includes?("status")
