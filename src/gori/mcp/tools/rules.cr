@@ -662,14 +662,16 @@ module Gori
         Result.new(JSON.build do |j|
           j.object do
             j.field "count", rules.size
-            j.field "rules" { j.array { rules.each { |r| Serialize.extract_rule(j, r) } } }
+            held = Env.layer.as?(Gori::Bindings)
+            j.field "rules" { j.array { rules.each { |r| Serialize.extract_rule(j, r, bound: !!held.try(&.bound?(r.name))) } } }
             # The whole point of the feature, stated where an agent reading this list will
             # see it — otherwise "no value field" reads as an omission rather than a design.
             # Spelled through `Env.spell`, not hardcoded: this note tells the caller what to
             # WRITE, and the binding spelling is per-install (`$BIND.NAME` / bare `$NAME`).
             j.field "note", "Values are bound in the memory of the gori that observed them and are " \
-                            "never persisted, so they are not readable here. Inject one from a Match & " \
-                            "Replace rule with replacement #{Env.spell("NAME", Env::Namespace::Bind).inspect}."
+                            "never persisted or readable here; `bound` is whether THIS server holds one. Write " \
+                            "#{Env.spell("NAME", Env::Namespace::Bind).inspect} in a request you send, or as a " \
+                            "Match & Replace replacement (send_request runs those only with apply_rules:true)."
           end
         end)
       end
@@ -894,8 +896,8 @@ module Gori
 
         tool j, "list_extract_rules",
           "List EXTRACT rules: each binds one value from a response, in memory, as $BIND.NAME " \
-          "(legacy bare: $NAME; see list_env's 'syntax') for a Match & Replace rule to inject. " \
-          "Values are never persisted or shown here." { }
+          "(legacy bare: $NAME; see list_env's 'syntax'), for a request you send or a Match & Replace " \
+          "replacement. Values are never persisted or shown here; `bound` says whether one is held." { }
 
         return unless @allow_actions
 
@@ -971,8 +973,9 @@ module Gori
 
         tool j, "create_extract_rule",
           "Add an EXTRACT rule: bind one value from a response, in memory, as $BIND.NAME " \
-          "(legacy bare: $NAME) for a Match & Replace rule to inject. Only a deliberate single " \
-          "send (Repeater / send_request) feeds extraction, never a sweep. A duplicate name is refused." do |s|
+          "(legacy bare: $NAME). Write that in your next send_request; no Match & Replace rule is " \
+          "needed. Only a deliberate single send (Repeater / send_request) feeds extraction, never a " \
+          "sweep, and its reply says `extracted`. A duplicate name is refused." do |s|
           s.field "name", strprop("binding name, no sigil (letters, digits, _; no leading digit)"), required: true
           s.field "kind", enumprop("token source (default cookie); cookie and header read the head, others the DECODED body", EXTRACT_KINDS)
           s.field "selector", strprop("cookie/header name, regex, or JSON path ($.a.b[0]); required unless kind=position")

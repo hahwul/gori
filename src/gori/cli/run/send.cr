@@ -397,6 +397,7 @@ module Gori
         if why = history_write.try(&.error)
           STDERR.puts "gori run send: #{why}#{project_write_warning_tail}"
         end
+        report_unresolved_bind("gori run send", plan)
         report_unbound_slot_overlay("gori run send")
         exit 1 unless result.ok?
       end

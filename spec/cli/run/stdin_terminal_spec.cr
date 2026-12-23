@@ -34,6 +34,39 @@ rescue
   nil
 end
 
+describe "Gori::CLI::Run.read_stdin_fallback" do
+  it "says what it waits for once stdin has stayed open, and only then" do
+    IO.pipe do |r, w|
+      err = IO::Memory.new
+      spawn do
+        sleep 60.milliseconds
+        w << "GET / HTTP/1.1"
+        w.close
+      end
+      Gori::CLI::Run.read_stdin_fallback(r, "gori run fuzz", "request", err: err, notice_after: 5.milliseconds)
+        .should eq("GET / HTTP/1.1")
+      err.to_s.should eq("gori run fuzz: waiting for the request on stdin, and stdin has not ended yet\n")
+    end
+
+    err = IO::Memory.new
+    Gori::CLI::Run.read_stdin_fallback(IO::Memory.new("x"), "gori run fuzz", "request", err: err, notice_after: 5.milliseconds)
+    sleep 20.milliseconds
+    err.to_s.should be_empty
+  end
+
+  # Crystal exits inside a write to a closed stdout/stderr, past any rescue, so a plain write
+  # here ended a command that had its answer ready. Only `listing_notice` turns that off.
+  it "keeps the notices that can precede an answer off the exit-on-EPIPE road" do
+    run = cli_source("run.cr")
+    {"read_stdin_fallback", "warn_target_path", "report_unresolved_bind"}.each do |name|
+      body = method_body(run, name)
+      body.should contain("listing_notice(")
+      body.should_not match(/(STDERR|err)\.(puts|<<|print)|err << /)
+    end
+    method_body(cli_source("run", "repeater.cr"), "apply_request_rules").should_not contain("STDERR.puts")
+  end
+end
+
 # Method bodies, sliced from one `def self.` to the next — the same shape
 # `unknown_args_sweep_spec.cr` uses, and kept file-private for the same reason. NOT a
 # hard-coded `"\n      end"`: that terminator assumes today's nesting depth, so moving a door

@@ -58,6 +58,18 @@ private class FindPromptRunner < Runner
     @backend.as(MemoryBackend).row(layout.status.y)
   end
 
+  def reopen : Nil
+    open_search(:notes)
+  end
+
+  private def search_hits_for(target : Symbol, query : String) : Array({Int32, Int32})
+    @match_buffer.search_hits(query)
+  end
+
+  private def jump_line(target : Symbol, n : Int32, cx : Int32 = 0) : Nil
+    @match_buffer.goto_line(n, cx)
+  end
+
   def feed(ev : Termisu::Event::Any) : Nil
     handle(ev)
   end
@@ -95,6 +107,58 @@ describe "closing the find prompt" do
     runner.@search_buffer.should be_empty
     runner.@search_replace_buffer.should be_empty
     runner.match_buffer.@lc_lines.should be_nil
+  end
+end
+
+describe "reopening the find prompt" do
+  it "opens with the last query, highlights it, and moves only on the first step" do
+    runner = FindPromptRunner.allocate
+    runner.prepare("token", 5)
+    runner.match_buffer = TextArea.new("a\ntoken 1\nb\ntoken 2\nc")
+    runner.press(Termisu::Input::Key::Escape)
+    runner.match_buffer.@search_hl.should eq("")
+
+    runner.reopen
+    runner.@search_buffer.should eq("token")
+    runner.match_buffer.@search_hl.should eq("token")
+    runner.paint.should contain("2 found")
+    runner.match_buffer.cy.should eq(0)
+    runner.press(Termisu::Input::Key::Enter)
+    runner.match_buffer.cy.should eq(1)
+    runner.paint.should contain("1/2")
+
+    runner.press(Termisu::Input::Key::Escape)
+    runner.reopen
+    runner.press(Termisu::Input::Key::Up)
+    runner.match_buffer.cy.should eq(3)
+  end
+
+  it "replaces the reopened query with what is typed, deleted or composed" do
+    type = ->(r : FindPromptRunner, c : Char) { r.feed(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: c)) }
+    { {"x", ->(r : FindPromptRunner) { type.call(r, 'x') }},
+     {"", ->(r : FindPromptRunner) { r.press(Termisu::Input::Key::Backspace) }},
+     {"", ->(r : FindPromptRunner) { r.feed(Termisu::Event::Preedit.new("한")) }},
+     {"tokenx", ->(r : FindPromptRunner) { r.press(Termisu::Input::Key::End); type.call(r, 'x') }},
+    }.each do |(left, act)|
+      runner = FindPromptRunner.allocate
+      runner.prepare("token", 5)
+      runner.match_buffer = TextArea.new("token")
+      runner.press(Termisu::Input::Key::Escape)
+      runner.reopen
+      act.call(runner)
+      runner.@search_buffer.should eq(left)
+    end
+  end
+
+  it "keeps the last query when a prompt closes empty" do
+    runner = FindPromptRunner.allocate
+    runner.prepare("token", 5)
+    runner.press(Termisu::Input::Key::Escape)
+    runner.reopen
+    runner.press(Termisu::Input::Key::Backspace)
+    runner.press(Termisu::Input::Key::Escape)
+    runner.reopen
+    runner.@search_buffer.should eq("token")
   end
 end
 

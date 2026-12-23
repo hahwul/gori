@@ -235,8 +235,58 @@ describe Gori::MCP::Server do
         off = %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_request","arguments":{"url":"http://127.0.0.1:#{port}/","allow_unscoped":true}}})
         p2 = mcp_tool_payload(mcp_drive(store, off, verify_upstream: false)[0])
         p2["match_replace_applied"]?.should be_nil
+        p2["skipped_rules"]?.should be_nil
+        p2["extracted"]?.should be_nil
+        p2["sent_as_text"]?.should be_nil
         d2 = store.get_flow(p2["recorded_flow_id"].as_i64).not_nil!
         String.new(d2.request_head).should_not contain("gori-rewritten")
+      end
+    end
+
+    # Every one of these had an event row or nothing, and a 401 for a missing session read like
+    # the target's own.
+    it "says what the extract and rewrite rules did, and which $BIND went out as text" do
+      with_store_env do |store|
+        with_env_syntax(Gori::Env::Syntax::Namespaced) do
+          store.insert_extract_rule("SID", "", Gori::ExtractKind::Cookie, "session")
+          store.insert_extract_rule("CSRF", "", Gori::ExtractKind::Header, "X-Csrf")
+          rule = Gori::Rules.load(store).tap(&.add(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+            "Cookie", "sid=$BIND.SID", op: Gori::Store::RuleOp::SetHeader)).rules.first
+          tools = tools_for(store)
+          bound = -> { JSON.parse(tools.call("list_extract_rules", JSON.parse("{}")).text)["rules"].as_a.map { |r| {r["name"].as_s, r["bound"].as_bool} }.sort_by!(&.[0]) }
+          bound.call.should eq([{"CSRF", false}, {"SID", false}])
+
+          port = start_mcp_http_origin("ok", "Set-Cookie: session=abc\r\n")
+          send = ->(path : String, headers : Hash(String, String)) do
+            args = {url: "http://127.0.0.1:#{port}#{path}", headers: headers, apply_rules: true, allow_unscoped: true}
+            JSON.parse(tools.call("send_request", JSON.parse(args.to_json)).text)
+          end
+          first = send.call("/login", {"X-T" => "$BIND.TYPO $BIND.SID"})
+          first["match_replace_applied"].as_bool.should be_false
+          first["skipped_rules"].should eq(JSON.parse([{rule_id: rule.id, rule: "project rule ##{rule.id} · Cookie",
+                                                        reason: "$BIND.SID is not bound yet"}].to_json))
+          first["extracted"].as_a.sort_by(&.["name"].as_s).map(&.to_json).should eq([
+            {name: "CSRF", bound: false, reason: "header X-Csrf found nothing (no match)"}.to_json,
+            {name: "SID", bound: true}.to_json,
+          ])
+          first["sent_as_text"].as_a.map(&.as_s).should eq([
+            "$BIND.TYPO (no enabled extract rule binds that name)", "$BIND.SID (nothing has bound it yet)",
+          ])
+          bound.call.should eq([{"CSRF", false}, {"SID", true}])
+
+          port = start_mcp_http_origin("ok")
+          second = send.call("/me", {} of String => String)
+          second["match_replace_applied"].as_bool.should be_true
+          second["extracted"].as_a.find! { |e| e["name"] == "SID" }.to_json.should eq({name: "SID", bound: true,
+                                                                                       reason: %(cookie "session" found nothing (no match); the earlier value is kept)}.to_json)
+          second["skipped_rules"]?.should be_nil
+
+          # Nothing carried the token: the dial failed.
+          args = {url: "http://127.0.0.1:1/", headers: {"X-T" => "$BIND.TYPO"}, allow_unscoped: true}
+          unsent = JSON.parse(tools.call("send_request", JSON.parse(args.to_json)).text)
+          unsent["delivered"].as_bool.should be_false
+          unsent["sent_as_text"]?.should be_nil
+        end
       end
     end
 

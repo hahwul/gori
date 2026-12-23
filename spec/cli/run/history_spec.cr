@@ -1402,8 +1402,8 @@ describe "gori run history delete -q — the refusals" do
     Gori::QL.analyze("methd:GET").ignored.should be_empty # …which is why `analyze` alone is not enough
   end
 
-  it "aborts on a `req.`/`resp.` prefixed field QL does not implement" do
-    Gori::CLI::Run.delete_query_error_for_spec("resp.status:200").not_nil!.should contain("unknown field")
+  it "aborts on a side prefix the field does not have" do
+    Gori::CLI::Run.delete_query_error_for_spec("req.status:200").not_nil!.should contain("unknown field")
   end
 
   it "aborts on a query that folds to match-all, which would take the whole project" do

@@ -637,6 +637,10 @@ class Gori::Tui::RepeaterView
     # not always the original captured flow). For the first send we still fall
     # back to the captured original (when loaded from History).
     @prev_result = @result
+    # A resend is read against the last answer, so the pane stays where it was; the first draw
+    # brings it back inside a shorter response (`settle_resend`).
+    kept = {@scroll, @scroll_sub} if result.ok? && @group_results.nil? && !undrawn_stream?(result)
+    mode = @resp_mode
     @result = result
     @result_stopped = @live.try(&.stopped?) || false # before `remember_send`, which keeps it
     remember_send(result) if remember
@@ -653,7 +657,9 @@ class Gori::Tui::RepeaterView
     # baseline to compare against yet. Focus (target/request/response) is also
     # left untouched, keeping the user where they were.
     @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline
-    @scroll = 0
     resp_wrap_reset
+    kept = nil unless @resp_mode == mode
+    @scroll, @scroll_sub = kept || {0, 0}
+    @resend_unsettled = !kept.nil?
   end
 end

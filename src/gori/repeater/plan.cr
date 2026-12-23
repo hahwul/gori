@@ -407,11 +407,14 @@ module Gori::Repeater
 
     # What `apply_rules` changed (`RequestRules.apply`), for the History row's rule provenance.
     property rewrite : Store::Rewrite? = nil
-    # The short-circuit rule the live proxy would have ANSWERED this request with, which
-    # `apply_rules` does not run (`RequestRules.apply`): the request still went upstream.
-    property skipped_stub_rule : Int64? = nil
-    # Its label with the SCOPE ("project rule #3 · inline 200"): the two stores number rules apart.
-    property skipped_stub_ref : String? = nil
+    # The rules `apply_rules` did not apply to this request, each with why (`RequestRules.apply`).
+    property skipped_rules : Array(SkippedRule) = [] of SkippedRule
+
+    # `rule` names the SCOPE ("project rule #3 · …"): the two stores number rules apart.
+    record SkippedRule, rule_id : Int64, rule : String, reason : String
+
+    # What this plan's sends bound or missed, and the `$BIND` tokens that went out as text.
+    delegate extracted, unresolved_bind, to: @sender
 
     def initialize(@sender : Sender, @requests : Array(Bytes), @scheme : String,
                    @host : String, @port : Int32, @http2 : Bool,

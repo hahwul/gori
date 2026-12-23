@@ -105,7 +105,7 @@ module Gori::Tui
     def render_encode(screen : Screen, rect : Rect, *, header : TextArea, payload : TextArea,
                       secret : String, secret_cx : Int32, secret_pre : String, alg : String,
                       output : String, output_ok : Bool, pane : Symbol, focused : Bool,
-                      alg_note : String? = nil) : Nil
+                      alg_note : String? = nil, key_warning : String? = nil) : Nil
       return if rect.empty?
       hdr_c, pay_c, sec_c, out_c = encode_layout(rect)
 
@@ -120,6 +120,7 @@ module Gori::Tui
         out_lines = output_ok ? output.split('\n') : ["✗ #{output}"]
         # Under the token, not over it: the token is what `y` copies and the first line a short
         # card keeps. A `// WARNING` line is drawn red by `draw_text_card`.
+        key_warning.try { |note| out_lines << note }
         alg_note.try { |note| append_warning(out_lines, note, out_c.w - 3) }
         @out_lines = out_lines.size
         # Just "OUTPUT". The failure is already the body's first line (`✗ <reason>`, in red,

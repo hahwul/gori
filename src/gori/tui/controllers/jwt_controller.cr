@@ -23,6 +23,8 @@ module Gori::Tui
     property header_alg_seen : String? = nil
     # OUTPUT's line saying the signed header's alg is not the one HEADER shows, or nil.
     property alg_note : String? = nil
+    # OUTPUT's line saying the token was signed with an empty HMAC key, or nil.
+    property key_warning : String? = nil
     property attacks : Array(Jwt::Attack) = [] of Jwt::Attack
     # The KEY card: what INPUT is checked against. Not `secret`, which ENCODE signs under and
     # `set_alg` clears.
@@ -31,6 +33,9 @@ module Gori::Tui
     property key_pre : String = ""
     # A wordlist found the EMPTY secret, which the field cannot tell from no key typed.
     property? key_empty_secret : Bool = false
+    # The KEY that `carry_key` last put into SECRET, so a SECRET the operator then emptied (to
+    # sign with an empty key) stays empty.
+    property carried_key : String? = nil
     property key_state : JwtKeyState = JwtKeyState::None
     property key_note : String? = nil
     property key_hint : String = ""
@@ -129,6 +134,7 @@ module Gori::Tui
       dup.header.set_text(src.header.text)
       dup.payload.set_text(src.payload.text)
       dup.secret = src.secret
+      dup.carried_key = src.carried_key
       dup.alg = src.alg
       dup.header_alg_seen = src.header_alg_seen # a ^A'd badge stays ^A'd in the copy
       dup.set_key(src.key_text)
@@ -157,7 +163,7 @@ module Gori::Tui
         s.view.render_encode(screen, body,
           header: s.header, payload: s.payload, secret: s.secret, secret_cx: s.secret_cx,
           secret_pre: s.secret_pre, alg: s.alg, output: s.output, output_ok: s.output_ok?,
-          alg_note: s.alg_note, pane: s.pane, focused: focused)
+          alg_note: s.alg_note, key_warning: s.key_warning, pane: s.pane, focused: focused)
       end
     end
 
@@ -494,11 +500,44 @@ module Gori::Tui
       if s.mode == :decode
         s.mode = :encode
         s.pane = :header
+        note = carry_key(s)
+        recompute_output(s) if note
       else
         s.mode = :decode
         s.pane = :input
       end
-      @host.status(s.mode == :encode ? "ENCODE lens" : "DECODE lens")
+      @host.status(s.mode == :encode ? "ENCODE lens#{note}" : "DECODE lens")
+    end
+
+    CARRIED = " · SECRET filled from KEY"
+    DROPPED = " · old SECRET cleared"
+
+    # The HMAC secret that VERIFIED the INPUT token is the one a forged copy has to be signed
+    # with, and it stopped at the KEY card: OUTPUT was signed with whatever SECRET held, which is
+    # an empty key after a wordlist hit. Only once per key, and never over a SECRET the operator
+    # typed. A key carried from an earlier token goes when INPUT's was signed with another one,
+    # found yet or not. The note for the status line, or nil when SECRET is as it was.
+    private def carry_key(s : JwtSession) : String?
+      return if Jwt::Asym.alg?(s.alg) || s.alg == "none" || !s.key_hmac?
+      return unless s.secret.empty? || s.secret == s.carried_key
+      if s.key_state.verified?
+        return if s.carried_key == s.key_text
+        key = s.carried_key = s.key_text
+      elsif s.secret.empty? || !Jwt.verify(Jwt.locate(s.input.text), s.secret).code.try(&.signature_mismatch?)
+        return
+      else
+        key = ""
+        s.carried_key = nil
+      end
+      return if key == s.secret
+      set_secret(s, key)
+      key.empty? ? DROPPED : CARRIED
+    end
+
+    private def set_secret(s : JwtSession, text : String) : Nil
+      s.secret = text
+      s.secret_cx = text.size
+      s.secret_pre = ""
     end
 
     def cycle_alg : Nil
@@ -520,9 +559,8 @@ module Gori::Tui
       @alg_cleared_key = Jwt::Asym.alg?(s.alg) != Jwt::Asym.alg?(alg) && !s.secret.empty?
       s.alg = alg
       return unless @alg_cleared_key
-      s.secret = ""
-      s.secret_cx = 0
-      s.secret_pre = ""
+      set_secret(s, "")
+      s.carried_key = nil # gori emptied it, not the operator, so KEY may fill it again
     end
 
     # Seed the ENCODE editors from the INPUT token's decoded claims + switch to ENCODE.
@@ -550,8 +588,9 @@ module Gori::Tui
       end
       s.mode = :encode
       s.pane = :header
+      note = carry_key(s) || (" · key cleared" if @alg_cleared_key)
       recompute_output(s)
-      @host.status("loaded decoded claims into the editor#{@alg_cleared_key ? " · key cleared" : ""}")
+      @host.status("claims loaded#{note}") # short: beside the hints, 80 columns leave it about 40
     end
 
     # Clearing drops the token, both ENCODE editors and the SECRET, and `TextArea#set_text`
@@ -578,6 +617,7 @@ module Gori::Tui
       s.payload.set_text("")
       s.secret = ""
       s.secret_cx = 0
+      s.carried_key = nil
       s.set_key("")
       recompute_decode(s)
       recompute_output(s)
@@ -755,7 +795,7 @@ module Gori::Tui
 
     private def recompute_output(s : JwtSession) : Nil
       sync_alg_from_header(s)
-      s.alg_note = nil
+      s.alg_note = s.key_warning = nil
       if s.header.text.strip.empty? && s.payload.text.strip.empty?
         s.output = ""
         s.output_ok = true
@@ -764,6 +804,7 @@ module Gori::Tui
           s.output = Jwt.encode(s.header.text, s.payload.text, s.alg, s.secret)
           s.output_ok = true
           s.alg_note = alg_note(s)
+          s.key_warning = "// WARNING: SECRET is empty, signed with an empty key" if s.secret.empty? && s.alg.starts_with?("HS")
         rescue ex : Jwt::ForgeError
           s.output = ex.message || "invalid input"
           s.output_ok = false

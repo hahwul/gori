@@ -625,9 +625,17 @@ module Gori
       return false if value.starts_with?("//")
       return false unless name[0]?.try(&.ascii_letter?)
       return false unless name.each_char.all? { |c| c.ascii_alphanumeric? || c == '_' || c == '.' }
-      return namespaces.any? { |prefix| name.starts_with?(prefix) } if name.includes?('.')
+      if name.includes?('.')
+        return false if dotted_authority?(name, value)
+        return namespaces.any? { |prefix| name.starts_with?(prefix) }
+      end
       return true if ID_FIELDS.includes?(name.downcase)
       !(port_like?(value) && yield.nil?)
+    end
+
+    # `request.acme.test:8443`: a host that happens to start like a namespace. No field has two dots.
+    def self.dotted_authority?(name : String, value : String) : Bool
+      name.count('.') > 1 && port_like?(value)
     end
 
     # One to five ASCII digits — the shape of a TCP port, and of nothing a field value has to
@@ -656,11 +664,18 @@ module Gori
     # measured rather than assumed (`bench/filter_shape_bench.cr`): 8.6 µs and 1.15 kB on the
     # one road that gets here, and the allocation is `Levenshtein.find`'s, not this `select`'s.
     # Rewriting the prefix pass as a loop moved neither number, so it stayed a `select`.
+    #
+    # A field with a unit or a kind spelled after it (`status_code`, `duration_ms`, `host_name`)
+    # is that field: the names other tools and HAR use, too long for the distance pass.
+    NAME_SUFFIXES = %w[_code _name _ms _bytes _text]
+
     def self.suggest(name : String, candidates : Array(String)) : String?
       return nil if name.empty?
       prefixed = candidates.select(&.starts_with?(name))
       near = if prefixed.size == 1
                prefixed.first
+             elsif (tail = NAME_SUFFIXES.find { |t| name.ends_with?(t) }) && candidates.includes?(name.rchop(tail))
+               name.rchop(tail)
              elsif name.size > 1
                Levenshtein.find(name, candidates, name.size < 4 ? 1 : 2)
              end

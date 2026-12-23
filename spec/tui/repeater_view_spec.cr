@@ -2431,6 +2431,73 @@ describe Gori::Tui::RepeaterView do
     view.responds_to?(:hscroll).should be_false
   end
 
+  # Every resend opened the new response at its first row, so a loop that watches one field
+  # searched for it again after each send.
+  describe "the response position across a resend" do
+    answer = ->(rows : Int32, note : String) do
+      Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice,
+        (1..rows).join('\n') { |i| "#{note} #{i}." }.to_slice, nil, 1000_i64)
+    end
+    paint = ->(view : RepeaterView) do
+      MemoryBackend.new(100, 24).tap { |b| view.render(Screen.new(b), Rect.new(0, 0, 100, 24)) }
+    end
+
+    it "stays where it was, wrapped or not, and comes back inside a shorter response" do
+      prev = Gori::Settings.wrap_lines?
+      {true, false}.each do |wrap|
+        Gori::Settings.wrap_lines = wrap
+        view = RepeaterView.new
+        view.load_blank
+        view.apply(answer.call(200, "old"))
+        paint.call(view)
+        view.focus_pane(:response)
+        view.goto_response_line(view.response_search_lines("old 120.").first + 1)
+        paint.call(view).contains?("old 120.").should be_true
+
+        view.live_begin(Gori::Repeater::LiveBody.new)
+        view.apply(answer.call(200, "new"))
+        paint.call(view).contains?("new 120.").should be_true
+
+        view.apply(answer.call(60, "short"))
+        screen = paint.call(view)
+        screen.contains?("short 60.").should be_true
+        screen.contains?("short 55.").should be_true # a full last page, not one row
+        view.apply(answer.call(2, "tiny"))
+        paint.call(view).contains?("HTTP/1.1 200 OK").should be_true
+      end
+    ensure
+      Gori::Settings.wrap_lines = prev unless prev.nil?
+    end
+
+    it "keeps the row inside one long wrapped line" do
+      view = RepeaterView.new
+      view.load_blank
+      long = ->(mark : String) do
+        body = (0...400).join { |i| "<#{mark}#{i.to_s.rjust(4, '0')}>" }
+        Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, body.to_slice, nil, 1000_i64)
+      end
+      view.apply(long.call("a"))
+      paint.call(view)
+      view.focus_pane(:response)
+      li, cx = view.response_search_hits("<a0300>").first
+      view.goto_response_line(li + 1, cx)
+      paint.call(view).contains?("<a0300>").should be_true
+      view.apply(long.call("b"))
+      paint.call(view).contains?("<b0300>").should be_true
+    end
+
+    it "opens an error at its top" do
+      view = RepeaterView.new
+      view.load_blank
+      view.apply(answer.call(200, "old"))
+      paint.call(view)
+      view.focus_pane(:response)
+      view.goto_response_line(100)
+      view.apply(Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection refused"))
+      paint.call(view).contains?("connection refused").should be_true
+    end
+  end
+
   it "defaults request and target to READ mode" do
     view = RepeaterView.new
     view.load_blank

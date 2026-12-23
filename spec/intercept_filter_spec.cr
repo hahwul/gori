@@ -245,6 +245,11 @@ describe Gori::InterceptFilter do
       Gori::InterceptFilter.unsupported_fields("host:acme scope:in").should eq(["scope"])
       Gori::InterceptFilter.unsupported_fields("scope~in").should eq(["scope"])
       Gori::InterceptFilter.unsupported_fields("host:acme").should be_empty
+      # QL's other spellings of a field this gate has are that field, not text to search for.
+      Gori::InterceptFilter.unsupported_fields("resp.status:200 req.host:acme").should be_empty
+      Gori::InterceptFilter.response_fields("response.status:200").should eq(["response.status"])
+      Gori::InterceptFilter.known_field?("resp.status").should be_true
+      Gori::InterceptFilter.known_field?("resp.header").should be_false
       # Not offered, not described, not completed — the three lists a completion row reads.
       Gori::InterceptFilter::FIELDS.should_not contain("scope")
       Gori::InterceptFilter::FIELD_HELP.has_key?("scope").should be_false

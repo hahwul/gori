@@ -200,6 +200,128 @@ describe "JWT tab: the KEY card" do
     end
   end
 
+  # OUTPUT was signed with an empty key right after a wordlist hit, and said nothing.
+  it "fills an empty SECRET with the verified secret when ENCODE opens" do
+    with_jwt_tab do |ctl, host|
+      s = open_key(ctl, hs("k3y"))
+      type(ctl, "k3")
+      ctl.load_decoded
+      s.secret.should eq("") # NO MATCH: not the key
+      s.key_warning.to_s.should contain("empty key")
+      screen(ctl).contains?("SECRET is empty").should be_true
+
+      ctl.toggle_mode
+      s.pane = :key
+      type(ctl, "y")
+      ctl.load_decoded
+      s.secret.should eq("k3y")
+      s.key_warning.should be_nil
+      Gori::Jwt.verify(s.output, "k3y").verified.should be_true
+      host.statuses.last.should contain("SECRET filled from KEY")
+      host.statuses.join.should_not contain("k3y")
+
+      # Emptied on purpose: the same key does not come back.
+      s.secret = ""
+      2.times { ctl.toggle_mode }
+      s.secret.should eq("")
+
+      # A new token's key replaces the one carried before it, and never one the operator typed.
+      s.secret = "k3y"
+      {"next" => "next", "last" => "typed"}.each do |key, secret|
+        ctl.toggle_mode
+        s.input.set_text(hs(key))
+        s.set_key("")
+        s.pane = :key
+        type(ctl, key)
+        s.secret = "typed" if secret == "typed"
+        ctl.toggle_mode
+        s.secret.should eq(secret)
+      end
+    end
+  end
+
+  # INPUT's next token was signed with the last one's key, and nothing said so.
+  it "drops a carried key that did not sign the new token, whose own is empty or not found" do
+    {"other", ""}.each do |secret|
+      with_jwt_tab do |ctl, host, root|
+        s = open_key(ctl, hs("k3y"))
+        type(ctl, "k3y")
+        ctl.load_decoded
+        s.secret.should eq("k3y")
+        ctl.toggle_mode
+        s.set_key("")
+        s.input.set_text("")
+        s.pane = :input
+        s.input_mode = InputMode::Insert
+        ctl.paste_text(hs(secret, %({"sub":"bob"})))
+        s.key_state.none?.should be_true
+        s.pane = :key
+        host.wordlist = write(root, "words.txt", "a\n\nb\n") # its empty line is the second one's key
+        press(ctl, Key::Enter)
+        finish_search(ctl)
+        s.key_state.verified?.should eq(secret.empty?)
+        ctl.load_decoded
+        s.secret.should eq("")
+        s.key_warning.to_s.should contain("empty key")
+        host.statuses.last.should contain("old SECRET cleared")
+      end
+    end
+  end
+
+  it "keeps the carried key while INPUT holds its token, whatever KEY says by then" do
+    with_jwt_tab do |ctl|
+      s = open_key(ctl, hs("k3y"))
+      type(ctl, "k3y")
+      ctl.load_decoded
+      ctl.toggle_mode
+      s.pane = :key
+      press(ctl, Key::Backspace)
+      s.key_state.verified?.should be_false
+      ctl.toggle_mode
+      s.secret.should eq("k3y")
+    end
+  end
+
+  it "fills SECRET again after an algorithm change emptied it" do
+    with_jwt_tab do |ctl|
+      s = open_key(ctl, hs("k3y"))
+      type(ctl, "k3y")
+      ctl.load_decoded
+      3.times { ctl.cycle_alg }
+      s.alg.should eq("RS256")
+      s.secret.should eq("")
+      ctl.load_decoded
+      s.alg.should eq("HS256")
+      s.secret.should eq("k3y")
+    end
+  end
+
+  it "copies what it carried into a duplicate, so an emptied SECRET stays empty there too" do
+    with_jwt_tab do |ctl|
+      s = open_key(ctl, hs("k3y"))
+      type(ctl, "k3y")
+      ctl.load_decoded
+      s.secret = ""
+      ctl.duplicate_session
+      dup = ctl.session_for_spec
+      dup.same?(s).should be_false
+      dup.mode = :decode
+      ctl.toggle_mode
+      dup.secret.should eq("")
+    end
+  end
+
+  it "leaves SECRET alone for an algorithm that takes no HMAC secret" do
+    with_jwt_tab do |ctl|
+      s = open_key(ctl, hs("k3y"))
+      type(ctl, "k3y")
+      s.alg = "RS256"
+      ctl.toggle_mode
+      s.secret.should eq("")
+      s.key_warning.should be_nil
+    end
+  end
+
   it "keeps the ENCODE secret apart, and carries the key through duplicate, clear and copy" do
     with_jwt_tab do |ctl, host|
       s = open_key(ctl, hs("k3y"))

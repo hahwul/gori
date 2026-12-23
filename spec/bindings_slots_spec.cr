@@ -72,6 +72,27 @@ describe "Bindings × session slots" do
   end
 
   describe "a scoped rule (some slot claims it)" do
+    # "Nothing has bound it yet" there sends the operator to log in again.
+    it "names the slot that holds a value the current send does not reach" do
+      with_store do |store|
+        slots = Gori::SessionSlots.load(store)
+        slots.save([Slot.new("admin", rules: ["SESSION"])])
+        b = Gori::Bindings.load(store, slots)
+        b.add("SESSION", "", Gori::ExtractKind::Cookie, "sid").should be_nil
+        with_layer(b) do
+          with_env_syntax(Gori::Env::Syntax::Namespaced) do
+            sent = -> { Gori::Env.unresolved_bind("GET / HTTP/1.1\r\nX: $BIND.SESSION\r\n\r\n".to_slice) }
+            sent.call.should eq(["$BIND.SESSION (nothing has bound it yet)"])
+            slots.activate("admin")
+            b.observe(login("A1"), subject).should eq(["SESSION"])
+            sent.call.should be_empty
+            slots.activate(nil)
+            sent.call.should eq([%($BIND.SESSION (session slot "admin" holds its value and is not active))])
+          end
+        end
+      end
+    end
+
     it "runs only under the slot that claims it, and binds into that slot's table" do
       with_store do |store|
         slots = Gori::SessionSlots.load(store)

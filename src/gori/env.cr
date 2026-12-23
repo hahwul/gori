@@ -368,6 +368,32 @@ module Gori
       nil
     end
 
+    # The `$BIND` tokens in `bytes` the send seam leaves as text, one clause each with the reason,
+    # or nothing. Namespaced only, like `unresolved_env`: there `$BIND.X` is a reference by
+    # construction, so one that goes out literally is a typo or a value nothing has bound yet, and
+    # the response alone cannot say so. A name in `literal` is evidence.
+    def self.unresolved_bind(bytes : Bytes, literal : Set(String)? = nil) : Array(String)
+      notes = [] of String
+      syntax = Settings.env_syntax
+      prefix = Settings.env_prefix
+      return notes unless syntax.namespaced? && !prefix.empty?
+      return notes unless AsciiBytes.index(bytes, "#{prefix}#{Namespace::Bind.label}.".to_slice)
+      bound = binding_values
+      declared = declared_bindings
+      each_token(bytes, prefix, syntax) do |found|
+        next if !found.ns.try(&.bind?) || literal_name?(literal, found) || bound.has_key?(found.name)
+        why = if !declared.includes?(found.name)
+                "no enabled extract rule binds that name"
+              elsif slot = @@layer.try(&.held_by_slot(found.name))
+                "session slot #{slot.inspect} holds its value and is not active"
+              else
+                "nothing has bound it yet"
+              end
+        notes << "#{spell(found.name, Namespace::Bind, syntax, prefix)} (#{why})"
+      end
+      notes.uniq!
+    end
+
     # The `$ENV` tokens in AUTHORED request text that the env-var pass would leave unresolved,
     # spelled and comma-joined for a refusal's detail, or nil (#1666). Namespaced only: there an
     # `$ENV.X` is a reference by construction, the class `unmintable` refuses for `$GEN`, while a
@@ -765,6 +791,11 @@ module Gori
       # `Env.masking_vars` — a secret that stopped resolving has not stopped being a secret.
       def held_values : Hash(String, String)
         values
+      end
+
+      # A session slot holding a value for `name` that the current send context does not reach.
+      def held_by_slot(name : String) : String?
+        nil
       end
 
       # Names the ACTIVE session slot CLAIMS, whether or not an extract rule of that name exists.

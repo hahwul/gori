@@ -4,6 +4,9 @@
 # name which view the shell is driving, and the prompts themselves render from runner.cr.
 class Gori::Tui::Runner < Gori::Verb::ExecContext
   @search_replace_problem : {String, String}? = nil
+  # The last ^F query, which the next ^F opens with. Selected, so typing replaces it.
+  @search_last : String? = nil
+  @search_selected = false
 
   # Which focused multi-line view ^G/^F jumps, or nil if the context has none. The
   # detail drill-in is shell state (@overlay); the rest is each controller's call.
@@ -135,12 +138,30 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
         @search_replace_buffer, @search_replace_cx = edited
         @search_preedit = ""
       end
-    elsif edited = prompt_edit(ev, @search_buffer, @search_cx)
-      changed = edited[0] != @search_buffer
+    elsif edited = query_edit(ev)
+      changed = edited[0] != @search_buffer || (@search_selected && LineEdit.typed_char(ev))
+      @search_selected = false
       @search_buffer, @search_cx = edited
       @search_preedit = ""
       search_refresh if changed # a caret motion keeps the hits (and the match the operator is on)
     end
+  end
+
+  # A character or a deletion takes the whole selected query; a motion only drops the selection.
+  private def query_edit(ev : Termisu::Event::Key) : {String, Int32}?
+    act = LineEdit.field_action(ev) if @search_selected
+    replaces = act ? LineEdit.mutating?(act) : @search_selected && LineEdit.typed_char(ev)
+    replaces ? prompt_edit(ev, "", 0) : prompt_edit(ev, @search_buffer, @search_cx)
+  end
+
+  # The IME's text over a selected query replaces it, as a typed character does.
+  private def search_compose(text : String) : Nil
+    if @search_selected && !@search_replace && !text.empty?
+      @search_selected = false
+      @search_buffer, @search_cx = "", 0
+      search_refresh
+    end
+    @search_preedit = text
   end
 
   # Tab: find ⇄ find&replace. Only the TextArea-backed targets can be written to; on a
@@ -232,8 +253,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   private def search_step(dir : Int32) : Nil
-    return if @search_hits.empty? # O(1) step over the cached hits (re-find only on edit / content change)
-    @search_idx = (@search_idx + dir) % @search_hits.size
+    return if @search_hits.empty?    # O(1) step over the cached hits (re-find only on edit / content change)
+    @search_idx = if @search_idx < 0 # a reopened query: no match is current yet
+                    dir > 0 ? 0 : @search_hits.size - 1
+                  else
+                    (@search_idx + dir) % @search_hits.size
+                  end
     jump_to_match
   end
 
@@ -243,7 +268,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def search_recompute : Nil
     return unless @search_open
     @search_hits = search_hits_for(@search_target, @search_buffer)
-    @search_idx = @search_idx.clamp(0, {@search_hits.size - 1, 0}.max)
+    @search_idx = @search_idx.clamp(-1, {@search_hits.size - 1, 0}.max)
   end
 
   private def jump_to_match : Nil
@@ -267,10 +292,16 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_target = target
     reset_search_prompt
     @search_open = true
+    return unless last = @search_last
+    @search_buffer, @search_cx, @search_selected = last, last.size, true
+    @search_hits = search_hits_for(target, last)
+    @search_idx = -1 # highlight only: the pane, or an editor's caret, moves on the first step
+    set_search_hl(last)
   end
 
   private def close_search : Nil
     set_search_hl("") # clear the match highlight on the target view
+    @search_last = @search_buffer unless @search_buffer.empty?
     @search_open = false
     reset_search_prompt
   end
@@ -281,6 +312,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_input_hit = nil
     @search_buffer = ""
     @search_cx = 0
+    @search_selected = false
     @search_preedit = ""
     @search_hits = [] of {Int32, Int32}
     @search_idx = 0
@@ -305,7 +337,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     screen.fill(row, Theme.panel)
     screen.text(row.x, row.y, label, caret ? Theme.accent : Theme.muted, Theme.panel, width: row.w)
     if caret
-      start = screen.input_line(input.x, input.y, value, caret, @search_preedit, Theme.text_bright, Theme.panel, width: input.w)
+      start = screen.input_line(input.x, input.y, value, caret, @search_preedit, Theme.text_bright, Theme.panel, width: input.w,
+        sel: @search_selected && !@search_replace ? {0, value.size} : nil)
       # A click clears preedit before dispatch. Use the last paint to decide whether its
       # columns can map to committed text.
       @search_input_hit = @search_preedit.empty? ? {input, start} : nil
@@ -319,7 +352,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     row = HintRow.new
     unless @search_buffer.empty?
       empty = @search_hits.empty?
-      row.note(empty ? "no matches" : "#{@search_idx + 1}/#{@search_hits.size}", :essential, warning: empty)
+      count = @search_idx < 0 ? "#{@search_hits.size} found" : "#{@search_idx + 1}/#{@search_hits.size}"
+      row.note(empty ? "no matches" : count, :essential, warning: empty)
     end
     if @search_replace
       row.tab("Edit find")
@@ -357,6 +391,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if @search_replace
       @search_replace_cx = Screen.input_click(@search_replace_buffer, start, mx - input.x)
     else
+      @search_selected = false
       @search_cx = Screen.input_click(@search_buffer, start, mx - input.x)
     end
   end
