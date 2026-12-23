@@ -119,6 +119,20 @@ module Gori::Tui
         end
       end
 
+      # The display bytes the lines are cut from (empty when built from an array), for a reader
+      # that searched them as one run and has offsets rather than lines.
+      getter bytes : Bytes
+
+      # The line holding byte `offset`.
+      def line_of(offset : Int32) : Int32
+        (@starts.bsearch_index { |start| start > offset } || @starts.size) - 1
+      end
+
+      # Where line `i` begins, and where its text ends (before its line feed).
+      def bounds(i : Int32) : {Int32, Int32}
+        {@starts[i], (i + 1 < @starts.size) ? (@starts[i + 1] - 1) : @bytes.size}
+      end
+
       # Materialise line `i` (0-based). Same scrub/rstrip rules as `to_lines`.
       def [](i : Int32) : String
         if lines = @lines

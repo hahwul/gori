@@ -6845,6 +6845,8 @@ module Gori::Tui
         SpaceMenu.on_off(@pretty)
       when "detail.toggle-ws"
         SpaceMenu.on_off(@reveal)
+      when "detail.toggle-reflected", "repeater.toggle-reflected"
+        SpaceMenu.on_off(Settings.show_reflected?)
       when "history.toggle-static", "sitemap.toggle-static"
         SpaceMenu.on_off(history_controller.view.hide_static?)
       else

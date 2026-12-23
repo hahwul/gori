@@ -19,6 +19,9 @@ module Gori
     # share it and its `&&` stays out of `register_history`'s complexity count.
     REPEATER_SESSION = ->(ctx : Verb::ExecContext) { ctx.current_tab == :repeater && ctx.subtab_search_count >= 1 }
 
+    # One preference, two response panes.
+    REFLECTED_DESC = "Mark where the response repeats a value its request sent, and which quotes and angle brackets came back unescaped (saved)"
+
     def self.register_history(r : Verb::Registry) : Nil
       in_history = ->(ctx : Verb::ExecContext) { ctx.current_tab == :history }
       history_selected = ->(ctx : Verb::ExecContext) { ctx.current_tab == :history && !ctx.selected_flow_id.nil? }
@@ -702,6 +705,9 @@ module Gori
         "repeater.toggle-unicode", "Decode Unicode escapes", "Display JSON \\u escapes as characters (display only)",
         Verb::Scope::Repeater, [Verb::Chord.new("u")],
         available: in_repeater_read, intent: :unicode, section: :response) { |ctx| ctx.repeater_toggle_unicode_escapes; nil }
+      r.register Verb::Definition.new(
+        "repeater.toggle-reflected", "Reflected values", REFLECTED_DESC,
+        Verb::Scope::Repeater, available: REPEATER_SESSION, intent: :reflected, section: :response) { |ctx| ctx.toggle_reflected; nil }
 
       # Follow redirect (DESIGN.md §7, 2026-11-29): ONE hop off the response's 3xx, put into the
       # tab and sent like `^R`. A one-off letter and no chord; offered only while the answer in
@@ -823,6 +829,9 @@ module Gori
       r.register Verb::Definition.new(
         "detail.toggle-unicode", "Decode Unicode escapes", "Display JSON \\u escapes as characters (display only)",
         Verb::Scope::HistoryDetail, [Verb::Chord.new("u")], intent: :unicode, group: :view) { |ctx| ctx.toggle_unicode_escapes; nil }
+      r.register Verb::Definition.new(
+        "detail.toggle-reflected", "Reflected values", REFLECTED_DESC,
+        Verb::Scope::HistoryDetail, intent: :reflected, group: :view) { |ctx| ctx.toggle_reflected; nil }
 
       # Narrow the MESSAGES pane to the ^F query (#1588) — the pane's own find, reused rather
       # than a second input. ^F jumps within the loaded window; this asks the store, so it

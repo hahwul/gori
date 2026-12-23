@@ -68,13 +68,13 @@ parity with it, and every parity gap found so far has been in a surface, not an 
 - Fuzzer session JSON belongs to `Fuzz::SessionConfig`, including prepared `plan_options`;
   unknown or malformed options must remain stored and refuse execution. Preparing a tab
   validates with `Plan.build` but never calls run, calibration, or binding replay.
-- The seam is **not** the `Verb` registry. Its 769 verbs are TUI-only by decision: a verb reads
+- The seam is **not** the `Verb` registry. Its 781 verbs are TUI-only by decision: a verb reads
   its target from TUI selection state instead of naming it, and the missing argument schema is
   the blocker, not registry wiring (`src/gori/verb.cr`, DESIGN.md §7). Do not "fix" parity by
   wiring CLI or MCP into the registry.
 - **Layering contract:** core subsystems must not know a surface exists. Enforced by
   `spec/layering_spec.cr`, which scans these directories plus `sitemap/` and a few top-level
-  engine files (`bindings`, `session_slot(s)`, `project_search`, `js_refs`, `browser`, `android`) and fails on any hit
+  engine files (`bindings`, `session_slot(s)`, `project_search`, `js_refs`, `browser`, `android`, `smuggling_confirm`, `reflections`) and fails on any hit
   that is not a comment line. The quick manual form covers the core of that set:
 
   ```sh

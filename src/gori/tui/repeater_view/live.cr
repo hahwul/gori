@@ -31,6 +31,7 @@ class Gori::Tui::RepeaterView
   # The controller hands the sink of the send it is about to launch. `apply` drops it.
   def live_begin(live : Repeater::LiveBody) : Nil
     @live = live
+    @sent_wire = nil # the last send's; this one's fiber sets its own
     @live_result = nil
     @live_started = Time.instant
     @live_shown = -1

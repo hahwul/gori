@@ -563,6 +563,7 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
     "detail_pane": "request",
     "history_time_format": "absolute",
     "show_gutter": true,
+    "show_reflected": false,
     "wrap_lines": true,
     "preview_body_kib": 64,
     "resource_meter": true,
@@ -577,6 +578,7 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
 | `detail_pane` | string | `"request"` | Which pane a freshly-opened History flow shows first: `"request"` or `"response"` |
 | `history_time_format` | string | `"absolute"` | History list time column: `"absolute"` (MM-DD HH:MM:SS, just HH:MM:SS on a narrow terminal) or `"relative"` (3s/5m/2h) |
 | `show_gutter` | bool | `true` | Line-number gutter on the message body views |
+| `show_reflected` | bool | `false` | Mark where a response repeats a value its request sent, in the History detail and the Repeater (`Space` `Z` `r` flips it) |
 | `wrap_lines` | bool | `true` | Soft-wrap a line too wide for a message pane onto continuation rows (the gutter numbers the first). `false` draws one row per line and scrolls sideways instead, following the caret |
 | `preview_body_kib` | integer | `64` | How many body bytes the History list preview reads (display only, not the capture limit) |
 | `resource_meter` | bool | `true` | CPU/memory readout for gori's own process, at the far right of the bottom bar |
@@ -997,7 +999,7 @@ A `colormarker` rule carries `when` (the History QL condition, `--when`), `color
 | `layout` | History / Probe / Issues previews, History list order, Sitemap expand depth, tab-bar numbers and slots. See [layout](#layout) above |
 | `statusline` | Bottom status row that runs a command on an interval. See [statusline](#statusline) above |
 | `redaction` | Safe-export profiles, the active one, the on-by-default switch and the placeholder salt. See [redaction](#redaction) above |
-| `display` | Default detail pane, list time format, line-number gutter, `wrap_lines` (soft-wrap long lines, on by default), preview body cap, `resource_meter` (the CPU/memory readout at the far right of the bottom bar, on by default), `terminal_title`, and `picker_wallpaper` |
+| `display` | Default detail pane, list time format, line-number gutter, `show_reflected` (mark request values in a response, off by default), `wrap_lines` (soft-wrap long lines, on by default), preview body cap, `resource_meter` (the CPU/memory readout at the far right of the bottom bar, on by default), `terminal_title`, and `picker_wallpaper` |
 | `mcp` | Settings › AI › MCP server: two switches for the `gori mcp` server. `channels` (off by default) enables the `claude/channel` push as a last resort, tried only when neither the inbox socket nor the Codex queue answered. Those two, the tool-result carry and the `operator_messages` poll always run. See [Messages from gori](/guide/mcp/#messages-from-gori). `usage_log` (off by default) records each tool call's name, argument names, outcome and size, never a value, for `gori mcp --usage`. See [Usage Log](/guide/mcp/#usage-log) |
 | `mcp_permissions` | Settings › AI › MCP permissions: the groups of `gori mcp` tools an attached agent may NOT use, as `"<group>": false`, or may use only with the operator's approval, as `"<group>": "ask"` (`send`, `intercept`, `write`, `scope`, `projects`, `exec`). Absent means every group is allowed. The object is the whole set, so a group it does not name is allowed (except `scope` beside a `write` set to `false` or `"ask"`, read as denied because `scope` was split out of `write`; write `"scope": true` to keep it); an unknown key is kept. Read when `gori mcp` starts. See [Permissions from Settings](/guide/mcp/#permissions-from-preferences) |
 | `mcp_features` | Settings › AI › MCP features: the workbench tabs whose `gori mcp` tools are NOT served, as `"<tab>": false` (`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). Absent means every tab is served. Only `true` turns a known tab on, so any other value reads as off; an unknown key set to `false` is kept. Read when `gori mcp` starts. See [Features from Settings](/guide/mcp/#features-from-preferences) |

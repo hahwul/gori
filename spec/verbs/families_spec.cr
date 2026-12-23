@@ -273,9 +273,9 @@ describe "Display… and Protocol… (#1274 WP9)" do
   it "holds the display toggles and nothing that rewrites the request" do
     members_of(display).should eq(%w[
       comparer.toggle-fold comparer.toggle-pane detail.toggle-hex detail.toggle-pretty
-      detail.toggle-split detail.toggle-unicode detail.toggle-ws dom.show-all fuzz.dist fuzz.extractors fuzz.group fuzz.matched history.columns
+      detail.toggle-reflected detail.toggle-split detail.toggle-unicode detail.toggle-ws dom.show-all fuzz.dist fuzz.extractors fuzz.group fuzz.matched history.columns
       history.toggle-follow history.toggle-static params.all-headers probe.toggle-closed probe.toggle-group repeater.toggle-diff repeater.toggle-envelope
-      repeater.toggle-hex repeater.toggle-pretty repeater.toggle-resp-hex repeater.toggle-unicode
+      repeater.toggle-hex repeater.toggle-pretty repeater.toggle-reflected repeater.toggle-resp-hex repeater.toggle-unicode
       sitemap.toggle-grouping sitemap.toggle-js-refs sitemap.toggle-query-fold sitemap.toggle-static
     ])
     reg = Gori::Verbs.registry
@@ -316,7 +316,7 @@ describe "Display… and Protocol… (#1274 WP9)" do
     backend = MemoryBackend.new(80, 30)
     card.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 28))
     row = (0...30).map { |y| backend.row(y) }.find!(&.includes?("Hex dump"))
-    row.should contain("x Hex dump Ctrl+X")
+    row.should match(/x Hex dump +Ctrl\+X/)
   end
 
   it "reaches HTTP/2, HTTP/3 and SNI with the same keys on the Repeater and the Fuzzer" do

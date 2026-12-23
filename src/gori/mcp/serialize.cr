@@ -14,6 +14,7 @@ require "../proxy/h2/grpc"
 require "../protobuf"
 require "../redact/wire"
 require "../redact/headers"
+require "../reflections"
 require "../rules/stub"
 require "../settings"
 
@@ -938,8 +939,9 @@ module Gori
                                 body_cap : Int32 = MAX_TEXT, body_omit : Bool = false,
                                 redaction : RedactionNote? = nil, body_more : {String, String}? = nil,
                                 *, interims : Store::Interims? = nil, ws_total : Int32? = nil,
-                                ws_socket_total : Int32? = nil, originals : Array(Original) = [] of Original) : String
-        JSON.build { |j| flow_detail(j, detail, ws_msgs, include_sensitive, body_cap, body_omit, redaction, body_more, interims: interims, ws_total: ws_total, ws_socket_total: ws_socket_total, originals: originals) }
+                                ws_socket_total : Int32? = nil, originals : Array(Original) = [] of Original,
+                                reflected : Reflections::Report? = nil) : String
+        JSON.build { |j| flow_detail(j, detail, ws_msgs, include_sensitive, body_cap, body_omit, redaction, body_more, interims: interims, ws_total: ws_total, ws_socket_total: ws_socket_total, originals: originals, reflected: reflected) }
       end
 
       # `body_more` is the {request, response} pointer a display-capped body carries
@@ -950,7 +952,8 @@ module Gori
                            body_cap : Int32 = MAX_TEXT, body_omit : Bool = false,
                            redaction : RedactionNote? = nil, body_more : {String, String}? = nil,
                            *, interims : Store::Interims? = nil, ws_total : Int32? = nil,
-                           ws_socket_total : Int32? = nil, originals : Array(Original) = [] of Original) : Nil
+                           ws_socket_total : Int32? = nil, originals : Array(Original) = [] of Original,
+                           reflected : Reflections::Report? = nil) : Nil
         row = detail.row
         j.object do
           j.field "id", row.id
@@ -1038,6 +1041,7 @@ module Gori
             detail.response_body, detail.row.target, request: false)
           emit_connect(j, detail)
           emit_decoded(j, detail, ws_msgs, include_sensitive)
+          reflected.try { |r| Reflections.emit_json(j, r) }
         end
       end
 

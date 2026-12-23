@@ -123,9 +123,11 @@ class Gori::Tui::RepeaterView
     response_search_hits(query).map(&.[0]).uniq!
   end
 
-  # ^F hits per occurrence as `{line, char index}` (see `Wrap.search_hits`).
+  # ^F hits per occurrence as `{line, char index}` (see `Wrap.search_hits`). An empty query
+  # stands for the reflected values while those are marked.
   def response_search_hits(query : String) : Array({Int32, Int32})
-    return [] of {Int32, Int32} if query.empty? || resp_hex_active?
+    return reflect_marks.try(&.positions) || [] of {Int32, Int32} if query.empty?
+    return [] of {Int32, Int32} if resp_hex_active?
     size, line_at = resp_line_source
     Wrap.search_hits(size, query) { |i| Wrap::SearchLine.new(line_at.call(i)) }
   end

@@ -993,6 +993,7 @@ module Gori
         max_body : Int32? = nil
         ws_spec : String? = nil
         original = false
+        reflected = false
         find = ShowFind.new
 
         positional = parse_args(args, "gori run show") do |p|
@@ -1004,12 +1005,13 @@ module Gori
           p.on("--headers-only", "text/json: print the request line/status line and headers only — each body is replaced by a line naming its size, and the sections derived from bodies (decoded views, gRPC messages, WebSocket frames, SSE events) are left out, named with their counts where they have one") { headers_only = true }
           p.on("--max-body=BYTES", "text/json: print at most BYTES of each decoded body, then a marker naming its full size; the sections derived from bodies are left out as with --headers-only") { |v| max_body = parse_count(v, "--max-body") }
           p.on("--original", "Show each side as it was BEFORE Match&Replace or an Intercept edit changed it (the client's request, the origin's response), in any --format; a side nothing changed is shown as stored") { original = true }
+          p.on("--reflected", "text/json: also list where the response repeats a value the request sent, what it landed in (header, text, attribute, script…) and which quotes and angle brackets came back unescaped; offsets are get_response_body_chunk offsets, and no value is printed") { reflected = true }
           p.on("--ws-match=QUERY", "Only the WebSocket messages matching QUERY, as the QL ws term matches them: ws:needle (case-insensitive), ws~regex, or a bare needle") { |v| ws_spec = v }
           redact_options(p, redaction)
           show_find_options(p, find)
         end
         if err = show_preflight_error(format, req_only, resp_only, find, redaction,
-             {"--original" => original, "--headers-only" => headers_only, "--max-body" => !max_body.nil?, "--ws-match" => !ws_spec.nil?})
+             {"--original" => original, "--headers-only" => headers_only, "--max-body" => !max_body.nil?, "--ws-match" => !ws_spec.nil?, "--reflected" => reflected})
           abort "gori run show: #{err}"
         end
         cap = body_cap(headers_only, max_body, "gori run show")
@@ -1036,13 +1038,15 @@ module Gori
         end
         not_found_abort("gori run show", "no flow ##{id}", format) unless detail
         return show_find(detail, find, req_only, format == :json, choice) if find.pattern
+        # Off the captured bytes, before redaction: it names inputs and positions, never a value.
+        report = show_reflections(detail, reflected)
         detail, ws_msgs, redact_report, previewed = show_redaction(detail, ws_msgs, choice, redaction)
         return if previewed
 
         show_request = !resp_only
         show_response = !req_only
         announce_original(id, original, unchanged, !detail.row.rewritten_by.nil?, format)
-        show_format(format, detail, show_request, show_response, ws_msgs, cap, interims)
+        show_format(format, detail, show_request, show_response, ws_msgs, cap, interims, report)
         # On STDERR after the document, like the redaction notes, so a narrowed transcript is
         # never read as the whole socket and `--format json > out.json` stays pure.
         STDERR.puts "gori run show: --ws-match kept #{ws_msgs.size} of #{Gori.plural(ws_total, "WebSocket message")}" if ws_match
@@ -1076,8 +1080,20 @@ module Gori
                                             find : ShowFind, redaction : RedactFlags,
                                             given : Hash(String, Bool)) : String?
         show_side_error(format, req_only, resp_only) ||
+          (show_reflected_error(format, req_only) if given["--reflected"]?) ||
           preview_format_error(redaction, format) ||
           show_find_error(find, format, redaction, given.select { |_, on| on }.keys)
+      end
+
+      # `--reflected` adds a section to the two reading views, about the response.
+      def self.show_reflected_error(format : Symbol, req_only : Bool) : String?
+        return "--reflected applies to --format text and json, not --format #{format}" unless format.in?(:text, :json)
+        "--reflected reads the response — --request-only leaves it out" if req_only
+      end
+
+      private def self.show_reflections(d : Store::FlowDetail, asked : Bool) : Reflections::Report?
+        return unless asked
+        Reflections.of(d.request_head, d.request_body, d.response_head, d.response_body, d.response_body_truncated?)
       end
 
       # `--redact-preview` prints its own table and no document, so `--format json` beside it
@@ -1246,15 +1262,16 @@ module Gori
       private def self.show_format(format : Symbol, detail : Store::FlowDetail,
                                    show_request : Bool, show_response : Bool,
                                    ws_msgs : Array(Store::WsMessage),
-                                   cap : BodyCap = BodyCap.new, interims : Store::Interims? = nil) : Nil
+                                   cap : BodyCap = BodyCap.new, interims : Store::Interims? = nil,
+                                   reflected : Reflections::Report? = nil) : Nil
         case format
         when :raw                                 then show_raw(detail, show_request, show_response, interims)
         when :har                                 then show_har(detail, ws_msgs)
         when :curl                                then show_curl(detail, ws_msgs)
         when :python, :fetch, :go, :httpie, :csrf then show_code(detail, ws_msgs, format)
         when :transcript                          then show_transcript(detail)
-        when :json                                then puts show_json(detail, show_request, show_response, ws_msgs, cap, interims)
-        else                                           show_text(detail, show_request, show_response, ws_msgs, cap, interims)
+        when :json                                then puts show_json(detail, show_request, show_response, ws_msgs, cap, interims, reflected)
+        else                                           show_text(detail, show_request, show_response, ws_msgs, cap, interims, reflected)
         end
       end
 
@@ -1591,7 +1608,8 @@ module Gori
       # section with a count is still NAMED, so its absence is never read as "there was none".
       private def self.show_text(detail : Store::FlowDetail, req : Bool, resp : Bool,
                                  ws_msgs : Array(Store::WsMessage), cap : BodyCap = BodyCap.new,
-                                 interims : Store::Interims? = nil) : Nil
+                                 interims : Store::Interims? = nil,
+                                 reflected : Reflections::Report? = nil) : Nil
         # FIRST, above the bytes it is about: what gori DID to this exchange that the bytes
         # cannot show — a Match&Replace rule it could not run, a request the origin invented.
         # The WebSocket half of this has been readable here since #518 (`[gori] …` rows in the
@@ -1650,6 +1668,22 @@ module Gori
           end
         end
         print_decoded_text(detail, req, resp, ws_msgs) if cap.whole?
+        reflected.try { |r| puts "", reflected_text(r) }
+      end
+
+      # `--reflected`: how often each value came back, then a line for each time it did.
+      def self.reflected_text(report : Reflections::Report) : String
+        names = report.values.map { |v| CLI::Output.term_line(v.label) }
+        summary = Reflections.summary(report).map { |(i, n)| "#{names[i]} #{n}" }
+        summary << Reflections.empty_summary(report) if summary.empty?
+        String.build do |io|
+          io << "=== REFLECTED (" << summary.join(" · ") << ") ==="
+          report.hits.each do |h|
+            context, state = Reflections.describe(h)
+            io << '\n' << (h.head ? "head@" : "body@") << h.at << "  " << names[h.value] << " · " << context << " · " << state
+          end
+          io << "\n[stopped at a limit: there may be more]" if report.cut
+        end
       end
 
       # The interim 1xx heads that preceded the response, above it and in wire order.
@@ -1817,7 +1851,8 @@ module Gori
       # `omitted: true`, so a script can still tell "had frames" from "had none".
       private def self.show_json(detail : Store::FlowDetail, req : Bool, resp : Bool,
                                  ws_msgs : Array(Store::WsMessage), cap : BodyCap = BodyCap.new,
-                                 interims : Store::Interims? = nil) : String
+                                 interims : Store::Interims? = nil,
+                                 reflected : Reflections::Report? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "flow" do
@@ -1865,6 +1900,7 @@ module Gori
               emit_show_ws_json(j, ws_msgs, cap)
               emit_show_sse_json(j, detail, cap)
             end
+            reflected.try { |r| Reflections.emit_json(j, r) }
           end
         end
       end

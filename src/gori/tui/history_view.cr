@@ -7,6 +7,7 @@ require "./suggest_popup"
 require "./traffic_empty_state"
 require "../settings"
 require "./highlight"
+require "./reflect_marks"
 require "./hex_view"
 require "./gutter"
 require "./reveal"
@@ -36,6 +37,7 @@ require "./protobuf_tree"
 require "../plural"
 require "./project_marks"
 require "./history_view/copy"
+require "./history_view/reflected"
 
 module Gori::Tui
   # The History tab — gori's home. A plain, append-only log of captured flows
@@ -612,7 +614,11 @@ module Gori::Tui
       grpc_json : Bool = false,
       decoded_ranges : Array(Highlight::DecodedRange) = [] of Highlight::DecodedRange,
       unicode_escape_count : Int32 = 0,
-      unicode_decoded : Bool = false do
+      unicode_decoded : Bool = false,
+      # A plain response pane's own bytes, for Reflected values: its head, and the decoded body
+      # `body` was made from. nil on a request and on every derived pane.
+      reflect_head : Bytes? = nil,
+      source : Bytes? = nil do
       def total : Int32
         head.size + body.size + trailer.size
       end
@@ -2906,7 +2912,9 @@ module Gori::Tui
     def detail_search_hits(query : String) : Array({Int32, Int32})
       # FRAMES has no hex view, so it renders as text even when @detail_hex is set —
       # match the render/goto predicate so search agrees (not a bare @detail_hex).
-      return [] of {Int32, Int32} if query.empty? || hex_view?
+      # An empty query stands for the reflected values while those are marked.
+      return reflect_marks.try(&.positions) || [] of {Int32, Int32} if query.empty?
+      return [] of {Int32, Int32} if hex_view?
       # Reveal-whitespace renders on its OWN line space (raw head+body bytes) with its own
       # scroll bounds (detail_scroll_max). Search must scan reveal_lines so the hit indices
       # match what goto_detail_line scrolls to — mirroring the hex exclusion above (the
@@ -3161,6 +3169,7 @@ module Gori::Tui
       cw = {r.w - gw, 0}.max
       return if cw <= 0 || total <= 0
       li = (@split_marks[pane]?.try(&.[0]) || 0).clamp(0, total - 1)
+      marks = companion_marks(dv)
       y = r.y
       while y < r.bottom && li < total
         text = dv.line_text(li)
@@ -3170,7 +3179,9 @@ module Gori::Tui
           break if y >= r.bottom
           a, b = lay ? {lay.start_of(sub), lay.end_of(sub)} : {0, text.size}
           draw_detail_gutter(screen, r.x, y, gw, Wrap::Row.new(li, sub, a, b), false)
-          Highlight.draw(screen, r.x + gw, y, Highlight.slice_chars(styled, a, b), width: cw)
+          row = Highlight.slice_chars(styled, a, b)
+          Highlight.draw(screen, r.x + gw, y, row, width: cw)
+          marks.try { |m| m.paint(screen, r.x + gw, y, row, li, a, b, cw) { text } }
           y += 1
         end
         li += 1
@@ -4149,6 +4160,7 @@ module Gori::Tui
       dv = detail_view
       ws = reveal_active?(hex, dv)
       mode = detail_mode_status(hex, ws, dv)
+      mode = "#{mode}   REFLECTED" if reflect_marks
       body = split_detail?(rect) ? render_split(screen, rect, focused, strip_focused, mode) : render_detail_chrome(screen, rect, focused, strip_focused, mode)
       if hex && (bytes = detail_pane_bytes)
         @detail_last_h = body.h # the page step (detail_page_rows) reads it in hex too
@@ -4162,6 +4174,7 @@ module Gori::Tui
       end
 
       render_detail_body(screen, body, focused: focused)
+      render_reflect_readout(screen, rect, focused)
     end
 
     # The unsplit chrome: the pane strip, the mode word, the rule under them and the footer.
@@ -4462,6 +4475,7 @@ module Gori::Tui
       # describes both and the colours cannot land a column off the glyphs.
       rows = detail_rows(cw, body.h, total, ->(i : Int32) { detail_line_text(dv, i) })
       xs = detail_xscroll
+      marks = reflect_marks
       # The search band scans the whole logical line, and under wrap one minified body line
       # can fill the viewport — so the scan is kept per pane across rows and frames
       # (`Wrap::SearchMemo`), not redone per drawn row.
@@ -4471,9 +4485,10 @@ module Gori::Tui
         li = vr.li
         y = body.y + i
         draw_detail_gutter(screen, body.x, y, gw, vr, focused)
-        shown = Highlight.slice_chars(styled_detail_line(dv, li), vr.a, vr.b)
-        shown = Highlight.slice_left(shown, xs) if xs > 0
+        row = Highlight.slice_chars(styled_detail_line(dv, li), vr.a, vr.b)
+        shown = xs > 0 ? Highlight.slice_left(row, xs) : row
         Highlight.draw(screen, body.x + gw, y, shown, width: cw)
+        marks.try { |m| m.paint(screen, body.x + gw, y, row, li, vr.a, vr.b, cw, xs) { detail_line_text(dv, li) } }
         need_plain = (focused && detail_navigable? && (li == @detail_read.cy || sel_spans)) || searching
         plain = need_plain ? detail_line_text(dv, li) : nil
         paint_detail_line_chrome(screen, body.x + gw, y, li, plain, focused, sel_spans, vr.a, vr.b) if plain
@@ -5024,6 +5039,7 @@ module Gori::Tui
       @detail_word_press = nil
       @detail_cache = nil
       @split_companion = nil
+      @reflect_marks = @companion_marks = nil
       @detail_styled_cache.clear
       # …and the wrap memo, which is keyed by (line index, width) only: new content at the
       # same index would be laid out against the OLD line's breaks. `refresh_detail` reaches
@@ -5246,7 +5262,8 @@ module Gori::Tui
         pretty: cookies_folded || (@pretty && (pretty.try(&.reflowed) || false)),
         decoded_ranges: decoded_ranges,
         unicode_escape_count: count,
-        unicode_decoded: @decode_unicode && count > 0)
+        unicode_decoded: @decode_unicode && count > 0,
+        reflect_head: request ? nil : head, source: src)
     end
 
     # How many leading bytes to sniff for the binary heuristic. Binary formats carry

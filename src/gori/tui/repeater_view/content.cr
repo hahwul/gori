@@ -34,7 +34,10 @@ class Gori::Tui::RepeaterView
     kind : Symbol,
     decoded_ranges : Array(Highlight::DecodedRange) = [] of Highlight::DecodedRange,
     trailer : Array(Highlight::Line) = [] of Highlight::Line,
-    unicode_escape_count : Int32 = 0 do
+    unicode_escape_count : Int32 = 0,
+    # The decoded body `body` was made from, and the line the response head starts on.
+    source : Bytes? = nil,
+    head_at : Int32 = 0 do
     def total : Int32
       head.size + body.size + trailer.size
     end
@@ -92,6 +95,7 @@ class Gori::Tui::RepeaterView
   private def drop_resp_view_cache : Nil
     @resp_word_press = nil
     @resp_view_cache = nil
+    @reflect_marks = nil # placed on this view's lines
     @resp_styled_cache.clear
     @resp_text_i = -1 # same keying, same hazard — see `resp_line_text`
   end
@@ -136,7 +140,8 @@ class Gori::Tui::RepeaterView
       head_lines.unshift(Highlight::Line.new)
       head_lines.unshift([Highlight::Span.new("repeater error: #{err}", Theme.red)] of Highlight::Span)
     end
-    RespView.new(head_lines, win.body, win.kind, decoded_ranges, resp_unicode_trailer(pretty), count)
+    RespView.new(head_lines, win.body, win.kind, decoded_ranges, resp_unicode_trailer(pretty), count,
+      source: src, head_at: head_lines.size - win.head.size)
   end
 
   private def formatted_resp_body(head : Bytes, src : Bytes?) : Pretty::Result?
