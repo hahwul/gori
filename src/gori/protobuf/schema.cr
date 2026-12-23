@@ -19,22 +19,22 @@ module Gori::Protobuf
   # is still rendered from the wire, and a wire type the declaration contradicts is reported
   # as a disagreement rather than silently re-read.
   class Schema
-    # Nesting ceiling for the descriptor parse. Higher than `Protobuf::MAX_DEPTH` (which
-    # bounds HOSTILE wire input) because this is a file the operator chose to load and its
-    # nesting is structural: set → file → message → nested message → … Deeply nested
-    # `message`-in-`message` declarations are legal and a 32-level parse ceiling would drop
-    # the innermost ones without saying so.
-    MAX_DEPTH = 64
+    # Levels each descriptor decode looks into: none. Every reader here asks for one message's own
+    # fields, and `submessages` decodes a child when it is asked for. Decoded ahead, one bad byte
+    # at the end of each level had every level decode all those below it again: 4 KB of gzip from
+    # a reflecting server stopped gori for seconds, and again on each open of the project.
+    DECODE_DEPTH = 0
 
-    # Levels of `message`-in-`message` absorbed. Separate from MAX_DEPTH because the two bound
-    # different things and only one of them is enough: `submessages` falls back to decoding a
-    # sub-descriptor's raw bytes when the nested probe declined them (so a TRUNCATED descriptor
-    # still yields its leading fields), and that fallback restarts the parse budget at zero. A
-    # descriptor nesting `nested_type` half a million levels deep — two bytes per level, so
+    # Levels of `message`-in-`message` absorbed. A descriptor nesting `nested_type` half a million levels deep — two bytes per level, so
     # ~1 MB of file — then drives `absorb_message` through half a million stack frames, and a
     # Crystal stack overflow is not something the loader's `rescue` can catch. `~/.gori/protos`
     # auto-loads, so the file need not even be one the operator named.
     MAX_NEST = 64
+
+    # The longest fully-qualified name kept; a declaration past it is left out. Each one repeats
+    # its package, which a reflecting server picks: 1 MB of package over 100,000 messages was
+    # 5 GB from a 2 MB answer.
+    MAX_NAME = 512
 
     # FieldDescriptorProto.Type. The values are frozen in `descriptor.proto` and have not
     # changed since proto2 shipped; a code outside this range means the file is not a
@@ -188,7 +188,7 @@ module Gori::Protobuf
     # problems and only one of them is the operator's typo.
     def self.parse(data : Bytes) : Schema | String
       return "empty file" if data.empty?
-      root = Protobuf.decode(data, max_depth: MAX_DEPTH)
+      root = Protobuf.decode(data, max_depth: DECODE_DEPTH)
       unless root.complete
         return proto_source?(data) ||
           "not a FileDescriptorSet — the bytes do not parse as protobuf"
@@ -253,8 +253,7 @@ module Gori::Protobuf
     # DescriptorProto: name = 1, field = 2, nested_type = 3, enum_type = 4.
     private def absorb_message(m : Protobuf::Message, prefix : String, depth : Int32) : Nil
       return if depth > MAX_NEST
-      name = Schema.text(m, 1) || return
-      full = prefix.empty? ? name : "#{prefix}.#{name}"
+      full = Schema.full_name(m, prefix) || return
       fields = {} of UInt32 => FieldDef
       Schema.submessages(m, 2).each do |f|
         d = Schema.field_def(f) || next
@@ -267,8 +266,7 @@ module Gori::Protobuf
 
     # EnumDescriptorProto: name = 1, value = 2 (EnumValueDescriptorProto: name = 1, number = 2).
     private def absorb_enum(m : Protobuf::Message, prefix : String) : Nil
-      name = Schema.text(m, 1) || return
-      full = prefix.empty? ? name : "#{prefix}.#{name}"
+      full = Schema.full_name(m, prefix) || return
       values = {} of Int64 => String
       Schema.submessages(m, 2).each do |v|
         vname = Schema.text(v, 1) || next
@@ -281,10 +279,10 @@ module Gori::Protobuf
     # ServiceDescriptorProto: name = 1, method = 2 (MethodDescriptorProto: name = 1,
     # input_type = 2, output_type = 3, client_streaming = 5, server_streaming = 6).
     private def absorb_service(m : Protobuf::Message, package : String) : Nil
-      svc = Schema.text(m, 1) || return
-      qualified = package.empty? ? svc : "#{package}.#{svc}"
+      qualified = Schema.full_name(m, package) || return
       Schema.submessages(m, 2).each do |mm|
         name = Schema.text(mm, 1) || next
+        next if name.bytesize > MAX_NAME
         input = Schema.qualified(Schema.text(mm, 2)) || next
         output = Schema.qualified(Schema.text(mm, 3)) || next
         path = "/#{qualified}/#{name}"
@@ -292,6 +290,13 @@ module Gori::Protobuf
           Schema.varint(mm, 5).try { |v| v != 0 } || false,
           Schema.varint(mm, 6).try { |v| v != 0 } || false)
       end
+    end
+
+    # A declaration's name (field 1) under `prefix`, or nil when it has none or a too long one.
+    protected def self.full_name(m : Protobuf::Message, prefix : String) : String?
+      name = text(m, 1) || return nil
+      return nil if prefix.bytesize + name.bytesize >= MAX_NAME
+      prefix.empty? ? name : "#{prefix}.#{name}"
     end
 
     # FieldDescriptorProto: name = 1, number = 3, label = 4, type = 5, type_name = 6.
@@ -358,10 +363,10 @@ module Gori::Protobuf
       varint(m, number).try(&.to_u32!.to_i32!.to_i64)
     end
 
-    # Every sub-message at `number`. Falls back to decoding the payload directly when the
-    # decoder's nested probe declined it: the probe requires a CLEAN parse, and a truncated
-    # sub-descriptor would otherwise vanish from the schema without a word — the partial
-    # parse still carries the leading name/number fields.
+    # Every sub-message at `number`. A payload the nested probe declined, or never read, is
+    # decoded here: the probe requires a CLEAN parse, and a truncated sub-descriptor would
+    # otherwise vanish from the schema without a word — the partial parse still carries the
+    # leading name/number fields.
     def self.submessages(m : Protobuf::Message, number : Int32) : Array(Protobuf::Message)
       out = [] of Protobuf::Message
       m.fields.each do |f|
@@ -369,7 +374,7 @@ module Gori::Protobuf
         if sub = f.message
           out << sub
         elsif b = f.bytes
-          out << Protobuf.decode(b, max_depth: MAX_DEPTH)
+          out << Protobuf.decode(b, max_depth: DECODE_DEPTH)
         end
       end
       out
