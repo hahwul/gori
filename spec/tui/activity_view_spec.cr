@@ -6,6 +6,15 @@ class Gori::Tui::ActivityView
   def new_above_for_spec : Int32
     @act_new_above
   end
+
+  # What a refresh that reads the whole window every time starts from.
+  def forget_seen_for_spec : Nil
+    @act_seen = nil
+  end
+
+  def state_for_spec
+    {@act_rows.map(&.id), @act_sel, @act_next_before, @act_scanned, @act_new_above, @act_feed_empty, @act_walked}
+  end
 end
 
 include Gori::Tui
@@ -383,6 +392,41 @@ describe "ActivityView Activity tab" do
       store.flush
       view.refresh_activity(store)
       view.activity_selected_row.not_nil!.message.should eq("after the menu closed")
+    end
+  end
+
+  # A refresh reads only the ids above the last one it answered for. Its twin forgets that
+  # before every tick and so reads the whole window, and the two must never differ.
+  it "matches a refresh that reads the whole window, whatever arrived" do
+    rng = Random.new(20)
+    {nil, "level", "text", "never"}.each do |narrowing|
+      tmp_store do |store|
+        views = Array.new(2) do
+          view = ActivityView.new
+          cycle_level_to(view, "error") if narrowing == "level"
+          view.activity_filter_field.value = "needle" if narrowing == "text"
+          view.activity_filter_field.value = "absent" if narrowing == "never"
+          view.reload_activity(store)
+          view
+        end
+        60.times do |step|
+          held = rng.rand(6) == 0
+          case rng.rand(12)
+          when 0 then store.clear_events
+          when 1 then views.each(&.activity_load_more(store))
+          when 2 then views.each(&.activity_select(3))
+          when 3 then views.each(&.activity_select(-50))
+          end
+          count = step % 20 == 19 ? 230 : rng.rand(5)
+          count.times do |i|
+            store.insert_event("agent", "agent_action", rng.rand(4) == 0 ? "error" : "info",
+              rng.rand(3) == 0 ? "needle #{i}" : "hay #{i}")
+          end
+          views[1].forget_seen_for_spec
+          views.each(&.refresh_activity(store, held))
+          views[0].state_for_spec.should eq(views[1].state_for_spec)
+        end
+      end
     end
   end
 

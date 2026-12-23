@@ -36,6 +36,9 @@ module Gori::Tui
       @act_next_before = nil.as(Int64?) # resume point; nil ⇒ the feed genuinely ends here
       @act_feed_empty = true            # the FEED is empty, as opposed to the filters hiding it
       @act_scanned = 0                  # ids the scan has READ so far (for the empty sentence)
+      # The newest event id page one has answered for, and the narrowing it was asked under:
+      # nothing between it and the head of the list matches. A refresh reads only above it.
+      @act_seen = nil.as({Int64, ActNarrowing}?)
       # Whether `↓` has walked the cursor PAST page one. The one thing that tells an empty list
       # that has looked no further than the newest window from one that has walked windows back,
       # which `@act_next_before` cannot: it is nil both for a feed whose bottom the scan reached
@@ -219,6 +222,7 @@ module Gori::Tui
     # applied, and the two readings send the operator opposite ways: one says the log is quiet,
     # the other says the chip is hiding it. Same shape as History's `@no_flows`.
     def reload_activity(store : Store) : Nil
+      narrowing = act_narrowing
       # A cursor on the newest row FOLLOWS the head, as `prepend_activity` says: re-anchored by
       # id instead, a tab entry after events arrived put it N rows down, with the newest ones
       # scrolled off above it.
@@ -227,11 +231,11 @@ module Gori::Tui
         @act_anchor = nil
       end
       @act_follow_held = nil
-      page = store.events_recent(ACT_PAGE, source: @act_source,
-        levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      page = activity_page(store)
       # Finish both reads before replacing the last good page.
       @act_feed_empty = feed_empty?(store, page)
       @read_failure = nil
+      @act_seen = {page.through, narrowing}
       @act_rows = page.rows
       @act_next_before = page.next_before
       @act_scanned = page.window
@@ -239,6 +243,26 @@ module Gori::Tui
       @act_new_above = 0 # page one IS the head again
       @act_held_burst = 0
       resolve_activity_anchor
+    end
+
+    alias ActNarrowing = {String?, String?, String?, String?}
+
+    private def act_narrowing : ActNarrowing
+      {@act_source, @act_level, @act_actor, filter_query}
+    end
+
+    private def activity_page(store : Store, before : Int64? = nil, seen : Int64? = nil) : Store::EventPage
+      store.events_recent(ACT_PAGE, before, source: @act_source, seen: seen,
+        levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+    end
+
+    # The id a refresh may start above, or nil when it has to read the whole window again: the
+    # narrowing changed, or the row heading the list is gone (a clear, a retention sweep), which
+    # only the walk in `refresh_activity_head` can tell from a burst.
+    private def activity_seen(store : Store) : Int64?
+      return nil unless (known = @act_seen) && known[1] == act_narrowing
+      return nil if (head = @act_rows.first?) && store.event_row(head.id).nil?
+      known[0]
     end
 
     private def feed_empty?(store, page) : Bool
@@ -294,10 +318,10 @@ module Gori::Tui
     end
 
     private def refresh_rows(store : Store, hold : Bool) : Nil
-      page = store.events_recent(ACT_PAGE, source: @act_source,
-        levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      seen = activity_seen(store)
+      page = activity_page(store, seen: seen)
       if head = @act_rows.first?
-        refresh_activity_head(store, head.id, page, hold)
+        refresh_activity_head(store, head.id, page, hold, seen)
         return
       end
 
@@ -305,6 +329,7 @@ module Gori::Tui
       # the onboarding card is drawn off it, and a feed that has just received its first event
       # must stop claiming nothing has ever been recorded.
       @act_feed_empty = feed_empty?(store, page)
+      @act_seen = {page.through, act_narrowing}
       # Still nothing to show. The walk, if one is in progress, is what must survive: an
       # operator who pressed `↓` through ten empty windows under a sparse narrowing has told
       # this pane how far back to look, and page one — which is all that was just read — knows
@@ -347,11 +372,16 @@ module Gori::Tui
     # exactly the burst this pane exists to show. Bounded all the same, because keeping a scroll
     # position while an agent is mid-fuzz is not worth an unbounded scan on the render fiber.
     private def refresh_activity_head(store : Store, head_id : Int64,
-                                      page : Store::EventPage, hold : Bool) : Nil
+                                      page : Store::EventPage, hold : Bool, seen : Int64?) : Nil
       fresh = [] of Store::EventRow
+      through = page.through
       ACT_CATCHUP_PAGES.times do |i|
-        if idx = page.rows.index { |r| r.id == head_id }
+        idx = page.rows.index { |r| r.id == head_id }
+        # A page that read down to `seen` holds every arrival, and the head is the next match.
+        idx ||= page.rows.size if seen && (page.next_before || 0_i64) <= seen + 1
+        if idx
           fresh.concat(page.rows[0...idx])
+          @act_seen = {through, act_narrowing}
           return if fresh.empty? # nothing new above the head
           prepend_activity(fresh, hold)
           return
@@ -359,8 +389,7 @@ module Gori::Tui
         fresh.concat(page.rows)
         break if i == ACT_CATCHUP_PAGES - 1
         break unless before = page.next_before
-        page = store.events_recent(ACT_PAGE, before, source: @act_source,
-          levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+        page = activity_page(store, before, seen)
       end
       # The head is gone (a peer's ⇧X, a retention sweep) or sits further back than the walk
       # goes. Either way page one is the only honest starting point left.
@@ -450,8 +479,7 @@ module Gori::Tui
     # asked for" is not a stopping condition; `next_before` is.
     def activity_load_more(store : Store) : Bool
       return false unless before = @act_next_before
-      page = store.events_recent(ACT_PAGE, before, source: @act_source,
-        levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      page = activity_page(store, before)
       @read_failure = nil if @read_failure.try(&.older?)
       @act_rows.concat(page.rows)
       @act_next_before = page.next_before

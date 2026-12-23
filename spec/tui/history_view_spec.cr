@@ -2812,6 +2812,21 @@ describe Gori::Tui::HistoryView do
     end
   end
 
+  it "keeps one page on the live tail, and more for a cursor parked below it" do
+    with_store do |store|
+      view = HistoryView.new
+      view.reload(store)
+      insert = -> { view.on_event(Gori::Store::FlowEvent.new(add_flow(store, "GET", "/x", 200), :inserted), store) }
+      (HistoryView::PAGE + HistoryView::TRIM_SLACK + 1).times { insert.call }
+      view.rows.size.should eq(HistoryView::PAGE)
+      view.move(HistoryView::PAGE - 1)
+      parked = view.selected_id
+      (HistoryView::TRIM_SLACK + 1).times { insert.call }
+      view.selected_id.should eq(parked)
+      view.rows.size.should be > HistoryView::PAGE + HistoryView::TRIM_SLACK
+    end
+  end
+
   it "reload is page-capped and list rows never carry body BLOBs" do
     with_store do |store|
       1_200.times { |i| add_flow(store, "GET", "/p/#{i}", 200) }

@@ -13,6 +13,17 @@ private class CountingHistory < HistoryView
   end
 end
 
+# A store whose next `failures` row reads raise, as a pool that cannot open a connection does.
+private class RowFailingStore < Gori::Store
+  property failures = 0
+
+  def flow_row(id : Int64) : FlowRow?
+    return super if @failures == 0
+    @failures -= 1
+    raise "unable to open database file"
+  end
+end
+
 private def fr_flow(store : Gori::Store, path : String) : Int64
   store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "http", host: "fr.test", port: 80, method: "GET",
@@ -146,6 +157,104 @@ describe "HistoryView filtered refresh" do
       view.fetches.should eq(2)
       view.rows.size.should eq(HistoryView::PAGE)
       view.rows.map(&.id).should eq(fr_full(store, "status:500"))
+    end
+  end
+
+  # The Runner's poll sees this process's own commits too. Each one used to re-ask the whole
+  # question, the 3 s heartbeat of an idle capture included.
+  it "asks again on a poll only for what no flow event described" do
+    path = File.tempname("gori-history-poll", ".db")
+    store = Gori::Store.open(path)
+    begin
+      a = fr_flow(store, "/hit/1")
+      store.flush
+      view = fr_view(store, "path:/hit")
+      view.unannounced_change?(store).should be_true # nothing to compare with yet
+      view.unannounced_change?(store).should be_false
+
+      store.set_setting("heartbeat", "1")
+      b = fr_flow(store, "/hit/2")
+      fr_respond(store, b, 200)
+      store.flush # indexed, which only a `body:` filter can see
+      view.unannounced_change?(store).should be_false
+
+      store.delete_flow(a).should be_true
+      view.unannounced_change?(store).should be_true
+
+      peer = Gori::Store.open(path)
+      fr_flow(peer, "/hit/3")
+      peer.close
+      view.unannounced_change?(store).should be_true
+      view.unannounced_change?(store).should be_false
+    ensure
+      store.close
+      delete_db_files(path)
+    end
+  end
+
+  it "asks again as the index catches up under a filter that reads it" do
+    with_store do |store|
+      store.flush
+      view = fr_view(store, "body:needle")
+      view.unannounced_change?(store)
+      fr_flow(store, "/hit/1")
+      store.flush
+      view.unannounced_change?(store).should be_true
+      view.unannounced_change?(store).should be_false
+    end
+  end
+
+  it "keeps asking after a search that failed" do
+    with_store do |store|
+      store.flush
+      view = fr_view(store, "path:/hit")
+      view.unannounced_change?(store)
+      view.apply_search(HistoryView::SearchResult.new([] of Gori::Store::FlowRow, nil, false, nil, "failed"))
+      view.unannounced_change?(store).should be_true
+      view.unannounced_change?(store).should be_true
+      view.reload(store)
+      view.unannounced_change?(store).should be_false
+    end
+  end
+
+  it "stops calling the project empty once its first flow is one the filter hides" do
+    with_store do |store|
+      view = fr_view(store, "path:/hit")
+      view.@no_flows.should be_true
+      fr_flush(view, store, [{fr_flow(store, "/miss"), :inserted}])
+      view.fetches.should eq(1)
+      view.@no_flows.should be_false
+    end
+  end
+
+  # The event is gone once it is read, and the poll no longer re-reads the page for nothing.
+  it "reloads the unfiltered list when the row an event names cannot be read" do
+    path = File.tempname("gori-history-row", ".db")
+    store = Gori::Store.open(path)
+    failing = RowFailingStore.new(DB.open("sqlite3:#{path}?journal_mode=wal&busy_timeout=5000"), nil)
+    begin
+      a = fr_flow(store, "/a")
+      view = HistoryView.new
+      view.reload(failing)
+
+      b = fr_flow(store, "/b")
+      failing.failures = 1
+      view.on_event(Gori::Store::FlowEvent.new(b, :inserted), failing)
+      view.rows.map(&.id).should eq([a])
+      sleep HistoryView::FILTER_FLUSH_INTERVAL
+      view.flush_filter(failing).should be_true
+      view.rows.map(&.id).should eq([b, a])
+
+      fr_respond(store, b, 200)
+      failing.failures = 1
+      view.on_event(Gori::Store::FlowEvent.new(b, :updated), failing)
+      sleep HistoryView::FILTER_FLUSH_INTERVAL
+      view.flush_filter(failing).should be_true
+      view.rows.first.status.should eq(200)
+    ensure
+      failing.close
+      store.close
+      delete_db_files(path)
     end
   end
 end
