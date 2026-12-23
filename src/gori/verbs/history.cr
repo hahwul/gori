@@ -1318,6 +1318,7 @@ module Gori
       register_evidence(r)
       register_probe(r)
       register_fuzz(r)
+      register_steps(r)
       register_miner(r)
       register_cache_checks(r)
       register_sequencer(r)

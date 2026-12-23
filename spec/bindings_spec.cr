@@ -48,6 +48,27 @@ private def subject(host : String = "acme.test", target : String = "/login",
 end
 
 describe Gori::Bindings do
+  # A Steps run reads and rebinds a table of its own.
+  it "forks into a table whose values and active slot are its own" do
+    with_store do |store|
+      slots = Gori::SessionSlots.load(store)
+      slots.add(Gori::SessionSlot.new("bob", [{"Cookie", "a=1"}]))
+      b = Gori::Bindings.load(store, slots)
+      b.add("SESSION", "", Gori::ExtractKind::JsonPath, "$.token").should be_nil
+      b.observe(response_result("HTTP/1.1 200 OK\r\n\r\n", %({"token":"one"})), subject)
+      copy = b.fork
+      copy.values["SESSION"].should eq("one")
+      copy.slots.not_nil!.activate("bob").should be_true
+      copy.observe(response_result("HTTP/1.1 200 OK\r\n\r\n", %({"token":"two"})), subject)
+      {copy.values["SESSION"], b.values["SESSION"]}.should eq({"two", "one"})
+      {copy.active_slot_name, b.active_slot_name}.should eq({"bob", nil})
+      copy.forget("SESSION")
+      copy.values.has_key?("SESSION").should be_false
+      copy.declared.should contain("SESSION")
+      b.values["SESSION"].should eq("one")
+    end
+  end
+
   describe "extract rules" do
     it "persists a rule and declares its name" do
       with_store do |store|

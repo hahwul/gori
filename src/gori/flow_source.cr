@@ -55,6 +55,10 @@ module Gori
       # `refresh` row re-authenticates a SLOT, a `macro` row belongs to one RUN and is sent as
       # the slot that is active for it, overlay included. `source_ref` carries `macro step N`.
       Macro
+      # A Steps run (DESIGN.md §7, 2026-12-23) sending a multi-request flow in order, then again
+      # with one thing changed. `active?`, unlike `Macro`: the changed flow is the test.
+      # `source_ref` carries `scenario NAME · VARIANT · step N`.
+      Steps
       # Read out of a file someone else captured (HAR, Burp, `--urls`, an OpenAPI document).
       # Deliberately NOT `sent_by_gori?`: gori never put these on a wire, and calling them its
       # own traffic would answer "is this evidence about the target?" the wrong way.
@@ -84,6 +88,7 @@ module Gori
         in Retest    then "RTEST"
         in Refresh   then "RFRSH"
         in Macro     then "MACRO"
+        in Steps     then "STEPS"
         in Import    then "IMPRT"
         end
       end
@@ -96,7 +101,7 @@ module Gori
       def sent_by_gori? : Bool
         case self
         in Proxy, Import then false
-        in Repeater, Fuzzer, Miner, Sequencer, Discover, Authorize, Probe, Retest, Refresh, Macro
+        in Repeater, Fuzzer, Miner, Sequencer, Discover, Authorize, Probe, Retest, Refresh, Macro, Steps
           true
         end
       end
@@ -110,8 +115,8 @@ module Gori
       # refreshed against it.
       def active? : Bool
         case self
-        in Repeater, Fuzzer, Miner, Sequencer, Authorize, Probe, Retest then true
-        in Proxy, Import, Discover, Refresh, Macro                      then false
+        in Repeater, Fuzzer, Miner, Sequencer, Authorize, Probe, Retest, Steps then true
+        in Proxy, Import, Discover, Refresh, Macro                             then false
         end
       end
 
@@ -156,7 +161,7 @@ module Gori
       def self_scanned? : Bool
         case self
         in Repeater, Fuzzer then true
-        in Proxy, Miner, Sequencer, Discover, Authorize, Probe, Retest, Refresh, Macro, Import
+        in Proxy, Miner, Sequencer, Discover, Authorize, Probe, Retest, Refresh, Macro, Steps, Import
           false
         end
       end

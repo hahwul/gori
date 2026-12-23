@@ -102,6 +102,7 @@ gori run <subcommand> [verb] [options]
 | `links` · `add` · `delete` | Evidence pointers from an issue or note to a flow, Repeater session, or job |
 | `evidence` | Freeze, list, show, link, unlink, or delete frozen request+response copies |
 | `retest` · `add` · `update` · `remove` · `move` · `clear` · `run` · `runs` · `show` · `forget` | An issue's retest steps: list, add, edit, reorder and remove them, run the retest (exit `1` unless it passes), and list its run history |
+| `steps` · `create` · `show` · `update` · `vary` · `run` · `runs` · `issue` · `delete` | Multi-request flows: build one, add variants of it, run them, and file what changed |
 | `redact` | Manage safe-export redaction profiles (`profiles`, `use`, `default`, `set`, `rm`) |
 | `rewriter` · `add` · `update` · `rm` · `enable` · `disable` · `preview` | Manage Match & Replace rules |
 | `rewriter preset list` · `add` | List the response-modification presets, and install one as ordinary Match & Replace rules |
@@ -1582,6 +1583,47 @@ A step sends whatever its Repeater tab holds when the run happens, so a retest t
 A `setup` step that fails halts the measurement steps, but cleanup still runs. Once gori refuses a send (scope, Sandbox, an exclude rule), the rest of the run is skipped, cleanup included, unless `--allow-cleanup` is given. Every skipped step still gets a row saying why, so a partial run cannot read as a pass. A `body:` assertion is `inconclusive`, not a pass, when there is no baseline behind it, or when the last `baseline` step missed its own expected result.
 
 The verdict is `pass` only when every step ran and every assertion was decided. `blocked` outranks `fail`, since a run gori refused to finish reflects the scope configuration, not the target. `run` exits `0` on `pass` and `1` otherwise. The newest 20 runs per Issue are kept.
+
+### run steps
+
+A flow of several requests, and the same flow with one step skipped, repeated, moved or sent as another user. It is the headless twin of the [Steps tab](/guide/steps/).
+
+```bash
+gori run steps create checkout --repeaters=3,4,5,6,7   # or --flows=11,14,15,17,20
+gori run steps show 1                                  # steps, variants, and what the last run found
+gori run steps vary 1 --skip-each                      # one variant per step that leaves it out
+gori run steps vary 1 --repeat=3:3 --name="coupon ×3"
+gori run steps vary 1 --as=5:bob
+gori run steps run 1                                   # says what it would send, and stops
+gori run steps run 1 --yes
+gori run steps issue 1 --variant=2 --step=5 --severity=high
+gori run steps update 1 --move=4:2                     # step 4 goes to position 2
+gori run steps delete 1                                # its Repeater sessions and History flows stay
+```
+
+| Option | Description |
+| -------- | ------------- |
+| `--repeaters=IDS` · `--flows=IDS` | `create`: the steps, in order. A flow becomes a new Repeater session |
+| `--skip=STEP` · `--repeat=STEP:TIMES` · `--move=STEP:POSITION` · `--as=STEP:SLOT` | `vary`: what the variant changes. Give several to change several things at once |
+| `--skip-each` | `vary`: one variant per step, each leaving that step out |
+| `--name=NAME` | `vary`: the variant's name. `update`: the scenario's |
+| `--delete=ID` | `vary`: delete a variant. `runs`: delete one run's results |
+| `--add=IDS` · `--remove=STEP` · `--move=STEP:POSITION` | `update`: append Repeater sessions, remove a step, move a step |
+| `-y`, `--yes` | `run`: send it. Without it, `run` says how many requests it would send and exits `1` |
+| `--variants=IDS` | `run`: only these variants. The normal flow always goes |
+| `--keep-going` | `run`: send the variants even when the normal flow gets a 4xx or 5xx |
+| `--slot=NAME` | `run`: send the flow as this session slot. A variant's own slot still wins for its step |
+| `--allow-unscoped` | `run`: send outside the project scope. Sandbox and explicit excludes still apply |
+| `-k`, `--insecure-upstream` | `run`: do not verify the upstream TLS certificate |
+| `--timeout=SEC` | `run`: per-step connect + idle timeout |
+| `--run=N` | `show`: one run instead of the newest |
+| `--variant=V` · `--step=N` | `issue`: the variant and step whose answer to file. The issue has no retest when one could not send the same requests |
+| `--expect=EXPR` | `issue`: what a fixed server answers there, in the form `retest add --assert` takes |
+| `--title=TEXT` · `--severity=LEVEL` | `issue`: its title and severity (default `info`) |
+| `--include-sensitive` | `show`, `run`: print changed values as recorded, even when a redaction profile is on by default |
+| `--format=FMT` | `text` (default) or `json` |
+
+`run` sends the normal flow twice, then each variant, one request at a time. What differs between the two normal runs is left out of every comparison. A difference is a lead and not a failure, so `run` exits `0` when everything it planned was sent and compared, and `1` when something was not. Each send is recorded in History as `src:steps`. The newest 20 runs of a scenario are kept.
 
 ### run rewriter
 

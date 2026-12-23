@@ -60,6 +60,7 @@ describe "one key, one meaning" do
      Gori::Verb::Scope::Discover        => "discover.open-flow",
      Gori::Verb::Scope::Sitemap         => "sitemap.open-flow",
      Gori::Verb::Scope::ProjectActivity => "activity.open",
+     Gori::Verb::Scope::Steps           => "steps.open",
     }.each do |scope, id|
       keymap.lookup(Gori::Verb::Chord.new("o"), scope).should eq(id), scope.to_s
     end
@@ -70,10 +71,12 @@ describe "one key, one meaning" do
       Gori::Verbs.registry[id].chords.map(&.key).should contain("enter"), id
     end
     Gori::Verbs.registry["sitemap.open-flow"].chords.map(&.key).should_not contain("enter")
+    # The Steps grid is the same: `↵` enters what the cell changed, `o` opens the cell's own flow.
+    Gori::Verbs.registry["steps.open"].chords.map(&.key).should_not contain("enter")
     # Every other scope: `o` is unbound.
     Gori::Verb::Scope.each do |scope|
       next if {Gori::Verb::Scope::Body, Gori::Verb::Scope::Discover, Gori::Verb::Scope::Sitemap,
-               Gori::Verb::Scope::ProjectActivity}.includes?(scope)
+               Gori::Verb::Scope::ProjectActivity, Gori::Verb::Scope::Steps}.includes?(scope)
       keymap.lookup(Gori::Verb::Chord.new("o"), scope).should be_nil, scope.to_s
     end
   end

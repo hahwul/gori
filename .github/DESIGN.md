@@ -7535,3 +7535,37 @@ With no match or filter rule every response passes, so `matched` equals `sent`. 
 Fuzzer already says `no match rule` there, but a reopened run called every row a hit.
 `fuzz_runs.match_rules` (V60) records it. Older rows stay NULL and keep reading as hits:
 a rule every response met leaves the same counters, so nothing can be filled in.
+
+### 2026-12-23 — Steps reports what changed, and says nothing about whether it is a flaw
+
+Some flaws need the whole flow: pay left out, a coupon sent three times, another
+user confirming the order. Nothing in gori sent a flow and then the same flow with
+one thing changed. A retest replays a finding that is already known, a macro runs
+before each candidate of a sweep, and marked sub-tabs go out together (the entry
+above). Steps is a tab of its own (`Gori::Steps`), and the group send stays as it is.
+
+The normal flow goes out twice. What differs between those two runs (an order
+number, a clock) is left out of every comparison and listed, so a `≠` is about the
+variant. What was learnt about a value holds for that value alone, its JSON path or its
+line: an order total must not pass for another order number. It is still a lead: the same
+mark is a flaw in one flow and a correct error in another, and only the operator knows
+what the target promised (P4). So there is no pass or fail, `gori run steps run` exits 0
+whatever differed, and an Issue is filed by hand from one cell, with a retest that carries
+the expectation. A cell equal to the normal run can be filed as well, since "the same
+answer without paying" is the usual form of the flaw. Where a retest would send something
+else (a step as another slot, a flow without the session it logs in to), the Issue says so
+and has none.
+
+Each pass starts from the bindings the run began with, less the names the flow sets
+before it first uses them. Without that, the variant that skips the login would go out
+with the project's live session and look like a bypass. A name the flow only renews, such
+as a sliding session cookie, starts from its old value in every pass, and a variant that
+goes on with it says so. The run writes to a table of its own, so the project's live
+bindings are the same after it.
+
+A step points at a Repeater session and sends what it holds at run time, as a retest
+step does. The variants are not sent when the normal flow is refused with a 4xx or
+5xx, since a login refused five times over is also how an account gets locked.
+
+Left out: steps sent at the same instant (the race does that), dropping a parameter
+from a step, and suggesting the extract rules a flow needs.

@@ -21,11 +21,13 @@ module Gori
       private def approval_request(name : String, h : Hash(String, JSON::Any)) : String?
         return nil unless TOOL_PERMISSIONS[name]? == "send"
         seeds = approval_seeds(name, h)
-        lines = seeds.first(APPROVAL_SEEDS_SHOWN).map { |s| "Request: #{s}" }
+        lines = [] of String?
+        lines.concat seeds.first(APPROVAL_SEEDS_SHOWN).map { |s| "Request: #{s}" }
         lines << "… and #{seeds.size - APPROVAL_SEEDS_SHOWN} more" if seeds.size > APPROVAL_SEEDS_SHOWN
+        lines << approval_steps_run(h) if name == "run_steps"
         changes = approval_changes(h)
         lines << "This call sets: #{changes.join(" · ")}" unless changes.empty?
-        lines.empty? ? nil : lines.join('\n')
+        lines.compact.join('\n').presence
       rescue Gori::Error
         nil
       end
@@ -46,6 +48,15 @@ module Gori
         seeds.concat(steps.map { |id| approval_line({} of String => JSON::Any, repeater_line(id), "#{what}, repeater ##{id}") })
       end
 
+      # How often `run_steps` sends the requests above, and what it does to them.
+      private def approval_steps_run(h) : String?
+        scenario = int(h, "id").try { |id| store.get_steps_scenario(id) } || return
+        only = describes?(h, "variant_ids") ? id_list_arg(h, "variant_ids") : nil
+        plan = Steps::Plan.build(store, scenario, steps_slots, only)
+        names = plan.runnable.map(&.label)
+        "#{plan.confirm_note}#{names.empty? ? nil : " Variants: #{approval_names(names)}"}"
+      end
+
       private def approval_named_repeaters(h) : Array(Int64)
         id_list_arg(h, "repeater_id") + id_list_arg(h, "repeater_ids")
       end
@@ -56,6 +67,9 @@ module Gori
         when "run_retest"
           steps = int(h, "issue_id").try { |id| store.retest_steps(id) } || [] of Store::RetestStep
           {steps.select(&.ref_kind.repeater?).map(&.ref_id), "retest step"}
+        when "run_steps"
+          steps = int(h, "id").try { |id| store.steps_items(id) } || [] of Store::StepsItem
+          {steps.map(&.repeater_id), "step"}
         when "refresh_session_slot"
           {str(h, "name").try { |slot| fresh_slots.find(slot) }.try(&.refresh) || [] of Int64, "refresh step"}
         else
@@ -176,7 +190,9 @@ module Gori
         return "" if unbound?
         ids = approval_named_repeaters(h) + approval_step_repeaters(name, h)[0]
         return "" if ids.empty?
+        variants = name == "run_steps" ? int(h, "id").try { |id| store.steps_variants(id) } : nil
         Digest::SHA256.hexdigest do |d|
+          variants.try(&.each { |v| d.update({v.id, v.name, v.edits.to_json}.inspect) })
           ids.each do |id|
             next unless r = store.get_repeater(id)
             d.update({id, r.target, r.request.size, r.http2?, r.http3?, r.sni, r.tls_preset, r.auto_content_length?,

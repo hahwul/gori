@@ -1109,7 +1109,7 @@ module Gori
     # The tables whose `flow_id` column `detach_flow_refs` nulls.
     private FLOW_REF_TABLES = {"issues", "repeaters", "fuzz_sessions", "miner_sessions", "sequencer_sessions",
                                "issue_retest_run_steps", "events", "intercept_held", "probe_oast_probes",
-                               "probe_planted_tokens"}
+                               "probe_planted_tokens", "steps_cells"}
 
     # Distinct host values for History QL Tab-complete (`host:`). Prefix-filtered
     # (case-insensitive), hard-capped so a huge capture history never materialises

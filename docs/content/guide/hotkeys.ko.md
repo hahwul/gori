@@ -127,7 +127,7 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 - **복사할 수 있는 목록에서는 `y`를 사용합니다.** Intercept 큐, Evidence 보관함, Activity 피드, OAST 콜백 상세 화면에서도 같은 키를 씁니다. 한 화면에서 서로 다른 두 복사 명령을 지원하면 하나에만 단축키를 지정하고 다른 하나는 Space 메뉴에 둡니다.
 - **`/`는 지금 보고 있는 목록을 거릅니다.** 스크롤이 필요한 목록은 모두 이 키에 응답하며, 세 규칙 목록(Colormarker, Match & Replace, 세 섹션에 걸친 내장 규칙 약 40개가 있는 Probe **RULES** 서브탭)도 포함됩니다. 이 바는 **렌즈**입니다. 행을 숨길 뿐 비활성화하지 않으며, `Esc`로 지웁니다. 순서에 따라 이기는 규칙이 정해지는 두 목록에서는 질의가 걸린 동안 이동이 거절됩니다. 걸러진 목록은 규칙 엔진이 들고 있는 순서를 보여주지 않기 때문입니다.
 - **`f`는 계층이 둘이고 예외가 하나입니다.** 증거 맥락(Issue의 RELATED 카드, 증거 뷰어)에서는 **freeze**이고, 서브탭 스트립에서는 **find**입니다. 계층이 다르므로 충돌할 수 없습니다. History의 follow와 Comparer의 변경 없는 줄 접기는 세션에 드물게 뒤집는 토글이므로 `Space` 메뉴 항목(L3)입니다. 예외는 **Intercept 큐**입니다. 거기서 `f`는 잡아둔 요청을 전달하고 `⇧F`는 전부 전달합니다. 그 탭 고유의 루프 키이고 `f`/`⇧F` 짝이 일관되므로 그대로 둡니다. History → Repeater의 `Ctrl-R`과 같습니다.
-- **`x`는 줄을 선택하고, `t`는 행의 플래그를 뒤집습니다.** `x`는 열다섯 개 스코프에서 "이 줄 선택"입니다. 네 규칙 목록(Colormarker·Match & Replace·Probe **RULES** 목록·OAST providers)은 `t`로 규칙을 켜고 끕니다. `t`는 History·Issues·Sitemap·Intercept 큐에서 <strong>표시(mark)</strong>를 뜻하고, 규칙 목록에는 표시가 없으므로 충돌하지 않습니다. Rewriter의 토글도 평범한 재지정 가능 코드입니다.
+- **`x`는 줄을 선택하고, `t`는 행의 플래그를 뒤집습니다.** `x`는 열여섯 개 스코프에서 "이 줄 선택"입니다. 네 규칙 목록(Colormarker·Match & Replace·Probe **RULES** 목록·OAST providers)은 `t`로 규칙을 켜고 끕니다. `t`는 History·Issues·Sitemap·Intercept 큐에서 <strong>표시(mark)</strong>를 뜻하고, 규칙 목록에는 표시가 없으므로 충돌하지 않습니다. Rewriter의 토글도 평범한 재지정 가능 코드입니다.
 - **`s`는 출처로 가거나, scope 렌즈를 뒤집습니다.** 의미는 이 둘뿐입니다. `s`는 행이 속한 탭을 엽니다(Evidence 보관함, Issue의 RELATED 카드, Probe 목록과 상세. DOM 탭에서는 값을 쓴 스크립트). 그 밖의 모든 곳에서는 전역 scope 렌즈입니다. Comparer와 Diff의 A ⇄ B 교체는 `w`이고, Colormarker와 Match & Replace 규칙 목록의 global ⇄ project는 `Space` 메뉴 항목이라 렌즈를 가리지 않습니다. 가리는 곳이 한 군데 남아 있습니다. **Activity** 피드의 `s`는 source 칩을 순환합니다. 그 패널의 `/` 바는 자유 텍스트 질의라 `source:` / `level:` / `actor:`를 파싱하지 않으므로, 세 칩을 그 안으로 합칠 수 없기 때문입니다.
 - Space 메뉴는 INS에서 동작하지 않습니다. 텍스트 에디터가 키를 먼저 받으므로 그곳에서 `Space`는 그냥 문자입니다. 타이핑 중에도 쓸 수 있어야 하는 동작에는 니모닉만이 아니라 Ctrl 코드가 필요합니다. 그래서 `Ctrl-Y`를 Copy에 넘겨준 Repeater/Fuzzer의 디코더 체인 편집기는 `Ctrl-Q`에 있습니다.
 - **History → Repeater**와 **Repeater 전송**은 <strong>`Ctrl-R`</strong>로 유지됩니다(손에 익은 키 그대로). History→Repeater를 맨 글자 `r`로 옮기지 마세요.
@@ -329,7 +329,7 @@ Activity를 엽니다. 기록이 삭제된 뒤에도 `v`나 `Space`로 알림 �
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
 
-**서브탭 스트립**이 있는 탭은 아홉 개입니다. Repeater, Fuzzer, Miner, Sequencer, Decoder, JWT,
+**서브탭 스트립**이 있는 탭은 열 개입니다. Repeater, Fuzzer, Steps, Miner, Sequencer, Decoder, JWT,
 Cookie, Comparer, Notes입니다.
 
 스트립의 액션은 별도의 `SUB-TABS` 버킷을 이루고, 스트립이 있는 탭이라면 모든 레벨의
@@ -343,7 +343,7 @@ Cookie, Comparer, Notes입니다.
 패널에서 `T` `n`입니다. **Paste cURL**(`U`, Repeater)은 패널에서도 별도 행으로 남으며,
 `Ctrl-N` / `Ctrl-W`는 어디서나 동작합니다.
 
-### 아홉 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
+### 모든 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
 
 필터에 맞는 서브탭이 없으면 편집기 자리에 빈 결과 안내가 나타납니다. 편집 내용과 마크는
 그대로 유지되며, 검색 결과가 다시 나타날 때까지 숨은 탭을 조작할 수 없습니다.
@@ -365,7 +365,7 @@ Cookie, Comparer, Notes입니다.
 | `N` | 서브탭 마크 해제 | 스트립에서 `Esc` |
 | `g` | 서브탭 태그 (Repeater) | |
 
-`Ctrl-N`과 `Ctrl-W`는 해당 행 옆에 표시되며, 아홉 탭 어느 패널에서도 동작합니다. Miner와 Sequencer는 실행으로 세션을 만들므로 `n`이
+`Ctrl-N`과 `Ctrl-W`는 해당 행 옆에 표시되며, 이 탭들의 어느 패널에서도 동작합니다. Miner와 Sequencer는 실행으로 세션을 만들므로 `n`이
 없습니다.
 
 패널에서는 `T` `T`가 서브탭 전부를 마크하므로(예전에는 `T` 하나였습니다), 예전 습관대로 눌러도 맞는 카드가 열립니다.
@@ -425,6 +425,7 @@ Notes의 `$EDITOR`(`o`)입니다.
 | `s` | Sequencer |
 | `a` | Authorize |
 | `D` | Discover |
+| `S` | Steps |
 | `b` | 브라우저 (Open response in browser) |
 
 History, Sitemap, Repeater 탭, Fuzzer 결과 어디서든 `Space` `>` `c`가 Comparer로 보냅니다.
@@ -556,7 +557,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 │ x Select line   ⇧V │
 ```
 
-카드에 둘 다 나옵니다. 아홉 개 `SUB-TABS` 글자(`n` `w` `d` `e` `t` `f` `/` `T` `N`, 패널에서는 **Sub-tabs…** 안)도 어떤 키셋을 고르든 아홉 스트립 전부에서 같은 뜻입니다. 메뉴는 모달이고 키셋은 키맵에만 쓰므로 둘은 충돌할 수 없습니다.
+카드에 둘 다 나옵니다. 아홉 개 `SUB-TABS` 글자(`n` `w` `d` `e` `t` `f` `/` `T` `N`, 패널에서는 **Sub-tabs…** 안)도 어떤 키셋을 고르든 모든 스트립에서 같은 뜻입니다. 메뉴는 모달이고 키셋은 키맵에만 쓰므로 둘은 충돌할 수 없습니다.
 
 `/`도 마찬가지로 `SUB-TABS` 글자이면서 `vim-ish`의 찾기 키입니다. 메뉴 글자는 카드가 떠 있는 동안 스트립에 작용하고, 키 조합은 지금 있는 텍스트 패널을 검색합니다. 겹치는 패널 키 하나는 Repeater의 읽기 전용 응답에서 쓰는 `u`입니다. 표시 전용 JSON 유니코드 디코딩을 켜고 끕니다. 요청 편집기는 여전히 Editor 스코프에 있어 `u`가 실행 취소입니다. `validate_chords!`는 부팅 시 같은 스코프 안의 충돌을 검사하며, 이 교차 스코프 예외는 `spec/verb/keyset_spec.cr`에 고정했습니다.
 

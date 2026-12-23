@@ -30,6 +30,7 @@ require "./repeater_send_card"
 require "./timing_report_overlay"
 require "./controllers/repeater_controller"
 require "./controllers/fuzzer_controller"
+require "./controllers/steps_controller"
 require "./controllers/miner_controller"
 require "./controllers/oast_controller"
 require "./controllers/dom_controller"
@@ -188,6 +189,7 @@ require "./runner/search"
 require "./runner/sequencer"
 require "./runner/session_slots"
 require "./runner/sitemap"
+require "./runner/steps"
 require "./runner/subtabs"
 require "./runner/views"
 require "./runner/columns"
@@ -275,7 +277,7 @@ module Gori::Tui
       # The target is held by VIEW identity (not a positional index): the cross-session
       # reconcile can reorder/remove repeater tabs while the prompt is open, so the
       # controller's apply_rename re-finds the tab by its view — never a shifted neighbour.
-      @rename_view = nil.as(RepeaterView | FuzzerView | DecoderView | JwtView | CookieView | MinerView | SequencerView | ComparerView?)
+      @rename_view = nil.as(RepeaterView | FuzzerView | DecoderView | JwtView | CookieView | MinerView | SequencerView | ComparerView | StepsView?)
       # The Repeater sub-tab TAG editor (issue #121) — a bottom prompt mirroring rename,
       # space-separated tags. Held by VIEW identity for the same reconcile-race reason.
       @tag_edit_open = false
@@ -437,6 +439,7 @@ module Gori::Tui
         ActivityController.new(self),
         RepeaterController.new(self),
         FuzzerController.new(self),
+        StepsController.new(self),
         MinerController.new(self),
         OastController.new(self),
         DomController.new(self),
@@ -456,7 +459,7 @@ module Gori::Tui
     # actions, the shell's ExecContext delegates) is downcast here, ONCE per tab, so
     # call sites stay cast-free. The key is always present after initialize, so `.as`
     # never raises in practice (a missing key would be a registry-wiring bug).
-    {% for tab in %w(help target intercept notes history issues evidence probe dom project activity repeater fuzzer miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
+    {% for tab in %w(help target intercept notes history issues evidence probe dom project activity repeater fuzzer steps miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
       private def {{ tab.id }}_controller : {{ tab.camelcase.id }}Controller
         @tabs[:{{ tab.id }}].as({{ tab.camelcase.id }}Controller)
       end
@@ -704,6 +707,7 @@ module Gori::Tui
             end
             fed = false
             fed = true if fuzzer_controller.drain_events
+            fed = true if steps_controller.drain_events
             fed = true if miner_controller.drain_events
             fed = true if oast_controller.drain_events
             fed = true if sequencer_controller.drain_events
@@ -4115,6 +4119,7 @@ module Gori::Tui
       stop_android
       discover_controller.stop_all
       fuzzer_controller.stop_all
+      steps_controller.stop_all
       miner_controller.stop_all
       sequencer_controller.stop_all
       repeater_controller.stop_all
@@ -5199,7 +5204,7 @@ module Gori::Tui
     private def renameable_subtabs? : Bool
       @active_tab == :repeater || @active_tab == :fuzzer || @active_tab == :decoder ||
         @active_tab == :jwt || @active_tab == :cookie || @active_tab == :miner ||
-        @active_tab == :sequencer || @active_tab == :comparer
+        @active_tab == :sequencer || @active_tab == :comparer || @active_tab == :steps
     end
 
     # Open the rename prompt for sub-tab `idx` on the active tab, seeding its current
@@ -5216,6 +5221,7 @@ module Gori::Tui
              when :miner     then miner_controller.view_at(idx)
              when :sequencer then sequencer_controller.view_at(idx)
              when :comparer  then comparer_controller.view_at(idx)
+             when :steps     then steps_controller.view_at(idx)
              end
       return unless view
       @rename_view = view
@@ -5245,12 +5251,13 @@ module Gori::Tui
       when MinerView     then miner_controller.apply_rename(v, name)
       when SequencerView then sequencer_controller.apply_rename(v, name)
       when ComparerView  then comparer_controller.apply_rename(v, name)
+      when StepsView     then steps_controller.apply_rename(v, name)
       end
     end
 
     private def render_rename_prompt(screen : Screen, rect : Rect) : Nil
       render_status_prompt(screen, rect, "rename tab: ", "Save",
-        @rename_buffer, @rename_cx, @rename_preedit, note: "empty: auto")
+        @rename_buffer, @rename_cx, @rename_preedit, note: @rename_view.is_a?(StepsView) ? nil : "empty: auto")
     end
 
     # --- Repeater sub-tab TAG editor (issue #121) ---------------------------------
@@ -7090,6 +7097,7 @@ module Gori::Tui
       when :intercept then intercept_controller.intercept_preview_copy
       when :oast      then oast_controller.oast_detail_copy
       when :dom       then dom_controller.dom_copy
+      when :steps     then steps_controller.steps_copy
       when :probe     then probe_controller.probe_copy
       when :sequencer then sequencer_controller.sequencer_copy
       when :miner     then miner_controller.miner_copy

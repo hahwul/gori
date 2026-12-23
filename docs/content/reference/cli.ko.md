@@ -102,6 +102,7 @@ gori run <subcommand> [verb] [options]
 | `links` · `add` · `delete` | 이슈나 노트에서 플로우, Repeater 세션, 잡으로 이어지는 증거 포인터 |
 | `evidence` | 고정한 요청+응답 사본을 만들고, 나열·조회·연결·연결 해제·삭제 |
 | `retest` · `add` · `update` · `remove` · `move` · `clear` · `run` · `runs` · `show` · `forget` | 이슈의 재테스트 단계: 나열·추가·수정·재정렬·제거, 재테스트 실행(통과하지 않으면 종료 코드 `1`), 실행 이력 나열 |
+| `steps` · `create` · `show` · `update` · `vary` · `run` · `runs` · `issue` · `delete` | 여러 요청으로 된 흐름: 만들기, 변형 추가, 실행, 달라진 것을 이슈로 등록 |
 | `redact` | 안전한 내보내기용 리댁션 프로필 관리(`profiles`, `use`, `default`, `set`, `rm`) |
 | `rewriter` · `add` · `update` · `rm` · `enable` · `disable` · `preview` | Match & Replace 규칙 관리 |
 | `rewriter preset list` · `add` | 응답 수정 프리셋 목록, 그리고 하나를 평범한 Match & Replace 규칙으로 설치 |
@@ -1560,6 +1561,47 @@ JSON 경로는 `sequence --jsonpath`와 같은 문법으로, 점 표기(`data.it
 `setup` 단계가 실패하면 측정 단계는 중단되지만 cleanup은 실행됩니다. gori가 전송을 거부하면(스코프, Sandbox, exclude 규칙) 그 뒤는 모두 건너뛰며, cleanup도 `--allow-cleanup` 없이는 보내지 않습니다. 건너뛴 단계도 이유가 적힌 행을 남기므로 부분 실행이 통과로 보이지 않습니다. `body:` 단언은 기준이 없을 때나 직전 `baseline` 단계가 기대 결과를 맞추지 못했을 때 통과가 아니라 `inconclusive`입니다.
 
 판정이 `pass`가 되려면 모든 단계가 실행되고 모든 단언이 결정되어야 합니다. gori가 끝내기를 거부한 실행은 대상이 아니라 스코프 설정의 문제이므로 `blocked`는 `fail`보다 우선합니다. `run`은 `pass`에서 `0`, 그 외에는 `1`로 종료합니다. Issue당 최근 20개 실행이 보존됩니다.
+
+### run steps {#run-steps}
+
+여러 요청으로 된 흐름과, 그 흐름에서 한 단계를 빼거나 반복하거나 옮기거나 다른 사용자로 보낸 변형입니다. [Steps 탭](/ko/guide/steps/)을 헤드리스로 쓰는 명령입니다.
+
+```bash
+gori run steps create checkout --repeaters=3,4,5,6,7   # 또는 --flows=11,14,15,17,20
+gori run steps show 1                                  # 단계, 변형, 마지막 실행에서 찾은 것
+gori run steps vary 1 --skip-each                      # 단계마다 하나씩 빼는 변형
+gori run steps vary 1 --repeat=3:3 --name="coupon ×3"
+gori run steps vary 1 --as=5:bob
+gori run steps run 1                                   # 무엇을 보낼지 알려 주고 멈춥니다
+gori run steps run 1 --yes
+gori run steps issue 1 --variant=2 --step=5 --severity=high
+gori run steps update 1 --move=4:2                     # 4번 단계를 2번 자리로
+gori run steps delete 1                                # Repeater 세션과 History 플로우는 남습니다
+```
+
+| Option | Description |
+|--------|-------------|
+| `--repeaters=IDS` · `--flows=IDS` | `create`: 순서대로 적은 단계. 플로우는 새 Repeater 세션이 됩니다 |
+| `--skip=STEP` · `--repeat=STEP:TIMES` · `--move=STEP:POSITION` · `--as=STEP:SLOT` | `vary`: 변형이 바꾸는 것. 여러 개를 주면 한꺼번에 바꿉니다 |
+| `--skip-each` | `vary`: 단계마다 그 단계를 뺀 변형을 하나씩 추가 |
+| `--name=NAME` | `vary`: 변형의 이름. `update`: 시나리오의 이름 |
+| `--delete=ID` | `vary`: 변형 삭제. `runs`: 실행 하나의 결과 삭제 |
+| `--add=IDS` · `--remove=STEP` · `--move=STEP:POSITION` | `update`: Repeater 세션을 뒤에 추가, 단계 제거, 단계 이동 |
+| `-y`, `--yes` | `run`: 전송. 없으면 보낼 요청 수를 알려 주고 종료 코드 `1`로 끝납니다 |
+| `--variants=IDS` | `run`: 이 변형만 실행. 원래 흐름은 항상 보냅니다 |
+| `--keep-going` | `run`: 원래 흐름이 4xx나 5xx를 받아도 변형을 보냅니다 |
+| `--slot=NAME` | `run`: 이 세션 슬롯으로 흐름을 보냅니다. 변형이 정한 슬롯은 해당 단계에서 그대로 우선합니다 |
+| `--allow-unscoped` | `run`: 프로젝트 스코프 밖으로도 전송. Sandbox와 명시적 exclude는 그대로 적용됩니다 |
+| `-k`, `--insecure-upstream` | `run`: 업스트림 TLS 인증서를 검증하지 않습니다 |
+| `--timeout=SEC` | `run`: 단계별 연결 + 유휴 타임아웃 |
+| `--run=N` | `show`: 최근 실행 대신 이 실행 |
+| `--variant=V` · `--step=N` | `issue`: 응답을 등록할 변형과 단계. 리테스트가 같은 요청을 보낼 수 없는 경우에는 리테스트 없이 등록합니다 |
+| `--expect=EXPR` | `issue`: 고친 서버가 돌려줄 응답. `retest add --assert`와 같은 형식입니다 |
+| `--title=TEXT` · `--severity=LEVEL` | `issue`: 제목과 심각도(기본값 `info`) |
+| `--include-sensitive` | `show`, `run`: 리댁션 프로필이 기본으로 켜져 있어도 달라진 값을 기록된 그대로 출력 |
+| `--format=FMT` | `text`(기본값) 또는 `json` |
+
+`run`은 원래 흐름을 두 번 보낸 뒤 변형을 하나씩, 요청도 하나씩 보냅니다. 원래 흐름의 두 실행 사이에 달라진 값은 비교에서 뺍니다. 차이는 실패가 아니라 살펴볼 단서이므로, 계획한 것을 모두 보내고 비교했으면 종료 코드가 `0`, 그러지 못했으면 `1`입니다. 모든 전송은 History에 `src:steps`로 기록됩니다. 시나리오마다 최근 20개 실행을 보관합니다.
 
 ### run rewriter {#run-rewriter}
 

@@ -169,6 +169,17 @@ module Gori
         apply_text_rules(value, name, hits, values_only: true)
       end
 
+      # One value of a JSON document shown apart from it, at `path`: its RFC 6901 tokens, each
+      # with whether it indexes an array. Hidden when the profile claims the value or anything
+      # that holds it, as `body` hides them together.
+      def value_at(path : Array({String, Bool}), value : String) : String
+        claimed = (1..path.size).any? do |n|
+          name, array = path[n - 1]
+          match(path.first(n), array ? nil : name)
+        end
+        claimed ? Redact.placeholder(value) : value(value).text
+      end
+
       # Does the profile name this field or form key (case-insensitively)? For a caller deciding
       # whether a value filed UNDER that name may be shown at all — a path id after `/ssn/`.
       def named?(name : String) : Bool

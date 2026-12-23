@@ -19,6 +19,7 @@ Press `Space` to browse common commands for the current pane or `Ctrl-P` to sear
 | **Intercept** | Hold requests/responses for a manual decision |
 | **Repeater** | Request workbench (incl. WebSocket & gRPC modes) |
 | **Fuzzer** | Intruder-style fuzzer with four attack modes |
+| **Steps** | A flow of several requests, sent again with a step skipped, repeated, moved or sent as another user |
 | **Miner** | Hidden-parameter discovery |
 | **OAST** | Out-of-band callback listener for blind vulnerabilities |
 | **Sequencer** | Token randomness / predictability analysis |

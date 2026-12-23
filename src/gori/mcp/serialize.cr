@@ -1489,6 +1489,102 @@ module Gori
         j.field "script_flow_id", script_flow
       end
 
+      # --- Steps scenarios ----------------------------------------------------
+
+      def self.steps_scenario(j : JSON::Builder, store : Store, s : Store::StepsScenario) : Nil
+        j.field "id", s.id
+        j.field "name", s.name
+        j.field "steps", store.steps_items(s.id).size
+        j.field "variants", store.steps_variants(s.id).size
+        store.steps_runs(s.id, 1).first?.try { |r| j.field("last_run") { j.object { steps_run(j, r) } } }
+      end
+
+      def self.steps_run(j : JSON::Builder, r : Store::StepsRun) : Nil
+        j.field "run_id", r.id
+        j.field "started_at_iso", Gori.iso_micros(r.started_at)
+        j.field "duration_us", {r.finished_at - r.started_at, 0_i64}.max
+        j.field "surface", r.surface
+        j.field "requests", r.requests
+        r.note.try { |n| j.field "note", n }
+      end
+
+      # A scenario with its variants, and each one's newest results (`gori run steps show`,
+      # `get_steps`). An answer equal to the normal run's is its status alone.
+      def self.steps_grid(j : JSON::Builder, grid : Gori::Steps::Grid, matcher : Redact::Matcher?) : Nil
+        plan = grid.plan
+        j.field "id", plan.scenario.id
+        j.field "name", plan.scenario.name
+        plan.problem.try { |why| j.field "problem", why }
+        j.field("steps") { j.array { plan.steps.each { |s| j.object { steps_step(j, grid, s) } } } }
+        j.field("variants") do
+          j.array { grid.columns.each { |c| j.object { steps_column(j, grid, c, matcher) } unless c.base? } }
+        end
+        base = grid.columns.first
+        j.field("normal_run") { j.object { steps_results(j, grid, base, matcher) } } if base.run
+        j.field "run_sends", plan.confirm_note
+      end
+
+      private def self.steps_step(j : JSON::Builder, grid : Gori::Steps::Grid, s : Gori::Steps::Step) : Nil
+        j.field "position", s.item.position
+        j.field "name", s.label
+        j.field "repeater_id", s.item.repeater_id
+        j.field "method", s.method
+        j.field "url", s.url
+        s.problem.try { |why| j.field "problem", why }
+        j.field "sets", grid.sets(s.id) unless grid.sets(s.id).empty?
+        j.field "not_compared", grid.ignored(s.id) unless grid.ignored(s.id).empty?
+      end
+
+      private def self.steps_column(j : JSON::Builder, grid : Gori::Steps::Grid, c : Gori::Steps::Grid::Column, matcher : Redact::Matcher?) : Nil
+        j.field "variant_id", c.id
+        j.field "name", c.label
+        c.problem.try { |why| j.field "problem", why }
+        steps_results(j, grid, c, matcher) if c.run
+      end
+
+      private def self.steps_results(j : JSON::Builder, grid : Gori::Steps::Grid, c : Gori::Steps::Grid::Column, matcher : Redact::Matcher?) : Nil
+        c.run.try { |r| j.field("run") { j.object { steps_run(j, r) } } }
+        j.field "steps_changed_since_run", true if grid.stale?(c)
+        j.field("results") do
+          j.array do
+            grid.plan.steps.each do |s|
+              c.cells(s.id).each { |cell| j.object { steps_cell(j, s, matcher ? Gori::Steps.redact(cell, matcher) : cell, c.run.try(&.note)) } }
+            end
+          end
+        end
+      end
+
+      private def self.steps_cell(j : JSON::Builder, s : Gori::Steps::Step, cell : Store::StepsCell, run_note : String?) : Nil
+        j.field "step", s.item.position
+        j.field "repeat", cell.nth if cell.times > 1
+        cell.slot.try { |slot| j.field "slot", slot }
+        j.field "outcome", cell.outcome.label unless cell.outcome.sent?
+        cell.status.try { |code| j.field "status", code }
+        j.field "differs", true if cell.changed > 0
+        j.field("changes") { j.array { cell.changes.each { |ch| steps_change(j, ch) } } } unless cell.changes.empty?
+        j.field "changes_total", cell.changed if cell.changed > cell.changes.size
+        # Why the run ended is on the run, not once more on every step it did not get to.
+        cell.detail.try { |d| j.field "detail", d unless d == run_note }
+        cell.flow_id.try { |id| j.field "flow_id", id }
+      end
+
+      private def self.steps_change(j : JSON::Builder, ch : Gori::Steps::Change) : Nil
+        j.object do
+          j.field "at", ch.key unless ch.key.empty?
+          j.field "normal", ch.was
+          j.field "variant", ch.now
+        end
+      end
+
+      def self.steps_filed(j : JSON::Builder, f : Gori::Steps::Finding::Filed) : Nil
+        j.field "issue_id", f.issue
+        j.field "title", f.title
+        j.field "retest_steps", f.steps
+        j.field "expects", f.expect unless f.no_retest
+        f.no_retest.try { |why| j.field "no_retest", why }
+        f.problem.try { |why| j.field "problem", why }
+      end
+
       # One frozen copy's provenance — `Issues::Export.evidence_fields`, the object every
       # surface emits, plus the ISO spelling of the freeze time that every MCP timestamp gets.
       def self.evidence_meta(j : JSON::Builder, m : Store::IssueEvidenceMeta) : Nil

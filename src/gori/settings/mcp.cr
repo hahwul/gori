@@ -51,7 +51,7 @@ module Gori::Settings
   # so it is never renamed: a stored `false` under an old key would quietly turn back on.
   MCP_PERMISSIONS = [
     McpPermission.new("send", "Send traffic",
-      "replay, race, fuzz, mine, discover, authorize, sequence, retest and OAST — every tool that dials a target"),
+      "replay, race, fuzz, mine, discover, authorize, sequence, steps, retest and OAST — every tool that dials a target"),
     McpPermission.new("intercept", "Intercept control",
       "forward, drop, edit and re-filter held traffic, and switch intercept on or off"),
     McpPermission.new("write", "Edit project data",
@@ -255,6 +255,8 @@ module Gori::Settings
       "repeater tabs, send, race, timing, minimize and WS sessions"),
     McpFeature.new("fuzzer", "Fuzzer",
       "fuzz runs, results and saved fuzzers"),
+    McpFeature.new("steps", "Steps",
+      "multi-request flows run with steps skipped, repeated, moved or sent as another user"),
     McpFeature.new("miner", "Miner",
       "parameter discovery runs and results"),
     McpFeature.new("oast", "OAST",
@@ -290,7 +292,7 @@ module Gori::Settings
   # The same keys as a literal, for the `@[Tool]` registry macro, which can read a constant
   # only when its value IS a literal. spec/mcp/tool_features_spec.cr holds the two in step.
   MCP_FEATURE_KEYS = %w[
-    target intercept repeater fuzzer miner oast sequencer decoder jwt cookie comparer
+    target intercept repeater fuzzer steps miner oast sequencer decoder jwt cookie comparer
     rewriter colormarker probe dom authorize issues evidence notes
   ]
 

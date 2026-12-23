@@ -34,6 +34,7 @@ private NOT_A_BODY = {
 private HANDLED_BY_CONTROLLER = {
   Gori::Verb::Scope::Repeater,        # RepeaterController#handle_body_key → :subtabs
   Gori::Verb::Scope::Fuzzer,          # FuzzerController#handle_escape → :subtabs (+ the empty arm → :menu)
+  Gori::Verb::Scope::Steps,           # StepsController#grid_key → :subtabs, #detail_key → the grid
   Gori::Verb::Scope::Miner,           # MinerController#handle_escape → :subtabs / :menu
   Gori::Verb::Scope::Sequencer,       # SequencerController#handle_escape
   Gori::Verb::Scope::OastCallbacks,   # OastController#handle_callbacks_key → :subtabs

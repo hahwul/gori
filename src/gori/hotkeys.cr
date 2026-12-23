@@ -35,10 +35,10 @@ module Gori
     #     the way to respell the editor family is the keyset.
     FIXED_IDS = {"view.reveal-ws", "app.quit", "app.back", "app.palette",
                  "repeater.new", "fuzz.new", "decoder.new", "jwt.new", "cookie.new",
-                 "notes.new", "comparer.new",
+                 "notes.new", "comparer.new", "steps.new",
                  "repeater.close-subtab", "fuzz.close-subtab", "mine.close-subtab",
                  "sequence.close-subtab", "decoder.close", "jwt.close", "cookie.close",
-                 "notes.close", "comparer.close-subtab",
+                 "notes.close", "comparer.close-subtab", "steps.close-subtab",
                  "editor.exit-insert", "editor.undo", "editor.find", "editor.goto-line"}
 
     # Chords consumed by a hardcoded handler BEFORE the keymap is consulted, so binding ANY

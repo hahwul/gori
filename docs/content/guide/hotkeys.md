@@ -123,13 +123,13 @@ These conventions guide shortcut assignments.
 - New pane commands start in the Space menu (L3). Commands that see frequent use can get a dedicated shortcut.
 - **Ctrl** combinations are for commands that need to work while typing (INS) and for running or stopping a task (`Ctrl-R` and `Ctrl-X`).
 - **Shift** carries the whole-tab wipes. `⇧X` is `Clear` in every tab that has one (History, Probe, DOM, Authorize, Issues, and the Activity feed), with `X` as the space-menu letter beside it. The letter is `x` because bare `x` is bound in none of those six scopes, while bare `c` is live in all of them (`capture.toggle`, and `dismiss` on the Probe list), and a project wipe should not sit one shift above a key pressed all day. A destructive chord must also be named where it can be read before it is pressed (the Help sheet and the tab's own body hint, not the Space menu alone), and it must ask first.
-- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (seventeen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the Space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
+- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (eighteen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the Space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
 - **A pane's own key answers only in that pane.** The Repeater's `p` (pretty bodies) and `⇧D` (diff) act in the response pane, and the Fuzzer's `m` (matched only) and `v` (distribution sidebar) in RESULTS. In the request and template panes the bare key does nothing, since those lenses draw nothing there. In the Fuzzer template `v` is the menu's **Clear selection**.
 - **Copy works while typing.** `y` copies in READ, and `Ctrl-Y` copies in INS as well, in every text box. In INS a bare `y` is a literal character, and typing it over a `Shift`+arrows selection replaces the selection, so copy needs a chord there. Both are the same verb (`*.copy`). A rebind moves the READ letter, and `Ctrl-Y` stays pinned in every scope, even through an explicit unbind. Unbinding `y` affects READ mode only, so a text pane always keeps a way to copy what you selected.
 - **Every list that holds something worth copying binds `y`.** A pane that shows bytes, a row, or a line of record and does not answer `y` is a gap. The Intercept queue, the Evidence archive, the Activity feed and the OAST callback detail all answer it. Where two copies live in one place and mean opposite things (OAST's list copies the payload gori *sent*, its detail copies what came *back*), only one can hold the chord (a scope has no focus dimension in the keymap), and the other keeps its space-menu letter.
 - **`/` filters the list you are looking at.** Every list long enough to scroll answers it, including the three rule lists: Colormarker, Match & Replace and the Probe **RULES** sub-tab (~40 built-in rules across three sections). The bar is a **lens**. It hides rows without disabling them, and `Esc` clears it. On the two lists where order decides which rule wins, a move is refused while a query is held, because the filtered list does not show the order the rule engine holds.
 - **`f` has two tiers and one exception.** It is **freeze** in every evidence context (an Issue's RELATED card, the evidence viewer) and **find** on the sub-tab strip. The two are different tiers, so they cannot collide. History's follow and the Comparer's fold-unchanged are `Space` menu entries, since both are session-rare toggles (L3). The exception is the **Intercept queue**, where `f` forwards the held request and `⇧F` forwards them all. That is the tab's own loop key and its `f`/`⇧F` pair is consistent, so it stays, as `Ctrl-R` does for History → Repeater.
-- **`x` selects a line; `t` flips a row's flag.** `x` means "select this line" in fifteen scopes. The four rule lists (Colormarker, Match & Replace, the Probe **RULES** list and the OAST providers) enable or disable a rule with `t`, which matches `t` as **mark** in History, Issues, the Sitemap and the Intercept queue. A rule list has no marks, so nothing collides, and the Rewriter's toggle is an ordinary rebindable chord.
+- **`x` selects a line; `t` flips a row's flag.** `x` means "select this line" in sixteen scopes. The four rule lists (Colormarker, Match & Replace, the Probe **RULES** list and the OAST providers) enable or disable a rule with `t`, which matches `t` as **mark** in History, Issues, the Sitemap and the Intercept queue. A rule list has no marks, so nothing collides, and the Rewriter's toggle is an ordinary rebindable chord.
 - **`s` goes to the source, or flips the scope lens.** Those are its only two meanings. On the Evidence archive, an Issue's RELATED card, and the Probe list and detail, `s` opens the tab a row lives in, and on the DOM tab the script that wrote it. Everywhere else it is the Global scope lens. Swap A ⇄ B on the Comparer and the Diff is `w`, and global ⇄ project on the Colormarker and Match & Replace rule lists is a `Space` menu entry, so the lens is not shadowed there. One shadow remains. The **Activity** feed's `s` cycles the source chip, because that pane's `/` bar is a free-text query that does not parse `source:` / `level:` / `actor:`, so the three chips cannot fold into it.
 - The Space menu does not work in INS. Text editors take keys first, so `Space` stays a literal character there. An action that has to be reachable while typing needs a Ctrl chord, not only a mnemonic. For this reason `Ctrl-Q` carries the Repeater/Fuzzer decoder-chain editor, which gave `Ctrl-Y` up to Copy.
 - **History → Repeater** and **Repeater send** stay on **`Ctrl-R`** (same muscle memory). Do not move History→Repeater to bare `r`.
@@ -344,7 +344,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 
 ### One menu per tab, whatever has focus
 
-Nine tabs carry a **sub-tab strip**: Repeater, Fuzzer, Miner, Sequencer, Decoder, JWT,
+Ten tabs carry a **sub-tab strip**: Repeater, Fuzzer, Steps, Miner, Sequencer, Decoder, JWT,
 Cookie, Comparer and Notes.
 
 The strip's actions form their own `SUB-TABS` bucket, and it is in the menu from every level
@@ -357,7 +357,7 @@ With the strip or the tab bar focused, the strip is the context, so the bucket i
 letters are the same either way: `n` from the strip is `T` `n` from a pane. **Paste cURL**
 (`U`, Repeater) also keeps its own row in the panes, and `Ctrl-N` / `Ctrl-W` work everywhere.
 
-### The same nine letters on all nine strips
+### The same nine letters on every strip {#the-same-nine-letters-on-all-nine-strips}
 
 If a sub-tab filter hides every tab, the empty result takes the place of the
 editor. Edits and marks stay intact. Press `Esc` to clear the filter or, after
@@ -441,6 +441,7 @@ second card. Inside it every tool has the same letter on every tab:
 | `s` | Sequencer |
 | `a` | Authorize |
 | `D` | Discover |
+| `S` | Steps |
 | `b` | the browser (Open response in browser) |
 
 `Space` `>` `c` sends to the Comparer from History, the Sitemap, a Repeater tab or a Fuzzer
@@ -574,7 +575,7 @@ A keyset moves the key you press in the pane, not the letter the [Space menu](#s
 │ x Select line   ⇧V │
 ```
 
-so the card shows both. The nine `SUB-TABS` letters (`n` `w` `d` `e` `t` `f` `/` `T` `N`, inside **Sub-tabs…** from a pane) likewise mean the same thing on all nine strips whichever keyset you pick. The two cannot collide, because the menu is modal and a keyset only writes to the keymap.
+so the card shows both. The nine `SUB-TABS` letters (`n` `w` `d` `e` `t` `f` `/` `T` `N`, inside **Sub-tabs…** from a pane) likewise mean the same thing on every strip whichever keyset you pick. The two cannot collide, because the menu is modal and a keyset only writes to the keymap.
 
 This includes `/`, which is a `SUB-TABS` letter and `vim-ish`'s find key. The menu letter acts on the strip while the card is up, and the chord searches the text pane you are in. The one pane-key overlap is `u` in the Repeater's read-only response: it toggles display-only JSON Unicode decoding. The request editor is still in the Editor scope, where `u` means undo. `validate_chords!` checks same-scope collisions at boot, and the cross-scope exception is pinned in `spec/verb/keyset_spec.cr`.
 

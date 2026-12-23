@@ -372,19 +372,20 @@ module Gori
     # or nothing. Namespaced only, like `unresolved_env`: there `$BIND.X` is a reference by
     # construction, so one that goes out literally is a typo or a value nothing has bound yet, and
     # the response alone cannot say so. A name in `literal` is evidence.
-    def self.unresolved_bind(bytes : Bytes, literal : Set(String)? = nil) : Array(String)
+    def self.unresolved_bind(bytes : Bytes, literal : Set(String)? = nil, *, layer : Layer? = nil) : Array(String)
+      layer ||= @@layer
       notes = [] of String
       syntax = Settings.env_syntax
       prefix = Settings.env_prefix
       return notes unless syntax.namespaced? && !prefix.empty?
       return notes unless AsciiBytes.index(bytes, "#{prefix}#{Namespace::Bind.label}.".to_slice)
-      bound = binding_values
-      declared = declared_bindings
+      bound = layer.try(&.values) || {} of String => String
+      declared = layer.try(&.declared) || [] of String
       each_token(bytes, prefix, syntax) do |found|
         next if !found.ns.try(&.bind?) || literal_name?(literal, found) || bound.has_key?(found.name)
         why = if !declared.includes?(found.name)
                 "no enabled extract rule binds that name"
-              elsif slot = @@layer.try(&.held_by_slot(found.name))
+              elsif slot = layer.try(&.held_by_slot(found.name))
                 "session slot #{slot.inspect} holds its value and is not active"
               else
                 "nothing has bound it yet"
@@ -904,8 +905,11 @@ module Gori
     # `lower_names` writes an ADDED header's name in lowercase. For a verbatim h2/h3 send, whose
     # encoder keeps every name as it stands: the operator's own uppercase name is the probe, a
     # slot's `Authorization` would only get the stream reset (RFC 9113 §8.2.1).
-    def self.overlay_slot(wire : Bytes, generation : Generation? = nil, lower_names : Bool = false) : Bytes
-      (l = @@layer) ? l.overlay(wire, generation, lower_names) : wire
+    #
+    # `layer` is the table to take the slot from when it is not the open project's.
+    def self.overlay_slot(wire : Bytes, generation : Generation? = nil, lower_names : Bool = false,
+                          *, layer : Layer? = nil) : Bytes
+      (l = layer || @@layer) ? l.overlay(wire, generation, lower_names) : wire
     end
 
     # The `chrome` TLS preset's client hints (#1174), written into a gori-originated request
@@ -984,7 +988,9 @@ module Gori
     # A BOUND name is reported in this half, deliberately, and that is the difference from the
     # namespaced half above: a bare `$SESSION` ships literally whether or not something bound
     # `SESSION`, because the namespaced reader never looks at it.
-    def self.slot_literals(slot : SessionSlot) : Array(SlotLiteral)
+    #
+    # `layer` is the table the slot lives in, when it is not the open project's.
+    def self.slot_literals(slot : SessionSlot, layer : Layer? = nil) : Array(SlotLiteral)
       literal = [] of SlotLiteral
       return literal if slot.set_headers.empty?
       prefix = Settings.env_prefix
@@ -997,8 +1003,9 @@ module Gori
       # `$SESSION` is exactly what the namespaced `$NS.` fast path would reject before anything
       # looked at it. It is still a memchr; the scan below is what the gate protects.
       return literal unless slot_has_bind_tokens?(slot, prefix)
-      vals = binding_values_as(slot.name)
-      declared = declared_bindings
+      layer ||= @@layer
+      vals = layer.try(&.slot_values(slot.name)) || {} of String => String
+      declared = layer.try(&.declared) || [] of String
       seen = Set(String).new
       slot.set_headers.each do |(header_name, value)|
         next if slot.literal_header?(header_name)
@@ -1052,9 +1059,9 @@ module Gori
     # Called by every seam that applies a slot overlay, BEFORE it applies it. Returns the
     # names so a caller with a better place to put them can use them directly; records them
     # for `take_unbound_overlay` and logs each (slot, name) pair once.
-    def self.report_unbound_overlay(slot : SessionSlot?) : Array(String)
+    def self.report_unbound_overlay(slot : SessionSlot?, layer : Layer? = nil) : Array(String)
       return [] of String unless slot
-      found = slot_literals(slot)
+      found = slot_literals(slot, layer)
       return [] of String if found.empty?
       fresh = [] of SlotLiteral
       @@unbound_overlay_lock.synchronize do
@@ -1227,7 +1234,7 @@ module Gori
     # message. For the one caller that sends AS a slot without being able to activate it: a
     # slot's refresh steps (#1233), which run while any other slot (or none) is the send
     # context, and whose `$BIND.CSRF` has to mean the refreshing slot's CSRF. `layer` is the
-    # table that slot lives in, when the caller holds it (the refresh runner does); nil reads
+    # table to read when the caller holds one (the refresh runner, a Steps run); nil reads
     # `Env.layer`.
     def self.expand_bindings(bytes : Bytes, verbatim : Array({Int32, Int32})? = nil, *,
                              resolve : Owns = SEND_OWNS,
@@ -1249,7 +1256,7 @@ module Gori
         if as_slot
           layer ? layer.slot_values(as_slot) : binding_values_as(as_slot)
         else
-          binding_values
+          layer ? layer.values : binding_values
         end
       # The Bytes form expands head and body in two calls. Seed their shared context here so the
       # same generator name cannot change at the message boundary when a binding table is active.
@@ -1492,12 +1499,13 @@ module Gori
     # sub-document.
     def self.expand_bindings(text : String, guard_boundary : Bool = true, *,
                              resolve : Owns = SEND_OWNS,
-                             generation : Generation? = nil) : String
+                             generation : Generation? = nil,
+                             layer : Layer? = nil) : String
       prefix = Settings.env_prefix
       syntax = Settings.env_syntax
       resolve = send_resolution(resolve, syntax)
       return text if prefix.empty? || resolve.none? || !may_contain_tokens?(text, resolve, prefix)
-      expand_binding_text(text, binding_values, prefix, guard_boundary, resolve, syntax, generation)
+      expand_binding_text(text, layer ? layer.values : binding_values, prefix, guard_boundary, resolve, syntax, generation)
     end
 
     # `expand_bindings` resolved as if the slot NAMED were the active one, for the caller that

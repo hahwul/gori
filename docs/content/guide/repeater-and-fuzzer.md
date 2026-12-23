@@ -479,6 +479,7 @@ A recorded flow, from either tool, is the request as it went on the wire. The ac
 ## Next Steps
 
 - [Decoder](/guide/decoder/): local encode/decode/hash chains
+- [Testing Multi-Step Flows](/guide/steps/): send saved requests in order, with a step changed
 - [Scanning & Issues](/guide/scanning/): Probe and the Param Miner
 - [CLI Reference](/reference/cli/): every `run` flag
 - [MCP Server](/guide/mcp/): drive fuzzing from an agent
