@@ -390,7 +390,7 @@ A HAR gori writes imports back into gori as the same flow (`gori run import --ha
 
 ### run compare
 
-Line diff of two flows, matching the [Comparer tab](/guide/scanning/).
+Line diff of two flows, the headless side of the [Comparer tab](/guide/scanning/).
 
 ```bash
 gori run compare 41 42 --pane response --changes-only
@@ -401,12 +401,24 @@ gori run compare 41 42 --pane response --changes-only
 | `--pane=PANE` | What to diff: `request` or `response` (default) |
 | `--changes-only` | Print only added / removed lines, omitting unchanged context |
 | `--context=N` | Collapse unchanged runs to `@@ N unchanged lines @@` markers, keeping N lines around each change (mutually exclusive with `--changes-only`). Without the flag nothing is folded; `--context=` alone keeps 3, and a value past the diff's length folds nothing |
+| `--raw-lines` | Compare JSON bodies line by line as they are, without the re-indent described below |
 | `--format=FMT` | `text` (default) or `json` |
 | `--redact [PROFILE]`, `--no-redact`, `--redact-preview` | As on [`show`](#run-show): diff the sanitized bodies. The line count and verdict still describe the captured bytes |
 
 Both sides' `status · size · time` and the A→B delta print above the diff, so a status flip or a size shift is visible before the first line is read. `--format=json` carries the same under `meta`, and a collapsed run becomes `{"kind":"fold","hidden":N}`.
 
 `--changes-only` drops positions, so a 400-line body with one edit comes back as two lines. `--context` keeps the change in place and states how much it skipped.
+
+**One-line JSON bodies are re-indented before the diff**, so one changed field is one changed line and not the whole body:
+
+```text
+   "id": 7,
+-  "role": "user",
++  "role": "admin",
+   "active": true
+```
+
+It applies when both bodies are JSON objects or arrays and at least one of them sits on a single line. Only whitespace between tokens changes: duplicate keys, key order, `1` against `1.0` and escape spellings still show. A line on STDERR says it was done, and `--format=json` adds `json_layout` (`reindented`) with `json_layout_note`. The bodies keep their own lines in two more cases, which the same note names: they differ only in whitespace (`whitespace_only`), or the re-indented change would pass the 1500-line limit of a diff (`too_long`). A body too large (4 MiB re-indented) or too deeply nested is compared as it is. `--raw-lines` turns the re-indent off. The Comparer tab does not re-indent.
 
 ### run diff
 
@@ -516,7 +528,8 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--apply-rules` | Run the project's enabled Match & Replace rules (request side) over the request first, as the live proxy would. Off by default: a direct send is byte-exact |
 | `--keep-request-line` | Send the stored request line as-is; do not rewrite an absolute-form line (`GET http://h/p`) to origin-form |
 | `--grpc-field=PATH=VALUE` | gRPC: set or add a field on the flow's unary message for this send, or remove one with `-PATH`, before `-H` applies (repeatable; the spec `repeater send --grpc-field` takes) |
-| `--diff` | Diff against the original response |
+| `--diff` | Diff against the original response. One-line JSON bodies are re-indented first, as in [`compare`](#run-compare) |
+| `--raw-lines` | With `--diff`: compare JSON bodies line by line as they are |
 | `--allow-unscoped` | Send outside the project scope. Sandbox mode still refuses each send; an exclude rule stops a hand-authored send only with the Sandbox on, as on the proxy |
 | `--headers-only` | Print the status line and headers only; the body is replaced by one line naming its size |
 | `--max-body=BYTES` | Print at most BYTES of the decoded response body, then a marker naming the full size |
@@ -604,7 +617,8 @@ gori run repeater send 5 --message '{"op":"subscribe"}' --idle-ms 5000
 
 | Option | Description |
 | -------- | ------------- |
-| `--diff` | Diff against the session's last stored response |
+| `--diff` | Diff against the session's last stored response. One-line JSON bodies are re-indented first, as in [`compare`](#run-compare) |
+| `--raw-lines` | With `--diff`: compare JSON bodies line by line as they are |
 | `--verbatim` | Send the stored bytes unchanged: no token expansion (project env vars, session bindings **and** generators; a `$ENV.KEY`, `$BIND.NAME` or `$GEN.UUID` stays literal on the wire), no bare-LF promotion, no `Content-Length` resync, no HTTP/2→1.1 version fix, no h2 field-name lowercasing. Nothing interprets the sigil grammar, so the `$$ENV.KEY` escape is not consumed either. Write `$ENV.KEY`. A stored `§…§` marker also goes out as literal bytes instead of being refused. The active `--slot`'s header overlay still applies. Pass no `--slot` to send the stored headers |
 | `--reframe-grpc` | HTTP/2 only: recompute the gRPC 5-byte length prefix over the body actually being sent, for a unary message an edit changed the length of. Off by default, so a prefix that disagrees with its payload (a standard parser test) ships as written |
 | `--grpc-field=PATH=VALUE` | gRPC: set or add a field on the session's unary message for this send (repeatable, applied in order). `PATH` is declared names when a `.proto` resolves the rpc (`role=ROLE_ADMIN`, `profile.age=30`) or field numbers (`4.1=30`); an undeclared field the message lacks names its type (`7:varint=1`; `varint`, `i32`, `i64`, `string`, `bytes` as hex, or a `.proto` scalar). `-PATH` alone removes every occurrence of the field (`-profile.role`, `-7`) and refuses one the message lacks. A compressed message is re-compressed and the length prefix recomputed |

@@ -372,7 +372,7 @@ gori가 쓴 HAR은 다시 gori로 가져와도(`gori run import --har`) 같은 �
 
 ### run compare {#run-compare}
 
-두 플로우의 줄 단위 diff이며, [Comparer 탭](/ko/guide/scanning/)과 동일한 결과를 냅니다.
+두 플로우의 줄 단위 diff이며, [Comparer 탭](/ko/guide/scanning/)의 헤드리스 버전입니다.
 
 ```bash
 gori run compare 41 42 --pane response --changes-only
@@ -383,12 +383,24 @@ gori run compare 41 42 --pane response --changes-only
 | `--pane=PANE` | 비교 대상: `request` 또는 `response` (기본값) |
 | `--changes-only` | 변경되지 않은 문맥은 빼고 추가 / 삭제된 줄만 출력 |
 | `--context=N` | 변경 지점 주변 N줄만 남기고 나머지 동일 구간은 `@@ N unchanged lines @@` 마커로 접기 (`--changes-only`와 함께 쓸 수 없음). 플래그가 없으면 접지 않고, 값 없는 `--context=`는 3줄을 남기며, diff 길이보다 큰 값은 아무것도 접지 않습니다 |
+| `--raw-lines` | 아래에서 설명하는 들여쓰기 없이 JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--format=FMT` | `text` (기본값) 또는 `json` |
 | `--redact [PROFILE]`, `--no-redact`, `--redact-preview` | [`show`](#run-show)와 같음: 정제된 본문을 비교합니다. 바뀐 줄 수와 판정은 여전히 캡처된 바이트 기준입니다 |
 
 diff 위에 양쪽의 `status · size · time`과 A→B 델타가 출력됩니다. 상태 코드가 뒤집혔는지, 크기가 얼마나 달라졌는지를 첫 줄을 읽기 전에 알 수 있습니다. `--format=json`에도 같은 값이 `meta`로 들어가고, 접힌 구간은 `{"kind":"fold","hidden":N}` 행이 됩니다.
 
 `--changes-only`는 위치를 지우므로, 400줄 본문에서 한 줄만 다르면 두 줄만 남습니다. `--context`는 변경 지점을 제자리에 두고, 건너뛴 양을 함께 적습니다.
+
+**한 줄짜리 JSON 본문은 비교하기 전에 들여쓰기합니다.** 그래서 필드 하나가 바뀌면 본문 전체가 아니라 그 줄만 바뀐 것으로 나옵니다.
+
+```text
+   "id": 7,
+-  "role": "user",
++  "role": "admin",
+   "active": true
+```
+
+두 본문이 모두 JSON 객체나 배열이고 적어도 하나가 한 줄일 때 적용됩니다. 토큰 사이의 공백만 바뀌므로 중복 키, 키 순서, `1`과 `1.0`의 차이, 이스케이프 표기는 그대로 드러납니다. 들여쓰기했다는 사실은 STDERR에 한 줄로 나오고, `--format=json`에는 `json_layout`(`reindented`)과 `json_layout_note`가 붙습니다. 본문의 원래 줄을 그대로 쓰는 경우가 두 가지 더 있고, 같은 안내가 그 이유를 알려 줍니다. 공백만 다를 때(`whitespace_only`)와, 들여쓰기한 변경 구간이 diff의 1500줄 한도를 넘을 때(`too_long`)입니다. 너무 크거나(들여쓰기 후 4 MiB 초과) 너무 깊게 중첩된 본문은 있는 그대로 비교합니다. `--raw-lines`는 들여쓰기를 끕니다. Comparer 탭은 들여쓰기하지 않습니다.
 
 ### run diff {#run-diff}
 
@@ -497,7 +509,8 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `--apply-rules` | 라이브 프록시처럼 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 먼저 요청에 적용. 기본값은 꺼짐: 직접 전송은 바이트 그대로입니다 |
 | `--keep-request-line` | 저장된 요청 라인을 그대로 전송. 절대 형식(`GET http://h/p`)을 origin 형식으로 고치지 않습니다 |
 | `--grpc-field=PATH=VALUE` | gRPC: 이번 전송에서만 플로우의 단항 메시지에 필드를 설정하거나 추가하고, `-PATH`로 지웁니다. `-H`보다 먼저 적용됩니다(반복 가능, `repeater send --grpc-field`와 같은 스펙) |
-| `--diff` | 원본 응답과 비교 |
+| `--diff` | 원본 응답과 비교. 한 줄짜리 JSON 본문은 [`compare`](#run-compare)처럼 먼저 들여쓰기합니다 |
+| `--raw-lines` | `--diff`와 함께: JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--allow-unscoped` | 프로젝트 스코프 밖으로도 전송. 샌드박스는 매 전송을 여전히 거부합니다. 제외 규칙은 프록시와 마찬가지로 샌드박스가 켜져 있을 때만 직접 작성한 전송을 막습니다 |
 | `--headers-only` | 상태 라인과 헤더만 출력. 본문은 크기를 알려주는 한 줄로 대체 |
 | `--max-body=BYTES` | 디코드된 응답 본문을 최대 BYTES바이트까지 출력한 뒤, 전체 크기를 알려주는 마커를 붙임 |
@@ -583,7 +596,8 @@ gori run repeater send 5 --message '{"op":"subscribe"}' --idle-ms 5000
 
 | Option | Description |
 |--------|-------------|
-| `--diff` | 세션에 마지막으로 저장된 응답과 비교 |
+| `--diff` | 세션에 마지막으로 저장된 응답과 비교. 한 줄짜리 JSON 본문은 [`compare`](#run-compare)처럼 먼저 들여쓰기합니다 |
+| `--raw-lines` | `--diff`와 함께: JSON 본문을 있는 그대로 줄 단위로 비교 |
 | `--verbatim` | 저장된 바이트를 바꾸지 않고 전송: 토큰 확장(프로젝트 env 변수, 세션 바인딩, 제너레이터 **모두**. `$ENV.KEY`, `$BIND.NAME`, `$GEN.UUID`가 와이어에 리터럴로 나감), 단독 LF 승격, `Content-Length` 재계산, HTTP/2→1.1 버전 보정, h2 필드명 소문자화를 모두 하지 않음. 시길 문법을 해석하지 않으므로 `$$ENV.KEY` 이스케이프도 소비되지 않습니다. `$ENV.KEY`로 쓰세요. 저장된 `§…§` 마커도 거부되지 않고 리터럴 바이트로 나갑니다. 활성 `--slot`의 헤더 오버레이는 계속 적용됩니다. 저장된 헤더 그대로 보내려면 `--slot`을 주지 마세요 |
 | `--reframe-grpc` | HTTP/2 전용: 실제로 전송되는 본문에 맞춰 gRPC 5바이트 길이 접두사를 다시 계산합니다(길이가 바뀐 단항 메시지용). 기본값은 꺼짐이므로, 페이로드와 어긋나는 접두사(표준적인 파서 테스트)는 쓴 그대로 나갑니다 |
 | `--grpc-field=PATH=VALUE` | gRPC: 이번 전송에서만 세션의 단항 메시지에 필드를 설정하거나 추가합니다(반복 가능, 순서대로 적용). `PATH`는 `.proto`가 rpc를 해석하면 선언된 이름(`role=ROLE_ADMIN`, `profile.age=30`), 아니면 필드 번호(`4.1=30`)입니다. 메시지에 없고 선언되지도 않은 필드는 타입을 붙입니다(`7:varint=1`; `varint`, `i32`, `i64`, `string`, hex로 쓰는 `bytes`, 또는 `.proto` 스칼라). `-PATH`만 쓰면 그 필드의 모든 등장을 지우고(`-profile.role`, `-7`), 메시지에 없는 필드는 거부합니다. 압축된 메시지는 다시 압축되고 길이 접두사는 다시 계산됩니다 |
