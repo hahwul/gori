@@ -729,6 +729,10 @@ module Gori::Tui
       @host.status(InterceptController.toggle_status(result, edited))
     end
 
+    # Turning catch ON. The shell drops this toast once a message is held (`Runner`): it had
+    # promised that, and it stood where the forward and drop keys are named.
+    ON_NOTICE = "intercept ON — held traffic waits"
+
     # What turning catch OFF actually did. `forward_all` names its count because "this toast is
     # the operator's only record of how many irreversible decisions just went out"; toggle-off
     # is the same act reached from a different key, and it said only "intercept off" — for a
@@ -740,7 +744,7 @@ module Gori::Tui
     # the difference the operator has to be able to see between the two keys — and only when
     # there was an edit to drop: with none, the warning read as a loss that never happened.
     def self.toggle_status(result : Interceptor::ToggleResult, edited : Bool) : String
-      return "intercept ON — held traffic waits" if result.enabled?
+      return ON_NOTICE if result.enabled?
       return "intercept off" if result.released == 0
       n = result.released
       msg = "intercept off — auto-forwarded #{n} held message#{n == 1 ? "" : "s"}"

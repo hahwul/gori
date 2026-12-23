@@ -703,6 +703,16 @@ describe "Gori::Probe.cwe" do
     stray.should be_empty
   end
 
+  # The most severe finding a scan can file, `sqli_boolean_based`, shipped with neither. Read off
+  # the sources, so a new rule's literal code is covered; `REMEDIATION` is what the check above
+  # calls the registry, and nothing held a rule to being in it.
+  it "documents every code a rule emits by name" do
+    root = Path[__DIR__].join("../../src/gori/probe").to_posix
+    codes = Dir.glob("#{root}/**/*.cr").flat_map { |f| File.read(f).scan(/Detection\.new\(\s*"([a-z0-9_]+)"/).map(&.[1]) }.uniq!
+    codes.size.should be > 50
+    codes.reject { |c| Gori::Probe::REMEDIATION.has_key?(c) }.should be_empty
+  end
+
   # The inverse: a documented code with no CWE must be one of the deliberate exclusions, so a
   # newly added rule cannot quietly ship unclassified. Update this list ONLY with the reason.
   it "leaves exactly the deliberately unmapped codes without a CWE" do

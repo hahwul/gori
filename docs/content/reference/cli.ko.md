@@ -36,11 +36,12 @@ gori tui --listen 0.0.0.0 --port 8080
 |--------|-------------|
 | `-l`, `--listen=HOST` | 이 프로세스의 전역 바인드 주소 (`settings.json` 기본값, 없으면 `127.0.0.1`). 저장되지 않음. 프로젝트 자체 바인드가 설정되어 있으면 그쪽이 우선 |
 | `-p`, `--port=PORT` | 이 프로세스의 전역 바인드 포트, `0`-`65535` (`settings.json` 기본값, 없으면 `8070`). 저장되지 않음. 프로젝트 `net.bind_port`가 설정되어 있으면 그쪽이 우선 |
-| `--db=PATH` | SQLite 데이터베이스 경로. 프로젝트 선택기를 건너뛰고 이 파일을 바로 엽니다 |
+| `--project=NAME` | 프로젝트 선택기를 건너뛰고 이 프로젝트(이름 또는 디렉터리 slug)를 바로 엽니다 |
+| `--db=PATH` | SQLite 데이터베이스 경로. 프로젝트 선택기를 건너뛰고 이 파일을 바로 엽니다. `--project`와 함께 쓸 수 없습니다 |
 | `--ca-dir=PATH` | 루트 CA 디렉터리 |
 | `--insecure-upstream` | 업스트림 TLS 인증서를 검증하지 않음 |
 
-> `GORI_HOME`은 플래그가 아니라 환경 변수입니다. TUI에서는 프로젝트 피커로 프로젝트를 고릅니다. 바인드 플래그는 이번 실행에 한해 전역 계층만 설정합니다. [설정](/ko/getting-started/configuration/#network)을 참고하세요. 루트 CA 경로는 [`gori ca`](#gori-ca)를 사용하세요.
+> `GORI_HOME`은 플래그가 아니라 환경 변수입니다. `--project`나 `--db`가 없으면 TUI는 프로젝트 선택기로 시작합니다. 바인드 플래그는 이번 실행에 한해 전역 계층만 설정합니다. [설정](/ko/getting-started/configuration/#network)을 참고하세요. 루트 CA 경로는 [`gori ca`](#gori-ca)를 사용하세요.
 
 ## gori run {#gori-run}
 

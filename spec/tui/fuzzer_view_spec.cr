@@ -87,14 +87,44 @@ describe "FuzzerView sorted-view throttle" do
     view.append_result(fuzz_result(0, 500, 30))
     view.append_result(fuzz_result(1, 200, 10))
     view.append_result(fuzz_result(2, 300, 20))
-    view.selected_result.try(&.status).should eq(200)
+    view.select_result_row(1)
+    view.selected_result.try(&.status).should eq(300)
     view.cycle_sort.should eq("sort: length↓") # a different shape, so the cache key misses immediately
-    # The cursor stays on the 200. Length is largest first, so that short row
-    # leaves the top — the proof the view rebuilt on this frame, not later.
-    view.selected_result.try(&.status).should eq(200)
-    view.results_selected_index.should eq(2)
+    # The cursor the operator moved stays on the 300. The largest row is now first, which is
+    # the proof the view rebuilt on this frame, not later.
+    view.selected_result.try(&.status).should eq(300)
     view.select_result_row(0)
     view.selected_result.try(&.status).should eq(500)
+  end
+
+  # Followed down the list, the cursor took the viewport with it and the new first row was off
+  # the screen: sorting by length after a run hid the longest response.
+  it "keeps a cursor on the first row there when the sort changes, unless its detail is open" do
+    view = loaded_fuzzer
+    view.begin_run(nil)
+    40.times { |i| view.append_result(fuzz_result(i, 200, i)) }
+    view.finish_run
+    view.cycle_sort # :status
+    view.cycle_sort # :length, largest first
+    view.results_selected_index.should eq(0)
+    view.selected_result.try(&.index).should eq(39)
+    view.open_detail
+    view.cycle_sort # :words
+    view.selected_result.try(&.index).should eq(39)
+  end
+end
+
+describe "FuzzerView#result_copy_text" do
+  it "is the selected row as one line, whole, and the error where there was no response" do
+    view = loaded_fuzzer
+    view.result_copy_text.should eq("")
+    view.begin_run(nil)
+    view.append_result(fuzz_result(7, 200, 512))
+    view.finish_run
+    line = view.result_copy_text
+    line.should start_with("#7 · ")
+    line.should contain(" · 200 · 512b · ")
+    line.should_not contain('\n')
   end
 end
 
@@ -238,6 +268,28 @@ describe "FuzzerView live index order" do
     view.selected_result.try(&.index).should eq(3_i64)
     view.append_result(fuzz_result(5, 200, 10)) # lands below: no move
     view.selected_result.try(&.index).should eq(3_i64)
+  end
+
+  # Pushed down a row by the first late result, the cursor then read as one the operator had
+  # moved, and the next sort followed it off the top of the list.
+  it "leaves a cursor nobody moved on the first row, and an open detail on its result" do
+    view = loaded_fuzzer
+    view.begin_run(nil)
+    [1, 0, 3, 2].each { |i| view.append_result(fuzz_result(i, 200, 10 * i)) }
+    view.finish_run
+    view.results_selected_index.should eq(0)
+    view.selected_result.try(&.index).should eq(0_i64)
+    view.cycle_sort # :status
+    view.cycle_sort # :length, largest first
+    view.results_selected_index.should eq(0)
+    view.selected_result.try(&.index).should eq(3_i64)
+
+    reading = loaded_fuzzer
+    reading.begin_run(nil)
+    reading.append_result(fuzz_result(1, 200, 10))
+    reading.open_detail
+    reading.append_result(fuzz_result(0, 200, 10))
+    reading.selected_result.try(&.index).should eq(1_i64)
   end
 
   it "does not move the selection for a late row a full window evicts at once" do

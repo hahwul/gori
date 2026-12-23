@@ -1966,6 +1966,19 @@ describe "Gori::QL.unknown_field_terms" do
   end
 end
 
+describe "Gori::QL.bare_word_hint" do
+  it "names where a bare word is searched, and the term that searches bodies" do
+    Gori::QL.bare_word_hint("card").should eq("`card` searches method, host and path — `body:card` searches bodies")
+    Gori::QL.bare_word_hint(%(method:GET "credit card")).not_nil!.should contain(%(`body:"credit card"`))
+  end
+
+  it "says nothing for a field, an address, a path, a number or an excluded word" do
+    ["", "host:card", "acme.test", "/api/card", "404", "-card", "NOT card", "card=1"].each do |q|
+      Gori::QL.bare_word_hint(q).should be_nil
+    end
+  end
+end
+
 describe "Gori::QL.query_hint" do
   it "names a comparison missing its colon, then a value split off by whitespace" do
     Gori::QL.query_hint("status>=400").not_nil!.should contain("`status:>=400`")

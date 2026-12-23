@@ -848,6 +848,13 @@ module Gori::Tui
       true
     end
 
+    # `y`: on RESULTS the selected row as one line; every other pane as the Repeater's copies.
+    def copy_all : Nil
+      v = current_view
+      return copy_text(v.result_copy_text, "result") if v && v.focus == :results
+      super
+    end
+
     def fuzzer_read_mode? : Bool
       v = current_view
       return false unless v

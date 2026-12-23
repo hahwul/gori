@@ -532,7 +532,7 @@ module Gori
       # The `<issue-id>…` positionals of `update` / `delete`, as `history delete` reads its ids.
       private def self.issue_ids(positional : Array(String), cmd : String) : Array(Int64)
         abort "#{cmd}: <issue-id> is required" if positional.empty?
-        positional.map { |v| v.to_i64? || abort("#{cmd}: invalid issue id #{v.inspect}") }.uniq!
+        positional.map { |v| id_value(v) || abort("#{cmd}: invalid issue id #{v.inspect}") }.uniq!
       end
 
       # Every id must name an issue before anything is written — `history delete`'s rule.

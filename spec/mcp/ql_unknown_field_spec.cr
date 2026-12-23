@@ -144,6 +144,13 @@ describe "MCP list_history: a comparison typed without its colon" do
     end
   end
 
+  it "says a bare word never reaches a body, on an empty page only" do
+    with_store do |store|
+      JSON.parse(call_tools(store, "list_history", q("card")).text)["query_hint"].as_s.should contain("`body:card` searches bodies")
+      JSON.parse(call_tools(store, "list_history", q("host:card")).text)["query_hint"]?.should be_nil
+    end
+  end
+
   it "names it on a count and on an empty sitemap too" do
     with_store do |store|
       counted = JSON.parse(call_tools(store, "list_history", q("status >= 400", count_only: true)).text)

@@ -197,6 +197,7 @@ module Gori
               if st = parsed["subtab"]?.try(&.as_i64?)
                 j.field "subtab", st
               end
+              emit_active_repeater(j, parsed)
               # The operator's SELECTION (#1091), relayed VERBATIM rather than field-by-field.
               # A deliberate break from the hand-picked shape around it, for two reasons: the
               # TUI owns this schema (a tab that learns to publish a selection must not also
@@ -216,6 +217,23 @@ module Gori
             end
           end
         end)
+      end
+
+      # The open Repeater tab as every repeater tool names one. `subtab` beside it counts from 0,
+      # and an agent that read it as `tui_index` acted on the tab next door.
+      private def emit_active_repeater(j : JSON::Builder, ui : JSON::Any) : Nil
+        return unless ui["active_tab"]?.try(&.as_s?) == "repeater"
+        id = ui["repeater"]?.try(&.as_h?).try(&.["active"]?).try(&.as_h?).try(&.["db_id"]?).try(&.as_i64?)
+        return unless id
+        ordered = store.repeaters_meta
+        return unless row = ordered.find(&.id.==(id))
+        j.field "active_repeater" do
+          j.object do
+            j.field "id", id
+            j.field "tui_index", repeater_tui_index(id, ordered)
+            j.field "name", row.name || ""
+          end
+        end
       end
 
       # `query` (substring) and `filter` (the sub-tab language) applied together — both must

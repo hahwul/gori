@@ -686,6 +686,22 @@ module Gori::Tui
       v && v.narrowing? ? v : nil
     end
 
+    # The `v:` chip of a view that shows none of the last `count` flows an import wrote, or nil.
+    # The default view leaves imported flows out, so an import that worked changed nothing here.
+    # Reads only the newest rows, never the whole project.
+    def view_hiding_import(store : Store, count : Int32) : String?
+      return nil unless (view = active_view) && count > 0 && (newest = store.max_flow_id)
+      return nil unless filter = SavedViews.filter(view, scope: @scope.try(&.ql_lens))
+      imported = QL.and(filter, QL.parse("src:import"))
+      shown = store.search(imported, 1, since_id: newest - count - IMPORT_LOOKBACK, raise_on_error: true)
+      shown.empty? ? "v:#{view.chip_label}" : nil
+    rescue
+      nil # a view that cannot be asked says nothing about the import
+    end
+
+    # Ids captured beside an import push its rows down; look this much further back.
+    IMPORT_LOOKBACK = 1000
+
     # The hide-static lens (#1239): `QL.hide_static` ANDed over the scope lens, the view and the
     # bar. Set by HistoryController from the project's persisted `hide_static` key, and by the
     # Runner's toggle. A lens of the `s` shape, not a view: it composes with whichever view is on.
@@ -1111,7 +1127,13 @@ module Gori::Tui
       # whatever is typed, so a bar the operator can read in full still does not explain the
       # empty list. Named LAST because a broken regex or a dropped term is a defect in what they
       # just typed, while this one is a standing mode they may have set days ago.
-      standing_lens_note
+      bare_word_or_lens_note
+    end
+
+    # A bare word goes ahead of the lens: the line under this note already sends the operator to
+    # the view.
+    private def bare_word_or_lens_note : String?
+      QL.bare_word_hint(@query) || standing_lens_note
     end
 
     # A `field:` QL does not implement free-texts the WHOLE token, so `hostt:api` runs a

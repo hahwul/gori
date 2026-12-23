@@ -2359,12 +2359,19 @@ module Gori
         end
       end
 
+      # An id as gori prints it: every listing and receipt spells it `#58`, so the pasted form is
+      # read as the number.
+      # Public for the spec: every caller ends in `abort`.
+      def self.id_value(v : String) : Int64?
+        v.lchop('#').to_i64?
+      end
+
       # One `what` positional naming an id (`rewriter rm <id>`, `intercept get <item-id>`):
       # missing, too many and not-a-number, each refused in the words these commands use.
       private def self.take_id(rest : Array(String), prefix : String, what : String, noun : String) : Int64
         usage_abort "#{prefix}: missing #{what}" if rest.empty?
         usage_abort "#{prefix}: too many arguments (expected one #{what})" if rest.size > 1
-        rest[0].to_i64? || usage_abort("#{prefix}: invalid #{noun} '#{rest[0]}'")
+        id_value(rest[0]) || usage_abort("#{prefix}: invalid #{noun} '#{rest[0]}'")
       end
 
       # The `<id>` positional of `retest`/`evidence` verbs: too many, absent, then `parse_id`.
@@ -2378,7 +2385,7 @@ module Gori
 
       # An integer id out of a flag value or positional (`--issue`, `<id>`).
       private def self.parse_id(v : String, cmd : String, flag : String) : Int64
-        v.to_i64? || usage_abort("#{cmd}: invalid #{flag} #{v.inspect} (expected an integer)")
+        id_value(v) || usage_abort("#{cmd}: invalid #{flag} #{v.inspect} (expected an integer)")
       end
 
       private def self.take_flow_id(rest : Array(String), sub : String) : Int64
@@ -2388,7 +2395,7 @@ module Gori
       end
 
       private def self.parse_flow_id(v : String, cmd : String = "gori run") : Int64
-        v.to_i64? || usage_abort "#{cmd}: invalid flow id '#{v}'"
+        id_value(v) || usage_abort "#{cmd}: invalid flow id '#{v}'"
       end
 
       private def self.parse_port(v : String) : Int32

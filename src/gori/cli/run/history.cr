@@ -706,7 +706,7 @@ module Gori
 
       # A non-negative flow id: `--since 0` tails from the first flow.
       private def self.history_cursor(v : String, flag : String) : Int64
-        n = v.to_i64?
+        n = id_value(v)
         usage_abort "gori run history: invalid #{flag} #{v.inspect} (expected a flow id, 0 or more)" unless n && n >= 0
         n
       end
@@ -821,7 +821,7 @@ module Gori
         static = hide_static ? " (static assets hidden)" : ""
         # Not `QL.query_hint`: a split value is a DROPPED term, and `Run.query_terms_warning`
         # already named it on the way in.
-        hint = query.try { |q| QL.searched_as_text_hint(q) }.try { |h| " (#{h})" }
+        hint = query.try { |q| QL.searched_as_text_hint(q) || QL.bare_word_hint(q) }.try { |h| " (#{h})" }
         "no flows#{query ? " match #{query.inspect}" : ""}#{scoped}#{viewed}#{static}#{hint}"
       end
 

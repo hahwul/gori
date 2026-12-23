@@ -1281,10 +1281,12 @@ module Gori
       r.register Verb::Definition.new(
         "link.repeater.attach", "Link…",
         "Attach this repeater session to an issue (freezing its request + last response as evidence) or a note — or create one",
-        Verb::Scope::Repeater, available: repeater_linkable, intent: :link) { |ctx| ctx.link_attach; nil }
+        Verb::Scope::Repeater, available: repeater_linkable, intent: :link,
+        keywords: LINK_KEYWORDS) { |ctx| ctx.link_attach; nil }
       r.register Verb::Definition.new(
         "link.fuzzer.attach", "Link…", "Attach this fuzz session to an issue or note — or create one",
-        Verb::Scope::Fuzzer, available: fuzz_linkable, intent: :link) { |ctx| ctx.link_attach; nil }
+        Verb::Scope::Fuzzer, available: fuzz_linkable, intent: :link,
+        keywords: LINK_KEYWORDS) { |ctx| ctx.link_attach; nil }
     end
 
     # The live-session row: a WebSocket tab, or a socket still open after `^V` left WS mode

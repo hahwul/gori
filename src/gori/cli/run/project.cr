@@ -1334,7 +1334,7 @@ module Gori
         end
 
         id_s = positional.first? || abort("gori run project scope update: <id> is required (see `gori run project scope list`)")
-        id = id_s.to_i64? || abort("gori run project scope update: invalid rule id #{id_s.inspect}")
+        id = id_value(id_s) || abort("gori run project scope update: invalid rule id #{id_s.inspect}")
         # Printing "updated" for a call that sets no field told a script its edit landed;
         # `issues update` and MCP `update_scope_rule` refuse it the same way.
         if kind.nil? && match_type.nil? && pattern.nil?
@@ -1899,7 +1899,7 @@ module Gori
           end
         h, i = pair
         if err = HostOverrides.validation_error(h, i)
-          abort "gori run project host-override add: #{err}"
+          abort "gori run project host-override add: #{err}#{override_order_hint(h, i, flag: host)}"
         end
 
         project = resolve_read_project(proj.name, proj.db)
@@ -1922,6 +1922,11 @@ module Gori
             puts "Host override added: #{i} → #{key}"
           end
         end
+      end
+
+      # The positional pair, given the other way round, is a valid override: say the order.
+      def self.override_order_hint(host : String, ip : String, flag : String?) : String?
+        " — the order is IP HOST: `add #{host} #{ip}`" if flag.nil? && HostOverrides.valid?(ip, host)
       end
 
       # The duplicate is answered before the write, as MCP's `add_host_override` and

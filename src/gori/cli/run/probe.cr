@@ -837,7 +837,7 @@ module Gori
 
       private def self.parse_probe_issue_id(v : String?, ctx : String) : Int64?
         return nil unless v
-        v.to_i64? || abort("#{ctx}: invalid finding id #{v.inspect} (expected an integer — see `gori run probe issues`)")
+        id_value(v) || abort("#{ctx}: invalid finding id #{v.inspect} (expected an integer — see `gori run probe issues`)")
       end
 
       # A live progress callback for Probe::Scan (an in-place "scanned i/n flows" meter,

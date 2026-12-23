@@ -834,6 +834,7 @@ module Gori::Tui
                 end
               end
             end
+            dirty = true if drop_answered_intercept_notice
             # Advance the Intercept queue's waiting-age column. A held message blocks a real
             # client and the #123 reaper releases one on a deadline, so the age has to move on
             # its own — nothing else bumps the interceptor's revision while a queue sits still.
@@ -2119,6 +2120,19 @@ module Gori::Tui
       when "capture.toggle"   then !@session.capturing?
       when "intercept.toggle" then @session.interceptor.enabled?
       end
+    end
+
+    # "intercept ON — held traffic waits" is over once a message waits, and a toast otherwise
+    # stands until the next key: on the Intercept tab it hid the row naming forward and drop at
+    # the one moment the operator needs them. Only this notice: any other toast is still news.
+    private def drop_answered_intercept_notice : Bool
+      return false unless Runner.intercept_notice_over?(@toast, @active_tab, @session.interceptor.pending_count)
+      @toast = nil
+      true
+    end
+
+    def self.intercept_notice_over?(toast : String?, tab : Symbol, held : Int32) : Bool
+      tab == :intercept && held > 0 && !!toast.try(&.starts_with?(InterceptController::ON_NOTICE))
     end
 
     # In brackets on the toast's own segment, not after a ` · `: `Chrome.fit_hints` drops
@@ -5350,7 +5364,7 @@ module Gori::Tui
       msg = "imported #{Gori.plural(count, "flow")} from cURL"
       msg += " (#{result.skipped} refused)" if result.skipped > 0
       result.shortfall_note.try { |note| msg += " — #{note}" }
-      status("#{msg}#{Runner.curl_notes_tail(result.notes)}", :done)
+      status("#{msg}#{Runner.curl_notes_tail(result.notes)}#{hidden_import_note(count)}", :done)
       true
     end
 
@@ -5451,11 +5465,23 @@ module Gori::Tui
       result = ev.result || return
       sitemap_controller.reload
       cancelled = !!@import_cancel
-      msg, warned = Runner.import_done_line(result, ev.label, ev.path, cancelled)
+      msg, warned = Runner.import_done_line(result, ev.label, ev.path, cancelled, hidden_import_note(result.count))
       @jobs.finish(ev.job, cancelled ? :stopped : :done, "#{result.count} flows")
       # A warning is kept where it can be read again: the toast is gone on the next key.
       @notifications.push(:warn, msg, source: "import") if warned
       status(msg, warned ? :plain : :done)
+    end
+
+    # What the import's toast adds when History's view shows none of the flows just imported.
+    private def hidden_import_note(count : Int32) : String
+      view = history_controller.view.view_hiding_import(@session.store, count) || return ""
+      Runner.hidden_import_segments(view, shortcut_label("history.view"))
+    end
+
+    # The fact alone in the first, short segment: an 80-column status row has room for little
+    # more after "✓ imported 50 flows from OpenAPI", and drops the segments behind it.
+    def self.hidden_import_segments(view : String, key : String) : String
+      " · hidden in History · by #{view} · #{key} there picks All"
     end
 
     # The import's toast, and whether it carries a warning. The warnings — a partial write
@@ -5463,7 +5489,9 @@ module Gori::Tui
     # import could not carry, or that it duplicated an earlier one (`Import::Result`) — go
     # BEFORE the path: `Chrome.fit_hints` drops a toast's ` · ` segments from the right, and a
     # warning glued to the path was dropped with it, so a re-import read exactly like the first.
-    def self.import_done_line(result : Import::Result, label : String, path : String, cancelled : Bool) : {String, Bool}
+    # `hidden` is `hidden_import_note`'s segment, which goes before the path for the same reason.
+    def self.import_done_line(result : Import::Result, label : String, path : String, cancelled : Bool,
+                              hidden : String = "") : {String, Bool}
       count = result.count
       msg = if cancelled
               "import cancelled — #{Gori.plural(count, "flow")} from #{label} were written before the stop"
@@ -5474,6 +5502,7 @@ module Gori::Tui
       shortfall = cancelled ? nil : result.shortfall_note
       shortfall.try { |note| msg += " — #{note}" }
       msg += curl_notes_tail(result.notes)
+      msg += hidden
       msg += " · #{path}" unless cancelled
       {msg, !shortfall.nil? || !result.notes.empty?}
     end

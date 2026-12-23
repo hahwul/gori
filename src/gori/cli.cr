@@ -106,7 +106,7 @@ module Gori
 
     private VERSION_FLAGS     = {"-v", "-V", "--version"}
     private HELP_FLAGS        = {"-h", "--help"}
-    private TUI_VALUE_OPTIONS = %w[-l --listen -p --port --db --ca-dir]
+    private TUI_VALUE_OPTIONS = %w[-l --listen -p --port --db --project --ca-dir]
 
     # A write the filesystem refused for want of space (Windows reports its own codes).
     # Public for the spec: `abort` is not spec-able.
@@ -245,6 +245,7 @@ module Gori
       port = Settings.bind_port
       db_path = Paths.default_db
       db_explicit = false
+      project_name = nil.as(String?)
       ca_dir = Paths.default_ca_dir
       insecure = false
 
@@ -267,6 +268,7 @@ module Gori
           db_path = tui_path_option("--db", v)
           db_explicit = true
         end
+        p.on("--project=NAME", "Open this project (name or dir slug), skipping the project picker") { |v| project_name = v }
         p.on("--ca-dir=PATH", "Directory for the root CA") { |v| ca_dir = tui_path_option("--ca-dir", v) }
         p.on("--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
         p.on("-h", "--help", "Show this help") { puts p; exit 0 }
@@ -278,6 +280,8 @@ module Gori
       if error = tui_argument_error(parser, args)
         abort error
       end
+      abort "gori tui: pass --project or --db, not both" if project_name && db_explicit
+      named = project_name.try { |name| tui_project(name) }
 
       Paths.ensure_dirs
       # Publish the bind override into its OWN runtime layer, NOT into Settings.bind_host /
@@ -296,8 +300,16 @@ module Gori
       config = Config.new(listen, port, db_path, ca_dir, !Settings.verify_upstream?)
       # Settings.load already put any corrupt-file warning on STDERR, which the alt screen
       # is about to wipe — hand it to the TUI so it reaches the operator on the picker.
-      App.new(config).run_tui(open_db_path: db_explicit ? db_path : nil,
+      App.new(config).run_tui(open_db_path: db_explicit ? db_path : nil, open_project: named,
         settings_warning: Settings.load_warning)
+    end
+
+    # The project `gori tui --project` names, by `gori run --project`'s own lookup.
+    private def self.tui_project(name : String) : Project
+      ProjectRegistry.new(Paths.projects_dir).find(name) ||
+        abort("gori tui: no project matching '#{Output.term_safe(name)}' — `gori run project list` shows them")
+    rescue ex : ProjectRegistry::Ambiguous
+      abort "gori tui: #{ex.message}"
     end
 
     private def self.tui_path_option(option : String, value : String) : String
@@ -442,10 +454,31 @@ module Gori
                                     note : String? = nil) : String
       msg = "#{prefix}: unknown option: #{Output.term_safe(flag)}"
       msg += " #{note}" if note
-      if near = nearest_flag(flag, parser.@handlers.keys)
-        msg += " — did you mean #{near}?"
+      if hint = option_hint(flag, parser)
+        msg += " — #{hint}"
       end
       "#{msg}\nRun '#{prefix} --help' for its options."
+    end
+
+    # What the operator most likely meant by `flag`, or nil. In order: a long flag typed with one
+    # dash (`-mc`, ffuf's spelling of `--mc`), the start of a longer one (`--request` for
+    # `--request-file`), a QL field typed as a flag on a command that filters by QL
+    # (`--status 200`), and only then the nearest spelling, which read `--host` as `--sort`.
+    private def self.option_hint(flag : String, parser : OptionParser) : String?
+      name, _, value = flag.partition('=')
+      names = parser.@handlers.keys
+      return "did you mean -#{name}?" if name.size > 2 && names.includes?("-#{name}")
+      if name.starts_with?("--") && name.size > 4
+        longer = names.select(&.starts_with?(name))
+        if 1 <= longer.size <= 3
+          return "did you mean #{[longer[..-2].join(", "), longer.last].reject(&.empty?).join(" or ")}?"
+        end
+      end
+      field = name.lchop("--")
+      if QL::FIELDS.includes?(field) && parser.@flags.any?(&.includes?("--query=QL"))
+        return "filter with -q '#{field}:#{Output.term_safe(value.presence || "…")}'"
+      end
+      nearest_flag(flag, names).try { |near| "did you mean #{near}?" }
     end
 
     # The registered flag nearest to `flag` (its `=value` dropped), long flags only: a short one

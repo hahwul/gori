@@ -36,11 +36,12 @@ gori tui --listen 0.0.0.0 --port 8080
 | -------- | ------------- |
 | `-l`, `--listen=HOST` | Global bind address for this process (defaults to `settings.json`, else `127.0.0.1`). Not persisted. A project's own bind still wins when set. |
 | `-p`, `--port=PORT` | Global bind port for this process, `0`-`65535` (defaults to `settings.json`, else `8070`). Not persisted. Project `net.bind_port` still wins when set. |
-| `--db=PATH` | SQLite database path; opens it directly, skipping the project picker |
+| `--project=NAME` | Open this project (name or dir slug), skipping the project picker |
+| `--db=PATH` | SQLite database path; opens it directly, skipping the project picker. Not with `--project` |
 | `--ca-dir=PATH` | Directory for the root CA |
 | `--insecure-upstream` | Do not verify upstream TLS certificates |
 
-> `GORI_HOME` is an environment variable, not a flag. Project selection in the TUI is done through the project picker. Bind flags only set the global layer for this run. See [Configuration](/getting-started/configuration/#network). For the root CA path, use [`gori ca`](#gori-ca).
+> `GORI_HOME` is an environment variable, not a flag. Without `--project` or `--db`, the TUI opens on the project picker. Bind flags only set the global layer for this run. See [Configuration](/getting-started/configuration/#network). For the root CA path, use [`gori ca`](#gori-ca).
 
 ## gori run
 

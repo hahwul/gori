@@ -139,7 +139,7 @@ module Gori
       # sends the second one with nothing bound.
       private def self.parse_refresh_ids(raw : String, cmd : String) : Array(Int64)
         ids = raw.split(',').map(&.strip).reject(&.empty?).map do |t|
-          id = t.to_i64?
+          id = id_value(t)
           abort "#{cmd}: --refresh #{t.inspect} is not a Repeater session id (`gori run repeater list` shows them)" unless id && id > 0
           id
         end
@@ -360,7 +360,7 @@ module Gori
         raw = positional.first?
         abort "gori run session from-flow: name the captured flow to read " \
               "(`gori run history` lists them)" if raw.nil?
-        flow_id = raw.to_i64?
+        flow_id = id_value(raw)
         abort "gori run session from-flow: #{raw.inspect} is not a flow id" if flow_id.nil?
         # Copied out of the closured local so the compiler can narrow it; `parser.parse` is
         # what filled it, and a var a block assigns to stays nilable at every later read.
@@ -442,7 +442,7 @@ module Gori
         raw = positional.first?
         abort "gori run session from-request: name the captured flow to read " \
               "(`gori run history` lists them)" if raw.nil?
-        flow_id = raw.to_i64?
+        flow_id = id_value(raw)
         abort "gori run session from-request: #{raw.inspect} is not a flow id" if flow_id.nil?
         name = slot_name
         abort "gori run session from-request: name the slot (--name NAME)" if name.nil? || name.empty?
