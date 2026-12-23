@@ -144,12 +144,17 @@ module Gori
           grant if oauth_token_json?
         end
 
+        # Any API call can be a JSON POST, so the answer is asked first: it is small as a rule, and
+        # read by other rules anyway.
         private def oauth_json_grant : String?
+          return unless (answer = body_text) && Context.access_token.matches?(answer)
           return unless (body = request_body_text) && body.bytesize < BODY_CAP && body.includes?("grant_type")
           JSON.parse(body).as_h?.try(&.["grant_type"]?).try(&.as_s?).try(&.presence)
         rescue JSON::ParseException
           nil
         end
+
+        class_getter access_token : Regex { Utf8.tolerant(/access_token"/) }
 
         private def oauth_form_grant : String?
           return unless (body = request_body_text) && body.bytesize < BODY_CAP

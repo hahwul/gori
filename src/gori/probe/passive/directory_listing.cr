@@ -50,7 +50,7 @@ module Gori
         # Express's serve-index. Go and Caddy have no marker a page could not hold by chance.
         class_getter others : Array({Regex, Regex, Regex}) do
           [
-            {/Directory listing for \[?\//i, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
+            {/irectory [Ll]isting [Ff]or \[?\//, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
             {/\[To Parent Directory\]/, /<title>[^<]* - \/[^<]*<\/title>/i, /\[To Parent Directory\]<\/A>/i},
             {/Directory: \//, /<title>\s*Directory: \/[^<]*<\/title>/i, /<h1[^>]*>\s*Directory: \//i},
             {/listing directory \//, /<title>\s*listing directory \/[^<]*<\/title>/i, /<ul id="files"/i},

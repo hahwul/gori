@@ -147,7 +147,7 @@ module Gori
             {/\bsk-or-v1-[0-9a-f]{64}\b/, "OpenRouter API key"},
             {/\bxai-[A-Za-z0-9]{80}\b/, "xAI API key"},
             {/\bxkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16}\b/, "Brevo API key"},
-            {/\bdiscord(?:app)?\.com\\?\/api\\?\/webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url"},
+            {/\bdiscord(?:app)?\.com\\?\/api\\?\/webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
             # A database/broker URI carrying inline credentials — the single most common shape a
             # leaked config file or a stack trace exposes. Guarded twice against the tutorial /
             # docs-page false positive that a bare `scheme://user:pass@host` would produce: the
