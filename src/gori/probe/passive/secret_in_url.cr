@@ -99,14 +99,25 @@ module Gori
           pairs = query_pairs(ctx.req.target)
           return if pairs.empty?
           # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
+          best = jwt_param(ctx, pairs)
+          best = named_param(ctx, pairs, best) unless best && best[1].high?
+          emit(acc, ctx, best[0], best[1]) if best
+        end
+
+        private def jwt_param(ctx : Context, pairs : Array({String, String})) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
           pairs.each do |(n, v)|
             next unless SecretInUrl.jwt_value.matches?(v) && !v.starts_with?(MAPBOX_PUBLIC)
             next unless sev = jwt_severity(ctx, pairs, n)
             best = {n, sev} if best.nil? || sev > best[1]
           end
-          return emit(acc, ctx, best[0], best[1]) if best && best[1].high?
-          # Otherwise rank by the name tier (High > Medium > Low); the highest present wins.
+          best
+        end
+
+        # The parameter with the highest name tier (High > Medium > Low), or `best` when that ranks
+        # at least as high.
+        private def named_param(ctx : Context, pairs : Array({String, String}),
+                                best : {String, Store::Severity}?) : {String, Store::Severity}?
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
           # a decode + downcase + character strip — three times per parameter.
@@ -125,7 +136,7 @@ module Gori
             end
             break if best && best[1] >= tier
           end
-          emit(acc, ctx, best[0], best[1]) if best
+          best
         end
 
         # A field that names what a page DOES about a password holds no password.

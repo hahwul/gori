@@ -214,7 +214,7 @@ module Gori
           # The Expect leads' EXACT control answered fast — so a hang is attributable to the Expect
           # header, not to a target slow on a body-bearing POST. False ⇒ both Expect variants decline.
           control_ok = expect_control_fast?(results, t_base)
-          out = [] of Detection
+          found = [] of Detection
           variants_for(detail).each_with_index do |(code, label, combo), i|
             a = results[BASELINE_COUNT + i * 2]?
             b = results[BASELINE_COUNT + i * 2 + 1]?
@@ -225,20 +225,23 @@ module Gori
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
             poison = expect_variant?(code) ? nil : clte_poison
-            out << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
+            found << detection(detail, code, label, combo, t_base, poison, leg: proof_leg(!poison.nil?, i))
           end
           # CL.0 has no timing primitive — it surfaces ONLY as a confirmed poison (Critical).
-          out << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
+          found << detection(detail, CL0[0], CL0[1], CL0[2], t_base, cl0_poison, timing: false,
             leg: CL0_SMUGGLE_IDX) if cl0_poison
-          # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
-          # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
-          if clte_poison && out.none? { |d| d.code == H1_VARIANTS[0][0] }
-            c, l, combo = H1_VARIANTS[0]
-            out << detection(detail, c, l, combo, t_base, clte_poison, timing: false, leg: DIFF_SMUGGLE_IDX)
-          end
-          out
+          pin_clte_poison(found, detail, t_base, clte_poison) if clte_poison
+          found
         rescue
           [] of Detection
+        end
+
+        # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
+        # the smuggle prefix is CL.TE-shaped, so attribute it there rather than silently drop it.
+        private def pin_clte_poison(found : Array(Detection), detail : Store::FlowDetail, t_base : Int64, poison : String) : Nil
+          code, label, combo = H1_VARIANTS[0]
+          return if found.any? { |d| d.code == code }
+          found << detection(detail, code, label, combo, t_base, poison, timing: false, leg: DIFF_SMUGGLE_IDX)
         end
 
         # The probe that shows variant `i`: the confirmed poison, else the first of its two hangs.

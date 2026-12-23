@@ -231,16 +231,16 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
 
-    it "flags a constructor[prototype] target: requires BOTH substrings present" do
+    it "flags a constructor[prototype] target, and not the two words apart" do
       with_store do |store|
         both = analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
           target: "/api?constructor[prototype][x]=1", content_type: nil)
         codes_of(both).should contain("prototype_pollution_param")
 
-        # Both substrings anywhere in the target qualify (independent includes?, not adjacency).
+        # Two words of an ordinary query are not a path through the object.
         split = analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
           target: "/api?constructor=1&role=prototype", content_type: nil)
-        codes_of(split).should contain("prototype_pollution_param")
+        codes_of(split).should_not contain("prototype_pollution_param")
       end
     end
 

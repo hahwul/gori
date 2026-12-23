@@ -112,18 +112,26 @@ module Gori
           worker = ctx.html? ? false : nil # read once per script, and only for a handler it can decide
           judged = 0
           code.scan(PostMessage.listener) do |m|
-            next if live[m.byte_begin(0)] == ' '.ord
+            next if live[m.byte_begin(0)] == ' '.ord || PostMessage.destructured.matches?(m[0])
             receiver = receiver_before(bytes, m.byte_begin(0))
-            next unless receiver.nil? || WINDOWS.includes?(receiver)
-            if receiver.nil? || receiver.in?("self", "globalThis")
+            next unless listens_on_window?(receiver)
+            if own_scope?(receiver)
               worker = worker?(code, ctx) if worker.nil?
               next if worker
             end
-            next if PostMessage.destructured.matches?(m[0])
             return false if (judged += 1) > MAX_HANDLERS
             return true if unchecked_body?(bytes, m.byte_end(0), m[1]?, m[2]? || m[3]?)
           end
           false
+        end
+
+        private def listens_on_window?(receiver : String?) : Bool
+          receiver.nil? || WINDOWS.includes?(receiver)
+        end
+
+        # The names a worker has too: `window`, `parent` and the rest exist only in a page.
+        private def own_scope?(receiver : String?) : Bool
+          receiver.nil? || receiver.in?("self", "globalThis")
         end
 
         private def unchecked_body?(bytes : Bytes, at : Int32, function_param : String?, arrow_param : String?) : Bool

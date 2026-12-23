@@ -90,12 +90,15 @@ module Gori
               return Reach::No if call.comma.try { |comma| b > comma }
             when .decoder? then reach = Reach::Yes
             when .markup?  then reach = Reach::No if use.markup?
-            when .encoder?
-              reach = Reach::Encoded if use.markup? && reach.yes?
-              reach = Reach::No if use.navigation? || use.request?
+            when .encoder? then reach = percent_encoded(reach, use)
             end
           end
           reach
+        end
+
+        private def self.percent_encoded(reach : Reach, use : Use) : Reach
+          return Reach::No if use.navigation? || use.request?
+          use.markup? && reach.yes? ? Reach::Encoded : reach
         end
 
         # What a navigation URL opens with when the app chose its host: a path, a query or a

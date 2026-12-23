@@ -220,8 +220,7 @@ module Gori
           return unless resp = ctx.response
           content_type = ctx.ct_low
           return check_served_file(ctx, acc, content_type) unless texty?(content_type)
-          text = ctx.body_text
-          return if text.nil? || text.empty?
+          text = ctx.body_text.presence || return
           check_private_ip(ctx, acc, text) unless scripty?(content_type)
           # Report EVERY distinct error-signature / secret TYPE present, not just the
           # first: a body leaking both a Java exception and a Go panic (or an AWS key
@@ -236,9 +235,7 @@ module Gori
             next if shown.error_only? && resp.status < 400
             acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if disclosed?(pat, gate, text)
           end
-          Secrets.patterns.each do |(pat, label, gate)|
-            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if Secrets.leaked?(pat, gate, text)
-          end
+          check_secrets(ctx, acc, text)
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
             Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
@@ -261,7 +258,11 @@ module Gori
 
         private def check_served_file(ctx : Context, acc : Array(Detection), low : String?) : Nil
           return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
-          return unless text = ctx.text_file_body
+          text = ctx.text_file_body
+          check_secrets(ctx, acc, text) if text
+        end
+
+        private def check_secrets(ctx : Context, acc : Array(Detection), text : String) : Nil
           Secrets.patterns.each do |(pat, label, gate)|
             acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if Secrets.leaked?(pat, gate, text)
           end

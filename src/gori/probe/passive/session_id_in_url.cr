@@ -46,26 +46,23 @@ module Gori
           qi = scrubbed.index('?')
           path = qi ? scrubbed[0...qi] : scrubbed
           query = qi ? scrubbed[(qi + 1)..] : ""
-          if paren && SessionIdInUrl.aspnet_segment.matches?(path)
-            acc << Detection.new("session_id_in_url", Category::INFOLEAK, ctx.host, ctx.url,
-              "Session identifier in URL", Store::Severity::Medium, "asp.net_sessionid (path)", ctx.fid)
-            return
-          end
+          name = "asp.net_sessionid (path)" if paren && SessionIdInUrl.aspnet_segment.matches?(path)
           # Servlet URL rewriting (`encodeURL`) puts the id in a PATH parameter,
           # `/cart;jsessionid=0A1B`, never the query — the canonical shape this rule names first.
-          (path.split(';').skip(1) + query.split('&')).each do |pair|
-            next if pair.empty?
-            eq = pair.index('=')
-            raw = eq ? pair[0...eq] : pair
-            next if raw.empty?
-            value = eq ? decode(pair[(eq + 1)..]).strip.downcase : ""
-            next if value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value)
-            name = decode(raw).downcase
-            next unless session_name?(name)
-            acc << Detection.new("session_id_in_url", Category::INFOLEAK, ctx.host, ctx.url,
-              "Session identifier in URL", Store::Severity::Medium, name, ctx.fid)
-            return # one per flow is enough
-          end
+          (path.split(';').skip(1) + query.split('&')).each { |pair| name ||= session_param(pair) }
+          return unless name
+          acc << Detection.new("session_id_in_url", Category::INFOLEAK, ctx.host, ctx.url,
+            "Session identifier in URL", Store::Severity::Medium, name, ctx.fid) # one per flow is enough
+        end
+
+        # The name in `pair` when it is a framework's session id with a value.
+        private def session_param(pair : String) : String?
+          raw, eq, value = pair.partition('=')
+          return if raw.empty? || eq.empty?
+          value = decode(value).strip.downcase
+          return if value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value)
+          name = decode(raw).downcase
+          name if session_name?(name)
         end
 
         private def session_name?(name : String) : Bool
