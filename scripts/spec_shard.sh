@@ -41,6 +41,14 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     BEGIN {
       max_bytes = 4 * 1024 * 1024
       ui_weight = 2
+      # This snapshot is only a hint. find remains the source of all paths.
+      hints = "scripts/spec_weights.tsv"
+      while ((getline row < hints) > 0) {
+        split(row, fields, "\t")
+        if (fields[2] == 1) light[fields[1]] = 1
+        seconds[fields[1]] = fields[3] + 0
+      }
+      close(hints)
     }
     # Spread a short tail across the remaining batches. A single leftover
     # file can cost another build of the entire application.
@@ -48,6 +56,13 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       groups = int((remaining + cap - 1) / cap)
       if (groups < workers) groups = workers
       return int((remaining + groups - 1) / groups)
+    }
+    function add(path, weight) {
+      files[++used] = path
+      batch[used] = b
+      cost[b] += weight * sizes[path]
+      runtime[b] += seconds[path]
+      count[b]++
     }
     # Keep related files in path order within each group. Charge TUI specs
     # twice the weight: their shared UI code costs more to compile even in a
@@ -59,11 +74,81 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           b++
           limit = take(num - i + 1, max_files / weight, workers--)
         }
-        files[++used] = path
-        batch[used] = b
-        cost[b] += weight * sizes[path]
-        count[b]++
+        add(path, weight)
       }
+    }
+    # A handful of regular specs over the file limit can force another
+    # application build. Move only that overflow into the light TUI batch,
+    # and only if the remaining full batches still fit their byte limit.
+    function fill_light(   need, room, i, path, move, packed, n, sum) {
+      need = other_count % max_files
+      if (!need || need + light_count > max_files / ui_weight ||
+          int(other_count / max_files) + ui_batches < total) return
+
+      room = max_bytes / ui_weight - light_bytes
+      for (i = other_count; i > 0 && need; i--) {
+        path = regular[i]
+        if (!(path in light) || sizes[path] > room) continue
+        move[path] = 1
+        room -= sizes[path]
+        need--
+      }
+      if (need) return
+
+      for (i = 1; i <= other_count; i++) {
+        path = regular[i]
+        if (path in move) continue
+        if (n % max_files == 0) sum = 0
+        sum += sizes[path]
+        if (sum > max_bytes) return
+        packed[++n] = path
+      }
+      for (i = 1; i <= n; i++) regular[i] = packed[i]
+      other_count = n
+      for (path in move) isolated[path] = 1
+    }
+    # Equal counts (within one file) starting at a different path each time.
+    function ui_slot(i, start, groups) {
+      return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
+    }
+    # Keep the light TUI specs together only if this saves a full application
+    # compile without adding any batches. Try shifting the cuts around the
+    # sorted paths to minimize the largest source footprint. Retain the
+    # original require order inside each batch, including the one that wraps.
+    function split_ui(   cap, groups, start, best, low, high, i, j, slot, bytes) {
+      cap = max_files / ui_weight
+      groups = int((heavy_count + cap - 1) / cap)
+      if (!light_count || !groups || light_count > cap || light_bytes * ui_weight > max_bytes ||
+          groups + 1 != ui_batches ||
+          int((other_count + max_files - 1) / max_files) + ui_batches < total) return 0
+
+      low = max_bytes + 1
+      for (start = 0; start * groups < heavy_count; start++) {
+        for (j = 0; j < groups; j++) bytes[j] = 0
+        high = 0
+        for (i = 0; i < heavy_count; i++) {
+          j = ui_slot(i, start, groups)
+          bytes[j] += sizes[heavy[i]] * ui_weight
+          if (bytes[j] > high) high = bytes[j]
+        }
+        if (high < low) { best = start; low = high }
+      }
+      if (low > max_bytes) return 0
+
+      fill_light()
+      pack(regular, other_count, 1, total - ui_batches)
+
+      for (i = 0; i < heavy_count; i++)
+        slot[i] = ui_slot(i, best, groups)
+      for (j = 0; j < groups; j++) {
+        b++
+        for (i = 0; i < heavy_count; i++)
+          if (slot[i] == j) add(heavy[i], ui_weight)
+      }
+      b++
+      for (i = 1; i <= NR; i++)
+        if (all[i] in isolated) add(all[i], ui_weight)
+      return 1
     }
     {
       size = $1
@@ -71,8 +156,14 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       sizes[$0] = size
       bytes += size
       all[NR] = $0
-      if ($0 ~ /^([.]\/)*spec\/tui\//) tui[++ui_count] = $0
-      else regular[++other_count] = $0
+      if ($0 ~ /^([.]\/)*spec\/tui\//) {
+        tui[++ui_count] = $0
+        if ($0 in light) {
+          isolated[$0] = 1
+          light_count++
+          light_bytes += size
+        } else heavy[heavy_count++] = $0
+      } else regular[++other_count] = $0
     }
     END {
       if (!NR) exit 1
@@ -83,9 +174,15 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       } else {
         # Reserve enough groups to populate every requested shard.
         ui_batches = int((ui_count * ui_weight + max_files - 1) / max_files)
-        pack(regular, other_count, 1, total - ui_batches)
-        pack(tui, ui_count, ui_weight, total - b - 1)
+        if (!split_ui()) {
+          pack(regular, other_count, 1, total - ui_batches)
+          pack(tui, ui_count, ui_weight, total - b - 1)
+        }
       }
+
+      # A typical 3 MiB weighted batch compiles in about 100 s. Apply
+      # timing estimates only after packing so they cannot raise either cap.
+      for (j = 0; j <= b; j++) cost[j] += runtime[j] * 32768
 
       # Assign the largest remaining batch to the least loaded runner.
       # Whole batches keep local and CI compiler inputs identical.

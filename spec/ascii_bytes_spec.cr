@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/store"
+require "../src/gori/ascii_bytes"
 
 private def bytes(str : String) : Bytes
   str.to_slice

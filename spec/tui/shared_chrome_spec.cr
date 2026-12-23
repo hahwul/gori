@@ -4,6 +4,97 @@ require "../support/memory_backend"
 
 include Gori::Tui
 
+# One traversal for the source guards. Keep only violations so other specs
+# in the same process can release the source buffers after each file.
+private class ChromeAudit
+  class_getter current : ChromeAudit { new }
+
+  getter border_meta = [] of String
+  getter option_cycles = [] of String
+  getter modal_insets = [] of String
+  getter add_hints = [] of String
+  getter scroll_gauges = [] of String
+  getter label_case = [] of String
+  getter right_clusters = [] of String
+  getter title_counts = [] of String
+  getter trailing_bars = [] of String
+
+  def initialize
+    root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
+    paths = glob_files(root, "**", "*.cr").sort
+    raise "No TUI sources found" if paths.empty?
+    paths.each do |path|
+      name = File.basename(path)
+      source = File.read(path)
+      check_insets(name, source)
+      source.each_line.with_index(1) do |line, n|
+        check_line(name, line, n)
+      end
+    end
+  end
+
+  private def check_insets(name, source)
+    # ConfirmDialog sizes to its contents. Its area limit is a ceiling.
+    return if name == "confirm_dialog.cr"
+    return unless body = source[/def overlay_box.*?\n    end/m]?
+    body.each_line do |line|
+      if line.matches?(/\{area\.w - (?!4\b)\d+,|\{area\.h - (?!2\b)\d+,/)
+        @modal_insets << "#{name} — #{line.strip}"
+      end
+    end
+  end
+
+  private def check_line(name, line, n)
+    return unless line.matches?(/screen\.(text|cell)|a to add|SUB|PANE_LABELS|PAGE_LABELS|\.size|▎/)
+    check_border(name, line, n)
+    check_labels(name, line, n)
+    check_positions(name, line, n)
+  end
+
+  private def check_border(name, line, n)
+    if name != "frame.cr" && line.matches?(/screen\.text/)
+      # A list row at a derived y can place its own right-aligned metadata.
+      if line.matches?(/\.right\s*-\s*meta\./) && line.matches?(/,\s*\w+\.y\s*,/)
+        @border_meta << "#{name}:#{n}"
+      end
+      if line.includes?("‹/›") &&
+         !(name == "colormarker_rule_overlay.cr" && line.includes?("\" ‹/›\", Theme.muted, bg) if row_sel"))
+        @option_cycles << "#{name}:#{n}"
+      end
+    end
+  end
+
+  private def check_labels(name, line, n)
+    if line.matches?(/a to add/) && !line.matches?(/press a to add/)
+      @add_hints << "#{name}:#{n} — #{line.strip}"
+    end
+    if line.matches?(/screen\.cell/) && (line.includes?("'▲'") || line.includes?("'▼'") || line.includes?("'↕'"))
+      @scroll_gauges << "#{name}:#{n}"
+    end
+    if line.matches?(/^\s+(SUBTABS|SUB_LABELS|PANE_LABELS|PAGE_LABELS|SUBS)\s*=\s*\[/)
+      line.scan(/"([^"]+)"/) do |m|
+        label = m[1]
+        @label_case << "#{name}:#{n} — #{label}" unless label[0].uppercase? && label != label.upcase
+      end
+    end
+  end
+
+  private def check_positions(name, line, n)
+    # The per-row cluster in probe_view is outside the filter bar.
+    if name != "probe_view.cr" && line.matches?(/^\s+rx -= \w+\.size \+ \d/)
+      @right_clusters << "#{name}:#{n} — #{line.strip}"
+    end
+    if line.matches?(/\.size/)
+      inline = line.matches?(/Frame\.card\([^,]+,\s*[^,]+,\s*"[^"]*#\{[^}]*\.size[^}]*\}/)
+      bound = line.matches?(/^\s*\w*title\w* = "[^"]*#\{[^}]*\.size[^}]*\}/)
+      @title_counts << "#{name}:#{n} — #{line.strip}" if inline || bound
+    end
+    if line.matches?(/▎/) && line.matches?(/"[^"]*\S\s*▎"/)
+      @trailing_bars << "#{name}:#{n} — #{line.strip}"
+    end
+  end
+end
+
 # `frame.cr` owns the card chrome — the rounded card, the tee'd divider, the scroll gauge, the
 # annotation that rides a top border. The workbench tabs (Repeater, Fuzzer, Discover, Miner,
 # Sequencer, …) had always drawn through it. The policy and settings pages had not: they
@@ -20,21 +111,7 @@ describe "shared card chrome" do
     # constants (+10 / +14 / +16 / +18 / +20) for the same layout, so sibling cards dropped
     # their count at different widths. None of the numbers was derived from the title they
     # were protecting; `Frame.border_meta` derives it.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      next if File.basename(path) == "frame.cr"
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.includes?("screen.text")
-        next unless line.matches?(/\.right\s*-\s*meta\./)
-        # Only a TOP-BORDER annotation, which is what the helper owns: the y argument is the
-        # card's own `.y`. A right-aligned meta on a LIST ROW (project_picker draws each
-        # project's flow count that way) is a different device at a per-row `y`, and forcing it
-        # through a border helper would be the opposite mistake.
-        next unless line.matches?(/,\s*\w+\.y\s*,/)
-        offenders << "#{File.basename(path)}:#{n}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.border_meta.should be_empty
   end
 
   it "leaves the ‹/› cycler to Frame.option_cycle" do
@@ -47,19 +124,7 @@ describe "shared card chrome" do
     # Colormarker's colour row is the sole exception and draws its own: each option carries a
     # hue swatch, which no generic renderer can place. It is required to spell the cue the
     # same way, which is what this check enforces for it.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      next if File.basename(path) == "frame.cr"
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.includes?("‹/›")
-        next unless line.includes?("screen.text")
-        # The one hand-drawn cue left, and it must match `option_cycle`'s exactly.
-        next if File.basename(path) == "colormarker_rule_overlay.cr" &&
-                line.includes?(%[" ‹/›", Theme.muted, bg) if row_sel])
-        offenders << "#{File.basename(path)}:#{n}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.option_cycles.should be_empty
   end
 
   it "insets every modal from the body by the same margin" do
@@ -72,20 +137,7 @@ describe "shared card chrome" do
     # `area.w - N` shape appears in three other places that are not that: a confirm dialog
     # sized to its own text, a "terminal too small" degraded card, and a row-count fit — and
     # holding those to a card's margin would be meaningless.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      src = File.read(path)
-      next unless body = src[/def overlay_box.*?\n    end/m]?
-      # ConfirmDialog is the one modal that sizes to its CONTENT (`content + 6`) rather than
-      # filling out to a cap; its `area.w - 2` is the ceiling on that, not a margin from the
-      # body. A dialog three lines tall has no card edge to align with anything.
-      next if File.basename(path) == "confirm_dialog.cr"
-      body.each_line do |line|
-        next unless line.matches?(/\{area\.w - (?!4\b)\d+,|\{area\.h - (?!2\b)\d+,/)
-        offenders << "#{File.basename(path)} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.modal_insets.should be_empty
   end
 
   it "gives every add/edit-one-rule form the same card" do
@@ -121,32 +173,14 @@ describe "shared card chrome" do
     # Five spellings for one sentence, split by which file drew it: the Project panes wrote
     # `(no vars — a to add)` in parentheses with a bare key, the tab views wrote
     # `no rules — press a to add` without them. Same list, same absence, same instruction.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).each_line.with_index(1) do |line, n|
-        # Keyed on the `a` KEY specifically: a settings opener row saying `↵ to add` is a
-        # different affordance, and "no flows left to add" is a toast, not an empty state.
-        next unless line.includes?("a to add")
-        next if line.includes?("press a to add")
-        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.add_hints.should be_empty
   end
 
   it "leaves the scroll affordance to Frame.scroll_gauge" do
     # The Settings theme list painted ▲ / ▼ / ↕ into its own last interior column — an
     # affordance no other list in gori had, which said "there is more" without saying how
     # much, and cost a column the swatch wanted. The gauge answers both on the hairline.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.includes?("screen.cell")
-        next unless line.includes?("'▲'") || line.includes?("'▼'") || line.includes?("'↕'")
-        offenders << "#{File.basename(path)}:#{n}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.scroll_gauges.should be_empty
   end
 end
 
@@ -252,84 +286,32 @@ end
 # Title Case. Moving between tabs, the same strip in the same place read three ways.
 describe "fixed sub-tab strip labels" do
   it "are Title Case everywhere" do
-    root = File.join(__DIR__, "..", "..", "src", "gori")
-    offenders = [] of String
-    glob_files(root, "tui", "**", "*.cr").sort.each do |path|
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.matches?(/^\s+(SUBTABS|SUB_LABELS|PANE_LABELS|PAGE_LABELS|SUBS)\s*=\s*\[/)
-        line.scan(/"([^"]+)"/) do |m|
-          label = m[1]
-          # First letter upper, and not SHOUTED — `Host overrides` is right, `HOST OVERRIDES`
-          # and `rules` are not. A one-word acronym label would be a fair exception; there is
-          # none today, so the rule stays simple until there is.
-          ok = label[0].uppercase? && label != label.upcase
-          offenders << "#{File.basename(path)}:#{n} — #{label}" unless ok
-        end
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.label_case.should be_empty
   end
 end
 
 # The last of the hand-rolled chrome: a right-anchored run of bare text chips on a filter bar,
 # a count baked into a card TITLE, and the `▎` marker used as a trailing glyph.
 describe "the last hand-rolled chrome" do
-  root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
-
   it "leaves the filter bar's right cluster to Frame.right_text_chain" do
     # Four views wrote this out — History (`count · s scope · f:follow · N marked`), Sitemap
     # (`… g:fold …`), and the bare pair in Issues and Probe. The tell is the hand-rolled
     # right-to-left cursor: `rx = rect.right - 1` followed by `rx -= …`. They had already
     # drifted on the gap, stepping TWO columns after the count and ONE between the chips in
     # the same method.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      # Filter BARS only. `probe_view` runs the same right-to-left cursor INSIDE a list row
-      # to right-align `status · host · ×N` — a per-row column layout, not a bar cluster, and
-      # no shared helper covers it.
-      next if File.basename(path) == "probe_view.cr"
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.matches?(/^\s+rx -= \w+\.size \+ \d/)
-        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.right_clusters.should be_empty
   end
 
   it "keeps counts out of card titles" do
     # A count in the title makes the title's WIDTH a moving target, and two views derive a
     # badge's `min_x` from exactly that width — so the chrome shifted as the number gained a
     # digit. `Frame.border_meta` is the slot, right-aligned and independent of the title.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).each_line.with_index(1) do |line, n|
-        # A COUNT, specifically — `"FINDINGS (#{n})"`, `"ATTACKS · #{n}"`. A title that
-        # interpolates WHAT the card is showing is not the same thing and stays: `RESULT #3`,
-        # `SETTINGS · NETWORK`, `PICK FLOW REPEATER`, `IMPORT HAR · source path`. The tell is
-        # a bare size/count expression, not a name.
-        inline = line.includes?("Frame.card(") &&
-                 line.matches?(/Frame\.card\([^,]+,\s*[^,]+,\s*"[^"]*#\{[^}]*\.size[^}]*\}/)
-        # …and the same title BOUND FIRST and passed on the next line, which is the form this
-        # check originally missed: Discover built `title = "RUNS (#{@runs.size})"` a line above
-        # its `Frame.card`, so the inline pattern never saw it and the audit found it by hand.
-        bound = line.matches?(/^\s*\w*title\w* = "[^"]*#\{[^}]*\.size[^}]*\}/)
-        next unless inline || bound
-        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.title_counts.should be_empty
   end
 
   it "uses ▎ as a leading marker, never a trailing one" do
     # Every list in gori writes `▎` in the row's marker column. History's preview titles were
     # the one place it followed its label instead.
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).each_line.with_index(1) do |line, n|
-        next unless line.matches?(/"[^"]*\S\s*▎"/)
-        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
+    ChromeAudit.current.trailing_bars.should be_empty
   end
 end

@@ -1,4 +1,8 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/confirm_dialog"
+require "../../src/gori/tui/tutorial"
+require "../../src/gori/tui/protobuf_tree"
+require "../../src/gori/tui/tab_goto_picker"
 require "../support/memory_backend"
 
 include Gori::Tui

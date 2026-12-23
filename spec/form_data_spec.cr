@@ -1,4 +1,7 @@
-require "./spec_helper"
+require "./support/unit"
+require "http/headers"
+require "../src/gori/error"
+require "../src/gori/form_data"
 
 # Builds an HTTP head Bytes from a request line + header pairs.
 private def head(line : String, *headers) : Bytes
@@ -44,13 +47,14 @@ describe Gori::FormData do
     end
 
     it "folds the target query string in as :query fields alongside the body" do
-      fields = Gori::FormData.from_flow("/login?next=%2Fhome&t=1", urlencoded_head, "a=1".to_slice)
+      fields = Gori::FormData.from_flow("/login?next=%2Fhome&t=1", urlencoded_head, "a=1&email=a%40example.com".to_slice)
       fields.should_not be_nil
       fields = fields.not_nil!
       # query fields come first (source :query), then body fields (source :body)
       field_named(fields, "next").should eq(Gori::FormData::Field.new("next", "/home", :query))
       field_named(fields, "t").should eq(Gori::FormData::Field.new("t", "1", :query))
       field_named(fields, "a").should eq(Gori::FormData::Field.new("a", "1", :body))
+      field_named(fields, "email").should eq(Gori::FormData::Field.new("email", "a@example.com", :body))
     end
 
     it "url-decodes percent-encoded multibyte (CJK) and emoji values" do
@@ -156,19 +160,16 @@ describe Gori::FormData do
   end
 
   describe ".from_flow — multipart parts" do
-    it "inlines a text part as a :body field with no note" do
-      body = multipart_body("BND", %(Content-Disposition: form-data; name="title"\r\n\r\nHello))
+    it "inlines text and reports the filename and byte count for a file in the same form" do
+      body = multipart_body("BND",
+        %(Content-Disposition: form-data; name="title"\r\n\r\nHello),
+        %(Content-Disposition: form-data; name="avatar"; filename="x.png"\r\nContent-Type: image/png\r\n\r\n\x89PNG!))
       fields = Gori::FormData.from_flow("/", multipart_head("BND"), body.to_slice)
       field_named(fields, "title").should eq(Gori::FormData::Field.new("title", "Hello", :body))
-    end
-
-    it "summarises a file part as 'file: <name> (N bytes)' with an empty value" do
-      body = multipart_body("BND",
-        %(Content-Disposition: form-data; name="avatar"; filename="x.png"\r\nContent-Type: image/png\r\n\r\nABCDE))
-      f = field_named(Gori::FormData.from_flow("/", multipart_head("BND"), body.to_slice), "avatar").not_nil!
-      f.value.should eq("")
-      f.note.should eq("file: x.png (5 bytes)")
-      f.source.should eq(:body)
+      file = field_named(fields, "avatar").not_nil!
+      file.value.should eq("")
+      file.note.should eq("file: x.png (5 bytes)")
+      file.source.should eq(:body)
     end
 
     it "anchors name= and does not match filename= as name when filename appears first" do

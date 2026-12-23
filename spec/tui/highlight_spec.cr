@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/pretty"
+require "../../src/gori/tui/wrap"
 require "../support/memory_backend"
 
 include Gori::Tui

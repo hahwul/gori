@@ -14,7 +14,9 @@ describe "the ▎ selection bar" do
     root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      source = File.read(path)
+      next unless source.matches?(/\? '▎' : ' '/)
+      source.each_line.with_index(1) do |line, n|
         # The selection-bar idiom specifically: glyph-or-space on a per-row flag, which is
         # what makes the cell a MARKER COLUMN the list owns on every row. A bare `'▎'` is a
         # different device — the Fuzzer draws one in `Theme.marker_hue` beside a `→N` chip to
@@ -26,7 +28,7 @@ describe "the ▎ selection bar" do
         # drawing that row in the active theme would defeat the preview.
         next if line.includes?("pal.accent")
         next if line.includes?("Theme.accent")
-        offenders << "#{File.basename(path)}:#{i + 1}"
+        offenders << "#{File.basename(path)}:#{n}"
       end
     end
     offenders.should be_empty

@@ -10,9 +10,11 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/spec_profile.py
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
@@ -27,9 +29,11 @@ on:
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
+      - scripts/spec_profile.py
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
@@ -66,12 +70,11 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           mode=full
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            mode=$(scripts/ci_test_scope.sh "$BASE_REF")
-            if ! git diff --quiet "$BASE_REF"...HEAD -- .github/workflows/windows.yml \
+            mode=$(scripts/ci_test_scope.sh 'HEAD^1')
+            if ! git diff --quiet 'HEAD^1...HEAD' -- .github/workflows/windows.yml \
               scripts/build-windows.sh scripts/windows_specs.sh packaging/windows/vcpkg.json; then
               mode=full
             fi
@@ -253,14 +256,23 @@ jobs:
       - name: Build and run selected specs
         env:
           MODE: ${{ needs.scope.outputs.mode }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
         run: |
           if [ "$MODE" = "full" ]; then
+            export GORI_SPEC_TIMINGS_DIR="bin/timings/${{ matrix.shard }}"
             scripts/build-windows.sh --specs shard "${{ matrix.shard }}" 4
           else
-            scripts/build-windows.sh --specs changed "$BASE_REF"
+            scripts/build-windows.sh --specs changed 'HEAD^1'
           fi
+
+      - name: Save example timings
+        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: spec-times-windows-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: bin/timings/${{ matrix.shard }}/*.tsv
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Keep the build check as the combined verdict. A skipped job is only
   # expected when the selected scope explicitly excludes it.
