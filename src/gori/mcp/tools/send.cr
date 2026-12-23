@@ -1039,16 +1039,21 @@ module Gori
                                         tls_preset : String? = nil, http3 : Bool = false) : {Int64?, Bool}
         return {nil, false} unless save
         # Preserve the original source flow for a flow repeater; otherwise link
-        # the Repeater tab to the newly recorded History evidence. An EDITED flow links to the
-        # recorded one: the source no longer holds these bytes (`DraftMarkers.evidence?`).
-        flow_id = (flow_edits(h).empty? ? int(h, "flow_id") : nil) || recorded_flow_id
+        # the Repeater tab to the newly recorded History evidence. An EDITED or converted flow
+        # links to the recorded one: the source no longer holds these bytes
+        # (`DraftMarkers.evidence?`), and a conversion decodes a `$NAME` it spelled `%24NAME`.
+        source = int(h, "flow_id")
+        changed = !flow_edits(h).empty? || describes?(h, "body_as") || bool_arg(h, "change_method", false)
+        flow_id = (changed ? nil : source) || recorded_flow_id
+        # With no flow to name, the row itself says which of its bytes came from a capture.
+        captured = source && flow_id.nil? ? unrecorded_capture_ref(h, source, String.new(request)) : nil
         # These projections are shared with the CLI save path so both create a replayable row
         # and keep the original dial target and request bytes intact.
         # Prefer the Plan's expanded SNI (what this send actually used); the fallback retains
         # an explicit argument. Calling bare `send_sni(h)` as the only source dropped a
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
-          request, http2, auto_cl, flow_id, result, h2_fields,
+          request, http2, auto_cl, flow_id || captured, result, h2_fields,
           sni: sni.presence.try { |s| Repeater::FlowRequest.escape_sni(s) } || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id
@@ -1066,6 +1071,14 @@ module Gori
             result.head, result.body, result.duration_us, http3)
         end
         {repeater_id, persisted.response_saved?}
+      end
+
+      # `Store.captured_ref` for a row saved from flow `source` and not recorded. After a conversion
+      # every name in it counts as the capture's, since a decoded one looks typed.
+      private def unrecorded_capture_ref(h, source : Int64, text : String) : Int64?
+        return Store.captured_ref(text, text) if describes?(h, "body_as")
+        flow = store.get_flow(source)
+        Store.captured_ref(flow.try { |f| "#{String.new(f.request_head)}#{f.request_body.try { |b| String.new(b) }}" }, text)
       end
 
       # `wire` — not `built.bytes` — is the evidence: History is what `run show --format raw`
