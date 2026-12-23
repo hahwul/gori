@@ -44,7 +44,7 @@ module Gori
       # One approval this server put to the operator: the call it holds, the groups it asks
       # for, and the host:port for a per-host one.
       record PendingApproval, id : Int64, tool : String, digest : String, groups : Array(String),
-        host : String?, port : Int32?, expires_at : Int64, facts : String? = nil
+        host : String?, port : Int32?, expires_at : Int64, facts : String? = nil, request : String? = nil
 
       APPROVAL_HOST_SHOWN =  80
       APPROVAL_FACT_MAX   = 120
@@ -101,6 +101,8 @@ module Gori
       APPROVAL_TARGET_ARGS = %w[url urls target flow_id flow_ids repeater_id]
 
       @calling_facts = nil.as(String?)
+      # The arguments of the call in flight, read again only if a card is written for it.
+      @calling_args = {} of String => JSON::Any
 
       # The groups that still ask for the call in flight.
       private def approval_asks : Set(String)
@@ -114,6 +116,7 @@ module Gori
         digest = call_digest(name, h)
         @calling_digest = digest
         @calling_facts = approval_facts(name, h)
+        @calling_args = h
         settle_approvals
         key = {name, digest}
         return approval_denied(name) if @deny_once.delete(key)
@@ -173,7 +176,7 @@ module Gori
         end
         now = Time.utc.to_unix_ms * 1000
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_request(tool, @calling_args)), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
@@ -203,7 +206,8 @@ module Gori
         # shows its tail there, and whole in the detail.
         shown = host && host.size > APPROVAL_HOST_SHOWN ? " to …#{host[-APPROVAL_HOST_SHOWN..]}#{":#{port}" if port}" : target
         question = "Allow #{tool}#{shown}?"
-        detail = "#{session_label} asked gori mcp to run #{tool}#{target}#{want.facts.try { |f| " with #{f}" }}. " \
+        # The request first: it is what the answer allows.
+        detail = "#{want.request.try { |r| "#{r}\n\n" }}#{session_label} asked gori mcp to run #{tool}#{target}#{want.facts.try { |f| " with #{f}" }}. " \
                  "#{titles} is set to ask in Settings › AI › MCP permissions."
         # Every per-host tool passes the dialled port, so a host card always offers host:port.
         choices = host ? [APPROVAL_ONCE, APPROVAL_HOST, APPROVAL_HOST_PORT, APPROVAL_DENY] : [APPROVAL_ONCE, APPROVAL_ALWAYS, APPROVAL_DENY]
@@ -294,12 +298,13 @@ module Gori
       end
 
       # The tool and its arguments, with object keys sorted so a retry that spells the same
-      # call in another key order is the same call.
+      # call in another key order is the same call, and the stored requests it names by id.
       private def call_digest(name : String, h : Hash(String, JSON::Any)) : String
         canonical = JSON.build do |j|
           j.array do
             j.string name
             canonical_json(JSON::Any.new(h), j)
+            j.string approval_subject(name, h)
           end
         end
         Digest::SHA256.hexdigest(canonical)

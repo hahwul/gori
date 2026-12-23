@@ -148,3 +148,19 @@ describe "MCP send_request — editing a stored flow" do
     end
   end
 end
+
+describe "send_request carrying gori's mask" do
+  it "sends it as written and says the request is not authenticated" do
+    seen = Channel(String).new(2)
+    port = recording_origin(seen)
+    with_store do |store|
+      id = seed_order(store, port)
+      masked = send_edited(store, id, %(,"headers":{"Cookie":"[REDACTED]"}))
+      seen.receive.should contain("Cookie: [REDACTED]\r\n")
+      JSON.parse(masked["content"][0]["text"].as_s)["redacted_value_warning"].as_s.should contain("cookie holds the text")
+      plain = send_edited(store, id, %(,"path":"/orders?x=2"))
+      seen.receive.should contain("Cookie: sid=alice\r\n")
+      JSON.parse(plain["content"][0]["text"].as_s)["redacted_value_warning"]?.should be_nil
+    end
+  end
+end

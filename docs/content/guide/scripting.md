@@ -80,11 +80,11 @@ Use `jsonl` to consume a long sweep while it runs, and `json` for one document a
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a sweep (`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`) in which no request got an answer |
+| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a sweep (`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`, `probe --active`) in which no request got an answer |
 | `3` | A verdict gate: `gori run fuzz --fail-if-no-matches` completed cleanly but nothing matched (a `--stop-on` / `--stop-after-matches` that fired exits `0`), or `gori run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
 | `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, so `&& next-step` does not treat a truncated run as a finished one |
 
-A fuzz run where nothing matched *and* every send errored (target down, TLS failure, scope-blocked) exits `1`, so a script can tell "no findings" apart from "never reached the target" even without `--fail-if-no-matches` (with the flag, `3` wins).
+A fuzz run where nothing matched *and* every send errored (target down, TLS failure, scope-blocked) exits `1`, so a script can tell "no findings" apart from "never reached the target" with or without `--fail-if-no-matches`.
 
 **A closed pipe is not an error.** `gori run history | head -5` exits `0` and stays quiet.
 
@@ -95,8 +95,12 @@ gori run history -q 'status:5xx' --limit 500 --format jsonl | jq -r '.url'
 # Capture for five minutes into a named project, streaming to a file
 gori run capture --project ci-run --for 5m --format jsonl > flows.jsonl
 
-# Fail a CI job when the fuzzer finds a reflected marker
-gori run fuzz 42 --wordlist payloads.txt --mr 'gori-canary' --fail-if-no-matches
+# Fail a CI job when the fuzzer finds a reflected marker, or never reached the target
+set -o pipefail
+gori run fuzz 42 --wordlist payloads.txt --mr 'gori-canary' --format json | jq -e 'length == 0'
+
+# The opposite: fail when nothing matched, such as a payload that has to be blocked
+gori run fuzz 42 --wordlist payloads.txt --mc 403 --fail-if-no-matches
 
 # A create command's --format json is the new row, id included: no scraping prose
 id=$(gori run repeater create -t https://api.example.com -f req.http --format json | jq .id)

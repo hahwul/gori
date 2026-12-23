@@ -78,6 +78,23 @@ describe Gori::Authorize::Engine do
     target.same_count.should eq(1)
   end
 
+  # Each user asks for their own order list. One shape, other numbers: not a bypass, and not
+  # something gori can clear either.
+  it "holds two users' own lists at Review and counts what differs" do
+    list = ->(ids : Array(Int32)) { %({"page":1,"orders":[#{ids.join(",") { |i| %({"id":#{i},"status":"paid","currency":"EUR"}) }}]}) }
+    ids = [Identity.new("alice", baseline: true), Identity.new("bob", set_headers: [{"X-Id", "bob"}])]
+    responses = {"*" => ok_resp(200, list.call([1001, 1003, 1005])), "X-Id: bob" => ok_resp(200, list.call([1002, 1004, 1006]))}
+    target = engine(responses).run(detail, ids).not_nil!
+    bob = target.trials.find!(&.identity.==("bob"))
+    bob.verdict.should eq(Verdict::Review)
+    bob.note.should eq("similar, not identical: 3 values differ from the baseline's")
+    target.same_count.should eq(0)
+
+    lenient = engine(responses).run(detail, ids, similar: Verdict::Same).not_nil!.trials.find!(&.identity.==("bob"))
+    lenient.verdict.should eq(Verdict::Same)
+    lenient.note.should be_nil
+  end
+
   it "reports a send failure for that identity as Error without aborting the run" do
     responses = {
       "*"          => ok_resp(200, "baseline body content that is perfectly fine and served here"),

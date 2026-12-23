@@ -19,9 +19,11 @@ module Gori::Authorize
   # the connection, slot, refresh and `Outbound` rules are the ordinary run's.
   #
   # `Judge` alone cannot decide this one: its fingerprint skips numbers, so two users' records
-  # of one shape read `same`, and a server that ignores the id and returns the caller's own
-  # record would be reported. `refine` therefore keeps `same` only when the answer holds what
-  # only the owner's answer holds. It never strengthens a verdict.
+  # of one shape are similar, and a server that ignores the id and returns the caller's own
+  # record would be reported. An ordinary run leaves such a pair to the operator; here the
+  # answers themselves can settle it, so similar counts as `same` (`Engine#run`'s `similar:`) and
+  # `refine` keeps that only when the answer holds what only the owner's answer holds. It never
+  # strengthens a verdict.
   module ObjectIds
     # The one method tested: a HEAD has no body to say whose object came back, and any other
     # method would act on the other user's object.
@@ -249,7 +251,7 @@ module Gori::Authorize
       blocked = 0_i64
       reason = nil.as(String?)
       test.runs(identities).each_with_index do |(value, ids), i|
-        part = engine.run(detail, ids, stop, request_target: targets[i]) || return nil
+        part = engine.run(detail, ids, stop, request_target: targets[i], similar: Verdict::Same) || return nil
         last = part.trials.size - 1
         groups << part.trials.map_with_index { |t, n| t.copy_with(object: value, control: n == last) }
         blocked += part.blocked
@@ -265,8 +267,8 @@ module Gori::Authorize
     def self.refine(groups : Array(Array(Trial)), ids : Array(String)) : Array(Trial)
       ignore = Set(Bytes).new
       ids.each do |id|
-        tokens(id.to_slice, ignore)
-        tokens(URI.decode(id).to_slice, ignore)
+        Authorize.values(id.to_slice, ignore)
+        Authorize.values(URI.decode(id).to_slice, ignore)
       end
       groups.flat_map do |group|
         owner = group.find!(&.baseline?)
@@ -309,24 +311,9 @@ module Gori::Authorize
 
     private def self.answer_tokens(t : Trial, ignore : Set(Bytes)) : Set(Bytes)
       found = Set(Bytes).new
-      t.summary.location.try { |l| tokens(l.to_slice, found) }
-      decoded, _ = Proxy::Codec::ContentDecode.decode(t.response_head, t.response_body)
-      (decoded || t.response_body).try { |body| tokens(body, found) }
+      t.summary.location.try { |l| Authorize.values(l.to_slice, found) }
+      Authorize.body_values(t.response_head, t.response_body, found)
       found - ignore
-    end
-
-    # The runs of letters, digits, `_` and non-ASCII bytes in `text`, as slices of it.
-    private def self.tokens(text : Bytes, into : Set(Bytes)) : Nil
-      start = nil.as(Int32?)
-      text.each_with_index do |b, i|
-        if b >= 0x80_u8 || b == 0x5f_u8 || b.unsafe_chr.ascii_alphanumeric?
-          start ||= i
-        elsif s = start
-          into << text[s, i - s]
-          start = nil
-        end
-      end
-      start.try { |s| into << text[s, text.size - s] }
     end
   end
 end

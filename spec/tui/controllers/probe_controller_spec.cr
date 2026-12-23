@@ -146,3 +146,78 @@ describe "ProbeController custom-rule toasts" do
     end
   end
 end
+
+describe "ProbeController affected URLs" do
+  # The newest capture of the finding's own URL can be a later, harmless answer.
+  it "opens the finding's evidence for its own URL, and says when a row has none" do
+    with_probe_controller do |ctl, _host, session|
+      store = session.store
+      capture = ->(target : String) {
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "x.test", port: 443, method: "GET", target: target,
+          http_version: "HTTP/1.1", head: "GET #{target} HTTP/1.1\r\nHost: x.test\r\n\r\n".to_slice, body: nil,
+          source: Gori::FlowSource::Kind::Proxy))
+      }
+      evidence = capture.call("/one")
+      other = capture.call("/two")
+      newest = capture.call("/one")
+      {evidence => "/one", other => "/two"}.each do |id, path|
+        store.upsert_probe_issue(Gori::Probe::Detection.new("sample", "test", "x.test",
+          "https://x.test#{path}", "Sample finding", Gori::Store::Severity::High, flow_id: id))
+      end
+      issue = store.probe_issues.first
+      issue.sample_flow_id.should eq(evidence)
+      ctl.affected_flow(issue, "https://x.test/one").should eq({evidence, true})
+      ctl.affected_flow(issue, "https://x.test/two").should eq({other, false})
+      newest.should_not eq(evidence)
+      ctl.affected_flow(issue, "https://x.test/none").should be_nil
+    end
+  end
+
+  # The sample is the first URL seen and the proof follows the most severe one.
+  it "opens a proof only for the URL it was made against" do
+    with_probe_controller do |ctl, _host, session|
+      store = session.store
+      capture = ->(target : String) {
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "x.test", port: 443, method: "GET", target: target,
+          http_version: "HTTP/1.1", head: "GET #{target} HTTP/1.1\r\nHost: x.test\r\n\r\n".to_slice, body: nil,
+          source: Gori::FlowSource::Kind::Proxy))
+      }
+      find = ->(code : String, path : String, severity : Gori::Store::Severity, probed : String) {
+        flow, proof = capture.call(path), capture.call(probed)
+        store.upsert_probe_issue(Gori::Probe::Detection.new(code, "active", "x.test", "https://x.test#{path}",
+          code, severity, flow_id: flow, proof_flow_id: proof))
+        {flow, proof}
+      }
+      low = find.call("reflected", "/a?q=1", Gori::Store::Severity::Low, "/a?q=canary")
+      high = find.call("reflected", "/b?q=1", Gori::Store::Severity::Medium, "/b?q=canary")
+      issue = store.probe_issues.find!(&.code.==("reflected"))
+      ctl.affected_flow(issue, "https://x.test/a?q=1").should eq({low[0], true})
+      ctl.affected_flow(issue, "https://x.test/b?q=1").should eq({high[1], true})
+
+      # A probe that rewrites the path matches no row, and is the sample's.
+      moved = find.call("traversal", "/files/1", Gori::Store::Severity::High, "/files/..%2f1")
+      issue = store.probe_issues.find!(&.code.==("traversal"))
+      ctl.affected_flow(issue, "https://x.test/files/1").should eq({moved[1], true})
+    end
+  end
+end
+
+describe "ProbeController scan completion" do
+  # The Miner's rule (#1379): the start toast said to watch the bottom bar.
+  it "answers on the status line unless notify is off, and in the tray only for always" do
+    with_probe_controller do |ctl, host, session|
+      report = ->(notify : Gori::Miner::NotifyMode) {
+        before = {host.statuses.size, host.notifications.all.size}
+        session.probe.events.send(Gori::Probe::CompleteEvent.new("x.test", "active scan on x.test: no issues", notify))
+        ctl.drain_events
+        {host.statuses.size - before[0], host.notifications.all.size - before[1]}
+      }
+      report.call(Gori::Miner::NotifyMode::WhenFound).should eq({1, 0})
+      host.statuses.last.should eq("Probe: active scan on x.test: no issues")
+      report.call(Gori::Miner::NotifyMode::Off).should eq({0, 0})
+      report.call(Gori::Miner::NotifyMode::Always).should eq({1, 1})
+    end
+  end
+end

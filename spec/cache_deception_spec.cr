@@ -34,7 +34,7 @@ private class CacheDeceptionBackend < Gori::Fuzz::Backend
   getter sent = [] of Bytes
 
   def initialize(@origin : Gori::Fuzz::Origin, @cache_hit : Bool = true,
-                 @query_ignored : Bool = false)
+                 @query_ignored : Bool = false, @fresh_token : Bool = false)
   end
 
   def origin : Gori::Fuzz::Origin
@@ -46,8 +46,10 @@ private class CacheDeceptionBackend < Gori::Fuzz::Backend
     text = String.new(bytes)
     cache_busted = text.includes?("__gori_cache_bust=")
     headers = @cache_hit && (!cache_busted || @query_ignored) ? "X-Cache: HIT\r\nAge: 30\r\n" : ""
-    head = "HTTP/1.1 200 OK\r\n#{headers}Content-Length: 23\r\n\r\n".to_slice
-    Gori::Repeater::Result.new(head, "private account content".to_slice, nil, 1_000_i64)
+    body = "private account content"
+    body += " #{1000 + @sent.size}" if @fresh_token
+    head = "HTTP/1.1 200 OK\r\n#{headers}Content-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, nil, 1_000_i64)
   end
 end
 
@@ -210,6 +212,23 @@ describe Gori::CacheDeception do
     report.verdict.should eq(CD::Verdict::Served)
     backend.sent.size.should eq(2)
     report.control.should be_nil
+  end
+
+  # Authorize holds a similar answer at `review`; here a public page with a fresh number on each
+  # load is still a public page.
+  it "still reports SERVED for a public page that changes a number on every load" do
+    origin = Gori::Fuzz::Origin.new("https", "h.test", 443)
+    backend = CacheDeceptionBackend.new(origin, fresh_token: true)
+    engine = AZ::Engine.new(->(_origin : Gori::Fuzz::Origin, _http2 : Bool, _sni : String?) {
+      backend.as(Gori::Fuzz::Backend)
+    })
+    row = Gori::Store::FlowRow.new(1_i64, 1_i64, "https", "GET", "h.test", 443,
+      "/account", 200, 100_i64, Gori::Store::FlowState::Complete)
+    request = "GET /account HTTP/1.1\r\nHost: h.test\r\nCookie: session=secret\r\n\r\n".to_slice
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", request, nil, nil, nil)
+
+    CD.check(engine, detail).not_nil!.verdict.should eq(CD::Verdict::Served)
+    backend.sent.size.should eq(3)
   end
 
   it "reports BLOCKED when gori refused every send before the socket" do

@@ -65,6 +65,13 @@ describe AuthorizeIdentityOverlay do
     ov.build_identity.not_nil!.name.should eq("admin")
   end
 
+  # `Cookie: a=1` drops no header, so the "anonymous" identity went out with the session.
+  it "refuses a drop header written with its value" do
+    ov = AuthorizeIdentityOverlay.new(Identity.new("anon", remove_headers: ["Cookie: a=1"]))
+    ov.refusal.not_nil!.should contain("drop headers: write the header's name only")
+    ov.build_identity.should be_nil
+  end
+
   # A header line gori will not put on the wire is REFUSED and named — never dropped in
   # silence. A silently dropped Authorization line is how an authenticated run goes out
   # unauthenticated and reports nothing found.

@@ -33,7 +33,7 @@ Press `i` on the tab to open the identities card. A fresh project starts with tw
 | `b` | Make this one the baseline |
 | `esc` | Close |
 
-The add / edit form has four fields: a **name** (unique and compared case-insensitively, with a duplicate refused on all three surfaces), the headers to **remove** (`drop headers:`, comma-separated), the headers to **set** (one `Name: value` per line), and **refresh before** (`off`, `jwt-exp` or `ttl=10m`; see [Refreshing a slot](#refreshing-a-slot)). The slot's refresh steps are listed read-only on the line above it. `⇥` moves between fields, `↵` saves (inside the set-headers editor it inserts a newline). A header line whose name is not a valid token, or whose value carries a CR or LF, is refused, and the error names the line.
+The add / edit form has four fields: a **name** (unique and compared case-insensitively, with a duplicate refused on all three surfaces), the headers to **remove** (`drop headers:`, comma-separated names, without values), the headers to **set** (one `Name: value` per line), and **refresh before** (`off`, `jwt-exp` or `ttl=10m`; see [Refreshing a slot](#refreshing-a-slot)). The slot's refresh steps are listed read-only on the line above it. `⇥` moves between fields, `↵` saves (inside the set-headers editor it inserts a newline). A header line whose name is not a valid token, or whose value carries a CR or LF, is refused, and the error names the line.
 
 Identities are saved with the project, so `gori run authorize` and the MCP tools default to the same set you configured here. The list shows header names only, so a session cookie is not shown on screen. The form shows values.
 
@@ -99,27 +99,29 @@ Each identity gets its own connection, which costs a handshake per trial. Connec
 
 `Ctrl-X` stops. The stop is polled between requests and between identities, so it takes effect at the next send. A request cut short mid-identity yields no verdict, so a partial set of trials never reads as "enforced". With [passive replay](#passive-replay) on, a stop also pauses passive replay until your next `Ctrl-R`, or until you switch passive off and on with `p`.
 
+The queue and its results are not saved with the project. Quitting or leaving the project asks first while a run has flagged a request.
+
 ## Reading a Verdict
 
-Each identity's response is reduced to three facts (status, decoded body size, and a SimHash content fingerprint) and compared with the baseline's. Bodies are decoded (gzip / deflate / br / chunked) before hashing.
+Each identity's status and body are compared with the baseline's. Bodies are decoded (gzip / deflate / br / chunked) first.
 
 | Verdict | Means |
 |---------|-------|
 | `baseline` | This row *is* the baseline |
 | `different` | A different status **class** (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination |
-| `same` | Same status class, and the body matches: within a SimHash distance of 3 **and** within 10% in size. Or two redirects to the same place |
-| `review` | Same status class, divergent body. Or this identity got a 2xx the baseline did not (`403 → 200`, `304 → 200`); two redirects to the same path that differ only in query or fragment; a `HEAD` or `304` pair with no `ETag` or `Content-Length` to compare; or the baseline itself errored or was denied (4xx/5xx), so there was nothing to anchor against |
+| `same` | Same status class, and the decoded body is identical, byte for byte. Or two redirects to the same place |
+| `review` | Same status class, another body. When the two are similar, the row says how many values differ. Or this identity got a 2xx the baseline did not (`403 → 200`, `304 → 200`); two redirects to the same path that differ only in query or fragment; a `HEAD` or `304` pair with no `ETag` or `Content-Length` to compare; or the baseline itself errored or was denied (4xx/5xx), so there was nothing to anchor against |
 | `error` | This identity's send failed (TLS, DNS, timeout, refused); nothing was compared |
 
-Two redirects are judged on their `Location`, before the body. A redirect's body is empty, so on the three facts alone an authenticated `302 → /dashboard` and an anonymous `302 → /login` would both read `same`. When both responses carry a `Location`, an exact match is `same`, the same scheme, host, port and path with only the query or fragment differing is `review` (both identities still reached the resource), and anything else is `different`. Paths are compared as written, so `/login` and `/login/` count as different.
+Two redirects are judged on their `Location`, before the body. A redirect's body is empty, so on status and body alone an authenticated `302 → /dashboard` and an anonymous `302 → /login` would both read `same`. When both responses carry a `Location`, an exact match is `same`, the same scheme, host, port and path with only the query or fragment differing is `review` (both identities still reached the resource), and anything else is `different`. Paths are compared as written, so `/login` and `/login/` count as different.
 
 The per-request row aggregates them: **BYPASS** (the TUI row reads `⚠ N same`) when any non-baseline identity came back `same`, **enforced** when every one clearly differed, **error** when every one of their sends *failed*, **review** otherwise.
 
 A request nothing answered has neither a `same` nor a `different` verdict, so an aggregate built from those two alone would call it enforced. Every surface reports it as `error` instead: the tab paints the row `error`, `gori run authorize` prints `[x] error` for it, and the MCP verdict is `error` with an `unanswered_count` beside it. When nothing in the run was compared (every request either refused by the gate or unanswered), the CLI says so on its summary line and exits non-zero, so a script that gates on the exit code does not read a dead host as an endpoint that held.
 
-SimHash skips numeric and hex tokens, so two differently-sized pages can hash close. The size band catches that. The 10% tolerance exists because real pages carry per-request noise (CSRF tokens, timestamps), and an exact match would flag all of it.
+A body that is similar but not identical reads `review`, with a note such as `similar, not identical: 18 values differ from the baseline's`. Two users' own order lists look like that, and so does one leaked page that carries a fresh CSRF token or timestamp, so gori does not choose for you. One or two differing values usually mean a token. Many usually mean the identity's own data. Every summary counts these answers as `N to review`, next to the bypasses. An identity whose headers changed nothing in this request is not sent, and the row says so: `enforced · 1 not tested`. Similar means a SimHash distance of at most 3 and a size within 10%.
 
-This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200 and a legitimately per-user page look identical to a fingerprint.
+This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200, a per-user page and a leak with a fresh token in it end up.
 
 ## Another User's Object
 

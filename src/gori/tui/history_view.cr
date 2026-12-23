@@ -2497,7 +2497,7 @@ module Gori::Tui
     def detail_copy_text : String
       size, line_at = detail_line_source
       return "" if size <= 0
-      @detail_read.selection_text(size, line_at) || @detail_read.current_line(size, line_at)
+      expand_jwt_previews(@detail_read.selection_text(size, line_at) || @detail_read.current_line(size, line_at))
     end
 
     # Every line of the pane, for the "copy the whole pane" fallback `y` takes with nothing
@@ -2511,12 +2511,17 @@ module Gori::Tui
     def detail_copy_all : String
       size, line_at = detail_line_source
       return "" if size <= 0
-      String.build do |io|
+      expand_jwt_previews(String.build do |io|
         (0...size).each do |i|
           io << '\n' if i > 0
           io << line_at.call(i)
         end
-      end
+      end)
+    end
+
+    # The JWT pane draws a long token cut in the middle; what leaves the pane is the token.
+    private def expand_jwt_previews(text : String) : String
+      @detail_pane == :jwt ? Fmt.expand_tokens(text, @detail_jwts.map(&.token)) : text
     end
 
     def detail_selection? : Bool
@@ -5484,11 +5489,12 @@ module Gori::Tui
 
     private def jwt_detail_lines(found : Array(Jwt::Found)) : Array(Highlight::Line)
       lines = [] of Highlight::Line
+      shown = Fmt.token_previews(found.map(&.token))
       found.each_with_index do |f, i|
         lines << Highlight::Line.new if i > 0
         brief = f.brief
         lines << derived_header(brief ? "#{f.location} · #{brief}" : f.location)
-        lines << [Highlight::Span.new(Fmt.token_preview(f.token), Theme.muted)] of Highlight::Span
+        lines << [Highlight::Span.new(shown[i][0], Theme.muted)] of Highlight::Span
         lines << Highlight::Line.new
         append_styled(lines, f.decoded, :json)
       end

@@ -78,7 +78,7 @@ module Gori
           p.on("--fail-on=LEVEL", "Exit 3 when a REPORTED issue is at/above LEVEL — a CI gate (the --severity/--category/--in-scope filters apply first)") { |v| fail_on = parse_severity(v, "--fail-on") }
           p.on("--category=CAT", "Only show issues in CAT (#{PROBE_CATEGORIES.join("|")})") { |v| category = parse_probe_category(v) }
           p.on("--in-scope", "Only show issues on hosts in the project's configured scope (the TUI's `s` lens; ALL flows are still scanned)") { in_scope = true }
-          p.on("-a", "--active", "Include light-touch active checks (sends probe requests)") { active = true }
+          p.on("-a", "--active", "Include light-touch active checks (sends probe requests); exits 1 when no probe got an answer") { active = true }
           p.on("--allow-unscoped", "With --active, probe flows even when outside the project scope (default: only scope-included hosts)") { allow_unscoped = true }
           p.on("--unsafe", "With --active, ALSO probe unsafe methods (POST/PUT/PATCH/DELETE) — re-sends may mutate server data") { unsafe = true }
           p.on("--aggressive", "With --active, raise per-rule caps + wider bypass sets (implies --unsafe)") { aggressive = true }
@@ -158,11 +158,13 @@ module Gori
         # --active with no scope include rule (and no --allow-unscoped) probes NOTHING
         # (matches_url? requires ≥1 include) — warn so an empty active result isn't mistaken
         # for "clean".
-        if active && !allow_unscoped && scope.include_count == 0
+        no_scope = active && !allow_unscoped && scope.include_count == 0
+        if no_scope
           STDERR.puts "gori run probe: --active has no scope include rules — active probes skipped (add a scope include rule or pass --allow-unscoped)"
         elsif n = oob_unreachable_note(store, cfg, active)
           STDERR.puts "gori run probe: #{n}"
         end
+        coverage = active ? Probe::Active::Coverage.new : nil
         groups, flow_n, repeater_n = begin
           ids = begin
             Probe::Scan.flow_ids(store, filter)
@@ -177,7 +179,6 @@ module Gori
           # complete one and reads as "clean".
           scan_errors = [] of String
           writer = persist ? Probe::Scan::Persist.new : nil
-          coverage = active ? Probe::Active::Coverage.new : nil
           groups, rn = Probe::Scan.scan_all(store, ids, active: active, scope: scope,
             verify_upstream: !insecure,
             allow_unscoped: allow_unscoped, opts: opts, rules: cfg, progress: probe_progress_meter(meter),
@@ -200,7 +201,8 @@ module Gori
             STDERR.puts "gori run probe: #{Gori.plural(n, "item")} skipped after an error " \
                         "(results are INCOMPLETE) — first: #{scan_errors.first}"
           end
-          coverage.try &.lines(unsafe: "--unsafe", enable: "`gori run probe rules enable ID`").each do |line|
+          coverage.try &.lines(unsafe: "--unsafe", enable: "`gori run probe rules enable ID`",
+            unscoped: no_scope ? nil : "--allow-unscoped").each do |line|
             STDERR.puts "gori run probe: #{CLI::Output.term_line(line)}"
           end
           {groups, ids.size, rn}
@@ -226,6 +228,20 @@ module Gori
         # the write must not read exit 0 as "the findings are in the project".
         exit 1 if persist_failed
         exit_on_probe_findings(groups, fail_on)
+        if note = coverage.try { |c| probe_untested_note(c) }
+          STDERR.puts "gori run probe: #{note}"
+          exit 1
+        end
+      end
+
+      # `--active` that tested nothing, or nil when at least one probe got an answer. A scope that
+      # names another host, a dead target and a query that selects nothing all used to exit 0, so
+      # a CI job passed without a single check. The other sweeps exit 1 here too. Judged after
+      # `--fail-on`: an issue the passive half found is still what that flag asked about.
+      def self.probe_untested_note(coverage : Probe::Active::Coverage) : String?
+        return nil if coverage.answered?
+        what = coverage.unjudged.empty? ? "no active probe was sent" : "no active probe got an answer"
+        "#{what}, so --active tested nothing — this is not evidence that the target is clean"
       end
 
       # `--fail-on=LEVEL` (#1388): a scan used to exit 0 whatever it found, so it could not gate

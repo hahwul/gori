@@ -31,6 +31,11 @@ module Gori::Tui
       @seed_names = Channel({Int64, MineConfigOverlay, Hash(Int64, Array(String))?}).new(1)
     end
 
+    # Parameters found across the sub-tabs. No store row holds a finding.
+    def unsaved_findings : Int32
+      @sessions.sum(&.view.found_count)
+    end
+
     def tab : Symbol
       :miner
     end

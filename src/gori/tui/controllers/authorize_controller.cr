@@ -75,6 +75,11 @@ module Gori::Tui
       @view
     end
 
+    # Requests a run flagged. The tab is never written to the project.
+    def unsaved_findings : Int32
+      @view.flagged_count
+    end
+
     def tab : Symbol
       :authorize
     end
@@ -913,6 +918,7 @@ module Gori::Tui
       anchored = (n = @view.baseline_denied_in(@batch_ids)) > 0 ? " · #{n} had a denied baseline" : ""
       if stopped
         tail = bypasses > 0 ? " · #{bypasses} bypass#{bypasses == 1 ? "" : "es"}" : ""
+        tail += review_phrase
         return "authorize: stopped — #{done} of #{@batch_size} replayed#{tail}#{unreached}#{anchored}#{skips}"
       end
       "authorize: #{found_phrase(done, bypasses)}#{unreached}#{anchored}#{skips}"
@@ -920,8 +926,16 @@ module Gori::Tui
 
     private def found_phrase(done : Int32, bypasses : Int32) : String
       return object_found_phrase(bypasses) if @view.object_tests_only?(@batch_ids)
-      return "ran #{done} · no identity matched the baseline" if bypasses.zero?
-      "ran #{done} · #{bypasses} identity result#{bypasses == 1 ? "" : "s"} matched the baseline — review for access-control bypass"
+      return "ran #{done} · no identity matched the baseline#{review_phrase}" if bypasses.zero?
+      "ran #{done} · #{bypasses} identity result#{bypasses == 1 ? "" : "s"} matched the baseline" \
+      "#{review_phrase} — review for access-control bypass"
+    end
+
+    # The answers left for the operator, or "": an answer that is similar but not identical is
+    # one of them, and "no identity matched" alone would read as a clean run.
+    private def review_phrase : String
+      reviews = @view.reviews_in(@batch_ids)
+      reviews > 0 ? " · #{reviews} to review" : ""
     end
 
     private def object_found_phrase(bypasses : Int32) : String

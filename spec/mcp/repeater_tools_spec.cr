@@ -514,6 +514,16 @@ describe "MCP minimize_repeater" do
         payload["applied"].as_bool.should be_true
         payload["flow_id"].as_i64.should eq(fid)
         payload["derived_from_flow_note"].as_s.should contain("no longer holds that flow's bytes")
+
+        # The session's credential was the one thing this tool printed that every other read masks.
+        kept = store.insert_repeater("http://127.0.0.1:#{port}",
+          "GET /m HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nCookie: sid=LIVE\r\n\r\n".to_slice, false, false, nil, 0)
+        {false => "[REDACTED]", true => "sid=LIVE"}.each do |shown, value|
+          run = mcp_ok_json(tools_for(store), "minimize_repeater", %({"repeater_id":#{kept},"include_sensitive":#{shown}}))
+          text = run["minimized_request"].as_s
+          text.should contain(value) if text.includes?("Cookie")
+          text.should_not contain("sid=LIVE") unless shown
+        end
       end
     ensure
       origin.close
@@ -671,6 +681,111 @@ describe "MCP create_repeater from a curl command" do
       r.is_error.should be_true
       r.text.should contain("2 requests")
       store.repeaters_mcp.should be_empty
+    end
+  end
+end
+
+private EDIT_REQ = "POST /v1/me?a=1 HTTP/1.1\r\nHost: h.test\r\nCookie: sid=LIVE\r\nx-Odd:  kept\r\n" \
+                   "Content-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi"
+
+private def stored_request(store, id : Int64) : String
+  String.new(store.get_repeater(id).not_nil!.request)
+end
+
+# The only edit was the whole request, and an agent wrote back the one it had read: masked.
+describe "MCP update_repeater partial edits" do
+  it "changes the named parts and leaves every other byte" do
+    with_store do |store|
+      id = store.insert_repeater("https://h.test", EDIT_REQ.to_slice, false, true, nil, 0)
+      mcp_ok_json(tools_for(store), "update_repeater",
+        %({"id":#{id},"method":"put","path":"/v1/you?u=$ENV.ID","headers":{"X-New":"1"},"remove_headers":["content-type"],"body":"hello"}))
+      stored_request(store, id).should eq("PUT /v1/you?u=$ENV.ID HTTP/1.1\r\nHost: h.test\r\nCookie: sid=LIVE\r\n" \
+                                          "x-Odd:  kept\r\nContent-Length: 5\r\nX-New: 1\r\n\r\nhello")
+    end
+  end
+
+  it "keeps a pinned Content-Length when auto_content_length is off" do
+    with_store do |store|
+      id = store.insert_repeater("https://h.test", EDIT_REQ.to_slice, false, false, nil, 0)
+      mcp_ok_json(tools_for(store), "update_repeater", %({"id":#{id},"body":"hello"}))
+      stored_request(store, id).should eq(EDIT_REQ.sub("\r\n\r\nhi", "\r\n\r\nhello"))
+    end
+  end
+
+  it "ends an unterminated head before the body it is given" do
+    with_store do |store|
+      {"POST /a HTTP/1.1\r\nHost: h.test", "POST /a HTTP/1.1\r\nHost: h.test\r\n"}.each do |head|
+        id = store.insert_repeater("https://h.test", head.to_slice, false, false, nil, 0)
+        mcp_ok_json(tools_for(store), "update_repeater", %({"id":#{id},"body":"a=1"}))
+        stored_request(store, id).should eq("POST /a HTTP/1.1\r\nHost: h.test\r\n\r\na=1")
+      end
+      bare = store.insert_repeater("https://h.test", "POST /a HTTP/1.1\nHost: h.test\n\nold".to_slice, false, false, nil, 0)
+      mcp_ok_json(tools_for(store), "update_repeater", %({"id":#{bare},"body":"a=1"}))
+      stored_request(store, bare).should eq("POST /a HTTP/1.1\nHost: h.test\n\na=1")
+    end
+  end
+
+  it "refuses an edit it cannot place, and saves nothing" do
+    with_store do |store|
+      tools = tools_for(store)
+      id = store.insert_repeater("https://h.test", EDIT_REQ.to_slice, false, true, nil, 0)
+      group = store.insert_repeater("https://h.test", "#{EDIT_REQ}\r\n%%%\r\n#{EDIT_REQ}".to_slice, false, true, nil, 1)
+      [
+        { %({"id":#{id},"path":"/x","request":"GET / HTTP/1.1\\r\\n\\r\\n"}), "request" },
+        { %({"id":#{id},"path":"/a b"}), "path" },
+        { %({"id":#{group},"path":"/x"}), "id" },
+        { %({"id":#{id},"body":""}), "body" },
+      ].each do |args, field|
+        r = tools.call("update_repeater", JSON.parse(args))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        r.text.should contain("Nothing was saved")
+        r.details.try(&.["field"]?).try(&.as_s).should eq(field) if r.details
+      end
+      stored_request(store, id).should eq(EDIT_REQ)
+    end
+  end
+end
+
+describe "MCP repeater writes that carry gori's mask" do
+  it "refuses to replace a stored credential with [REDACTED]" do
+    with_store do |store|
+      tools = tools_for(store)
+      id = store.insert_repeater("https://h.test", EDIT_REQ.to_slice, false, true, nil, 0)
+      masked = EDIT_REQ.sub("sid=LIVE", "[REDACTED]").sub("/v1/me", "/v1/you")
+      r = tools.call("update_repeater", JSON.parse({"id" => id, "request" => masked}.to_json))
+      r.error_code.should eq("INVALID_ARGUMENT")
+      r.text.should contain("cookie would be saved as the text [REDACTED]")
+      stored_request(store, id).should eq(EDIT_REQ)
+      # On purpose is still possible: exact bytes are the caller's.
+      mcp_ok_json(tools, "update_repeater", {"id" => id, "request_base64" => Base64.strict_encode(masked)}.to_json)["redacted_value_warning"]
+        .as_s.should contain("cookie holds the text [REDACTED]")
+      stored_request(store, id).should eq(masked)
+      # The row holds no real value now, so there is nothing left to protect.
+      tools.call("update_repeater", JSON.parse({"id" => id, "request" => masked + "!"}.to_json)).is_error.should be_false
+    end
+  end
+
+  it "leaves a mask the session already held out of an edit that does not touch it" do
+    with_store do |store|
+      tools = tools_for(store)
+      both = "GET / HTTP/1.1\r\nHost: h\r\nCookie: [REDACTED]\r\nCookie: theme=dark\r\n\r\n"
+      id = store.insert_repeater("https://h.test", both.to_slice, false, true, nil, 0)
+      mcp_ok_json(tools, "update_repeater", %({"id":#{id},"name":"renamed"}))
+      mcp_ok_json(tools, "update_repeater", %({"id":#{id},"path":"/x"}))
+      stored_request(store, id).should eq(both.sub("GET / ", "GET /x "))
+      # …and the real line is still protected.
+      tools.call("update_repeater", JSON.parse({"id" => id, "request" => both.sub("theme=dark", "[REDACTED]")}.to_json))
+        .error_code.should eq("INVALID_ARGUMENT")
+    end
+  end
+
+  it "warns on a new session that carries the mask" do
+    with_store do |store|
+      made = mcp_ok_json(tools_for(store), "create_repeater",
+        {"target" => "https://h.test", "request" => EDIT_REQ.sub("sid=LIVE", "[REDACTED]")}.to_json)
+      made["redacted_value_warning"].as_s.should contain("not authenticated by it")
+      plain = mcp_ok_json(tools_for(store), "create_repeater", {"target" => "https://h.test", "request" => EDIT_REQ}.to_json)
+      plain["redacted_value_warning"]?.should be_nil
     end
   end
 end

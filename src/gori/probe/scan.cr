@@ -365,7 +365,7 @@ module Gori
               # `FlowRow#url` embeds a non-default port, so a string/regex include of
               # `https://acme.test/` would miss `https://acme.test:8443/…` and silently
               # skip every active probe on that origin while the lens still shows it in-scope.
-              if active_now?(active, cfg, outbound, detail.row, budget) { note_coverage(coverage, detail, opts, cfg) && Active.fresh?(detail, opts, cfg.disabled, seen) }
+              if active_now?(active, cfg, outbound, detail.row, budget, coverage) { note_coverage(coverage, detail, opts, cfg) && Active.fresh?(detail, opts, cfg.disabled, seen) }
                 found.concat(Active.analyze(detail, verify_upstream, outbound: outbound,
                   overrides: ov, opts: opts,
                   disabled: cfg.disabled, on_error: on_error,
@@ -492,7 +492,7 @@ module Gori
             scan_repeater_ws_frames(store, detail, rec.id, cfg).each do |d|
               found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
-            if active_now?(active, cfg, outbound, detail.row, budget) { note_coverage(coverage, detail, opts, cfg) }
+            if active_now?(active, cfg, outbound, detail.row, budget, coverage) { note_coverage(coverage, detail, opts, cfg) }
               Active.analyze(detail, verify_upstream, outbound: outbound, overrides: ov, opts: opts,
                 disabled: cfg.disabled, on_error: on_error,
                 on_oob: oob_sink(store, detail.row, rec.flow_id),
@@ -537,8 +537,14 @@ module Gori
       # a send that never happens and make `exhausted?` report a truncation that truncated
       # nothing (see `Budget#exhausted?`).
       private def active_now?(active : Bool, cfg : RuleConfig, outbound : Outbound,
-                              row : Store::FlowRow, budget : Budget, & : -> Bool) : Bool
-        active && !cfg.degraded && allows_row?(outbound, row) && yield && budget.take?
+                              row : Store::FlowRow, budget : Budget,
+                              coverage : Active::Coverage?, & : -> Bool) : Bool
+        return false unless active && !cfg.degraded
+        unless allows_row?(outbound, row)
+          coverage.try &.outside(row)
+          return false
+        end
+        yield && budget.take?
       end
 
       # Has the caller asked this scan to stop? ONE home, read from three loops, so a later
