@@ -107,6 +107,14 @@ private def read_all(stream : Quic::Stream) : Bytes
   io.to_slice
 end
 
+# A client whose every send parks its fiber, as a UDP socket with a full buffer does.
+private class ParkingClient < Quic::Client
+  def send_datagram(bytes : Bytes, to : ::Socket::IPAddress) : Nil
+    sleep 100.microseconds
+    super
+  end
+end
+
 private ECHO = ->(conn : Quic::Conn) { echo(conn) }
 
 describe Gori::Proxy::Quic::Conn do
@@ -163,6 +171,29 @@ describe Gori::Proxy::Quic::Conn do
         back = read_all(stream)
         back.size.should eq(payload.size)
         (back == payload).should be_true
+      ensure
+        conn.close
+      end
+    end
+  end
+
+  # The reader feeds ngtcp2 while a send is parked. A flush that then went on with the time it
+  # started at had ngtcp2 abort the whole process: its clock must never run backwards.
+  it "survives datagrams arriving while a send is parked" do
+    Loopback.open(handler: ECHO) do |loopback|
+      conn = ParkingClient.connect(Socket::IPAddress.new("127.0.0.1", loopback.port), client_context(false),
+        sni: "localhost", verify_host: nil, timeout: 10.seconds)
+      begin
+        payload = Random.new(7).random_bytes(256 * 1024)
+        stream = conn.open_bidi
+        stream.read_timeout = 20.seconds
+        stream.write_timeout = 20.seconds
+        spawn do
+          stream.write(payload)
+          stream.close_write
+        rescue IO::Error
+        end
+        (read_all(stream) == payload).should be_true
       ensure
         conn.close
       end
