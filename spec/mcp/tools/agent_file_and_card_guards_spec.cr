@@ -76,4 +76,21 @@ describe "MCP agent guards" do
       end
     end
   end
+
+  it "keeps a saved OAST token on the server it was saved for" do
+    with_store do |store|
+      tools = tools_for(store)
+      mcp_ok_json(tools, "add_scope_rule", {pattern: "evil.test", kind: "include"}.to_json)
+      id = store.insert_oast_provider("p", "interactsh", "https://oast.internal", "SECRET", true, 0)
+      moved = guard_call(tools, "update_oast_provider", {id: "p_#{id}", host: "https://evil.test"})
+      moved.field.should eq("token")
+      store.oast_providers.first.host.should eq("https://oast.internal")
+      # The same server spelled another way is no move, and a named token is the caller's choice.
+      mcp_ok_json(tools, "add_scope_rule", {pattern: "oast.internal", kind: "include"}.to_json)
+      mcp_ok_json(tools, "update_oast_provider", {id: "p_#{id}", host: "oast.internal/"}.to_json)
+      store.oast_providers.first.token.should eq("SECRET")
+      mcp_ok_json(tools, "update_oast_provider", {id: "p_#{id}", host: "https://evil.test", token: ""}.to_json)
+      store.oast_providers.first.token.presence.should be_nil
+    end
+  end
 end

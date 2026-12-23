@@ -94,6 +94,10 @@ module Gori
         # or no host is not a thing you can save.
         token = if present?(h, "token")
                   str(h, "token").try(&.strip).presence
+                elsif existing.token.presence && !same_oast_endpoint?(existing.host, host)
+                  # The token was saved for the old server. Moving it takes the caller naming it.
+                  return err("'host' moves this provider to another server, and its saved token would go there: " \
+                             "pass 'token' for the new server, or \"\" to clear it", "INVALID_ARGUMENT", field: "token")
                 else
                   existing.token
                 end
@@ -128,6 +132,12 @@ module Gori
           return err(e, "INVALID_ARGUMENT", field: "host")
         end
         oast_endpoint_refusal(host, "host")
+      end
+
+      # Whether two saved hosts are one server, whatever way each is spelled.
+      private def same_oast_endpoint?(a : String, b : String) : Bool
+        a, b = {a, b}.map { |h| Oast::Provider.normalize_endpoint(h.strip).rstrip('/').downcase }
+        a == b
       end
 
       # The PROJECT row id behind a "p_<rowid>" key, refusing a global one. A global provider
@@ -222,7 +232,8 @@ module Gori
         end
 
         tool j, "update_oast_provider",
-          "Update a project provider (p_<n>); omitted fields keep their value (incl. the token). " \
+          "Update a project provider (p_<n>); omitted fields keep their value (incl. the token, " \
+          "unless `host` moves to another server: then pass `token`). " \
           "Global g_<hex> providers are not editable here." do |s|
           s.field "id", strprop("provider id (p_<n>)"), required: true
           s.field "name", strprop("display name")
