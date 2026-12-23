@@ -243,4 +243,37 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
       }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).size.should eq(1), err }
     end
   end
+
+  # A bound parameter that refuses `42'"` as a value: the statement parsed, so nothing was injected.
+  it "does not read a refused value or a failed connection as a broken statement" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      {
+        %q(SQLSTATE[22P02]: Invalid text representation: 7 ERROR: invalid input syntax for type integer: "42'""),
+        %q(org.postgresql.util.PSQLException: ERROR: invalid input syntax for type uuid: "42'""),
+        %q(Npgsql.PostgresException 22P02: invalid input syntax for type integer: "42'"" in PSQLException),
+        "System.Data.SqlClient.SqlException: Conversion failed when converting the varchar value '42''\"' to data type int.",
+        "com.mysql.jdbc.exceptions.MySQLException: Incorrect DATE value: '42''\"'",
+        "SQLSTATE[HY000] [2002] Connection refused",
+        "SQLSTATE[23000]: Integrity constraint violation: 1048 Column 'id' cannot be null",
+        "ORA-01722: invalid number",
+        "ORA-01858: a non-numeric character was found where a numeric was expected",
+        "ORA-12541: TNS:no listener",
+      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).should be_empty, err }
+    end
+  end
+
+  it "still reads a broken statement on a page that also prints a value error" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      {
+        "SQLSTATE[42000]: Syntax error or access violation: 1064 near ''\"' at line 1",
+        "SQLSTATE[42601]: 7 ERROR: unterminated quoted string at or near",
+        "SQLSTATE[22P02] in an earlier query, then: Incorrect syntax near '\"'.",
+        "org.springframework.jdbc.BadSqlGrammarException: StatementCallback; bad SQL grammar [SELECT * FROM t WHERE id = 42'\"]",
+      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).size.should eq(1), err }
+    end
+  end
 end

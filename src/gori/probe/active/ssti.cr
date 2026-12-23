@@ -131,10 +131,14 @@ module Gori
             stop = text.byte_index(close, from) if stop < from
             at = text.byte_index(canary, from)
             next if stop.nil? || (at && at < stop)
-            return true if text.byte_slice(from, stop - from).includes?(product)
+            return true if text.byte_slice(from, stop - from).gsub(UNCONSUMED, "").includes?(product)
           end
           false
         end
+
+        # A product still inside its delimiters. A template engine consumes them, while a calculator
+        # or a search box that evaluates `7*7` wherever it stands leaves `{{49}}`.
+        UNCONSUMED = /\{\{(?:49|56)\}\}|[$#]\{(?:49|56)\}|%= (?:49|56) %|@\((?:49|56)\)/
 
         # The closing canary of an opening one: the same `gq` + 8 hex shape with every digit
         # complemented, so it is derived rather than carried and can never equal its opening.

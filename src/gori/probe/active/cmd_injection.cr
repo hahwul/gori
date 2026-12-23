@@ -72,7 +72,8 @@ module Gori
           products = plan.params.find(&.location.==(PRODUCTS)) || return true
           bodies = answers(results.first(groups))
           plan.params.none? do |p|
-            p.location != PRODUCTS && FORMS.any? { |f| bodies.any? { |body| evaluated?("#{p.canary}#{f}", body, products.name) } }
+            p.location != PRODUCTS && printed?(p, bodies) &&
+              FORMS.any? { |f| bodies.any? { |body| evaluated?("#{p.canary}#{f}", body, products.name) } }
           end
         end
 
@@ -109,7 +110,7 @@ module Gori
           hits = [] of String
           leg = nil.as(Int32?)
           plan.params.each do |p|
-            next if p.location == PRODUCTS
+            next if p.location == PRODUCTS || !printed?(p, a_bodies)
             FORMS.each do |f|
               c = "#{p.canary}#{f}"
               at = a_bodies.index { |body| evaluated?(c, body, products.name) } || next
@@ -152,6 +153,11 @@ module Gori
           {s, groups}
         end
 
+        # Is there anything to read for this parameter: one walk of a page, not one per form.
+        private def printed?(param : Param, bodies : Array(String)) : Bool
+          bodies.any?(&.byte_index(param.canary))
+        end
+
         # The text of each usable answer, "" for another so an index still names its request.
         private def answers(results : Array(Repeater::Result)) : Array(String)
           results.map { |r| usable?(r) ? decoded_text(r) : "" }
@@ -177,7 +183,8 @@ module Gori
 
         # The region is the product and nothing else once its whitespace and HTML line breaks
         # are dropped: every shell form prints it alone between its canaries (cmd.exe's `set /a`
-        # on the line after the first `echo`, which an ASP page may render as `<br>`). An origin
+        # on the line after the first `echo`, which an ASP page may render as `<br>` and a JSON API as
+        # `\r\n` or one string per line). An origin
         # that only evaluates `a*b` in place (a calculator, an eval-style search) leaves the
         # syntax around its product and is refused.
         #
@@ -189,10 +196,12 @@ module Gori
             from = at + canary.bytesize
             at = text.byte_index(canary, from) || return false
             region = text.byte_slice(from, at - from)
-            return true if region.bytesize <= REGION_MAX && region.gsub(/\s|<br\s*\/?>/i, "") == product
+            return true if region.bytesize <= REGION_MAX && region.gsub(LINE_BREAK, "") == product
           end
           false
         end
+
+        LINE_BREAK = /\s|<br\s*\/?>|\\[rnt]|",\s*"/i
 
         # A product is eight digits; the rest is room for line breaks.
         REGION_MAX = 256

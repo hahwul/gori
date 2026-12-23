@@ -603,6 +603,23 @@ describe "Gori::Probe::Active (safety + coverage)" do
     end
   end
 
+  # A raw `<` in a header, or in the body of a redirect no browser renders, is not a tag.
+  it "keeps Medium for a raw `<` in a page that a browser renders" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", content_type: nil)
+      plan = Gori::Probe::Active::PRIMARY.plan(detail).not_nil!
+      raw = Gori::Probe::Active::ReflectedParam.probe_value(plan.params.first.canary)
+      {
+        {"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Echo: #{raw}\r\n\r\n", "<p>hi</p>"},
+        {"HTTP/1.1 302 Found\r\nContent-Type: text/html\r\nLocation: /n\r\n\r\n", "<a href=\"/n\">#{raw}</a>"},
+      }.each do |head, body|
+        d = Gori::Probe::Active::PRIMARY.detections(plan,
+          Gori::Repeater::Result.new(head.to_slice, body.to_slice, nil, 1_i64), detail).first
+        d.severity.should eq(Gori::Store::Severity::Low), head
+      end
+    end
+  end
+
   # The marker has to reach the server as real characters, and the canary must still be findable.
   it "sends the marker URL-encoded in the query and JSON-escaped in a body" do
     with_store do |store|
@@ -643,26 +660,28 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
       # Five default rules reach past 8 only when a probe already looks like a hit: backslash_powered
-      # repeats a leg per param, sqli_boolean_based and nosql_operator_injection repeat the pairs,
+      # repeats a leg per param, sqli_boolean_based and nosql_operator_injection repeat the pairs
+      # (each after three controls, and the time-based rules repeat theirs),
       # path_normalization_bypass and forbidden_method_bypass add their controls.
-      cap = {"request_smuggling" => 17, "backslash_powered" => 11, "sqli_boolean_based" => 14,
-             "nosql_operator_injection" => 14, "path_normalization_bypass" => 13, "forbidden_method_bypass" => 9,
-             "sqli_time_based" => 10,
+      cap = {"request_smuggling" => 17, "backslash_powered" => 14, "sqli_boolean_based" => 17,
+             "nosql_operator_injection" => 17, "path_normalization_bypass" => 13, "forbidden_method_bypass" => 9,
+             "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
              "api_docs_active" => 9}[rule.info.id]? || 8
       r.end.should be <= cap
     end
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
     # BackslashPowered: TWO baselines (the second proves the endpoint is stable enough to diff
-    # against) plus a `\`/`\\` pair per param, capped at 3 params, plus one repeated `\` per param
-    # when a pair looks like a hit → 4..11.
-    by_id["backslash_powered"].should eq(4..11)
+    # against) plus a `\`/`\\` pair per param, capped at 3 params, plus three controls and one
+    # repeated `\` per param when a pair looks like a hit → 4..14.
+    by_id["backslash_powered"].should eq(4..14)
     # BooleanBlindSqli: TWO baselines + a true/false pair per param (one default breakout), capped
-    # at 3 params → 4..8, plus the pairs again to confirm a candidate → 4..14. TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2
-    # params → 6..10.
-    by_id["sqli_boolean_based"].should eq(4..14)
-    by_id["nosql_operator_injection"].should eq(4..14)
-    by_id["sqli_time_based"].should eq(6..10)
+    # at 3 params → 4..8, plus three controls and the pairs again to confirm a candidate → 4..17.
+    # TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2 params, and those
+    # again to confirm → 6..18.
+    by_id["sqli_boolean_based"].should eq(4..17)
+    by_id["nosql_operator_injection"].should eq(4..17)
+    by_id["sqli_time_based"].should eq(6..18)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 (the controls go
     # out only once the probe was served),
@@ -671,7 +690,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["url_rewrite_bypass"].should eq(1..3)
     by_id["forbidden_method_bypass"].should eq(1..9)
     by_id["jwt_signature_not_verified"].should eq(1..5)
-    by_id["lfi_param_traversal"].should eq(2..5)
+    by_id["lfi_param_traversal"].should eq(2..6)
     by_id["ssti"].should eq(1..2)
     by_id["cmd_injection"].should eq(1..2)
     by_id["path_normalization_bypass"].should eq(6..13)
@@ -705,8 +724,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤11) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤14) + insecure_http_methods (2) + nosql_operator_injection (≤14) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (2) = 77
-      est.sum(&.requests.end).should eq(77)
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤14) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤17) + insecure_http_methods (2) + nosql_operator_injection (≤17) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (2) = 86
+      est.sum(&.requests.end).should eq(86)
     end
   end
 

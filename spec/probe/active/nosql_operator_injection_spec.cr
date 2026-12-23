@@ -59,9 +59,11 @@ describe A::NosqlOperatorInjection do
       dets.first.code.should eq(ID)
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
-      origin.wire.size.should eq(8) # 2 baselines, 2 pairs, `name` confirmed; `lang` is not
+      origin.wire.size.should eq(11) # 2 baselines, 2 pairs, 3 controls, `name` confirmed; `lang` is not
       origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
       origin.wire[3].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+      # The confirming pair repeats the first one's bytes, so it goes out under URLs of its own.
+      origin.wire[9].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en&__gori_cache_bust=")
     end
   end
 

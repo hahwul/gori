@@ -3,6 +3,7 @@ require "../out_of_band"
 require "../secret_params"
 require "../../store"
 require "../../repeater/engine"
+require "../../repeater/flow_request"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "../../miner/inject"
@@ -17,7 +18,12 @@ module Gori
     # body decoder, and the Fuzz sender — no Store/TUI. One rule per file under `active/`;
     # register new ones in `Active::RULES` (active.cr).
     module Active
+      # The largest request body a probe is built from.
       BODY_CAP = 64 * 1024
+
+      # How much of a decoded answer the rules read. A page with a long menu or an inline script
+      # shows its error text, its reflection or its missing row well past the first 64 KiB.
+      ANSWER_CAP = 256 * 1024
 
       # Per-flow param budget. The default keeps the automatic scan light (request-size / canary
       # budget); AGGRESSIVE (opts.aggressive) probes wider param sets on an authorized target.
@@ -302,18 +308,6 @@ module Gori
           n.starts_with?("utm_") || INERT_NAMES.includes?(n)
         end
 
-        # How many probe legs each param carries: the followups minus the second baseline, divided
-        # over the params. Even (a whole number of pairs) and ≥ 2, else nil to decline — the layout
-        # is malformed (e.g. the single-response fallback with no followups).
-        protected def legs_per_param(plan : Plan) : Int32?
-          n = plan.params.size
-          return nil if n == 0
-          legs = plan.followups.size - 1 # drop the second baseline
-          return nil if legs <= 0 || legs % n != 0
-          per = legs // n
-          (per >= 2 && per.even?) ? per : nil
-        end
-
         protected def path_only(origin_target : String) : String
           qi = origin_target.index('?')
           qi ? origin_target[0...qi] : origin_target
@@ -345,6 +339,22 @@ module Gori
           rebuild(head, body) do |lines|
             parts = lines[0].split(' ')
             lines[0] = "#{parts[0]} #{new_target} #{parts[2]}" if parts.size == 3
+          end
+        end
+
+        # `target` with a cache buster as its last query parameter, ahead of any raw fragment.
+        protected def cache_busted(target : String) : String
+          target, hash, fragment = target.partition('#')
+          separator = target.includes?('?') ? "&" : "?"
+          "#{target}#{separator}#{Repeater::FlowRequest.cache_buster}#{hash}#{fragment}"
+        end
+
+        # A built GET under a URL no cache has seen; any other request is returned as it is.
+        protected def uncached(request : Bytes) : Bytes
+          return request unless request.size > 4 && request[0, 4] == "GET ".to_slice
+          rebuild(request, nil) do |lines|
+            parts = lines[0].split(' ')
+            lines[0] = "#{parts[0]} #{cache_busted(parts[1])} #{parts[2]}" if parts.size == 3
           end
         end
 
@@ -526,23 +536,23 @@ module Gori
           ""
         end
 
-        # Inflate (Content-Encoding) and cap at BODY_CAP for a byte-comparable buffer. Capping BOTH
-        # sides at the same bound sidesteps capture-truncation skew: only the first BODY_CAP bytes
+        # Inflate (Content-Encoding) and cap at ANSWER_CAP for a byte-comparable buffer. Capping BOTH
+        # sides at the same bound sidesteps capture-truncation skew: only the first ANSWER_CAP bytes
         # are ever compared. nil when there is no body.
         protected def decoded_body(head : Bytes?, body : Bytes?) : Bytes?
           return nil if body.nil? || body.empty?
-          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, BODY_CAP)
+          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, ANSWER_CAP)
           b = decoded || body
-          b[0, {b.size, BODY_CAP}.min]
+          b[0, {b.size, ANSWER_CAP}.min]
         end
 
-        # Decode + scrub the response body to text, capped at BODY_CAP. Scrubbing makes the
+        # Decode + scrub the response body to text, capped at ANSWER_CAP. Scrubbing makes the
         # substring and PCRE scans byte-safe on an invalid-UTF-8 origin.
         protected def decoded_text(result : Repeater::Result) : String
-          decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body, BODY_CAP)
+          decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body, ANSWER_CAP)
           bytes = decoded || result.body
           return "" if bytes.nil? || bytes.empty?
-          String.new(bytes[0, {bytes.size, BODY_CAP}.min]).scrub
+          String.new(bytes[0, {bytes.size, ANSWER_CAP}.min]).scrub
         rescue
           ""
         end

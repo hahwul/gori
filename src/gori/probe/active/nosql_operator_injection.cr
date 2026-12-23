@@ -1,7 +1,6 @@
 require "./types"
-require "./evidence"
 require "./insertion_points"
-require "./differential"
+require "./paired_rule"
 
 module Gori
   module Probe
@@ -31,7 +30,7 @@ module Gori
       #
       # The operator names are spelled encoded (`%24` on the wire, `$` in JSON), so no `$NAME`
       # token appears in this file or the probe bytes (see the verbatim note in active.cr).
-      class NosqlOperatorInjection < Rule
+      class NosqlOperatorInjection < PairedRule
         MAX_PROBE_PARAMS            =  3
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
@@ -48,10 +47,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a ($ne, $eq) pair per param (≤3 params by default), and the pairs once more
-        # when one is a candidate.
+        # 2 baselines + a ($ne, $eq) pair per param (≤3 params by default); three controls and
+        # the pairs once more when one is a candidate (`PairedRule`).
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 4 * MAX_PROBE_PARAMS)
+          4..(2 + CONTROLS + 4 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -65,48 +64,20 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          2.times do
-            slots.each do |slot|
-              # `$ne` first: a rate limiter tripping mid-sequence can then only spoil the `$eq`
-              # leg, which declines, instead of forging the oracle.
-              followups << with_operator(detail, s.path, slot, "ne")
-              followups << with_operator(detail, s.path, slot, "eq")
-            end
-          end
+          pairs = slots.flat_map { |slot| ["ne", "eq"].map { |op| with_operator(detail, s.path, slot, op) } }
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
-          Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
+          Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
+            InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots),
+            paired_followups(detail, pairs, pairs.map { |request| uncached(request) }))
         end
 
-        # After the baselines when they disagree, after the first pairs when none is a candidate,
-        # and between two confirming pairs once no candidate is left to confirm.
-        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          return false if results.size < 2
-          return baseline(results).nil? if results.size == 2
-          pairs = plan.params.size
-          sent = results.size - 2
-          return false if sent < 2 * pairs || sent.odd?
-          base = baseline(results) || return true
-          (sent // 2 - pairs...pairs).none? { |i| oracle?(results, i, base) }
-        end
-
-        # [base, base2, (ne, eq) per param, the same pairs again]. The second pair is what tells
-        # an evaluated operator from a page that happened to answer one leg differently.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base = baseline(results) || return [] of Detection
-          pairs = plan.params.size
-          hits = [] of String
-          leg = nil.as(Int32?)
-          plan.params.each_with_index do |param, i|
-            next unless oracle?(results, i, base) && oracle?(results, pairs + i, base)
-            hits << "#{param.location} param `#{param.name}`"
-            leg ||= 2 + 2 * i
-          end
+          hits = confirmed(plan, results)
           return [] of Detection if hits.empty?
+          names = hits.map { |i| "#{plan.params[i].location} param `#{plan.params[i].name}`" }
           [Detection.new("nosql_operator_injection", Category::ACTIVE, detail.row.host, detail.row.url,
             "NoSQL operator injection (operator differential)", Store::Severity::Medium,
-            hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
+            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(hits.first))]
         rescue
           [] of Detection
         end
@@ -115,13 +86,10 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # In pair `index` the `$eq` leg is the baseline page and the `$ne` leg a different,
-        # non-error one.
-        private def oracle?(results : Array(Repeater::Result), index : Int32, base : Differential::Baseline) : Bool
-          ne, eq = results[2 + index * 2]?, results[3 + index * 2]?
-          return false unless ne && eq && Evidence.complete?(ne) && Evidence.complete?(eq)
-          return false if NOT_A_RESULT.includes?(probe_status(ne)) || probe_status(ne) >= 500
-          base.oracle?(page(eq), page(ne))
+        private def leg_page(result : Repeater::Result, index : Int32, unlike : Bool) : Differential::Page?
+          status = probe_status(result)
+          return nil if unlike && (NOT_A_RESULT.includes?(status) || status >= 500)
+          Differential.answer(status, result.head, decoded_text(result))
         end
 
         # The request with `slot` turned into `name[$op]=value` (query/form) or
@@ -134,16 +102,6 @@ module Gori
             return Fuzz::ContentLength.sync(InsertionPoints.build(detail, [{slot, change}]), true)
           end
           reshaped(detail, path, [slot], "%5B%24#{op}%5D", "", "") { false }
-        end
-
-        private def baseline(results : Array(Repeater::Result)) : Differential::Baseline?
-          a, b = results[0]?, results[1]?
-          return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          Differential.baseline(page(a), page(b))
-        end
-
-        private def page(result : Repeater::Result) : Differential::Page
-          Differential.page(probe_status(result), decoded_body(result.head, result.body) || Bytes.empty)
         end
       end
     end

@@ -150,13 +150,6 @@ module Gori
           false
         end
 
-        # `target` with the cache buster as its last query parameter, ahead of any raw fragment.
-        private def cache_busted(target : String) : String
-          target, hash, fragment = target.partition('#')
-          separator = target.includes?('?') ? "&" : "?"
-          "#{target}#{separator}#{Repeater::FlowRequest.cache_buster}#{hash}#{fragment}"
-        end
-
         # Rebuild the request with a single authoritative `X-Forwarded-Host: <probe>` after the request
         # line: drop any the browser sent, normalize the request line to origin-form (probes go direct
         # to the origin). Body untouched — no Content-Length resync.

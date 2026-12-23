@@ -13,6 +13,9 @@ module Gori
       # has to SCALE with the requested delay. A uniformly slow endpoint answers all legs in about
       # the same time, so its long-minus-short increment is about zero and nothing fires.
       #
+      # A candidate is asked again: a page whose slowness comes and goes, or a slow origin behind a
+      # cache that answered both baselines, scales by chance once and rarely twice.
+      #
       # The second baseline is a stability guard: an endpoint whose own latency swings by as much
       # as the smallest delay (the two baselines disagree by MIN_SHORT_DELTA_US or more) cannot
       # support a timing oracle, so the flow DECLINES. The reference is the SLOWER baseline, so a
@@ -31,6 +34,41 @@ module Gori
         # to it, never subtract), so 50 % is a safe floor while still rejecting jitter.
         MIN_SHORT_DELTA_US = DELAY_SHORT * MICROS_PER_SEC // 2
         MIN_INCREMENT_US   = (DELAY_LONG - DELAY_SHORT) * MICROS_PER_SEC // 2
+
+        # And never shorter than the delay itself, less a clock's slack: the server slept through it.
+        MIN_SHORT_US = DELAY_SHORT * MICROS_PER_SEC * 95 // 100
+        MIN_LONG_US  = DELAY_LONG * MICROS_PER_SEC * 95 // 100
+
+        # The followups after the first baseline: the second one, a (long, short) pair per case, then
+        # every pair again, which `stop_after?` keeps back without a candidate.
+        # `again` holds the repeated pairs, spelled so that no cache answers them.
+        def self.followups(baseline : Bytes, pairs : Array(Bytes), again : Array(Bytes)) : Array(Bytes)
+          [baseline] + pairs + again
+        end
+
+        # At two baselines that disagree, after the first pairs when none scaled, and between two
+        # repeated ones once no candidate is left to confirm.
+        def self.stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false if results.size < 2
+          t0 = stable_baseline(results) || return true
+          cases = cases(plan)
+          sent = results.size - 2
+          return false if sent < 2 * cases || sent.odd?
+          (sent // 2 - cases...cases).none? { |i| confirms?(t0, results[2 + 2 * i]?, results[3 + 2 * i]?) }
+        end
+
+        # The cases whose pair scaled both times. Case `i`'s long leg sits at `2 + 2 * i`.
+        def self.confirmed(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
+          t0 = stable_baseline(results) || return [] of Int32
+          cases = cases(plan)
+          (0...cases).select do |i|
+            {i, cases + i}.all? { |k| confirms?(t0, results[2 + 2 * k]?, results[3 + 2 * k]?) }
+          end
+        end
+
+        private def self.cases(plan : Plan) : Int32
+          (plan.followups.size - 1) // 4
+        end
 
         # The reference baseline latency (µs) from results[0] and results[1], or nil to DECLINE.
         def self.stable_baseline(results : Array(Repeater::Result)) : Int64?
@@ -51,10 +89,11 @@ module Gori
         end
 
         # The floors over raw durations (µs). The increment is what a merely slow endpoint fails,
-        # because its legs do not pull apart as the delay grows. The long leg's own floor (half of
-        # DELAY_LONG over baseline) is the sum of these two, so it needs no check of its own.
+        # because its legs do not pull apart as the delay grows. How far the long leg stands over the
+        # baseline is the sum of the last two, so it needs no check of its own.
         def self.scales?(t0 : Int64, short : Int64, long : Int64) : Bool
-          short - t0 >= MIN_SHORT_DELTA_US && long - short >= MIN_INCREMENT_US
+          short >= MIN_SHORT_US && long >= MIN_LONG_US &&
+            short - t0 >= MIN_SHORT_DELTA_US && long - short >= MIN_INCREMENT_US
         end
       end
     end

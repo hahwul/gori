@@ -105,6 +105,11 @@ describe A::CmdInjection do
       run_with(origin { |v| "<div>#{cmd_exe(v).gsub("\r\n", "<br>")}</div>" }).map(&.code).should eq(["cmd_injection"])
     end
 
+    it "on cmd.exe output inside JSON, as one string and as an array of lines" do
+      run_with(origin { |v| {output: cmd_exe(v)}.to_json }).map(&.code).should eq(["cmd_injection"])
+      run_with(origin { |v| {lines: cmd_exe(v).split("\r\n")}.to_json }).map(&.code).should eq(["cmd_injection"])
+    end
+
     it "names only the injectable parameter" do
       {% unless flag?(:win32) %}
         o = ProbeSimOrigin.new(->(req : String) {

@@ -1,6 +1,7 @@
 require "uri"
 require "./types"
 require "./insertion_points"
+require "../../utf8"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -59,52 +60,78 @@ module Gori
         # send this; we never send any signature string, so a matched signature proves a real DB error.
         PAYLOAD = "%27%22" # → '"
 
-        # Curated, DB-specific parser/driver diagnostics, matched case-insensitively as substrings
-        # against the decoded body. Kept narrow ON PURPOSE — no bare "error"/"sql"/"syntax", which
-        # would false-match ordinary prose. Oracle's numbered `ORA-\d{5}` is handled by regex below.
-        SIGNATURES = [
+        # Curated, DB-specific parser diagnostics, matched case-insensitively as substrings against
+        # the decoded body. Kept narrow ON PURPOSE — no bare "error"/"sql"/"syntax", which would
+        # false-match ordinary prose. Oracle's numbered `ORA-\d{5}` is handled by regex below.
+        #
+        # These say that the STATEMENT did not parse, so each is proof by itself.
+        SYNTAX_SIGNATURES = [
           # MySQL / MariaDB
           "you have an error in your sql syntax",
-          "warning: mysql",
-          "mysqli_",
-          "mysql_fetch",
-          "valid mysql result",
-          "mysqlexception",
           # PostgreSQL
-          "pg_query()",
-          "pg_exec()",
-          "postgresql query failed",
-          "psqlexception",
           "unterminated quoted string at or near",
           "unterminated quoted identifier at or near",
           "syntax error at or near",
           # MS SQL Server
-          "microsoft ole db provider for sql server",
           "unclosed quotation mark after the character string",
-          "system.data.sqlclient.sqlexception",
           "incorrect syntax near",
           # Oracle (ORA-##### handled by ORA_SIGNATURE below)
           "quoted string not properly terminated",
           "sql command not properly ended",
           # SQLite
-          "sqlite3::",
-          "sqlite3.operationalerror",
-          "sqlite_error",
           "unrecognized token:",
           # H2, DB2, MS Access, ClickHouse
           "org.h2.jdbc.jdbcsqlsyntaxerrorexception",
-          "db2 sql error: sqlcode",
+          "syntax error in sql statement",
           "syntax error in string in query expression",
           "db::exception: syntax error",
+          # Spring's own words around any database's parser error
+          "bad sql grammar [",
           # Hibernate's HQL parser
           "org.hibernate.query.syntaxexception",
           "org.hibernate.hql.internal.ast.querysyntaxexception",
+        ]
+
+        # Driver and wrapper names, printed with ANY database error. The quote can also have been
+        # refused as a VALUE by a bound parameter (`invalid input syntax for type integer: "42'"`),
+        # and a connection can fail on its own, so these count only on a page without DATA_ERROR.
+        DRIVER_SIGNATURES = [
+          "warning: mysql",
+          "mysqli_",
+          "mysql_fetch",
+          "valid mysql result",
+          "mysqlexception",
+          "pg_query()",
+          "pg_exec()",
+          "postgresql query failed",
+          "psqlexception",
+          "microsoft ole db provider for sql server",
+          "system.data.sqlclient.sqlexception",
+          "sqlite3::",
+          "sqlite3.operationalerror",
+          "sqlite_error",
+          "db2 sql error: sqlcode",
           # Generic drivers — kept specific: bare "jdbc" was dropped (it matches any page
           # documenting a JDBC connection string or a Java stack trace, and the differential
           # cannot suppress it when the surrounding content varies between baseline and probe).
           "sqlstate[",
           "odbc sql",
         ]
+        SIGNATURES = SYNTAX_SIGNATURES + DRIVER_SIGNATURES
+
+        # What a database says about a value it could not convert or store, or a connection it could
+        # not make: SQLSTATE classes 08, 22 and 23 and the same errors in each server's own words.
+        # The statement itself parsed.
+        DATA_ERROR = Utf8.tolerant(Regex.new([
+          "SQLSTATE(?:\\[|[:=\\s]{1,2})(?:08|22|23)[0-9A-Z]{3}",
+          "\\[(?:1040|1044|1045|1049|1203|2002|2003|2005|2006|2013)\\]|\\(HY000/(?:1040|1203|2002|2003|2006)\\)",
+          "General error: (?:1264|1265|1292|1366|1406|1525|2006)\\b",
+          "invalid input (?:syntax|value) for |value too long for type |out of range for type ",
+          "Conversion failed when converting|Error converting data type|would be truncated",
+          "Incorrect (?:integer|decimal|double|string|date|datetime|time|timestamp) value",
+          "Truncated incorrect|Data too long for column|SQLITE_MISMATCH|datatype mismatch",
+          "Too many connections|too many clients|server has gone away|connection (?:refused|timed out)",
+        ].join('|'), Regex::Options::IGNORE_CASE))
 
         # XPath engines' own diagnostics: exception classes and API names that appear in a stack
         # trace or a PHP warning, never prose. `javax.xml.xpath` (JAXP), `System.Xml.XPath` and
@@ -131,7 +158,15 @@ module Gori
         # Oracle's numbered diagnostic (e.g. ORA-00933). WORD-BOUNDED so it cannot match inside a
         # larger token — without the `\b`, `aurora-12345` contains `ora-12345` and false-fires.
         # Run ONLY on the decoded+scrubbed String, so the regex can never see an invalid-UTF-8 byte.
-        ORA_SIGNATURE = /\bORA-\d{5}\b/i
+        # Not the numbers about a value or a connection: an invalid number (01722), a date that does
+        # not parse (018xx), a value too large (12899), no session or a bad login (00018, 00020,
+        # 01017), and the listener's 12xxx.
+        ORA_SIGNATURE = /\bORA-(?!01722|018\d\d|12\d{3}|00018|00020|01017)\d{5}\b/i
+
+        # Whether a page holds any of the signatures above, in one pass: looking for each in turn
+        # walks a page of 256 KiB some forty times.
+        ANY_SIGNATURE = Utf8.tolerant(Regex.new((SIGNATURES + XPATH_SIGNATURES).map { |sig| Regex.escape(sig) }.join('|') + "|\\bORA-\\d{5}\\b",
+          Regex::Options::IGNORE_CASE))
 
         def info : RuleInfo
           RuleInfo.new("sqli_error_based", "Error-based SQL and XPath injection",
@@ -191,7 +226,7 @@ module Gori
         # signature each leaked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = baseline_text(results) || return [] of Detection
-          base_low = base_body.downcase
+          base_low = nil.as(String?)
           sql = [] of String
           xpath = [] of String
           sql_leg = xpath_leg = nil.as(Int32?)
@@ -199,7 +234,8 @@ module Gori
             probe = results[2 + i]?
             next unless probe && Evidence.complete?(probe)
             probe_body = decoded_text(probe)
-            next if probe_body.empty?
+            next unless ANY_SIGNATURE.matches?(probe_body)
+            base_low ||= base_body.downcase
             if sig = new_db_error(probe_body, base_body, base_low)
               sql << "param `#{param.name}`: #{sig.inspect}"
               sql_leg ||= 2 + i
@@ -251,7 +287,11 @@ module Gori
         # DB error string is not a secret — capped so it can't bloat the row. nil when the probe
         # leaks no new signature.
         private def new_db_error(probe_body : String, base_body : String, base_low : String) : String?
-          if sig = new_signature(SIGNATURES, probe_body.downcase, base_low)
+          probe_low = probe_body.downcase
+          if sig = new_signature(SYNTAX_SIGNATURES, probe_low, base_low)
+            return sig
+          end
+          if !DATA_ERROR.matches?(probe_body) && (sig = new_signature(DRIVER_SIGNATURES, probe_low, base_low))
             return sig
           end
           if m = ORA_SIGNATURE.match(probe_body)

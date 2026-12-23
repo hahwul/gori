@@ -77,11 +77,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + 2 delay legs per param per family. Default (two families, ≤2 params) → 6..10;
+        # 2 baselines + 2 delay legs per param per family, sent again to confirm a candidate. Default
+        # (two families, ≤2 params) → 6..10, up to 18 with a candidate;
         # AGGRESSIVE sends more, but the sub-tab annotation reports the default posture like the
         # sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2 + 2 * DEFAULT_FAMILIES..(2 + 2 * DEFAULT_FAMILIES * MAX_PROBE_PARAMS)
+          2 + 2 * DEFAULT_FAMILIES..(2 + 4 * DEFAULT_FAMILIES * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -99,63 +100,42 @@ module Gori
           families = families(opts)
           # results[0] and results[1] are two identical baselines (no delay) — the stability guard.
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          params = [] of Param
-          slots.each do |slot|
-            # Per param, a (long, short) pair per family, laid out CONTIGUOUSLY (family order = the
-            # FAMILIES prefix), so detections_all reads a param's legs as a run and recovers each
-            # family's label by index. LONG goes first: a throttle that slows every later request
-            # then makes the short leg the slower one, which fails the increment check instead of
-            # passing for a delay that scaled with the payload.
-            families.each do |f|
-              followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(f, DELAY_LONG))}])
-              followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(f, DELAY_SHORT))}])
+          # Per param, a (long, short) pair per family, laid out CONTIGUOUSLY (family order = the
+          # FAMILIES prefix), so detections_all recovers each family's label by index. LONG goes
+          # first: a throttle that slows every later request then makes the short leg the slower
+          # one, which fails the increment check instead of passing for a delay that scaled with
+          # the payload.
+          pairs = slots.flat_map do |slot|
+            families.flat_map do |f|
+              [DELAY_LONG, DELAY_SHORT].map do |seconds|
+                InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(f, seconds))}])
+              end
             end
-            params << Param.new(slot.loc.label, slot.name, slot.raw_value)
           end
+          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), pairs,
+            pairs.map { |request| uncached(request) })
+          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = key_string(detail, s.method, s.path, slots, opts)
           Plan.new(baseline, params, key, followups)
         end
 
-        # Two baselines whose latency disagrees decline the flow, so no delay is injected.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 2 && TimingOracle.stable_baseline(results).nil?
+          TimingOracle.stop_after?(plan, results)
         end
 
-        # results[0], results[1] are the two baselines; a param's legs follow contiguously as
-        # (long, short) pairs, one pair per family. Fire a param when ANY family's two delays scale
-        # with the injection. One grouped Critical Detection per host, naming the confirming DB family.
+        # Fire a param when ANY family's two delays scale with the injection, both times
+        # (`TimingOracle.confirmed`). One grouped Critical Detection per host, naming the confirming
+        # DB family.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          t0 = TimingOracle.stable_baseline(results) || return [] of Detection
-          per = legs_per_param(plan) || return [] of Detection
-          hits = [] of String
-          leg = nil.as(Int32?)
-          plan.params.each_with_index do |param, i|
-            at, label = confirming_family(results, 2 + i * per, per, t0) || next
-            hits << "param `#{param.name}` (#{label})"
-            leg ||= at
-          end
+          per = (plan.followups.size - 1) // 4 // plan.params.size
+          hits = TimingOracle.confirmed(plan, results).uniq! { |i| i // per }
           return [] of Detection if hits.empty?
+          names = hits.map { |i| "param `#{plan.params[i // per].name}` (#{FAMILIES[i % per].label})" }
           [Detection.new("sqli_time_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Time-based blind SQL injection (response delay scales with injected SLEEP)",
-            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
+            Store::Severity::Critical, names.join(", ")[0, 120], detail.row.id, leg: 2 + 2 * hits.first)]
         rescue
           [] of Detection
-        end
-
-        # The long leg's index and the label of the first DB family whose (long, short) delay legs — occupying
-        # `results[start, per]` as consecutive pairs — scale with the injection relative to the
-        # baseline latency `t0`, or nil if none does. An errored/timed-out leg skips its family.
-        private def confirming_family(results : Array(Repeater::Result), start : Int32, per : Int32,
-                                      t0 : Int64) : {Int32, String}?
-          fam = 0
-          while fam * 2 < per
-            j = fam
-            fam += 1
-            next unless TimingOracle.confirms?(t0, results[start + j * 2]?, results[start + j * 2 + 1]?)
-            return {start + j * 2, FAMILIES[j]?.try(&.label) || "sqli"}
-          end
-          nil
         end
 
         # Single-response fallback (module facade / one-shot caller): the differential needs the

@@ -93,13 +93,16 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           hits = reflections(result, plan.params)
           return [] of Detection if hits.empty?
-          html = Gori::MediaType.html_document?(response_content_type(result))
+          # A raw `<` is a tag only in a page the browser shows: not in a header, nor in the "click
+          # here" body behind a redirect.
+          shown = Gori::MediaType.html_document?(response_content_type(result)) && !(300..399).includes?(probe_status(result))
+          in_page = shown ? hits.select { |(_, _, page)| tier_of(page) == 2 } : [] of {Param, String, String}
           # Grade on the strongest echo: a raw `<` anywhere outranks a bare quote, which outranks
           # an escaped echo. Only the params at that tier are named, so the evidence describes the
           # finding rather than mixing an injection point in with correctly-escaped output.
-          tier, sev, title = grade(hits, html)
-          names = hits.select { |(_, s)| tier_of(s) == tier }
-            .map { |(p, s)| "#{p.name} (#{p.location}#{s.empty? ? "" : ", #{s} survived"})" }
+          tier, sev, title = grade(hits, html: !in_page.empty?)
+          names = (in_page.empty? ? hits.select { |(_, s, _)| tier_of(s) == tier } : in_page)
+            .map { |(p, s, _)| "#{p.name} (#{p.location}#{s.empty? ? "" : ", #{s} survived"})" }
           names.uniq!
           [Detection.new("reflected_param", Category::ACTIVE, detail.row.host, detail.row.url,
             title, sev, names.join(", ")[0, 120], detail.row.id)]
@@ -114,8 +117,8 @@ module Gori
         # {tier, severity, title} for the strongest echo present. Only a raw `<` in an HTML
         # response keeps the historic Medium; an escaped echo is Info — a reflection point worth
         # knowing, not a vulnerability.
-        private def grade(hits : Array({Param, String}), html : Bool) : {Int32, Store::Severity, String}
-          tier = hits.max_of { |(_, s)| tier_of(s) }
+        private def grade(hits : Array({Param, String, String}), html : Bool) : {Int32, Store::Severity, String}
+          tier = hits.max_of { |(_, s, _)| tier_of(s) }
           case tier
           when 2
             if html
@@ -130,26 +133,28 @@ module Gori
           end
         end
 
-        # {param, surviving marker characters} for every param whose canary echoed back. Scans BOTH
+        # {param, surviving marker characters, those of the body alone} for every param whose canary
+        # echoed back. Scans BOTH
         # the response head (reflected Location/Set-Cookie/custom headers) and the decoded body —
         # header reflections (e.g. open-redirect Location) are invisible to a body-only scan.
-        private def reflections(result : Repeater::Result, params : Array(Param)) : Array({Param, String})
-          found = [] of {Param, String}
+        private def reflections(result : Repeater::Result, params : Array(Param)) : Array({Param, String, String})
+          found = [] of {Param, String, String}
           # NOTE: not `out` — that is a Crystal keyword (C-binding output parameters), and
           # `return out unless …` parses as the keyword, not the local.
           return found unless result.ok?
           head = String.new(result.head).scrub
-          # Canary search only reads the first BODY_CAP bytes; `decoded_text` caps the inflate to match.
+          # Canary search only reads the first ANSWER_CAP bytes; `decoded_text` caps the inflate to match.
           body = decoded_text(result)
           params.each do |p|
             # Search head and body separately: concatenating them allocated a full copy of both
-            # (up to BODY_CAP + head) on every probe just to run one substring scan per param.
+            # (up to ANSWER_CAP + head) on every probe just to run one substring scan per param.
             # Take the BEST of the two — a value echoed into several contexts (escaped in the
             # page text, raw inside a script block or a header) is only as safe as its weakest
             # sink, so grading on whichever context preserved the most characters is the correct
             # reading, not merely the first one found.
-            best = [survived(head, p.canary), survived(body, p.canary)].compact.max_by? { |s| rank(s) }
-            found << {p, best} if best
+            page = survived(body, p.canary)
+            best = [survived(head, p.canary), page].compact.max_by? { |s| rank(s) }
+            found << {p, best, page || ""} if best
           end
           found
         end

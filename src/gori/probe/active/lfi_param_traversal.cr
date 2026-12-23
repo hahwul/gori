@@ -2,10 +2,12 @@ require "uri"
 require "./types"
 require "./evidence"
 require "./insertion_points"
+require "./differential"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "../../fuzz/shape"
+require "../../utf8"
 
 module Gori
   module Probe
@@ -31,7 +33,7 @@ module Gori
       # and long random tokens are folded. A byte compare missed every included page that renders
       # a CSRF token, a nonce or a timestamp, since no two renders of it are byte-identical. It is
       # still equality, not a near-duplicate radius: one changed word is a different page. The
-      # shape reads the whole decoded body the rule keeps (BODY_CAP), not the fuzz window, so a
+      # shape reads the whole decoded body the rule keeps (ANSWER_CAP), not the fuzz window, so a
       # long shared layout cannot hide the part that differs. Each value the rule sent, and the
       # captured one, is masked as a needle, so a page that prints its own URL still matches.
       # The control is judged by the SAME comparator, so a catch-all whose renders differ only by
@@ -40,10 +42,11 @@ module Gori
       #
       # "The control differs" has to mean the server refused THAT value, not that something else got
       # in the way of one request. So a control that was throttled, timed out or cut short proves
-      # nothing, and a candidate is confirmed by two more requests (`stop_after?` skips them
-      # otherwise): a second nonexistent directory that must be refused as well, and the captured
-      # value again, which must still return the capture. A page that ignores the parameter and
-      # changes between renders, or a limiter that trips mid-scan, fails one of them.
+      # nothing, and a candidate is confirmed by three more requests (`stop_after?` skips them
+      # otherwise): a second nonexistent directory that must be refused in the same words, and the
+      # captured value again, as it was and under a URL no cache has seen, which must both still
+      # return the capture. A page that ignores the parameter and changes between renders, whether or
+      # not a cache in front hides it, or a limiter that trips mid-scan, fails one of them.
       #
       # Known false positives: a fold refused with another document that differs from the
       # capture only in numbers reads as the same file; and a server that normalises `..` and
@@ -66,7 +69,9 @@ module Gori
       #     to other body-bearing methods for a deliberate manual/AGGRESSIVE run.
       #   * 2xx captured status with a non-empty body — there must be a real served resource + baseline.
       #   * a PATH-LIKE parameter (value holds a `/` or a file extension, or a known file-ish name) whose
-      #     value does not already contain `..` — so arbitrary params aren't probed.
+      #     value does not already contain `..` — so arbitrary params aren't probed. Not a search box:
+      #     `q=TCP/IP` and `q=TCP/../TCP/IP` are the same words to a search engine, while the control
+      #     adds a word that no document has.
       # Insertion points come from the shared `InsertionPoints` model (query today).
       class LfiParamTraversal < Rule
         FOLD     = "x/../"      # value -> x/../value          (literal ..)
@@ -85,9 +90,11 @@ module Gori
           {"absolute path", "/etc/passwd"},
         ]
         # results = [fold, enc-fold, (under AGGRESSIVE) one per PASSWD_LEGS entry, control, control2,
-        # captured value]. The controls come last, so `stop_after?` can drop them alone.
+        # captured value, captured value uncached]. The controls come last, so `stop_after?` can drop
+        # them alone.
         PASSWD_START = 2
-        PASSWD_LINE  = /^root:[^:\r\n]{0,128}:0:0:/m
+        # Anywhere a page or a JSON string can put it: `<pre>root:x:0:0:`, `"content":"root:x:0:0:`.
+        PASSWD_LINE = Utf8.tolerant(/(?:(?<![\w.\-])|(?<=\\n))root:[^:\r\n]{0,128}:0:0:/)
         # A directory name safe to repeat in any location's encoding.
         PLAIN_SEGMENT = /\A[A-Za-z0-9._~-]+\z/
 
@@ -99,6 +106,8 @@ module Gori
         # qualifies through the `/` or file-extension tests below.
         KNOWN_FILE_PARAMS = Set{"file", "filename", "filepath", "path", "template", "doc",
                                 "document", "download", "include", "dir", "folder"}
+        # Names of a search term. A value that opens with `/` is a path under any name.
+        SEARCH_PARAMS = Set{"q", "query", "s", "search", "keyword", "keywords", "term", "terms", "kw"}
         # File-extension tells. The extension must not be followed by another word character, so
         # `.js` no longer matches inside `.json` and `.md` no longer matches inside `.mdx` — the
         # old plain `includes?` treated both as file-like.
@@ -114,9 +123,9 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          # fold + encoded-fold, a control once one was served, then two confirming requests on a
+          # fold + encoded-fold, a control once one was served, then three confirming requests on a
           # candidate. AGGRESSIVE adds PASSWD_LEGS (the default posture is reported).
-          2..5
+          2..6
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -148,7 +157,8 @@ module Gori
           followups = [with_prefix(detail, slot, enc_fold)]
           PASSWD_LEGS.each { |(_, path)| followups << replaced(detail, slot, path) } if opts.aggressive
           followups << with_prefix(detail, slot, control) << with_prefix(detail, slot, control2)
-          followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: "")}])
+          captured = InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: "")}])
+          followups << captured << uncached(captured)
           key = key_string(detail, s, slot, opts)
           # `canary` carries the captured raw value: detections_all masks it and the sent variants.
           Plan.new(primary, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
@@ -195,9 +205,9 @@ module Gori
           end
         end
 
-        # Where the first control sits: third from the end of the full set.
+        # Where the first control sits: fourth from the end of the full set.
         private def control_index(plan : Plan) : Int32
-          plan.followups.size - 2
+          plan.followups.size - 3
         end
 
         private def served?(result : Repeater::Result) : Bool
@@ -269,15 +279,17 @@ module Gori
           PASSWD_LINE.matches?(String.new(body).scrub)
         end
 
-        # `legs` = [control, control2, captured value]. Both controls were refused, and the captured
-        # value still returns `capture`. A catch-all that
-        # serves the capture for a control (a nonexistent subdir) has no traversal signal: the fold
-        # match would fire on everything.
+        # `legs` = [control, control2, captured value, captured value uncached]. Both controls got one
+        # refusal, and the captured value still returns `capture`. A catch-all that serves the
+        # capture for a control (a nonexistent subdir) has no traversal signal: the fold match would
+        # fire on everything. A server that refuses the cache buster itself is not held to it.
         private def confirmed?(legs : Array(Repeater::Result), capture : {Int32?, Int64?}, needles : Array(Bytes)) : Bool
           controls = [legs[0]?, legs[1]?].map { |r| r && refusal(r, needles) }
-          return false if controls.any? { |answer| answer.nil? || answer == capture }
-          live = legs[2]?
-          !!live && Evidence.complete?(live) && page(live, needles) == capture
+          return false if controls.any? { |answer| answer.nil? || answer == capture } || controls.uniq.size > 1
+          live, uncached = legs[2]?, legs[3]?
+          return false unless live && uncached && Evidence.complete?(live) && page(live, needles) == capture
+          return true if Differential::REFUSED.includes?(probe_status(uncached))
+          Evidence.complete?(uncached) && page(uncached, needles) == capture
         end
 
         # A control's answer as {status, shape}, or nil when it is no answer about the file.
@@ -288,11 +300,12 @@ module Gori
         end
 
         private def page(result : Repeater::Result, needles : Array(Bytes)) : {Int32, Int64?}
-          {probe_status(result), shape(decoded_body(result.head, result.body), needles)}
+          body = decoded_body(result.head, result.body).try { |bytes| Differential.without_buster(bytes) }
+          {probe_status(result), shape(body, needles)}
         end
 
         # The body's shape alone, over all of it: status and head are held fixed, since only
-        # content is compared, and `decoded_body` already capped it at BODY_CAP.
+        # content is compared, and `decoded_body` already capped it at ANSWER_CAP.
         private def shape(body : Bytes?, needles : Array(Bytes)) : Int64?
           return nil unless body
           Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, body, needles, Int32::MAX)
@@ -305,6 +318,8 @@ module Gori
           values = [raw, decode(raw)]
           own = decode(raw).scrub.lchop('/').partition('/')[0]
           prefixes = [FOLD, ENC_FOLD, CONTROL, CONTROL2, ""]
+          # The controls' own directory alone, for an error that spells the path its own way.
+          values.concat({"zzznope", "zzzgone"})
           {"..", "%2e%2e", "zzznope", "zzzgone"}.each { |up| prefixes << "#{own}/#{up}/" << "/#{own}/#{up}" }
           list = prefixes.flat_map { |pre| values.map { |v| pre + v } }
           list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
@@ -341,6 +356,7 @@ module Gori
         # Path-like: the value carries a `/` or a file-extension tell, or the name is a conventional
         # file/path parameter AND the value is not a bare identifier.
         private def path_like?(name : String, value : String) : Bool
+          return value.starts_with?('/') if SEARCH_PARAMS.includes?(name.downcase)
           return true if value.includes?('/')
           return true if FILE_EXT.matches?(value)
           KNOWN_FILE_PARAMS.includes?(name.downcase) && !NUMERIC_VALUE.matches?(value)

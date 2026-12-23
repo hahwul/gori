@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./differential"
 require "./insertion_points"
 require "../../miner/types"
 require "../../proxy/codec/http1"
@@ -32,8 +33,9 @@ module Gori
       # endpoint against itself turns "we cannot tell" into a decline instead of a finding.
       #
       # A parameter that shows the asymmetry is then asked once more: its `\` leg is repeated and
-      # must differ from the baseline again. One stray 503, or a field that happened to change width,
-      # does not repeat.
+      # must get the same answer again, and the captured request must still get its page, all under
+      # URLs no cache has seen (`Differential::Baseline#held?`). One stray 503, or a page that draws
+      # a random block for every URL a cache does not hold, does not repeat.
       #
       # This is the active scanner's first DIFFERENTIAL (multi-probe) rule: `plan` builds two
       # baselines plus a `\`/`\\` pair per param into `Plan.followups`, the analyzer sends them all,
@@ -54,6 +56,9 @@ module Gori
         SINGLE = "%5C"    # one backslash  →  value\
         DOUBLE = "%5C%5C" # two backslashes →  value\\
 
+        # How often the captured request is sent again, uncached, once a parameter shows the asymmetry.
+        CONTROLS = 3
+
         def info : RuleInfo
           RuleInfo.new("backslash_powered", "Backslash-powered scanning",
             "Appends \\ and \\\\ to each query, form or JSON parameter; flags a parameter where the lone backslash " \
@@ -62,11 +67,11 @@ module Gori
         end
 
         # TWO baselines + a (`\`, `\\`) pair per probed param: 1 param → 4 requests,
-        # MAX_PROBE_PARAMS → 8, plus the repeated `\` legs when one of them shows the asymmetry
-        # (`stop_after?`). Static annotation for the Rules sub-tab + the manual-run estimate
+        # MAX_PROBE_PARAMS → 8, plus three controls and the repeated `\` legs when one of them shows
+        # the asymmetry (`stop_after?`). Static annotation for the Rules sub-tab + the manual-run estimate
         # (the analyzer sends the exact count for the flow at hand).
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 3 * MAX_PROBE_PARAMS)
+          4..(2 + CONTROLS + 3 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -98,36 +103,45 @@ module Gori
             followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: DOUBLE)}])
             params << Param.new(slot.loc.label, slot.name, slot.raw_value)
           end
-          # The repeated `\` leg per param, at results[2 + 2*params.size + i].
-          slots.each { |slot| followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: SINGLE)}]) }
+          # The controls, then the repeated `\` leg per param, each under a URL of its own.
+          CONTROLS.times { followups << uncached(baseline) }
+          slots.size.times { |i| followups << uncached(followups[1 + 2 * i]) }
           key = InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots)
           Plan.new(baseline, params, key, followups)
         end
 
-        # At two baselines that disagree, which nothing can be measured against; then after the
-        # pairs, and after each repeated leg, unless a param still waits for its own.
+        # At two baselines that disagree, which nothing can be measured against; after the pairs
+        # when no param shows the asymmetry; after the controls when the page did not hold; and
+        # after each repeated leg, unless a param still waits for its own.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          return stable_baseline(results).nil? if results.size == 2
           pairs = 2 + 2 * plan.params.size
-          return false if results.size < pairs
-          base, with_size = stable_baseline(results) || return true
-          (results.size - pairs...plan.params.size).none? { |i| broken_by_single(results, i, base, with_size) }
+          repeated = results.size - pairs - CONTROLS
+          # Asked after every request, and a page costs milliseconds to read, so first whether this
+          # is a point to decide at.
+          return false unless results.size.in?(2, pairs) || repeated >= 0
+          base = baseline(results) || return true
+          return false if results.size == 2
+          return !held?(results, pairs, base) if repeated == 0
+          repeated = {repeated, 0}.max
+          (repeated...plan.params.size).none? { |i| broken_by_single(results, i, base) }
         end
 
         # Compare the responses: for each probed param, fire when the lone `\` changed the response
-        # (status, a surfaced interpreter error, or the body's length) AND the doubled `\\` reverted
-        # to baseline AND the repeated `\` changed it again. One grouped Detection per host, listing
-        # the affected params.
-        # results = [baseline, baseline2, single_0, double_0, single_1, double_1, …, again_0, again_1, …].
+        # (status, a surfaced interpreter error, or the page's shape) AND the doubled `\\` reverted
+        # to baseline AND the repeated `\` got the first one's answer again. One grouped Detection
+        # per host, listing the affected params.
+        # results = [baseline, baseline2, single_0, double_0, single_1, double_1, …, control ×3, again_0, again_1, …].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base, with_size = stable_baseline(results) || return [] of Detection
+          base = baseline(results) || return [] of Detection
+          pairs = 2 + 2 * plan.params.size
+          return [] of Detection unless held?(results, pairs, base)
           hits = [] of String
           leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            sa = broken_by_single(results, i, base, with_size) || next
-            again = results[2 + 2 * plan.params.size + i]?
-            next unless again && Evidence.complete?(again) && attrs(again, with_size) != base
-            hits << "#{param.name}#{describe_break(base, sa)}"
+            single = broken_by_single(results, i, base) || next
+            again = results[pairs + CONTROLS + i]?
+            next unless again && Evidence.complete?(again) && base.same?(answer(again), single)
+            hits << "#{param.name}#{describe_break(base.answer, single)}"
             leg ||= 2 + 2 * i
           end
           return [] of Detection if hits.empty?
@@ -138,20 +152,19 @@ module Gori
           [] of Detection
         end
 
-        # The `\` leg's fingerprint when param `i` shows the asymmetry that marks an escape being
+        # The `\` leg's answer when param `i` shows the asymmetry that marks an escape being
         # interpreted, else nil. A reflecting/echoing endpoint changes for BOTH the `\` and `\\`
         # forms (no asymmetry) and is never flagged here.
         #
         # A TRUNCATED leg (origin closed early, or the capture ceiling) is `ok?` but carries a short
-        # body, so its fingerprint is not the whole response: a flake landing on the `\` leg and not
+        # body, so its answer is not the whole response: a flake landing on the `\` leg and not
         # its `\\` twin would reproduce the exact asymmetry with no escaping involved.
-        private def broken_by_single(results : Array(Repeater::Result), i : Int32,
-                                     base : {Int32, String?, Int32}, with_size : Bool) : {Int32, String?, Int32}?
+        private def broken_by_single(results : Array(Repeater::Result), i : Int32, base : Baseline) : Answer?
           single = results[2 + 2 * i]?
           double = results[3 + 2 * i]?
           return nil unless single && double && Evidence.complete?(single) && Evidence.complete?(double)
-          broken = attrs(single, with_size)
-          broken if broken != base && attrs(double, with_size) == base
+          broken = answer(single)
+          broken if !base.same?(broken, base.answer) && base.same?(answer(double), base.answer)
         end
 
         # Single-response fallback (module facade / a one-shot caller): the differential needs the
@@ -161,77 +174,69 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # {baseline fingerprint, whether body LENGTH is part of it} — but only when the endpoint
-        # reproduced that fingerprint on a SECOND identical request (results[0] and results[1]).
-        # nil when either baseline is missing or failed to send, or when the two disagree even
-        # ignoring length: an endpoint whose answer to one request varies on its own cannot support
-        # a difference test, so every asymmetry below would be a coin flip.
-        #
-        # The length decision is what the second baseline buys beyond the stability check. Status +
-        # error-class alone missed the technique's central signal — a body that changes COMPLETELY
-        # with no status flip and no recognised error string read as "identical" — but adding length
-        # blindly would have fired on every page with a timestamp in it. Asking the endpoint whether
-        # its own length is reproducible answers that per target instead of guessing globally: a
-        # length-stable endpoint gets the sharper comparison, a jittery one falls back to the
-        # historic status + error-class fingerprint rather than losing the check entirely.
-        private def stable_baseline(results : Array(Repeater::Result)) : { {Int32, String?, Int32}, Bool }?
-          first = results[0]?
-          second = results[1]?
-          return nil unless first && second && Evidence.complete?(first) && Evidence.complete?(second)
-          # A truncated baseline (ok? but short-bodied) cannot anchor a length comparison: its
-          # fingerprint is a fraction of the real response, so every probe would diff against a
-          # phantom. Decline rather than measure the endpoint against a body it never finished.
-          sized = attrs(first, true)
-          return {sized, true} if sized == attrs(second, true)
-          blind = attrs(first, false)
-          blind == attrs(second, false) ? {blind, false} : nil
+        # One response as this rule compares it: its status and page, and a coarse interpreter-error
+        # class (nil when the body shows none). `size` is for the evidence line alone.
+        record Answer, page : Differential::Page, error : String?, size : Int32
+
+        # The captured request's answer, and whether both baselines had one shape. An endpoint that
+        # answers itself word for word once numbers, ids and dates are normalised is compared by
+        # that shape, which sees a body that changes completely with no status flip and no error
+        # text; one that does not is compared on the status and the error class alone, rather than
+        # losing the check entirely.
+        record Baseline, answer : Answer, exact : Bool do
+          def same?(a : Answer, b : Answer) : Bool
+            a.page.status == b.page.status && a.error == b.error && (!exact || a.page.shape == b.page.shape)
+          end
         end
 
-        # A comparable response fingerprint: status code, a coarse interpreter-error class (nil when
-        # the body shows none), and — when `with_size` — the decoded body length without its digits.
-        # A counter or a clock changes WIDTH (`"took":9` → `"took":12`), so with digits counted two
-        # baselines agree by luck and the next leg does not. Two responses are
-        # "the same" iff all three match. Still not a byte diff: length moves only when the body
-        # really changed shape, so ordinary same-length content jitter doesn't read as a difference.
-        # `with_size: false` substitutes a constant, so a jittery endpoint compares on the other two.
-        private def attrs(result : Repeater::Result, with_size : Bool) : {Int32, String?, Int32}
+        # nil when either baseline is missing, truncated or failed to send, or when the two disagree
+        # even without the shape: an endpoint whose answer to one request varies on its own cannot
+        # support a difference test, so every asymmetry would be a coin flip.
+        private def baseline(results : Array(Repeater::Result)) : Baseline?
+          first, second = results[0]?, results[1]?
+          return nil unless first && second && Evidence.complete?(first) && Evidence.complete?(second)
+          a, b = answer(first), answer(second)
+          base = Baseline.new(a, a.page.same_shape?(b.page))
+          base if base.same?(a, b)
+        end
+
+        private def held?(results : Array(Repeater::Result), at : Int32, base : Baseline) : Bool
+          controls = results[at, CONTROLS]? || return false
+          return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
+          answers = controls.map { |r| answer(r) }
+          first = answers.first
+          return false unless answers.all? { |other| base.same?(first, other) }
+          base.same?(first, base.answer) || first.page.names_buster || first.page.refused?(base.answer.page)
+        end
+
+        private def answer(result : Repeater::Result) : Answer
           body = decoded_text(result)
-          {probe_status(result), error_signature_of(body), with_size ? body.to_slice.count { |b| !(0x30_u8..0x39_u8).includes?(b) } : -1}
+          Answer.new(Differential.answer(probe_status(result), result.head, body), error_signature_of(body), body.bytesize)
         end
 
         # Known server-side interpreter/parser error fingerprints. Presence is a strong signal, but
         # it only STRENGTHENS the differential (severity/evidence) — the rule fires on the `\` vs
         # `\\` asymmetry whether or not a signature matched (e.g. a bare 200→500 flip).
         ERROR_SIGNATURES = {
-          "SQL" => ["you have an error in your sql syntax", "sqlstate", "unclosed quotation mark",
-                    "quoted string not properly terminated", "unterminated quoted string",
-                    "warning: mysql", "mysqli", "pg::", "psql", "ora-0", "odbc", "sqlite"],
-          "syntax" => ["unterminated string", "unexpected end of", "unexpected token",
-                       "syntaxerror", "parse error", "invalid escape", "eol while scanning"],
+          "SQL"    => Utf8.tolerant(/you have an error in your sql syntax|sqlstate|unclosed quotation mark|quoted string not properly terminated|unterminated quoted string|warning: mysql|mysqli|pg::|psql|ora-0|odbc|sqlite/i),
+          "syntax" => Utf8.tolerant(/unterminated string|unexpected end of|unexpected token|syntaxerror|parse error|invalid escape|eol while scanning/i),
         }
 
         private def error_signature_of(body : String) : String?
-          return nil if body.empty?
-          hay = body.downcase
-          ERROR_SIGNATURES.each do |label, needles|
-            return label if needles.any? { |n| hay.includes?(n) }
-          end
+          ERROR_SIGNATURES.each { |label, pattern| return label if pattern.matches?(body) }
           nil
         end
 
         # A short human tag for the evidence line: prefer the interpreter-error class, else the
         # status flip, else nothing (a difference the fingerprint can't name).
-        private def describe_break(base : {Int32, String?, Int32}, single : {Int32, String?, Int32}) : String
-          if err = single[1]
+        private def describe_break(base : Answer, single : Answer) : String
+          if err = single.error
             " (#{err} error)"
-          elsif single[0] != base[0]
-            " (#{base[0]}→#{single[0]})"
-          elsif single[2] >= 0 && single[2] != base[2]
-            # Same status, no recognised error string, but the body changed shape — the case the
-            # old status-only fingerprint reported as "identical" and silently dropped.
-            " (body #{base[2]}→#{single[2]} bytes, digits aside)"
+          elsif single.page.status != base.page.status
+            " (#{base.page.status}→#{single.page.status})"
           else
-            ""
+            # Same status, no recognised error string, but another page.
+            " (body #{base.size}→#{single.size} bytes)"
           end
         end
       end
