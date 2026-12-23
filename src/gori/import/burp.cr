@@ -23,7 +23,7 @@ module Gori
       # Tags read per item. Everything else Burp writes (`<status>`, `<responselength>`,
       # `<mimetype>`, `<comment>`, …) is a projection of the raw messages we already store,
       # so it is ignored rather than trusted — the wire bytes are the truth (P7).
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         # NOT scrubbed. A `base64="false"` item carries its message INLINE, so a scrub of the
         # file is a scrub of the wire bytes — and this importer's whole reason to exist is
         # that those bytes survive. It used to `raw = raw.scrub unless raw.valid_encoding?`
@@ -55,6 +55,7 @@ module Gori
         while block = next_element(raw, "item", pos)
           inner, pos = block
           found += 1
+          pace.tick
           # One unparseable item (no URL, undecodable base64, a host that isn't a host) skips
           # rather than discarding the rest of the export — the contract every parser shares.
           begin

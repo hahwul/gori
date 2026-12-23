@@ -118,7 +118,7 @@ module Gori
 
       # --- entry point ---------------------------------------------------------
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         root = XmlMini.parse(File.read(path))
         check_root!(root, path)
         doc = build(root)
@@ -135,6 +135,7 @@ module Gori
         seen = Set(String).new
 
         doc.ports.each do |port|
+          pace.tick
           loc = port_endpoint(doc, port) { |why| notes << why }
           next unless loc
           binding = doc.bindings[port.binding]?
@@ -150,6 +151,7 @@ module Gori
 
           binding.ops.each do |bop|
             break if pairs.size >= MAX_FLOWS
+            pace.tick
             # ONE malformed operation — an unresolvable input message, a part declaring
             # neither `element=` nor `type=`, a body that blows the node budget — skips.
             # It must never take the other 39 operations of a working service with it.

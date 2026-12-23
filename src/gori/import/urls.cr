@@ -3,13 +3,14 @@ require "./builder"
 module Gori
   module Import
     module Urls
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         now = Time.utc.to_unix * 1_000_000
         pairs = [] of Builder::FlowPair
         skips = Skips.new
         lineno = 0
         File.each_line(path) do |line|
           lineno += 1
+          pace.tick
           url = line.lchop('\u{FEFF}').strip
           next if url.empty?
           next if url.starts_with?('#')

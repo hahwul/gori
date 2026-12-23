@@ -5451,10 +5451,11 @@ module Gori::Tui
     # frame until it was done. The shape is `FuzzerController#fuzz_save_results`: the worker
     # fiber writes to the store and sends events; the shell applies them on its own fiber.
     #
-    # A HAR — the one import that gets big — is read and written as a stream (`Har.each_flow`
-    # paces itself, and `Import.import_har_stream` writes a chunk at a time), so the frame keeps
-    # drawing for the whole of it and the count on the chip is live. The other formats are
-    # small by nature and still parse in one call before their chunks go in.
+    # A HAR is read and written as a stream (`Har.each_flow` paces itself, and
+    # `Import.import_har_stream` writes a chunk at a time), so the count on the chip is live from
+    # the start. The other formats parse whole before their chunks go in, yielding on the way, so
+    # keys land in the middle of a parse: `@import_job` refuses a second import, and leaving the
+    # project sets `@import_cancel`, which the parse polls. The store is the one captured here.
     private def apply_import(kind : Symbol, label : String, path : String, endpoint : String? = nil) : Nil
       if @import_job
         @toast = "an import is already running — cancel it from the palette (Import: cancel) or wait"

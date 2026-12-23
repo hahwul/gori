@@ -26,8 +26,8 @@ module Gori
         false
       end
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
-        spec = spec_file(path)
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
+        spec = spec_file(path, pace)
         # A valid-JSON-but-wrong-shape spec (top-level array/scalar) must yield a clean
         # Gori::Error, not the raw Exception JSON::Any#[](String) throws on a non-Hash —
         # cmd_import only rescues Gori::Error. Guarding here also makes the later
@@ -48,6 +48,7 @@ module Gori
         # `url_path`, not `path`: the enclosing method's `path` is the SPEC FILE on disk, and a
         # block parameter named `path` shadows it for the whole loop body.
         paths_h.each do |url_path, item|
+          pace.tick
           resolved_item = resolve_path_item(spec, item)
           unless resolved_item
             skips.add("path #{url_path}", "unresolvable path item")
@@ -98,7 +99,7 @@ module Gori
         {nil, ex.message.presence || ex.class.name}
       end
 
-      private def self.spec_file(path : String) : JSON::Any
+      private def self.spec_file(path : String, pace : Pace = Pace.new) : JSON::Any
         raw = File.read(path).lchop('\u{FEFF}')
         json_raw = case File.extname(path).downcase
                    when ".yaml", ".yml"
@@ -133,7 +134,7 @@ module Gori
                    else
                      raw
                    end
-        JSON.parse(json_raw)
+        pace.json(json_raw)
       rescue ex : JSON::ParseException
         raise Gori::Error.new("OpenAPI spec is not valid JSON: #{ex.message}")
       end

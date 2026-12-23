@@ -119,7 +119,9 @@ module Gori
       #
       # `boundary` pins the multipart boundary, for a spec; otherwise each `-F` request gets a
       # fresh one, as curl does.
-      def self.parse(text : String, boundary : String? = nil) : Parsed
+      #
+      # `pace` is for an import on a fiber of its own; the paste box parses on the UI's.
+      def self.parse(text : String, boundary : String? = nil, pace : Pace? = nil) : Parsed
         refuse_windows_cmd(text)
         commands = Shell.commands(text)
         requests = [] of Request
@@ -127,6 +129,7 @@ module Gori
         notes = [] of String
         saw_curl = false
         commands.each do |cmd|
+          pace.try(&.tick)
           words = cmd.words
           words = words[1..] if words.first?.in?("$", "%") # a pasted shell prompt
           first = words.first?
@@ -149,7 +152,7 @@ module Gori
         end
         return Parsed.new(requests, skipped, notes) if saw_curl
         bare_url(commands, text) || raise Gori::Error.new("not a curl command — paste a command starting with `curl` (or a single URL)")
-      rescue ex : Gori::Error
+      rescue ex : Gori::Error | Pace::Cancelled
         raise ex
       rescue
         # Public callers only handle Gori::Error; malformed bytes must not escape as stdlib

@@ -19,7 +19,7 @@ module Gori
       REQUEST_TYPE   = "request"
       NOT_HTTP_TYPES = {"websocket_request", "grpc_request"}
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         raw = File.read(path).lchop('\u{FEFF}')
         # v5 (Insomnia 9+) exports YAML with a different tree entirely. Detect it by shape
         # AND by extension so a mis-named file still gets the actionable message instead of
@@ -27,7 +27,7 @@ module Gori
         if v5?(raw) || File.extname(path).downcase.in?(".yaml", ".yml")
           raise Gori::Error.new("this looks like an Insomnia v5 (YAML) export — re-export as \"Insomnia v4 (JSON)\"")
         end
-        resources = resources_of(raw)
+        resources = resources_of(raw, pace)
         vars = environment_table(resources)
         groups = request_groups(resources)
         # One layered table per folder, not per request: the export decides how many requests a
@@ -39,6 +39,7 @@ module Gori
         skips = Skips.new
         found = 0
         resources.each do |res|
+          pace.tick
           h = res.as_h?
           next unless h
           type = h["_type"]?.to_s
@@ -65,9 +66,9 @@ module Gori
         skips.result(pairs)
       end
 
-      private def self.resources_of(raw : String) : Array(JSON::Any)
+      private def self.resources_of(raw : String, pace : Pace) : Array(JSON::Any)
         doc = begin
-          JSON.parse(raw)
+          pace.json(raw)
         rescue ex : JSON::ParseException
           raise Gori::Error.new("Insomnia export is not valid JSON: #{ex.message}")
         end

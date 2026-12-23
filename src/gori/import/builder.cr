@@ -4,6 +4,7 @@ require "../proxy/codec/body"
 require "../proxy/codec/http1"
 require "../discover/url"         # Url.default_port? — the scheme/port default predicate
 require "../repeater/url_request" # UrlRequest.basic_auth — userinfo as curl sends it
+require "./pace"
 
 module Gori
   module Import

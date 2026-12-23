@@ -24,9 +24,9 @@ module Gori
       # collection is 32 folders deep.
       MAX_DEPTH = 32
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         doc = begin
-          JSON.parse(File.read(path).lchop('\u{FEFF}'))
+          pace.json(File.read(path).lchop('\u{FEFF}'))
         rescue ex : JSON::ParseException
           raise Gori::Error.new("Postman collection is not valid JSON: #{ex.message}")
         end
@@ -42,7 +42,7 @@ module Gori
         missing = Set(String).new
         skips = Skips.new
         walk(items, Vars.merge!(Vars::Table.new, root["variable"]?), root["auth"]?,
-          0, now, pairs, missing, prov, skips)
+          0, now, pairs, missing, prov, skips, pace)
 
         # A collection whose `{{baseUrl}}` lives in a separate ENVIRONMENT file resolves to
         # nothing, and the generic "all N entries were skipped as malformed" would blame the
@@ -58,15 +58,16 @@ module Gori
       private def self.walk(items : Array(JSON::Any), vars : Vars::Table, auth : JSON::Any?,
                             depth : Int32, now : Int64,
                             pairs : Array(Builder::FlowPair), missing : Set(String),
-                            prov : Provenance, skips : Skips) : Nil
+                            prov : Provenance, skips : Skips, pace : Pace) : Nil
         return if depth > MAX_DEPTH
         items.each do |node|
+          pace.tick
           h = node.as_h?
           next unless h
           scoped = h["variable"]? ? Vars.merge!(vars.dup, h["variable"]) : vars
           scoped_auth = own_auth(h) || auth
           if kids = h["item"]?.try(&.as_a?)
-            walk(kids, scoped, scoped_auth, depth + 1, now, pairs, missing, prov, skips)
+            walk(kids, scoped, scoped_auth, depth + 1, now, pairs, missing, prov, skips, pace)
             next
           end
           req = h["request"]?
