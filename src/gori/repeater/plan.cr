@@ -292,9 +292,10 @@ module Gori::Repeater
     # must not carry the stale credential it is replacing). nil everywhere else. See
     # `Sender#refresh_slot`.
     property refresh_slot : String?
-    # The binding table `refresh_slot` names a slot of — the refreshing project's own, carried
-    # rather than read off `Env.layer`, which a project switch replaces mid-refresh.
-    property refresh_layer : Gori::Bindings?
+    # The binding table to send with instead of the open project's (`Sender`'s `@layer`): the
+    # refreshing project's own for `refresh_slot`, which a project switch would replace under
+    # `Env.layer`, or a Steps run's own copy.
+    property layer : Gori::Bindings?
 
     # Write the active session slot's overlay at the send seam (`Sender#slot_overlay?`). Off only
     # for the Repeater tab's redirect hop that left the site, which the TUI sends through its
@@ -333,7 +334,7 @@ module Gori::Repeater
                    @overrides : Gori::HostOverrides? = nil,
                    @tls_preset : String? = nil,
                    @refresh_slot : String? = nil,
-                   @refresh_layer : Gori::Bindings? = nil,
+                   @layer : Gori::Bindings? = nil,
                    @sse : StreamBound? = nil,
                    @ws_deflate : Bool = false,
                    @slot_overlay : Bool = true,
@@ -723,7 +724,7 @@ module Gori::Repeater
         expand_bindings: options.expand_bindings?,
         evidence_literals: options.evidence_literals,
         reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset,
-        refresh_slot: options.refresh_slot, refresh_layer: options.refresh_layer,
+        refresh_slot: options.refresh_slot, layer: options.layer,
         sse: options.sse, slot_overlay: options.slot_overlay?)
       # Unlike an unset `$NAME`, a registered `$GEN` token is unambiguously a reference, so one
       # that cannot mint (`$GEN.TOTP` with no secret, #1591) is refused here rather than sent

@@ -707,7 +707,7 @@ module Gori
           overrides: overrides,
           tls_preset: rec.tls_preset,
           refresh_slot: slot,
-          refresh_layer: @bindings)
+          layer: @bindings)
       end
 
       # The live overrides the TUI handed over, else the project's as they stand now — a

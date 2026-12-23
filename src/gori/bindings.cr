@@ -245,6 +245,36 @@ module Gori
       new(store, store.extract_rules, slots)
     end
 
+    # A copy with its own values and its own active slot: the rules and slots as they stand, the
+    # values bound so far, and nothing shared from here on. A Steps run sends each variant
+    # through one, so a variant that skips the login does not go out with the session the
+    # previous variant logged in, and nothing it binds reaches the operator's other tabs.
+    def fork : Bindings
+      slots = @slots
+      own = nil
+      if slots
+        own = SessionSlots.new(@store, slots.slots)
+        own.activate(slots.active_name)
+      end
+      rules, values, slot_values = @mutex.synchronize do
+        {@rules.dup, @values.dup, @slot_values.transform_values(&.dup)}
+      end
+      Bindings.new(@store, rules, own).tap(&.adopt(values, slot_values))
+    end
+
+    protected def adopt(values : Hash(String, Bound), slot_values : Hash(String, Hash(String, Bound))) : Nil
+      @mutex.synchronize do
+        @values = values
+        @slot_values = slot_values
+      end
+    end
+
+    # Drop the value the current context resolves `name` to.
+    def forget(name : String) : Nil
+      active = @slots.try(&.active)
+      clear_row(name, active.try { |s| s.claims?(name) ? s.name : nil })
+    end
+
     # The project's session slots, or nil when this table is running without them (a spec, a
     # `gori run` that never opened a project). Every slot-aware branch below degrades to the
     # pre-slot behaviour on nil, which is the same thing it does when the list is empty.
@@ -446,9 +476,9 @@ module Gori
     def overlay(wire : Bytes, generation : Env::Generation? = nil, lower_names : Bool = false) : Bytes
       slots = @slots
       return wire unless slots
-      Env.report_unbound_overlay(slots.active)
+      Env.report_unbound_overlay(slots.active, self)
       gen = generation || Env::Generation.new
-      slots.overlay(wire, lower_names) { |value| Env.expand_bindings(value, guard_boundary: true, generation: gen) }
+      slots.overlay(wire, lower_names) { |value| Env.expand_bindings(value, guard_boundary: true, generation: gen, layer: self) }
     end
 
     # `Env::Layer#active_slot_name` — the READOUT half of the two methods above. nil is

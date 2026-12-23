@@ -135,9 +135,11 @@ module Gori
       # trigger itself.
       getter refresh_slot : String?
 
-      # The table a refresh step reads and rebinds — its runner's, never whichever project
-      # `Env.layer` holds by the time a slow login answers. nil falls back to `Env.layer`.
-      @refresh_layer : Gori::Bindings?
+      # The binding table this send reads, rebinds and takes its slot overlay from, when it is
+      # not the open project's: a refresh step's runner's (never whichever project `Env.layer`
+      # holds by the time a slow login answers), or a Steps run's own copy (`Bindings#fork`).
+      # nil falls back to `Env.layer`.
+      @layer : Gori::Bindings?
 
       # Whether `wire` writes the active session slot's overlay (and runs its before-send
       # refresh). Off ONLY for a redirect hop that left the site (`Plan#for_redirect`): a slot's
@@ -153,7 +155,7 @@ module Gori
                      @preserve_field_case : Bool = false, @evidence : Bool = false,
                      @expand_bindings : Bool = true, @evidence_literals : Set(String)? = nil,
                      @reframe_grpc : Bool = false, tls_preset : String? = nil,
-                     @refresh_slot : String? = nil, @refresh_layer : Gori::Bindings? = nil,
+                     @refresh_slot : String? = nil, @layer : Gori::Bindings? = nil,
                      @sse : StreamBound? = nil, @slot_overlay : Bool = true)
         @tls_preset = Settings.tls_preset_normalize(tls_preset)
       end
@@ -169,7 +171,7 @@ module Gori
           http3: @http3, sni: sni, timeout: @timeout, overrides: @overrides, preserve_field_case: @preserve_field_case,
           evidence: @evidence, expand_bindings: @expand_bindings, evidence_literals: @evidence_literals,
           reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, refresh_slot: @refresh_slot,
-          refresh_layer: @refresh_layer, sse: @sse, slot_overlay: @slot_overlay && slot_overlay)
+          layer: @layer, sse: @sse, slot_overlay: @slot_overlay && slot_overlay)
           .tap(&.extracted=(@extracted))
       end
 
@@ -300,12 +302,11 @@ module Gori
       # ships as it reads), which is the direction that can be read wrong but not sent wrong.
       private def expand_send(bytes : Bytes, generation : Gori::Env::Generation? = nil,
                               as_slot : String? = nil) : Bytes
-        layer = as_slot ? @refresh_layer : nil
         if literal = @evidence_literals
           Gori::Env.expand_bindings(bytes, generation: generation, literal: literal,
-            unescape: Gori::Env::Owns::None, as_slot: as_slot, layer: layer)
+            unescape: Gori::Env::Owns::None, as_slot: as_slot, layer: @layer)
         else
-          Gori::Env.expand_bindings(bytes, generation: generation, as_slot: as_slot, layer: layer)
+          Gori::Env.expand_bindings(bytes, generation: generation, as_slot: as_slot, layer: @layer)
         end
       end
 
@@ -394,14 +395,15 @@ module Gori
         gen = generation
         refreshing = @refresh_slot
         overlay = !refreshing && @slot_overlay
-        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay
+        # A refresh rebinds the project's table, so it cannot help a send that reads its own.
+        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay && @layer.nil?
         if resolve_bindings?
           # Not for a refresh step, whose values are its own slot's table.
-          @unresolved_bind = Gori::Env.unresolved_bind(bytes, @evidence_literals) unless refreshing
+          @unresolved_bind = Gori::Env.unresolved_bind(bytes, @evidence_literals, layer: @layer) unless refreshing
           bytes = expand_send(bytes, gen, refreshing)
         end
         lower = @preserve_field_case && (@http2 || @http3)
-        bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower) if overlay
+        bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower, layer: @layer) if overlay
         @expand_bindings ? Gori::Env.client_hints(bytes, gen) : bytes
       end
 
@@ -644,7 +646,7 @@ module Gori
         messages.map do |m|
           next m if m.evidence # captured bytes: see `ws_message_refusal`
           expanded = Gori::Env.expand_bindings(String.new(m.payload), guard_boundary: false,
-            generation: generation).to_slice
+            generation: generation, layer: @layer).to_slice
           # `m.shape` rides along. Rebuilding without it silently reset every frame a binding
           # touched back to FIN=1/RSV=0/fresh-mask — the exact shape this round exists to stop
           # being the only one.
@@ -663,7 +665,7 @@ module Gori
       #
       # Best-effort: an extract rule must never be able to fail a send the operator made.
       private def extract(request : Bytes, result : Result) : Nil
-        bindings = (@refresh_slot && @refresh_layer) || Gori::Env.layer.as?(Gori::Bindings)
+        bindings = @layer || Gori::Env.layer.as?(Gori::Bindings)
         return unless bindings
         return if result.error
         # First line only (NOT `request_target_line`, which deliberately scans past blank
