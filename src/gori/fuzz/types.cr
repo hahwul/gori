@@ -290,6 +290,14 @@ module Gori
       # other run. Not stored: a saved run's label names the size it is derived from.
       property group : Int64?
 
+      # When its request went out, in Unix microseconds, for a surface that files the row later.
+      # Not stored: nil on a row read back from a saved run, and on a WebSocket session's.
+      property sent_at_us : Int64?
+
+      # How many redirects the run followed for it: `head` and `body` answer the last hop, not
+      # `request`. Not stored, so 0 on a row read back from a saved run says nothing.
+      property redirects : Int32 = 0
+
       # KEYWORD-ONLY, for the reason `Repeater::Result`'s tail is (see its comment): three
       # same-typed nilable scalars appended by three different fixers is exactly how `retried`
       # and `timed_out` got written into each other's field twice.

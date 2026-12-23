@@ -34,6 +34,20 @@ describe "Fuzz::Engine#run idle" do
     results.should eq(2)
     idles.should be > 4 # several 5 ms waits inside each 60 ms send
   end
+
+  it "stamps each row with the time its own request went out" do
+    cfg = F::Config.new(concurrency: 1)
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new(["1", "2"]))], cfg)
+    engine = F::Engine.new(gen, F::Matcher.new, SlowBackend.new(F::Origin.new("http", "h", 80), 60.milliseconds), cfg)
+    before = Time.utc.to_unix_ms * 1000
+    sent = [] of Int64
+    engine.run { |ev| ev.as?(F::ResultEvent).try { |e| sent << e.result.sent_at_us.not_nil! } }
+    sent.size.should eq(2)
+    sent[0].should be >= before
+    (sent[1] - sent[0]).should be >= 50_000
+    sent[1].should be <= Time.utc.to_unix_ms * 1000
+  end
 end
 
 # Answers by call number: a transport error string, a status line, or a status line whose

@@ -1423,7 +1423,7 @@ module Gori::Fuzz
     # sweep follows none, so its baseline must not either.
     private def reported_answer(raw : Repeater::Result, job : Job) : Repeater::Result
       return raw if !raw.error.nil? || @grouped || !@config.follow_redirects?
-      follow_redirects(raw, job.bytes)
+      follow_redirects(raw, job.bytes)[0]
     end
 
     def start : Nil
@@ -1607,7 +1607,10 @@ module Gori::Fuzz
 
     private def send_group(jobs : Array(Job)) : Nil
       return unless pace(group_interval(jobs.size))
-      race_send(jobs).each_with_index do |raw, i|
+      raws = race_send(jobs)
+      # Its members left together, and it is over when the slowest has answered.
+      released = sent_at(raws.max_of?(&.duration_us) || 0_i64)
+      raws.each_with_index do |raw, i|
         # Never sent, so no row, as in `attempt`. A race of copies keeps it: it is the whole run.
         if @grouped && raw.error == CappedBackend::CAP_ERROR
           @blocked_reason = raw.error
@@ -1624,10 +1627,16 @@ module Gori::Fuzz
           @blocked_reason ||= raw.error
         end
         result = @matcher.build(jobs[i], raw)
+        result.sent_at_us = released
         result.group = Fuzz.group_of(result.index, @race_count || 1) if @grouped
         record_result(result)
       end
       note_macro_abort
+    end
+
+    # When a send that has just been answered went out.
+    private def sent_at(duration_us : Int64) : Int64
+      Time.utc.to_unix_ms * 1000 - duration_us
     end
 
     # The gap before the group after this one: a delay is the pause between groups, and a rate
@@ -1743,12 +1752,14 @@ module Gori::Fuzz
       resent_count = 0
       limit_tries = 0
       failed = nil.as(Repeater::Result?)
+      sent = nil.as(Int64?)
       loop do
         # nil: this attempt was never sent (`attempt`). A RETRY's earlier attempt was, so its
         # failure is still the row; a first attempt has no row at all, or `sent` and `errors`
         # counted a payload that never left.
         raw = attempt(job)
-        return failed.try { |f| @matcher.build(job, f, resent_count: {resent_count - 1, 0}.max) } unless raw
+        return failed.try { |f| answered_row(job, f, {resent_count - 1, 0}.max, sent) } unless raw
+        sent = sent_at(raw.duration_us)
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
         # retried (the macro would only fail again, against the endpoint that just failed), and
         # is checked for the run-ending case.
@@ -1801,9 +1812,19 @@ module Gori::Fuzz
           next
         end
         note_limit_streak(raw, limit_tries)
-        raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
-        return @matcher.build(job, raw, resent_count: resent_count)
+        hops = 0
+        raw, hops = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
+        return answered_row(job, raw, resent_count, sent, hops)
       end
+    end
+
+    # The row of a payload that went out, with the two things its answer does not carry.
+    private def answered_row(job : Job, raw : Repeater::Result, resent_count : Int32,
+                             sent : Int64?, redirects : Int32 = 0) : Result
+      result = @matcher.build(job, raw, resent_count: resent_count)
+      result.sent_at_us = sent
+      result.redirects = redirects
+      result
     end
 
     # Re-sends of one payload after a rate-limited answer. Two: the wait the origin asked
@@ -2064,7 +2085,9 @@ module Gori::Fuzz
     # 7231 §7.1.2), and `next?page=2`, `?page=2` or `../login` resolve against the request
     # that was answered — which is the one fact only the caller holds. Each followed hop then
     # becomes the base for the next, exactly as a browser walks the chain.
-    private def follow_redirects(raw : Repeater::Result, request : Bytes) : Repeater::Result
+    #
+    # Answers with how many of them replaced the payload's own response.
+    private def follow_redirects(raw : Repeater::Result, request : Bytes) : {Repeater::Result, Int32}
       current = raw
       total_us = raw.duration_us
       base = Gori::Outbound.request_target(request)
@@ -2083,7 +2106,7 @@ module Gori::Fuzz
       # are not exclusive (see `cli/run/repeater.cr`). A refused hop is also NOT a payload-block,
       # so it never touches `@blocked`; only `run_one`'s PRIMARY refusal does.
       hop_error : String? = nil
-      hops = 0
+      hops = answered = 0
       while hops < @config.max_redirects
         # A hop is a NEW request, not an in-flight one — same rule as the retry loop in
         # `run_one`: after a stop the payload's own answer (the 3xx in `current`) is the row.
@@ -2129,6 +2152,7 @@ module Gori::Fuzz
           break
         end
         current = hop
+        answered = hops
       end
       # Report the whole chain's end-to-end time, not just the final hop's — otherwise a
       # slow original request that 3xx's to a fast resource masks a time-based signal.
@@ -2138,10 +2162,11 @@ module Gori::Fuzz
       # `timed_out`. The constructor's tail is keyword-only now, so this cannot recur silently.
       # `wire` is the FIRST hop's: the row is the payload's request, and the bytes the send seam
       # actually wrote for it are what History and a saved run record (`HistoryRecord`).
-      hops > 0 ? Repeater::Result.new(current.head, current.body, current.response, total_us,
+      return {current, 0} if hops == 0
+      {Repeater::Result.new(current.head, current.body, current.response, total_us,
         hop_error || current.error, current.incomplete?,
         delivered: current.delivered?, timed_out: current.timed_out?, retried: retried,
-        wire: raw.wire) : current
+        wire: raw.wire), answered}
     end
 
     # The authority the request ADDRESSED: its own single `Host:` value when it has one gori

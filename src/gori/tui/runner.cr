@@ -6060,11 +6060,14 @@ module Gori::Tui
       # Persist the notes buffer before listing it: the rows are read off the store, so an
       # unsaved in-progress note would otherwise be missing or stale in the card.
       notes_controller.save_notes
+      # From the tab bar or the sub-tab strip the act is about the session, whatever pane was left.
+      result = fuzzer_controller.link_exchange if @active_tab == :fuzzer && @focus == :body
+      return link_fuzz_result(refs.first, result) if result.is_a?(FuzzExchange)
       # The copies are taken NOW, before the card opens: an exchange that changes while the
       # operator is picking an issue or typing a title is exactly the race a freeze exists to
       # close. A ref with no exchange comes back carrying its REFUSAL rather than being
       # dropped — it is still linked, and the toast names why its bytes were not kept.
-      snaps = evidence_snapshots(refs)
+      snaps = result ? refs.map { |kind, id| LinkSnapshot.new(kind, id, nil, result) } : evidence_snapshots(refs)
       # `freeze_refusal` is the FIRST refusal the snapshots carry, and it is shown only because
       # nothing froze: the card's ↵ token degrades from `link & freeze` to `link` on its own,
       # and that degradation used to be silent — the row landed LIVE and no word on screen said

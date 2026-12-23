@@ -371,6 +371,7 @@ module Gori::Tui
       @run_group_size = nil.as(Int32?)
       @run_tls_preset = nil.as(String?)
       @run_websocket = false
+      @run_verbatim = false
       @run_max_requests = nil.as(Int64?)
       # The archive policy this run's spool/Shift-E was frozen under (issue #1240) — captured at
       # `begin_run` like the other `@run_*` snapshot fields, so a post-run config edit does not
@@ -387,6 +388,7 @@ module Gori::Tui
       @load_return_state = ResultIoState::Idle
       @loaded_saved_run = false
       @run_generation = 0_i64
+      @filed_flows = {} of Int64 => Int64
       @job_id = 0
       @stop_requested = false
       @detail_pane = :response
@@ -1184,6 +1186,7 @@ module Gori::Tui
       @run_group_size = Fuzz.group_size(labels.mode)
       @run_tls_preset = labels.tls_preset
       @run_websocket = @pending_websocket
+      @run_verbatim = labels.verbatim
       @run_max_requests = labels.max_requests
       @run_keep = labels.keep
       @run_extractors = labels.extractors
@@ -1203,7 +1206,7 @@ module Gori::Tui
     # there could save a run as `cluster-bomb` while the engine swept the confirmed sniper.
     record RunLabels, mode : String, tls_preset : String?, max_requests : Int64?,
       keep : Fuzz::Keep, selective : Bool, extractors : Array(Fuzz::Extractor),
-      target : String, http2 : Bool, sni : String?, http3 : Bool
+      target : String, http2 : Bool, sni : String?, http3 : Bool, verbatim : Bool = false
 
     private def run_labels(mode : String, config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
       RunLabels.new(mode, config.tls_preset, config.max_requests, config.keep,
@@ -1472,6 +1475,7 @@ module Gori::Tui
     end
 
     private def apply_saved_run(run : Store::FuzzRunRecord) : Nil
+      @filed_flows = {} of Int64 => Int64
       @run_selective = run.match_rules != false
       @run_result_count = run.sent
       @run_matched_count = run.matched
@@ -1490,6 +1494,7 @@ module Gori::Tui
       @run_group_size = Fuzz.group_size(run.mode)
       @run_tls_preset = run.tls_preset
       @run_websocket = run.websocket?
+      @run_verbatim = false
       @run_keep = Fuzz::Keep.parse?(run.keep) || Fuzz::Keep::All
       @run_extractors = run.extractors ? Fuzz::Extractor.of_run(run.extractors) : [] of Fuzz::Extractor
       @run_stop_idx = run.stop_idx
@@ -2075,6 +2080,7 @@ module Gori::Tui
       @pending_grpc_fields = plan.grpc_fields
       @pending_websocket = plan.websocket?
       @pending_labels = run_labels(plan.engine.label, plan.config, plan.matcher)
+        .copy_with(verbatim: options.verbatim?)
       # The template declares a Content-Length that disagrees with its own body BEFORE any
       # payload is substituted — so the auto-resync is about to rewrite framing the operator
       # authored deliberately, on every variation, and the sweep would report a clean
@@ -2338,6 +2344,8 @@ module Gori::Tui
 
     def target_origin : String
       scheme, host, port = Repeater::FlowRequest.parse_target(Env.expand(@target))
+      # Bracketed, or `parse_target` cannot read an IPv6 address back.
+      host = "[#{host}]" if host.includes?(':')
       "#{scheme}://#{host}:#{port}"
     end
 
@@ -2359,6 +2367,26 @@ module Gori::Tui
     def result_sni : String?
       @run_sni
     end
+
+    def result_websocket? : Bool
+      @run_websocket
+    end
+
+    # The run sent its header names in the case the operator wrote, HTTP/2 and HTTP/3 included.
+    # False for a reopened run, which does not store it.
+    def result_verbatim? : Bool
+      @run_verbatim
+    end
+
+    # When the row's request went out. A saved run stores no time per row, so its rows answer
+    # with the start of their run.
+    def result_sent_at(r : Fuzz::Result) : Time
+      Time.unix_ms((r.sent_at_us || @run_started_at) // 1000)
+    end
+
+    # The History flow each row on screen was already written to, by index. A NEW hash with every
+    # set of results, so whoever still holds the old one never answers for a row of the new.
+    getter filed_flows : Hash(Int64, Int64)
 
     def result_tls_preset : String?
       @run_tls_preset
@@ -2460,6 +2488,7 @@ module Gori::Tui
 
     # Empty the results: the window, the clusters and the run counters.
     private def reset_results : Nil
+      @filed_flows = {} of Int64 => Int64
       @result_window.clear
       reset_clusters
       @run_result_count = 0_i64

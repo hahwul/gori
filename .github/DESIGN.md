@@ -7678,14 +7678,36 @@ result list for a check that takes one finding and returns one verdict.
 Left out: 0.CL through `Expect` (a hit needs a page that answers early, which differs per
 server), attacks that do more than show the flaw, and a script engine.
 
+### 2026-12-23 — Link… in the Fuzzer means the selected result
+
+Extends the Authorize entry above to the Fuzzer, whose results are not History rows either.
+Link… attached the session, a template plus a run, so an issue filed from a hit had no host and
+no evidence. With RESULTS or a result's detail focused it now attaches the row: its exchange is
+written to History (`src:fuzzer`, the session and row in `source_ref`) when an issue or a note
+takes it, never before, and once per row while the run is open. An issue freezes a copy, as it does for any flow, and
+the session is linked beside it. From the other panes, the sub-tab strip and the tab bar Link…
+is about the session, as before, and the card's title says which of the two it is.
+
+It is not a second verb: Link… is already where an issue is filed on this tab. A request
+rebuilt from the template, one gori held back, and a WebSocket session link the session alone
+with the reason. A send that failed on the network is filed with its error, as Authorize does.
+
+A row that followed redirects pairs the payload's request with the last hop's response. That is
+what History records for a sweep, but frozen evidence is one exchange, so the pair is not left
+to be read as one: `HistoryRecord` writes it as the flow's advisory, on every surface, and the
+issue's notes repeat it. The row also keeps its send time, one for a whole group. A saved run
+stores neither that time, nor the hops, nor whether its HTTP/2 header names went out verbatim:
+a reopened run's rows are filed under the time the run started and say nothing of the rest.
+
 ### 2026-12-23: captured bytes keep their provenance when they change tools
 
 Refines P7's provenance axis and the 2026-10-21 evidence entry (#1670). PR #2343.
 
-A security review of gori itself found roads that carried a capture into another tool as text alone: a frozen Evidence row,
-a Fuzzer or Miner result, a JavaScript endpoint in the Sitemap, and the Repeater's send to the
-Fuzzer, the Miner and the Sequencer. The receiving tab read it as a draft, so a page's own
-`$ENV.X` was filled in, and its own `§…¦exec:…§` ran, on the operator's next `^R`.
+A security review of gori itself found roads that carried a capture into another tool as text
+alone: a frozen Evidence row, a Fuzzer or Miner result, a JavaScript endpoint in the Sitemap, and
+the Repeater's send to the Fuzzer, the Miner and the Sequencer. The receiving tab read it as a
+draft, so a page's own `$ENV.X` was filled in, and its own `§…¦exec:…§` ran, on the operator's
+next `^R`.
 
 - The text that arrives carries the names it came with (`RepeaterView#captured_seed`), and the
   receiving tab holds them as its evidence baseline. The rule is still per NAME, so what the

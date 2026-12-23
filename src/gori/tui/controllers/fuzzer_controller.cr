@@ -1,6 +1,7 @@
 require "../tab_controller"
 require "../traffic_empty_state"
 require "../fuzzer_view"
+require "../fuzz_exchange"
 require "../clipboard"
 require "./seeded_tool_tabs"
 require "./request_editor_tab"
@@ -1894,6 +1895,15 @@ module Gori::Tui
       return nil unless r = v.selected_result
       return nil if v.result_display_truncated?(r)
       FuzzerController.repeater_seed_for(v, r)
+    end
+
+    # What Link… attaches beside the session: the selected result, or why its bytes cannot be
+    # kept. nil while another pane has focus, where the act is about the session alone.
+    def link_exchange : (FuzzExchange | String)?
+      return unless v = current_view
+      return unless v.focus == :results || v.focus == :detail
+      return unless r = v.selected_result
+      FuzzExchange.of(v, r, current_session_db_id)
     end
 
     # The selected result as ONE side of a Comparer diff; nil when nothing is selected.
