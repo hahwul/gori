@@ -549,6 +549,7 @@ module Gori
           rejected = false
           reason = nil.as(String?)
           run = nil.as(StreamRun?)
+          budget = H2Engine::FieldBudget.new
           loop do
             left = hard - Time.instant
             if left <= Time::Span.zero
@@ -583,7 +584,7 @@ module Gori
             case event
             when Proxy::H3::Headers
               before = headers.size
-              block_status, names, pseudo = absorb(event.fields, headers)
+              block_status, names, pseudo = absorb(event.fields, headers, budget)
               if final_seen
                 if block_status && interim?(block_status)
                   # RFC 9110 §15.2: an interim response after the final one. Dropped and
@@ -592,7 +593,7 @@ module Gori
                   headers.pop(headers.size - before)
                 else
                   (trailers ||= [] of String).concat(names) unless names.empty?
-                  pseudo.each { |name| (trailer_pseudo ||= [] of String) << name unless trailer_pseudo.try(&.includes?(name)) }
+                  trailer_pseudo = H2Engine.note_pseudo(trailer_pseudo, pseudo)
                 end
               else
                 status = block_status || status
@@ -600,6 +601,7 @@ module Gori
                 headers.clear unless final_seen
                 run ||= start_bound(sse, status, headers, cancel) if final_seen
               end
+              break reason = H2Engine::FieldBudget::REASON if budget.spent?
             when Proxy::H3::Data
               data = event.bytes
               data = data[0, run.take(data)] if run
@@ -616,12 +618,14 @@ module Gori
         # this block's own `:status` (never a running one), regular names and pseudo names
         # come back for the caller to judge — `H2Engine.absorb`, off QPACK.
         private def self.absorb(fields : Array(Proxy::H3::Qpack::Field),
-                                headers : Array({String, String})) : {Int32?, Array(String), Array(String)}
+                                headers : Array({String, String}),
+                                budget : H2Engine::FieldBudget) : {Int32?, Array(String), Array(String)}
           names = [] of String
           pseudo = [] of String
           status = nil.as(Int32?)
           seen_status = false
           fields.each do |field|
+            budget.charge(field.name, field.value)
             if field.name.starts_with?(':')
               pseudo << field.name
               if field.name == ":status" && !seen_status

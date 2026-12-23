@@ -984,6 +984,33 @@ private def start_h2_origin_late_block(late : Symbol, end_stream_on_late : Bool 
   port
 end
 
+# A 200 head that puts one 4000-octet field in the dynamic table, then `blocks` more HEADERS
+# blocks of `block` on the same stream, then the end of it.
+private def start_h2_origin_trailer_flood(blocks : Int32, block : Bytes) : Int32
+  origin = TCPServer.new("127.0.0.1", 0)
+  port = origin.local_address.port
+  spawn do
+    next unless conn = origin.accept?
+    Frame.read_preface(conn)
+    send_server_preface(conn)
+    begin
+      head = IO::Memory.new
+      head.write(Bytes[0x88, 0x40, 0x01, 'x'.ord, 0x7f, 0xa1, 0x1e])
+      head << "A" * 4000
+      conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, head.to_slice).to_bytes)
+      blocks.times do
+        conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, block).to_bytes)
+      end
+      conn.write(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, 1_u32, Bytes.empty).to_bytes)
+      conn.flush
+      conn.gets_to_end
+    rescue
+    end
+    conn.close rescue nil
+  end
+  port
+end
+
 # HEADERS(:status) + one DATA frame WITHOUT END_STREAM, and then the socket is HELD OPEN — the
 # sibling of `start_h2_origin_truncated`, which closes. Both produce an incomplete response;
 # only one of them involves the origin closing anything.
@@ -2095,6 +2122,27 @@ describe Gori::Repeater::H2Engine do
       head.should contain("X-Gori-Trailers: x-checksum")
       String.new(result.body || Bytes.empty).should eq("REALBODY")
       result.error.should be_nil # a trailers block is not a violation
+    end
+
+    # Each block is bounded on its own, but not how many of them follow the final head: 20 KB on
+    # the wire decoded to hundreds of megabytes of response head.
+    it "stops reading a response whose trailer blocks decode past the ceiling" do
+      result = Gori::Repeater::H2Engine.send("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice,
+        scheme: "http", host: "127.0.0.1",
+        port: start_h2_origin_trailer_flood(40, Bytes.new(400, 0xbe_u8)),
+        verify_upstream: false)
+      result.error.to_s.should contain(Gori::Repeater::H2Engine::FieldBudget::REASON)
+      result.response.not_nil!.status.should eq(200)
+      result.head.size.should be < Gori::Repeater::H2Engine::FieldBudget::LIMIT + 2 * 1024 * 1024
+    end
+
+    it "names a few of the pseudo-headers a trailer block carried, not a hundred thousand" do
+      names = Array.new(20_000) { |i| {":p#{i}", ""} }
+      result = Gori::Repeater::H2Engine.send("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice,
+        scheme: "http", host: "127.0.0.1",
+        port: start_h2_origin_trailer_flood(1, HPACK::Encoder.new.encode(names)),
+        verify_upstream: false)
+      result.error.to_s.should contain(":p0, :p1, :p2, :p3, :p4, :p5, :p6, :p7, …, which RFC 9113")
     end
   end
 

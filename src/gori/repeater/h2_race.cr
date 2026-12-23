@@ -52,6 +52,7 @@ module Gori
         @trailers : Array(String)? = nil
         @late_interim : Int32? = nil
         @trailer_pseudo : Array(String)? = nil
+        @budget = FieldBudget.new
 
         def initialize(@id : UInt32)
         end
@@ -127,7 +128,8 @@ module Gori
         private def merge(decoder : HPACK::Decoder, started : Time::Instant) : Nil
           @status, @final_seen, @trailers, @late_interim, @trailer_pseudo =
             H2Engine.merge_block(@header_buf, decoder, @headers, @status, @final_seen,
-              @trailers, @late_interim, @trailer_pseudo, @end_stream_pending)
+              @trailers, @late_interim, @trailer_pseudo, @end_stream_pending, @budget)
+          return fail(FieldBudget::REASON, started) if @budget.spent?
           if @end_stream_pending
             @clean_eos = true
             finish(started)
