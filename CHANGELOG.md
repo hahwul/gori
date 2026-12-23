@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mark two or more Repeater sub-tabs and press `Ctrl-R`: one card asks whether to send them separately, on one connection, at once as a race, or as a timing comparison of two. Each answer lands in its own tab, with its status beside the tab name. This replaces Send group, Race marked sub-tabs and Timing analysis in the space menu and the `%%%` separator; a tab saved with `%%%` offers to open each request in its own sub-tab.
 - History and Activity use far less CPU in a project with a lot of traffic. A filtered History no longer searches the whole project again after each of gori's own writes, which it did even while idle, and Activity reads only the events added since its last refresh (#2323).
 - The active Host-header check no longer risks leaving its response in a shared cache: it sends its own cache key, which also finds the bug behind a warm cache (#2319).
 - Probe reports fewer false positives. The request smuggling, NGINX alias, path traversal, template injection, JWT signature, rate-limit, path normalization, HTTP method and backslash checks now confirm a hit against a control. AWS key ids in signed URLs, private-key headers with no key, empty `.env` values, pages that only mention a debugger, `Set-Cookie` on a response every cache must revalidate, `message` listeners on workers and sockets, and page redirects that stay on the same site are no longer reported (#2319).
@@ -23,7 +24,7 @@
 - Comparing one-line JSON bodies puts each member on its own line first, so one changed field is one changed line. This covers the Comparer, the Repeater diff, `gori run compare`, `gori run repeater … --diff` and MCP `compare_flows`. Duplicate keys, key order and `1` against `1.0` still show, and `--raw-lines` (MCP `raw_lines`) compares the lines as they are (#2318).
 - Encode part of a request in place: select text in the Repeater or the Fuzzer template, then `Ctrl-P` → Encode selection… to replace it with its URL, Base64, HTML or URL-decoded form (#2318).
 - Insert marker wraps the selection in `§…§` in the Repeater and the Fuzzer. With nothing selected it still drops a single `§` (#2318).
-- Searching Help also lists matching actions with their keys and tab, so `race` or `macro` finds a feature the cheat sheet does not cover (#2318).
+- Searching Help also lists matching actions with their keys and tab, so `sourcemap` or `macro` finds a feature the cheat sheet does not cover (#2318).
 - Fuzzer auto-calibration (`--ac`) keeps a row whose HTML, XML or SVG response gives a payload's `<` or `"` back unescaped. It used to drop reflected XSS as the target's noise. The run summary and MCP say how many rows it dropped and kept, and the Fuzzer's closing notice how many it hid (#2318).
 - `gori run fuzz`, the Fuzzer's closing notice and MCP `fuzz_status` / `fuzz_results` name the slowest row when it is far slower than the rest of the run, including a send that timed out (#2318).
 - Grouping fuzz results by shape keeps identical responses together when a payload such as `admin` is also a word of the page. That row used to head the rarest-first list (#2318).

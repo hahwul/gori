@@ -87,6 +87,8 @@ module Gori::Tui
     Wordlist
     # The signature-bypass variants of a Repeater SAML tab (SamlAttackPicker).
     SamlAttacks
+    # How to send the marked Repeater sub-tabs (RepeaterSendCard).
+    RepeaterSend
     # The encodings of an editor pane's selection (EncodePicker).
     EncodeSelection
     # The curl paste box (#1244) — one member for both of its destinations (a Repeater sub-tab,
@@ -133,7 +135,7 @@ module Gori::Tui
     # `NamePromptOverlay` because the accepted forms have to be readable WHILE it is typed —
     # see `RetestAssertOverlay`.
     RetestAssert
-    # The differential-timing verdict card (#1246), opened when the repeater.timing-analysis
+    # The differential-timing verdict card (#1246), opened when a Timing send's
     # fiber finishes: a read-only report over marked Repeater sub-tabs.
     TimingReport
     # An agent's `ask_operator` question (#1324): its choices on digit keys, opened by the

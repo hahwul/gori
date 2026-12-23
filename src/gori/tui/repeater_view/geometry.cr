@@ -162,7 +162,7 @@ class Gori::Tui::RepeaterView
   WS_HANDSHAKE_ROWS = 7 # the handshake card's height while the TRANSCRIPT owns the column
 
   # Whether the RESPONSE column is split into two cards. WebSocket is the only mode that
-  # splits it: gRPC and a pipelined group render one transcript over the whole column.
+  # splits it: gRPC renders one transcript over the whole column.
   # `req_split?`'s counterpart, and read by the same shape of hit-test / render code.
   private def resp_split? : Bool
     ws_mode?
@@ -176,11 +176,11 @@ class Gori::Tui::RepeaterView
   # deliberately not `transcript_rows?`, which builds (and caches, and theme-checks) the rows:
   # this is read per drawn row through `resp_navigable?`.
   private def resp_transcript? : Bool
-    ws_mode? || @grpc_mode || group_mode?
+    ws_mode? || @grpc_mode
   end
 
   # Whether the hex dump is what the response pane is ACTUALLY drawing. `@resp_hex` alone is
-  # not that question: `render_response` returns at its WS / gRPC / group branch long before the
+  # not that question: `render_response` returns at its WS / gRPC branch long before the
   # hex one, so on a transcript the flag describes a pane nobody can see — while
   # `resp_navigable?` still read it and silently killed the caret, the selection and every arrow
   # key with no visual change at all.
@@ -188,8 +188,8 @@ class Gori::Tui::RepeaterView
   # The flag survives (flip back to a single HTTP response and the dump is still on); only its
   # authority over the transcript is withdrawn. Reachable without any hex chip being clickable
   # on a WS tab: `^X` a plain HTTP response, then edit the request into an upgrade handshake —
-  # `apply_request_fields` flips the SAME view into ws_mode and nothing clears `@resp_hex`
-  # (`apply_group` is the only place that ever did). With `at_top?` now crossing cards rather
+  # `apply_request_fields` flips the SAME view into ws_mode and nothing clears `@resp_hex`.
+  # With `at_top?` now crossing cards rather
   # than ejecting, that left a response column you could neither navigate nor leave upward.
   def resp_hex_active? : Bool
     @resp_hex && !resp_transcript?

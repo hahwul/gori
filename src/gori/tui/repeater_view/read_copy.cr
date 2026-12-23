@@ -75,13 +75,12 @@ class Gori::Tui::RepeaterView
     {req_editor, @req_read}
   end
 
-  # The active transcript rows when the response pane is a transcript (WS / gRPC / group
-  # send), else nil (a normal single response). The single source these read/copy/search
+  # The active transcript rows when the response pane is a transcript (WS / gRPC),
+  # else nil (a normal single response). The single source these read/copy/search
   # paths share so a new transcript mode wires into all of them at once.
   private def transcript_rows? : Array({String, Color})?
     return ws_transcript_lines if ws_mode?
     return grpc_transcript_lines if @grpc_mode
-    return group_transcript_lines if group_mode?
     nil
   end
 

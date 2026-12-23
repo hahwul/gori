@@ -56,48 +56,6 @@ module Gori::Repeater
     # near-static page still gets a non-zero tolerance band. Mirrors Miner's stability_rounds.
     CALIBRATION_ROUNDS = 3
 
-    # The Repeater's group separator: a lone line of exactly this splits a request buffer
-    # into the requests `space ▸ g` pipelines over one connection.
-    #
-    # THE definition, for every surface. It was briefly duplicated in
-    # `Tui::RepeaterView::PIPELINE_SEP` because nothing in `cli/` or `mcp/` may reach into
-    # `tui/`; the dependency runs the other way, so that copy is now an alias of this one and
-    # there is a single spelling again. Change it here.
-    GROUP_SEP = "%%%"
-
-    # True when `text` is SEVERAL requests rather than one — it holds a lone `%%%` line.
-    #
-    # `run` below reads its base text structurally as ONE request (head/body split, then
-    # header / cookie / param candidates), so on a group buffer it strips lines out of the
-    # operator's SECOND request and reports them as removals from the first. Measured on a
-    # saved two-request session through `gori run repeater minimize --apply`:
-    #
-    #     minimized: removed 2 cookies, 3 params (8 sends)
-    #       - [param] %%%\nGET /g2?other      ← the entire second request, as a body PARAM
-    #     saved back to session #1
-    #     GET /g1 HTTP/1.1 …                  ← request 2 gone from the store, exit 0
-    #
-    # i.e. operator material destroyed irreversibly and reported as a clean optimisation.
-    # The TUI refuses it via `RepeaterView#minimize_refusal`; this is the predicate its two
-    # headless siblings refuse on, and it lives here so all three cannot drift about what
-    # "several requests" means.
-    #
-    # Deliberately NOT provenance-aware, unlike the TUI's `group_document?`: a stored row
-    # carries no record of how many separators it was seeded with, so a CAPTURED body whose
-    # own bytes contain a lone `%%%` line is refused here too. That is the same exposure the
-    # `§fuzz§` guard beside each call site already accepts, and a named refusal of a run that
-    # would otherwise destroy the session is the cheaper error by a wide margin.
-    def self.group_document?(text : String) : Bool
-      text.split('\n').any? { |l| group_sep?(l) }
-    end
-
-    # One line is a `%%%` separator. The one predicate every surface counts with: a bare
-    # `strip` also drops \v, \f and Unicode spaces, so a capture's `%%%\f` body line counted
-    # as a separator in one place and not another.
-    def self.group_sep?(line : String) : Bool
-      line.strip(" \t\r") == GROUP_SEP
-    end
-
     # Cooperative cancel token for one `run`. The caller keeps it, hands a copy to `run`, and
     # calls `#stop` from another fiber; `run` reads `stopped?` immediately before every network
     # send and returns a partial Report instead of issuing it.

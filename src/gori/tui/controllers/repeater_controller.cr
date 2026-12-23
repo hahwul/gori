@@ -94,13 +94,12 @@ module Gori::Tui
       # back the opened session + handshake here (#1630). One tab connects at a time; the
       # small buffer just avoids a parked connect fiber if the drain is a tick behind.
       @ws_open_results = Channel({RepeaterView, Repeater::WsSession::Opened, Array(Bool)}).new(4)
-      # "Send group" pipelines several requests on one connection and delivers the
-      # labelled per-request results here (distinct type again — an ordered array).
-      @group_results = Channel({RepeaterView, Array({String, Repeater::Result})}).new(8)
-      # "Send race" fires N marked sub-tabs together and delivers the labelled per-member
-      # results here — same shape as @group_results, but its own channel so the drain can say
-      # "race" (N connections / one packet), not "one connection", and name the winners.
-      @race_results = Channel({RepeaterView, Array({String, Repeater::Result})}).new(8)
+      # Marked sub-tabs sent as ONE group (one connection, or all at once) come back together:
+      # each member's view, its result and the digest of the request that went out.
+      @group_results = Channel({RepeaterSendCard::Mode, Array({RepeaterView, Repeater::Result, String})}).new(8)
+      # How the marked set last went out, so the next `^R` on the same marks opens on it. The
+      # revision moves when a mark is added, dropped or cleared, which starts over at Separately.
+      @last_marked_send = nil.as({Int32, RepeaterSendCard::Mode}?)
       # "Minimize request" fires many probe sends off the UI fiber; it streams Progress
       # pings and one terminal Report back here (a union type — Progress or Report), drained
       # by drain_results. Only one minimize runs at a time (tracked by @minimize_job).
@@ -134,18 +133,16 @@ module Gori::Tui
       @timing_failed = Channel({Repeater::Minimize::Stop, String}).new(1)
       @timing_stop = nil.as(Repeater::Minimize::Stop?)
       @timing_view = nil.as(RepeaterView?)
-      # Both sub-tabs of the running pair (closing either stops the run), and the pair the last
-      # `prepare_timing_pair` validated, keyed by its anchor for `launch_timing`.
+      # Both sub-tabs of the running pair: closing either stops the run.
       @timing_members = [] of RepeaterView
-      @timing_prepared = nil.as({RepeaterView, Array(RepeaterView)}?)
       @timing_report = nil.as({Repeater::Timing::Stats::Report, Repeater::Timing::Present::Subject}?)
       # A refusal was applied to a view inline since the last drain (see #apply_refusal) — the
       # next drain_results reports it so the shell still recomputes ^F hits and re-renders.
       @refusal_applied = false
     end
 
-    # A request refusal as the status line shows it: `RepeaterView` has no registry, so a route
-    # it names (`{space:repeater.send-group}` in the %%% refusal) is expanded here.
+    # A request refusal as the status line shows it: `RepeaterView` has no registry, so a
+    # `{space:…}` route it names is expanded here.
     private def chain_refusal(ex : Fuzz::ChainError) : String
       Hotkeys.expand_menu_paths(@host.session.registry, ex.message || "")
     end
@@ -245,7 +242,14 @@ module Gori::Tui
     end
 
     def subtab_labels : Array(String)
-      @repeaters.map_with_index { |tab, i| "#{i + 1}:#{tab.view.label(Chrome::SUBTAB_LABEL_MAX)}#{tab.view.tags_label(12)}" }
+      @repeaters.map_with_index { |tab, i| "#{i + 1}:#{tab.view.label(Chrome::SUBTAB_LABEL_MAX)}#{tab.view.tags_label(12)}#{strip_answer(tab.view)}" }
+    end
+
+    # The answer a marked sub-tab got from the last marked send, beside its name on the strip, so
+    # a group reads at a glance without opening each tab. Gone once the mark is.
+    private def strip_answer(view : RepeaterView) : String
+      return "" unless view.sent_marked? && @subtab_marks.marked?(view)
+      view.answer_token.try { |t| "#{Chrome::CHIP_STATUS_SEP}#{t}" } || ""
     end
 
     protected def mcp_subtab_labels : Array(String)?
@@ -816,11 +820,11 @@ module Gori::Tui
 
     # The response pane's hex dump: `Z x` there, and `^X` (above). A transcript pane never
     # renders the dump — `render_response` returns at its own branch long before the `@resp_hex`
-    # one — so on a WebSocket, gRPC or group transcript the flag would describe a pane nobody
+    # one — so on a WebSocket or gRPC transcript the flag would describe a pane nobody
     # can see; refuse it there rather than set it, and say why.
     def repeater_toggle_resp_hex : Nil
       return unless (view = current_view) && view.focus == :response
-      if kind = (view.ws_mode? ? "WebSocket" : view.grpc_mode? ? "gRPC" : view.group_mode? ? "group" : nil)
+      if kind = (view.ws_mode? ? "WebSocket" : view.grpc_mode? ? "gRPC" : nil)
         @host.status("no hex dump for a #{kind} transcript — the pane shows messages, not one byte stream")
       else
         view.toggle_resp_hex
@@ -1671,15 +1675,8 @@ module Gori::Tui
         # Drop a result whose sub-tab was closed (^W) mid-flight — applying it would
         # mutate an orphaned view and flash a toast for a gone session.
         next unless tab = @repeaters.find(&.view.same?(view))
-        view.apply(result)
+        install_result(tab, result, sent_digest)
         stopped = view.result_stopped?
-        # Persist a SUCCESSFUL send as the tab's last response (V11) so it survives a
-        # reopen. Only on success: a later failed resend must not wipe a good response.
-        if (id = tab.db_id) && result.ok?
-          @host.session.store.update_repeater_response(id, result.head, result.body, result.error, result.duration_us,
-            request_sha256: sent_digest)
-          probe_scan_repeater(id, result.head, result.body, result.duration_us, tab.flow_id, view)
-        end
         note = record_note ? " · #{record_note}" : ""
         # A followed redirect's "Cookie not carried", once, on the answer it produced.
         if redirect = view.redirect_note
@@ -1755,26 +1752,8 @@ module Gori::Tui
           @host.status("ws session: #{opened.result.error}#{result_origin(view)}", :error)
         end
       end
-      while pair = poll(@group_results)
-        view, labeled = pair
-        next unless @repeaters.find(&.view.same?(view)) # sub-tab closed mid-flight
-        view.apply_group(labeled)
-        ok = labeled.count { |(_, r)| r.error.nil? }
-        @host.status("send group: #{ok}/#{labeled.size} ok on one connection#{result_origin(view)}")
-        applied = true
-      end
-      while pair = poll(@race_results)
-        view, labeled = pair
-        next unless @repeaters.find(&.view.same?(view)) # sub-tab closed mid-flight
-        view.apply_group(labeled)
-        responded = labeled.count { |(_, r)| r.error.nil? }
-        # Just the facts: how many members answered, and how many with a 2xx. Whether N distinct
-        # 2xx is a finding is the operator's call — the transcript shows each status and its
-        # release-relative timing — so this does NOT editorialize (a multi-endpoint race where
-        # both endpoints SHOULD return 2xx is the normal case, not a double-spend).
-        ok2xx = labeled.count { |(_, r)| r.error.nil? && (s = r.response.try(&.status)) && 200 <= s < 300 }
-        @host.status("send race: #{responded}/#{labeled.size} responded · #{ok2xx}×2xx#{result_origin(view)}")
-        applied = true
+      while group = poll(@group_results)
+        applied = true if install_group(group[0], group[1])
       end
       while pair = poll(@minimize_events)
         view, msg = pair
@@ -1805,6 +1784,36 @@ module Gori::Tui
         applied = true
         ws_emit_live_status(v2)
       end
+      applied
+    end
+
+    # One HTTP answer in its own tab: the pane, the stored row and the Probe scan. Only a
+    # SUCCESSFUL send is stored as the tab's last response (V11): a later failed resend must not
+    # wipe a good one.
+    private def install_result(tab : RepeaterTab, result : Repeater::Result, sent_digest : String?) : Nil
+      tab.view.apply(result)
+      return unless (id = tab.db_id) && result.ok?
+      @host.session.store.update_repeater_response(id, result.head, result.body, result.error, result.duration_us,
+        request_sha256: sent_digest)
+      probe_scan_repeater(id, result.head, result.body, result.duration_us, tab.flow_id, tab.view)
+    end
+
+    # A group's answers, each in the tab that sent it, and one line for all of them. Just the
+    # facts: how many answered and how many with a 2xx. Whether N distinct 2xx is a finding is
+    # the operator's call — in a race where both endpoints should answer 2xx it is not one.
+    private def install_group(mode : RepeaterSendCard::Mode,
+                              answers : Array({RepeaterView, Repeater::Result, String})) : Bool
+      applied = false
+      answers.each do |view, result, sent_digest|
+        next unless tab = @repeaters.find(&.view.same?(view)) # sub-tab closed mid-flight
+        install_result(tab, result, sent_digest)
+        applied = true
+      end
+      return false unless applied
+      answered = answers.count { |a| a[1].error.nil? }
+      ok2xx = answers.count { |a| a[1].error.nil? && (st = a[1].response.try(&.status)) && 200 <= st < 300 }
+      @host.status("#{group_name(mode)}: #{answered}/#{answers.size} answered · #{ok2xx}×2xx",
+        answered == answers.size ? :done : :warn)
       applied
     end
 
@@ -2404,7 +2413,7 @@ module Gori::Tui
     end
 
     # Apply a REFUSED send's result to its view here and now, on the UI fiber, instead of
-    # handing it to @repeater_results / @ws_results / @group_results.
+    # handing it to @repeater_results / @ws_results.
     #
     # Those channels exist to carry a result from a BACKGROUND send fiber to the fiber that owns
     # view state. A refusal never left the UI fiber — and that fiber is also the channels' only
@@ -2481,29 +2490,127 @@ module Gori::Tui
     end
 
     # ^R sends the MARKED sub-tabs when the strip carries marks, the active one otherwise
-    # (`target_subtab_indices` — the one target rule). A plural send asks first: this is the
-    # only gesture in the TUI outside the rate-limited Fuzzer/Miner engines that puts N live
-    # requests on the wire from one keypress, and the confirm is the same shape "Send to
-    # Repeater" already uses for a batch that does not even send.
+    # (`target_subtab_indices` — the one target rule). Two or more ask HOW on one card, which is
+    # also the only stop before N live requests leave from one keypress.
     def repeater_send : Nil
-      if refs = batch_subtab_refs
-        # Resolved to TABS before the confirm: its action runs from `on_close`, after the
-        # overlay is restored, and a reconcile in that gap would make an index name another
-        # session (the same reason the rename prompt captures its view).
-        tabs = refs.compact_map { |r| @repeaters.find(&.view.same?(r)) }
-        return if tabs.empty?
-        # Capped like every other batch that fans out per marked item. Close is uncapped —
-        # closing thirty tabs is housekeeping — but this one dials thirty origins at once.
-        if tabs.size > Runner::BATCH_SUBTAB_CAP
-          @host.status("#{tabs.size} sub-tabs marked — a batch send is capped at #{Runner::BATCH_SUBTAB_CAP}")
-          return
-        end
-        @host.confirm("SEND REPEATERS", "Send #{marked_subtab_phrase(tabs.size)}?\nEach goes out on its own connection.",
-          confirm_label: "send", danger: false) { send_repeater_tabs(tabs) }
+      unless refs = batch_subtab_refs
+        current_repeater_tab.try { |tab| send_or_split(tab) }
         return
       end
-      return unless tab = current_repeater_tab
-      send_repeater_tab(tab)
+      # Resolved to TABS before a card: its action runs after the card closed, and a reconcile
+      # in that gap would make an index name another session (the same reason the rename prompt
+      # captures its view).
+      tabs = refs.compact_map { |r| @repeaters.find(&.view.same?(r)) }
+      case tabs.size
+      when 0 then nil
+      when 1 then send_marked_one(tabs.first)
+      else        ask_send_mode(tabs)
+      end
+    end
+
+    # One marked sub-tab. The chip marked last is not always the tab on screen, so a request the
+    # operator is not looking at is named before it goes.
+    private def send_marked_one(tab : RepeaterTab) : Nil
+      return send_or_split(tab) if current_repeater_tab.try(&.view.same?(tab.view))
+      @host.confirm("SEND THE MARKED SUB-TAB", "Send #{subtab_ref_label(tab.view)}?\nIt is marked; the sub-tab on screen is not.",
+        confirm_label: "send", danger: false) { send_or_split(tab) }
+    end
+
+    # A tab saved with several requests in it (the old `%%%` syntax) offers to open each in a
+    # sub-tab of its own. "send as is" is the byte-exact send of the whole pane as one request.
+    private def send_or_split(tab : RepeaterTab) : Nil
+      unless requests = tab.view.legacy_group
+        send_repeater_tab(tab)
+        return
+      end
+      @host.confirm_or_alt("SPLIT INTO SUB-TABS",
+        "This tab holds #{requests.size} requests separated by %%%.\nOpen each in its own sub-tab, marked to send?",
+        confirm_label: "split", alt_label: "send as is", danger: false) do |as_is|
+        as_is ? send_repeater_tab(tab) : split_legacy_group(tab, requests)
+      end
+    end
+
+    # The original tab stays as it is: nothing the operator saved is dropped by looking at it.
+    private def split_legacy_group(tab : RepeaterTab, requests : Array(String)) : Nil
+      first = @repeaters.size
+      views = requests.map_with_index do |text, i|
+        view = new_view
+        view.restore_split(tab.view, text, i + 1)
+        db_id = persist_new_repeater(view, nil)
+        if (id = db_id) && (name = view.name)
+          @host.session.store.set_repeater_name(id, name)
+        end
+        @repeaters << RepeaterTab.new(view, nil, db_id)
+        view.as(SubtabRef)
+      end
+      @current_repeater_idx = first
+      @subtab_marks.clear
+      @subtab_marks.mark_all(views)
+      reveal_active_subtab
+      @host.status("opened #{views.size} sub-tabs, all marked — #{send_key} sends them")
+    end
+
+    # "#2 cart": the sub-tab as the strip numbers it.
+    private def subtab_ref_label(view : RepeaterView) : String
+      "#{subtab_number(view)} #{view.label}"
+    end
+
+    private def subtab_number(view : RepeaterView) : String
+      "##{(@repeaters.index(&.view.same?(view)) || 0) + 1}"
+    end
+
+    # The send card over two or more marked sub-tabs.
+    private def ask_send_mode(tabs : Array(RepeaterTab)) : Nil
+      # Capped like every other batch that fans out per marked item. Close is uncapped —
+      # closing thirty tabs is housekeeping — but this one dials thirty origins at once.
+      if tabs.size > Runner::BATCH_SUBTAB_CAP
+        @host.status("#{tabs.size} sub-tabs marked — a batch send is capped at #{Runner::BATCH_SUBTAB_CAP}")
+        return
+      end
+      if old = tabs.find(&.view.legacy_group)
+        @host.status("#{subtab_number(old.view)} holds several requests (%%%) — unmark it, then #{send_key} on it splits it")
+        return
+      end
+      revision = @subtab_marks.revision
+      last = @last_marked_send
+      card = RepeaterSendCard.new(tabs.size, tabs.map(&.view.target.strip).uniq!.join(", "), send_card_rows(tabs),
+        selected: last && last[0] == revision ? last[1] : RepeaterSendCard::Mode::Separately,
+        hidden: hidden_marked_count)
+      @host.open_repeater_send(card) do |mode|
+        @last_marked_send = {revision, mode}
+        send_marked(mode, tabs)
+      end
+    end
+
+    # Each mode, with why this set cannot use it. Separately is always there: a tab that cannot
+    # go is counted and the rest still do.
+    private def send_card_rows(tabs : Array(RepeaterTab)) : Array(RepeaterSendCard::Row)
+      group = build_send_group(tabs)
+      why = group.is_a?(String) ? group : nil
+      race = group.is_a?(SendGroup) ? "a race: all fire together (#{RepeaterController.race_transport(group.plan)})" : "a race: all fire together"
+      framed = group.is_a?(SendGroup) && group.plan.field_framed? ? "HTTP/1.1 only, and these use #{group.plan.http_version}" : nil
+      pair = tabs.size == 2 ? why : "compares exactly 2 sub-tabs"
+      pair ||= "a run is already in flight" if timing_running?
+      [
+        RepeaterSendCard::Row.new(:separately, 's', "Separately", "each on its own connection"),
+        RepeaterSendCard::Row.new(:one_connection, 'o', "One connection", "one after another, left to right", why || framed),
+        RepeaterSendCard::Row.new(:at_once, 'a', "At once", race, why),
+        RepeaterSendCard::Row.new(:timing, 't', "Timing A vs B", "which of the two answers slower", pair),
+      ]
+    end
+
+    private def send_marked(mode : RepeaterSendCard::Mode, tabs : Array(RepeaterTab)) : Nil
+      open = tabs.select { |t| @repeaters.any?(&.view.same?(t.view)) }
+      case mode
+      in .separately? then send_repeater_tabs(open)
+      in .one_connection?, .at_once?, .timing?
+        # A peer closed one behind the card: the rest are not the group that was picked.
+        if open.size < tabs.size
+          @host.status("a marked sub-tab was closed meanwhile — nothing was sent")
+        else
+          mode.timing? ? start_timing(open) : send_as_group(mode, open)
+        end
+      end
     end
 
     # The batch arm of ^R. Continue-and-report, like every other batch here: a tab already in
@@ -2511,7 +2618,10 @@ module Gori::Tui
     # the drain writes then take over — this one says what was actually started.
     private def send_repeater_tabs(tabs : Array(RepeaterTab)) : Nil
       sent = 0
-      tabs.each { |t| sent += 1 if send_repeater_tab(t, quiet: true) }
+      tabs.each do |t|
+        t.view.sent_marked = send_repeater_tab(t, quiet: true)
+        sent += 1 if t.view.sent_marked?
+      end
       @host.status(sent == tabs.size ? "sending#{sending_as} → #{sent} sub-tabs…" : "sending#{sending_as} → #{sent} of #{tabs.size} sub-tabs (the rest were in flight or refused)", :busy)
     end
 
@@ -2522,10 +2632,8 @@ module Gori::Tui
       return false unless (view = tab.view).loaded?
       # Before the preparation below, all of which edits HTTP/1.1 text.
       return send_field_list_tab(tab, quiet) if view.field_list_mode?
-      view.commit_chain_pane                        # flush an in-progress CHAIN-pane edit so ^R can't send stale bytes (matches the SEND-chip click)
-      view.sync_host_to_target_once                 # ^R defers past exit_target_insert!, so mirror a fresh ^N tab's target into Host here too (one-shot)
-      view.downgrade_h2_request_lines(group: false) # a request line pasted from an h2 view can't ride this h1 socket (origins answer 400)
-      if view.inflight?                             # one outstanding round-trip per view — don't pile up fibers on ^R mashing
+      settle_editor(view)
+      if view.inflight? # one outstanding round-trip per view — don't pile up fibers on ^R mashing
         @host.status("repeater already in flight…") unless quiet
         return false
       end
@@ -2550,6 +2658,13 @@ module Gori::Tui
       return false unless plan = repeater_plan(view, [wire], http2: view.http2?, http3: view.http3?, sse: Repeater::StreamBound.new(live: live),
                             slot_overlay: slot_overlay)
       dispatch_send(tab, plan, live, quiet)
+    end
+
+    # The edits every send owes the visible request before it reads it.
+    private def settle_editor(view : RepeaterView) : Nil
+      view.commit_chain_pane         # flush an in-progress CHAIN-pane edit so ^R can't send stale bytes (matches the SEND-chip click)
+      view.sync_host_to_target_once  # ^R defers past exit_target_insert!, so mirror a fresh ^N tab's target into Host here too (one-shot)
+      view.downgrade_h2_request_line # a request line pasted from an h2 view can't ride this h1 socket (origins answer 400)
     end
 
     # `^R` on a field-list tab: the document parsed, or the reason it is not a list and nothing
@@ -2742,7 +2857,7 @@ module Gori::Tui
       # `minimize_refusal`, not a predicate + a sentence of our own: the view owns BOTH the
       # predicate and the wording (nil = minimizable), so the two cannot drift. The old
       # sentence here named hex/gRPC/WS/decode and §markers, and answered none of the three
-      # problems for a `%%%` group document.
+      # problems for a tab that holds several requests.
       if reason = view.minimize_refusal
         @host.status("minimize: #{reason}")
         return
@@ -3140,26 +3255,7 @@ module Gori::Tui
       end
     end
 
-    # Pipeline every request in the editor (split on lone `%%%` lines) over ONE keep-alive
-    # connection and show a transcript of each response — the active request-smuggling /
-    # keep-alive-reuse loop. HTTP/1.1 + plain text only (send_pipeline is an h1 primitive);
-    # h2 / h3 / hex / gRPC / WS / decode keep their own send path.
-    #
-    # Why `view` cannot send a group: the field-framed transport it is on, named with the key
-    # that takes it off, or the mode that has no h1 text form.
-    private def group_refusal(view : RepeaterView) : String
-      if why = view.field_list_refusal
-        "send group: #{why}"
-      elsif view.http3?
-        "send group is HTTP/1.1 only — #{keys("{space:repeater.toggle-http3}")} to switch off h3"
-      elsif view.http2?
-        "send group is HTTP/1.1 only — #{keys("{repeater.toggle-http2}")} to switch off h2"
-      else
-        "send group needs plain text mode (not hex/gRPC/WS/decode)"
-      end
-    end
-
-    # The race and timing transport as the confirm and status lines name it: one QUIC packet on
+    # The race and timing transport as the card and status lines name it: one QUIC packet on
     # h3, one TCP segment burst on h2, last-byte sync on h1.
     def self.race_transport(plan : Repeater::Plan) : String
       if plan.http3?
@@ -3171,215 +3267,148 @@ module Gori::Tui
       end
     end
 
-    def repeater_send_group : Nil
-      return unless (tab = current_repeater_tab) && (view = tab.view).loaded?
-      view.commit_chain_pane
-      if view.inflight?
-        @host.status("repeater already in flight…")
-        return
-      end
-      unless view.group_sendable?
-        @host.status(group_refusal(view))
-        return
-      end
-      if reason = view.group_marker_refusal
-        @host.status(reason)
-        return
-      end
-      if why = view.env_refusal # the same refusal ^R makes (#1666)
-        @host.status("repeater: #{why}")
-        return
-      end
-      view.downgrade_h2_request_lines(group: true) # every chunk rides the same h1 connection
-      reqs = view.pipeline_requests
-      labels = reqs.map(&.[0])
-      results = @group_results
-      return unless plan = repeater_plan(view, reqs.map(&.[1]))
-      save_current_repeater
-      # Block the WHOLE pipeline if ANY request in it targets out of scope — these all ride
-      # one connection, so partially sending would still reach the blocked path's origin.
-      if reason = plan.refusal
-        labeled = labels.map { |l| {l, Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, reason)} }
-        # Inline, not through @group_results — see the invariant on #apply_refusal.
-        apply_refusal { view.apply_group(labeled) }
-        @host.status("send group: #{reason}")
-        return
-      end
-      view.inflight = true
-      n = plan.requests.size
-      # A group is not recorded either: `Sender#send_group` builds each request's wire INSIDE
-      # the seam, so there is no per-request slice a recorder could be handed — and writing the
-      # drafts instead is exactly the defect `HistoryRecord`'s required `wire` argument exists
-      # to prevent.
-      @host.status("send group → #{plan.host}:#{plan.port} · #{Gori.plural(n, "request")} on one connection…#{unrecorded_note("send group")}")
-      spawn(name: "gori-repeater-group") do
-        rs = plan.send_group
-        labeled = labels.zip(rs)
-        select
-        when results.send({view, labeled})
-        else
-        end
-      rescue ex
-        # See the ws sibling above for why this logs instead of synthesising a result: a group
-        # send already fills in its own per-request failures (Repeater::Engine marks the ones
-        # it skipped), so anything escaping to here is a bug, not a transport outcome.
-        ::Log.error(exception: ex) { "repeater group send fiber died" }
-      ensure
-        view.inflight = false
+    # A mode as the status line names it.
+    private def group_name(mode : RepeaterSendCard::Mode) : String
+      case mode
+      in .separately?     then "separately"
+      in .one_connection? then "one connection"
+      in .at_once?        then "at once"
+      in .timing?         then "timing"
       end
     end
 
-    # Send the MARKED sub-tabs as a synchronized RACE (#1236): N DISTINCT hand-authored
-    # requests on the wire in one narrow window — last-byte-sync over N connections on h1, the
-    # single-packet attack over one connection on h2. This is the multi-endpoint TOCTOU
-    # primitive, distinct from `repeater_send_group` (one connection, sequential pipeline) and
-    # from the batch arm of `^R` (N INDEPENDENT sends, unsynchronized).
+    # The marked sub-tabs as ONE plan. The labels are their request lines.
+    private record SendGroup, plan : Repeater::Plan, labels : Array(String)
+
+    # What every member must share, and the word for each part. The group rides ONE Sender (h2 is
+    # literally one connection, and the h1 form is held to the same shape), so a member whose
+    # origin, transport, SNI or TLS preset differs would be silently sent under the first one's —
+    # refuse instead of flattening it. Provenance too (P7): the plan has one `evidence:` flag, so
+    # a captured member beside a draft would be `$BIND`-expanded (or a draft's tokens sent
+    # literally). [3]: the HTTP version, nil = h1.
+    private alias GroupShape = {String, String, Int32, String?, String?, String?, Bool}
+    private GROUP_SHAPE_PARTS = {"target", "target", "target", "HTTP version", "SNI", "TLS preset", "source (captured or typed)"}
+
+    # The tabs as one group, or why they cannot be one. It writes no status and sends nothing:
+    # the card asks it which modes to dim, and the send asks it again for what it sends.
     #
-    # The marked sub-tabs ARE the group, and they must share ONE origin and ONE transport
-    # (h1 xor h2): the h2 single-packet attack is one connection = one host, and the h1 form is
-    # kept to the same shape for a legible transcript (cross-host h1 is a deliberate follow-up).
-    # The transcript renders in the FIRST marked tab's pane (the anchor), reusing `apply_group`;
-    # the status names that tab when it is not the one on screen.
-    def repeater_send_race : Nil
-      refs = batch_subtab_refs
-      unless refs
-        @host.status("mark at least 2 sub-tabs (t) to race them")
-        return
-      end
-      tabs = refs.compact_map { |r| @repeaters.find(&.view.same?(r)) }
-      if tabs.size < 2
-        @host.status("mark at least 2 sub-tabs (t) to race them")
-        return
-      end
-      if tabs.size > Runner::BATCH_SUBTAB_CAP
-        @host.status("#{tabs.size} sub-tabs marked — a race is capped at #{Runner::BATCH_SUBTAB_CAP}")
-        return
-      end
-      # Anchor on a MARKED member, NOT the cursor tab. The `t` gesture steps the cursor, so the
-      # current tab is usually NOT in the marked set — building the plan from it would bind the
-      # race to that tab's origin/transport, not the marked group's. `collect_race_members` has
-      # validated every marked tab shares one origin + transport, so `tabs.first` is a safe
-      # anchor for the plan and the transcript.
-      anchor = tabs.first
-      return unless (view = anchor.view).loaded?
-      if view.inflight?
-        @host.status("repeater already in flight…")
-        return
-      end
-
-      return unless collected = collect_race_members(tabs) # sets its own status on a refusal
-      drafts, labels, literals = collected
-
-      # ONE plan over all members, built from the anchor tab's send context (session
-      # slot, TLS preset, SNI). Its Sender is origin-bound to the shared origin every member
-      # resolved to.
-      return unless plan = repeater_plan(view, drafts, http2: view.http2?, http3: view.http3?, literals: literals)
-      save_current_repeater
-      # One blocked member refuses the whole race — a race is one unit (like send-group).
-      if reason = plan.refusal
-        labeled = labels.map { |l| {l, Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, reason)} }
-        apply_refusal { view.apply_group(labeled) }
-        @host.status("send race: #{reason}")
-        return
-      end
-
-      n = plan.requests.size
-      transport = RepeaterController.race_transport(plan)
-      @host.confirm("SEND RACE", "Race #{marked_subtab_phrase(n)} against #{plan.host}:#{plan.port}?\n" \
-                                 "All #{n} fire together (#{transport}).",
-        confirm_label: "race", danger: false) { launch_race_fiber(view, plan, labels) }
-    end
-
-    # Collect each marked tab's DRAFT wire and its label, and assert one origin + one transport
-    # across the group — or nil (after setting a status line) when the group can't race. A per-tab
-    # plan resolves the origin (and validates the target / env / chains) WITHOUT sending; the
-    # DRAFTS, not those plans' wired bytes, are what the race plan wires once — running the seam
-    # twice is the non-idempotent bug `Sender#send_group` documents.
+    # A per-tab plan resolves the origin (and validates the target / env / chains); the DRAFTS,
+    # not those plans' wired bytes, are what the group's plan wires once — running the seam twice
+    # is the non-idempotent bug `Sender#send_group` documents.
     #
-    # The third element is the literal set the ONE plan sends every member under: the UNION of
-    # the captured members' own (`RepeaterView#evidence_send_literals`), empty for drafts. Each
-    # capture's `$words` (GraphQL `$id`, Mongo `$ne`) differ, so equality would refuse two
-    # ordinary captures; a union only ever holds MORE tokens literal, the verbatim side (P7).
-    private def collect_race_members(tabs : Array(RepeaterTab)) : {Array(Bytes), Array(String), Set(String)}?
+    # The plan sends every member under the UNION of the captured members' literal sets
+    # (`RepeaterView#evidence_send_literals`), empty for drafts. Each capture's `$words` (GraphQL
+    # `$id`, Mongo `$ne`) differ, so equality would refuse two ordinary captures; a union only
+    # ever holds MORE tokens literal, the verbatim side (P7).
+    private def build_send_group(tabs : Array(RepeaterTab)) : SendGroup | String
       drafts = [] of Bytes
       labels = [] of String
       literals = Set(String).new
-      # The dial SIGNATURE every member must share: the race rides ONE Sender (h2 is literally
-      # one connection, and the h1 form is held to the same shape), so a member whose origin,
-      # transport, SNI or TLS preset differs would be silently sent under the anchor's — refuse
-      # instead of flattening it. Provenance too (P7): the plan has one `evidence:` flag, so a
-      # captured member raced beside a draft would be `$BIND`-expanded (or a draft's tokens sent
-      # literally).
-      sigs = [] of {String, String, Int32, String?, String?, String?, Bool} # [3]: the HTTP version, nil = h1
-      loaded = 0
+      shapes = [] of GroupShape
       tabs.each do |t|
-        tv = t.view
-        next unless tv.loaded?
-        loaded += 1
-        tv.commit_chain_pane
-        # §…§ markers render through their ¦chain on ^R / send-group; this path cannot, so it
-        # would put the literal § bytes on the wire — refuse it exactly as those two do.
-        if tv.markers_active?
-          @host.status("send race does not render §…§ markers — remove them from “#{tv.label}” or send it with #{send_key}")
-          return nil
+        view = t.view
+        if why = group_member_refusal(view)
+          return "#{subtab_number(view)} #{why}"
         end
         draft = begin
-          tv.request_bytes
+          view.request_bytes
         rescue ex : Fuzz::ChainError
-          @host.status("repeater race: #{tv.label}: #{chain_refusal(ex)}")
-          return nil
+          return "#{subtab_number(view)}: #{chain_refusal(ex)}"
         end
-        return nil unless probe = repeater_plan(tv, [draft], http2: tv.http2?, http3: tv.http3?) # sets its own status on a PlanError
+        probe = build_plan(view, [draft], http2: view.http2?, http3: view.http3?)
+        return "#{subtab_number(view)}: #{probe}" if probe.is_a?(String)
         drafts << draft
-        labels << race_member_label(tv, draft)
-        sigs << {probe.scheme, probe.host, probe.port, probe.http_version, tv.sni_override, tv.tls_preset, tv.evidence?}
-        literals.concat(tv.evidence_send_literals) if tv.evidence?
+        labels << group_member_label(view, draft)
+        shapes << {probe.scheme, probe.host, probe.port, probe.http_version, view.sni_override, view.tls_preset, view.evidence?}
+        literals.concat(view.evidence_send_literals) if view.evidence?
       end
-      if loaded < 2
-        @host.status("race needs at least 2 loaded sub-tabs — #{loaded} of #{tabs.size} marked #{loaded == 1 ? "is" : "are"} ready")
-        return nil
+      if differs = group_difference(shapes)
+        return "the sub-tabs differ in #{differs}"
       end
-      first = sigs.first
-      unless sigs.all? { |s| s == first }
-        @host.status("race needs one origin, transport, SNI, TLS preset and provenance (all captured or all drafts) — the marked sub-tabs differ")
-        return nil
-      end
-      {drafts, labels, literals}
+      first = tabs.first.view
+      plan = build_plan(first, drafts, http2: first.http2?, http3: first.http3?, literals: literals)
+      return plan if plan.is_a?(String)
+      # One blocked member refuses them all: they share a connection, or they are one race.
+      plan.refusal || SendGroup.new(plan, labels)
     end
 
-    # Fire the assembled race off the UI fiber and hand each member's result back through
-    # `@race_results` for the drain to install. One outstanding race per view (the confirm can
-    # fire after the tab went in-flight some other way).
-    private def launch_race_fiber(view : RepeaterView, plan : Repeater::Plan, labels : Array(String)) : Nil
-      return if view.inflight?
-      view.inflight = true
-      results = @race_results
-      n = plan.requests.size
-      transport = RepeaterController.race_transport(plan)
-      @host.status("send race → #{plan.host}:#{plan.port} · #{n} requests together (#{transport})…#{unrecorded_note("send race")}", :busy)
-      spawn(name: "gori-repeater-race") do
+    # Why one sub-tab cannot be part of a group, or nil. §…§ markers render through their ¦chain
+    # on a send of the tab's own; a group cannot, so it would put the literal § bytes on the wire.
+    private def group_member_refusal(view : RepeaterView) : String?
+      case
+      when !view.loaded?         then "has no request yet"
+      when view.inflight?        then "is still in flight"
+      when view.ws_mode?         then "is a WebSocket tab"
+      when view.field_list_mode? then "is a field-list tab"
+      when view.markers_active?  then "has §…§ markers, which only Separately renders"
+      end
+    end
+
+    private def group_difference(shapes : Array(GroupShape)) : String?
+      first = shapes.first
+      parts = GROUP_SHAPE_PARTS.each_with_index.compact_map do |(part, i)|
+        part if shapes.any? { |s| s[i] != first[i] }
+      end.to_a.uniq!
+      parts.empty? ? nil : parts.join(" and ")
+    end
+
+    # The marked tabs as one group, settled and built again: the card only looked. nil after the
+    # reason is on the status line.
+    private def settled_group(mode : RepeaterSendCard::Mode, tabs : Array(RepeaterTab)) : SendGroup?
+      tabs.each do |t|
+        next if t.view.inflight? || t.view.field_list_mode? || !t.view.loaded?
+        settle_editor(t.view)
+        t.view.terminate_head_in_editor
+      end
+      group = build_send_group(tabs)
+      return group if group.is_a?(SendGroup)
+      @host.status("#{group_name(mode)}: #{group} — nothing was sent")
+      nil
+    end
+
+    # Send the marked sub-tabs as ONE group: over one keep-alive connection in strip order (the
+    # connection-reuse loop), or synchronized — last-byte sync over N connections on h1, the
+    # single-packet attack over one on h2/h3 (#1236). Each answer lands in the tab that sent it.
+    private def send_as_group(mode : RepeaterSendCard::Mode, tabs : Array(RepeaterTab)) : Nil
+      return unless group = settled_group(mode, tabs)
+      plan = group.plan
+      tabs.each { |t| save_repeater_tab(t) } # the rows the answers are stored on
+      members = tabs.map do |t|
+        view = t.view
+        view.sent_request = sent_request_of(view)
+        view.sent_head_unterminated = false # `settled_group` ended every head
+        view.inflight = true
+        view.sent_marked = true
+        {view, Evidence.request_digest(view.request_text.to_slice)}
+      end
+      results = @group_results
+      # Not recorded: `Sender#send_group` builds each request's wire INSIDE the seam, so there is
+      # no per-request slice a recorder could be handed — and writing the drafts instead is
+      # exactly the defect `HistoryRecord`'s required `wire` argument exists to prevent.
+      @host.status("#{group_name(mode)}#{sending_as} → #{plan.host}:#{plan.port} · #{members.size} requests…#{unrecorded_note("group send")}", :busy)
+      spawn(name: "gori-repeater-group") do
         started = Time.instant
-        labeled = begin
-          labels.zip(plan.send_race)
+        answers = begin
+          mode.at_once? ? plan.send_race : plan.send_group
         rescue ex
-          # The engines turn transport failures into results, so this is a bug — but the drain is
-          # what replaces the "send race →…" busy status, so hand it an errored member each.
-          ::Log.error(exception: ex) { "repeater race send fiber died" }
-          labels.map { |l| {l, Repeater::Engine.error("send race failed: #{ex.message}", started)} }
+          # The engines turn transport failures into results, so this is a bug — but every member
+          # sits on "sending…" until an answer lands, so hand each one the failure.
+          ::Log.error(exception: ex) { "repeater group send fiber died" }
+          members.map { Repeater::Engine.error("send failed: #{ex.message}", started) }
         end
         select
-        when results.send({view, labeled})
+        when results.send({mode, members.zip(answers).map { |(view, digest), result| {view, result, digest} }})
         else
         end
       ensure
-        view.inflight = false
+        members.each { |(view, _)| view.inflight = false }
       end
     end
 
-    # A transcript label for one race member: its request line (the first wire line), which is
-    # what distinguishes the members of a multi-endpoint race. Scrubbed: it is drawn through
-    # regexes that raise on a raw 0xff or on a character the 200-byte cut split.
-    private def race_member_label(view : RepeaterView, draft : Bytes) : String
+    # One member as the timing card names it: its request line (the first wire line). Scrubbed:
+    # it is drawn through regexes that raise on a raw 0xff or on a character the 200-byte cut
+    # split.
+    private def group_member_label(view : RepeaterView, draft : Bytes) : String
       line = String.new(draft[0, {draft.size, 200}.min]).scrub.lines.first?.try(&.strip)
       line && !line.empty? ? line : view.label
     end
@@ -3397,56 +3426,36 @@ module Gori::Tui
       @host.status("timing: cancelling…", :busy)
     end
 
-    # Prepare the A/B pair from EXACTLY two marked sub-tabs: reuse the race collector (one origin,
-    # one transport, no live §…§ marker), then require the pair. nil (after a status) when it can't
-    # run. The order is the marked strip order, so "A" is the earlier sub-tab.
-    def prepare_timing_pair : {RepeaterView, Repeater::Plan, Array(String)}?
-      refs = batch_subtab_refs
-      unless refs
-        @host.status("mark exactly 2 sub-tabs (t) to compare their timing")
-        return nil
-      end
-      tabs = refs.compact_map { |r| @repeaters.find(&.view.same?(r)) }
-      unless tabs.size == 2
-        @host.status("timing analysis compares a pair — mark exactly 2 sub-tabs (t), not #{tabs.size}")
-        return nil
-      end
-      anchor = tabs.first
-      return nil unless (view = anchor.view).loaded?
-      # One timing run at a time: a second pair on other sub-tabs used to start beside it, and
-      # the first to finish cleared the lock and could overwrite the other's pending report.
-      if view.inflight? || timing_running?
-        @host.status(timing_running? ? "a timing run is already in flight — esc to cancel it" : "repeater already in flight…")
-        return nil
-      end
-      return nil unless collected = collect_race_members(tabs) # sets its own status on a refusal
-      drafts, labels, literals = collected
-      return nil unless plan = repeater_plan(view, drafts, http2: view.http2?, http3: view.http3?, literals: literals)
-      # A blocked pair (Sandbox, an exclude) would run every iteration refused and end
-      # "inconclusive" without the reason — refuse up front, as the race does.
-      if reason = plan.refusal
-        @host.status("timing: #{reason}")
-        return nil
-      end
-      @timing_prepared = {view, tabs.map(&.view)}
-      {view, plan, labels}
+    # Compare the two marked sub-tabs' timing (#1246): "A" is the one further left. The run asks
+    # how many pairs to send first.
+    private def start_timing(tabs : Array(RepeaterTab)) : Nil
+      return unless group = settled_group(:timing, tabs)
+      views = tabs.map(&.view)
+      subject = "#{group.labels.join("  vs  ")} → #{group.plan.host}:#{group.plan.port}"
+      @host.prompt_timing_pairs(subject) { |pairs| launch_timing(views, group.plan, group.labels, pairs) }
     end
 
     # Fire the differential-timing run off the UI fiber. `Timing.run` sends the pair `iterations`
     # times, and each progress tick / the terminal report ride their own channels, drained by
     # `drain_results`. One run at a time (the view's inflight? gate), like a send.
-    def launch_timing(view : RepeaterView, plan : Repeater::Plan, labels : Array(String),
-                      iterations : Int32, interleaved : Bool) : Nil
-      return if view.inflight? || timing_running?
+    private def launch_timing(views : Array(RepeaterView), plan : Repeater::Plan, labels : Array(String),
+                              iterations : Int32) : Nil
+      view = views.first
+      # One run at a time: a second pair used to start beside the first, and the first to finish
+      # cleared the lock and could overwrite the other's pending report.
+      if view.inflight? || timing_running?
+        @host.status(timing_running? ? "a timing run is already in flight — esc to cancel it" : "repeater already in flight…")
+        return
+      end
       view.inflight = true
       @timing_view = view
-      @timing_members = timing_pair_of(view)
+      @timing_members = views.dup
       stop = @timing_stop = Repeater::Minimize::Stop.new
       prog = @timing_progress
       done = @timing_done
       failed = @timing_failed
-      mode = interleaved ? Repeater::Timing::Mode::Interleaved : Repeater::Timing::Mode::Auto
-      transport = interleaved ? "interleaved" : RepeaterController.race_transport(plan)
+      mode = Repeater::Timing::Mode::Auto
+      transport = RepeaterController.race_transport(plan)
       subject = timing_subject(plan, labels, transport, mode)
       @host.status("timing → #{plan.host}:#{plan.port} · #{iterations} pairs (#{transport}) · #{TIMING_CANCEL_HINT}…#{unrecorded_note("timing")}", :busy)
       spawn(name: "gori-repeater-timing") do
@@ -3471,11 +3480,6 @@ module Gori::Tui
       ensure
         view.inflight = false
       end
-    end
-
-    # Both sub-tabs of the pair `prepare_timing_pair` validated for `view`, or just `view`.
-    private def timing_pair_of(view : RepeaterView) : Array(RepeaterView)
-      (pp = @timing_prepared) && pp[0].same?(view) ? pp[1] : [view]
     end
 
     private def timing_subject(plan : Repeater::Plan, labels : Array(String), transport : String,
@@ -3652,23 +3656,7 @@ module Gori::Tui
       end.sort!
     end
 
-    # (A `whole_buffer_refusal` helper used to live here, asking the view through
-    # `request_bytes` whether a WHOLE-BUFFER read was refusable — minimize is one by
-    # definition, since its `resolve` re-syncs Content-Length over the entire buffer, and
-    # `minimizable?` had no `%%%` clause. It found a real defect: pane `Content-Length: 3`,
-    # minimize's resolve `Content-Length: 63`, applied once per PROBE send, i.e. hundreds of
-    # times against the origin under one `space ▸ M`.
-    #
-    # It is gone because routing through `request_bytes` inherited that method's auto-CL
-    # scoping, and minimize legitimately differs there: `Minimize.run` reads the buffer
-    # STRUCTURALLY as one request, so on a group document it strips lines out of the
-    # operator's SECOND request and reports them as headers removed from the first —
-    # meaningless whatever the Content-Length says, and true with auto-CL off too. The view
-    # now splits `group_document?` (structural) from `chunked_reflection?` (structural, plus
-    # gori wrote the number) and answers through `minimize_refusal`, which `repeater_minimize`
-    # calls directly.)
-
-    # The scope decision Repeater's direct sends (^R, send-group, WS, minimize) dial through.
+    # The scope decision Repeater's direct sends (^R, WS, minimize) dial through.
     # Unlike ordinary proxied traffic these dial Repeater::Engine/H2Engine/WsEngine straight
     # from the TUI, bypassing ClientConn's per-request gate entirely; without a gate here,
     # Sandbox mode's "blocks ALL out-of-scope traffic" promise (project_view.cr) didn't hold
@@ -3680,21 +3668,28 @@ module Gori::Tui
       Gori::Outbound.interactive(@host.session.scope)
     end
 
-    # The assembled send for the current tab, or nil after reporting the refusal in the
-    # Repeater tab's own vocabulary — the builder reports a machine-readable `Reason` and the
-    # status line names the TARGET pane's own format, where the CLI would name a flag and MCP
-    # a JSON field.
+    # `build_plan`, with a refusal on the status line instead of in the answer.
+    private def repeater_plan(view : RepeaterView, requests : Array(Bytes), **options) : Repeater::Plan?
+      plan = build_plan(view, requests, **options)
+      return plan if plan.is_a?(Repeater::Plan)
+      @host.status(plan.starts_with?("nothing to send") ? plan : "repeater: #{plan}")
+      nil
+    end
+
+    # The assembled send for the current tab, or the refusal in the Repeater tab's own
+    # vocabulary — the builder reports a machine-readable `Reason` and the sentence names the
+    # TARGET pane's own format, where the CLI would name a flag and MCP a JSON field.
     #
     # `requests` is what the editor decided to put on the wire — already env-expanded and
     # length-synced by `RepeaterView`, whose hex / gRPC / decode / §…§ modes each own their
     # byte semantics — so the builder takes those bytes verbatim (`expand_request: false`)
     # rather than expanding a second time.
-    # `literals` overrides the view's own literal set for a multi-tab plan (`collect_race_members`).
-    private def repeater_plan(view : RepeaterView, requests : Array(Bytes), *,
-                              http2 : Bool = false, http3 : Bool = false, literals : Set(String)? = nil,
-                              sse : Repeater::StreamBound? = nil,
-                              slot_overlay : Bool = true,
-                              list : Repeater::FieldList? = nil) : Repeater::Plan?
+    # `literals` overrides the view's own literal set for a multi-tab plan (`build_send_group`).
+    private def build_plan(view : RepeaterView, requests : Array(Bytes), *,
+                           http2 : Bool = false, http3 : Bool = false, literals : Set(String)? = nil,
+                           sse : Repeater::StreamBound? = nil,
+                           slot_overlay : Bool = true,
+                           list : Repeater::FieldList? = nil) : Repeater::Plan | String
       # `evidence:` is NOT the same knob as `expand_request: false`, which is why passing
       # only the latter left this tab substituting into a capture. `expand_request` says
       # "these bytes are already final"; the view had already run `Env.expand_wire` over
@@ -3725,30 +3720,28 @@ module Gori::Tui
       # The HTTP/3 refusal reuses UnsupportedScheme, whose sentence below would say the
       # opposite of the fix ("use http://"), so it is asked first.
       if why = ex.http3_refusal
-        @host.status("repeater: #{Fmt.h3_refusal(why)}")
-        return nil
+        return Fmt.h3_refusal(why)
       end
-      @host.status(case ex.reason
+      case ex.reason
       in Repeater::PlanError::Reason::NoRequest
         "nothing to send — the request is empty"
       in Repeater::PlanError::Reason::NoTarget, Repeater::PlanError::Reason::BadTarget
-        "repeater: invalid target — use scheme://host[:port]/path"
+        "invalid target — use scheme://host[:port]/path"
       in Repeater::PlanError::Reason::UnsupportedScheme
-        "repeater: unsupported scheme #{(ex.detail || "").inspect} — use http:// or https://"
+        "unsupported scheme #{(ex.detail || "").inspect} — use http:// or https://"
       in Repeater::PlanError::Reason::UnresolvedEnv
-        ex.mint_refusal.try { |note| "repeater: #{note} — add it in the Project tab's ENV pane" } ||
-        "repeater: #{Tui.unresolved_env_status(ex.detail)}"
+        ex.mint_refusal.try { |note| "#{note} — add it in the Project tab's ENV pane" } ||
+          Tui.unresolved_env_status(ex.detail)
       in Repeater::PlanError::Reason::TlsPreset
         # Unreachable from the TUI, where the value is only ever chosen by cycling the
         # known presets — but a tab restored from a project another version (or another
         # tool) wrote can carry any string, and this is the surface that has to say so.
-        "repeater: #{ex.message}"
+        ex.message.to_s
       in Repeater::PlanError::Reason::Transform
         # Unreachable: the tab rewrites its draft with the palette verbs and never asks the
         # plan to (`RepeaterView#transform_request`). Worded for the day something does.
-        "repeater: #{ex.message}"
-      end)
-      nil
+        ex.message.to_s
+      end
     end
 
     # Persist the current repeater tab's edits (cheap no-op when clean). Sprinkled on
@@ -4104,11 +4097,11 @@ module Gori::Tui
       return true.tap { @host.open_space_menu } if ev.key.space? && !ev.ctrl? && !ev.alt?
       key = ev.key
       selecting = ev.shift?
-      transcript = view.ws_mode? || view.grpc_mode? || view.group_mode?
+      transcript = view.ws_mode? || view.grpc_mode?
       nav = view.resp_navigable?
       c = ev.char || key.to_char
       # ←/→ (and ⇧←/⇧→) move the read caret by a character in EVERY navigable response shape,
-      # transcripts included. They used to be gated off for WS / gRPC / group, which left the
+      # transcripts included. They used to be gated off for WS / gRPC, which left the
       # transcript with vertical motion only — while a mouse drag across the same rows selected
       # by character and `resp_copy_text` copied exactly that char span. Nothing in the model
       # was transcript-specific: `resp_drawn_source` reports a decoration offset of 0 for a

@@ -33,7 +33,7 @@ private EXPECTED_OVERLAY_SYMS = {
   :settings, :tabs, :hosts, :env, :user_agents, :hotkeys, :help, :notifications, :note_detail, :event_detail, :passthrough, :listeners, :agents, :probe_active,
   :discover_config, :discover_headers, :fuzz_set, :fuzz_advanced, :oast_provider,
   :oast_provider_pick, :oast_session,
-  :probe_rule, :rewriter_rule, :colormarker_rule, :colormarker_color, :extract_rule, :rewriter_stub, :rewriter_respond, :authorize_identities, :authorize_identity, :authorize_object_ids, :ca_import, :import, :wordlist, :saml_attacks, :encode_selection, :curl_paste, :export, :scope_rule, :sequence_config,
+  :probe_rule, :rewriter_rule, :colormarker_rule, :colormarker_color, :extract_rule, :rewriter_stub, :rewriter_respond, :authorize_identities, :authorize_identity, :authorize_object_ids, :ca_import, :import, :wordlist, :saml_attacks, :repeater_send, :encode_selection, :curl_paste, :export, :scope_rule, :sequence_config,
   :mine_config, :name_prompt, :tag_prompt, :columns, :column, :library_pick, :cvss_calculator, :copy_as, :send_to,
   :evidence, :retest, :retest_assert, :timing_report, :agent_question, :keyset_playground, :ws_inject,
 }
@@ -70,6 +70,8 @@ private MIGRATED_KINDS = [
   OverlayKind::Wordlist,
   # The Repeater's SAML variant picker, born on the seam.
   OverlayKind::SamlAttacks,
+  # How the Repeater's marked sub-tabs go out, born on the seam.
+  OverlayKind::RepeaterSend,
   # The Encode selection picker, born on the seam.
   OverlayKind::EncodeSelection,
   # CurlPaste (#1244) — the curl paste box, born on the seam (Repeater → Paste cURL,

@@ -71,7 +71,6 @@ private def response_pane(view : RepeaterView) : String
 end
 
 private PLAIN_REQUEST = "GET /refused HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-private GROUP_REQUEST = "GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n%%%\r\nGET /two HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
 private WS_REQUEST    = "GET /socket HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
 
@@ -137,15 +136,16 @@ describe "Gori::Tui::RepeaterController — a refused send never blocks the UI f
     end
   end
 
-  it "survives 12 refused group sends — the same bare send guarded @group_results" do
-    with_refused_tab(GROUP_REQUEST) do |controller, host|
-      drive_sends_within(12) { controller.repeater_send_group }
+  it "survives 12 refused group sends, which never reach a channel either" do
+    with_refused_tab(PLAIN_REQUEST, tabs: 2) do |controller, host|
+      controller.toggle_subtab_mark(0)
+      controller.toggle_subtab_mark(1)
+      host.send_mode = RepeaterSendCard::Mode::AtOnce
+      drive_sends_within(12) { controller.repeater_send }
 
       host.statuses.size.should eq(12)
-      host.statuses.each(&.should(contain("send group:")))
-      # A whole pipeline is refused together (all of it rides one connection), so the
-      # transcript the view now holds is one refused row per request in the buffer.
-      response_pane(controller.current_view.not_nil!).should contain("blocked by sandbox")
+      host.statuses.each(&.should(match(/at once: .*blocked by sandbox.*nothing was sent/)))
+      controller.any_inflight?.should be_false
     end
   end
 
@@ -163,18 +163,21 @@ describe "Gori::Tui::RepeaterController — a refused send never blocks the UI f
   end
 end
 
-describe "Gori::Tui::RepeaterController#prepare_timing_pair — a refused pair" do
-  # The race checked `plan.refusal` up front; timing did not, so a Sandbox- or exclude-blocked
-  # pair ran every iteration refused and ended "inconclusive — no pair had both responses",
-  # with the reason nowhere on screen.
-  it "refuses up front and names the reason, like the race" do
+describe "Gori::Tui::RepeaterController — a refused group" do
+  # A Sandbox-blocked pair once ran every timing iteration refused and ended "inconclusive — no
+  # pair had both responses", with the reason nowhere on screen.
+  it "dims every mode but Separately, with the reason, and never asks for the pairs" do
     with_refused_tab(PLAIN_REQUEST, tabs: 2) do |controller, host|
       controller.toggle_subtab_mark(0)
       controller.toggle_subtab_mark(1)
 
-      controller.prepare_timing_pair.should be_nil
-      host.statuses.last.should contain("timing:")
-      host.statuses.last.should contain("blocked by sandbox")
+      host.send_mode = RepeaterSendCard::Mode::Timing
+      controller.repeater_send
+      separately, *rest = host.send_cards.last.rows
+      separately.blocker.should be_nil
+      rest.each(&.blocker.to_s.should(contain("blocked by sandbox")))
+      host.timing_subjects.should be_empty
+      host.statuses.last.should contain("timing: blocked by sandbox")
       controller.any_inflight?.should be_false
     end
   end
@@ -290,8 +293,9 @@ private def with_timing_run(pairs : Int32, *, expect_running : Bool = true, &)
     controller = RepeaterController.new(host)
     controller.toggle_subtab_mark(0)
     controller.toggle_subtab_mark(1)
-    view, plan, labels = controller.prepare_timing_pair.not_nil!
-    controller.launch_timing(view, plan, labels, pairs, interleaved: false)
+    host.send_mode = RepeaterSendCard::Mode::Timing
+    host.timing_pairs = pairs
+    controller.repeater_send
     sleep 100.milliseconds
     controller.timing_running?.should be_true if expect_running
     yield controller, host, origin
@@ -341,14 +345,14 @@ describe "Gori::Tui::RepeaterController — stopping a timing run" do
 
   # A finished run's report, drained after the next run began, cleared the lock of that next run.
   it "keeps a new run locked when the previous run's report is drained after it starts" do
-    with_timing_run(2, expect_running: false) do |controller, _, _|
+    with_timing_run(2, expect_running: false) do |controller, host, _|
       deadline = Time.instant + 10.seconds
       while controller.timing_running?
         raise "first run never finished" if Time.instant > deadline
         sleep 20.milliseconds
       end
-      view, plan, labels = controller.prepare_timing_pair.not_nil!
-      controller.launch_timing(view, plan, labels, 200, interleaved: false)
+      host.timing_pairs = 200
+      controller.repeater_send
       controller.drain_results # the FIRST run's report
       controller.timing_running?.should be_true
       controller.cancel_timing
@@ -360,8 +364,9 @@ describe "Gori::Tui::RepeaterController — stopping a timing run" do
     with_timing_run(200) do |controller, host, _|
       controller.toggle_subtab_mark(0)
       controller.toggle_subtab_mark(2)
-      controller.prepare_timing_pair.should be_nil
-      host.statuses.last.should contain("already in flight")
+      controller.repeater_send
+      host.send_cards.last.rows.last.blocker.should eq("a run is already in flight")
+      host.statuses.last.should contain("already in flight") # picked behind the card's back
       controller.cancel_timing
     end
   end

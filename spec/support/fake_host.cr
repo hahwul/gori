@@ -186,6 +186,23 @@ class FakeHost
     action.call
   end
 
+  # The Repeater's send card, answered with `send_mode` (nil leaves it open), and the timing
+  # prompt, answered with `timing_pairs`.
+  getter send_cards = [] of Gori::Tui::RepeaterSendCard
+  property send_mode : Gori::Tui::RepeaterSendCard::Mode? = nil
+  property timing_pairs : Int32? = nil
+  getter timing_subjects = [] of String
+
+  def open_repeater_send(card : Gori::Tui::RepeaterSendCard, &action : Gori::Tui::RepeaterSendCard::Mode -> Nil) : Nil
+    @send_cards << card
+    @send_mode.try { |mode| action.call(mode) }
+  end
+
+  def prompt_timing_pairs(subject : String, &action : Int32 -> Nil) : Nil
+    @timing_subjects << subject
+    @timing_pairs.try { |n| action.call(n) }
+  end
+
   # The three-button card: recorded beside `confirms` (so a wording assertion reads one list)
   # with its alt label, answered by `alt_answer` — false accepts the confirm button, true the
   # alt one, nil declines (the action never runs, as on esc).

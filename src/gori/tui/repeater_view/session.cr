@@ -41,8 +41,7 @@ class Gori::Tui::RepeaterView
   # `ff fe 01 02` into `ef bf bd ef bf bd 01 02` and inflating Content-Length with it.
   # The escape itself is `Fuzz::Template.escape_literal_markers`, not a second copy of the
   # loop: the OTHER road into a fuzz template — `FuzzerView#load`, ⇧I from History — escapes
-  # at its own seam with that helper, and two spellings of one rule is the drift this branch
-  # spent three round-trips removing for the `%%%` separator. Only the PROVENANCE question
+  # at its own seam with that helper, and two spellings of one rule drift. Only the PROVENANCE question
   # (`markers_live?`) is ours; the byte rule belongs to the template.
   #
   # Each road escapes exactly once: `space ▸ F` goes runner/fuzzer.cr → here →
@@ -187,8 +186,8 @@ class Gori::Tui::RepeaterView
   #
   # The request goes in through `replace_all` (one undoable edit, wire-exact like `set_text`)
   # rather than `apply_request_fields`, which would reset the undo stack and re-seed the draft
-  # baselines from this text — on a captured tab that adopts an operator-typed `$ENV.X` or
-  # `%%%` as the capture's own, and the next send puts it on the wire literally.
+  # baselines from this text — on a captured tab that adopts an operator-typed `$ENV.X`
+  # as the capture's own, and the next send puts it on the wire literally.
   def restore_send(entry : SendEntry) : String?
     return "a send is in flight" if inflight?
     return "hex mode active — leave it first" if request_hex?
@@ -214,7 +213,6 @@ class Gori::Tui::RepeaterView
     @result = entry.result
     @result_stopped = entry.stopped
     @result_times = nil
-    @group_results = nil
     reset_result_caches
     @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline
     @scroll = 0
@@ -265,7 +263,7 @@ class Gori::Tui::RepeaterView
     @http3 = detail.http_version == "HTTP/3"
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
-    seed_draft_baselines
+    adopt_evidence_env_seed
     @original = Repeater::MessageDiff::Side.decoded(detail.response_head, detail.response_body)
 
     fresh_panes(:request, diffable: true)
@@ -319,6 +317,16 @@ class Gori::Tui::RepeaterView
     reflect_row_content_length(request)
   end
 
+  # Request `number` of an old `%%%` tab, in a tab of its own: that tab's target, transport and
+  # provenance (`Repeater::LegacyGroup`). A name it had is numbered, so the split ones stay told
+  # apart; without one the request line already does that.
+  def restore_split(src : RepeaterView, request : String, number : Int32) : Nil
+    restore(src.target, request, src.http2?, src.auto_content_length?, sni: src.sni_override || "",
+      tls_preset: src.tls_preset, evidence: src.evidence?, http3: src.http3?)
+    adopt_evidence_env_seed(src.@evidence_env_seed)
+    src.name.try(&.strip).presence.try { |n| @name = "#{n} (#{number})" }
+  end
+
   # A request still HELD at Intercept (Send flow to… → Repeater). The held bytes are a client's,
   # so the tab is EVIDENCE exactly as a capture off History is, but its literal baseline is
   # `held` (what the client sent) rather than `request` (what the editor holds now): a `$NAME`
@@ -330,7 +338,7 @@ class Gori::Tui::RepeaterView
                 held_id : Int64? = nil, http3 : Bool = false) : Nil
     restore(target, request, http2, auto_cl, evidence: true, http3: http3)
     @held_id = held_id
-    seed_draft_baselines(held)
+    adopt_evidence_env_seed(held)
     # Measured again under the held baseline: `restore`'s pass ran with the edited text as the
     # baseline, which reads a typed `$NAME` as literal.
     reflect_content_length_in_editor if @auto_content_length
@@ -494,7 +502,7 @@ class Gori::Tui::RepeaterView
     end
 
     @auto_content_length = auto_cl
-    seed_draft_baselines
+    adopt_evidence_env_seed
     @loaded = true
     @dirty = false
   end
@@ -529,7 +537,6 @@ class Gori::Tui::RepeaterView
     @scx = 0
     @target_field = :url
     @editor.set_text(BLANK_REQUEST)
-    @evidence_pipeline_seps = 0 # a draft: every `%%%` in it is the operator's
     @original = nil
     fresh_panes(:target, diffable: false)
   end
@@ -539,9 +546,8 @@ class Gori::Tui::RepeaterView
   # chip name (+ " copy"). Drops source flow linkage, inflight state, and scroll/cursor.
   def duplicate_from(src : RepeaterView) : Nil
     @flow = nil
-    @evidence = src.evidence?                             # the same bytes carry the same provenance
-    @markers_declared = src.@markers_declared             # …and the same reading of their §
-    @evidence_pipeline_seps = src.@evidence_pipeline_seps # …and of their `%%%`
+    @evidence = src.evidence?                 # the same bytes carry the same provenance
+    @markers_declared = src.@markers_declared # …and the same reading of their §
     # …and of their `$NAME`, carried as the SEED BYTES so the clone re-derives its baseline on a
     # grammar flip exactly as its source does — and so the clone's own EDITOR learns the literal
     # set, which a copy of the derived name set never gave it.

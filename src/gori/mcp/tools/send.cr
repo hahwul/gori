@@ -227,7 +227,7 @@ module Gori
       # Fire several saved HTTP repeaters as ONE synchronized multi-endpoint race (#1236): N
       # distinct requests on the wire in one narrow window (h1 last-byte-sync, h2 single-packet)
       # to hit a TOCTOU across DISTINCT endpoints. The headless counterpart of the TUI's
-      # `repeater.send-race`; the first multi-request send tool on MCP (`send_request` is one
+      # send card's At once; the first multi-request send tool on MCP (`send_request` is one
       # request). All members must resolve to ONE origin and share the transport.
       @[Tool("race_requests", gated: true, agent_action: true, env_refresh: true,
         requires: ["get_job", "stop_job"], permission: "send", feature: "repeater")]

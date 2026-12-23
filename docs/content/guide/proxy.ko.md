@@ -393,7 +393,7 @@ src:gori         gori가 전송한 것만
 **Repeater 전송은 기본으로 기록됩니다.** Settings → General → *Record Repeater sends*에서 끌 수
 있습니다. 이 설정은 TUI에만 적용됩니다. `gori run repeater send`는 여전히 `--record-history`가
 필요하고(기본 off), MCP `send_request`는 여전히 `record_history`를 받습니다(기본 on).
-WebSocket 전송, send-group, 레이스, 타이밍
+WebSocket 전송, 마크한 서브탭을 연결 하나로 또는 동시에 보낸 것, 타이밍
 분석은 기록되지 않으며, 상태줄이 한 번 그렇게 알려 줍니다.
 
 ## History 필터링 {#filtering-history}

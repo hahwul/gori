@@ -79,7 +79,7 @@ an exact key match comes before mentions in descriptions. In History, press
 
 A word also searches every action gori has, by title and by its other names.
 Matches the sheet does not cover come last, under **ACTIONS**, with their keys and
-their tab: `race` finds **Race marked sub-tabs (Repeater)** and `macro` finds **Session slot**.
+their tab: `sourcemap` finds **Unpack source map (History)** and `macro` finds **Session slot**.
 
 Type `End` in Help to see what it does in each pane. In History, `Home` and
 `End` select the first and last flows in the current sort order. To follow

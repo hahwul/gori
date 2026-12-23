@@ -157,7 +157,7 @@ module Gori::Tui
         Item.new("Ctrl+W / Ctrl+U", "filter: delete previous word / to line start"),
       ]},
       {"REPEATER", [
-        Item.new("^R", "send the request", "repeater.send"),
+        Item.new("^R", "send the request · with 2+ marked sub-tabs, pick how: separately, one connection, race, A/B timing", "repeater.send"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
         Item.new("e", "rename the sub-tab (on the strip)"),
         Item.new("/", "filter sub-tabs (tag: name: host: method:)", "repeater.filter-subtabs"),
@@ -192,7 +192,6 @@ module Gori::Tui
         Item.new("{space:repeater.toggle-http3}", "transport HTTP/3 (QUIC, https only) ↔ HTTP/1.1 · turns HTTP/2 off", "repeater.toggle-http3"),
         Item.new("{space:repeater.cycle-tls-preset}", "TLS: cycle the handshake fingerprint (default → chrome / firefox / safari / curl)", "repeater.cycle-tls-preset"),
         Item.new("{space:repeater.saml-attacks}", "SAML tab: put a signature-bypass variant into DECODED", "repeater.saml-attacks"),
-        Item.new("{space:repeater.send-group}", "send group: %%%-split requests on one connection", "repeater.send-group"),
         Item.new("↹", "cycle target → request → response"),
         Item.new("⇧D", "response: toggle diff", "repeater.toggle-diff"),
         Item.new("{space:repeater.follow-redirect}", "response: follow a 3xx one hop, sent like {repeater.send} (another site gets no Cookie/Authorization)", "repeater.follow-redirect"),

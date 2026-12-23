@@ -989,6 +989,8 @@ module Gori::Tui
       end
       screen.fill(seg, bg)
       screen.cell(seg.x, seg.y, MARK, ink, bg) if mark
+      cut = chip_status_start(label)
+      label = "#{label[0, cut]} #{label[cut + 1..]}" if cut < label.size
       screen.text(seg.x + 1, seg.y, label, ink, bg, Attribute::Bold, width: ink_end - (seg.x + 1))
     end
 
@@ -1007,7 +1009,31 @@ module Gori::Tui
       x = seg.x + 1
       x = screen.text(x, seg.y, label[0, num_end], Theme.muted, bg, width: ink_end - x) if num_end > 0
       x = screen.text(x, seg.y, label[num_end...tag_start], mark ? Theme.text_bright : Theme.text, bg, width: ink_end - x)
-      screen.text(x, seg.y, label[tag_start..], Theme.syn_header, bg, width: ink_end - x) if tag_start < label.size
+      return if tag_start >= label.size
+      status_start = chip_status_start(label)
+      x = screen.text(x, seg.y, label[tag_start...status_start], Theme.syn_header, bg, width: ink_end - x) if tag_start < status_start
+      return if status_start >= label.size
+      status = label[status_start + 1..]
+      screen.text(x + 1, seg.y, status, chip_status_color(status), bg, width: ink_end - x - 1)
+    end
+
+    # What separates a chip's name from the status it ends in (a Repeater sub-tab's answer). The
+    # strip draws it as a blank, `1:login 200`; it is a character of its own so that a name like
+    # `fix 404` is never read as one.
+    CHIP_STATUS_SEP = '␠'
+
+    # Where a chip label's status starts, its separator included; the label's size when it has none.
+    def self.chip_status_start(label : String) : Int32
+      at = label.rindex(CHIP_STATUS_SEP)
+      at && at < label.size - 1 && !label[at..].includes?(' ') ? at : label.size
+    end
+
+    private def self.chip_status_color(status : String) : Color
+      case status
+      when "err" then Theme.red
+      when "ok"  then Theme.green
+      else            Theme.status_color(status.to_i?)
+      end
     end
 
     # Split a chip label into its coloured zones — {num_end, tag_start}:
@@ -1015,6 +1041,7 @@ module Gori::Tui
     #   * a maximal trailing run of " #token" tag groups (tag_start; label size when
     #     none). The run must reach the end, so a Notes first line like "fix #42 now"
     #     keeps its plain colour; a title ending exactly in " #word" is the rare residual.
+    #     A trailing status (`CHIP_STATUS_SEP`) belongs to this zone: clipping keeps it.
     # Display-only: label widths are untouched, so the click hit-test never drifts.
     #
     # Public for the `num_end` half alone: the sub-tab picker draws its own index column, so
@@ -1023,7 +1050,7 @@ module Gori::Tui
     # AGENTS.md names as a trap.
     def self.chip_zones(label : String) : {Int32, Int32}
       num_end = number_prefix(label)
-      ts = label.size
+      ts = chip_status_start(label)
       while (sp = label.rindex(' ', ts - 1)) && sp >= num_end
         break unless ts - sp >= 3 && label[sp + 1] == '#' # " #token", token ≥ 1 char, no inner space
         ts = sp

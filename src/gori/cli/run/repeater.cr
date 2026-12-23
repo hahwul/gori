@@ -1421,7 +1421,7 @@ module Gori
       # Fires several saved sessions as one synchronized group: N distinct requests on the wire
       # in one narrow window (h1 last-byte-sync over N connections, h2 single-packet over one),
       # the primitive for a multi-endpoint TOCTOU. This is the FIRST multi-request path on the
-      # headless surface — `send` is one session, `send-group` is TUI-only.
+      # headless surface — `send` is one session, and one connection for several is TUI-only.
       #
       # Same origin, one transport: every session must resolve to one `scheme://host:port` and
       # share the h1/h2 setting (a mixed group is refused), because the h2 single-packet attack

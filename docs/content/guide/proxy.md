@@ -394,7 +394,7 @@ source: they show `—` and match neither direction.
 **Repeater sends are recorded by default**, and Settings → General → *Record Repeater sends*
 turns that off. It governs the TUI only. `gori run repeater send` still needs
 `--record-history` (off by default) and MCP `send_request` still takes `record_history` (on by
-default). WebSocket sends, send-groups, races and
+default). WebSocket sends, marked sub-tabs sent on one connection or at once, and
 timing runs are not recorded, and the status line says so once.
 
 ## Filtering History

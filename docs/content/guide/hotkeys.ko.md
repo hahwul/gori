@@ -77,8 +77,8 @@ Help와 Key Bindings 편집기에서는 세 표기 모두 검색할 수 있습�
 History에서 `?`를 누르고 `/`로 검색을 연 뒤 `d`를 입력하면 삭제 단축키를 확인할 수 있습니다.
 
 단어로 검색하면 gori의 모든 동작을 제목과 다른 이름으로도 찾습니다. 도움말에 없는
-동작은 결과 끝의 **ACTIONS** 아래에 키와 탭 이름이 함께 나옵니다. 예를 들어 `race`는
-**Race marked sub-tabs (Repeater)**를, `macro`는 **Session slot**을 찾습니다.
+동작은 결과 끝의 **ACTIONS** 아래에 키와 탭 이름이 함께 나옵니다. 예를 들어 `sourcemap`은
+**Unpack source map (History)**를, `macro`는 **Session slot**을 찾습니다.
 
 Help에서 `End`를 검색하면 영역별 동작을 확인할 수 있습니다. History 목록에서
 `Home`과 `End`는 현재 정렬 순서의 첫 항목과 마지막 항목으로 이동합니다.

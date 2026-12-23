@@ -12,7 +12,7 @@ module Gori
       #
       # A smuggling vulnerability exists when a front-end and a back-end DISAGREE on where one
       # request's body ends — because they read the Content-Length / Transfer-Encoding framing
-      # differently. gori can already *send* deliberate CL/TE conflicts (Repeater "send group",
+      # differently. gori can already *send* deliberate CL/TE conflicts (Repeater "One connection",
       # the codec's own rejection paths); this rule is the AUTOMATED detector that was the ironic
       # gap for a framing-centric tool. It is a pure `Active::Rule`: it crafts its OWN synthetic
       # `POST /` bytes (the captured method/body are irrelevant — only host/port/scheme and the

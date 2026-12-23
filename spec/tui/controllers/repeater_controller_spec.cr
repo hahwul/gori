@@ -289,10 +289,10 @@ describe "RepeaterController ⌃Home/⌃End on the response (#1425)" do
   end
 end
 
-describe "RepeaterController race / timing members" do
-  # The plan takes the ANCHOR tab's provenance (`evidence:` + literal set), so a captured tab
-  # marked beside a hand-written draft was sent under the other's rules — its capture
-  # `$BIND`-expanded, or the draft's tokens sent literally. A mixed group is refused instead.
+describe "RepeaterController marked sub-tabs as one group" do
+  # The plan takes ONE tab's provenance (`evidence:` + literal set), so a captured tab marked
+  # beside a hand-written draft was sent under the other's rules — its capture `$BIND`-expanded,
+  # or the draft's tokens sent literally. A mixed group is refused instead.
   it "refuses a group that mixes a captured tab with a draft" do
     with_repeater_controller do |_, host|
       req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice
@@ -302,16 +302,16 @@ describe "RepeaterController race / timing members" do
       ctl.toggle_subtab_mark(0)
       ctl.toggle_subtab_mark(1)
 
-      ctl.prepare_timing_pair.should be_nil
-      host.statuses.last.should contain("provenance")
-      ctl.repeater_send_race
-      host.statuses.last.should contain("provenance")
+      ctl.repeater_send
+      separately, *rest = host.send_cards.last.rows
+      separately.blocker.should be_nil
+      rest.each(&.blocker.should(eq("the sub-tabs differ in source (captured or typed)")))
     end
   end
 
   # Two captures carry different `$words` of their own (GraphQL variables); both are captured,
-  # so they race, sent under the union of their literal sets.
-  it "pairs two captured tabs whose own $tokens differ" do
+  # so they go together, sent under the union of their literal sets.
+  it "groups two captured tabs whose own $tokens differ" do
     with_env_syntax(Gori::Env::Syntax::Bare) do
       with_repeater_controller do |_, host|
         a = %({"query":"mutation($id: ID!){a(id:$id)}"})
@@ -324,40 +324,32 @@ describe "RepeaterController race / timing members" do
         ctl.toggle_subtab_mark(0)
         ctl.toggle_subtab_mark(1)
 
-        pair = ctl.prepare_timing_pair.should_not be_nil
-        pair[1].requests.map { |r| String.new(r) }.join.should contain("$id")
+        ctl.repeater_send
+        host.send_cards.last.rows.each(&.blocker.should(be_nil))
       end
     end
   end
-end
 
-# A timing label is drawn through regexes that raise on invalid UTF-8, and it is cut from raw
-# request bytes: a 0xff in the request line (kept as-is, P7) or a cut through a multi-byte
-# character at byte 200 made the TIMING ANALYSIS prompt raise on every frame.
-describe "RepeaterController#prepare_timing_pair labels" do
-  it "scrubs a request line that is not valid UTF-8" do
-    root = File.tempname("gori-repeater-ctl-timing")
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("timing")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(REPEATER_CTL_CA), Gori::Verbs.registry, project)
-    begin
+  # The timing prompt draws the request lines through regexes that raise on invalid UTF-8, and
+  # they are cut from raw request bytes: a 0xff kept as-is (P7) made it raise on every frame.
+  it "scrubs a request line that is not valid UTF-8 for the timing prompt" do
+    with_repeater_controller do |_, host|
       2.times do |i|
         io = IO::Memory.new
         io << "GET /?q=" << i
         io.write_byte(0xff_u8)
         io << " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        session.store.insert_repeater("http://127.0.0.1/", io.to_slice, false, true, nil, i)
+        host.session.store.insert_repeater("http://127.0.0.1/", io.to_slice, false, true, nil, i)
       end
-      controller = RepeaterController.new(FakeHost.new(session))
-      controller.toggle_subtab_mark(0)
-      controller.toggle_subtab_mark(1)
-      _, _, labels = controller.prepare_timing_pair.not_nil!
-      labels.size.should eq(2)
-      labels.each(&.valid_encoding?.should(be_true))
-    ensure
-      session.try(&.close)
-      FileUtils.rm_rf(root)
+      ctl = RepeaterController.new(host)
+      ctl.toggle_subtab_mark(0)
+      ctl.toggle_subtab_mark(1)
+      host.send_mode = RepeaterSendCard::Mode::Timing
+      ctl.repeater_send
+      subject = host.timing_subjects.last
+      subject.valid_encoding?.should be_true
+      subject.should contain("GET /?q=0")
+      subject.should contain("GET /?q=1")
     end
   end
 end

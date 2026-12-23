@@ -85,12 +85,11 @@ describe "HTTP/3 in the Repeater view" do
     view.chrome_hit(rect, row.index(" HTTP/3 ").not_nil! + 1, rect.y).should eq(:transport)
   end
 
-  it "keeps the send group and the version downgrade off an HTTP/3 tab, as on HTTP/2" do
+  it "keeps the version downgrade off an HTTP/3 tab, as on HTTP/2" do
     view = RepeaterView.new
     view.load_blank
     view.toggle_http3
-    view.group_sendable?.should be_false
-    view.downgrade_h2_request_lines(group: false).should be_false
+    view.downgrade_h2_request_line.should be_false
     first_line(view.request_text).should end_with("HTTP/3")
   end
 

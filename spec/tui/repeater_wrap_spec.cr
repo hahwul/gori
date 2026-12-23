@@ -265,31 +265,6 @@ describe "Gori::Tui::RepeaterView soft wrap" do
   end
 
   # The gutter is sized from a per-mode line count, and those counts are NOT all the same:
-  # `resp_line_count` (what the old click path measured with) has no group-transcript
-  # branch and falls through to the plain response view's total. A click that re-derived
-  # its own content width from that would key the wrap memo at a width the rows were never
-  # laid out at — flushing and rebuilding it every click, against a stale anchor. Hit
-  # testing reads back the geometry render published instead; this pins that in the one
-  # mode where the two counts genuinely disagree.
-  it "hit-tests a group transcript at the width RENDER used, not a re-derived one" do
-    view = Gori::Tui::RepeaterView.new
-    view.load_blank
-    view.focus_pane(:response)
-    hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
-    res = Gori::Repeater::Result.new(hdr.to_slice, ("W" * 200).to_slice, nil, 1000_i64)
-    view.apply_group([{"req 1", res}])
-    rect = Rect.new(0, 0, 80, 20)
-    b = MemoryBackend.new(80, 20)
-    view.render(Screen.new(b), rect)
-    body = resp_body_rect(rect)
-    row = (0...20).find { |y| b.row(y).includes?("WWWW") }.not_nil!
-    before = resp_lines(view).size
-    view.resp_click_to_cursor(rect, body.x + 6, row + 1) # a continuation row of the W line
-    resp_lines(view).size.should eq(before)              # sanity: same transcript
-    # The caret must be on the W row, one wrapped row in — not on some other transcript row.
-    resp_lines(view)[view.resp_cursor.cy].should start_with("WWWW")
-    view.resp_cursor.cx.should be > 0
-  end
 end
 
 # A response whose STATUS LINE is long enough to wrap — the shape that makes line 0 span

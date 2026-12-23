@@ -4,7 +4,7 @@ require "../repeater/timing"
 
 module Gori::Tui
   # The read-only verdict card for a differential timing run (#1246), opened when the
-  # `repeater.timing-analysis` fiber finishes. Displays the verdict, the order bias + p-value,
+  # Repeater's Timing send finishes. Displays the verdict, the order bias + p-value,
   # each variant's quartiles, and a shared-scale distribution sparkline per variant — modeled on
   # `SequencerView`'s analysis pane (a colored banner + `Spark` microcharts, no new chart code).
   # A display-only overlay like NoteDetail/Evidence: esc closes, `y` copies the text report.

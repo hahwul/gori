@@ -44,23 +44,24 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     repeater_toggle_ws_session : Nil,
     repeater_toggle_ws_heartbeat : Nil,
     repeater_ws_send_binary : Nil,
-    repeater_send_group : Nil,
-    repeater_send_race : Nil,
     to: repeater_controller
 
-  # Differential timing analysis over EXACTLY two marked sub-tabs (#1246): validate the pair,
-  # prompt for how many A/B pairs to send, then run it off the UI fiber and open a verdict card.
-  def repeater_timing_analysis : Nil
-    prepared = repeater_controller.prepare_timing_pair
-    return unless prepared
-    view, plan, labels = prepared
+  # `Host#open_repeater_send`: the action runs from `on_close`, once the card is gone, because
+  # the timing mode opens a prompt of its own.
+  def open_repeater_send(card : RepeaterSendCard, &action : RepeaterSendCard::Mode -> Nil) : Nil
+    picked = nil.as(RepeaterSendCard::Mode?)
+    card.on_commit = -> { picked = card.mode; true }
+    card.on_close = -> { picked.try { |mode| action.call(mode) }; nil }
+    open_overlay(card)
+  end
+
+  # `Host#prompt_timing_pairs`: how many A/B pairs a timing run sends (#1246).
+  def prompt_timing_pairs(subject : String, &action : Int32 -> Nil) : Nil
     default_n = Gori::Repeater::Timing::Stats::DEFAULT_ITERATIONS
     max_n = Gori::Repeater::Timing::Stats::MAX_ITERATIONS
-    subject = "#{labels[0]? || "A"}  vs  #{labels[1]? || "B"} → #{plan.host}:#{plan.port}"
     np = NamePromptOverlay.new("TIMING ANALYSIS", subject, default_n.to_s, action: "run", noun: "pairs")
     np.on_commit = -> {
-      n = (np.name.to_i? || default_n).clamp(1, max_n)
-      repeater_controller.launch_timing(view, plan, labels, n, interleaved: false)
+      action.call((np.name.to_i? || default_n).clamp(1, max_n))
       true
     }
     open_overlay(np)

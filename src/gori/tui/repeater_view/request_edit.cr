@@ -37,7 +37,7 @@ class Gori::Tui::RepeaterView
   # dirties the right buffer — the envelope (persist/sync) or the decoded payload
   # (→ re-encode on send). Pure navigation dirties neither.
   # Undo reflects too: the reflection folds into the edit's own undo step (see
-  # `reflect_chunk_content_length`), so re-deriving Content-Length on the state ⌃Z restored
+  # `reflect_content_length_in_editor`), so re-deriving Content-Length on the state ⌃Z restored
   # pushes nothing and cannot re-apply the change being undone.
   private def mark_req_edit : Nil
     if req_split? && @req_pane == :decoded
