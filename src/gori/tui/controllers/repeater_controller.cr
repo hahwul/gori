@@ -2132,9 +2132,9 @@ module Gori::Tui
     # that after a restart, because the row's `flow_id` is what carries it.
     def repeater_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
                               name : String? = nil, tls_preset : String? = nil, http3 : Bool = false,
-                              flow_id : Int64? = nil) : Nil
+                              flow_id : Int64? = nil, auto_cl : Bool = true) : Nil
       view = new_view
-      view.restore(target, request_text, http2, true, sni: sni || "", tls_preset: tls_preset,
+      view.restore(target, request_text, http2, auto_cl, sni: sni || "", tls_preset: tls_preset,
         evidence: !flow_id.nil?, http3: http3)
       # Its baseline is the capture's answer. Not `seed_repeater_original`: that also reads the
       # capture for which `§` and `$NAME` are the operator's, and none of these are.

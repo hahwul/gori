@@ -37,7 +37,7 @@ gori에는 수동 테스트와 나란히 돌아가는 자동 분석 기능이 �
 
 일부 액티브 룰은 나머지와 다르게 동작하며, Rules 서브탭의 해당 행에 표시됩니다.
 
-- **HTTP 요청 스머글링**(CL.TE / TE.CL / TE.TE, 0.CL-by-Expect, CL.0, H2.CL / H2.TE 다운그레이드 디싱크)은 기본값이 **비활성**입니다. POST 본문과 함께 불완전한 프레이밍 프로브(또는 완전한 `Expect: 100-continue` POST)를 보내고 프런트엔드/백엔드 디싱크를 응답 지연(hang)으로 표시하는데, 여기 있는 어떤 룰보다 대상에 부담이 큽니다. 행에는 `opt-in` 배지가 붙습니다. `gori run probe rules enable request_smuggling`으로 켜고, 차분 확인은 `--aggressive --unsafe` 단계로 읽으세요. 프로브가 모두 POST이므로, 활성화해도 unsafe 메서드(팝업의 옵트인, `--unsafe`, AGGRESSIVE) 없이는 프로브를 만들지 않습니다.
+- **HTTP 요청 스머글링**(CL.TE / TE.CL / TE.TE, 0.CL-by-Expect, CL.0, H2.CL / H2.TE 다운그레이드 디싱크)은 기본값이 **비활성**입니다. POST 본문과 함께 불완전한 프레이밍 프로브(또는 완전한 `Expect: 100-continue` POST)를 보내고 프런트엔드/백엔드 디싱크를 응답 지연(hang)으로 표시하는데, 여기 있는 어떤 룰보다 대상에 부담이 큽니다. 행에는 `opt-in` 배지가 붙습니다. `gori run probe rules enable request_smuggling`으로 켜고, 차분 확인은 `--aggressive --unsafe` 단계로 읽으세요. 프로브가 모두 POST이므로, 활성화해도 unsafe 메서드(팝업의 옵트인, `--unsafe`, AGGRESSIVE) 없이는 프로브를 만들지 않습니다. 발견이 다른 사용자에게까지 미치는지는 [확인 검사](#request-smuggling)로 알아보세요.
 - **시간 기반 블라인드 SQL 인젝션**(`sqli_time_based`)도 확인 단계마다 몇 초씩 기다리므로 기본값이 **비활성**입니다. Rules 서브탭이나 `gori run probe rules enable sqli_time_based`로 켜세요. 깨끗한 baseline 두 번에 이어 2초와 4초 지연을 주입하고(기본은 MySQL `SLEEP`, AGGRESSIVE에서는 `pg_sleep`과 `WAITFOR DELAY`도), 응답 시간이 요청한 지연에 비례해 늘어날 때만 보고하므로 그저 느린 엔드포인트에는 걸리지 않습니다. 통한 지연은 보고하기 전에 한 번 더 보내 확인합니다. 두 baseline부터 신호만큼 벌어지는 엔드포인트는 건너뜁니다.
 - **시간 기반 블라인드 OS 커맨드 인젝션**(`cmd_injection_time_based`)도 같은 이유로 기본값이 **비활성**이며 같은 시간 판정을 씁니다. 따옴표 없는 인자, 큰따옴표 인자, 작은따옴표 인자 어디서든 한 번만 실행되는 셸 `sleep`을 파라미터 최대 두 개에 덧붙이고, 같은 2초·4초 지연으로 확인합니다.
 - **대역 외 룰**(블라인드 SSRF, 블라인드 OS 커맨드 인젝션, XML 외부 엔티티, 원격 파일 포함, Log4Shell JNDI lookup)은 기본값이 **활성이지만 작동하지 않는** 상태입니다. 프로젝트에 등록된 OAST 리스너가 있어야 페이로드를 만들어 보냅니다. 그전까지는 행에 `needs OAST` 배지가 붙고 그 요청 비용이 추정치에서 빠집니다.
@@ -70,6 +70,24 @@ gori run probe --category cors       # a single category
 gori run probe -q 'host:example.com' # filter History with QL (Repeater still scanned)
 gori run probe --persist             # also write the findings into the triage list
 ```
+
+### 요청 스머글링: 누가 피해를 입는가 {#request-smuggling}
+
+스머글링 발견은 두 서버가 요청이 끝나는 위치를 다르게 읽는다는 뜻입니다. 다른 사람이 피해를 입는지는 두 서버가 모든 클라이언트의 요청을 한 연결로 주고받는지에 달려 있습니다. **Confirm smuggling…**이 이것을 확인합니다. Probe 탭에서 발견을 선택하고 스페이스 메뉴에서 고르거나, `gori run probe confirm <id>`(MCP `probe_confirm`)를 실행하세요.
+
+정상 요청 안에 없는 페이지를 요청하는 요청을 숨겨 보내고, 그 페이지의 `404`를 뒤에 온 어느 요청이 받는지 봅니다. 공격 전과 맞은 뒤에 숨긴 요청 없이 같은 요청을 보내 비교하므로, 응답이 저절로 바뀌는 사이트를 결함으로 보지 않습니다. 응답에 숨긴 페이지의 이름이 나오면 바로 확정합니다.
+
+| 판정 | 뜻 | 발견의 심각도 |
+| --- | --- | --- |
+| `CONFIRMED` | 다른 연결의 요청이 그 응답을 받았습니다. 다른 사용자가 피해를 입을 수 있습니다 | Critical |
+| `YOUR CONNECTION ONLY` | 보낸 사람의 연결에만 영향이 있습니다 | Medium |
+| `PIPELINING` | 서버가 그 바이트를 내가 보낸 두 번째 요청으로 읽었습니다. 결함이 아닙니다 | Info |
+| `NOT REPRODUCED` | 잘못된 응답을 받은 요청이 없습니다. 안전하다는 증거는 아닙니다 | 그대로 |
+| `INCONCLUSIVE` | 사이트의 응답이 일정하지 않아 비교할 수 없거나, gori가 전송을 거부했습니다(요청 예산, 샌드박스, 제외 규칙). 이유가 결과에 나옵니다 | 그대로 |
+
+결함이 실제로 있으면 방문자가 검사용 `404`를 대신 받을 수 있으므로, 보내기 전에 매번 묻습니다. 요청은 최대 48개이고 두 번째로 맞으면 멈춥니다. 카드에 비교 결과가 나옵니다. `Enter`는 판정을 발견에 저장하면서 공격 요청과 잘못 전달된 응답을 증거로 남기고, `r`은 두 요청을 Repeater에서 엽니다. CLI와 MCP는 `--no-save`나 `save:false`를 주지 않으면 판정을 저장합니다. 저장한 판정은 같은 오리진을 다시 스캔해도 바뀌지 않습니다.
+
+CL.TE, TE.CL, TE.TE, CL.0, H2.CL, H2.TE를 확인합니다. `Expect` 프로브가 찾은 0.CL 발견은 확인할 수 없습니다. CLI와 MCP는 `--path`와 `path`로 `/`가 아닌 경로를 검사할 수 있습니다. 특정 경로만 취약한 서버로 갈 때 쓰세요.
 
 ### 웹 캐시 디셉션 {#web-cache-deception}
 

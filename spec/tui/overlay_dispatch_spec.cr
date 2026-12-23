@@ -35,7 +35,7 @@ private EXPECTED_OVERLAY_SYMS = {
   :oast_provider_pick, :oast_session,
   :probe_rule, :rewriter_rule, :colormarker_rule, :colormarker_color, :extract_rule, :rewriter_stub, :rewriter_respond, :authorize_identities, :authorize_identity, :authorize_object_ids, :ca_import, :import, :wordlist, :saml_attacks, :repeater_send, :encode_selection, :curl_paste, :export, :scope_rule, :sequence_config,
   :mine_config, :name_prompt, :tag_prompt, :columns, :column, :library_pick, :cvss_calculator, :copy_as, :send_to,
-  :evidence, :retest, :retest_assert, :timing_report, :agent_question, :keyset_playground, :ws_inject,
+  :evidence, :retest, :retest_assert, :timing_report, :smuggling_report, :agent_question, :keyset_playground, :ws_inject,
 }
 
 # The migration ledger — THE one line a Phase 1 batch edits in this file. Each batch
@@ -72,6 +72,8 @@ private MIGRATED_KINDS = [
   OverlayKind::SamlAttacks,
   # How the Repeater's marked sub-tabs go out, born on the seam.
   OverlayKind::RepeaterSend,
+  # The smuggling check's result card, born on the seam.
+  OverlayKind::SmugglingReport,
   # The Encode selection picker, born on the seam.
   OverlayKind::EncodeSelection,
   # CurlPaste (#1244) — the curl paste box, born on the seam (Repeater → Paste cURL,

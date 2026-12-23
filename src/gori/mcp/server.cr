@@ -951,6 +951,7 @@ module Gori
         "authorize_start"       => "authorize_* (replay captured requests under several identities to find broken access control)",
         "cache_deception_check" => "cache_deception_check (prime a flow as authenticated, re-request anonymous, and report a cached private response)",
         "cache_poisoning_check" => "cache_poisoning_check (send a named unkeyed header or param with a canary under a cache buster and report a poisoned cache entry)",
+        "probe_confirm"         => "probe_confirm (test whether a request smuggling finding reaches other users)",
       }
 
       # The action paragraph, naming only what is reachable. Each clause carries its own
@@ -961,7 +962,7 @@ module Gori
         clauses << "create/delete_rule + set_rule_enabled" if advertised("create_rule", "delete_rule", "set_rule_enabled")
         return "" if clauses.empty?
         gated = advertised("send_request", "send_websocket", "fuzz_start", "mine_start", "authorize_start", "cache_deception_check",
-          "cache_poisoning_check")
+          "cache_poisoning_check", "probe_confirm")
         " Action tools are enabled: #{clauses.join(", ")} make real outbound requests or " \
         "mutate issues/rules." + (gated ? " Active requests are gated by the project scope: a target outside — or without — a " \
                                           "configured scope is refused (SCOPE_BLOCKED)#{@tools.waiver_spelling.try { |w| " unless you pass #{w}" }}." : "")
@@ -974,14 +975,10 @@ module Gori
       # were lifted". A tool the FILTER removed is not coming back either way, so it is not
       # promised.
       private def read_only_note : String
-        disabled = [] of String
-        disabled << "send_request" if @tools.advertises?("send_request")
-        disabled << "send_websocket" if @tools.advertises?("send_websocket")
-        disabled << "fuzz_*" if @tools.advertises?("fuzz_start")
-        disabled << "mine_*" if @tools.advertises?("mine_start")
-        disabled << "authorize_*" if @tools.advertises?("authorize_start")
-        disabled << "cache_deception_check" if @tools.advertises?("cache_deception_check")
-        disabled << "cache_poisoning_check" if @tools.advertises?("cache_poisoning_check")
+        disabled = %w[send_request send_websocket fuzz_start mine_start authorize_start
+          cache_deception_check cache_poisoning_check probe_confirm].compact_map do |tool|
+          tool.sub("_start", "_*") if @tools.advertises?(tool)
+        end
         disabled << "create/update_issue" if restorable("create_issue", "update_issue")
         disabled << "create/delete_rule" if restorable("create_rule", "delete_rule")
         head = if disabled.empty?

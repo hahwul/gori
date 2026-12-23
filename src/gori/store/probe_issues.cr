@@ -10,6 +10,14 @@ module Gori
     # Cap on distinct evidence labels accumulated per issue group (see merge_evidence).
     PROBE_EVIDENCE_CAP = 12
 
+    # How the evidence of a finding settled by a confirm check opens (`settle_probe_issue`). It
+    # names the origin, because a finding covers a whole host and the check one port of it.
+    SETTLED_OPENING = "confirm check on "
+
+    def self.settled_evidence(url : String) : String
+      "#{SETTLED_OPENING}#{url.split('/', 4).first(3).join('/')}: "
+    end
+
     PROBE_COLS = "id, code, category, host, title, severity, status, hit_count, affected, " \
                  "sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id"
 
@@ -71,12 +79,25 @@ module Gori
     # Would a proof for this (code, host) be kept: no row yet, a row without one, or a more
     # severe observation (`upsert_probe_issue_in`'s rule). False for a suppressed pair. Asked
     # before the proving flow is written, so a rescan adds none.
-    def probe_proof_wanted?(code : String, host : String, severity : Severity) : Bool
+    def probe_proof_wanted?(code : String, host : String, severity : Severity, url : String) : Bool
       return false if @db.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?",
                         code, host, as: Int64)
-      row = @db.query_one?("SELECT severity, proof_flow_id FROM probe_issues WHERE code = ? AND host = ?",
-        code, host, as: {Int32, Int64?})
-      row.nil? || row[1].nil? || severity.value > row[0]
+      row = @db.query_one?("SELECT severity, proof_flow_id, evidence FROM probe_issues WHERE code = ? AND host = ?",
+        code, host, as: {Int32, Int64?, String?})
+      row.nil? || row[1].nil? || raises_severity?(severity, url, row[0], row[2])
+    end
+
+    # A finding the confirm check settled keeps its severity: the lead that comes in again is what
+    # that check measured, and it may have settled the finding lower.
+    private def raises_severity?(severity : Severity, url : String, stored : Int32, evidence : String?) : Bool
+      severity.value > stored && !evidence.try(&.starts_with?(Store.settled_evidence(url)))
+    end
+
+    # The first sample stays, except that a lead from another port which raises a settled finding
+    # brings its own: the check never looked there.
+    private def kept_evidence(stored : String?, incoming : String?, raises : Bool) : String?
+      return incoming if stored.nil?
+      raises && stored.starts_with?(SETTLED_OPENING) ? incoming || stored : stored
     end
 
     # One detection's group-merge, run INSIDE a writer closure. False when (code, host) is
@@ -91,20 +112,21 @@ module Gori
       if existing
         id, aff_json, sev, prev_evidence, prev_title, prev_proof = existing
         new_aff = merged_affected(d.code, d.host, aff_json, d.url)
-        new_sev = sev > d.severity.value ? sev : d.severity.value
+        raises = raises_severity?(d.severity, d.url, sev, prev_evidence)
+        new_sev = raises ? d.severity.value : sev
         # Keep the title in sync with the highest-severity observation: a code whose title
         # is severity-dependent (reflected_param: HTML ⇒ Medium "Reflected parameter" vs
         # non-HTML ⇒ Low "…(non-HTML context)") must not show an escalated badge next to the
         # lower-severity title. Adopt the incoming title only when it RAISES severity; for
         # fixed-title codes (the vast majority) this is a no-op.
-        new_title = d.severity.value > sev ? d.title : prev_title
+        new_title = raises ? d.title : prev_title
         # For the type-labeled infoleak codes, accumulate every distinct type seen
         # for this (code, host) group so a later flow's different secret/error type
         # isn't masked by the first-wins COALESCE. Other codes keep their first
         # representative sample.
-        new_evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(prev_evidence, d.evidence) : (prev_evidence || d.evidence)
+        new_evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(prev_evidence, d.evidence) : kept_evidence(prev_evidence, d.evidence, raises)
         # The proof follows the title: kept until a more severe observation brings its own.
-        new_proof = prev_proof.nil? || d.severity.value > sev ? d.proof_flow_id || prev_proof : prev_proof
+        new_proof = prev_proof.nil? || raises ? d.proof_flow_id || prev_proof : prev_proof
         if new_aff
           c.exec("UPDATE probe_issues SET hit_count = hit_count + 1, affected = ?, severity = ?, " \
                  "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
@@ -269,6 +291,20 @@ module Gori
     def update_probe_issue_status(id : Int64, status : Status) : Bool
       ok = exec_task_ok ->(c : DB::Connection) {
         c.exec("UPDATE probe_issues SET status = ?, last_seen = ? WHERE id = ?", status.value, now_us, id)
+        nil
+      }
+      bump_probe_generation
+      ok
+    end
+
+    # Write what the confirm check measured over one finding: its severity, up or down, its
+    # evidence and the flow that proves it. A finding dismissed or promoted meanwhile keeps its
+    # status.
+    def settle_probe_issue(id : Int64, severity : Severity, evidence : String, proof_flow_id : Int64?) : Bool
+      ok = exec_task_row ->(c : DB::Connection) {
+        c.exec("UPDATE probe_issues SET severity = ?, evidence = ?, last_seen = ?, " \
+               "proof_flow_id = COALESCE(?, proof_flow_id) WHERE id = ?",
+          severity.value, evidence, now_us, proof_flow_id, id)
         nil
       }
       bump_probe_generation

@@ -2,6 +2,7 @@ require "json"
 require "../../ql"
 require "../../scope"
 require "../../probe"
+require "../../smuggling_confirm"
 require "../../plural"
 
 module Gori
@@ -250,6 +251,57 @@ module Gori
         in Probe::Triage::Outcome::Promoted
           Result.new({"id" => issue.id, "promoted" => true, "issue_id" => res.issue_id}.to_json)
         end
+      end
+
+      # probe_confirm — whom a request smuggling finding reaches (`SmugglingConfirm`), the twin of
+      # the TUI's Confirm smuggling… card and `gori run probe confirm`.
+      @[Tool("probe_confirm", gated: true, agent_action: true, requires: ["probe_issues"], permission: "send", feature: "probe")]
+      private def probe_confirm(h) : Result
+        id = required_id(h, "id")
+        issue = store.get_probe_issue(id)
+        return not_found("no probe issue with id #{id}") unless issue
+        target = SmugglingConfirm.target_for(store, issue, str(h, "path") || "/")
+        return err("finding #{id} cannot be checked: #{target}", "INVALID_ARGUMENT", field: "id") if target.is_a?(String)
+        unless bool_arg(h, "confirm", false)
+          return err("not sent: this checks #{target.technique.label} on #{Serialize.text(target.url)}. " \
+                     "#{SmugglingConfirm.consent.join(' ')} Pass confirm:true to send it.",
+            "CONFIRM_REQUIRED", field: "confirm")
+        end
+        save = bool_arg(h, "save", true)
+        ob = outbound(bool_arg(h, "allow_unscoped", false))
+        begin
+          sc = ob.check_request(target.scheme, target.host, target.path, target.port)
+          return scope_blocked(sc) if sc.blocked?
+          report = run_smuggling_confirm(h, target, ob)
+        ensure
+          ob.close
+        end
+        return err("the check was stopped; nothing was saved", "INTERNAL") unless report
+        if (why = report.blocked_reason) && report.sent == 0 && Outbound.budget_refusal?(why)
+          return budget_refused(why)
+        end
+        flows = save_smuggling(issue, report) if save
+        Log.info { "probe_confirm id=#{id} verdict=#{report.verdict.token} sent=#{report.sent}" }
+        Result.new(JSON.build { |j| SmugglingConfirm.report_json(j, id, report, flows) })
+      end
+
+      # Not a retryable error when it could not be saved: a second run would take the same risk to
+      # other users again.
+      private def save_smuggling(issue : Store::ProbeIssue, report : SmugglingConfirm::Report) : Array(Int64)?
+        return nil unless report.verdict.severity
+        flows = SmugglingConfirm.save(store, issue, report)
+        report.note = "The finding was NOT updated: it was deleted meanwhile, or the project is busy. " \
+                      "Do not run the check again just to save it." unless flows
+        flows
+      end
+
+      private def run_smuggling_confirm(h, target : SmugglingConfirm::Target, ob : Outbound) : SmugglingConfirm::Report?
+        fresh, held = SmugglingConfirm.senders(target, ob, bool_arg(h, "verify", true) && @verify_upstream,
+          HostOverrides.load(store), fuzz_timeout(h) || SmugglingConfirm::TIMEOUT)
+        SmugglingConfirm.check(target, fresh, held, -> { cancelled? })
+      ensure
+        fresh.try(&.close)
+        held.try(&.close)
       end
 
       # probe_delete — hard-delete one finding, or clear them all.
@@ -758,6 +810,22 @@ module Gori
           "and URLs. Marks the finding Confirmed; a repeat call returns {promoted: false} " \
           "rather than a duplicate." do |s|
           s.field "id", intprop("probe finding id"), required: true
+        end
+
+        tool j, "probe_confirm",
+          "Test whether a REQUEST SMUGGLING finding (CL.TE, TE.CL, TE.TE, CL.0, H2.CL, H2.TE) " \
+          "reaches other users: hides a GET for a missing path in a request and watches who gets " \
+          "its answer, against a harmless control. `verdict`: confirmed (another connection got " \
+          "it), connection_only, pipelining (not a flaw), not_reproduced (NOT proof of safety) or " \
+          "inconclusive (see `note`). The first three set the finding's severity and proof flows. " \
+          "ACTIVE, up to #{SmugglingConfirm::MAX_REQUESTS} requests; a real flaw can hand one other user a 404." do |s|
+          s.field "id", intprop("probe finding id"), required: true
+          s.field "confirm", boolprop("required: true once the operator accepts that risk")
+          s.field "path", strprop("path to attack and watch (default /), when / answers like a missing page")
+          s.field "save", boolprop("write the result to the finding (default true)")
+          s.field "verify", boolprop("verify upstream TLS certificates (default true)")
+          s.field "timeout_ms", intprop("per-request connect + idle timeout in ms (default #{SmugglingConfirm::TIMEOUT.total_milliseconds.to_i})")
+          s.field "allow_unscoped", boolprop("send outside the configured scope, or when none is configured (else refused)")
         end
 
         tool j, "probe_delete",

@@ -139,6 +139,53 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     open_probe_active_overlay(detail)
   end
 
+  # Whom a request smuggling finding reaches: a card that asks first, then the check.
+  def probe_confirm_smuggling : Nil
+    return unless i = probe_target_now
+    smuggling_checks.ask(i)
+  end
+
+  def probe_smuggling_finding? : Bool
+    issue = probe_controller.view.target_issue
+    !issue.nil? && !probe_controller.view.group_selected? && !SmugglingConfirm::Technique.for_code?(issue.code).nil?
+  end
+
+  private def open_smuggling_report(done : SmugglingChecks::Finished) : Nil
+    @toast = nil # "confirming…" would sit over the hints of the card
+    card = SmugglingReportOverlay.new(done.report)
+    card.on_commit = -> { card.action.try(&.save?) ? save_smuggling(done) : true }
+    card.on_close = -> { open_smuggling_pair(done.report) if card.action.try(&.repeater?) }
+    open_overlay(card)
+  end
+
+  # False keeps the card up, so a busy project does not cost the result.
+  private def save_smuggling(done : SmugglingChecks::Finished) : Bool
+    issue = @session.store.get_probe_issue(done.issue_id)
+    unless issue
+      @toast = "finding no longer exists"
+      return true
+    end
+    unless SmugglingConfirm.save(@session.store, issue, done.report)
+      @toast = "NOT saved (project busy), try again"
+      return false
+    end
+    probe_controller.view.reload(@session.store)
+    @toast = "finding saved as #{done.report.verdict.severity.try(&.label)}, with the two flows that prove it"
+    true
+  end
+
+  private def open_smuggling_pair(report : SmugglingConfirm::Report) : Nil
+    target = report.target
+    {"attack" => report.attack, "next request" => report.follow_up}.each do |name, sent|
+      next unless sent
+      # The attack's Content-Length is wrong on purpose.
+      repeater_controller.repeater_from_request("#{target.scheme}://#{target.authority}", String.new(sent.request),
+        target.transport[0], nil, name: name, http3: target.transport[1], auto_cl: false)
+    end
+    repeater_controller.jump_subtab(repeater_controller.subtab_index - 1) # the attack is the one to read
+    @toast = "opened the attack and the request that got its answer"
+  end
+
   # Repeater → the current session's last HTTP send (request as edited + its response).
   def probe_active_from_repeater : Nil
     if why = repeater_controller.current_view.try(&.field_list_refusal)

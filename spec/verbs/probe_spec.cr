@@ -52,20 +52,21 @@ describe "Gori::Verbs.register_probe" do
     end
 
     it "routes each list action to its own intent" do
-      {"probe.open"              => :probe_open,
-       "probe.filter"            => :probe_query,
-       "probe.mode"              => :probe_set_mode,
-       "probe.dismiss-selected"  => :probe_dismiss,
-       "probe.toggle-closed"     => :probe_toggle_closed,
-       "probe.scope-toggle"      => :scope_toggle_lens,
-       "probe.dismiss-code"      => :probe_dismiss_code,
-       "probe.dismiss-host"      => :probe_dismiss_host,
-       "probe.open-evidence"     => :probe_open_flow,
-       "probe.repeater-evidence" => :probe_repeater_flow,
-       "probe.active-rescan"     => :probe_active_rescan,
-       "probe.promote-selected"  => :probe_promote,
-       "probe.delete-selected"   => :probe_delete,
-       "probe.clear"             => :probe_clear,
+      {"probe.open"                       => :probe_open,
+       "probe.filter"                     => :probe_query,
+       "probe.mode"                       => :probe_set_mode,
+       "probe.dismiss-selected"           => :probe_dismiss,
+       "probe.toggle-closed"              => :probe_toggle_closed,
+       "probe.scope-toggle"               => :scope_toggle_lens,
+       "probe.dismiss-code"               => :probe_dismiss_code,
+       "probe.dismiss-host"               => :probe_dismiss_host,
+       "probe.open-evidence"              => :probe_open_flow,
+       "probe.repeater-evidence"          => :probe_repeater_flow,
+       "probe.active-rescan"              => :probe_active_rescan,
+       "probe.confirm-smuggling-selected" => :probe_confirm_smuggling,
+       "probe.promote-selected"           => :probe_promote,
+       "probe.delete-selected"            => :probe_delete,
+       "probe.clear"                      => :probe_clear,
       }.each { |id, intent| verb_intents(r, id).should eq([intent]) }
     end
 
@@ -92,6 +93,18 @@ describe "Gori::Verbs.register_probe" do
       r["probe.active-rescan"].menu_key.should eq('A') # lowercase 'a' is toggle-closed
     end
 
+    it "offers Confirm smuggling… on a smuggling finding only, from the menu" do
+      %w[probe.confirm-smuggling-selected probe.confirm-smuggling].each do |id|
+        r[id].chords.should be_empty
+        r[id].menu_key.should eq('C')
+        ctx = FakeExecContext.new
+        ctx.probe_issue = true
+        r[id].available?(ctx).should be_false
+        ctx.probe_smuggling = true
+        r[id].available?(ctx).should be_true
+      end
+    end
+
     it "returns focus to the tab menu on escape" do
       ctx = FakeExecContext.new
       r["probe.leave"].call(ctx)
@@ -113,6 +126,7 @@ describe "Gori::Verbs.register_probe" do
         verb_intents(r, id).should eq([intent])
       end
       verb_intents(r, "probe.close").should eq([:probe_close])
+      verb_intents(r, "probe.confirm-smuggling").should eq([:probe_confirm_smuggling])
     end
 
     # ↵ over the AFFECTED URLS list. `s` reaches the group's ONE sample flow, so before this

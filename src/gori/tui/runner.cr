@@ -19,6 +19,8 @@ require "./controllers/intercept_controller"
 require "./controllers/notes_controller"
 require "./controllers/history_controller"
 require "./cache_checks"
+require "./smuggling_checks"
+require "./smuggling_report_overlay"
 require "./controllers/issues_controller"
 require "./controllers/evidence_controller"
 require "./controllers/probe_controller"
@@ -693,7 +695,7 @@ module Gori::Tui
               search_recompute # a ^F over a now-updated response keeps fresh hits
               dirty = true
             end
-            # A finished differential-timing run (#1246) opens its verdict card — but not over a
+            # A finished differential-timing run (#1246) or smuggling check opens its card — but not over a
             # modal the operator raised meanwhile (the palette and a History detail are overlays
             # `active_overlay` does not return, and the space menu, pickers and bottom prompts are
             # none), and not mid-typing: over a Repeater INSERT editor, Notes or a `/` bar the
@@ -701,10 +703,14 @@ module Gori::Tui
             # the seam is clear.
             if @overlay.none? && !@space_menu_open && !copy_as_shown? && !send_to_shown? &&
                !@goto_open && !@search_open && !@rename_open && !@tag_edit_open &&
-               !text_input_active? && !@paste_newline.pasting? &&
-               (rpt = repeater_controller.take_timing_report)
-              open_overlay(TimingReportOverlay.new(rpt[0], rpt[1]))
-              dirty = true
+               !text_input_active? && !@paste_newline.pasting?
+              if rpt = repeater_controller.take_timing_report
+                open_overlay(TimingReportOverlay.new(rpt[0], rpt[1]))
+                dirty = true
+              elsif done = @smuggling_checks.try(&.take_finished)
+                open_smuggling_report(done)
+                dirty = true
+              end
             end
             fed = false
             fed = true if fuzzer_controller.drain_events
@@ -1368,6 +1374,7 @@ module Gori::Tui
 
     # The cache checks' runner (#2276), built on first use.
     private getter(cache_checks : CacheChecks) { CacheChecks.new(self) }
+    private getter(smuggling_checks : SmugglingChecks) { SmugglingChecks.new(self) }
 
     private def drain_events : Bool
       drained = false
@@ -1381,6 +1388,7 @@ module Gori::Tui
       # list reload per tick inside the controller; drives a redraw when anything landed.
       drained = true if probe_controller.drain_events
       drained = true if @cache_checks.try(&.drain)
+      drained = true if @smuggling_checks.try(&.drain)
       # Coalesce a filtered-view reload to once per drain (on_event only flagged it). A
       # filtered / Scope-lens History can't update incrementally, so flush_filter re-runs
       # the FULL-table search; do it only while History is the ACTIVE tab. In the
@@ -3998,7 +4006,8 @@ module Gori::Tui
       @toast_at = Runner.toast_stamp(toast, @toast_seen, @toast_at, Time.instant)
       @toast_seen = toast
       return nil if @overlay.confirm?
-      notice = companion_in_bar_shown? ? @companion.frame.try(&.bubble) : nil
+      # The smuggling card opens with the news her notice repeats, so its keys take the slot.
+      notice = @companion.frame.try(&.bubble) if companion_in_bar_shown? && !@overlay.smuggling_report?
       return format_status_message(toast) unless notice
       return notice unless toast && (at = @toast_at)
       # A HELD reply keeps the slot against a newer toast, as it keeps her bubble against a
@@ -4162,6 +4171,7 @@ module Gori::Tui
       # rest: the fiber owns its sockets and checks the flag between steps.
       issues_controller.halt_retest
       @cache_checks.try(&.stop_all)
+      @smuggling_checks.try(&.stop_all)
     end
 
     private def quit_message : String
