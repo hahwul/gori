@@ -444,6 +444,9 @@ module Gori
         fjob.failed = p.failed
         fjob.limited = p.limited
         fjob.backed_off = p.backed_off
+        fjob.calibrated_out = p.calibrated_out
+        fjob.raw_echoes = p.raw_echoes
+        fjob.slowest = p.slowest
         fjob.blocked = p.blocked
         fjob.blocked_reason = p.blocked_reason
         fjob.grpc_stale = p.grpc_stale
@@ -528,6 +531,7 @@ module Gori
             j.field "candidates_remaining", (t = fjob.total) ? {0_i64, t - fjob.sent}.max : nil
             j.field "matched", fjob.matched
             emit_match_note(j, fjob)
+            emit_run_facts(j, fjob)
             j.field "errors", fjob.errors
             emit_limited_note(j, fjob)
             # A refused send never reached the network, but it does produce an errored
@@ -659,6 +663,7 @@ module Gori
             j.field "history_truncated", fjob.history_truncated?
             emit_fuzz_save_state(j, fjob)
             emit_match_note(j, fjob)
+            emit_run_facts(j, fjob)
             # A match with no way to its body. The default `record_history: "none"` records no
             # History flow and `save_results` keeps no run, so every row on this page lacks the
             # `flow_id` a follow-up `get_flow` would take — said here, where the missing field
@@ -696,6 +701,12 @@ module Gori
         j.field "rate_limited", fjob.limited
         j.field "rate_limit_waits", fjob.backed_off
         j.field "rate_limited_note", note
+      end
+
+      # What auto-calibration dropped and kept, and a row far slower than the rest: the page of
+      # rows shows neither.
+      private def emit_run_facts(j : JSON::Builder, fjob : FuzzJob) : Nil
+        Fuzz.emit_run_facts(j, fjob.calibrated_out, fjob.raw_echoes, fjob.slowest, ->(t : String) { Serialize.text(t) })
       end
 
       # With no predicate every response passes, so a reflection sweep reads as all hits. Not
@@ -1816,7 +1827,7 @@ module Gori
         s.field "timeout_ms", intprop("per-request connect + idle timeout, ms")
         s.field "retries", intprop("retries per request on a network error")
         s.field "follow_redirects", boolprop("follow 3xx (default false); without it, matchers read the redirect stub of an endpoint that always 302s")
-        s.field "auto_calibrate", boolprop("drop responses identical to the baseline, so only what a payload CHANGED is reported")
+        s.field "auto_calibrate", boolprop("drop responses identical to the baseline, so only what a payload CHANGED is reported (a payload's < or \" echoed unescaped in markup stays)")
         s.field "throttle_ms", intprop("fixed delay between requests, ms (for gap-based rate limits)")
         s.field "sni", strprop("TLS SNI override, independent of Host (vhost confusion / domain fronting)")
         s.field "tls_preset", strprop("ClientHello fingerprint for the run: #{Settings::TLS_PRESET_NAMES.join(" | ")}. Approximate, NOT byte-exact JA3; https only")

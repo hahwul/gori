@@ -2195,3 +2195,63 @@ describe "MCP fuzz params" do
     end
   end
 end
+
+# Echoes the decoded `q` into an HTML page, unescaped, and answers a `sleep` payload late.
+private def start_echo_origin : Int32
+  origin = TCPServer.new("127.0.0.1", 0)
+  port = origin.local_address.port
+  spawn do
+    while conn = origin.accept?
+      spawn_echo(conn)
+    end
+  end
+  port
+end
+
+private def spawn_echo(conn : TCPSocket) : Nil
+  spawn do
+    head = String.new(Gori::Proxy::Codec::Http1.read_head(conn) || Bytes.empty)
+    q = URI::Params.parse(head.split(' ')[1].partition('?')[2])["q"]? || ""
+    sleep 1.2.seconds if q.includes?("sleep")
+    body = "<p>No results for #{q}</p>"
+    conn << "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n" << body
+    conn.close
+  rescue IO::Error
+  end
+end
+
+describe "MCP fuzz — what the counts do not say" do
+  it "reports what auto-calibration dropped and kept, and the slowest row, on both reads" do
+    port = start_echo_origin
+    with_store do |store|
+      tools = tools_for(store)
+      args = {"template" => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "url" => "http://127.0.0.1:#{port}",
+              "allow_unscoped" => true, "auto_calibrate" => true,
+              "payloads" => [{"list" => ["a", "b", "c", "d", "sleep", "<svg onload=alert(1)>"]}]}
+      job_id = call_json(tools, "fuzz_start", args.to_json)["job_id"].as_s
+      st = wait_fuzz_done(tools, job_id)
+      st["matched"].as_i.should eq(1)
+      page = call_json(tools, "fuzz_results", {job_id: job_id}.to_json)
+      page["results"].as_a.map(&.["payloads"][0].as_s).should eq(["<svg onload=alert(1)>"])
+      [st, page].each do |doc|
+        {doc["calibrated_out"], doc["raw_echoes_kept"]}.should eq({5, 1})
+        doc["calibration_note"].as_s.should contain("kept 1 that echoes its payload unescaped")
+        doc["slowest"]["index"].as_i.should eq(4)
+        doc["slowest"]["payloads"].should eq(["sleep"])
+        doc["slowest"]["timed_out"].as_bool.should be_false
+        doc["slowest"]["duration_us"].as_i.should be > 1_000_000
+      end
+    end
+  end
+
+  it "adds none of it to a run where nothing happened" do
+    port = start_echo_origin
+    with_store do |store|
+      tools = tools_for(store)
+      args = {"template" => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "url" => "http://127.0.0.1:#{port}",
+              "allow_unscoped" => true, "payloads" => [{"list" => ["a", "b", "c", "d", "e", "f"]}]}
+      st = wait_fuzz_done(tools, call_json(tools, "fuzz_start", args.to_json)["job_id"].as_s)
+      ["calibrated_out", "raw_echoes_kept", "calibration_note", "slowest"].each { |k| st[k]?.should be_nil, k }
+    end
+  end
+end

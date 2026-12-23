@@ -1157,6 +1157,7 @@ module Gori::Fuzz
     @limit_streak : Int32 = 0
     # Rate-limited answers that were re-sent after a run-wide pause (`Config#limit_backoff?`).
     @backed_off : Int64 = 0_i64
+    @timing = Timing.new
 
     def initialize(@generator : Generator, @matcher : Matcher, backend : Backend, @config : Config,
                    @request_macro : Gori::RequestMacro::Lane? = nil)
@@ -1487,6 +1488,7 @@ module Gori::Fuzz
     private def record_result(result : Result) : Nil
       @sent += 1
       @matched += 1 if result.matched?
+      @timing.add(result)
       # A swallowed `¦chain` (the transform did not run, the payload went out raw) is an
       # error too — otherwise a sweep reports `0 errors` while sending the untransformed
       # payload. `||` not `+2`: one request is one error even if it both failed on the wire
@@ -1549,6 +1551,7 @@ module Gori::Fuzz
       # means `finalize_job` never runs, pinning the job at `:running` and blocking
       # `switch_project`/`delete_project` for the rest of the session.
       @backend.close rescue nil
+      @matcher.release_samples
       @events.send(DoneEvent.new(snapshot, @stopped, @stop_reason, @stop_index))
     ensure
       # ALWAYS close, on every exit path: closing is what turns the consumer's blocking
@@ -2117,7 +2120,7 @@ module Gori::Fuzz
         @backend.sent + @backend.extra_requests,
         @matcher.grpc_stale, @matcher.grpc_requests, @matcher.grpc_stale_reason,
         @backend.ws_notes, @backend.ws_note_reason, @request_macro.try(&.tally),
-        @failed, @matcher.limited, @backed_off)
+        @failed, @matcher.limited, @backed_off, @matcher.calibrated_out, @matcher.raw_echoes, @timing.outlier)
     end
   end
 end
