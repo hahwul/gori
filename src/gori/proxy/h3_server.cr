@@ -33,7 +33,8 @@ require "./upstream_quic"
     #
     # * a host under `network.tls_passthrough` or the project's bypass list (there is no
     #   blind relay for UDP; the TCP path has one);
-    # * a host the Sandbox refuses outright;
+    # * a host the Sandbox refuses outright, or one no rule names (`Scope#connect_verdict`): QUIC dials
+    #   the origin before any request, TCP judges the request first;
     # * gori's own reserved host (the CA page is served over TCP);
     # * an origin that just failed to answer QUIC (`@no_h3`).
     #
@@ -142,6 +143,10 @@ require "./upstream_quic"
         return "gori's own page is served over TCP" if Upstream.reserved_self_host?(host, @host_overrides)
         if ic = @interceptor
           return "out of scope under the sandbox" if ic.sandbox_blocks_connect?(host, port)
+          if ic.sandbox_host_undecided?(host, port)
+            return "no scope rule names this host, so each request is judged over TCP first; a host rule for it, " \
+                   "or a rule that starts with https://#{host}/, keeps HTTP/3"
+          end
           return "a bypass host, relayed blind over TCP" if ic.bypass_host?(host, port)
         end
         return "listed in network.tls_passthrough, relayed blind over TCP" if Settings.tls_passthrough?(host)
