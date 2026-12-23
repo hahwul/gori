@@ -22,6 +22,19 @@ private def card_detail(store) : String
   card(store).detail || ""
 end
 
+# A captured script whose last line names `map_url` as its source map: from https://acme.test, or
+# from this machine's `port`.
+private def js_flow(store, map_url : String, port : Int32? = nil) : Int64
+  scheme, host = port ? {"http", "127.0.0.1"} : {"https", "acme.test"}
+  id = store.insert_flow(Gori::Store::CapturedRequest.new(
+    created_at: 1_i64, scheme: scheme, host: host, port: port || 443, method: "GET", target: "/app.js",
+    http_version: "HTTP/1.1", head: "GET /app.js HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+  store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+    head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_slice,
+    body: "//# sourceMappingURL=#{map_url}\n".to_slice, content_type: "application/javascript"))
+  id
+end
+
 describe "MCP agent guards" do
   it "writes an OpenAPI export only to a visible .json/.yaml/.yml file" do
     with_store do |store|
@@ -119,17 +132,59 @@ describe "MCP agent guards" do
 
   it "names the URL unpack_sourcemap requests, not the flow it reads" do
     with_store do |store|
-      flow = store.insert_flow(Gori::Store::CapturedRequest.new(
-        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443, method: "GET", target: "/app.js",
-        http_version: "HTTP/1.1", head: "GET /app.js HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
-      store.update_response(Gori::Store::CapturedResponse.new(flow_id: flow, status: 200,
-        head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_slice,
-        body: "//# sourceMappingURL=http://intranet.test/admin?reboot=1\n".to_slice, content_type: "application/javascript"))
+      flow = js_flow(store, "/maps/app.map?reboot=1")
       guard_call(ask_guard_tools(store, "scope"), "unpack_sourcemap", {flow_id: flow, allow_unscoped: true}).error_code.should eq("APPROVAL_PENDING")
+      card_detail(store).should contain("GET https://acme.test/maps/app.map?reboot=1")
+      card(store).question.should eq("Allow unpack_sourcemap to acme.test:443?")
+
+      # The page picked this host. A waiver never reaches it, so there is nothing to ask until
+      # the scope has it, and then the answer is for that host and never opens the group.
+      flow = js_flow(store, "http://intranet.test/admin?reboot=1")
+      guard_call(ask_guard_tools(store, "scope"), "unpack_sourcemap", {flow_id: flow, allow_unscoped: true}).error_code.should eq("SCOPE_BLOCKED")
+      Gori::Scope.load(store).add("include", "host", "intranet.test").should be_true
+      guard_call(ask_guard_tools(store, "send"), "unpack_sourcemap", {flow_id: flow}).error_code.should eq("APPROVAL_PENDING")
       card_detail(store).should contain("GET http://intranet.test/admin?reboot=1")
-      # The waiver the card asks for does not reach that host.
       card_detail(store).should contain("on another origin: refused unless the scope includes it")
+      card(store).question.should eq("Allow unpack_sourcemap to intranet.test:80?")
+      card(store).choices.should_not contain(Gori::MCP::Tools::APPROVAL_ALWAYS)
     end
+  end
+
+  it "fetches a source map only from the host the answer named" do
+    map = {version: 3, sourcesContent: [%(fetch("/hidden"))]}.to_json
+    server = HTTP::Server.new(&.response.print(map))
+    port = server.bind_unused_port("127.0.0.1").port
+    spawn { server.listen }
+    allow_once = ->(store : Gori::Store) do
+      store.close_agent_question(card(store), Gori::AgentQuestion::OUTCOME_ANSWERED, Gori::MCP::Tools::APPROVAL_ONCE, "operator", "tui").should be > 0
+    end
+    with_store do |store|
+      {"scope", "send"}.each do |group|
+        tools = ask_guard_tools(store, group)
+        args = {flow_id: js_flow(store, "app.js.map", port), allow_unscoped: true}
+        held = guard_call(tools, "unpack_sourcemap", args)
+        held.error_code.should eq("APPROVAL_PENDING")
+        held.details.not_nil!["host"].as_s.should eq("127.0.0.1")
+        held.details.not_nil!["port"].as_i.should eq(port)
+        allow_once.call(store)
+        guard_call(tools, "unpack_sourcemap", args).text.should contain("/hidden")
+      end
+
+      Gori::Scope.load(store).add("include", "host", "127.0.0.1").should be_true
+      tools = ask_guard_tools(store, "send")
+      args = {flow_id: js_flow(store, "http://127.0.0.1:#{port}/app.js.map")}
+      guard_call(tools, "unpack_sourcemap", args).error_code.should eq("APPROVAL_PENDING")
+      allow_once.call(store)
+      guard_call(tools, "unpack_sourcemap", args).text.should contain("/hidden")
+      other = js_flow(store, "http://127.0.0.1:#{port + 1}/app.js.map")
+      guard_call(tools, "unpack_sourcemap", {flow_id: other}).error_code.should eq("APPROVAL_PENDING")
+
+      # An inline map sends nothing, so nothing is asked.
+      inline = js_flow(store, "data:application/json;base64,#{Base64.strict_encode(map)}")
+      guard_call(ask_guard_tools(store, "send"), "unpack_sourcemap", {flow_id: inline}).text.should contain("/hidden")
+    end
+  ensure
+    server.try(&.close)
   end
 
   it "names a run's wordlist files on its card" do

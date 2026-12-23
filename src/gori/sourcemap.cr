@@ -60,13 +60,14 @@ module Gori
     # `sources` — `sourcesContent` entries read; `sources_capped` / `refs_capped` — a bound cut
     # the work short; `stored` — the references were written to the store; `error` — a refusal,
     # a fetch failure, or a parse failure (`refs` is then empty); `elsewhere` — the map's host
-    # when it is not on the script's own origin, for a surface to name.
+    # when it is not on the script's own origin, for a surface to name; `pending` — the refusal
+    # waits only for the operator's approval of this host (`Outbound::Verdict#pending`).
     record Report, refs : Array(Store::JsRef), reference : String?, origin : Origin?,
       sources : Int32, sources_capped : Bool, refs_capped : Bool, stored : Bool, error : String?,
-      elsewhere : String? = nil do
+      elsewhere : String? = nil, pending : Outbound::Verdict? = nil do
       def self.empty(reference : String? = nil, origin : Origin? = nil, error : String? = nil,
-                     elsewhere : String? = nil) : Report
-        new([] of Store::JsRef, reference, origin, 0, false, false, false, error, elsewhere)
+                     elsewhere : String? = nil, pending : Outbound::Verdict? = nil) : Report
+        new([] of Store::JsRef, reference, origin, 0, false, false, false, error, elsewhere, pending)
       end
 
       def ok? : Bool
@@ -162,18 +163,23 @@ module Gori
       # The page wrote this URL and picked its host, so nothing in it expands, and the active
       # session slot's credentials go only to the origin the bundle came from.
       own = own_origin?(page, parts)
-      request = build_get(parts)
       unless own
         other_host = host_of(parts)
         outbound = elsewhere.call
-        if why = elsewhere_refusal(outbound, parts, request)
-          return Report.empty(clip(ref), origin: Origin::Fetched, error: why, elsewhere: other_host)
-        end
+      end
+      # Asked here as well as at the send, which answers in text: a surface that can put this
+      # host to its operator needs the verdict.
+      verdict = outbound.check_request(parts.scheme, host_of(parts), request_target(parts), parts.port)
+      if verdict.pending?
+        return Report.empty(clip(ref), error: outbound.refusal(verdict), elsewhere: other_host, pending: verdict)
+      end
+      if !own && (why = elsewhere_refusal(outbound, parts, verdict))
+        return Report.empty(clip(ref), origin: Origin::Fetched, error: why, elsewhere: other_host)
       end
       sender = Repeater::Sender.new(outbound, scheme: parts.scheme, host: host_of(parts),
         port: parts.port, verify: verify, overrides: overrides, timeout: timeout,
         evidence: true, slot_overlay: own)
-      result = sender.send(request)
+      result = sender.send(build_get(parts))
       if err = result.error
         return Report.empty(clip(ref), origin: Origin::Fetched, error: err, elsewhere: other_host)
       end
@@ -187,10 +193,9 @@ module Gori
     # Why a map on another origin is not fetched, or nil: the two layers a redirect hop passes
     # (`Repeater::Redirect.preflight_refusal`). Layer 2 is the sweep's, which holds an exclude rule
     # too, because the page chose the target and nobody typed it.
-    private def elsewhere_refusal(outbound : Gori::Outbound, parts : Discover::Url::Parts, request : Bytes) : String?
-      host, target = host_of(parts), Gori::Outbound.request_target(request)
-      verdict = outbound.check_request(parts.scheme, host, target, parts.port)
-      why = verdict.blocked? ? outbound.refusal(verdict) : outbound.sweep_block(parts.scheme, host, target, parts.port).try { |held| "#{host} is #{held}" }
+    private def elsewhere_refusal(outbound : Gori::Outbound, parts : Discover::Url::Parts, verdict : Outbound::Verdict) : String?
+      host = host_of(parts)
+      why = verdict.blocked? ? outbound.refusal(verdict) : outbound.sweep_block(parts.scheme, host, request_target(parts), parts.port).try { |held| "#{host} is #{held}" }
       "#{Repeater::Sender::SCOPE_REFUSAL_PREFIX} — #{why} (the page named this host: its map is on another origin than the script)" if why
     end
 
@@ -199,11 +204,15 @@ module Gori
       parts.host.starts_with?('[') ? parts.host[1...-1] : parts.host
     end
 
+    private def request_target(parts : Discover::Url::Parts) : String
+      target = parts.query ? "#{parts.path}?#{parts.query}" : parts.path
+      target.empty? ? "/" : target
+    end
+
     # A minimal GET for the resolved map URL. `Headers.safe_url?` has already refused any CR/LF,
     # so the request line and Host cannot be framed by the reference.
     private def build_get(parts : Discover::Url::Parts) : Bytes
-      target = parts.query ? "#{parts.path}?#{parts.query}" : parts.path
-      target = "/" if target.empty?
+      target = request_target(parts)
       default = parts.scheme == "https" ? 443 : 80
       hostline = parts.port == default ? parts.host : "#{parts.host}:#{parts.port}"
       String.build do |io|

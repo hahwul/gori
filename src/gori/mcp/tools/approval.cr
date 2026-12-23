@@ -31,10 +31,11 @@ module Gori
       # host like `send_websocket`. `ws_session_send` is NOT here: it rides the socket the open
       # already admitted and runs no scope check, so it asks per call under `send` (if asked).
       # `ws_inject` checks the flow's host through `scope_blocked`, so it names the host too.
+      # `unpack_sourcemap` dials a host the captured page chose (`Sourcemap::Report#pending`).
       HOST_APPROVED_TOOLS = Set{"send_request", "race_requests", "timing_requests", "send_websocket",
                                 "ws_session_open", "ws_inject", "fuzz_start", "mine_start", "sequence_start",
                                 "minimize_repeater", "cache_deception_check", "cache_poisoning_check", "grpc_reflect",
-                                "probe_confirm"}
+                                "probe_confirm", "unpack_sourcemap"}
 
       # Calls that follow up on something an approval already started, and never ask: the
       # read-only pollers, and stopping a job or a listener — refusing a stop until the

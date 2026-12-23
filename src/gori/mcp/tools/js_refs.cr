@@ -111,6 +111,9 @@ module Gori
         report = Sourcemap.unpack(store, detail, ob, elsewhere: strict,
           verify: !bool_arg(h, "insecure", false) && @verify_upstream,
           overrides: HostOverrides.load(store))
+        if verdict = report.pending
+          return host_approval(verdict)
+        end
         if err = report.error
           if err.starts_with?(Repeater::Sender::SCOPE_REFUSAL_PREFIX)
             return err(err, "SCOPE_BLOCKED", field: report.elsewhere ? nil : "allow_unscoped")
