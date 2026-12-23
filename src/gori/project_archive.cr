@@ -1272,6 +1272,11 @@ module Gori
       "probe_custom_rules" => %w[enabled],
       "probe_oast_probes"  => %w[severity],
       "repeaters"          => %w[position http2 http3 auto_content_length ws_keep_key ws_http_only],
+      "steps_scenarios"    => %w[position],
+      "steps_items"        => %w[position],
+      "steps_variants"     => %w[position],
+      "steps_runs"         => %w[requests],
+      "steps_cells"        => %w[nth times status changed],
       "ws_messages"        => %w[opcode],
     }
 

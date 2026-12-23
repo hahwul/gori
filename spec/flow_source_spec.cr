@@ -60,7 +60,7 @@ describe Gori::FlowSource do
       # A crawl maps, a refresh or macro replay re-authenticates on the way to the real send,
       # and proxy/import traffic is not gori's: none of them makes an endpoint "tested".
       FS::Kind.active.map(&.token)
-        .should eq(%w[repeater fuzzer miner sequencer authorize probe retest])
+        .should eq(%w[repeater fuzzer miner sequencer authorize probe retest steps])
     end
 
     it "lists its tokens in declaration order for the completion pool" do
