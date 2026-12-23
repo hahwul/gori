@@ -405,6 +405,7 @@ module Gori::Tui
       # contextually — no mode. On an EVIDENCE tab they are inert until declared, see
       # `@markers_declared` / `markers_live?`.
       @markers_declared = false
+      @undeclared_text = nil.as(String?) # what the declaring edit started from, see `markers_undone`
       # The `$NAME` twin of the one above, and a SET rather than a latch because
       # `$` is the one draft syntax whose tokens carry their own identity: `$filter` in a
       # captured OData query and `$TOKEN` an operator types into the same buffer are

@@ -1026,9 +1026,9 @@ module Gori::Tui
         when nil    then return "marked selection — #{Gori.plural(position_count, "position")}"
         end
       end
-      @editor.insert(Fuzz::Template::MARKER)
-      @editor.set_preedit("")
-      @dirty = true
+      if refused = place_marker
+        return refused
+      end
       if @editor.text.count(Fuzz::Template::MARKER).odd?
         "marker opened — move the cursor and mark again to close the region"
       else

@@ -598,6 +598,7 @@ class Gori::Tui::RepeaterView
     @flow = nil
     @evidence = src.evidence?                 # the same bytes carry the same provenance
     @markers_declared = src.@markers_declared # …and the same reading of their §
+    @own_chains = src.@own_chains.dup
     # …and of their `$NAME`, carried as the SEED BYTES so the clone re-derives its baseline on a
     # grammar flip exactly as its source does — and so the clone's own EDITOR learns the literal
     # set, which a copy of the derived name set never gave it.

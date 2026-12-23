@@ -4,6 +4,7 @@ require "./frame"
 require "./overlay"
 require "./text_area"
 require "../import/curl"
+require "../fuzz/template"
 require "../plural"
 
 module Gori::Tui
@@ -29,6 +30,8 @@ module Gori::Tui
     getter mode : Symbol
     property pasting : Proc(Bool) = -> { false }
 
+    # The buffer edit a first ↵ asked about, when a request in it runs a local command.
+    @armed_edit = -1
     @preview_edit = -1
     @hint_edit = -1
     @incomplete = false
@@ -66,6 +69,7 @@ module Gori::Tui
         @hint_edit = @editor.edits
       end
       action = "Continue" if pasting.call || @incomplete
+      action = "Open anyway" if asked?
       HintRow.input(action, "Cancel", "Paste a curl command")
     end
 
@@ -87,12 +91,36 @@ module Gori::Tui
       end
       key = ev.key
       if key.enter?
-        return :commit unless pasting.call || Gori::Import::Shell.incomplete?(@editor.text)
+        return confirm_or_ask unless pasting.call || Gori::Import::Shell.incomplete?(@editor.text)
         @editor.insert_newline
         return :stay
       end
       edit(ev)
       :stay
+    end
+
+    # A `§…¦exec:…§` in a pasted command is live in the tab it opens, and the tab conceals the
+    # chain: a command copied off a page could run a local program on the first send. So the
+    # preview names it, and it takes a second ↵ over the same text. History runs nothing.
+    private def confirm_or_ask : Symbol
+      return :commit if asked? || @mode == :history || CurlPasteOverlay.local_command(@editor.text).nil?
+      @armed_edit = @editor.edits
+      @preview_edit = -1
+      :stay
+    end
+
+    private def asked? : Bool
+      @armed_edit == @editor.edits
+    end
+
+    # The first command a pasted request would run on send, nil when none does.
+    def self.local_command(text : String) : String?
+      Gori::Import::Curl.parse(text).requests.each do |req|
+        Fuzz::Template.command_chains(req.text).first?.try { |chain| return Fuzz::Template.command_step(chain) }
+      end
+      nil
+    rescue Gori::Error
+      nil # `describe` and the commit say why
     end
 
     # The one editor keymap (`TextArea#handle_edit_key`); ↵ never reaches it, the card owns
@@ -127,6 +155,9 @@ module Gori::Tui
       if @preview_edit != @editor.edits
         @preview, @preview_ok = CurlPasteOverlay.describe(@editor.text, @mode)
         @preview_edit = @editor.edits
+        if asked? && (command = CurlPasteOverlay.local_command(@editor.text))
+          @preview, @preview_ok = "↵ again opens it — sending it runs #{command}", false
+        end
       end
       {@preview, @preview_ok}
     end

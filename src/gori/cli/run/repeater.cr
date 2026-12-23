@@ -1065,6 +1065,7 @@ module Gori
             STDERR.puts "gori run repeater create: #{unterminated_head_note}"
           end
           warn_target_path("gori run repeater create", target, req_content)
+          marker_command_note(req_content).try { |n| STDERR.puts "gori run repeater create: note: #{n}" } if authored
           if format == :json
             puts repeater_created_json(store, id, is_ws, ws_messages.size, rewrote_request_line)
           else
@@ -1129,6 +1130,15 @@ module Gori
         end
       end
 
+      # A `§value¦chain§` in a stored request is live in the TUI Repeater, which conceals the
+      # chain: a curl command or request file from somewhere else can carry one that runs a
+      # local command. (`repeater send` refuses such a session.)
+      def self.marker_command_note(request : String) : String?
+        return nil unless chain = Fuzz::Template.command_chains(request).first?
+        "this request holds a §…§ marker that runs a local command when the TUI Repeater sends it: " \
+        "#{CLI::Output.term_line(Fuzz::Template.command_step(chain))}"
+      end
+
       # `repeater update`'s flags. nil = the flag was not given, so the row keeps its value.
       class RepeaterUpdateFlags
         property target : String? = nil
@@ -1179,6 +1189,7 @@ module Gori
           STDERR.puts "#{cmd}: #{unterminated_head_note}"
         end
         warn_target_path(cmd, f.target, String.new(request))
+        marker_command_note(String.new(request)).try { |n| STDERR.puts "#{cmd}: note: #{n}" } unless f.sources.empty?
         unless format == :json
           puts "Repeater session ##{id} updated."
           return
