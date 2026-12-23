@@ -1415,6 +1415,30 @@ describe Gori::Tui::FuzzerView do
       end
     end
 
+    # A saved run keeps whether it had a rule, not which one.
+    it "tells a reopened run's rule from the one set now as far as it is known" do
+      reopened = ->(rules : Bool?, set : String) do
+        view = FuzzerView.new
+        view.load_request("http://h", "GET / HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+        view.apply_advanced(view.advanced_snapshot.copy_with(m_status: set))
+        run = Gori::Store::FuzzRunRecord.new(9_i64, 2_i64, 3_i64, 4_i64, "https://h", "sniper",
+          1_i64, 1_i64, 1_i64, 0_i64, "done", snapshot_version: 1, match_rules: rules)
+        view.load_saved_run(run, [Gori::Fuzz::Result.new(0_i64, ["x"], nil, 200, 0_i64, 0, 0, 1_i64,
+          nil, true, false, nil)])
+        view
+      end
+      reopened.call(false, "").rules_changed?.should be_false
+      reopened.call(false, "500").rules_changed?.should be_true
+      reopened.call(true, "").rules_changed?.should be_true
+      reopened.call(nil, "").rules_changed?.should be_false
+      {true, nil}.each do |rules|
+        view = reopened.call(rules, "200")
+        view.rules_changed?.should be_false
+        view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+        view.rules_changed?.should be_true
+      end
+    end
+
     it "refuses to reconstruct a request from scalar text truncated by the display window" do
       cap = Gori::Fuzz::Persistence::ROW_METADATA_BYTES + 80_i64
       view = FuzzerView.new(FuzzerResultWindow.new(10, cap))
@@ -2943,6 +2967,99 @@ describe "Gori::Tui::FuzzerView RESULTS border after a run ends" do
     2.times { |i| view.append_result(fuzz_result(i, 200, 10)) }
     view.finish_run("condition_met", stop_idx: 1_i64)
     view.results_count_label.should eq("2/12 sent · no match rule · stop #1")
+  end
+end
+
+# An edited match rule reaches the next run only, and the RESULTS border kept showing the old
+# rule's hits as if they answered the new one.
+describe "Gori::Tui::FuzzerView match rule edited after a run" do
+  finished = -> do
+    view = loaded_fuzzer
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "200"))
+    view.begin_run(2_i64)
+    2.times { |i| view.append_result(fuzz_result(i, 200, 10, matched: i == 0)) }
+    view.finish_run("done")
+    view
+  end
+
+  it "says so beside the hits, and stops saying it when the rule is put back or run" do
+    view = finished.call
+    view.results_count_label.should eq("2 sent · 1 hit")
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+    view.results_count_label.should eq("2 sent · 1 hit · rule changed · ^R to apply")
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "200"))
+    view.results_count_label.should eq("2 sent · 1 hit")
+
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+    view.begin_run(1_i64)
+    view.results_count_label.should_not contain("rule changed")
+    view.append_result(fuzz_result(0, 200, 10))
+    view.finish_run("done")
+    view.results_count_label.should eq("1 sent · 0 hit")
+  end
+
+  it "covers every match, filter and calibration knob, and no other" do
+    changes = {
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_status: "404") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_size: ">10") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_size: "10") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_words: "3") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_words: "3") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_regex: "root:") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_regex: "error") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_time: ">=5000") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_time: "<10") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_header: "x-hit") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_header: "x-cache") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(m_grpc: "0") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(f_grpc: "7") },
+      ->(s : Gori::Tui::AdvancedSnapshot) { s.copy_with(calibrate: true) },
+    }
+    changes.each_with_index do |change, i|
+      view = finished.call
+      view.apply_advanced(change.call(view.advanced_snapshot))
+      view.rules_changed?.should be_true, failure_message: "change #{i}"
+    end
+    view = finished.call
+    view.apply_advanced(view.advanced_snapshot.copy_with(conc: "3", retries: "2", follow: true, stop_on: "status:500", stop_after: "4"))
+    view.rules_changed?.should be_false
+  end
+
+  it "says nothing before a run or while one is going" do
+    view = loaded_fuzzer
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "200"))
+    view.rules_changed?.should be_false
+    view.begin_run(2_i64)
+    view.append_result(fuzz_result(0, 200, 10))
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+    view.results_count_label.should_not contain("rule changed")
+    view.finish_run("stopped")
+    view.results_count_label.should contain("rule changed")
+  end
+
+  it "draws it in the warning colour, and sheds the key before the badges" do
+    view = finished.call
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+    view.results_count_label(200).should end_with("rule changed · ^R to apply")
+    view.results_count_label(74).should eq("2 sent · 1 hit · rule changed") # the sort chip's room
+    view.results_count_label(40).should eq("2 sent · 1 hit · rule changed")
+    view.toggle_matched_only
+    view.results_count_label(40).should eq("2 sent · 1 hit") # a lit MATCH says rows are hidden
+    b = MemoryBackend.new(120, 30)
+    rect = Rect.new(0, 0, 120, 30)
+    view.render(Screen.new(b), rect)
+    y = (0...30).find { |row| b.row(row).includes?("rule changed") }.not_nil!
+    x = b.row(y).index("rule changed").not_nil!
+    b.fg_at(x, y).should eq(Theme.yellow)
+    b.fg_at(x - 5, y).should eq(Theme.muted)
+    b.row(y).should contain("MATCH")
+  end
+
+  it "names the key the run is bound to" do
+    view = finished.call
+    view.set_registry(Gori::Verbs.registry)
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "500"))
+    view.results_count_label.should end_with("rule changed · #{Gori::Tui::Shortcut.guide(Gori::Verbs.registry, "fuzz.run").not_nil!.compact} to apply")
   end
 end
 

@@ -112,6 +112,8 @@ module Gori::Tui
     getter extractor_columns = [] of Store::DisplayColumn
     # The list the current or reopened run extracted with, which a save records.
     @run_extractors = [] of Fuzz::Extractor
+    # The match rule the rows in RESULTS were judged by (`rule_mark`), nil before any run.
+    @run_rules : Array(String?)? = nil
     getter run_keep : Fuzz::Keep
     # The index of the result this run's `stop_on` tripped on (issue #1270): the live run's
     # `DoneEvent#stop_index`, or a reopened run's `fuzz_runs.stop_idx`, so both mark the same
@@ -1190,6 +1192,7 @@ module Gori::Tui
       @run_max_requests = labels.max_requests
       @run_keep = labels.keep
       @run_extractors = labels.extractors
+      @run_rules = labels.rules
       @run_stop_idx = nil
       @run_edit_mark = edit_mark(@sets.dup)
       @next_run_noticed = false
@@ -1205,12 +1208,12 @@ module Gori::Tui
     # sits between the two, and the peer reconcile keeps applying rows under it, so a form read
     # there could save a run as `cluster-bomb` while the engine swept the confirmed sniper.
     record RunLabels, mode : String, tls_preset : String?, max_requests : Int64?,
-      keep : Fuzz::Keep, selective : Bool, extractors : Array(Fuzz::Extractor),
+      keep : Fuzz::Keep, selective : Bool, extractors : Array(Fuzz::Extractor), rules : Array(String?),
       target : String, http2 : Bool, sni : String?, http3 : Bool, verbatim : Bool = false
 
     private def run_labels(mode : String, config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
       RunLabels.new(mode, config.tls_preset, config.max_requests, config.keep,
-        matcher.selective?, matcher.extractors,
+        matcher.selective?, matcher.extractors, rule_mark,
         target_origin, @http2, sni_override, @http3)
     end
 
@@ -1307,6 +1310,31 @@ module Gori::Tui
     # does not re-judge rows already drawn. A restored run carries its own answer (V60); one
     # saved before that was recorded keeps `hit`.
     getter? run_selective : Bool = true
+
+    # The form's match rule, one slot per dimension, and calibration. The regexes are the typed
+    # text: the compiled ones only follow at build or save time.
+    private def rule_mark : Array(String?)
+      m = @matcher
+      [m.match_status, m.filter_status, m.match_grpc, m.filter_grpc, m.match_size, m.filter_size,
+       m.match_words, m.filter_words, m.match_lines, m.filter_lines, m.match_time, m.filter_time,
+       m.match_header, m.filter_header, @s_m_regex, @s_f_regex,
+       @config.auto_calibrate? ? "calibrate" : nil].map(&.presence)
+    end
+
+    # The mark a reopened run is compared by. It kept only whether it had a rule, not which: a
+    # form that disagrees on that has changed, and any other is told from the next edit on.
+    private def saved_rule_mark(had_rule : Bool?) : Array(String?)
+      now = rule_mark
+      return now if had_rule.nil? || had_rule == !now.compact.empty?
+      had_rule ? [] of String? : now.map { nil.as(String?) }
+    end
+
+    # Whether the hits in RESULTS answer another rule than the one now set. Only a new run
+    # judges by an edited rule, so nothing in the rows can show that.
+    def rules_changed? : Bool
+      return false if @running || result_count == 0
+      (ran = @run_rules) ? ran != rule_mark : false
+    end
 
     # The tally beside `N sent`: the hits, or the reason there are none to count.
     def hit_label : String
@@ -1497,6 +1525,7 @@ module Gori::Tui
       @run_verbatim = false
       @run_keep = Fuzz::Keep.parse?(run.keep) || Fuzz::Keep::All
       @run_extractors = run.extractors ? Fuzz::Extractor.of_run(run.extractors) : [] of Fuzz::Extractor
+      @run_rules = saved_rule_mark(run.match_rules)
       @run_stop_idx = run.stop_idx
       @saved_run_id = run.id
       @failed_save_run_id = nil
@@ -3857,14 +3886,40 @@ module Gori::Tui
     COUNT_LABEL_X = 11
 
     # The finished label at its longest that still leaves the DIST and MATCH badges their room:
-    # whole, then without the ending chip, then without the `/total` as well.
+    # whole, then without the key that re-runs (which leaves the sort chip its room too), then
+    # without the ending chip, then without the `/total` as well. `rule changed` goes last, and
+    # only for a lit MATCH.
     private def fit_count_label(width : Int32?, mid : String, tail : String) : String
-      full = "#{sent_of_total} sent#{mid}#{ending_chip}#{tail}"
-      return full unless width
+      sent = "#{sent_of_total} sent#{mid}"
+      rule = rules_changed? ? " · #{RULE_CHANGED}" : ""
+      keyed = "#{sent}#{rule}#{rule_key_hint}#{ending_chip}#{tail}"
+      return keyed unless width
       room = width - COUNT_LABEL_X - 2 - Frame.badge_text("DIST").size - Frame.badge_text("MATCH").size
+      return keyed if !rule.empty? && keyed.size <= room - Frame.badge_text(sort_chip).size
+      full = "#{sent}#{rule}#{ending_chip}#{tail}"
       return full if full.size <= room
-      no_ending = "#{sent_of_total} sent#{mid}#{tail}"
-      no_ending.size <= room ? no_ending : "#{result_count} sent#{mid}#{tail}"
+      no_ending = "#{sent}#{rule}#{tail}"
+      return no_ending if no_ending.size <= room
+      rule = "" if @matched_only && "#{result_count} sent#{mid}#{rule}#{tail}".size > room
+      "#{result_count} sent#{mid}#{rule}#{tail}"
+    end
+
+    # COUNT_LABEL_X clears the " RESULTS " title; the trailing space keeps the count off the
+    # hairline that resumes after it (`╭─ RESULTS 0 sent · 0 hit────` read as one glued token).
+    private def draw_count_label(screen : Screen, rect : Rect, count : String) : Nil
+      x = rect.x + COUNT_LABEL_X
+      screen.text(x, rect.y, "#{count} ", Theme.muted, Theme.bg)
+      return unless rules_changed? && (at = count.index(RULE_CHANGED))
+      screen.text(x + at, rect.y, RULE_CHANGED, Theme.yellow, Theme.bg)
+    end
+
+    RULE_CHANGED = "rule changed"
+
+    # ` · ^R to apply` behind `rule changed`, or "" when no key runs the sweep.
+    private def rule_key_hint : String
+      return "" unless rules_changed?
+      key = (reg = @registry) ? Shortcut.guide(reg, "fuzz.run").try(&.compact) : "^R"
+      key ? " · #{key} to apply" : ""
     end
 
     # `5/12` for a run that ended short of its plan, `12` for one that sent it all (or had no
@@ -3910,9 +3965,7 @@ module Gori::Tui
       # Left: the live count. Right: keyed toggle badges (sort value · matched · dist) so
       # each results toggle's shortcut rides the border, not just the bottom hint bar.
       count = results_count_label(rect.w)
-      # +11 clears the " RESULTS " title; the trailing space keeps the count off the hairline
-      # that resumes after it (`╭─ RESULTS 0 sent · 0 hit────` read as one glued token).
-      screen.text(rect.x + 11, rect.y, "#{count} ", Theme.muted, Theme.bg)
+      draw_count_label(screen, rect, count)
       min_x = rect.x + 11 + count.size + 1 # badges never overwrite the count
       rx = Frame.toggle_badge(screen, rect.right - 1, rect.y, min_x, "DIST", @show_dist)
       rx = Frame.toggle_badge(screen, rx, rect.y, min_x, "MATCH", @matched_only)
