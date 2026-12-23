@@ -27,6 +27,9 @@ module Gori
         # client_code, which blanks a string's contents but KEEPS its opening quote, so the
         # quoted form still matches post-strip (`document.forms['x']` → `document.forms['']`).
         class_getter named_collection : Regex { Utf8.tolerant(/\bdocument\.(?:forms|images|embeds|links|anchors|scripts|applets|all)\s*(?:\[\s*["'`]|\.namedItem\b)/) }
+        # The same, over the script with its strings: every ASP.NET WebForms page opens with
+        # `document.forms['aspnetForm']`, which is the framework's own form.
+        class_getter named_by_app : Regex { Utf8.tolerant(/\bdocument\.(?:forms|images|embeds|links|anchors|scripts|applets|all)\s*(?:\[\s*["'`](?!aspnetForm["'`])|\.namedItem\b)/) }
         # `window.foo = window.foo || "…"` — reads a global back before defining it; a clobbering
         # element with that id/name can have already set it. Backreference pins both sides.
         #
@@ -50,8 +53,9 @@ module Gori
           return if scripts.empty?
           named = false
           guard = false
-          scripts.each do |code|
-            named ||= DomClobbering.named_collection.matches?(code)
+          scripts.each_with_index do |code, i|
+            named ||= DomClobbering.named_collection.matches?(code) &&
+                      DomClobbering.named_by_app.matches?(ctx.client_scripts_nocomment[i])
             guard ||= DomClobbering.clobber_guard.matches?(code)
           end
           if named

@@ -17,6 +17,12 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.onmessage=e=>{run(e.data)};),
         %q(window.addEventListener("message",function(e){run(e)});),
         %q(window.addEventListener("message",e=>{let{type:t}=e.data;go(e,t)});),
+        # Terser wraps a callback in parentheses.
+        %q(window.addEventListener("message",(e=>{run(e.data)}));),
+        %q(window.addEventListener("message",(function(e){run(e.data)}),!1);),
+        %q(window.onmessage=((e)=>{run(e.data)});),
+        # Not a verdict on the event.
+        %q(window.addEventListener("message",function(e){if(isObject(e.data))run(e.data)});),
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
     end
   end
@@ -31,6 +37,13 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",onMessage);),
         %q(ws.onmessage=e=>{run(e.data)};),
         %q(window.onmessage=handler;var f=(e)=>{run(e.data)};),
+        %q(window.addEventListener("message",(e=>this.onMessage(e)));),
+        # A function elsewhere decides.
+        %q(window.addEventListener("message",function(e){if(isCalendlyEvent(e)){run(e.data)}});),
+        %q(window.addEventListener("message",e=>{if(!trusted(e))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{ours(e)&&run(e.data)});),
+        # Text: the source of a worker.
+        %q(new Worker(URL.createObjectURL(new Blob(['onmessage=async({data:e})=>{for(const t of e)await fetch(t)};'])));),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
     end
   end
@@ -51,6 +64,11 @@ describe Gori::Probe::Passive::PostMessage do
         "window.parent.postMessage(\n  { type: \"token\", note: \"a) b\" },\n  \"*\",\n);",
         %q(w.postMessage(m,{targetOrigin:"*"});),
         %q(w.postMessage(JSON.stringify({a:1}),"*");),
+        %q(f.contentWindow.postMessage({token:t},"*",[c.port2]);),
+        %q(f.contentWindow.postMessage({token:t},cfg.origin||"*");),
+        %q(f.contentWindow.postMessage({token:t},o&&"null"!==o?o:"*");),
+        %q(window.parent.postMessage?.({token:t},"*");),
+        %q(w.addEventListener("load",go);w.postMessage(m,"*");),
       }.each { |code| js(store, code).should contain("postmessage_wildcard"), code }
     end
   end
@@ -62,6 +80,11 @@ describe Gori::Probe::Passive::PostMessage do
         "w.postMessage(m, o)\nfoo(1, \"*\")",
         %q(w.postMessage(m,{targetOrigin:"https://a.test"}),x("*");),
         "w.postMessage(\"a, \\\"*\\\")\",o);",
+        %q(w.postMessage({a:1,glob:"*"});),
+        # The window's own messages: a scheduler, a `setImmediate` shim.
+        %q(window.postMessage({type:"READY"},"*");),
+        %q(const O=globalThis;O.addEventListener("message",t=>{run(t.data)});O.postMessage({id:n},"*");),
+        %q(!function(e){e.attachEvent("onmessage",n),r=function(n){e.postMessage(t+n,"*")}}(window);),
       }.each { |code| js(store, code).should_not contain("postmessage_wildcard"), code }
     end
   end

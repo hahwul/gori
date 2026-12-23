@@ -82,6 +82,14 @@ describe Gori::Probe::Passive::DomClobbering do
     end
   end
 
+  it "does not flag the form every ASP.NET WebForms page reads" do
+    with_store do |store|
+      webforms = "var theForm = document.forms['aspnetForm'];"
+      probe_codes_of(probe_analyze_html(store, html_with_script(webforms))).should_not contain("dom_clobbering")
+      probe_codes_of(probe_analyze_html(store, html_with_script(webforms + "document.forms['login'].submit();"))).should contain("dom_clobbering")
+    end
+  end
+
   # The namespace-initialising fallbacks are the UMD / polyfill / analytics preamble, not a
   # gadget: what a clobbering element leaves in the global is an ELEMENT, so only a slot the
   # code then uses AS A STRING is exploitable. Matching these made the rule fire on essentially
@@ -104,6 +112,9 @@ describe Gori::Probe::Passive::PrototypePollution do
     with_store do |store|
       probe_codes_of(analyze_js(store, "obj.__proto__ = evil;")).should contain("prototype_pollution")
       probe_codes_of(analyze_js(store, "$.extend(true, target, src);")).should contain("prototype_pollution")
+      probe_codes_of(analyze_js(store, "Object.prototype[k] = v;")).should contain("prototype_pollution")
+      probe_codes_of(analyze_js(store, "o.constructor.prototype[a[0]] = v;")).should contain("prototype_pollution")
+      probe_codes_of(analyze_js(store, "_.set(o, path, v);")).should contain("prototype_pollution")
     end
   end
 
@@ -111,11 +122,21 @@ describe Gori::Probe::Passive::PrototypePollution do
     with_store do |store|
       dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/api?__proto__[polluted]=1")
       probe_codes_of(dets).should contain("prototype_pollution_param")
+      {"/api?constructor[prototype][x]=1", "/api?constructor%5Bprototype%5D%5Bx%5D=1", "/api?constructor.prototype.x=1"}.each do |target|
+        dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target)
+        probe_codes_of(dets).should contain("prototype_pollution_param"), target
+      end
     end
   end
 
   it "does not flag ordinary object code or a clean request" do
     with_store do |store|
+      {"var o = t in own ? own[t] : Object.prototype[t];", "if (Object.prototype[k] === v) go();",
+       "const $_ = new Map; $_.set(r, 1); o._.set(r, 1);"}.each do |code|
+        probe_codes_of(analyze_js(store, code)).should_not contain("prototype_pollution"), code
+      end
+      docs = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/docs/constructor?see=prototype")
+      probe_codes_of(docs).should_not contain("prototype_pollution_param")
       dets = analyze_js(store, "var o = {}; o.foo = 1;")
       probe_codes_of(dets).should_not contain("prototype_pollution")
       probe_codes_of(dets).should_not contain("prototype_pollution_param")

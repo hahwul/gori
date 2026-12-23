@@ -246,6 +246,12 @@ describe Gori::Probe::Passive::DomXss do
           .should eq(["postMessage data → innerHTML"])
         js.call("window.onmessage = function(e){ location.href = e.data.url }")
           .should eq(["postMessage data → location assignment"])
+        # Whatever a minifier calls the event, inside the handler.
+        js.call("window.addEventListener('message',function(t){n.innerHTML=t.data.html});")
+          .should eq(["postMessage data → innerHTML"])
+        js.call("window.addEventListener('message',(t=>{n.innerHTML=t.data.html}));").should eq(["postMessage data → innerHTML"])
+        js.call("window.onmessage=t=>n.innerHTML=t.data;").should eq(["postMessage data → innerHTML"])
+        js.call("window.addEventListener('message',t=>{go(t)});axios.get(u).then(t=>n.innerHTML=t.data)").should be_empty
         # An AJAX response and a jQuery event payload.
         js.call("axios.post('/api/checkout', x).then(e => window.location.href = e.data.url)").should be_empty
         js.call("$.ajax({success: function(msg){ $('#list').html(msg.data) }})").should be_empty
@@ -268,6 +274,19 @@ describe Gori::Probe::Passive::DomXss do
       "const location = window.location.pathname",
       "this.location = H.fromUrl(window.location.href)",
       "this.location.replace(window.name)",
+      # The app's own path, page or host in front of the value.
+      "location.href = '/search?q=' + new URLSearchParams(location.search).get('q')",
+      "location.href = 'item.php?id=' + location.hash.slice(1)",
+      "location.href = `/login?next=${escape(location.href)}`",
+      "location = 'https://sso.test/login?rd=' + document.referrer",
+      "window.open('mailto:?subject=' + document.referrer)",
+      "location.replace(new URL(a.getAttribute('href'), location.href))",
+      # Tested, written, or another argument.
+      "localStorage.getItem('token') || (location.href = '/login')",
+      "-1 !== document.cookie.indexOf('m=1') && (window.location = u)",
+      "/^\\/out/.test(location.pathname) || location.replace(u)",
+      "document.cookie = 'token=; max-age=0', location.href = u",
+      "window.open(u, window.name)",
     ].each do |code|
       it "does not flag #{code}" do
         with_store { |store| dom(store, content_type: "application/javascript", body: code).should be_empty }
@@ -275,19 +294,24 @@ describe Gori::Probe::Passive::DomXss do
     end
 
     {
-      "location.href = location.hash.slice(1)"                              => "location.hash → location assignment",
-      "location.href = location.href.split('next=')[1]"                     => "location.href → location assignment",
-      "location.href = location.href.split('next=').pop()"                  => "location.href → location assignment",
-      "location = location.href.substring(location.href.indexOf('u=') + 2)" => "location.href → location assignment",
-      "location.href = new URL(location.href).searchParams.get('next')"     => "location.href → location assignment",
-      "document.location = decodeURIComponent(location.hash).slice(1)"      => "location.hash → location assignment",
-      "location.replace(new URLSearchParams(location.search).get('u'))"     => "location.search → location.replace/assign",
-      "window.location = document.referrer"                                 => "document.referrer → location assignment",
-      "window.open(window.name)"                                            => "window.name → window.open",
-      "frames[0].location = location.hash.slice(1)"                         => "location.hash → location assignment",
-      "w.location.href = location.hash.slice(1)"                            => "location.hash → location assignment",
-      "top.location = location.hash.substring(1)"                           => "location.hash → location assignment",
-      "$window.location = location.hash.substring(1)"                       => "location.hash → location assignment",
+      "location.href = location.hash.slice(1)"                               => "location.hash → location assignment",
+      "location.href = location.href.split('next=')[1]"                      => "location.href → location assignment",
+      "location.href = location.href.split('next=').pop()"                   => "location.href → location assignment",
+      "location = location.href.substring(location.href.indexOf('u=') + 2)"  => "location.href → location assignment",
+      "location.href = new URL(location.href).searchParams.get('next')"      => "location.href → location assignment",
+      "document.location = decodeURIComponent(location.hash).slice(1)"       => "location.hash → location assignment",
+      "location.replace(new URLSearchParams(location.search).get('u'))"      => "location.search → location.replace/assign",
+      "window.location = document.referrer"                                  => "document.referrer → location assignment",
+      "window.open(window.name)"                                             => "window.name → window.open",
+      "frames[0].location = location.hash.slice(1)"                          => "location.hash → location assignment",
+      "w.location.href = location.hash.slice(1)"                             => "location.hash → location assignment",
+      "top.location = location.hash.substring(1)"                            => "location.hash → location assignment",
+      "$window.location = location.hash.substring(1)"                        => "location.hash → location assignment",
+      "location.href = '/' + location.hash.slice(1)"                         => "location.hash → location assignment",
+      "location.href = 'https://' + location.hash.slice(1)"                  => "location.hash → location assignment",
+      "location.href = '//' + location.hash.slice(1)"                        => "location.hash → location assignment",
+      "u = new URLSearchParams(location.search).get('n'), location.href = u" => "location.search → location assignment",
+      "(u = location.hash.slice(1)) && (location.href = u)"                  => "location.hash → location assignment",
     }.each do |code, evidence|
       it "flags #{code}" do
         with_store do |store|
@@ -295,6 +319,78 @@ describe Gori::Probe::Passive::DomXss do
           found.map { |d| {d.evidence, d.severity} }.should eq([{evidence, Gori::Store::Severity::Medium}])
         end
       end
+    end
+  end
+
+  # One statement, and the value never reaches the sink.
+  describe "a source whose value goes elsewhere" do
+    [
+      # tested
+      "'#debug' === location.hash && (el.innerHTML = '<b>debug</b>')",
+      "if (location.search.indexOf('lang=fr') > -1) el.innerHTML = 'Bonjour'",
+      "el.innerHTML = location.hash.length > 1 ? 'filtered' : 'all'",
+      "el.innerHTML = location.hash ? 'filtered' : 'all'",
+      "el.innerHTML = localStorage.getItem('theme') === 'dark' ? '&#9728;' : '&#9790;'",
+      "el.innerHTML = new URLSearchParams(location.search).get('v') === '2' ? a : b",
+      "document.write(\"<script src='\" + (document.location.protocol == 'https:' ? a : b) + \"/x.js'>\")",
+      # written, or in another expression
+      "location.hash = '#step-2', el.innerHTML = 'Step 2'",
+      "h = location.hash, el.innerHTML = 'Step 2'",
+      "el.innerHTML = 'Step 2', track(location.href)",
+      # harmless by the time it arrives
+      "el.innerHTML = DOMPurify.sanitize(decodeURIComponent(location.hash.slice(1)))",
+      "el.innerHTML = '<b>' + _.escape(location.hash.slice(1)) + '</b>'",
+      "el.innerHTML = '<b>' + escapeHtml(new URLSearchParams(location.search).get('q')) + '</b>'",
+      "document.write('<img src=/hit?r=' + escape(document.referrer) + ';u' + escape(document.URL) + '>')",
+      "el.innerHTML = 'Page ' + parseInt(location.hash.slice(1), 10)",
+      "$('#q').html($('<i>').text(location.hash.slice(1)))",
+      # a timer that runs a function
+      "location.hash && setTimeout(scrollToHash, 100)",
+      "setTimeout(() => history.replaceState(null, '', location.pathname), 0)",
+      "setTimeout(restoreScroll, 300, location.pathname)",
+      "(async () => { location.href.includes('t=1') && await new Promise(e => setTimeout(e, 1e3)) })()",
+    ].each do |code|
+      it "does not flag #{code}" do
+        with_store { |store| dom(store, content_type: "application/javascript", body: code).should be_empty }
+      end
+    end
+
+    {
+      "e = location.hash.slice(1), el.innerHTML = e"                                      => "location.hash → innerHTML",
+      "e = location.hash.slice(1) || 'home', t = decodeURIComponent(e), el.innerHTML = t" => "location.hash → innerHTML",
+      "if (e = location.hash.slice(1)) el.innerHTML = e"                                  => "location.hash → innerHTML",
+      "el.innerHTML = location.hash ? decodeURIComponent(location.hash) : ''"             => "location.hash → innerHTML",
+      "el.innerHTML = location.hash.slice(1) || 'home'"                                   => "location.hash → innerHTML",
+      # `escape` undone.
+      "el.innerHTML = decodeURIComponent(escape(atob(location.hash.slice(1))))" => "location.hash → innerHTML",
+      "eval(sanitize(location.hash))"                                           => "location.hash → eval",
+      "setTimeout(\"go('\" + location.hash.slice(1) + \"')\", 100)"             => "location.hash → setTimeout/setInterval",
+      "el.insertAdjacentHTML('beforeend', location.hash)"                       => "location.hash → insertAdjacentHTML",
+    }.each do |code, evidence|
+      it "flags #{code}" do
+        with_store do |store|
+          dom(store, content_type: "application/javascript", body: code).map(&.evidence).should eq([evidence])
+        end
+      end
+    end
+  end
+
+  # As a formatter leaves it.
+  it "reads a statement broken over lines" do
+    with_store do |store|
+      js = ->(code : String) { dom(store, content_type: "application/javascript", body: code).map(&.evidence) }
+      hash = "decodeURIComponent(location.hash.slice(1))"
+      [
+        "el.innerHTML =\n  '<h1>' + #{hash} + '</h1>';",
+        "el.innerHTML =\r\n\r\n  '<h1>' +\r\n  #{hash};",
+        "el.innerHTML = q\n  ? 'Results for ' + #{hash}\n  : '';",
+        "el.innerHTML = '<h1>'\n  // the title\n  + #{hash};",
+      ].each { |code| js.call(code).should eq(["location.hash → innerHTML"]), code }
+      js.call("document.write(\n  '<img src=/t?u=' +\n    document.URL +\n    '>'\n);").should eq(["document.URL → document.write"])
+      js.call("location.href =\n  new URLSearchParams(location.search).get('next') || '/';").should eq(["location.search → location assignment"])
+      # Two statements without semicolons, and two declarations.
+      js.call("el.innerHTML = safe\nvar h = location.hash").should be_empty
+      js.call("var h = location.hash,\n    el = $('#x').html('ready');").should be_empty
     end
   end
 

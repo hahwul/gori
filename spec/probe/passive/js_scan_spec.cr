@@ -172,6 +172,12 @@ describe Gori::Probe::Passive::JsScan do
       JsScan.source_sink_pairs(JsScan.strip(src)).should eq([{"location.hash", "innerHTML"}])
     end
 
+    it "opens a regex after an arrow" do
+      src = %(const u=e=>/^https?:\\/\\//.test(e);el.innerHTML=location.hash)
+      JsScan.strip(src).should eq(src)
+      JsScan.strip(%(q=e=>/["']/.test(e);y="z")).should eq(%(q=e=>/["']/.test(e);y=" "))
+    end
+
     it "stops an unterminated regex at the end of its line" do
       JsScan.strip(%(x=/abc\ny="q")).should eq(%(x=/abc\ny=" "))
     end
@@ -241,7 +247,18 @@ describe Gori::Probe::Passive::JsScan do
     it "does not pair a bare re-request of the current URL" do
       pairs.call(%(fetch(window.location.href, {headers: h});)).should be_empty
       pairs.call(%(fetch(document.URL);)).should be_empty
-      pairs.call(%(fetch(location.pathname + "/data");)).should eq([{"location.href", "fetch"}])
+      # The page's own path, whatever it appends. Behind a prefix it can climb out.
+      pairs.call(%(fetch(location.pathname + "?page=" + n);)).should be_empty
+      pairs.call(%(fetch(new URL("/api/me", location.href));)).should be_empty
+      pairs.call(%(fetch(document.location.origin + "/api/me");)).should be_empty
+      pairs.call(%(fetch("/api" + location.pathname);)).should eq([{"location.href", "fetch"}])
+      pairs.call(%(fetch("/api/users/".concat(location.pathname.split("/")[2]));)).should eq([{"location.href", "fetch"}])
+    end
+
+    it "does not pair a value read as a number, or only tested" do
+      pairs.call(%(fetch("/api/items/" + parseInt(location.hash.slice(1), 10));)).should be_empty
+      pairs.call("fetch(`/api/items/${Number(route.params.id)}`);").should be_empty
+      pairs.call(%(fetch(location.hash === "#all" ? "/api/all" : "/api/mine");)).should be_empty
     end
 
     it "does not pair a whole location.search or .hash, which can only land in the query or fragment" do

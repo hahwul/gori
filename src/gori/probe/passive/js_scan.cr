@@ -1,5 +1,6 @@
 require "../../ascii_bytes"
 require "../../utf8"
+require "./js_flow"
 
 module Gori
   module Probe
@@ -41,7 +42,7 @@ module Gori
 
         # DOM taint sources. Case-sensitive (JS identifiers are), each a fixed label used only
         # for a safe evidence string (never the tainted value itself).
-        # The order of this list is SEMANTIC, not cosmetic: `source_in_window` walks it and
+        # The order of this list is SEMANTIC, not cosmetic: `source_reaching` walks it and
         # returns the FIRST entry with an occurrence in the window, so it is the priority with
         # which a statement carrying several sources is labelled. `source_spans` fills these
         # buckets with fewer scans than there are entries (see SOURCE_SCANS) but keeps this
@@ -90,11 +91,12 @@ module Gori
         #
         # The captured alternative decides which SOURCES bucket a span lands in, so the resulting
         # index is IDENTICAL to the one 14 separate scans produced — same buckets, same order,
-        # same spans — and `source_in_window`'s priority semantics are untouched.
+        # same spans — and `source_reaching`'s priority semantics are untouched.
         class_getter source_scans : Array({Regex, Hash(String, Int32)}) do
           ([
             {/\blocation\.(hash|search|href|pathname)\b/, {"hash" => 0, "search" => 1, "href" => 2, "pathname" => 2}},
-            {/\bdocument\.(URL|documentURI|baseURI|referrer|cookie|location)\b/,
+            # `document.location.host` and its like are the page's own, not the attacker's.
+            {/\bdocument\.(URL|documentURI|baseURI|referrer|cookie|location(?!\s*\.\s*(?:protocol|host|hostname|origin|port)\b))\b/,
              {"URL" => 3, "documentURI" => 4, "baseURI" => 5, "referrer" => 6, "cookie" => 7, "location" => 8}},
           ] of {Regex, Hash(String, Int32)}).map { |(re, slots)| {Utf8.tolerant(re), slots} }
         end
@@ -107,6 +109,16 @@ module Gori
         # opening on `.data` and looking back for a name costs 0.4µs, and few scripts have one. One
         # lookbehind branch per name: PCRE2 before 10.43 wants each of a fixed length.
         class_getter message_data_gate : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
+
+        # A message handler written in place, up to its body, over STRIPPED code: `"message"` is seven
+        # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
+        # Two patterns, each with a literal PCRE skips ahead on.
+        class_getter message_handlers : Array(Regex) do
+          function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*\)?\s*=>)/
+          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/)]
+        end
+
+        class_getter data_member : Regex { Utf8.tolerant(/\.data\b/) }
 
         # SOURCES entries no SOURCE_SCANS group covers, scanned individually. DERIVED, not
         # written out: a hardcoded index list is a silent-failure shape here, because a new
@@ -121,6 +133,7 @@ module Gori
         NAV_ASSIGN = "location assignment"
         NAV_CALL   = "location.replace/assign"
         NAV_OPEN   = "window.open"
+        TIMER      = "setTimeout/setInterval"
 
         # HTML/JS execution sinks. Each keys on a distinctive identifier so PCRE's first-byte
         # optimisation skips clean code fast (like body_leaks' per-pattern loop). Sinks whose
@@ -134,7 +147,7 @@ module Gori
             {/\.srcdoc\s*=(?!=)/, "iframe.srcdoc"},
             {/\beval\s*\(/, "eval"},
             {/\bnew\s+Function\s*\(/, "Function"},
-            {/\bset(?:Timeout|Interval)\s*\(/, "setTimeout/setInterval"},
+            {/\bset(?:Timeout|Interval)\s*\(/, TIMER},
             # With the prop's own `:{__html:` / `={{__html:`: a `{` ends a statement here, so without
             # it the value React code writes was outside the window.
             {/\bdangerouslySetInnerHTML\b(?:\s*[:=]\s*\{{1,2}\s*__html\s*:)?/, "dangerouslySetInnerHTML"},
@@ -358,7 +371,8 @@ module Gori
         # Code chars after which a `/` starts a regex literal rather than a division. A `)` or `]`
         # is not here (`(a)/b`, `x[0]/2`), and neither is an identifier other than REGEX_KEYWORDS:
         # the usual heuristic, wrong on shapes like `if (x) /re/.test(y)`. Nor are `<` and `>`:
-        # raw JSX's `</div>` and `<b>/path</b>` are far commoner than `a < /re/`.
+        # raw JSX's `</div>` and `<b>/path</b>` are far commoner than `a < /re/`. The `>` of a `=>`
+        # is one (`e=>/^https?:\/\//.test(e)`).
         REGEX_AFTER = "(,=:[!&|?{};+-*%~^"
 
         # Keywords after which a `/` opens a regex (`return/^a/.test(e)`, minified).
@@ -372,6 +386,8 @@ module Gori
           if p == '+' || p == '-'
             # `a++ / b`: a postfix ++/-- ends an operand.
             !(last > 0 && chars[last - 1] == p)
+          elsif p == '>'
+            last > 0 && chars[last - 1] == '='
           elsif REGEX_AFTER.includes?(p)
             true
           elsif ident_char?(p)
@@ -492,7 +508,7 @@ module Gori
         # side so a source/sink keyword inside it survives (otherwise `innerHTML = `${location
         # .hash}`` loses its source and DOM-XSS misses it), the `kept` side because it was never
         # string content. They differ only on the delimiters: `code` blanks the `${` and the
-        # matching `}` so source_in_window's /[;{}\n]/ statement-boundary scan does not truncate
+        # matching `}` so source_reaching's /[;{}\n]/ statement-boundary scan does not truncate
         # the window at the interpolation, while `kept` copies them. Nested strings and comments
         # recurse through lex_string / lex_comment_at, so each side gets its own treatment there
         # too. `i` points at `$`.
@@ -556,7 +572,9 @@ module Gori
         # DOM-XSS suspects in one STRIPPED script: {source label, sink label} for every sink
         # occurrence that has a taint source in the same statement (bounded by ;{} / newline
         # within WINDOW chars each side). Empty when no sink co-occurs with a source.
-        def self.source_sink_pairs(code : String, sources = source_spans(code)) : Array({String, String})
+        # `kept` is the same script with string contents intact, read for the literal a navigation's
+        # URL opens with.
+        def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -570,127 +588,24 @@ module Gori
           # bundle with thousands of sink hits that is the dominant cost of the whole passive
           # scan: 14 patterns × 2 sides × N hits PCRE calls, plus 2N transient strings. Scanning
           # each source ONCE up front for its match POSITIONS turns every one of those into an
-          # allocation-free binary search (see `source_in_window`).
+          # allocation-free binary search (see `source_reaching`).
           return pairs if sources.empty?
+          twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           JsScan.sinks.each do |(sink_re, sink_label)|
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
             # start offset is ~515× slower than one `scan` walk for the SAME matches and the SAME
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
-            navigates = sink_label.in?(NAV_ASSIGN, NAV_CALL, NAV_OPEN)
+            navigates = NAV_SINKS.includes?(sink_label)
             code.scan(sink_re) do |m|
               from, to = m.byte_begin(0), m.byte_end(0)
-              src = if navigates
-                      navigation_source(code, sources, from, to) if navigates?(code.to_slice, from, sink_label, m[0])
-                    else
-                      markup_source(code, sources, from, to, sink_label)
-                    end
+              next if navigates && !navigates?(code.to_slice, from, sink_label, m[0])
+              src = source_reaching(code, twin, sources, from, to, sink_label)
               pairs << {src, sink_label} if src
             end
           end
           pairs
-        end
-
-        # Appended to a source's label when every occurrence in the statement is wrapped in
-        # `encodeURIComponent(…)`.
-        ENCODED = " (URI-encoded)"
-
-        # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
-        # leave a single-quoted string and call something, so it is no defence there.
-        CODE_SINKS = {"eval", "Function", "setTimeout/setInterval"}
-
-        # The source an HTML or code sink's statement holds, marked when it is only there encoded.
-        private def self.markup_source(code : String, sources : SourceIndex, from : Int32, to : Int32, sink : String) : String?
-          src = source_in_window(code, sources, from, to) || return nil
-          return src if CODE_SINKS.includes?(sink)
-          lo, hi = statement_bounds(code.to_slice, from, to)
-          bytes = code.to_slice
-          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
-          return src if before.none?(&.encoder) && after.none?(&.encoder)
-          sources.each do |(spans, label)|
-            each_span_in(spans, lo, from) { |b, _| return label unless encoded_by?(before, b) }
-            each_span_in(spans, to, hi) { |b, _| return label unless encoded_by?(after, b) }
-          end
-          "#{src}#{ENCODED}"
-        end
-
-        # The source that can choose where a navigation sink's statement goes, or nil. Sending the
-        # page to its own URL (`location.href = location.href.split("?")[0]`), carrying the query
-        # along whole (`"/login" + location.search`) and an `encodeURIComponent(…)` value all stay
-        # on a URL the app wrote. A value taken OUT of the URL (`.slice(1)`, `.split("next=")[1]`)
-        # or handed to a call (`new URL(location.href).searchParams.get(…)`) does not.
-        private def self.navigation_source(code : String, sources : SourceIndex, from : Int32, to : Int32) : String?
-          bytes = code.to_slice
-          lo, hi = statement_bounds(bytes, from, to)
-          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
-          sources.each do |(spans, label)|
-            each_span_in(spans, lo, from) { |b, e| return label if steers?(bytes, before, label, b, e, from) }
-            each_span_in(spans, to, hi) { |b, e| return label if steers?(bytes, after, label, b, e, hi) }
-          end
-          nil
-        end
-
-        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
-        # `.substring(location.protocol.length)` of an http→https redirect.
-        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
-
-        URL_PART_WINDOW = 120
-
-        # Can the source at [b, e), in a side of the statement that ends at `hi` and holds `calls`,
-        # decide where a navigation goes?
-        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Bool
-          return false if encoded_by?(calls, b)
-          whole_url = WHOLE_URL.includes?(label)
-          return true unless whole_url || label.in?("location.search", "location.hash")
-          return true if calls.any?(&.holds?(b))
-          k = skip_space(bytes, e, hi)
-          return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
-          # A short copy, not a match at an offset: PCRE re-validates the whole script per call.
-          !whole_url || JsScan.url_part.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
-        end
-
-        CONTROL_WORDS = {"if", "while", "for", "switch", "return"}.map(&.to_slice)
-
-        # A call's parentheses, as the byte offsets of `(` and `)`.
-        private record Call, open : Int32, close : Int32, encoder : Bool do
-          def holds?(pos : Int32) : Bool
-            open < pos < close
-          end
-        end
-
-        # The calls in [lo, hi), one never closed there running to `hi`. A condition
-        # (`if(location.hash)location.href=…`) and a plain group are not calls. One pass for the
-        # whole side: walking back from each source instead made a script that is one long
-        # comma-joined statement 16x slower.
-        private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
-          calls = [] of Call
-          opened = [] of {Int32, Bool?}
-          (lo...hi).each do |i|
-            case bytes[i]
-            when '('.ord then opened << {i, encoder_call?(bytes, lo, i)}
-            when ')'.ord then close_call(calls, opened.pop?, i)
-            end
-          end
-          opened.each { |entry| close_call(calls, entry, hi) }
-          calls
-        end
-
-        private def self.close_call(calls : Array(Call), entry : {Int32, Bool?}?, at : Int32) : Nil
-          return unless entry
-          encoder = entry[1]
-          calls << Call.new(entry[0], at, encoder) unless encoder.nil?
-        end
-
-        # Whether the `(` at `pos` calls `encodeURIComponent`, or nil when it is no call.
-        private def self.encoder_call?(bytes : Bytes, lo : Int32, pos : Int32) : Bool?
-          return true if word_before?(bytes, lo, pos, ENCODER)
-          return nil unless pos > lo && (bytes[pos - 1].unsafe_chr.ascii_alphanumeric? || bytes[pos - 1].in?(0x5F_u8, 0x24_u8))
-          CONTROL_WORDS.any? { |word| word_before?(bytes, lo, pos, word) } ? nil : false
-        end
-
-        private def self.encoded_by?(calls : Array(Call), pos : Int32) : Bool
-          calls.any? { |call| call.encoder && call.holds?(pos) }
         end
 
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
@@ -799,12 +714,20 @@ module Gori
           pairs
         end
 
-        # The first source (in `all`'s order) used unencoded in the URL span [lo, hi), or nil.
+        # The first source (in `all`'s order) whose value lands unencoded in the path the URL span
+        # [lo, hi) builds, or nil.
         private def self.url_source(code : String, all : SourceIndex, lo : Int32, hi : Int32) : String?
           bytes = code.to_slice
+          calls = nil
           all.each do |(spans, label)|
-            next if WHOLE_URL.includes?(label) && !composed?(bytes, lo, hi)
-            return label if unencoded_within?(code, spans, lo, hi, label.in?("location.search", "location.hash"))
+            whole_url = WHOLE_URL.includes?(label)
+            query = label.in?("location.search", "location.hash")
+            each_span_in(spans, lo, hi) do |b, e|
+              calls ||= calls_in(bytes, lo, hi)
+              next if whole_url && !prefixed?(bytes, calls, lo, b)
+              next if query && whole_query?(bytes, b, e, lo)
+              return label if reach(bytes, calls, Use::Request, label, lo, b, e, hi).yes?
+            end
           end
           nil
         end
@@ -828,6 +751,12 @@ module Gori
           @k = 0
 
           def initialize(@code : Bytes, @kept : Bytes)
+          end
+
+          # The kept text at a `code` offset, `size` bytes of it at most.
+          def text_at(off : Int32, size : Int32) : String
+            k = {kept_at(off), @kept.size}.min
+            Utf8.text(@kept[k, {size, @kept.size - k}.min])
           end
 
           def kept_at(off : Int32) : Int32
@@ -909,44 +838,15 @@ module Gori
 
         URL_KEY = "url".to_slice
 
-        private def self.skip_space(bytes : Bytes, i : Int32, hi : Int32) : Int32
-          while i < hi && bytes[i].unsafe_chr.ascii_whitespace?
-            i += 1
-          end
-          i
+        # Does the URL span that starts at `lo` put something in front of the source at `b`? The
+        # page's own path with a suffix (`fetch(location.pathname + "?page=2")`) goes where the
+        # navigation already went; behind an app's prefix, it traverses.
+        private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bool
+          (lo...b).any? { |i| bytes[i] == '+'.ord || bytes[i] == '`'.ord } ||
+            calls.any? { |call| call.holds?(b) && word_before?(bytes, lo, call.open, CONCAT) }
         end
 
-        # Is `word` the identifier ending just before `pos` (whitespace skipped), not the tail of
-        # a longer one? Bounded below by `lo`.
-        private def self.word_before?(bytes : Bytes, lo : Int32, pos : Int32, word : Bytes) : Bool
-          j = pos - 1
-          while j >= lo && bytes[j].unsafe_chr.ascii_whitespace?
-            j -= 1
-          end
-          start = j - word.size + 1
-          return false unless start >= lo && bytes[start, word.size] == word
-          start == lo || !(bytes[start - 1].unsafe_chr.ascii_alphanumeric? || bytes[start - 1] == '_'.ord || bytes[start - 1] == '$'.ord)
-        end
-
-        # Does [lo, hi) build a URL around something (a `+` or a template literal)?
-        private def self.composed?(bytes : Bytes, lo : Int32, hi : Int32) : Bool
-          (lo...hi).any? { |i| bytes[i] == '+'.ord || bytes[i] == '`'.ord }
-        end
-
-        # Does `spans` hold an occurrence inside [lo, hi) that no `encodeURIComponent(` call
-        # around it covers? Walks outward from each candidate to its enclosing `(`s, within the
-        # argument, and checks the identifier in front of each. With `query`, an occurrence
-        # used whole is skipped too (see `whole_query?`).
-        private def self.unencoded_within?(code : String, spans : Array({Int32, Int32}), lo : Int32, hi : Int32, query = false) : Bool
-          return false unless first = spans.bsearch_index { |(b, _)| b >= lo }
-          bytes = code.to_slice
-          spans.each(within: first..) do |(b, e)|
-            break if e > hi
-            next if query && whole_query?(bytes, b, e, lo)
-            return true unless encoded_at?(bytes, b, lo)
-          end
-          false
-        end
+        CONCAT = "concat".to_slice
 
         URL_SEARCH_PARAMS = "URLSearchParams".to_slice
 
@@ -963,26 +863,6 @@ module Gori
           !(k >= lo && bytes[k] == '('.ord && word_before?(bytes, lo, k, URL_SEARCH_PARAMS))
         end
 
-        ENCODER = "encodeURIComponent".to_slice
-
-        private def self.encoded_at?(bytes : Bytes, pos : Int32, lo : Int32) : Bool
-          depth = 0
-          i = pos - 1
-          while i >= lo
-            case bytes[i]
-            when ')'.ord then depth += 1
-            when '('.ord
-              if depth == 0
-                return true if word_before?(bytes, lo, i, ENCODER)
-              else
-                depth -= 1
-              end
-            end
-            i -= 1
-          end
-          false
-        end
-
         # The bytes that end a statement, hence bound a source↔sink window: ';' '{' '}' '\n'.
         # Held as BYTES, and the window walk below is a direct byte scan outward from the sink —
         # NOT `String#rindex`/`index` over a substring. Two reasons: `String#rindex(Regex)` walks
@@ -990,13 +870,19 @@ module Gori
         # and taking the `pre`/`post` substrings at all is what made this quadratic on a non-ASCII
         # script. The scan stops at the first boundary in each direction, so it touches at most
         # WINDOW bytes per side and allocates nothing — and this runs once per sink occurrence.
-        BOUNDS = {0x3Bu8, 0x7Bu8, 0x7Du8, 0x0Au8}
+        BOUNDS  = {0x3Bu8, 0x7Bu8, 0x7Du8, NEWLINE}
+        NEWLINE = 0x0Au8
+
+        # …except a newline next to one of these, where a formatter broke the line:
+        # `el.innerHTML =\n  "<b>" +\n  location.hash`.
+        GOES_ON_AFTER = "=(+,?:&|".to_slice
+        GOES_ON_WITH  = "+?:&|).".to_slice
 
         # {byte spans, label} per source with an occurrence; see `source_spans`.
         alias SourceIndex = Array({Array({Int32, Int32}), String})
 
         # Every taint SOURCE occurrence in the script, as BYTE spans, in SOURCES order. Scanned
-        # once per script — the index `source_in_window` binary-searches instead of re-running
+        # once per script — the index `source_reaching` binary-searches instead of re-running
         # the source patterns per sink occurrence. Fewer scans than there are SOURCES entries:
         # the ones sharing a literal prefix are found by the factored SOURCE_SCANS passes and
         # bucketed by capture (see SOURCE_SCANS), the rest by SOLO_SOURCES. Sources with no
@@ -1024,12 +910,58 @@ module Gori
             next if label == MESSAGE_DATA && !JsScan.message_data_gate.matches?(code)
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
+          JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
           index = [] of {Array({Int32, Int32}), String}
           buckets.each_with_index do |spans, slot|
             index << {spans, JsScan.sources[slot][1]} unless spans.empty?
           end
           index
         end
+
+        # `t.data` in `addEventListener("message",t=>{…})`: whatever a minifier named the event, inside
+        # its handler. Added to `spans`, kept in order.
+        private def self.add_message_data(code : String, spans : Array({Int32, Int32})) : Nil
+          return unless JsScan.data_member.matches?(code)
+          known = spans.size
+          bytes = code.to_slice
+          handlers = 0
+          JsScan.message_handlers.each do |re|
+            code.scan(re) do |m|
+              name = m[1]? || m[2]? || next
+              next if MESSAGE_VARS.includes?(name)
+              return if (handlers += 1) > MAX_HANDLERS
+              word = name.to_slice
+              from = m.byte_end(0)
+              to = handler_end(bytes, from)
+              Utf8.text(bytes[from, to - from]).scan(JsScan.data_member) do |data|
+                at = from + data.byte_begin(0)
+                spans << {at - word.size, at + data[0].bytesize} if word_before?(bytes, from, at, word) && bytes[at - word.size - 1] != '.'.ord
+              end
+            end
+          end
+          spans.sort!.uniq! if spans.size > known
+        end
+
+        # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
+        # expression the `)`, `,` or `;` after it. HANDLER_WINDOW bytes on at most.
+        private def self.handler_end(bytes : Bytes, from : Int32) : Int32
+          stop = {from + HANDLER_WINDOW, bytes.size}.min
+          block = (i = skip_space(bytes, from, stop)) < stop && bytes[i] == '{'.ord
+          depth = 0
+          (from...stop).each do |k|
+            case bytes[k]
+            when '('.ord, '['.ord, '{'.ord then depth += 1
+            when ')'.ord, ']'.ord, '}'.ord
+              depth -= 1
+              return k if depth < 0 || (block && depth == 0)
+            when ','.ord, ';'.ord then return k if depth == 0
+            end
+          end
+          stop
+        end
+
+        HANDLER_WINDOW = 2000
+        MAX_HANDLERS   =   64
 
         # Does `spans` hold an occurrence lying ENTIRELY within [a, b)? Binary-searches for the
         # first span beginning at/after `a`; because the spans are non-overlapping and ordered,
@@ -1075,7 +1007,9 @@ module Gori
           while i >= floor
             if BOUNDS.includes?(bytes[i])
               lo = i + 1
-              break
+              i = skip_space_back(bytes, i, floor) # the whole run of blank lines at once
+              break unless bytes[lo - 1] == NEWLINE && broken_line?(bytes, i, lo, floor, from)
+              lo = floor
             end
             i -= 1
           end
@@ -1085,22 +1019,31 @@ module Gori
           while j < ceil
             if BOUNDS.includes?(bytes[j])
               hi = j
-              break
+              j = skip_space(bytes, j, ceil)
+              break unless bytes[hi] == NEWLINE && broken_line?(bytes, skip_space_back(bytes, hi, from), j, from, ceil)
+              hi = ceil
+            else
+              j += 1
             end
-            j += 1
           end
           {lo, hi}
         end
 
-        # The first taint source inside the statement window around [from, to), or nil.
+        # Is the newline between the code that ends at `stop` and the code after `next_at` inside a
+        # statement? Whole within [lo, hi).
+        private def self.broken_line?(bytes : Bytes, stop : Int32, next_at : Int32, lo : Int32, hi : Int32) : Bool
+          return true if stop > lo && GOES_ON_AFTER.includes?(bytes[stop - 1])
+          next_at = skip_space(bytes, next_at, hi)
+          next_at < hi && GOES_ON_WITH.includes?(bytes[next_at])
+        end
+
+        # Is there a taint source in the statement [lo, hi) around the sink at [from, to)?
         # Offsets are BYTE offsets. Char-index slicing (`code[floor...from]`) is O(1) only while
         # the script is all-ASCII; one non-ASCII byte anywhere makes every `String#[]` walk from
         # the start, and this runs per sink occurrence — thousands of times in a minified bundle.
         # A single accented char in a regex literal (kept intact by `strip`, by design) is enough:
         # measured 9ms → 1765ms per flow, on the fiber the passive scan shares with the proxy.
-        private def self.source_in_window(code : String, sources : SourceIndex,
-                                          from : Int32, to : Int32) : String?
-          lo, hi = statement_bounds(code.to_slice, from, to)
+        private def self.source_within?(sources : SourceIndex, lo : Int32, from : Int32, to : Int32, hi : Int32) : Bool
           # The statement is searched as the two sides AROUND the sink — [lo, from) and [to, hi) —
           # never as one span covering the sink's own matched text. A sink whose pattern CONTAINS
           # a source spelling would otherwise pair with itself: `location.href =` is a navigation
@@ -1123,10 +1066,7 @@ module Gori
           # invalid UTF-8 makes PCRE raise. Nothing is handed to PCRE here, so that is moot —
           # and it was never a correctness dimension: every SOURCE pattern is pure ASCII, so a
           # replacement char at an edge can neither create nor destroy a match.)
-          sources.each do |(spans, label)|
-            return label if span_within?(spans, lo, from) || span_within?(spans, to, hi)
-          end
-          nil
+          sources.any? { |(spans, _)| span_within?(spans, lo, from) || span_within?(spans, to, hi) }
         end
       end
     end
