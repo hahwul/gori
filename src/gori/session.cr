@@ -100,6 +100,8 @@ module Gori
     # read-only volume) rather than another instance holding it: no other window exists, so
     # "take over when it closes" is the wrong advice.
     property? capture_lock_unavailable : Bool = false
+    # With it, the remedy when write permission is not the problem (`SidecarFile.fix`).
+    property capture_lock_fix : String? = nil
 
     # Why the live proxy isn't listening (e.g. "port in use"), or nil when capture
     # is up. The project still opens for History/Repeater/Sitemap/etc. — only live
@@ -197,6 +199,7 @@ module Gori
         # is taken). The bind itself stays NON-FATAL: History/Repeater/Sitemap/Issues
         # all read the store / dial upstream directly and don't need the listener.
         lock_unavailable = false
+        lock_fix = nil.as(String?)
         bind_error =
           begin
             lock = CaptureLock.try_at(project.capture_lock_path)
@@ -232,6 +235,7 @@ module Gori
             lock.try(&.close) rescue nil
             lock = nil
             lock_unavailable = true
+            lock_fix = SidecarFile.fix(ex)
             ex.message || "could not open the project capture lock"
           end
         if lock
@@ -258,6 +262,7 @@ module Gori
         session.orphaned_on_open = orphaned || 0
         session.over_retention_on_open = store.flows_over_retention
         session.capture_lock_unavailable = lock_unavailable
+        session.capture_lock_fix = lock_fix
         session.sync_capture_status!
         session
       rescue ex
@@ -615,9 +620,10 @@ module Gori
       if (cached = @peer_capture) && now - cached[0] < PEER_CAPTURE_TTL
         return cached[1]
       end
-      marker = File.info?(@project.capture_status_path)
+      # The link itself, never its target: a link loop under this name raises out of a frame.
+      marker = File.info?(@project.capture_status_path, follow_symlinks: false) rescue nil
       status = nil
-      if marker && !Session.same_marker?(marker, @dead_marker)
+      if marker && marker.file? && !Session.same_marker?(marker, @dead_marker)
         status = CaptureStatus.live_at(@project.capture_lock_path, @project.capture_status_path)
         @dead_marker = status ? nil : marker
       end

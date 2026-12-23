@@ -3,6 +3,7 @@ require "./bind_address"
 require "./capture_lock"
 require "./durable_file"
 require "./paths"
+require "./sidecar_file"
 
 module Gori
   # Per-project capture sidecar written by the session that holds the capture lock.
@@ -65,8 +66,10 @@ module Gori
         end
       end
       # 0644 is the fallback for a file that does not exist yet; this marker holds a bind
-      # address, not a secret, and the 0700 dir above is what keeps it private.
-      DurableFile.write(marker, payload, perm: File::Permissions.new(0o644))
+      # address, not a secret, and the 0700 dir above is what keeps it private. `follow: false`
+      # because a borrowed `--db` directory can carry a link under this name, and nobody links a
+      # marker on purpose: the write replaces the link, never the file it points at.
+      DurableFile.write(marker, payload, perm: File::Permissions.new(0o644), follow: false)
     end
 
     # The status of a capture another instance is running RIGHT NOW, nil when there is none
@@ -94,7 +97,12 @@ module Gori
     # Parse a status file; nil on missing, corrupt, or partial writes.
     def self.read_at(p : String) : Status?
       return nil unless File.exists?(p)
-      json = JSON.parse(File.read(p))
+      file = SidecarFile.open(p, "r")
+      json = begin
+        JSON.parse(file)
+      ensure
+        file.close
+      end
       Status.new(
         host: json["host"].as_s,
         port: json["port"].as_i,

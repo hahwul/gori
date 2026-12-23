@@ -1,4 +1,5 @@
 require "./paths"
+require "./sidecar_file"
 
 module Gori
   # Advisory "a process has this DATABASE open" lock — a SHARED flock every `Store.open` takes
@@ -74,14 +75,14 @@ module Gori
       return nil unless lockable?(db_path)
       lock_path = path(db_path)
       return nil unless (Dir.exists?(File.dirname(lock_path)) rescue false)
-      # `File.open` under its OWN rescue, not one that also covers the flock loop below: an
+      # The open under its OWN rescue, not one that also covers the flock loop below: an
       # unwritable directory or a lock file owned by a teammate raises `File::Error` here, and
       # that is neither `DB::Error` nor `Gori::Error`, so it would sail past every rescue on the
       # open paths (`gori mcp` dies before the handshake, `gori run capture` backtraces) — the
       # opposite of what this class promises. Separate from the loop's rescues because the loop
       # has one failure it deliberately does NOT swallow.
       file = begin
-        File.open(lock_path, "a") # never "w": truncating races a peer's own open
+        SidecarFile.open(lock_path, "a") # never truncating: that races a peer's own open
       rescue
         return nil # best effort — a store must open regardless
       end
@@ -142,7 +143,7 @@ module Gori
       return false unless lockable?(db_path)
       lock_path = path(db_path)
       return false unless File.exists?(lock_path)
-      file = File.open(lock_path, "a") rescue return false
+      file = SidecarFile.open(lock_path, "a") rescue return false
       begin
         file.flock_shared(blocking: false)
         false
@@ -188,7 +189,7 @@ module Gori
 
     # Writers replacing a file lock a stable sidecar across the whole read/modify/rename.
     # Close the file to release it. Unsupported locks raise, and contention has a deadline.
-    def self.acquire_exclusive(file : File) : Bool
+    def self.acquire_exclusive(file : IO::FileDescriptor) : Bool
       deadline = Time.instant + CONTENTION_BUDGET
       loop do
         begin
@@ -214,22 +215,26 @@ module Gori
       lock_path = path(db_path)
       return new(nil) unless File.exists?(lock_path) # nobody ever opened it here
       file = begin
-        File.open(lock_path, "a")
+        SidecarFile.open(lock_path, "a")
       rescue
         return new(nil) # cannot tell — do not invent a refusal
       end
-      begin
-        file.flock_exclusive(blocking: false)
-        new(file)
-      rescue ex : IO::Error
-        file.close rescue nil
-        # Only EAGAIN is "somebody has it open"; any other errno is flock not working here,
-        # which degrades to proceeding exactly as `try_shared` does on the same mount.
-        contention?(ex) ? nil : new(nil)
-      rescue
-        file.close rescue nil
-        new(nil)
-      end
+      hold_exclusive(file)
+    end
+
+    # `try_exclusive` once the lock file is open. Public so a spec can hand it a descriptor whose
+    # flock fails.
+    def self.hold_exclusive(file : IO::FileDescriptor) : OpenLock?
+      file.flock_exclusive(blocking: false)
+      new(file)
+    rescue ex : IO::Error
+      file.close rescue nil
+      # Only EAGAIN is "somebody has it open"; any other errno is flock not working here,
+      # which degrades to proceeding exactly as `try_shared` does on the same mount.
+      contention?(ex) ? nil : new(nil)
+    rescue
+      file.close rescue nil
+      new(nil)
     end
 
     # Does any live process hold this database open? One definition of contention, shared with
@@ -241,7 +246,7 @@ module Gori
       false
     end
 
-    def initialize(@file : File?)
+    def initialize(@file : IO::FileDescriptor?)
     end
 
     def close : Nil

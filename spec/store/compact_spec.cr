@@ -460,4 +460,21 @@ describe "Gori::Store.compact" do
       end
     end
   end
+
+  it "raises, not nil, on a planted lock file: nil says another window has the project" do
+    posix_only!("File.symlink needs Developer Mode")
+    with_project do |path|
+      store = Gori::Store.open(path)
+      seed_flow_with_bodies(store, "/x")
+      store.close
+      lock = Gori::CaptureLock.path(File.dirname(path))
+      File.delete?(lock)
+      File.symlink("#{path}.elsewhere", lock)
+      expect_raises(File::Error, /not a regular file/) do
+        Gori::Store.compact(path, Gori::Store::CompactPlan.new(response_bodies: true))
+      end
+      File.exists?("#{path}.elsewhere").should be_false
+      Gori::Store.measure(path).response_body_bytes.should be > 0
+    end
+  end
 end

@@ -315,4 +315,33 @@ describe Gori::Session, ".open notices" do
       FileUtils.rm_rf(root)
     end
   end
+
+  # A `--db` in a folder somebody else packed, with links where gori keeps its own files.
+  it "names a planted lock file as the thing to remove, and survives a planted status loop" do
+    posix_only!("File.symlink needs Developer Mode")
+    root = File.tempname("gori-session-planted")
+    Dir.mkdir_p(root)
+    begin
+      project = Gori::Project.new("x", File.join(root, "x.db"))
+      victim = File.join(root, "victim.txt")
+      File.write(victim, "keep me")
+      File.symlink(victim, project.capture_lock_path)
+      File.symlink(project.capture_status_path, project.capture_status_path)
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "ca"))
+      session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0), ca, Gori::Verbs.registry, project)
+      begin
+        session.capturing_lock_held?.should be_false
+        session.capture_lock_unavailable?.should be_true
+        session.bind_error.to_s.should contain("#{project.capture_lock_path}: not a regular file (symlink)")
+        session.capture_lock_fix.should eq("remove #{project.capture_lock_path}")
+        # The top bar asks on every frame.
+        session.capture_endpoint.listening.should be_false
+      ensure
+        session.close
+      end
+      File.read(victim).should eq("keep me")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
 end

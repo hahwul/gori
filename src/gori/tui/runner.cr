@@ -514,13 +514,14 @@ module Gori::Tui
     # the lock but the bind failed; the lock FILE could not be created (permissions, a
     # read-only volume — there is no other window, so "take over" would send the operator
     # hunting for one); or another live instance holds the lock.
-    def self.bind_error_line(err : String, lock_held : Bool, lock_unavailable : Bool, dir : String) : String
+    def self.bind_error_line(err : String, lock_held : Bool, lock_unavailable : Bool, dir : String,
+                             lock_fix : String? = nil) : String
       if lock_held
         # The port is taken, or the Listen IP does not resolve (`bind_host_error` allows a
         # hostname by design).
         "capture OFF — #{err}. History/Repeater work; #{bind_fix(err)} in settings (#{Hotkeys.retag("^P")}) then press c"
       elsif lock_unavailable
-        "capture OFF — cannot create the capture lock · check write permission on #{dir} (#{err})"
+        "capture OFF — cannot create the capture lock · #{lock_fix || "check write permission on #{dir}"} (#{err})"
       else
         "view-only — #{err}. History/Repeater work; press c to take over if it closed"
       end
@@ -558,7 +559,7 @@ module Gori::Tui
       # greeting for its 8 s, was cleared by the first key, and could not be read again.
       if err = @session.bind_error
         status(Runner.bind_error_line(err, @session.capturing_lock_held?, @session.capture_lock_unavailable?,
-          File.dirname(@session.project.capture_lock_path)), :error)
+          File.dirname(@session.project.capture_lock_path), @session.capture_lock_fix), :error)
       elsif fallback = Runner.port_fallback(requested, @session.proxy.port)
         # RECORDED, never written back into a config layer. This used to assign the fallback
         # into `Settings.project_bind_port` (a project override, which `apply_project_network`
@@ -6741,7 +6742,8 @@ module Gori::Tui
       # Starting capture re-binds the listener, which can fail (port in use / bad
       # address). Report it instead of crashing the TUI; capture stays off. A lock FILE that
       # could not be created at open raises here again, and a port is not its remedy.
-      fix = @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (#{Hotkeys.retag("^P")})"
+      fix = SidecarFile.fix(ex)
+      fix ||= @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (#{Hotkeys.retag("^P")})"
       @toast = "can't start capture: #{ex.message} — #{fix}"
     end
 

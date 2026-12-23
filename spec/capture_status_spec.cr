@@ -49,6 +49,39 @@ describe Gori::CaptureStatus do
     end
   end
 
+  # `--db x.db` in a folder somebody else packed: the marker's name is predictable.
+  it "replaces a link under its name, never the file the link points at" do
+    posix_only!("File.symlink needs Developer Mode")
+    dir = File.tempname("gori-status-link")
+    Dir.mkdir_p(dir)
+    begin
+      marker = File.join(dir, "x.db.capture.status")
+      target = File.join(dir, "victim.txt")
+      File.write(target, "keep me")
+      File.symlink(target, marker)
+      Gori::CaptureStatus.write_at(marker, "127.0.0.1", 8070, true)
+      File.read(target).should eq("keep me")
+      File.symlink?(marker).should be_false
+      Gori::CaptureStatus.read_at(marker).not_nil!.port.should eq(8070)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "reads nothing through a link" do
+    posix_only!("File.symlink needs Developer Mode")
+    dir = File.tempname("gori-status-read-link")
+    Dir.mkdir_p(dir)
+    begin
+      marker, other = File.join(dir, "x.db.capture.status"), File.join(dir, "other")
+      Gori::CaptureStatus.write_at(other, "127.0.0.1", 8070, true)
+      File.symlink(other, marker)
+      Gori::CaptureStatus.read_at(marker).should be_nil
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "formats loopback hosts as localhost" do
     Gori::BindAddress.display("127.0.0.1", 8070, terse: true).should eq("localhost:8070")
     Gori::BindAddress.display("::1", 9000, terse: true).should eq("localhost:9000")

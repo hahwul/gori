@@ -1,6 +1,7 @@
 require "json"
 require "./paths"
 require "./open_lock"
+require "./sidecar_file"
 
 module Gori
   # "A process is attached to this PROJECT" — a per-process marker file in a directory beside
@@ -44,6 +45,13 @@ module Gori
     TUI_DIR_SUFFIX = ".windows" # KIND_TUI — a gori TUI window attached to this project
     KIND_MCP       = "mcp"
     KIND_TUI       = "tui"
+
+    # `<pid>-<8 hex>.json`, the name every gori since #815 has given a marker. The sweep deletes
+    # what it finds unlocked, so nothing else in the directory is gori's to open or remove.
+    MARKER_NAME = /\A[0-9]+-[0-9a-f]{8}\.json\z/
+
+    # More than any body `write_payload` makes; a longer one is not a marker's.
+    MAX_BODY = 64 * 1024
 
     # One live attachment, as read back from a marker. `client`/`client_version` come from the
     # MCP initialize handshake and can be absent (the client never introduced itself) or nil on
@@ -114,6 +122,7 @@ module Gori
         # `tighten: false` for `CaptureLock.try_at`'s reason: a `--db` project borrows a
         # parent directory that is not gori's to chmod. A dir we create still lands at 0700.
         Paths.ensure_dir(dir, tighten: false)
+        raise File::Error.new("#{dir} is a symlink", file: dir) if linked_dir?(dir)
         # 0644 like `CaptureStatus.write_at`: the body is not a secret, the 0700 project
         # directory above it is what keeps it private.
         file = File.open(tmp, "w", perm: File::Permissions.new(0o644))
@@ -143,7 +152,7 @@ module Gori
     # its one scheduler thread.
     def self.live(db_path : String, kind : String = KIND_MCP, dir : String? = nil) : Array(Entry)
       entries = [] of Entry
-      each_live(db_path, kind, dir: dir) { |path| entries << parse_entry(path, kind) }
+      each_live(db_path, kind, dir: dir) { |path, file| entries << parse_entry(path, file, kind) }
       entries.sort_by { |e| e.attached_at.try(&.to_unix_ms) || Int64::MAX }
     rescue
       [] of Entry
@@ -156,7 +165,7 @@ module Gori
       return nil unless markable?(db_path)
       entries = [] of Entry
       unsure = false
-      each_live(db_path, kind, -> { unsure = true; nil }, dir: dir) { |path| entries << parse_entry(path, kind) }
+      each_live(db_path, kind, -> { unsure = true; nil }, dir: dir) { |path, file| entries << parse_entry(path, file, kind) }
       return nil if unsure
       entries.sort_by { |e| e.attached_at.try(&.to_unix_ms) || Int64::MAX }
     rescue
@@ -169,7 +178,7 @@ module Gori
     # the render path. Sweeps dead markers exactly as `live` does (they share `each_live`).
     def self.count(db_path : String, kind : String = KIND_MCP) : Int32
       n = 0
-      each_live(db_path, kind) { |_| n += 1 }
+      each_live(db_path, kind) { |_, _| n += 1 }
       n
     rescue
       0
@@ -183,7 +192,7 @@ module Gori
       return nil unless markable?(db_path)
       n = 0
       unsure = false
-      each_live(db_path, kind, -> { unsure = true; nil }) { |_| n += 1 }
+      each_live(db_path, kind, -> { unsure = true; nil }) { |_, _| n += 1 }
       unsure ? nil : n
     rescue
       nil
@@ -214,27 +223,33 @@ module Gori
     end
 
     # Walk the marker directory, sweeping any marker whose owner is gone (its flock is free),
-    # and yield the path of each LIVE one. The shared core of `live` and `count`: liveness and
-    # the stale sweep are decided here once, so the two callers cannot drift on either.
-    private def self.each_live(db_path : String, kind : String,
-                               unsure : Proc(Nil)? = nil, dir : String? = nil, & : String ->) : Nil
+    # and yield the path and open descriptor of each LIVE one. The shared core of `live` and
+    # `count`: liveness and the stale sweep are decided here once, so the two callers cannot
+    # drift on either.
+    private def self.each_live(db_path : String, kind : String, unsure : Proc(Nil)? = nil,
+                               dir : String? = nil, & : String, IO::FileDescriptor ->) : Nil
       return unless markable?(db_path)
       dir ||= dir_for(db_path, kind)
       # A missing marker directory is normal. A file or broken link at that path
       # blocks discovery, so let the directory read report the error to the caller.
       return unless File.info?(dir, follow_symlinks: false)
+      # A linked one would have the sweep below delete files in whatever folder it points at.
+      if linked_dir?(dir)
+        unsure.try(&.call)
+        return
+      end
       Dir.each_child(dir) do |child|
         # Dot-prefixed names are in-flight temp files (see `announce`) — not ours to judge
-        # or sweep, their writer still has them.
-        next if child.starts_with?('.')
-        next unless child.ends_with?(".json")
+        # or sweep, their writer still has them. Neither is a file no gori named.
+        next unless marker_name?(child)
         path = File.join(dir, child)
         probe = begin
-          File.open(path, "r") # flock works on a read-only fd
-        rescue File::NotFoundError
+          SidecarFile.open(path, "r") # flock works on a read-only fd
+        rescue File::NotFoundError | SidecarFile::NotRegular
           # Gone since the listing: its owner withdrew it, or a peer swept it. Either way it
           # is not live, which is an answer, not a "cannot tell" — a window closing while an
-          # agent replied would otherwise turn every other window's count into nil.
+          # agent replied would otherwise turn every other window's count into nil. A link or
+          # a FIFO is the same answer: `announce` only ever leaves a regular file.
           next
         rescue
           unsure.try(&.call)
@@ -259,11 +274,22 @@ module Gori
             unsure.try(&.call)
             next
           end
-          yield path
+          yield path, probe
         ensure
           probe.close rescue nil
         end
       end
+    end
+
+    # Checked for UTF-8 first: a regex raises on a name that is not.
+    private def self.marker_name?(child : String) : Bool
+      child.valid_encoding? && MARKER_NAME.matches?(child)
+    end
+
+    # Whether the marker directory itself is a link. gori makes the directory, so it never is one
+    # unless somebody planted it beside a `--db` database.
+    private def self.linked_dir?(dir : String) : Bool
+      File.info?(dir, follow_symlinks: false).try(&.symlink?) || false
     end
 
     # Take a marker's liveness lock without waiting; a held one raises the stdlib's "already
@@ -273,7 +299,7 @@ module Gori
     # would bar every other process from READING the body, which is what a marker is for. There
     # the lock covers one byte far past any body instead: liveness is still the lock, and the
     # body stays readable.
-    private def self.lock!(file : File) : Nil
+    private def self.lock!(file : IO::FileDescriptor) : Nil
       {% if flag?(:win32) %}
         offset = LibC::OVERLAPPED_OFFSET.new
         offset.offsetHigh = 0x4000_0000_u32
@@ -290,8 +316,9 @@ module Gori
       {% end %}
     end
 
-    private def self.parse_entry(path : String, kind : String) : Entry
-      json = JSON.parse(File.read(path))
+    # Read from the descriptor the lock was judged on, not from the path again.
+    private def self.parse_entry(path : String, file : IO::FileDescriptor, kind : String) : Entry
+      json = JSON.parse(IO::Sized.new(file, MAX_BODY))
       Entry.new(
         # The DIRECTORY is what the kind falls back to, never KIND_MCP: a half-written `tui`
         # marker read as an agent would be a window this process then reports as absent.

@@ -89,6 +89,13 @@ describe "Runner.bind_error_line" do
     Chrome.fit_hints(long, 59).should eq("capture OFF — cannot create the capture lock …")
   end
 
+  it "names the file to remove when something else sits in the lock file's place" do
+    line = Runner.bind_error_line("cannot use /p/x.db.capture.lock: not a regular file (symlink)",
+      false, true, "/p", "remove /p/x.db.capture.lock")
+    line.should contain("· remove /p/x.db.capture.lock")
+    line.should_not contain("write permission")
+  end
+
   it "keeps the view-only and port wording for the other two causes" do
     Runner.bind_error_line("another gori instance already holds this database's capture lock", false, false, "/p")
       .should start_with("view-only — ")
