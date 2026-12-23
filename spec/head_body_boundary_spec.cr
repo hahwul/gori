@@ -22,6 +22,7 @@ private BOUNDARY_ALLOWED = {
   {"src/gori/export/curl.cr", %(elsif AsciiBytes.index(rest, "\\r\\n\\r\\n".to_slice))}                                => {1, "the blank line that ends a chunked body's trailers, after the 0-chunk; not a message head"},
   {"src/gori/repeater/flow_request.cr", %(sep = text.index("\\r\\n\\r\\n"))}                                           => {2, "CRLF-only on purpose: auto Content-Length rewrites or adds only in a head it can parse line by line (see `resync_content_length`)"},
   {"src/gori/probe/active/request_smuggling.cr", %(i = s.index("\\r\\n\\r\\n"))}                                       => {1, "a request the probe itself wrote, always CRLF-framed"},
+  {"src/gori/probe/active/insertion_points.cr", %(blank = text.byte_index("\\r\\n\\r\\n", open) || return)}            => {1, "a multipart PART's headers inside a captured body, where only CRLF-framed parts are read; not a message head"},
   {"src/gori/tui/intercept_view.cr", %(synced_head = String.new(synced).split("\\r\\n\\r\\n", limit: 2).first)}        => {1, "reads the Content-Length line back out of `sync_edit` output over CRLF-normalized wire bytes"},
   {"src/gori/tui/repeater_view/reflect.cr", %(synced_head = String.new(synced).split("\\r\\n\\r\\n", limit: 2).first)} => {1, "reads the Content-Length line back out of the synced, CRLF-normalized wire form"},
   {"src/gori/tui/repeater_view/reflect.cr", %(env_sep = @editor.text.index("\\n\\n"))}                                 => {1, EDITOR},
