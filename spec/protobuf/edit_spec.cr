@@ -140,6 +140,20 @@ describe Gori::Protobuf::Edit do
       json["delta"].as_i.should eq(0)
     end
 
+    it "keeps every repeated value behind more nested fields than one decode reads" do
+      schema, list = list_schema
+      list.fields[2_u32] = Gori::Protobuf::Schema::FieldDef.new(2_u32, "tags", Gori::Protobuf::Schema::FieldType::String, nil, true)
+      item = Bytes.new(180_000) { |i| i.even? ? 0x18_u8 : 0x01_u8 } # field 3 = 1, over and over; the schema does not name it
+      data = IO::Memory.new
+      6.times { data.write(Bytes[0x0a, 0xa0, 0xfe, 0x0a]); data.write(item) }
+      data.write(Bytes[0x12, 0x01, 0x61, 0x12, 0x01, 0x62]) # tags: "a", "b"
+      json = JSON.parse(Gori::Protobuf::Edit.to_json(data.to_slice, schema, list))
+      json["tags"].as_a.should eq(["a", "b"])
+      edited = Gori::Protobuf::Edit.from_json(data.to_slice, schema, list, json.as_h.merge({"tags" => JSON.parse(%(["c", "b"]))}).to_json).as(Bytes)
+      edited.size.should eq(data.size)
+      edited[-6..].should eq(Bytes[0x12, 0x01, 0x63, 0x12, 0x01, 0x62])
+    end
+
     it "sets an existing field and adds a missing one" do
       edited = Gori::Protobuf::Edit.from_json(BOB, demo_schema, user_type, %({"name": "eve", "isAdmin": null, "role": "ROLE_ADMIN"}))
       edited.should be_a(String) # isAdmin is not a demo.User field: refused, not dropped
