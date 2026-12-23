@@ -1180,7 +1180,7 @@ module Gori::Tui
         else                      ""
         end
       note = "#{macro_failure_note(p)}#{FuzzerController.run_notes(v, p)}"
-      level, msg = FuzzerController.done_line(v, "#{wire} on #{v.summary}#{ending}",
+      level, msg = FuzzerController.done_line(v, "#{wire}#{FuzzerController.run_facts(p)} on #{v.summary}#{ending}",
         Hotkeys.expand_menu_paths(@host.session.registry, note))
       log_event(v, level, msg)
       @host.notifications.push(level, msg, goto_for(v), source: "fuzzer")
@@ -1211,6 +1211,20 @@ module Gori::Tui
       n = v.matched_count
       level = mostly_failed ? :warn : n > 0 ? :success : :info
       {level, "Fuzzer: #{Gori.plural(n, "hit")} / #{sent}#{note}"}
+    end
+
+    # Two facts one line among thousands does not show: the row whose time stands far out from
+    # the run's (`Fuzz::Progress#slowest`), and how many rows auto-calibration hid, without
+    # which an empty table reads as an empty run. They follow the sent count, as the errors do,
+    # because a status row cuts the line's end.
+    def self.run_facts(p : Fuzz::Progress) : String
+      String.build do |s|
+        if slow = p.slowest
+          s << ", slowest #" << slow.index << (slow.timed_out ? " timed out after " : " ")
+          s << Fmt.dur(slow.duration_us) << " (median " << Fmt.dur(slow.median_us) << ')'
+        end
+        s << ", " << p.calibrated_out << " hidden as noise" if p.calibrated_out > 0
+      end
     end
 
     # What the run knows that the counts do not say, after the completion line. The CLI prints

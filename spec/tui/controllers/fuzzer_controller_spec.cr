@@ -766,6 +766,15 @@ describe "FuzzerController.run_notes" do
     FuzzerController.run_notes(view.call([200, 200]), p)
       .should eq(" · 2 rate-limited (429/503), not tested · gRPC length prefix stale on 1 of 3")
   end
+
+  it "names the row that stands far out from the run, and how many calibration hid" do
+    slow = Gori::Fuzz::SlowRow.new(42_i64, ["1' AND SLEEP(5)-- -"], 5_000_000_i64, 12_000_i64, false)
+    p = Gori::Fuzz::Progress.new(500_i64, 500_i64, 20_i64, 0_i64, calibrated_out: 480_i64, slowest: slow)
+    FuzzerController.run_facts(p).should eq(", slowest #42 5.0s (median 12ms), 480 hidden as noise")
+    late = Gori::Fuzz::Progress.new(9_i64, 9_i64, 9_i64, 0_i64, slowest: slow.copy_with(timed_out: true))
+    FuzzerController.run_facts(late).should eq(", slowest #42 timed out after 5.0s (median 12ms)")
+    FuzzerController.run_facts(Gori::Fuzz::Progress.new(9_i64, 9_i64, 9_i64, 0_i64)).should eq("")
+  end
 end
 
 # Every "+ Add" opened the payload card on List, so a second wordlist or preset was the whole
