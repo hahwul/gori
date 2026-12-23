@@ -176,7 +176,8 @@ class Gori::Tui::RepeaterView
   # unexpanded, which is why it is not read back from the History flow) and what came back.
   # Session-only, oldest first; a restore-then-send appends, it never truncates.
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
-    tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false
+    tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false,
+    wire : Bytes? = nil
 
   SEND_HISTORY_CAP = 50
   getter send_history = [] of SendEntry
@@ -192,7 +193,7 @@ class Gori::Tui::RepeaterView
     return unless send_history_kind? && (sent = @sent_request)
     target, text, http2, auto_cl, sni, http3 = sent
     @send_history << SendEntry.new(target, text, http2, auto_cl, sni, @tls_preset, result, Time.local, @result_stopped,
-      http3)
+      http3, @answered_request)
     @send_history.shift if @send_history.size > SEND_HISTORY_CAP
   end
 
@@ -227,6 +228,7 @@ class Gori::Tui::RepeaterView
     @sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni, entry.http3}
     @prev_result = @result
     @result = entry.result
+    @answered_request = entry.wire || entry.request.to_slice
     @result_stopped = entry.stopped
     @result_times = nil
     reset_result_caches
@@ -246,6 +248,7 @@ class Gori::Tui::RepeaterView
   # the pane caches dropped (`reset_result_caches` also resets the wrap memo), a clean tab.
   private def fresh_panes(focus : Symbol, diffable : Bool) : Nil
     @result = nil
+    @answered_request = nil
     @result_times = nil
     @prev_result = nil
     reset_result_caches
@@ -324,6 +327,7 @@ class Gori::Tui::RepeaterView
     @original = nil
     fresh_panes(:target, diffable: false)
     @result = stored_result(response_head, response_body, response_error, response_duration_us)
+    @answered_request = request.to_slice
     reflect_row_content_length(request)
   end
 
@@ -354,6 +358,7 @@ class Gori::Tui::RepeaterView
     return if answered? || inflight?
     return unless result = stored_result(head, body, error, duration_us)
     @result = result
+    @answered_request = request_text.to_slice
     reset_result_caches
     @scroll = 0
   end
@@ -670,6 +675,7 @@ class Gori::Tui::RepeaterView
     else
       @result = nil
     end
+    @answered_request = src.@answered_request
     @result_stopped = src.@result_stopped
     @result_times = src.@result_times.try(&.dup)
     @prev_result = nil

@@ -576,6 +576,18 @@ It works in three places:
 
 The preview directory is gori's, mode `0700`, and swept to the newest 32 files on every write. Wiping `~/.gori` removes it too.
 
+## Reflected values {#reflected-values}
+
+`Space` `Z` `r` marks every place a response repeats a value its request sent. It works in the History detail and in the Repeater's response pane, is off by default, and stays as you leave it. gori looks for query, form, multipart, JSON and cookie values, and for headers a browser does not send on its own, once they are at least 4 bytes long. It does not look for path segments.
+
+- **Orange** marks a value whose quotes, angle brackets or other special characters came back unescaped. **Grey** marks one that came back escaped, or that had nothing to escape. A value escaped only in part is one mark, not a miss.
+- **The bottom border** counts each value (`q 5 · next 2 · sort 0`). Move the cursor onto a mark and it says where the value landed and what survived: `7/7 q · script · raw " >`. A cookie or header is counted only when it came back.
+- **`Ctrl-F` with nothing typed** steps through the marks with `↑`/`↓` or `Enter`.
+
+This is what the response shows, not a finding: an unescaped quote inside a script is a place to test, not a proven XSS. In the Repeater the marks answer the request that was sent, so editing the next one does not move them. The hex, diff and whitespace views and message transcripts show no marks. gori reads the first 256 KB of the decoded body, and adds `partial` when it stopped before the end.
+
+`gori run show ID --reflected` prints the same list, and MCP `get_flow` returns it with `reflected:true`. Both name the input and the position, never the value.
+
 ## Match & Replace (Rewriter tab) {#match-replace}
 
 The **Rewriter** tab is the Match & Replace editor. Its rules rewrite requests and responses in flight. It is off the tab bar by default. Press **`0`** and type "rewriter", use the command palette (`Ctrl-P` → **Match & Replace**, or **Go to Rewriter**), or give it a slot in **Settings → Appearance → Tabs**.

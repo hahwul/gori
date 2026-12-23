@@ -50,6 +50,7 @@ class Gori::Tui::RepeaterView
     states << "hex" if @resp_hex
     states << "pretty" if resp_plain && !@reveal && resp_pretty_applied?
     states << "unicode" if resp_plain && resp_unicode_decoded?
+    states << "reflected" if reflect_marks
     states
   end
 
@@ -279,6 +280,7 @@ class Gori::Tui::RepeaterView
     else
       render_response_body(screen, body, focused)
     end
+    reflect_marks.try(&.draw_readout(screen, rect.bottom - 1, rect.x + 2, rect.right - 2, focused ? {@resp_cursor.cy, @resp_cursor.cx} : nil))
     Frame.scroll_gauge(screen, body, resp_line_count, @scroll, focused) { |pos| seek_response(pos.top) }
   end
 
@@ -433,15 +435,17 @@ class Gori::Tui::RepeaterView
     rows = resp_rows(cw, rect.h, total, ->(i : Int32) { resp_line_text(rv, i) })
     xs = resp_xscroll
     searching = resp_searching?
+    marks = reflect_marks
     rows.each_with_index do |vr, i|
       li = vr.li
       y = rect.y + i
       need_plain = (focused && resp_navigable? && (li == @resp_cursor.cy || sel_spans)) || searching
       text = need_plain ? resp_line_text(rv, li) : nil
       draw_resp_gutter(screen, rect.x, y, gw, vr, focused)
-      shown = Highlight.slice_chars(styled_resp_line(rv, li), vr.a, vr.b)
-      shown = Highlight.slice_left(shown, xs) if xs > 0
+      row = Highlight.slice_chars(styled_resp_line(rv, li), vr.a, vr.b)
+      shown = xs > 0 ? Highlight.slice_left(row, xs) : row
       Highlight.draw(screen, rect.x + gw, y, shown, width: cw)
+      marks.try { |m| m.paint(screen, rect.x + gw, y, row, li, vr.a, vr.b, cw, xs) { resp_line_text(rv, li) } }
       paint_resp_line_chrome(screen, rect.x + gw, y, li, text, focused, sel_spans, vr.a, vr.b,
         clip_x: rect.x + gw, clip_w: cw) if text
       if (t = text) && searching

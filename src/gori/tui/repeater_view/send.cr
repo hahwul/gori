@@ -647,6 +647,8 @@ class Gori::Tui::RepeaterView
     kept = {@scroll, @scroll_sub} if result.ok? && !undrawn_stream?(result)
     mode = @resp_mode
     @result = result
+    @answered_request = sent_bytes # before `remember_send` too
+    @sent_wire = nil
     @result_stopped = @live.try(&.stopped?) || false # before `remember_send`, which keeps it
     remember_send(result) if remember
     @result_times = @live.try(&.times) # the stream this result ends keeps its arrival times

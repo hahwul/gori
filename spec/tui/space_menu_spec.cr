@@ -444,7 +444,7 @@ describe Gori::Tui::SpaceMenu do
     subtabs_card_ids(menu).should contain("repeater.duplicate-subtab")
     menu.entry_for('x').try(&.verb).try(&.id).should eq("repeater.select-line")
     menu.activate(menu.entry_for('Z')).should be_nil
-    menu.entries.map(&.id).should eq(%w[repeater.toggle-resp-hex repeater.toggle-pretty repeater.toggle-unicode repeater.toggle-diff])
+    menu.entries.map(&.id).should eq(%w[repeater.toggle-resp-hex repeater.toggle-pretty repeater.toggle-unicode repeater.toggle-diff repeater.toggle-reflected])
     menu.entry_for('p').try(&.verb).try(&.id).should eq("repeater.toggle-pretty")
     menu.entry_for('d').try(&.verb).try(&.id).should eq("repeater.toggle-diff")
     menu.entry_for('x').try(&.verb).try(&.id).should eq("repeater.toggle-resp-hex")

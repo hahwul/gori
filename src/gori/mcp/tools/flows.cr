@@ -620,6 +620,8 @@ module Gori
         ws_total = ws_msgs.size < Serialize::WS_MSGS_MAX ? ws_msgs.size : store.count_ws_messages(id, ws_match)
         ws_socket_total = ws_match ? store.count_ws_messages(id) : nil
         include_sensitive = bool_arg(h, "include_sensitive", false)
+        # Off the captured bytes, before redaction: it names inputs and positions, never a value.
+        reflected = flow_reflections(detail) if bool_arg(h, "reflected", false)
         detail, ws_msgs, redaction = redact_flow(detail, ws_msgs, include_sensitive)
         # Not under a redaction profile: the chunk tool pages the EXACT stored bytes, which it
         # cannot redact, so pointing past a sanitized 8 KB would hand over what get_flow
@@ -631,11 +633,15 @@ module Gori
         more = auto ? {body_more_hint("flow_id: #{id}, part: \"request\"", "request, head included"), body_more_hint("flow_id: #{id}")} : nil
         Result.new(Serialize.flow_detail_json(detail, ws_msgs, include_sensitive, cap, omit, redaction, more,
           interims: store.interims(id), ws_total: ws_total, ws_socket_total: ws_socket_total,
-          originals: rewrite_originals(detail, include_sensitive)))
+          originals: rewrite_originals(detail, include_sensitive), reflected: reflected))
+      end
+
+      private def flow_reflections(d : Store::FlowDetail) : Reflections::Report
+        Reflections.of(d.request_head, d.request_body, d.response_head, d.response_body, d.response_body_truncated?)
       end
 
       private def flow_code_export(h, detail : Store::FlowDetail, format : String) : Result
-        if field = %w[body_mode max_body_bytes ws_query].find { |key| present?(h, key) }
+        if field = %w[body_mode max_body_bytes ws_query reflected].find { |key| present?(h, key) }
           return err("'#{field}' only applies to format json", "INVALID_ARGUMENT", field: field)
         end
         include_sensitive = bool_arg(h, "include_sensitive", false)
@@ -1156,6 +1162,7 @@ module Gori
           s.field "body_mode", enumprop("body inlining. Default: up to #{AUTO_BODY_BYTES} bytes, longer cut with a `more` pointer (full under a redaction profile); full: up to #{Serialize::MAX_TEXT}; preview: a small head; none: shape only", BODY_MODES)
           s.field "max_body_bytes", intprop("cap inlined body bytes (clamped to 65536)")
           s.field "ws_query", strprop("QL ws term (ws:needle or ws~regex) narrowing ws_messages before the #{Serialize::WS_MSGS_MAX} cap; count is then the matched total, ws_total the socket's")
+          s.field "reflected", boolprop("add `reflected`: where the response repeats a request value, its context, and the quotes/brackets `kept` unescaped (offsets as get_response_body_chunk)")
         end
 
         tool j, "get_response_body_chunk",

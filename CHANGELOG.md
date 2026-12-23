@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `Space` `Z` `r` marks where a response repeats what its request sent, in the History detail and the Repeater. Orange means a quote or an angle bracket came back unescaped, and the border says which one and where, such as `q · script · raw " >`. `Ctrl-F` with nothing typed steps through the marks. `gori run show --reflected` and MCP `get_flow` with `reflected:true` list the same (#2344).
 - New Steps tab for flaws that span several requests, such as an order confirmed without a payment. Send a checkout, signup or approval flow in order, then again with a step skipped, repeated, moved or sent as another user, and see which answers changed. One key files an answer as an issue with a retest. `gori run steps` and MCP `run_steps` do the same (#2333).
 - New DOM tab. Turn its hooks on and gori records what in-scope pages write to dangerous sinks such as `innerHTML`, where each value came from, and how `message` listeners check the sender. `gori run dom`, `gori run capture --dom-hooks` and MCP `list_dom_events` cover the same data (#2322).
 - MCP `send_request` says what the project's rules did: `extracted` names each value an extract rule found, or why it found none, `skipped_rules` gives the reason a Match & Replace rule did not apply, and `sent_as_text` lists a `$BIND` name nothing filled in. `gori run` prints the last two on STDERR (#2327).

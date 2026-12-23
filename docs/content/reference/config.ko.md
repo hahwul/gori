@@ -561,6 +561,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Settings → **Gene
     "detail_pane": "request",
     "history_time_format": "absolute",
     "show_gutter": true,
+    "show_reflected": false,
     "wrap_lines": true,
     "preview_body_kib": 64,
     "resource_meter": true,
@@ -575,6 +576,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Settings → **Gene
 | `detail_pane` | string | `"request"` | History 플로우를 열었을 때 먼저 보여줄 페인: `"request"` 또는 `"response"` |
 | `history_time_format` | string | `"absolute"` | History 목록의 시간 열: `"absolute"`(MM-DD HH:MM:SS, 좁은 터미널에서는 HH:MM:SS) 또는 `"relative"`(3s/5m/2h) |
 | `show_gutter` | bool | `true` | 메시지 본문 뷰의 줄번호 거터 |
+| `show_reflected` | bool | `false` | 요청에 보낸 값이 응답에 다시 나온 곳을 History 상세와 Repeater에 표시(`Space` `Z` `r`로 전환) |
 | `wrap_lines` | bool | `true` | 메시지 페인보다 긴 줄을 다음 행으로 접어서 표시(줄번호는 첫 행에만). `false`면 한 줄을 한 행으로 그리고 커서를 따라 가로로 스크롤합니다 |
 | `preview_body_kib` | integer | `64` | History 목록 미리보기가 읽는 본문 바이트 수 (표시 전용이며 캡처 상한과는 별개) |
 | `resource_meter` | bool | `true` | 하단 바 맨 오른쪽에 표시되는 gori 자신의 CPU/메모리 |
@@ -995,7 +997,7 @@ salt는 **비밀**이며, `env`의 토큰 값과 같은 조건으로 보관됩�
 | `layout` | History / Probe / Issues 미리보기, History 목록 순서, Sitemap 펼침 깊이, 탭 바 번호와 슬롯. 위의 [layout](#layout) 참고 |
 | `statusline` | 일정 간격으로 명령을 실행하는 하단 상태 행. 위의 [statusline](#statusline) 참고 |
 | `redaction` | 안전한 내보내기 프로파일, 활성 프로파일, 기본 적용 스위치, 자리표시자 salt. 위의 [redaction](#redaction) 참고 |
-| `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title`, `picker_wallpaper` |
+| `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `show_reflected`(응답에 다시 나온 요청 값 표시, 기본 꺼짐), `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title`, `picker_wallpaper` |
 | `mcp` | Settings › AI › MCP server: `gori mcp` 서버에 대한 스위치 둘. `channels`(기본 off)는 inbox socket과 Codex queue 중 어느 쪽도 답하지 않았을 때에만 쓰이는 마지막 수단으로 `claude/channel` push를 켭니다. 그 둘과 tool-result 전달, `operator_messages` poll은 항상 동작합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) 참고. `usage_log`(기본 off)는 `gori mcp --usage`를 위해 도구 호출마다 이름, 인자 이름, 결과, 크기를 기록하며 값은 남기지 않습니다. [사용 기록](/ko/guide/mcp/#usage-log) 참고 |
 | `mcp_permissions` | Settings › AI › MCP permissions: 붙은 에이전트가 쓸 수 *없는* `gori mcp` 도구 묶음은 `"<group>": false`로, 운영자 승인을 받아야만 쓸 수 있는 묶음은 `"<group>": "ask"`로 적습니다(`send`, `intercept`, `write`, `scope`, `projects`, `exec`). 없으면 모든 묶음이 허용됩니다. 객체가 집합 전체이므로 이름이 없는 묶음은 허용되고(단, `write`가 `false`나 `"ask"`일 때 그 옆에 없는 `scope`는 `scope`가 `write`에서 갈라져 나왔기 때문에 거부로 읽습니다. 허용하려면 `"scope": true`를 적습니다), 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Settings에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences) 참고 |
 | `mcp_features` | Settings › AI › MCP features: `gori mcp`가 도구를 제공하지 *않는* 워크벤치 탭을 `"<tab>": false`로 적습니다(`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). 없으면 모든 탭을 제공합니다. 아는 탭은 `true`일 때만 켜지므로 다른 값은 꺼짐으로 읽고, `false`로 적힌 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Settings에서 기능 고르기](/ko/guide/mcp/#features-from-preferences) 참고 |

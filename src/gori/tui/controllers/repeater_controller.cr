@@ -2859,6 +2859,7 @@ module Gori::Tui
             # h3 send re-encodes this text as a field list that never carried the missing line.
             # See `CLI::Run.unterminated_head?`. #1075.
             view.sent_head_unterminated = !plan.field_framed? && !Env.head_terminated?(sent_wire)
+            view.sent_wire = sent_wire
             plan.send_wire(sent_wire, cancel, admitted: true)
           end
         rescue ex
@@ -3437,6 +3438,7 @@ module Gori::Tui
         view = t.view
         view.sent_request = sent_request_of(view)
         view.sent_head_unterminated = false # `settled_group` ended every head
+        view.sent_wire = nil                # the sender builds each one inside the seam
         view.inflight = true
         view.sent_marked = true
         {view, Evidence.request_digest(view.request_text.to_slice)}

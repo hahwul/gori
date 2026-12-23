@@ -66,13 +66,16 @@ module Gori::Settings
   # for shells/multiplexers that manage it themselves).
   DEFAULT_DETAIL_PANE         = "request"  # "request" | "response"
   DEFAULT_HISTORY_TIME_FORMAT = "absolute" # "absolute" | "relative"
-  DEFAULT_SHOW_GUTTER         = true
-  DEFAULT_WRAP_LINES          = true
-  DEFAULT_PREVIEW_BODY_KIB    = 64
-  DEFAULT_RESOURCE_METER      = true
-  DEFAULT_TERMINAL_TITLE      = "project" # "project" | "tab" | "off"
-  PICKER_WALLPAPERS           = %w[stars gold]
-  DEFAULT_PICKER_WALLPAPER    = "stars"
+  # Off: marking what a response repeats from its request reads as clutter on a page nobody is
+  # testing for injection. Flipped from the Display… card and kept.
+  DEFAULT_SHOW_REFLECTED   = false
+  DEFAULT_SHOW_GUTTER      = true
+  DEFAULT_WRAP_LINES       = true
+  DEFAULT_PREVIEW_BODY_KIB = 64
+  DEFAULT_RESOURCE_METER   = true
+  DEFAULT_TERMINAL_TITLE   = "project" # "project" | "tab" | "off"
+  PICKER_WALLPAPERS        = %w[stars gold]
+  DEFAULT_PICKER_WALLPAPER = "stars"
   # Upper bound on the preview cap (KiB): kib*1024 must stay within Int32 or
   # preview_body_cap raises on the History navigation path. 65536 KiB = 64 MiB.
   MAX_PREVIEW_BODY_KIB = 65536
@@ -123,6 +126,7 @@ module Gori::Settings
   class_property default_detail_pane : String = DEFAULT_DETAIL_PANE
   class_property history_time_format : String = DEFAULT_HISTORY_TIME_FORMAT
   class_property show_gutter : Bool = DEFAULT_SHOW_GUTTER
+  class_property? show_reflected : Bool = DEFAULT_SHOW_REFLECTED # mark the request's values in a response (History detail, Repeater)
   # `?` toggle read live by every pane that opted into soft wrap (ReadPane/TextArea's `wrap`
   # flag, the History detail and the Repeater response). Off ⇒ those panes scroll sideways.
   class_property? wrap_lines : Bool = DEFAULT_WRAP_LINES
@@ -221,6 +225,7 @@ module Gori::Settings
       self.history_time_format = v == "relative" ? "relative" : "absolute"
     end
     self.show_gutter = load_bool(o, "show_gutter", show_gutter)
+    self.show_reflected = load_bool(o, "show_reflected", show_reflected?)
     self.wrap_lines = load_bool(o, "wrap_lines", wrap_lines?)
     if v = int_field(o, "preview_body_kib")
       self.preview_body_kib = v.clamp(1, MAX_PREVIEW_BODY_KIB)
@@ -305,6 +310,7 @@ module Gori::Settings
     {"detail_pane", default_detail_pane, DEFAULT_DETAIL_PANE},
     {"history_time_format", history_time_format, DEFAULT_HISTORY_TIME_FORMAT},
     {"show_gutter", show_gutter, DEFAULT_SHOW_GUTTER},
+    {"show_reflected", show_reflected?, DEFAULT_SHOW_REFLECTED},
     {"wrap_lines", wrap_lines?, DEFAULT_WRAP_LINES},
     {"preview_body_kib", preview_body_kib, DEFAULT_PREVIEW_BODY_KIB},
     {"resource_meter", resource_meter?, DEFAULT_RESOURCE_METER},

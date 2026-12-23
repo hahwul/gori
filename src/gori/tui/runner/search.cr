@@ -250,9 +250,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   private def search_refresh : Nil
     @search_hits = search_hits_for(@search_target, @search_buffer)
-    @search_idx = 0
+    # An emptied query leaves the pane where it is. What it may still list is the reflected
+    # values (`response_search_hits`), and those are stepped to, not jumped to.
+    @search_idx = @search_buffer.empty? ? -1 : 0
     set_search_hl(@search_buffer) # highlight matches in the target view
-    jump_to_match
+    jump_to_match unless @search_buffer.empty?
   end
 
   private def search_step(dir : Int32) : Nil
@@ -295,7 +297,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_target = target
     reset_search_prompt
     @search_open = true
-    return unless last = @search_last
+    unless last = @search_last
+      @search_hits = search_hits_for(target, "") # the reflected values, where they are marked
+      @search_idx = -1
+      return
+    end
     @search_buffer, @search_cx, @search_selected = last, last.size, true
     @search_hits = search_hits_for(target, last)
     @search_idx = -1 # highlight only: the pane, or an editor's caret, moves on the first step
@@ -345,15 +351,22 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       # A click clears preedit before dispatch. Use the last paint to decide whether its
       # columns can map to committed text.
       @search_input_hit = @search_preedit.empty? ? {input, start} : nil
+      draw_reflect_placeholder(screen, input) if value.empty? && @search_preedit.empty?
     else
       screen.text(input.x, input.y, value, Theme.text, Theme.panel, width: input.w)
     end
     hints.draw(screen, input.right + 1, row.y, fitted)
   end
 
+  # What ↑/↓ step through while nothing is typed, a column past the caret.
+  private def draw_reflect_placeholder(screen : Screen, input : Rect) : Nil
+    return if @search_replace || @search_hits.empty?
+    screen.text(input.x + 1, input.y, "reflected values", Theme.muted, Theme.panel, width: {input.w - 1, 0}.max)
+  end
+
   private def find_hints : HintRow
     row = HintRow.new
-    unless @search_buffer.empty?
+    unless @search_buffer.empty? && @search_hits.empty?
       empty = @search_hits.empty?
       count = @search_idx < 0 ? "#{@search_hits.size} found" : "#{@search_idx + 1}/#{@search_hits.size}"
       row.note(empty ? "no matches" : count, :essential, warning: empty)

@@ -71,6 +71,9 @@ abstract class Gori::Verb::ExecContext
   # Decode JSON Unicode escapes in the req/res display without changing the captured bytes.
   abstract def toggle_unicode_escapes : Nil
   abstract def toggle_detail_split : Nil # request beside response on a wide detail (saved)
+  # Mark the values a response repeats from its request, in the History detail and the Repeater
+  # response alike (saved).
+  abstract def toggle_reflected : Nil
   # Is the open flow's WebSocket MESSAGES pane on screen? Gates `detail.narrow-messages`.
   abstract def detail_messages_pane? : Bool
   # Narrow the MESSAGES pane to the last ^F query (in SQL, past the display window), or

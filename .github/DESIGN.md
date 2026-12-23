@@ -7736,3 +7736,29 @@ project folder could supply the `code` or `python` gori runs. `ProgramPath` reso
 name from `PATH` first, and refuses one that only the current directory has. A name found in
 neither place still goes to Windows, which can start a Microsoft Store alias that a `PATH` walk
 cannot open. A name with a path in it is run as written.
+
+### 2026-12-24 — Reflected values: a view, not a finding
+
+`Space Z r` marks where a response repeats a value its request sent, in the Repeater's response
+and the History detail. One engine (`src/gori/reflections.cr`) answers for the TUI,
+`gori run show --reflected` and MCP `get_flow reflected:true`.
+
+- **It observes.** Probe decides what is a vulnerability; this says where a value landed and
+  which special characters came back as sent, and leaves the judgment to the operator. It files
+  nothing and has no severity.
+- **A value is matched through its escapes, one character at a time**, so a half-escaped value is
+  one hit that says which half. Matching a list of encoded spellings misses exactly that case,
+  which is the one worth testing.
+- **The verdict is always read from the original bytes.** The pretty and `\u`-decoded views only
+  decide where a mark is drawn: a view that decodes `\u0022` shows a quote the response never sent.
+- **The request is the one on the wire** for that response, not the editor's text, which is
+  already the next request. Each earlier send keeps its own.
+- **No chord and no new level-1 letter.** It is a Display… member with a saved state. Stepping
+  reuses `^F`: an empty query used to match nothing, and now lists the marks while they are on.
+- **Bounded, not backgrounded** (P6). It runs once per response opened, over 256 KiB, 64 values
+  and a fixed count of comparisons, and says `partial` when a bound stopped it.
+- **The headless output is opt-in and never holds the value**, only the input's name and the
+  position, so a redaction profile has nothing to hide in it.
+
+Left out: path segments (short and everywhere, so mostly noise), values whose case the server
+changed, and the hex, diff, whitespace and transcript views, which draw other lines.

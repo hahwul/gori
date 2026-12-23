@@ -179,6 +179,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @toast = saved ? "request beside response: #{state}" : "request beside response: #{state} — could not save to #{Settings.path}"
   end
 
+  # What a response repeats from its request — one saved preference for both response panes.
+  def toggle_reflected : Nil
+    Settings.show_reflected = !Settings.show_reflected?
+    saved = Settings.save
+    state = Settings.show_reflected? ? "on" : "off"
+    @toast = saved ? "reflected values: #{state}" : "reflected values: #{state} — could not save to #{Settings.path}"
+  end
+
   def toggle_unicode_escapes : Nil
     history_controller.toggle_unicode_decoding
   end

@@ -32,6 +32,7 @@ private class FindPromptRunner < Runner
   getter search_cx : Int32
   getter search_replace_cx : Int32
   property match_buffer = TextArea.new
+  property empty_lists = ""
 
   def prepare(value : String, caret : Int32, *, replace : Bool = false) : Nil
     @tab_history = TabHistory.new
@@ -63,7 +64,7 @@ private class FindPromptRunner < Runner
   end
 
   private def search_hits_for(target : Symbol, query : String) : Array({Int32, Int32})
-    @match_buffer.search_hits(query)
+    @match_buffer.search_hits(query.empty? ? @empty_lists : query)
   end
 
   private def jump_line(target : Symbol, n : Int32, cx : Int32 = 0) : Nil
@@ -148,6 +149,29 @@ describe "reopening the find prompt" do
       act.call(runner)
       runner.@search_buffer.should eq(left)
     end
+  end
+
+  # An empty query is what a response pane answers with its reflected values.
+  it "steps through what an empty query lists, and moves nothing before the first step" do
+    runner = FindPromptRunner.allocate
+    runner.prepare("", 0)
+    runner.match_buffer = TextArea.new("a\ntoken 1\nb\ntoken 2\nc")
+    runner.empty_lists = "token"
+    runner.press(Termisu::Input::Key::Escape)
+    runner.reopen
+    runner.paint.should contain("reflected") # "reflected values", cut at 40 columns
+    runner.match_buffer.cy.should eq(0)
+    runner.press(Termisu::Input::Key::Enter)
+    runner.match_buffer.cy.should eq(1)
+    runner.paint.should contain("1/2")
+
+    # Typing leaves them for the query, and clearing it lists them again where the pane is.
+    runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: 'c'))
+    runner.match_buffer.cy.should eq(4)
+    runner.paint.should_not contain("reflected")
+    runner.press(Termisu::Input::Key::Backspace)
+    runner.paint.should contain("2 found")
+    runner.match_buffer.cy.should eq(4)
   end
 
   it "keeps the last query when a prompt closes empty" do

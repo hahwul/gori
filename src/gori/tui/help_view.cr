@@ -153,6 +153,7 @@ module Gori::Tui
         # one tab over. Through `{verb.id}` like every other row, so a rebind moves it.
         Item.new("detail", "↑/↓ move · {detail.next-item}/{detail.prev-item} step flow · {detail.select-line} line · ⇧arrows select · {detail.copy} copy · space cmds"),
         Item.new("{detail.toggle-hex} · {detail.toggle-ws} · {detail.toggle-pretty} · {detail.toggle-unicode}", "in detail: hex · whitespace · pretty · Unicode escapes"),
+        Item.new("{space:detail.toggle-reflected}", "in detail: mark what the response repeats from the request (^F with nothing typed steps through)", "detail.toggle-reflected"),
         Item.new("Ctrl+A / Ctrl+E", "filter: move to the start / end of the line"),
         Item.new("Ctrl+W / Ctrl+U", "filter: delete previous word / to line start"),
       ]},
@@ -196,6 +197,7 @@ module Gori::Tui
         Item.new("⇧D", "response: toggle diff", "repeater.toggle-diff"),
         Item.new("{space:repeater.follow-redirect}", "response: follow a 3xx one hop, sent like {repeater.send} (another site gets no Cookie/Authorization)", "repeater.follow-redirect"),
         Item.new("{repeater.toggle-pretty} · {repeater.toggle-unicode}", "response: pretty bodies · Unicode escapes"),
+        Item.new("{space:repeater.toggle-reflected}", "response: mark what it repeats from the request", "repeater.toggle-reflected"),
         Item.new("^X", "response: hex dump (pane-local)"),
         Item.new("⇧←/→", "response: scroll a long line sideways"),
       ]},

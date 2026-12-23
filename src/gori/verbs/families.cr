@@ -58,6 +58,7 @@ module Gori
       {:show_all, 'a'},
       {:group_by_check, 'C'}, # Probe: one row per check seen on several hosts
       {:split_detail, 'S'},   # History detail: request beside response
+      {:reflected, 'r'},      # a response's own request values, marked
     ], sticky: true)
 
     # "Protocol…" (`P`) holds the per-request transport settings of the Repeater and the

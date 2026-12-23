@@ -484,6 +484,7 @@ and stays out of both cards.
 | `a` | Show all: Probe's closed findings, the Params tab's standard headers, the DOM tab's unmatched writes | | |
 | `C` | Probe: group by check (on by default) | | |
 | `S` | History detail: request beside response (on by default, saved) | | |
+| `r` | [Reflected values](/guide/proxy/#reflected-values) in a response, in the History detail and the Repeater (saved) | | |
 
 Both cards are **sticky**. After a row runs, the card comes back at the same row, so you can
 flip several settings in one visit. Each row shows its state: `●` on, `○` off, or a
