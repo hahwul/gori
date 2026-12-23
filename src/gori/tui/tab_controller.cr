@@ -116,6 +116,8 @@ module Gori::Tui
     # index) / the advanced-settings overlay. The Runner builds them from the current view.
     abstract def open_fuzz_set_editor(edit_index : Int32?) : Nil
     abstract def open_fuzz_advanced_editor : Nil
+    # Ask how many requests the Fuzzer sends at once (its CONFIG card's Together row).
+    abstract def open_fuzz_together_prompt : Nil
     # The Authorize tab's identity LIST. Only the list is opened from outside: the per-identity
     # form is reached from it, and an overlay cannot open another overlay, so the Runner keeps
     # that hand-off to itself (Runner#open_authorize_identities).

@@ -328,7 +328,7 @@ module Gori::Fuzz
     getter? preserve_field_case : Bool
 
     # No byte of what this sender is handed may resolve a binding: evidence, or verbatim.
-    # The one race request as it goes out: bindings outside the payload spans (none on a literal
+    # One race request as it goes out: bindings outside the payload spans (none on a literal
     # run), the slot overlay, and client hints unless verbatim.
     private def race_wire(job : Job) : Bytes
       verbatim = literal? ? Backend.all_verbatim(job.bytes) : job.payload_spans
@@ -781,74 +781,99 @@ module Gori::Fuzz
       results.map_with_index { |r, i| reqs[i]?.try { |w| r.with_wire(w) } || r }
     end
 
-    # The real transport for `Backend#send_race` (see there for the contract). All of
-    # `jobs` are byte-identical by construction (`Engine#run_race` renders one baseline
-    # request and copies it), so there is exactly ONE distinct request to gate/expand —
-    # unlike `send`/`send_pipeline`, which handle a caller-supplied member per call.
+    # The real transport for `Backend#send_race` (see there for the contract).
     #
     # HTTP/1.1 holds the last byte back on a connection per member. HTTP/2 and HTTP/3 carry the
     # group as streams of ONE connection and release every final frame in a single packet, so
     # there is no per-connection latency for a warm-up to even out and none is sent.
+    #
+    # One member is a send: the last group of a sweep holds whatever payloads were left.
     def send_race(jobs : Array(Job), warmup : Bytes? = nil, timeout : Time::Span? = nil) : Array(Repeater::Result)
       return [] of Repeater::Result if jobs.empty?
+      return [send(jobs[0].bytes, jobs[0].payload_spans)] if jobs.size == 1
       warmup = nil if framed?
 
       # Every member and every warm-up is a request against the project budget, admitted before
       # the group is dialled so the race window itself never waits — and before the refresh and
       # the mint, as in `send`. A refusal below hands the slots back.
-      slots = warmup ? jobs.size * 2 : jobs.size
-      if err = @outbound.admit(slots)
+      each = warmup ? 2 : 1
+      if err = @outbound.admit(jobs.size * each)
         return refused_group(jobs.size, err)
       end
 
       # A refresh happens BEFORE the group is dialled, never between warm-up and release: the
       # race's whole premise is that nothing else happens in that window.
       before_send_refresh
-      expanded = race_wire(jobs[0])
+      wires = race_wires(jobs)
       # Nothing to hold back — degrade rather than slice a negative/empty tail. Never hit by a
       # real HTTP request (always well over 2 bytes); a defensive floor for a hand-built Job.
-      if expanded.size < 2
-        @outbound.refund(slots) # each member admits its own in the per-member default
+      if wires.any? { |w| w.size < 2 }
+        @outbound.refund(jobs.size * each) # each member admits its own in the per-member default
         return super
       end
 
       # The WARM-UP is a second, DIFFERENT request on every one of these sockets, so it needs
       # its own decision: both Layer-2 predicates are path-sensitive, and gating only the race
-      # request above let an operator's `--race-warmup` reach a path their EXCLUDE rule (or the
-      # Sandbox allowlist) carves out — the one send in this file that reached the socket with
-      # no `sweep_block` answer. Read off the RAW bytes because raw is exactly what the socket
-      # gets: the warm-up is documented as sent verbatim (no `§…§`, no Env expansion), so the
-      # target gated here is the target actually sent, the rule the race request follows too.
-      #
-      # Refuses the WHOLE group, like `send_pipeline`'s "one blocked member refuses the batch":
-      # a race is one unit, and a partially-warmed race proves nothing.
-      if err = wire_block(expanded) || warmup.try { |w| wire_block(w) }
-        @outbound.refund(slots)
+      # request let an operator's `--race-warmup` reach a path their EXCLUDE rule (or the
+      # Sandbox allowlist) carves out. Read off the RAW bytes because raw is exactly what the
+      # socket gets: the warm-up is documented as sent verbatim (no `§…§`, no Env expansion).
+      # It refuses the WHOLE group: a partially-warmed race proves nothing.
+      if err = warmup.try { |w| wire_block(w) }
+        @outbound.refund(jobs.size * each)
         return refused_group(jobs.size, err)
       end
 
+      # A refused MEMBER only leaves the group. In a payload sweep one payload can name an
+      # excluded path, and the others are still the test; identical copies are all refused alike.
+      results = Array(Repeater::Result?).new(jobs.size, nil)
+      live = [] of Int32
+      wires.each_with_index do |wire, i|
+        (err = wire_block(wire)) ? (results[i] = refused(err)) : live << i
+      end
+      @outbound.refund((jobs.size - live.size) * each) if live.size < jobs.size
+      release_live(jobs, wires, live, warmup, timeout || @timeout).each_with_index { |r, k| results[live[k]] = r }
+      results.map { |r| r || Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "race: no result") }
+    end
+
+    # Release the members the gate let through, whose budget slots are already taken.
+    private def release_live(jobs : Array(Job), wires : Array(Bytes), live : Array(Int32),
+                             warmup : Bytes?, timeout : Time::Span?) : Array(Repeater::Result)
+      return [] of Repeater::Result if live.empty?
+      if live.size == 1
+        @outbound.refund(warmup ? 2 : 1) # `send` takes its own
+        return [send(jobs[live[0]].bytes, jobs[live[0]].payload_spans)]
+      end
+      group = live.map { |i| wires[i] }
       if framed?
-        results = single_packet(Array.new(jobs.size) { expanded }, timeout || @timeout)
+        results = single_packet(group, timeout)
         refund_unraced(results, 0)
-        return results.map(&.with_wire(expanded))
+        return results.map_with_index { |r, k| r.with_wire(group[k]) }
       end
 
-      # Every member of a fuzz race writes the SAME post-seam `expanded` bytes — that is what
-      # makes it a race — so the distinct-request transport in `Repeater::Engine.race_h1` is
-      # handed N identical wires. The last-byte-sync mechanics (dial per member, per-conn
-      # warm-up + `ConnPool.reusable_response?` retirement, `< 2` live refusal, the tight
-      # release loop, the fan-out read, `with_wire`) all live there now, shared with the
-      # Repeater's own multi-endpoint race (#1236). Only the fuzz-specific pre-work stays here:
-      # the evidence/`$GEN` expansion and the `sweep_block` gate above, and the `@race_warmups`
-      # tally below (each warm-up is a real wire send, reported via `extra_requests`).
+      # The last-byte-sync mechanics (dial per member, per-conn warm-up +
+      # `ConnPool.reusable_response?` retirement, `< 2` live refusal, the tight release loop, the
+      # fan-out read, `with_wire`) are `Repeater::Engine.race_h1`, shared with the Repeater's own
+      # multi-endpoint race (#1236). Only the fuzz-specific pre-work stays here, and the
+      # `@race_warmups` tally (each warm-up is a real wire send, reported via `extra_requests`).
       warmed = 0
-      results = Repeater::Engine.race_h1(Array.new(jobs.size) { expanded },
+      results = Repeater::Engine.race_h1(group,
         scheme: @origin.scheme, host: @origin.host, port: @origin.port,
-        verify_upstream: @verify, sni: @sni, timeout: timeout || @timeout,
+        verify_upstream: @verify, sni: @sni, timeout: timeout,
         overrides: @overrides, tls_preset: @tls_preset,
         warmup: warmup, on_warmup: -> { @race_warmups += 1; warmed += 1; nil })
-      refund_unraced(results, warmup.nil? ? 0 : jobs.size - warmed)
+      refund_unraced(results, warmup.nil? ? 0 : group.size - warmed)
       results
+    end
+
+    # Each member as it goes out. Copies of ONE request are wired once, so a `$GEN` value in it
+    # is the same on every connection; distinct requests each resolve their own.
+    private def race_wires(jobs : Array(Job)) : Array(Bytes)
+      first = jobs[0].bytes
+      if jobs.all? { |j| j.bytes.to_unsafe == first.to_unsafe && j.bytes.size == first.size }
+        wire = race_wire(jobs[0])
+        return Array.new(jobs.size) { wire }
+      end
+      jobs.map { |j| race_wire(j) }
     end
 
     private def framed? : Bool
@@ -981,6 +1006,11 @@ module Gori::Fuzz
     # exactly as it does on its own cap — every engine already halts on `cap_reached?`.
     getter budget_refusal : String? = nil
 
+    # Requests the cap still holds, or nil for a run without one.
+    def room : Int64?
+      (c = @cap) && c > 0 ? {c - @sent - @resent, 0_i64}.max : nil
+    end
+
     def cap_reached? : Bool
       return true if @reserve_short || @budget_refusal
       (c = @cap) && c > 0 ? @sent + @resent >= c : false
@@ -1015,8 +1045,9 @@ module Gori::Fuzz
     # provide, so a group that would END over cap is refused whole, before any dial — judged
     # against what the group puts on the wire, one warm-up per connection included (#1204).
     # `Plan.build` refuses such a run up front; this holds the line for any other caller. The
-    # warm-ups are still not CHARGED to `sent`: like a ConnPool re-send they happen inside this
-    # one call and are reported after the fact via `extra_requests` (see `Sender#send_race`).
+    # warm-ups are not CHARGED to `sent`: like a ConnPool re-send they happen inside this one
+    # call and are reported after the fact via `extra_requests` (see `Sender#send_race`). They
+    # are charged to the CAP, which the next group of a sweep is judged against.
     def send_race(jobs : Array(Job), warmup : Bytes? = nil, timeout : Time::Span? = nil) : Array(Repeater::Result)
       return [] of Repeater::Result if jobs.empty?
       # No warm-up goes out over h2/h3: the group shares one connection there.
@@ -1025,7 +1056,9 @@ module Gori::Fuzz
         return jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, CAP_ERROR) }
       end
       @sent += jobs.size
+      extra = @inner.extra_requests
       results = @inner.send_race(jobs, warmup: warmup, timeout: timeout)
+      @resent += @inner.extra_requests - extra
       results.each { |r| settle(r) } # one charge per member, as `@sent` took them
       results
     end
@@ -1162,6 +1195,8 @@ module Gori::Fuzz
     @total : Int64?
     @total_computed : Bool
     @race_count : Int32?
+    # A race with payloads to place: the sweep goes out in groups of `@race_count`.
+    @grouped : Bool
     # The run's request-time macro (#1350), or nil for the run that has none — which is every run
     # there was. See `candidate_send`.
     @request_macro : Gori::RequestMacro::Lane?
@@ -1202,6 +1237,7 @@ module Gori::Fuzz
       @total_computed = false
       # Same deepest-point clamp as @concurrency above (see MAX_RACE_SIZE).
       @race_count = @config.race_count.try(&.clamp(1, MAX_RACE_SIZE))
+      @grouped = !@race_count.nil? && @generator.payload_sets?
       # The macro's steps are this run's traffic: charged to its budget, held to its rate, and
       # stopped when it is. The pacer re-reads the interval each time, so a rate the operator
       # changes is the rate the steps keep too.
@@ -1223,14 +1259,14 @@ module Gori::Fuzz
     # The requests the run's macro adds to `total` candidates, for the huge-run gates
     # (`Fuzz.request_bound`); 0 without a macro.
     def macro_requests(total : Int64?) : Int64
-      @request_macro.try(&.macro_requests(total)) || 0_i64
+      @request_macro.try(&.macro_requests(total, @race_count || 1)) || 0_i64
     end
 
     # Total request count (memoized). Computing it also opens/counts wordlists, which
-    # surfaces a missing/unreadable file before any worker spawns. A race run's total is
-    # simply its group size — it never reads the generator's payload-combinatorial total.
+    # surfaces a missing/unreadable file before any worker spawns. The total of a race of
+    # copies is its group size; a grouped sweep's is the sweep's.
     def total : Int64?
-      return @race_count.try(&.to_i64) if @race_count
+      return @race_count.try(&.to_i64) if @race_count && !@grouped
       unless @total_computed
         @total = @generator.total
         @total_computed = true
@@ -1251,6 +1287,22 @@ module Gori::Fuzz
     # operator asked for more connections than the ceiling allows.
     def race_count : Int32?
       @race_count
+    end
+
+    # Whether the run sends its payloads `race_count` at a time. False for an ordinary sweep,
+    # and for a race of copies of one request.
+    def grouped? : Bool
+      @grouped
+    end
+
+    # A race with nothing to place: one group of copies of the request.
+    private def copies? : Bool
+      !@race_count.nil? && !@grouped
+    end
+
+    # What the run is called wherever it is listed: see `Fuzz.run_label`.
+    def label : String
+      Fuzz.run_label(@config.mode, @race_count, @grouped)
     end
 
     # Whether the matcher carries ANY match/filter predicate. A race run whose "matched" tally
@@ -1307,14 +1359,14 @@ module Gori::Fuzz
       # A stop that landed before the run fiber's first tick (the TUI publishes `v.engine`
       # before spawning, so ^X can arrive here) must not open with a burst of real sends.
       return if @stopped
-      # A race run has no payload sweep to calibrate against. `Generator#calibration_requests`
+      # A race of copies has no payload sweep to calibrate against. `Generator#calibration_requests`
       # for a 0-position race template returns copies of the baseline — i.e. the race request
       # ITSELF — so calibrating would fire that side-effecting request up to CALIBRATION_SAMPLES
       # times BEFORE the timed attempt, the exact thing `race_warmup`'s doc forbids ("never the
       # race request itself … would perform its side effect once per connection before the timed
       # attempt"). The matcher's length-reflection baseline is meaningless for a group of N
       # byte-identical sends anyway, so skip it outright rather than special-case it downstream.
-      return if @race_count
+      return if copies?
       # A WebSocket run, for the same argument one line up. `Generator#calibration_requests`
       # returns nothing on a WS script, so this is belt-and-braces — but the reason is worth
       # having at the call site: a sample is a FULL session, and calibrating would perform the
@@ -1340,16 +1392,22 @@ module Gori::Fuzz
         # response would then differ from it.
         raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
         break unless raw
-        # Measured on the same response `run_one` reports: with redirects followed, a baseline
-        # of the bare 3xx made every followed row look anomalous and the one payload whose
-        # off-origin 302 is left unfollowed (an open redirect) look like the baseline.
-        raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
+        raw = reported_answer(raw, job)
         samples << @matcher.sample(raw, payload_len, job.position, Shape.needles(job)) if raw.error.nil?
         note_macro_abort
       end
       @matcher.baseline = samples
     rescue
       # a failed baseline is non-fatal — just skip calibration
+    end
+
+    # A sample measured on the same response the sweep reports. With redirects followed, a
+    # baseline of the bare 3xx made every followed row look anomalous and the one payload whose
+    # off-origin 302 is left unfollowed (an open redirect) look like the baseline. A grouped
+    # sweep follows none, so its baseline must not either.
+    private def reported_answer(raw : Repeater::Result, job : Job) : Repeater::Result
+      return raw if !raw.error.nil? || @grouped || !@config.follow_redirects?
+      follow_redirects(raw, job.bytes)
     end
 
     def start : Nil
@@ -1362,9 +1420,9 @@ module Gori::Fuzz
         return
       end
       if n = @race_count
-        # A race group is ONE unit assembled and released together — it has no use for the
-        # ordinary dispatcher/worker-fleet/coordinator split, which exists to stream
-        # INDEPENDENT jobs through bounded concurrency. See `run_race`.
+        # A race group is ONE unit assembled and released together, and groups go out one after
+        # another — no use for the ordinary dispatcher/worker-fleet/coordinator split, which
+        # exists to stream INDEPENDENT jobs through bounded concurrency. See `run_race`.
         spawn(name: "fuzz-race") { run_race(n) }
       else
         spawn(name: "fuzz-dispatch") { dispatch_loop }
@@ -1470,18 +1528,75 @@ module Gori::Fuzz
       @finished.done
     end
 
-    # One race group: N copies of the SAME baseline request (no §…§ substitution — a race
-    # group is not a payload sweep, see `Config#race_count`), assembled and released together
-    # by `Backend#send_race`, then reported through the ordinary Result/Progress pipeline so
-    # every existing surface (rows, `--mc/--fc`, JSON/jsonl) renders them unchanged. A member
-    # `Backend#send_race` could not assemble/release carries a `race: …`-prefixed error
-    # string in its Result rather than a new field — see `Sender#send_race`.
+    # A race: groups of requests assembled and released together by `Backend#send_race`, then
+    # reported through the ordinary Result/Progress pipeline so every existing surface (rows,
+    # `--mc/--fc`, JSON/jsonl) renders them unchanged. A member `send_race` could not
+    # assemble/release carries a `race: …`-prefixed error string in its Result rather than a new
+    # field — see `Sender#send_race`.
+    #
+    # With payloads to place, the sweep's own requests go out `n` at a time, one group after
+    # another. Without, there is one group: `n` copies of the baseline request.
     private def run_race(n : Int32) : Nil
       return if @stopped
-      base = @generator.baseline_request
-      jobs = Array.new(n) { |i| Job.new(i.to_i64, [] of String, nil, base) }
-      results = race_send(jobs)
-      results.each_with_index do |raw, i|
+      if @grouped
+        send_groups(n)
+      else
+        base = @generator.baseline_request
+        send_group(Array.new(n) { |i| Job.new(i.to_i64, [] of String, nil, base) })
+      end
+    rescue Halt
+      # graceful stop or request cap reached
+    rescue ex
+      # The same channel `dispatch_loop` and `worker_loop` use: a raise here — `baseline_request`
+      # forking an `exec:` chain that fails, a backend double that throws — used to leave the
+      # fiber to the runtime's default handler and the consumer with a `Done` carrying `0 sent`
+      # and no word about why, i.e. a race that silently did not run.
+      @events.send(ErrorEvent.new(ex.message || "fuzz race error"))
+    ensure
+      @backend.close rescue nil
+      @matcher.release_samples
+      @events.send(DoneEvent.new(snapshot, @stopped, @stop_reason, @stop_index))
+      @events.close
+    end
+
+    private def send_groups(size : Int32) : Nil
+      group = [] of Job
+      limit = size
+      @generator.each do |job|
+        raise Halt.new if @stopped || @backend.cap_reached?
+        if group.empty?
+          limit = group_limit(size)
+          raise Halt.new if limit == 0
+        end
+        group << job
+        @dispatched += 1
+        next if group.size < limit
+        send_group(group)
+        group = [] of Job
+      end
+      send_group(group) unless group.empty? || @stopped
+    end
+
+    # How many members the next group may have: `size`, or what `max_requests` still holds. The
+    # macro's steps and a warm-up per connection are charged to that cap too, so a remainder can
+    # be too small for one more member; the reason then says what ended the run.
+    private def group_limit(size : Int32) : Int32
+      return size unless room = @backend.room
+      room -= @request_macro.try(&.macro_requests(1_i64)) || 0_i64
+      room //= 2 if @config.race_warmup && !@backend.field_framed?
+      return size if room >= size
+      @blocked_reason = CappedBackend::CAP_ERROR if room <= 0
+      room.clamp(0_i64, size.to_i64).to_i32
+    end
+
+    private def send_group(jobs : Array(Job)) : Nil
+      return unless pace(group_interval(jobs.size))
+      race_send(jobs).each_with_index do |raw, i|
+        # Never sent, so no row, as in `attempt`. A race of copies keeps it: it is the whole run.
+        if @grouped && raw.error == CappedBackend::CAP_ERROR
+          @blocked_reason = raw.error
+          next
+        end
         # A scope-gate refusal (Sandbox / an exclude rule) is a PAYLOAD-unit block, exactly as
         # `run_one` treats it on the sweep path — bump the ENGINE's `@blocked` so the "blocked ·
         # N refused before the socket" summary line fires and `all_blocked` reads true on a
@@ -1492,19 +1607,18 @@ module Gori::Fuzz
           @blocked += 1
           @blocked_reason ||= raw.error
         end
-        record_result(@matcher.build(jobs[i], raw))
+        result = @matcher.build(jobs[i], raw)
+        result.group = Fuzz.group_of(result.index, @race_count || 1) if @grouped
+        record_result(result)
       end
       note_macro_abort
-    rescue ex
-      # The same channel `dispatch_loop` and `worker_loop` use: a raise here — `baseline_request`
-      # forking an `exec:` chain that fails, a backend double that throws — used to leave the
-      # fiber to the runtime's default handler and the consumer with a `Done` carrying `0 sent`
-      # and no word about why, i.e. a race that silently did not run.
-      @events.send(ErrorEvent.new(ex.message || "fuzz race error"))
-    ensure
-      @backend.close rescue nil
-      @events.send(DoneEvent.new(snapshot, @stopped, @stop_reason, @stop_index))
-      @events.close
+    end
+
+    # The gap before the group after this one: a delay is the pause between groups, and a rate
+    # is charged for every member.
+    private def group_interval(size : Int32) : Time::Span?
+      return unless interval = pace_interval
+      (rps = @config.rps) && rps > 0 ? interval * size : interval
     end
 
     # One result row's bookkeeping — shared by `worker_loop` (one job per call) and
@@ -1811,13 +1925,13 @@ module Gori::Fuzz
       pair unless pair && stopped_at_budget?(pair[0])
     end
 
-    # A race group is ONE unit for the macro: the steps run once, before the group is dialled,
-    # and every member shares what they left (`Plan.build` refuses a cadence that could not
-    # honour that). Nothing runs between the warm-up and the release.
+    # A race group is ONE unit for the macro: the steps run before the group is dialled, never
+    # inside it, and its members share what they left (`Plan.build` refuses a cadence that could
+    # not honour that). Nothing runs between the warm-up and the release.
     private def race_send(jobs : Array(Job)) : Array(Repeater::Result)
       lane = @request_macro
       return @backend.send_race(jobs, warmup: @config.race_warmup, timeout: @config.timeout) unless lane
-      lane.around do |entry|
+      lane.around(jobs.size) do |entry|
         if entry.send?
           @backend.send_race(jobs, warmup: @config.race_warmup, timeout: @config.timeout)
         elsif entry.cancelled?
@@ -1842,19 +1956,20 @@ module Gori::Fuzz
     # own request fails too (`alive?`). A hung origin otherwise
     # costs one timeout per payload, about 2 h for 5000, and a target that died at request 300
     # reported the other 4,700 as rows. Anything else that comes back (an HTTP status, any
-    # other error) starts the count again. Never in a race. Ends like a macro abort: `stop`,
+    # other error) starts the count again. Never in a race of copies, which is sent whole; a
+    # grouped sweep waits for a whole group. Ends like a macro abort: `stop`,
     # then the ErrorEvent every surface reads as failed.
     # A row the run's own matcher calls a hit is an answer too: under `--mt` a timeout IS the
     # finding (`retryable?`), and a sweep whose first payloads all slept ended as a dead target.
     private def check_unanswered(result : Result) : Nil
-      return if @race_count || @stopped
+      return if @stopped || copies?
       unless klass = unanswered_class(result)
         @answered = true
         @unanswered = 0
         return
       end
       @unanswered += 1
-      floor = {@concurrency, UNANSWERED_MIN}.max
+      floor = {@race_count || @concurrency, UNANSWERED_MIN}.max
       return if @probing || @unanswered < (@answered ? floor * UNANSWERED_WAVES : floor)
       if @answered && alive?
         @unanswered = 0

@@ -11,10 +11,6 @@ module Gori::CLI::Run
     fuzz_save_trailer(persist, status, p)
   end
 
-  def self.fuzz_saved_mode_for_spec(mode : Fuzz::Mode, requested : Int32?, effective : Int32?) : String
-    fuzz_saved_mode(mode, requested, effective)
-  end
-
   def self.fuzz_saved_run_json_for_spec(run : Store::FuzzRunRecord, stored : Int64) : String
     JSON.build { |json| fuzz_saved_run_json(json, run, stored) }
   end
@@ -84,13 +80,6 @@ describe "gori run fuzz saved runs" do
     parsed["blob_encoding"].as_s.should eq("base64")
     Base64.decode(parsed["blob"].as_s).should eq(bytes)
     parsed["blob_size"].as_i.should eq(3)
-  end
-
-  it "records race provenance instead of the bypassed attack mode" do
-    Gori::CLI::Run.fuzz_saved_mode_for_spec(Gori::Fuzz::Mode::Sniper, 500, 100)
-      .should eq("race ×100")
-    Gori::CLI::Run.fuzz_saved_mode_for_spec(Gori::Fuzz::Mode::ClusterBomb, nil, nil)
-      .should eq("cluster-bomb")
   end
 
   it "distinguishes a request-budget cutoff from an exhaustive run" do

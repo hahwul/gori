@@ -10,20 +10,23 @@ private alias HPACK = Gori::Proxy::H2::HPACK
 # connection. The sequence is what the warm-up-ordering spec needs — a total ORDER, not a
 # wall-clock threshold, across fibers a single-threaded scheduler interleaves.
 #
-# `max_accepts`, when set, closes the listener after that many connections — the deterministic
-# way to make a LATER dial in `Sender#send_race`'s sequential assembly loop fail, without any
-# wall-clock racing.
+# `ca` serves HTTPS, and `handshakes` hangs up on every connection after that many before its
+# handshake: the deterministic way to make some of a group's dials fail. (Closing the listener
+# is not: the group dials together, and the kernel has already accepted the rest.)
 private class RaceOrigin
   record Event, conn_id : Int32, warmup : Bool, seq : Int32, at : Time::Instant
 
   getter port : Int32
   getter events = [] of Event
 
+  # `warmup_barrier` answers no warm-up until that many have arrived, so a group that opened its
+  # connections one by one would never get past the first.
   # `fail_warmup`, when true, drops connection 0's warm-up request (reads it, then closes
   # without answering) instead of serving it — the deterministic way to make ONE connection's
   # warm-up exchange fail without any wall-clock racing.
-  def initialize(@warmup_path : String = "/warmup", @max_accepts : Int32? = nil,
-                 @fail_warmup : Bool = false)
+  def initialize(@warmup_path : String = "/warmup", @ca : Gori::Proxy::Tls::CertAuthority? = nil,
+                 @handshakes : Int32 = Int32::MAX, @fail_warmup : Bool = false,
+                 @warmup_barrier : Int32 = 0)
     @server = TCPServer.new("127.0.0.1", 0)
     @port = @server.local_address.port
     @seq = 0
@@ -35,21 +38,35 @@ private class RaceOrigin
     @server.close rescue nil
   end
 
+  def scheme : String
+    @ca ? "https" : "http"
+  end
+
   private def accept_loop : Nil
     while conn = @server.accept?
       id = @conn_counter
       @conn_counter += 1
-      spawn serve(conn, id)
-      if (m = @max_accepts) && @conn_counter >= m
-        @server.close rescue nil
-        break
-      end
+      id < @handshakes ? spawn(open(conn, id)) : conn.close
     end
   rescue
     # server closed
   end
 
-  private def serve(conn : TCPSocket, id : Int32) : Nil
+  private def open(conn : TCPSocket, id : Int32) : Nil
+    return serve(conn, id) unless ca = @ca
+    serve(OpenSSL::SSL::Socket::Server.new(conn, ca.context_for("127.0.0.1", advertise_h2: false), sync_close: true), id)
+  rescue OpenSSL::SSL::Error
+    conn.close rescue nil
+  end
+
+  private def await_warmups : Nil
+    200.times do
+      break if @events.count(&.warmup) >= @warmup_barrier
+      sleep 10.milliseconds
+    end
+  end
+
+  private def serve(conn : IO, id : Int32) : Nil
     loop do
       head = begin
         Gori::Proxy::Codec::Http1.read_head(conn)
@@ -68,6 +85,7 @@ private class RaceOrigin
       break if is_warmup && @fail_warmup && id == 0 # drop it — no response, connection dies here
       events << Event.new(id, is_warmup, @seq, Time.instant)
       @seq += 1
+      await_warmups if is_warmup
       body = "ok"
       conn << "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n" << body
       conn.flush
@@ -122,8 +140,15 @@ private def race_jobs(n : Int32, bytes : Bytes = RACE_REQ) : Array(F::Job)
   Array.new(n) { |i| F::Job.new(i.to_i64, [] of String, nil, bytes) }
 end
 
+private def with_ca(&)
+  dir = File.tempname("gori-race-ca")
+  yield Gori::Proxy::Tls::CertAuthority.load_or_create(dir)
+ensure
+  FileUtils.rm_rf(dir) if dir
+end
+
 private def race_sender(origin : RaceOrigin, timeout : Time::Span? = nil) : F::Sender
-  F::Sender.new(F::Origin.new("http", "127.0.0.1", origin.port), ungated_outbound,
+  F::Sender.new(F::Origin.new(origin.scheme, "127.0.0.1", origin.port), ungated_outbound,
     http2: false, verify: false, timeout: timeout)
 end
 
@@ -163,6 +188,14 @@ describe "Fuzz::Sender#send_race" do
     origin.close
   end
 
+  it "opens the group's connections together" do
+    origin = RaceOrigin.new(warmup_barrier: 2) # not 4: the harness may drop some
+    results = race_sender(origin, 1.second).send_race(race_jobs(4),
+      warmup: "GET /warmup HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice)
+    results.count(&.error.nil?).should be >= 2
+    origin.close
+  end
+
   it "sends exactly one request per connection when no warm-up is configured" do
     origin = RaceOrigin.new
     n = 4
@@ -176,13 +209,14 @@ describe "Fuzz::Sender#send_race" do
   end
 
   it "excludes a connection that fails to dial, and still races the rest" do
-    posix_only!("a closed listener refuses the next dial; Windows has already queued it in the backlog")
-    origin = RaceOrigin.new(max_accepts: 4)
     n = 5
-    results = race_sender(origin).send_race(race_jobs(n))
+    origin, results = with_ca do |ca|
+      o = RaceOrigin.new(ca: ca, handshakes: 4)
+      {o, race_sender(o).send_race(race_jobs(n))}
+    end
 
     results.size.should eq(n)
-    # The 5th dial fails (the listener closed after 4 accepts); the invariant is that a dial
+    # One dial fails (the origin hangs up on its handshake); the invariant is that a dial
     # failure is EXCLUDED and does not abort the group — some connections still race. (An exact
     # "4 raced" is what the harness cannot promise; "≥1 dial failure and ≥1 still raced" is.)
     results.count { |r| r.error.try(&.starts_with?("race: dial failed")) }.should be >= 1
@@ -191,9 +225,11 @@ describe "Fuzz::Sender#send_race" do
   end
 
   it "refuses the whole group, without releasing, when fewer than 2 connections survive assembly" do
-    origin = RaceOrigin.new(max_accepts: 1)
     n = 3
-    results = race_sender(origin).send_race(race_jobs(n))
+    origin, results = with_ca do |ca|
+      o = RaceOrigin.new(ca: ca, handshakes: 1)
+      {o, race_sender(o).send_race(race_jobs(n))}
+    end
 
     results.size.should eq(n)
     # With at most one connection able to assemble, the group is refused WHOLE: nothing races,

@@ -104,6 +104,11 @@ module Gori::Fuzz
       end
     end
 
+    # Whether the run has payloads to place. A race of copies is built with none.
+    def payload_sets? : Bool
+      !@sets.empty?
+    end
+
     # Capture the caller's block as a Proc and thread it through the mode methods —
     # `yield` is illegal inside the captured recursion/iteration closures below.
     def each(&block : Job ->) : Nil

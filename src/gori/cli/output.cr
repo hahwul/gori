@@ -841,10 +841,16 @@ module Gori
         io << "  flow #" << flow_id if flow_id
       end
 
+      # "#12    " and, in a grouped race, the group the row went out in: "#12    g3   ".
+      private def self.fuzz_row_id(io : IO, r : Fuzz::Result) : Nil
+        io << '#' << r.index.to_s.ljust(6)
+        r.group.try { |g| io << 'g' << g.to_s.ljust(5) }
+      end
+
       # "#0     admin                 200   1.2kB     142w    31ms"
       def self.fuzz_row_text(r : Fuzz::Result, flow_id : Int64? = nil) : String
         String.build do |io|
-          io << '#' << r.index.to_s.ljust(6)
+          fuzz_row_id(io, r)
           # ONE one-line terminal-safety seam for every dynamic fuzz-row string below. Payloads
           # come from operator wordlists and the other fields come from remote responses/errors;
           # either can carry CR/LF or ANSI/OSC controls that would rewrite the surrounding row.

@@ -6518,6 +6518,24 @@ module Gori::Tui
       open_overlay(ov)
     end
 
+    def open_fuzz_together_prompt : Nil
+      return unless v = fuzzer_controller.current_view
+      max = Fuzz::Engine::MAX_RACE_SIZE
+      np = NamePromptOverlay.new("SEND TOGETHER", "How many requests go out at once, 2 to #{max} · blank = off",
+        v.config.race_count.try(&.to_s) || "", action: "set", noun: "number")
+      np.on_commit = -> {
+        n = np.name.empty? ? 0 : (np.name.to_i? || -1)
+        if n == 0 || 2 <= n <= max
+          v.together = n
+          true
+        else
+          np.error = "enter a number from 2 to #{max}, or leave it blank"
+          false
+        end
+      }
+      open_overlay(np)
+    end
+
     # Host: open the Project SCOPE rule popup (nil edit_id = add a new rule). The apply is
     # injected as the overlay's commit closure (Overlay seam): it persists via the Project
     # controller and returns whether to close (false = invalid pattern → keep the form up).

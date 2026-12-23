@@ -181,9 +181,9 @@ module Gori
           p.on("--max-requests=N", "Hard cap on total requests sent (retries and redirect hops count)") { |v| max_requests = parse_count(v, "--max-requests").to_i64 }
           # Race condition: N dedicated connections, each held back one byte
           # short of complete, released together in one tight write loop. Bypasses --mode and
-          # every payload/position flag entirely — a race group is N copies of ONE request, not
-          # a payload sweep (see Fuzz::Config#race_count).
-          p.on("--race=N", "Race condition: release N copies of the request together (HTTP/1.1 last-byte sync, HTTP/2 or HTTP/3 single packet), instead of a --mode sweep") { |v| race = parse_count(v, "--race") }
+          # payloads: with a marked position it sends the sweep N requests at a time, and without
+          # one it sends N copies of the request (see Fuzz::Config#race_count).
+          p.on("--race=N", "Race condition: release N requests together (HTTP/1.1 last-byte sync, HTTP/2 or HTTP/3 single packet): the payloads in groups of N, or N copies of the request when no §…§ is marked") { |v| race = parse_count(v, "--race") }
           p.on("--race-warmup=FILE", "Race mode: send+read this raw request on each connection before it holds the race request") { |v| race_warmup_file = v }
           p.on("--follow-redirects", "Follow same-origin redirects") { follow = true }
           p.on("--no-keep-alive", "Dial a fresh connection for every request (default: reuse, on HTTP/1.1 and h2 alike)") { keep_alive = false }
@@ -389,9 +389,9 @@ module Gori
         end
         if websocket
           if race
-            abort "gori run fuzz: --race is HTTP-only — a race group is N byte-identical copies of ONE " \
-                  "request released together, which bypasses payload substitution entirely and has no " \
-                  "framed-exchange form. Add --ws-http-only to race the handshake itself"
+            abort "gori run fuzz: --race is HTTP-only — a race releases the last bytes of N HTTP requests " \
+                  "together, and a framed exchange has no such form. Add --ws-http-only to race the " \
+                  "handshake itself"
           end
           # Only against an RFC 6455 UPGRADE handshake. An RFC 8441 extended CONNECT IS the h2
           # WebSocket, so `--http2` there is not a conflict — it is what the seed already says
@@ -510,13 +510,14 @@ module Gori
         warn_fuzz_marks(plan)
         warn_fuzz_content_length(plan)
         warn_fuzz_unframed_body(plan)
-        # A race sends the request as written, so the encode, field and unused-set notes describe a
-        # sweep this run is not; the race note names what it drops instead.
-        note_fuzz_auto_encode(plan) unless race
-        note_fuzz_grpc_fields(plan) unless race
+        # A race of copies sends the request as written, so the encode, field and unused-set notes
+        # describe a sweep this run is not; the race note names what it drops instead.
+        copies = !race.nil? && !plan.engine.grouped?
+        note_fuzz_auto_encode(plan) unless copies
+        note_fuzz_grpc_fields(plan) unless copies
         note_fuzz_ws_ignored(plan)
-        note_fuzz_race_ignored(race, follow, retries, !sources.empty? || mode_given, auto_cal)
-        note_fuzz_unused_sets(plan) unless race
+        note_fuzz_race_ignored(race, follow, retries, copies && (!sources.empty? || mode_given), copies && auto_cal)
+        note_fuzz_unused_sets(plan) unless copies
         # An h2/h3 group shares one connection, so there is no per-connection latency to even out
         # and `Sender#send_race` sends no warm-up. Say so rather than drop it silently.
         if (http2 || http3) && race && race_warmup_file
@@ -535,7 +536,7 @@ module Gori
         # order it this way — MCP checks FUZZ_MAX_REQUESTS in `fuzz_start` before spawning the
         # job fiber that calibrates, and the TUI's confirm dialog gates `start_run`, which is
         # what hands the engine over and calibrates.
-        total = fuzz_preflight(plan.engine, outbound, mode, race, origin.scheme, origin.host, origin.port, force,
+        total = fuzz_preflight(plan.engine, outbound, race, origin.scheme, origin.host, origin.port, force,
           plan.tls_preset, plan.config.max_requests)
         # One writable project handle serves optional History recording and permanent result
         # storage. Opened only after every preflight/refusal, so a run that never sends does not
@@ -561,16 +562,15 @@ module Gori
             plan.engine.calibrate_baseline
           end
           if save_results && (s = write_store)
-            saved_mode = fuzz_saved_mode(mode, race, plan.engine.race_count)
             saved = Fuzz::Persistence.new(s, Fuzz::SavedRunMeta.new(nil,
-              "#{origin.scheme}://#{origin.host}:#{origin.port}", saved_mode, total,
+              "#{origin.scheme}://#{origin.host}:#{origin.port}", plan.engine.label, total,
               http2: http2, http3: http3, sni: sni, tls_preset: plan.tls_preset,
               websocket: plan.websocket?, surface: "cli", keep: keep.label,
               extractors: Fuzz::Extractor.to_json(extractors), match_rules: plan.engine.selective?,
               source_ref: flow_id.try { |id| "flow:#{id}" } ||
                           repeater_id.try { |id| "repeater:#{id}" }))
           end
-          run_fuzz_stream(plan.engine, total, race, origin.scheme, origin.host, origin.port, format,
+          run_fuzz_stream(plan.engine, total, origin.scheme, origin.host, origin.port, format,
             fail_if_no_matches, plan.pool, max_requests, plan.config.reframe_grpc?,
             record_store: record_policy == :none ? nil : write_store,
             record_policy: record_policy, http2: http2, http3: http3, websocket: plan.websocket?,
@@ -786,18 +786,18 @@ module Gori
       # A note and not a refusal: none of the three is WRONG, each is simply inert here (see
       # `Plan#ws_ignored_knobs`). Refusing a run over an inert flag is hostile; saying nothing
       # is how an operator comes to believe a sweep followed redirects it never followed.
-      # The same kind of note for a race group: it is released once, whole, so there is no hop
-      # to follow and no per-request retry (`Engine#run_race` sends each copy exactly once).
+      # The same kind of note for a race: a group is released once, whole, so there is no hop to
+      # follow and no per-request retry (`Engine#run_race` sends each member exactly once).
       private def self.note_fuzz_race_ignored(race : Int32?, follow : Bool, retries : Int32,
                                               payloads : Bool = false, auto_cal : Bool = false) : Nil
         return unless race
         named = [] of String
-        named << "payload sets, §…§ positions and --mode (each copy is the request as written)" if payloads
+        named << "payload sets and --mode (no §…§ position is marked, so each copy is the request as written)" if payloads
         named << "--ac (there is no sweep to calibrate)" if auto_cal
-        named << "--follow-redirects (each copy's 3xx is the result)" if follow
-        named << "--retries (a race group is released once; a failed copy is not re-sent)" if retries > 0
+        named << "--follow-redirects (each 3xx is the result)" if follow
+        named << "--retries (a group is released once; a failed request is not re-sent)" if retries > 0
         return if named.empty?
-        STDERR.puts "gori run fuzz: note: ignored on a --race group — #{named.join("; ")}"
+        STDERR.puts "gori run fuzz: note: ignored on a --race run — #{named.join("; ")}"
       end
 
       private def self.note_fuzz_ws_ignored(plan : Fuzz::Plan) : Nil
@@ -982,8 +982,8 @@ module Gori
       # `total` is the candidate count `fuzz_preflight` already resolved and gated — the caller
       # runs that preflight BEFORE anything sends (see cmd_fuzz), so this method never decides
       # whether the run may proceed; it only streams it.
-      private def self.run_fuzz_stream(engine : Fuzz::Engine, total : Int64?, race : Int32?, scheme : String,
-                                       host : String, port : Int32, format : Symbol,
+      private def self.run_fuzz_stream(engine : Fuzz::Engine, total : Int64?, scheme : String, host : String,
+                                       port : Int32, format : Symbol,
                                        fail_if_no_matches : Bool, pool : Fuzz::Pool? = nil,
                                        max_requests : Int64? = nil,
                                        reframe_grpc : Bool = false,
@@ -1017,7 +1017,8 @@ module Gori
         fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
         # A run with nothing judging its responses ends with its rarest shapes (#1351's
         # aggregator, fed every result), so what stands out is on screen without `fuzz save`.
-        shapes = format == :text && race.nil? && !engine.selective? ? Fuzz::Clusters.new : nil
+        copies = !engine.race_count.nil? && !engine.grouped?
+        shapes = format == :text && !copies && !engine.selective? ? Fuzz::Clusters.new : nil
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
@@ -1110,7 +1111,7 @@ module Gori
               save_status = Fuzz.terminal_status(ev.progress, ev.stopped, max_requests, had_error, ev.stop_reason)
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
-              fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc,
+              fuzz_done(ev, shown, pool, max_requests, copies, engine.matcher_constrained?, reframe_grpc,
                 judged: engine.selective?)
               shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
             when Fuzz::ErrorEvent
@@ -1210,11 +1211,6 @@ module Gori
         Fuzz.all_failed?(sent, errored.to_i64, matched.to_i64, condition_met)
       end
 
-      private def self.fuzz_saved_mode(mode : Fuzz::Mode, requested_race : Int32?,
-                                       effective_race : Int32?) : String
-        requested_race ? "race ×#{effective_race || requested_race}" : mode.label
-      end
-
       # Resolve + announce the request count; gate huge/unknown runs behind --force.
       # `outbound` is held only so both aborts below can release it first — the rule
       # `guard_outbound` and the bad-scheme abort one screen up already follow, and one this
@@ -1222,8 +1218,8 @@ module Gori
       # ensure outbound.close` block that used to cover it. A refused run would otherwise exit
       # with the project store connection open and its `-wal`/`-shm` uncheckpointed.
       private def self.fuzz_preflight(engine : Fuzz::Engine, outbound : Gori::Outbound,
-                                      mode : Fuzz::Mode, race : Int32?, scheme : String,
-                                      host : String, port : Int32, force : Bool,
+                                      race : Int32?, scheme : String, host : String,
+                                      port : Int32, force : Bool,
                                       tls_preset : String? = nil, max_requests : Int64? = nil) : Int64?
         total = begin
           engine.total
@@ -1234,17 +1230,17 @@ module Gori
         # Show the CLAMPED group size the engine will actually run (`engine.race_count`), not the
         # raw `--race` the operator typed: a `--race=500` is clamped to MAX_RACE_SIZE, and the
         # request `total` already reflects that — so the label has to agree or the two disagree.
-        effective_race = engine.race_count
-        if race && (eff = effective_race) && eff < race
+        size = engine.race_count
+        if race && (eff = size) && eff < race
           STDERR.puts "gori run fuzz: note: --race #{race} clamped to #{eff} " \
                       "(max #{Fuzz::Engine::MAX_RACE_SIZE} connections)"
         end
-        label = race ? "race ×#{effective_race || race}" : mode.label
+        groups = total && size && engine.grouped? ? " · #{Gori.plural(-(-total // size), "group")}" : ""
         # The fingerprint rides the RUN's own banner line, so a result set read later — or
         # scrolled back to — says which handshake produced it. Only on https: a plaintext leg
         # sends no ClientHello, and printing a preset there would name a hello nobody sent.
         tls = tls_preset && scheme == "https" ? " · tls #{tls_preset}" : ""
-        STDERR.puts "fuzzing #{scheme}://#{host}:#{port} · #{total || "?"} requests · #{label}#{tls}"
+        STDERR.puts "fuzzing #{scheme}://#{host}:#{port} · #{total || "?"} requests · #{engine.label}#{groups}#{tls}"
         # Judged on what the run can SEND, not the candidate count: `--max-requests` is a hard
         # cap, so a capped run of a huge set is as bounded as a small one (#1209).
         bound = Fuzz.request_bound(total, max_requests, engine.macro_requests(total))
@@ -1317,9 +1313,10 @@ module Gori
       # response (Matcher's status/size/word/line/regex predicates all default to "pass" with
       # nothing set) — no separate race-verdict field exists. Say so once, since an operator
       # who forgot to set one would otherwise see an unhelpful "N sent · N matched" and nothing
-      # pointing at what that number means for a race group specifically.
-      private def self.warn_fuzz_race(p : Fuzz::Progress, race : Int32?, matcher_constrained : Bool) : Nil
-        return unless race
+      # pointing at what that number means for a race of copies specifically (a grouped sweep
+      # ends with `note_fuzz_shapes`, as any sweep nothing judges does).
+      private def self.warn_fuzz_race(p : Fuzz::Progress, copies : Bool, matcher_constrained : Bool) : Nil
+        return unless copies
         # Only when NO match/filter predicate is set: with `--mc`/`--fc` already given, `matched`
         # IS the success signal and telling the operator to set flags they set reads as noise.
         return if matcher_constrained
@@ -1328,7 +1325,7 @@ module Gori
       end
 
       private def self.fuzz_done(ev : Fuzz::DoneEvent, emitted : Int32, pool : Fuzz::Pool?,
-                                 max_requests : Int64? = nil, race : Int32? = nil,
+                                 max_requests : Int64? = nil, copies : Bool = false,
                                  matcher_constrained : Bool = false,
                                  reframe_grpc : Bool = false, judged : Bool = false) : Nil
         STDERR.print "\r" if STDERR.tty? # clear the in-place meter (none was drawn when piped)
@@ -1358,7 +1355,7 @@ module Gori
         warn_fuzz_grpc_framing(p, reframe_grpc)
         warn_fuzz_ws_notes(p)
         note_request_macro_result("gori run fuzz", p.request_macro)
-        warn_fuzz_race(p, race, matcher_constrained)
+        warn_fuzz_race(p, copies, matcher_constrained)
         # Sends stopped BEFORE the socket (Sandbox, an exclude rule). They already appear as
         # per-row errors, but a run that is 100% refused reads as "the target is down" unless
         # the gate is named once.

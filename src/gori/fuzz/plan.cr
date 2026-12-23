@@ -487,7 +487,7 @@ module Gori::Fuzz
     # macro. The engine's OWN clamped concurrency and race size, so the line cannot describe a
     # number the run will not use.
     def request_macro_info : RequestMacro::Info?
-      @request_macro.try(&.info(@engine.concurrency, @engine.race_count))
+      @request_macro.try(&.info(@engine.concurrency, @engine.race_count, @engine.grouped?))
     end
 
     # Does this run sweep a WebSocket script rather than an HTTP request?
@@ -633,8 +633,6 @@ module Gori::Fuzz
       # would otherwise be reported as "a gRPC field position and --race cannot combine" and the
       # operator would never learn that a race of 1 is refused on its own terms.
       race_count = validate_race_count(options.config.race_count)
-      validate_race_budget(race_count, options.config, options.http2? || options.http3?)
-      validate_stop_on(race_count, options.config, options.matcher)
       # Beside the race guard rather than at the `Sender` it feeds, so an unknown preset is
       # refused before the run reads a wordlist off disk or resolves a `.proto` — everything
       # after this point is work the operator does not want done for a run that cannot start.
@@ -650,10 +648,6 @@ module Gori::Fuzz
         request_target, ws_script)
       marked = ws_script || grpc_fields || template
       ws_ignored = ws_script ? ws_ignored_knobs(options.config) : [] of Symbol
-      # A race group is N copies of ONE request, not a payload-substitution sweep — see
-      # `Config#race_count` — so it has no use for §…§ positions or payload sets at all, and
-      # both guards below (and NoPayloads, one screen down) are skipped when it is set.
-      # (`race_count` is validated above, ahead of the gRPC field guard — see there.)
       # `detail` = the marks that occur nowhere, comma-joined, so the refusal can name them.
       #
       # A run of ONLY null sets is the third case (#1912): a null payload fills nothing, so with
@@ -661,9 +655,15 @@ module Gori::Fuzz
       # target whose answer varies (a model's reply). Anything that would be dropped without a
       # word is still refused: another kind of set, a processor (it turns a null into a real
       # payload), and a `--mark` or `--auto` that made no position.
-      repeat = marked.position_count == 0 && !race_count && !options.sources.empty? &&
+      repeat = marked.position_count == 0 && !options.sources.empty? &&
                options.sources.all?(NullPayloads) && options.processors.empty? &&
                mark_matches.empty? && !options.auto_mark? && options.params.empty?
+      # A race sends its payloads N at a time when it has any to place, and otherwise N copies
+      # of the request as it stands (`Config#race_count`). The copies need no §…§ position and
+      # no payload set, so both guards below (NoPositions, NoPayloads) are skipped for them.
+      copies = !race_count.nil? && (options.sources.empty? || (marked.position_count == 0 && !repeat))
+      validate_stop_on(copies, options.config, options.matcher)
+      validate_race_budget(race_count, options.config, options.http2? || options.http3?) if copies
       if marked.position_count == 0 && !race_count && !repeat
         missing = mark_matches.compact_map { |(tok, n)| tok.inspect if n.zero? && !shadowed_marks.includes?(tok) }
         raise PlanError.new(PlanError::Reason::NoPositions, "the template has no §…§ positions", missing.join(", ").presence)
@@ -696,15 +696,15 @@ module Gori::Fuzz
         [text] + (ws_texts || [] of String))
       # The group's own size was judged above, before the macro existed. The steps run once
       # before the group and cannot be split off it, so they count toward the same cap.
-      if request_macro
+      if request_macro && copies
         validate_race_budget(race_count, options.config, options.http2? || options.http3?,
           request_macro.macro_requests(1_i64))
       end
 
       # Project-derived sets are read HERE, before the sets are paired with the processing
       # pipeline: every surface hands over the same `ProjectSource`, and this is the one place a
-      # store is read for a run. Skipped for a race, which draws from no set at all.
-      payload_reports = race_count ? [] of PayloadFrom::Report : resolve_project_sources(options)
+      # store is read for a run. Skipped for a race of copies, which draws from no set at all.
+      payload_reports = copies ? [] of PayloadFrom::Report : resolve_project_sources(options)
       sets = options.sources.map { |src| PayloadSet.new(src, options.processors) }
       raise PlanError.new(PlanError::Reason::NoPayloads, "no payload sets") if sets.empty? && !race_count
 
@@ -714,9 +714,7 @@ module Gori::Fuzz
       # was previously synced by hand on two surfaces out of three.
       matcher.auto_calibrate = config.auto_calibrate?
       # Sniper / BatteringRam take ONE shared set; Pitchfork / ClusterBomb take one per
-      # position (see Generator's set contract). Empty for a race run — `Generator#each`/
-      # `#total` (the only readers of `@sets`) are never called on that path; `Engine#run_race`
-      # calls `Generator#baseline_request` instead, which does not touch `@sets` either.
+      # position (see Generator's set contract).
       gen_sets = sets.empty? ? [] of PayloadSet : (config.mode.per_position? ? sets : [sets.first])
       # Sets handed over that `Generator` will never draw from. Counted off `gen_sets` and the
       # run's own position count — the two facts `Generator#set_for` actually maps through — so
@@ -740,7 +738,10 @@ module Gori::Fuzz
       auto_encode = AutoEncode.build(template, options.processors, options.auto_encode?, preencoded)
       # The shared decoder registry applies each position's inline `¦chain` at render time.
       # Wired here so a new surface cannot forget it and silently send un-transformed payloads.
-      generator = Generator.new(marked, gen_sets, config, registry: Decoder.shared_registry,
+      #
+      # A race of copies is built with NO set, which is how the engine tells it from a sweep sent
+      # in groups (`Generator#payload_sets?`); it reads only `Generator#baseline_request`.
+      generator = Generator.new(marked, copies ? [] of PayloadSet : gen_sets, config, registry: Decoder.shared_registry,
         auto_encode: auto_encode, run_hooks: options.run_hooks?)
       # gRPC framing, decided ONCE off the seed rendering: a template that declares
       # `content-type: application/grpc` and whose body frames cleanly has a 5-byte length
@@ -787,6 +788,7 @@ module Gori::Fuzz
       if options.run_hooks? && known_zero_total?(engine)
         raise PlanError.new(PlanError::Reason::NoPayloads, "no requests to send", EMPTY_SETS)
       end
+      validate_first_group(engine, options, request_macro) if options.run_hooks?
       outbound.halt = ->engine.stopped?
       new(engine: engine, generator: generator,
         matcher: matcher, config: config, origin: origin, template: template,
@@ -826,13 +828,13 @@ module Gori::Fuzz
     # the steps from; a race whose group the cadence cannot cover; a step that cannot run
     # (`Runner.build` names it); a request that can never carry what the steps produce.
     #
-    # The race rule is the "unsafe combination" the issue names. A race releases N copies of ONE
-    # request together, so they can only share one value; a cadence shorter than the group would
-    # promise a fresh value per request (or per few) that N identical, simultaneous requests
-    # cannot have. Refusing is the honest answer — silently sharing would change the test the
-    # cadence describes. With `every >= N` the group is one epoch: the steps run once, before the
-    # group is dialled, and every member carries what they left, which is also exactly the
-    # experiment "redeem one single-use token from N connections at once".
+    # The race rule is the "unsafe combination" the issue names. A race releases N requests
+    # together, so they can only share one value; a cadence shorter than the group would promise a
+    # fresh value per request (or per few) that N simultaneous requests cannot have. Refusing is
+    # the honest answer — silently sharing would change the test the cadence describes. With
+    # `every >= N` a group is never split between two values: the steps run before the group is
+    # dialled, and every member carries what they left, which is also exactly the experiment
+    # "redeem one single-use token from N connections at once".
     private def self.build_request_macro(options : PlanOptions, outbound : Gori::Outbound,
                                          race : Int32?, candidates : Array(String)) : RequestMacro::Lane?
       spec = options.config.request_macro
@@ -844,9 +846,9 @@ module Gori::Fuzz
         group = Math.min(race, Engine::MAX_RACE_SIZE)
         if spec.cadence.every < group
           raise RequestMacro::Error.new(
-            "a race sends #{group} identical requests together, so they can only share ONE macro value, " \
+            "a race sends #{group} requests together, so they can only share ONE macro value, " \
             "but this macro runs #{spec.cadence.label} — set the cadence to at least #{group} " \
-            "(the macro then runs once, before the group is dialled), or turn the macro off")
+            "(the macro then runs before the group is dialled), or turn the macro off")
         end
       end
       runner = RequestMacro::Runner.build(spec, store, outbound,
@@ -916,11 +918,10 @@ module Gori::Fuzz
           "a declaration in a unary gRPC message, and a WebSocket exchange carries frames. " \
           "Drop the frames to sweep the handshake's request as HTTP")
       end
-      if options.config.race_count
+      if options.config.race_count && options.sources.empty?
         raise GrpcFieldError.new(
-          "a gRPC field position and a race (`race_count`/`--race`) cannot combine: a race group is N byte-identical " \
-          "copies of ONE request released together, which bypasses payload substitution " \
-          "entirely — there is nothing for a field position to substitute into")
+          "a gRPC field position and a race (`race_count`/`--race`) without payloads cannot combine: the race " \
+          "is then N copies of the request as written, and nothing fills the field. Add a payload set")
       end
       GrpcFieldTemplate.build(template, baseline, baseline_spans, options.grpc_fields, request_target)
     end
@@ -983,9 +984,9 @@ module Gori::Fuzz
                           "HTTP/1.1, or drop the frames to sweep the handshake itself as an h2 request")
       end
       if options.config.race_count
-        raise WsError.new("a race (`race_count`/`--race`) and a WebSocket script cannot combine: a race group is N byte-identical " \
-                          "copies of ONE request released together, which bypasses payload substitution " \
-                          "entirely and has no framed-exchange form. Drop the frames to race the handshake")
+        raise WsError.new("a race (`race_count`/`--race`) and a WebSocket script cannot combine: a race releases " \
+                          "the last bytes of N HTTP requests together, and a framed exchange has no such " \
+                          "form. Drop the frames to race the handshake")
       end
       frames = sources.map_with_index do |m, i|
         # `http2: false` per part, always: a frame is not an HTTP message, and the flag only
@@ -1064,22 +1065,35 @@ module Gori::Fuzz
     # `validate_race_count` above: a plan-INPUT refusal, so it rides the `rescue
     # Fuzz::PlanError` every surface already wraps `Plan.build` in. Returns the NORMALISED
     # name, which is what the sender, the pool and the run record all carry.
-    # `stop_on` (issue #1240: a match count or a separate condition) cannot ride a race run: a
-    # race group is released whole, so there is no per-row verdict for it to fire on. A no-op
-    # for every run that set neither, so the ordinary sweep is untouched.
+    # `stop_on` (issue #1240: a match count or a separate condition) cannot ride a race of
+    # copies: the one group is released whole, so nothing is left for it to stop. A grouped
+    # sweep takes it, and ends after the group that met it.
     #
     # A plain `Gori::Error`, deliberately NOT a `PlanError::Reason`, for the reason
     # `WsError`/`GrpcFieldError` above are not: that enum is `case … in`'d exhaustively across
     # three surfaces, and this refusal reads identically on all of them, so the builder writes
     # the sentence once and every surface's existing `Gori::Error` path carries it.
-    private def self.validate_stop_on(race_count : Int32?, config : Config, matcher : Matcher) : Nil
-      return unless race_count
+    private def self.validate_stop_on(copies : Bool, config : Config, matcher : Matcher) : Nil
+      return unless copies
       return unless config.stop_after_matches || matcher.stop_condition
       raise Gori::Error.new(
         "a stop condition (`stop_on`/`--stop-on`) cannot combine with a race (`race_count`/`--race`): " \
-        "a race group is N byte-identical copies of ONE request released together in a single " \
-        "write, so there is no per-response verdict for a stop condition or a match count to fire " \
-        "on. Drop the race, or drop the stop condition")
+        "without payloads, a race is N copies of ONE request released together, so nothing is left " \
+        "to stop once the first answer is in. Add payloads to send them in groups, or drop the " \
+        "stop condition")
+    end
+
+    # A grouped sweep whose cap cannot hold its FIRST group would race fewer requests than it
+    # says from the start, so it is refused like a race of copies. A later group the cap cuts
+    # short is the run reaching its budget, and is reported as that. Judged on the built engine,
+    # because a short payload set makes a smaller group.
+    private def self.validate_first_group(engine : Engine, options : PlanOptions,
+                                          request_macro : RequestMacro::Lane?) : Nil
+      return unless engine.grouped? && (size = engine.race_count)
+      return unless (cap = options.config.max_requests) && cap > 0
+      first = {size.to_i64, engine.total || size.to_i64}.min.to_i32
+      validate_race_budget(first, options.config, options.http2? || options.http3?,
+        request_macro.try(&.macro_requests(1_i64)) || 0_i64)
     end
 
     private def self.validate_tls_preset(name : String?) : String?

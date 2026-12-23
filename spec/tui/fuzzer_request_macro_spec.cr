@@ -22,7 +22,7 @@ private def with_macro_rows(view : FuzzerView, steps = "", every = "", expect = 
   s = view.advanced_snapshot
   view.apply_advanced(AdvancedSnapshot.new(
     conc: s.conc, rate: s.rate, timeout: s.timeout, retries: s.retries, max_requests: s.max_requests,
-    race: s.race, follow: s.follow, calibrate: s.calibrate, keep_alive: s.keep_alive, update_cl: s.update_cl,
+    follow: s.follow, calibrate: s.calibrate, keep_alive: s.keep_alive, update_cl: s.update_cl,
     reframe_grpc: s.reframe_grpc, m_status: s.m_status, m_size: s.m_size, m_words: s.m_words, m_regex: s.m_regex,
     f_status: s.f_status, f_size: s.f_size, f_words: s.f_words, f_regex: s.f_regex,
     macro_steps: steps, macro_every: every, macro_expect: expect, macro_on_failure: on_failure))

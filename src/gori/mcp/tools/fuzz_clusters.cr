@@ -145,7 +145,7 @@ module Gori
       # The content knobs `get_fuzz_run` already parsed, handed on whole.
       private record SavedFuzzCaps, include_content : Bool, include_sensitive : Bool,
         body_cap : Int32, head_cap : Int32, message_source_cap : Int32,
-        extractors : Array(Fuzz::Extractor)
+        extractors : Array(Fuzz::Extractor), group_size : Int32? = nil
 
       # `get_fuzz_run{clusters|cluster}`. One keyset-paged scalar stream of the run's rows
       # feeds the aggregator (and, for `cluster`, picks the page's members in the same pass),
@@ -162,7 +162,7 @@ module Gori
         if id = args.id
           return saved_fuzz_cluster_members(run, h, id, caps)
         end
-        clusters = Fuzz::Persistence.clusters(store, run.id, caps.extractors)
+        clusters = Fuzz::Persistence.clusters(store, run.id, caps.extractors, caps.group_size)
         Result.new(JSON.build do |j|
           j.object do
             j.field("run") { Serialize.saved_fuzz_run(j, run, store.fuzz_result_count(run.id)) }
@@ -183,7 +183,7 @@ module Gori
         matched_only = bool_arg(h, "matched_only", false)
         pg = page_args(h, caps.include_content ? FUZZ_RUN_CONTENT_ROWS_LIMIT : FUZZ_RUN_ROWS_LIMIT)
         clusters, page, seen = Fuzz::Persistence.cluster_members(store, run.id, id, matched_only,
-          pg.offset, pg.limit, caps.extractors)
+          pg.offset, pg.limit, caps.extractors, caps.group_size)
         cluster = clusters[id]?
         return not_found("no cluster #{Fuzz::Shape.hex(id)} in saved fuzz run #{run.id}") unless cluster
         parts = fit_rows(page) { |rj, rec, _| emit_saved_fuzz_member(rj, run, rec, caps) }
@@ -211,9 +211,9 @@ module Gori
                   end
         if preview
           Serialize.saved_fuzz_result(j, preview, caps.include_sensitive, caps.body_cap, caps.head_cap,
-            caps.extractors)
+            caps.extractors, caps.group_size)
         else
-          Serialize.saved_fuzz_result(j, rec, caps.extractors, caps.include_sensitive)
+          Serialize.saved_fuzz_result(j, rec, caps.extractors, caps.include_sensitive, caps.group_size)
         end
       end
     end

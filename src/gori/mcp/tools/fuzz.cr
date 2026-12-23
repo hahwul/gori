@@ -187,7 +187,7 @@ module Gori
             # play. Named on the START echo and on every `fuzz_status` so a result set read
             # later still says which side of a fingerprint A/B it is.
             j.field("tls_preset", fjob.tls_preset) if fjob.tls_preset
-            emit_request_macro_plan(j, fjob.engine.request_macro.try(&.info(fjob.engine.concurrency, fjob.engine.race_count)))
+            emit_request_macro_plan(j, fjob.engine.request_macro.try(&.info(fjob.engine.concurrency, fjob.engine.race_count, fjob.engine.grouped?)))
             if wf = ws_frames
               j.field "websocket", true
               j.field "ws_frames_out", wf
@@ -775,7 +775,6 @@ module Gori
         text = options.template
         config = options.config
         transport = {options.http2?, options.http3?}
-        mode = config.mode
         effective_sni = options.sni
         plan = Fuzz::Plan.build(options, ob)
         # `ws_frames` is nil for an HTTP sweep and the OUTBOUND frame count for a WebSocket one,
@@ -784,7 +783,7 @@ module Gori
         {plan.engine, plan.origin, plan.total, transport, fuzz_marks_warning(plan),
          plan.ws_script.try(&.frames.size), plan.ws_ignored_knobs, plan.grpc_fields,
          plan.tls_preset,
-         plan.engine.race_count.try { |n| "race ×#{n}" } || mode.label,
+         plan.engine.label,
          effective_sni, config.max_requests, unused_sets_warning(plan), plan.payload_reports,
          plan.request_target}
       rescue ex : Fuzz::PlanError
@@ -815,10 +814,9 @@ module Gori
           # Refused BEFORE the sweep dials. Each of these is a genuine incompatibility rather
           # than an inert flag — the inert ones are reported by `Plan#ws_ignored_knobs`.
           if optional_int_arg(h, "race_count")
-            raise FuzzArgError.new("race_count is HTTP-only — a race group is N byte-identical copies " \
-                                   "of ONE request released together, which bypasses payload substitution " \
-                                   "entirely and has no framed-exchange form. Pass ws_http_only:true to " \
-                                   "race the handshake itself")
+            raise FuzzArgError.new("race_count is HTTP-only — a race releases the last bytes of N HTTP " \
+                                   "requests together, and a framed exchange has no such form. Pass " \
+                                   "ws_http_only:true to race the handshake itself")
           end
           # Only against an RFC 6455 UPGRADE handshake. An RFC 8441 extended CONNECT IS the h2
           # WebSocket (#733), so `http2` there is not a conflict — it is what the seed already
@@ -1845,11 +1843,11 @@ module Gori
         sse_props(s, Repeater::StreamBound::SWEEP)
         s.field "max_redirects", intprop("hop limit with follow_redirects")
         s.field "insecure", boolprop("skip upstream TLS verification (default false)")
-        s.field "stop_on", jsonprop(%(end early: {after_matches:N} stops after N hits; {match|filter} is a SEPARATE condition shaped like the top-level ones (filter stops once a response escapes it). Ends with status "condition_met", NOT "done". Not with race_count.))
+        s.field "stop_on", jsonprop(%(end early: {after_matches:N} stops after N hits; {match|filter} is a SEPARATE condition shaped like the top-level ones (filter stops once a response escapes it). Ends with status "condition_met", NOT "done". Ends a grouped race after the group that met it; refused for a race without payloads.))
         s.field "keep", enumprop("rows a save_results archive stores (default all). interesting: matched plus faulted rows (error, re-send, truncation, stop row); counts stay whole-run. fuzz_start requires save_results; create_fuzzer stores this policy for the operator's run", %w[all interesting])
         s.field "verbatim", boolprop("send the template exactly as written: no $VAR/$GEN/binding expansion, no CRLF promotion of a bare-LF head, no client hints, no HTTP/2 or HTTP/3 field-name lowercasing; implies update_content_length:false. Only the §…§ splice changes it")
         request_macro_props(s, "candidate", race: true)
-        s.field "race_count", intprop("race (TOCTOU) mode: this many copies are released together (h1 last-byte sync, h2/h3 single packet). Template sent byte-identical, payloads ignored; set match:{status:...} so `matched` marks success (a guarded endpoint shows at most one). Max #{Fuzz::Engine::MAX_RACE_SIZE}")
+        s.field "race_count", intprop("race (TOCTOU) mode: release this many requests together (h1 last-byte sync, h2/h3 single packet). With positions and payloads, the sweep goes out in groups of this size, one group after another (each row carries `group`); otherwise one group of identical copies. Set match:{status:...} so `matched` marks success. Max #{Fuzz::Engine::MAX_RACE_SIZE}")
         s.field "race_warmup", strprop("race_count over HTTP/1.1 only: a raw request sent EXACTLY as given on each connection first, to even out latency. Use a harmless GET, never the race request (its side effect would run per connection)")
         s.field "messages", ws_out_messages_prop("WebSocket only: the outbound frames with §…§ positions, REPLACING a seed's frames. Each variation is a full session, so concurrency N means N sockets. A WebSocket seed with no frames and no messages is swept as plain HTTP")
         s.field "idle_ms", intprop("WebSocket only: per-session server-silence timeout, ms, after the first inbound frame (100-60000, default 3000; replaces timeout_ms)")
@@ -1872,7 +1870,7 @@ module Gori
         tool j, "fuzz_start",
           "Start a fuzz run; returns a job_id at once (poll fuzz_status / fuzz_results; end with " \
           "fuzz_stop). ACTIVE: many real outbound requests. Positions: §…§ in `template`, " \
-          "`marks`, or auto:true; payload sets in `payloads`. OR `race_count` races one request. Capped at " \
+          "`marks`, or auto:true; payload sets in `payloads`. `race_count` sends in groups released together. Capped at " \
           "#{FUZZ_MAX_REQUESTS} requests / #{FUZZ_MAX_CONCURRENCY} concurrency." do |s|
           fuzzer_create_props(s, name: false)
           s.field "allow_unscoped", boolprop("REQUIRED to run against a target outside the project's scope, or when no scope is configured (refused by default)")

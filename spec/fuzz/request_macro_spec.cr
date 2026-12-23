@@ -18,11 +18,12 @@ private def plan_for(origin : MacroTokenOrigin, store : Gori::Store, spec : RM::
                      text : String = template(origin), evidence : Bool = false,
                      calibrate : Bool = false, throttle_ms : Int32? = nil) : F::Plan
   values = (1..payloads).map { |i| "p#{i}" }
+  sources = payloads == 0 ? [] of F::PayloadSource : [F::InlineList.new(values).as(F::PayloadSource)]
   config = F::Config.new(concurrency: concurrency, retries: retries, retry_pause: 1.millisecond,
     keep_alive: false, max_requests: max_requests, race_count: race, request_macro: spec,
     auto_calibrate: calibrate, throttle_ms: throttle_ms)
   options = F::PlanOptions.new(text, target: "http://127.0.0.1:#{origin.port}",
-    sources: [F::InlineList.new(values).as(F::PayloadSource)],
+    sources: sources,
     config: config, matcher: F::Matcher.new(keep_bodies: :none), project: store, evidence: evidence)
   F::Plan.build(options, ungated_outbound)
 end
@@ -327,7 +328,7 @@ describe "Fuzz request-time macro" do
     it "runs the steps once before the group and hands every member the same single-use value" do
       origin = MacroTokenOrigin.new
       with_macro_project(origin) do |store, _, _|
-        plan = plan_for(origin, store, spec_for(every: 3), race: 3)
+        plan = plan_for(origin, store, spec_for(every: 3), race: 3, payloads: 0)
         plan.request_macro_info.not_nil!.line.should contain("all 3 members share it")
         ran = drain(plan)
         origin.forms.should eq(1)
@@ -335,6 +336,25 @@ describe "Fuzz request-time macro" do
         ran.rows.map(&.status.not_nil!).sort!.should eq([200, 403, 403]) # a one-time token redeemed three times
       end
       origin.close
+    end
+
+    # `every` counts requests, and a group is never split between two values: 5 holds one group
+    # of three, 6 holds two.
+    it "runs the steps between the groups of a sweep, whole groups to a value" do
+      { {3, [3, 3, 3], "before each group of 3"}, {5, [3, 3, 3], "before each group of 3"},
+       {6, [6, 3], "before every 2 groups of 3"} }.each do |every, shares, line|
+        origin = MacroTokenOrigin.new
+        with_macro_project(origin) do |store, _, _|
+          plan = plan_for(origin, store, spec_for(every: every), race: 3, payloads: 9)
+          plan.request_macro_info.not_nil!.line.should contain(line)
+          plan.engine.macro_requests(plan.total).should eq(shares.size)
+          ran = drain(plan)
+          origin.forms.should eq(shares.size)
+          ran.rows.size.should eq(9)
+          origin.submits.map(&.[0]).tally.values.should eq(shares)
+        end
+        origin.close
+      end
     end
   end
 

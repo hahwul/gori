@@ -229,15 +229,14 @@ describe "FuzzerController — CONFIG footer on an 80-column row" do
         small.should contain("Space:Menu")
         small.should contain("Esc:Strip")
         unless ConsoleGlyphs.ascii?
-          action = {:set => "Edit set", :add => "Add", :mode => "Next mode"}[v.config_row]? || "Advanced"
+          action = {:set => "Edit set", :add => "Add", :mode => "Next mode", :together => "Next size"}[v.config_row]? || "Advanced"
           small.should contain(":#{action}"), small
         end
         hint = ctl.footer_text(menu: ctl.footer_menu)
         ctl.footer_text(57, ctl.footer_menu).should end_with("Space:Menu  Esc:Strip"), hint
         v.form_move(1)
       end
-      rows.uniq.first(3).should eq([:set, :add, :mode])
-      rows.uniq.size.should eq(4) # …and an Advanced row
+      rows.uniq.should eq([:set, :add, :mode, :together, :advanced])
     end
   end
 end
@@ -610,7 +609,7 @@ describe "FuzzerController — the run key on an 80-column row" do
         row.should match(/(?:Ctrl\+R|\^R):Run/), "#{v.config_row}: #{row}"
         v.form_move(1)
       end
-      seen.uniq.size.should eq(4)
+      seen.uniq.size.should eq(5)
     end
   end
 

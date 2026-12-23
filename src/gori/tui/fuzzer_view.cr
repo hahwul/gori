@@ -205,11 +205,6 @@ module Gori::Tui
       @s_timeout = ""
       @s_retries = "0"
       @s_max_req = ""
-      # Race condition (last-byte-sync): blank = off. Bypasses Mode/payload sets entirely
-      # (see Fuzz::Config#race_count) — a warm-up request is CLI/MCP-only for this phase
-      # (`gori run fuzz --race-warmup`/MCP `race_warmup`), same as the Fuzzer tab never having
-      # had a processor UI (see `commit_buffers`).
-      @s_race = ""
       # Schema-known gRPC field positions, as a comma-separated list of specs (the ADVANCED
       # card's "gRPC field(s)" row → `Fuzz::PlanOptions#grpc_fields`). Blank = none, which is
       # every sweep that came before. A view buffer rather than a `Fuzz::Config` knob because
@@ -368,6 +363,9 @@ module Gori::Tui
       @run_http3 = false
       @run_sni = nil.as(String?)
       @run_mode = ""
+      # The size of the groups the run in RESULTS went out in (`Fuzz.group_size` of its label);
+      # nil for a run that was not a grouped sweep.
+      @run_group_size = nil.as(Int32?)
       @run_tls_preset = nil.as(String?)
       @run_websocket = false
       @run_max_requests = nil.as(Int64?)
@@ -1156,6 +1154,7 @@ module Gori::Tui
       @run_http3 = labels.http3
       @run_sni = labels.sni
       @run_mode = labels.mode
+      @run_group_size = Fuzz.group_size(labels.mode)
       @run_tls_preset = labels.tls_preset
       @run_websocket = @pending_websocket
       @run_max_requests = labels.max_requests
@@ -1179,8 +1178,7 @@ module Gori::Tui
       keep : Fuzz::Keep, selective : Bool, extractors : Array(Fuzz::Extractor),
       target : String, http2 : Bool, sni : String?, http3 : Bool
 
-    private def run_labels(config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
-      mode = config.race_count.try { |n| "race ×#{n.clamp(2, Fuzz::Engine::MAX_RACE_SIZE)}" } || config.mode.label
+    private def run_labels(mode : String, config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
       RunLabels.new(mode, config.tls_preset, config.max_requests, config.keep,
         matcher.selective?, matcher.extractors,
         target_origin, @http2, sni_override, @http3)
@@ -1189,18 +1187,18 @@ module Gori::Tui
     # The fallback for a `begin_run` no build preceded (a focused spec). The form's matcher
     # flag OR its config's, since `Plan.build` syncs the two only on the run's copy.
     private def form_run_labels : RunLabels
-      labels = run_labels(@config, @matcher)
+      labels = run_labels(Fuzz.run_label(@config.mode, @config.race_count, grouped_run?), @config, @matcher)
       labels.copy_with(selective: labels.selective || @config.auto_calibrate?)
     end
 
-    # TARGET, TEMPLATE text, payload sets and Mode stay editable mid-run, but the run snapshotted
+    # TARGET, TEMPLATE text, payload sets, Mode and Together stay editable mid-run, but the run snapshotted
     # them at start, so an edit only reaches the NEXT run. Compared against the start mark rather
     # than flagged at each edit site: the template alone has a dozen writers (keys, paste, marks,
     # undo, ^V, replace), and a missed one would silently drop the badge.
-    alias EditMark = {Int32, String, String?, Array(SetSpec), Fuzz::Mode}
+    alias EditMark = {Int32, String, String?, Array(SetSpec), Fuzz::Mode, Int32?}
 
     private def edit_mark(sets : Array(SetSpec) = @sets) : EditMark
-      {@editor.edits, @target, sni_override, sets, @config.mode}
+      {@editor.edits, @target, sni_override, sets, @config.mode, @config.race_count}
     end
 
     def edited_since_run_start? : Bool
@@ -1462,6 +1460,7 @@ module Gori::Tui
       @run_http3 = run.http3?
       @run_sni = run.sni
       @run_mode = run.mode
+      @run_group_size = Fuzz.group_size(run.mode)
       @run_tls_preset = run.tls_preset
       @run_websocket = run.websocket?
       @run_keep = Fuzz::Keep.parse?(run.keep) || Fuzz::Keep::All
@@ -1501,17 +1500,17 @@ module Gori::Tui
 
     # --- config pane (calm summary) ------------------------------------------
     # A single row cursor @cfg_row (↑/↓) walks: one row per payload set, then the
-    # Add / Mode / Advanced rows (Run is the TEMPLATE border's RUN badge now, not a
+    # Add / Mode / Together / Advanced rows (Run is the TEMPLATE border's RUN badge now, not a
     # cursor row). There is NO text field and NO caret in-pane — all text entry lives in the
-    # Set / Advanced overlays — so ←/→ can only ever cycle (Mode), which removes the old
-    # caret-vs-cycle overload and the axis mismatch.
-    CONFIG_TAIL = [:add, :mode, :advanced]
+    # Set / Advanced overlays and Together's prompt — so ←/→ can only ever cycle (Mode,
+    # Together), which removes the old caret-vs-cycle overload and the axis mismatch.
+    CONFIG_TAIL = [:add, :mode, :together, :advanced]
 
     private def config_row_count : Int32
       @sets.size + CONFIG_TAIL.size
     end
 
-    # The kind of row under the cursor: :set | :add | :mode | :advanced. (Run is no longer a
+    # The kind of row under the cursor: :set | :add | :mode | :together | :advanced. (Run is no longer a
     # config row — it moved to the TEMPLATE border's RUN badge.)
     def config_row : Symbol
       @cfg_row < @sets.size ? :set : (CONFIG_TAIL[@cfg_row - @sets.size]? || :advanced)
@@ -1527,9 +1526,12 @@ module Gori::Tui
       @cfg_row = (@cfg_row + d).clamp(0, {config_row_count - 1, 0}.max)
     end
 
-    # ←/→ — cycle Mode (the only in-pane cycler); a no-op on every other row.
+    # ←/→ — cycle Mode or Together; a no-op on every other row.
     def form_adjust(d : Int32) : Nil
-      cycle_mode(d) if config_row == :mode
+      case config_row
+      when :mode     then cycle_mode(d)
+      when :together then cycle_together(d)
+      end
     end
 
     # Del/⌫ on a set row — remove that set.
@@ -1580,12 +1582,38 @@ module Gori::Tui
       cycle_mode(1)
     end
 
+    # The sizes → steps through on the Together row; ↵ types any other.
+    TOGETHER_STEPS = [0, 2, 5, 10, 20, 50, Fuzz::Engine::MAX_RACE_SIZE]
+
+    private def cycle_together(d : Int32) : Nil
+      size = @config.race_count || 0
+      step = if d > 0
+               TOGETHER_STEPS.find { |n| n > size } || 0
+             else
+               TOGETHER_STEPS.reverse_each.find { |n| n < size } || TOGETHER_STEPS.last
+             end
+      self.together = step
+    end
+
+    # How many requests go out at once; 0 sends them on their own, `Concurrency` at a time.
+    def together=(size : Int32) : Nil
+      @config.race_count = size > 0 ? size : nil
+      @session_unread.delete("race_count")
+      @dirty = true
+    end
+
+    # The payloads go out in groups. With a size and nothing to place, the run is one group of
+    # copies of the request: the rule `Fuzz::Plan.build` applies.
+    def grouped_run? : Bool
+      !@config.race_count.nil? && !@sets.empty? && (run_position_count > 0 || repeat_run?)
+    end
+
     # --- advanced overlay bridge ---------------------------------------------
     # Read the current advanced knobs for FuzzAdvancedOverlay to seed from.
     def advanced_snapshot : AdvancedSnapshot
       AdvancedSnapshot.new(
         conc: @s_conc, rate: @s_rate, timeout: @s_timeout, retries: @s_retries,
-        max_requests: @s_max_req, race: @s_race,
+        max_requests: @s_max_req,
         follow: @config.follow_redirects?, calibrate: @config.auto_calibrate?,
         keep_alive: @config.keep_alive?, update_cl: @config.update_content_length?,
         reframe_grpc: @config.reframe_grpc?,
@@ -1614,7 +1642,6 @@ module Gori::Tui
       @s_timeout = s.timeout
       @s_retries = s.retries
       @s_max_req = s.max_requests
-      @s_race = s.race
       @config.follow_redirects = s.follow
       @config.auto_calibrate = s.calibrate
       @matcher.auto_calibrate = s.calibrate
@@ -1713,7 +1740,7 @@ module Gori::Tui
     end
 
     # The first thing a run still lacks, in the order `Fuzz::Plan.build` refuses them; nil for
-    # a race, which draws from no position and no set. Read on every frame of an empty
+    # a Together run, which sends copies of the request when it has nothing to place. Read on every frame of an empty
     # RESULTS pane, so it asks whether a gRPC field is named without building the list
     # `grpc_field_specs` does.
     def run_step : TrafficEmptyState::FuzzStep?
@@ -1800,9 +1827,6 @@ module Gori::Tui
       # Blank / unparsable / <= 0 all mean "no cap" — the same reading `--max-requests`
       # and MCP give an absent key, so clearing the field really does remove the ceiling.
       @config.max_requests = @s_max_req.to_i64?.try { |n| n > 0 ? n : nil }
-      # Blank / unparsable / <= 0 all mean "off" — same reading as every other numeric
-      # buffer here. Clamped at the same ceiling the engine itself clamps at.
-      @config.race_count = @s_race.to_i64?.try { |n| n > 0 ? n.clamp(1, Fuzz::Engine::MAX_RACE_SIZE).to_i : nil }
       @matcher.match_regex = @s_m_regex.empty? ? nil : (Regex.new(@s_m_regex) rescue nil)
       @matcher.filter_regex = @s_f_regex.empty? ? nil : (Regex.new(@s_f_regex) rescue nil)
       # `stop_on` (issue #1240): blank / <= 0 = never, same reading as the numeric buffers. The
@@ -1887,7 +1911,6 @@ module Gori::Tui
       @s_timeout = @config.timeout.try { |t| t.total_seconds % 1 == 0 ? t.to_i.to_s : t.total_seconds.to_s } || ""
       @s_retries = @config.retries.to_s
       @s_max_req = @config.max_requests.try(&.to_s) || ""
-      @s_race = @config.race_count.try(&.to_s) || ""
       @s_m_regex = @matcher.match_regex.try(&.source) || ""
       @s_f_regex = @matcher.filter_regex.try(&.source) || ""
       # `@s_stop_on` is a raw-text buffer restored by `apply_config_json` (like `@s_grpc_fields`),
@@ -1911,7 +1934,7 @@ module Gori::Tui
       {
         {"Concurrency", @s_conc, "a whole number"}, {"Rate", @s_rate, "requests per second"},
         {"Timeout", @s_timeout, "seconds"}, {"Retries", @s_retries, "a whole number"},
-        {"Max requests", @s_max_req, "a whole number"}, {"Race", @s_race, "a whole number"},
+        {"Max requests", @s_max_req, "a whole number"},
         {"Stop after N hits", @s_stop_after, "a whole number"},
       }.each do |(name, buf, form)|
         v = buf.strip
@@ -1925,7 +1948,7 @@ module Gori::Tui
     # "Stop after N hits" parses as a number but still ran as "never stop" when it was negative
     # or past Int32 (`commit_buffers` reads it with `to_i?`), a value the CLI's
     # `--stop-after-matches` and MCP's `stop_on.after_matches` both refuse. 0 stays "off", the
-    # reading Max requests and Race give it.
+    # reading Max requests gives it.
     private def stop_after_range_error : String?
       n = @s_stop_after.strip.to_i64?
       return nil if n.nil? || (0_i64..Int32::MAX.to_i64).includes?(n)
@@ -2023,7 +2046,7 @@ module Gori::Tui
       # position for it. nil for every run that named no field, which is every run there was.
       @pending_grpc_fields = plan.grpc_fields
       @pending_websocket = plan.websocket?
-      @pending_labels = run_labels(plan.config, plan.matcher)
+      @pending_labels = run_labels(plan.engine.label, plan.config, plan.matcher)
       # The template declares a Content-Length that disagrees with its own body BEFORE any
       # payload is substituted — so the auto-resync is about to rewrite framing the operator
       # authored deliberately, on every variation, and the sweep would report a clean
@@ -2195,9 +2218,9 @@ module Gori::Tui
         Tui.unresolved_env_status(ex.detail)
       in Fuzz::PlanError::Reason::BadRaceCount
         if needed = ex.detail
-          "race needs #{needed} requests, over Max requests — raise it or lower Race (^O config)"
+          "a group needs #{needed} requests, over Max requests — raise it or lower Together (^O config)"
         else
-          "race needs at least 2 connections — set Race to 2 or more (^O config)"
+          "Together needs at least 2 requests, or off (^O config)"
         end
       in Fuzz::PlanError::Reason::TlsPreset
         # The ORDINARY path here, unlike the Repeater's `␣Pt` (which cycles known names and so
@@ -3134,6 +3157,7 @@ module Gori::Tui
     def result_copy_text : String
       return "" unless r = selected_result
       parts = ["##{r.index}", r.payloads.join(", ")]
+      @run_group_size.try { |size| parts << "group #{Fuzz.group_of(r.index, size)}" }
       parts << (r.status.try(&.to_s) || (r.error ? "ERR" : "no response"))
       if err = r.error
         parts << err
@@ -3411,7 +3435,7 @@ module Gori::Tui
 
     # The calm CONFIG summary: a header, the payload-set rows + an Add row, then the
     # Mode / Advanced rows + a passive run-size read-out anchored at the bottom. One row
-    # cursor (@cfg_row), no text field, no caret — so ←/→ can only cycle Mode. All editing
+    # cursor (@cfg_row), no text field, no caret — so ←/→ can only cycle a value. All editing
     # drills into the Set / Advanced overlays; the run itself is the TEMPLATE's RUN badge.
     private def render_config(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
@@ -3430,31 +3454,39 @@ module Gori::Tui
         screen.text(hx, inner.y, hint, Theme.muted, Theme.bg, width: {mx - hx, 1}.max)
       end
 
-      # Mode / Advanced + the run-size read-out anchor to the bottom 3 rows; the sets list +
-      # Add row fill the space between the header and that tail (windowed if they overflow).
+      # Mode / Together / Advanced + the run-size read-out anchor to the bottom 4 rows; the sets
+      # list + Add row fill the space between the header and that tail (windowed if they overflow).
       #
       # The tail SHRINKS rather than climbing into the sets. `{inner.bottom - 3, inner.y + 1}.max`
       # used to clamp `tail_top` onto the sets' own first row, and since neither writer pads its
       # row, Mode landed ON a set row with the set text bleeding through its gaps
       # ("Modeist‹ sniper ›hP×N,four,…"); with no sets the Add row landed on the "PAYLOAD SETS"
       # header and — it DOES pad — erased it. Reserve the header plus one sets row first, then
-      # hand the tail what is left, dropping the run read-out, then Advanced, then Mode.
-      tail_rows = (inner.h - 2).clamp(0, 3)
+      # hand the tail what is left, dropping Together (the read-out names it when it is on), then
+      # the read-out, then Advanced, then Mode.
+      tail_rows = (inner.h - 2).clamp(0, 4)
       tail_top = inner.bottom - tail_rows
       # Too short for that layout to keep every cursor row (the sets need their Add row, or a
       # windowed set + its overflow hint + Add): while the card holds the cursor, scroll one
       # list of cursor rows instead, so the row the footer describes is always a row on screen.
       # Unfocused it keeps the anchored layout: the set and Mode are the summary worth reading.
-      if focused && inner.h - 4 < { {@sets.size, 1}.max + 1, 3 }.min
+      if focused && inner.h - 5 < { {@sets.size, 1}.max + 1, 3 }.min
         return render_config_rows(screen, inner, inner.y + 1, focused)
       end
       render_sets(screen, inner, inner.y + 1, focused, tail_top)
-      render_mode_row(screen, inner, tail_top, focused) if tail_rows >= 1
-      render_advanced_row(screen, inner, tail_top + 1, focused) if tail_rows >= 2
-      render_run_summary(screen, inner, tail_top + 2) if tail_rows >= 3
+      render_config_tail(screen, inner, tail_top, tail_rows, focused)
     end
 
-    # The short card: every cursor row (sets, Add, Mode, Advanced) in one window over
+    # `rows` is how many the sets left, 0 to 4.
+    private def render_config_tail(screen, inner : Rect, y : Int32, rows : Int32, focused : Bool) : Nil
+      render_mode_row(screen, inner, y, focused) if rows >= 1
+      render_together_row(screen, inner, y + 1, focused) if rows >= 4
+      below = y + (rows >= 4 ? 2 : 1)
+      render_advanced_row(screen, inner, below, focused) if rows >= 2
+      render_run_summary(screen, inner, below + 1) if rows >= 3
+    end
+
+    # The short card: every cursor row (sets, Add, Mode, Together, Advanced) in one window over
     # [y0, inner.bottom) that follows `@cfg_row`. The run read-out is passive and gives way.
     private def render_config_rows(screen, inner : Rect, y0 : Int32, focused : Bool) : Nil
       n = inner.bottom - y0
@@ -3468,9 +3500,10 @@ module Gori::Tui
           render_set_row(screen, inner, y, @sets[row], row, set_selected?(row), focused, pp)
         else
           case CONFIG_TAIL[row - @sets.size]
-          when :add  then draw_add_row(screen, inner, y, focused, inner.bottom)
-          when :mode then render_mode_row(screen, inner, y, focused)
-          else            render_advanced_row(screen, inner, y, focused)
+          when :add      then draw_add_row(screen, inner, y, focused, inner.bottom)
+          when :mode     then render_mode_row(screen, inner, y, focused)
+          when :together then render_together_row(screen, inner, y, focused)
+          else                render_advanced_row(screen, inner, y, focused)
           end
         end
       end
@@ -3546,8 +3579,19 @@ module Gori::Tui
       bg = foc ? Theme.accent_bg : Theme.bg
       screen.fill(Rect.new(inner.x, y, inner.w, 1), bg) if foc
       screen.text(inner.x + 1, y, "Mode", Theme.muted, bg)
-      x = screen.text(inner.x + 8, y, "‹ #{@config.mode.label} ›", foc ? Theme.text_bright : Theme.text, bg)
+      x = screen.text(inner.x + 10, y, "‹ #{@config.mode.label} ›", foc ? Theme.text_bright : Theme.text, bg)
       screen.text(x + 1, y, mode_formula, Theme.muted, bg) if x + 1 + mode_formula.size <= inner.right
+    end
+
+    # Lines its value up with the rows above and below it.
+    private def render_together_row(screen, inner : Rect, y : Int32, focused : Bool) : Nil
+      return if y >= inner.bottom
+      foc = focused && config_row == :together
+      bg = foc ? Theme.accent_bg : Theme.bg
+      screen.fill(Rect.new(inner.x, y, inner.w, 1), bg) if foc
+      screen.text(inner.x + 1, y, "Together", Theme.muted, bg)
+      value = @config.race_count.try { |n| "#{n} at once" } || "off"
+      screen.text(inner.x + 10, y, "‹ #{value} ›", foc ? Theme.text_bright : Theme.text, bg, width: {inner.w - 10, 0}.max)
     end
 
     private def render_advanced_row(screen, inner : Rect, y : Int32, focused : Bool) : Nil
@@ -3590,11 +3634,8 @@ module Gori::Tui
     private def render_run_summary(screen, inner : Rect, y : Int32) : Nil
       return if y >= inner.bottom
       text =
-        if race = @config.race_count
-          # Race bypasses Mode/sets entirely (Config#race_count) — say so here rather than
-          # let the row go blank (the normal "empty sets" case this summary otherwise reads
-          # as) or report a payload count that was never computed.
-          "↳ race ×#{race} (#{@http2 || @http3 ? "single packet" : "last-byte-sync"}, Mode/sets ignored)"
+        if size = @config.race_count
+          together_summary(size)
         elsif n = run_request_count
           "↳ #{Fmt.count(n)} request#{n == 1 ? "" : "s"}"
         elsif @sets.empty?
@@ -3610,6 +3651,18 @@ module Gori::Tui
       text = run_summary_framing(text)
       return if text.empty?
       screen.text(inner.x + 1, y, text, run_summary_tint, Theme.bg, width: {inner.w - 1, 1}.max)
+    end
+
+    # What a Together run sends: the sweep in groups, or copies of the request when there is
+    # nothing to place, which says why the sets are not drawn from.
+    private def together_summary(size : Int32) : String
+      how = field_framed? ? "one packet" : "last-byte sync"
+      unless grouped_run?
+        return "↳ #{size} copies at once · #{how}#{@sets.empty? ? "" : " · no § mark, sets unused"}"
+      end
+      return "↳ groups of #{size} · #{how}" unless n = run_request_count
+      groups = -(-n // size)
+      "↳ #{Gori.plural(n, "request")} · #{groups > 1 ? "#{Fmt.count(groups)} groups of #{size}" : "all at once"} · #{how}"
     end
 
     # `text` plus whatever this run's FRAMING is about to do to the body — appended here rather
@@ -3704,7 +3757,7 @@ module Gori::Tui
       req = p ? p.requests : 0_i64
       if @running
         extra = req > (p ? p.sent : 0_i64) ? " · #{req} req" : ""
-        "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra} · #{hit_label}#{error_chip}"
+        "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra} · #{hit_label}#{error_chip}#{group_chip(p)}"
       else
         extra = req > result_count ? " · #{req} requests" : ""
         window = results_windowed? ? " · showing #{retained_result_count}" : ""
@@ -3721,6 +3774,15 @@ module Gori::Tui
         stop = FuzzerView.stop_chip(@run_stop_idx)
         fit_count_label(width, "#{extra} · #{hit_label}#{error_chip}", "#{stop}#{window}#{archive}#{saved}#{shapes_chip}")
       end
+    end
+
+    # ` · group 3 of 10` while a grouped sweep runs: the group that is out now.
+    private def group_chip(p : Fuzz::Progress?) : String
+      return "" unless size = @run_group_size
+      at = Fuzz.group_of(p ? p.sent : 0_i64, size)
+      return " · group #{at}" unless total = @run_total
+      last = -(-total // size)
+      " · group #{{at, last}.min} of #{last}"
     end
 
     # ` · N err`, standing beside the hit count. The completion toast names the errors once
@@ -3802,7 +3864,8 @@ module Gori::Tui
       # Grouped, the first column is the cluster's size (`▸×12`, `▾` when open) and a member's
       # index is indented under it, so the column is two cells wider.
       # Three lead cells: the cursor `▎`, the hit `✓`, a gap — see render_result_row.
-      header = "   #{(@grouped ? "×N" : "#").ljust(index_width)}payload                 status  len      words   time"
+      group_head = @run_group_size ? "group".ljust(GROUP_COL_W) : ""
+      header = "   #{(@grouped ? "×N" : "#").ljust(index_width)}#{group_head}payload                 status  len      words   time"
       if (extract_cols = view.first?.try(&.extractors)) && !extract_cols.empty?
         header = "#{header}#{" " * (TIME_COL_W - 4)}#{extract_cells(extract_cols.map(&.label.upcase))}"
       end
@@ -3863,7 +3926,7 @@ module Gori::Tui
       screen.cell(inner.x, y, '▎', Theme.accent, bg) if selected
       screen.cell(inner.x + 1, y, '✓', Theme.accent, bg) if hit && inner.w > 1
       payload = r.payloads.join(", ")
-      line = "#{index_cell(r, group)} #{payload_cell(payload)}"
+      line = "#{index_cell(r, group)}#{group_cell(r, group)} #{payload_cell(payload)}"
       # `width:` on BOTH of these: they used to draw unclamped, so a payload cell that
       # measured short (see payload_cell) pushed the status cell past `inner.right`, over
       # the card's right border and across the gap into the DIST sidebar.
@@ -3969,6 +4032,17 @@ module Gori::Tui
       return "  #{r.index}".ljust(w) unless group && group.header
       glyph = @expanded.includes?(group.cluster.id) ? '▾' : '▸'
       "#{glyph}×#{group.cluster.count}".ljust(w)
+    end
+
+    # `group` and a gap, wide enough for five digits.
+    GROUP_COL_W = 6
+
+    # Which group of a grouped sweep the row went out in, after its index. Blank on a header
+    # that stands for a whole shape, whose members came from several.
+    private def group_cell(r : Fuzz::Result, line : GroupLine?) : String
+      return "" unless size = @run_group_size
+      text = line && line.header ? "" : Fuzz.group_of(r.index, size).to_s
+      " #{text.ljust(GROUP_COL_W - 1)}"
     end
 
     # The first column's width: four cells (six grouped), or what the run's highest index
