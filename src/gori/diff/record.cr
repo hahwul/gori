@@ -1,5 +1,6 @@
 require "../store"
 require "../issues_export" # Issues::Export.one_line — the shared scrub/collapse helper
+require "../markdown"
 require "./compare"
 require "./keys"
 require "./render"
@@ -205,14 +206,14 @@ module Gori::Diff
         # document — unlike the report that heading was written for — prints no A/B coverage
         # table above it. The reader of a deliverable must not have to guess which is which.
         io << "Retest diff — A: " << ctx.a_label << " (baseline) → B: " << ctx.b_label << " (newer)\n\n"
-        field(io, "Endpoint", endpoint(row.key))
+        field(io, "Endpoint", Markdown.exact(endpoint(row.key)))
         field(io, "Verdict", Render.heading(row.verdict))
         io << '\n'
-        field(io, "Baseline", side_line(ctx.a_label, row.a))
-        field(io, "Newer", side_line(ctx.b_label, row.b))
+        field(io, "Baseline", Markdown.escape(side_line(ctx.a_label, row.a)))
+        field(io, "Newer", Markdown.escape(side_line(ctx.b_label, row.b)))
         unless row.changes.empty?
           io << '\n'
-          row.changes.each_with_index { |c, i| field(io, i.zero? ? "Changes" : "", c.to_s) }
+          row.changes.each_with_index { |c, i| field(io, i.zero? ? "Changes" : "", Markdown.escape(c.to_s)) }
         end
         io << '\n' << observation(row, ctx) << '\n'
         io << "\nEvidence\n"
@@ -299,7 +300,7 @@ module Gori::Diff
       # so the other engagement's flow cannot be linked from this store. Naming it WITH the
       # target it was captured on is what keeps the evidence reachable — open that project
       # and the id resolves.
-      "#{ref} (#{Issues::Export.one_line(f.sample_target)}) — in #{label}'s own database; " \
+      "#{ref} (#{Markdown.exact(f.sample_target)}) — in #{label}'s own database; " \
       "entity links do not cross projects"
     end
   end

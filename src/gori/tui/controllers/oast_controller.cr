@@ -7,6 +7,7 @@ require "../highlight"
 require "../clipboard"
 require "../read_pane"
 require "../text_field"
+require "../../markdown"
 require "../../store"
 require "../../settings"
 require "../../oast"
@@ -1934,12 +1935,12 @@ module Gori::Tui
     private def issue_notes_for(row : CbRow) : String
       String.build do |io|
         io << "Out-of-band callback received by gori's OAST listener.\n\n"
-        io << "protocol:    " << row.protocol
-        row.method.try { |m| io << " (" << m << ")" }
+        io << "protocol:    " << Markdown.exact(row.protocol)
+        row.method.try { |m| io << " (" << Markdown.exact(m) << ")" }
         io << '\n'
-        io << "source:      " << (row.source.presence || "unknown") << '\n'
-        io << "destination: " << row.destination << '\n'
-        io << "provider:    " << row.provider << '\n'
+        io << "source:      " << (row.source.presence.try { |s| Markdown.exact(s) } || "unknown") << '\n'
+        io << "destination: " << Markdown.exact(row.destination) << '\n'
+        io << "provider:    " << Markdown.exact(row.provider) << '\n'
         io << "received:    " << row.at.to_rfc3339 << '\n'
         evidence_section(io, "raw request", row.raw_request)
         row.raw_response.try { |r| evidence_section(io, "raw response", r) }
@@ -1947,7 +1948,8 @@ module Gori::Tui
     end
 
     # One fenced evidence block, truncated at EVIDENCE_CAP and SAYING so when it truncates —
-    # evidence that was silently cut is evidence you can draw the wrong conclusion from.
+    # evidence that was silently cut is evidence you can draw the wrong conclusion from. Fenced
+    # because anyone who reaches the payload's host writes it, and the notes are Markdown.
     private def evidence_section(io : IO, label : String, body : String) : Nil
       return if body.empty?
       io << "\n--- " << label << " ---\n"
@@ -1955,11 +1957,10 @@ module Gori::Tui
         # byte_slice, not `body[0, n]`: a raw interaction is bytes off the wire that were
         # never promised to be UTF-8, and `scrub` puts it back in a shape the notes column
         # and the Markdown export can both hold.
-        io << body.byte_slice(0, EVIDENCE_CAP).scrub
-        io << "\n… truncated at " << EVIDENCE_CAP << " bytes (full callback kept in the OAST tab)\n"
+        io << Markdown.block(body.byte_slice(0, EVIDENCE_CAP).scrub)
+        io << "… truncated at " << EVIDENCE_CAP << " bytes (full callback kept in the OAST tab)\n"
       else
-        io << body.scrub
-        io << '\n' unless body.ends_with?('\n')
+        io << Markdown.block(body.scrub)
       end
     end
 

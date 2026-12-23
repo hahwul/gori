@@ -38,6 +38,12 @@ module Gori
       "#{mark}#{pad}#{s}#{pad}#{mark}"
     end
 
+    # `s` as a code block of its own, ending in a newline.
+    def self.block(s : String) : String
+      mark = fence(s)
+      "#{mark}\n#{s}#{"\n" unless s.ends_with?('\n')}#{mark}\n"
+    end
+
     # Backticks that open a block (or a span, with `min` 1) nothing in `content` can close: only a
     # run at least as long does.
     def self.fence(content : String, min : Int32 = 3) : String

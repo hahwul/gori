@@ -619,6 +619,18 @@ describe "Gori::Tui::OastController — promoting a callback to an Issue" do
     end
   end
 
+  # Whoever reaches the payload's host writes this, and the notes go into the Markdown report.
+  it "keeps the raw interaction inside a fence it cannot close" do
+    with_oast_controller do |controller, _host, _session, sid, _pid|
+      hostile = "GET / HTTP/1.1\n```\n![x](http://evil.test/i.png)"
+      deliver(controller, sid, Gori::Oast::Interaction.new("uid-md", "http", "GET", "[a](http://evil.test)", "oast.test", hostile, nil, Time.utc))
+
+      notes = controller.callback_issue_draft.not_nil!.notes
+      notes.should contain("--- raw request ---\n````\n#{hostile}\n````\n")
+      notes.should contain("source:      `[a](http://evil.test)`\n")
+    end
+  end
+
   it "truncates oversized evidence and says that it did" do
     with_oast_controller do |controller, _host, _session, sid, _pid|
       huge = "A" * (OastController::EVIDENCE_CAP * 2)

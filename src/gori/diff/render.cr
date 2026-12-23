@@ -159,9 +159,9 @@ module Gori::Diff
     private def self.markdown_row(io : IO, row : Row) : Nil
       io << "- " << code(endpoint_label(row.key))
       facts = row.b || row.a
-      io << " — " << facts_line(facts) if facts
+      io << " — " << Markdown.escape(facts_line(facts)) if facts
       io << '\n'
-      row.changes.each { |c| io << "  - " << c << '\n' }
+      row.changes.each { |c| io << "  - " << Markdown.escape(c.to_s) << '\n' }
     end
 
     # PUBLIC for `Render.facts_line`'s reason: `Diff::Record` names the same endpoint in an
@@ -184,11 +184,10 @@ module Gori::Diff
       end
     end
 
-    # Escape the Markdown table/emphasis characters a captured host or an operator's issue
-    # title can legitimately contain. A report is a deliverable; a pipe in a title must not
-    # split a table cell.
+    # Text a captured host or an operator's issue title is part of. A report is a deliverable;
+    # a pipe in a title must not split a table cell.
     private def self.md(s : String) : String
-      s.gsub('|', "\\|").gsub('`', "'").delete { |c| c == '\n' || c == '\r' }
+      Markdown.escape(s.gsub('`', "'")).gsub('|', "\\|")
     end
 
     # An endpoint as a CODE SPAN. A path comes off the wire, so it can hold a backtick —

@@ -1,5 +1,6 @@
 require "../tab_controller"
 require "../dom_view"
+require "../../markdown"
 
 module Gori::Tui
   # The DOM tab: what hooked pages wrote to dangerous sinks (Events) and the `message`
@@ -324,13 +325,12 @@ module Gori::Tui
     private def issue_notes(e : Store::DomEvent) : String
       String.build do |io|
         io << "Reported by gori's DOM hooks. Confirm it in a browser.\n\n"
-        io << "page:   " << e.page_url << '\n'
-        io << "script: " << (e.location.presence || "not named") << '\n'
-        io << "from:   " << (e.source.presence || "nothing the page received") << '\n' if e.kind.sink?
-        io << "\n--- " << (e.kind.sink? ? "value" : "handler") << " ---\n" << e.value << '\n'
-        io << "\n--- last message, from " << e.origin << " ---\n" << e.message << '\n' unless e.message.empty?
-        io << "\n--- stack ---\n"
-        e.frames.each { |f| io << (f.function.presence || "(anonymous)") << "  " << f.url << ':' << f.line << ':' << f.column << '\n' }
+        io << "page:   " << Markdown.exact(e.page_url) << '\n'
+        io << "script: " << (e.location.presence.try { |s| Markdown.exact(s) } || "not named") << '\n'
+        io << "from:   " << (e.source.presence.try { |s| Markdown.exact(s) } || "nothing the page received") << '\n' if e.kind.sink?
+        io << "\n--- " << (e.kind.sink? ? "value" : "handler") << " ---\n" << Markdown.block(e.value)
+        io << "\n--- last message, from " << Markdown.exact(e.origin) << " ---\n" << Markdown.block(e.message) unless e.message.empty?
+        io << "\n--- stack ---\n" << Markdown.block(e.frames.join('\n') { |f| "#{f.function.presence || "(anonymous)"}  #{f.url}:#{f.line}:#{f.column}" })
       end
     end
 

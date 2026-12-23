@@ -52,4 +52,9 @@ describe Gori::Markdown do
     Gori::Markdown.fence("no ticks").should eq("```")
     Gori::Markdown.fence("a\n```\nb ```` c").should eq("`````")
   end
+
+  it "fences a block so nothing in it closes the fence" do
+    Gori::Markdown.block("a").should eq("```\na\n```\n")
+    Gori::Markdown.block("x\n```\n![i](http://evil.test/i.png)\n").should eq("````\nx\n```\n![i](http://evil.test/i.png)\n````\n")
+  end
 end
