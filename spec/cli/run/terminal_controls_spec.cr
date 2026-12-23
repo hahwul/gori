@@ -80,3 +80,50 @@ describe "gori run — engine events on a terminal" do
     end
   end
 end
+
+private def with_db(&)
+  db = File.tempname("gori-term-controls", ".db")
+  store = Gori::Store.open(db)
+  begin
+    yield store, db
+  ensure
+    store.close
+    delete_db_files(db)
+  end
+end
+
+# A capture, an import or another project's archive wrote these.
+describe "gori run — stored fields on a terminal" do
+  it "neutralises the HTTP version `history show` heads the request with" do
+    with_db do |store, db|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "c.test", port: 80, method: "GET", target: "/",
+        http_version: "HTTP/1.1#{EVIL}", head: "GET / HTTP/1.1\r\nHost: c.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      shown = stdout_captured { Gori::CLI::Run.dispatch(["history", "show", id.to_s, "--db", db]) }
+      no_controls(shown)
+      shown.should contain("=== REQUEST (HTTP/1.1 ]0;PWN 31m) ===")
+    end
+  end
+
+  it "neutralises a session slot's header names, rules and refresh steps" do
+    slot = Gori::SessionSlot.new("s", [{"X#{EVIL}", "v"}], ["Y#{EVIL}"], false, ["R#{EVIL}"])
+    [true, false].each { |values| no_controls(Gori::CLI::Run.session_slot_row(slot, values)) }
+    no_controls(Gori::CLI::Run.session_slot_detail(slot, false))
+    plain = Gori::SessionSlot.new("s", [{"Cookie", "v"}], [] of String, false, ["TOKEN"])
+    Gori::CLI::Run.session_slot_row(plain, false).should contain(plain.summary)
+  end
+
+  it "neutralises the bypass hosts and host overrides a project lists" do
+    with_db do |store, db|
+      store.set_setting(Gori::Scope::SETTING_BYPASS, ["b#{EVIL}.test"].to_json)
+      store.add_host_override("h#{EVIL}.test", "127.0.0.1")
+      store.add_host_override("plain.test", "127.0.0.2")
+      scope = stdout_captured { Gori::CLI::Run.dispatch(["project", "scope", "list", "--db", db]) }
+      no_controls(scope)
+      hosts = stdout_captured { Gori::CLI::Run.dispatch(["project", "host-override", "list", "--db", db]) }
+      no_controls(hosts)
+      hosts.should contain("#2  127.0.0.2        plain.test\n")
+    end
+  end
+end

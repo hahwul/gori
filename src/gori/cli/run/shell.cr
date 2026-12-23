@@ -74,7 +74,7 @@ module Gori
           return
         end
         if print
-          (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{w}" }
+          (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{CLI::Output.term_line(w)}" }
           STDOUT.print ShellEnv.render(result, syntax, header: shell_print_header(result, target))
           return
         end
@@ -270,10 +270,10 @@ module Gori
       # Replace this process with the shell (or the command), so its exit status, its signals
       # and its job control are simply its own — nothing of gori is left running to relay them.
       private def self.exec_shell(command : Array(String), result : ShellEnv::Result, target : CaptureTarget) : NoReturn
-        (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{w}" }
+        (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{CLI::Output.term_line(w)}" }
         program, argv =
           if command.empty?
-            STDERR.puts "gori shell · #{target.label} · proxy #{result.proxy_url}"
+            STDERR.puts "gori shell · #{CLI::Output.term_line(target.label)} · proxy #{result.proxy_url}"
             STDERR.puts "  CA bundle #{result.bundle_path} · $#{ShellEnv::MARKER_VAR} is set · `exit` to leave"
             {login_shell, [] of String}
           else

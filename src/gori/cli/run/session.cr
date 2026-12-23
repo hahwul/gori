@@ -683,8 +683,8 @@ module Gori
       # header-NAMES-only summary the TUI's identities card renders, for the same reason.
       def self.session_slot_row(slot : Gori::SessionSlot, show_values : Bool) : String
         mark = slot.baseline? ? "◆" : " "
-        body = show_values ? session_slot_verbose(slot) : slot.summary
-        rules = slot.rules.empty? ? "" : " · rules #{Env.token_list(slot.rules, ns: Env::Namespace::Bind)}"
+        body = show_values ? session_slot_verbose(slot) : CLI::Output.term_safe(slot.summary)
+        rules = slot.rules.empty? ? "" : " · rules #{CLI::Output.term_safe(Env.token_list(slot.rules, ns: Env::Namespace::Bind))}"
         "#{mark} #{CLI::Output.pad(CLI::Output.term_safe(slot.name), 18)} #{body}#{rules}#{session_refresh_summary(slot)}"
       end
 
@@ -721,9 +721,9 @@ module Gori
             io << "  set     " << CLI::Output.term_safe(n) << ": " << (show_values ? CLI::Output.term_safe(v) : Redact.mask(v)) << '\n'
           end
           slot.remove_headers.each { |n| io << "  remove  " << CLI::Output.term_safe(n) << '\n' }
-          slot.rules.each { |n| io << "  rule    " << Env.spell(n, Env::Namespace::Bind) << '\n' }
+          slot.rules.each { |n| io << "  rule    " << CLI::Output.term_safe(Env.spell(n, Env::Namespace::Bind)) << '\n' }
           unless (labels = refresh_labels(slot, store)).empty?
-            io << "  refresh " << labels.join(" → ") << "  · before: " << slot.refresh_before << '\n'
+            io << "  refresh " << CLI::Output.term_line(labels.join(" → ")) << "  · before: " << slot.refresh_before << '\n'
           end
         end
       end

@@ -1910,7 +1910,7 @@ module Gori
           failed_abort("#{cmd}: --bind-from: " \
                        "#{bind_from_nothing_bound(bindings, flow_id, result.response.try(&.status))}")
         end
-        STDERR.puts "bind-from: flow ##{flow_id} replayed → bound #{Env.token_list(bound, ns: Env::Namespace::Bind)}"
+        STDERR.puts "bind-from: flow ##{flow_id} replayed → bound #{CLI::Output.term_line(Env.token_list(bound, ns: Env::Namespace::Bind))}"
         # The seed replay ran with the table still EMPTY — that is what it is for — so the
         # active slot's own `$NAME` went out literally on this one request and
         # `Env.report_unbound_overlay` recorded it. Drained and DROPPED here: the sweep that

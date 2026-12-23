@@ -51,7 +51,7 @@ module Gori
         project = proxy ? nil : resolve_read_project(project_name, db_path)
         target = capture_target(project, proxy, ca_dir, "browser")
         abort target if target.is_a?(String)
-        target.warnings.each { |w| STDERR.puts "#{prefix}: #{w}" }
+        target.warnings.each { |w| STDERR.puts "#{prefix}: #{CLI::Output.term_line(w)}" }
 
         # Trapped before the launch, which can wait up to `Browser::ENDPOINT_WAIT`: a SIGTERM
         # landing then must still close the browser rather than orphan its DevTools port.
@@ -106,7 +106,7 @@ module Gori
                       "#{target.authority} — close it and retry to be sure"
           return
         end
-        STDERR.puts "gori browser · #{found.name} · #{target.label} · proxy #{target.authority}"
+        STDERR.puts "gori browser · #{found.name} · #{CLI::Output.term_line(target.label)} · proxy #{target.authority}"
         if endpoint = started.endpoint
           STDERR.puts "  DevTools #{endpoint} — any local process can drive this browser"
           STDERR.puts "  Playwright MCP: --cdp-endpoint #{endpoint} · chrome-devtools-mcp: --browserUrl #{endpoint}"

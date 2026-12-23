@@ -1025,7 +1025,7 @@ module Gori
             puts "Scope filtering: #{scope.enabled? ? "ENABLED" : "DISABLED"}"
             puts scope_gate_line(scope)
             unless (bypass = scope.bypass_hosts).empty?
-              puts "Bypass hosts (relayed blind: not decrypted, recorded or sandboxed): #{bypass.join(", ")}"
+              puts "Bypass hosts (relayed blind: not decrypted, recorded or sandboxed): #{CLI::Output.term_line(bypass.join(", "))}"
             end
             if scope.rules.empty?
               puts "No scope rules configured."
@@ -1288,12 +1288,12 @@ module Gori
 
       private def self.print_scope_sync(diff : Scope::SyncDiff, dry_run : Bool, generation : Int64) : Nil
         return puts "Scope unchanged: it already matches the document (generation #{generation})." if diff.none?
-        diff.add.each { |(k, t, pt)| puts "+ #{k.ljust(8)}  #{t.ljust(6)}  #{CLI::Output.term_line(pt)}" }
+        diff.add.each { |(k, t, pt)| puts "+ #{CLI::Output.term_line(k).ljust(8)}  #{CLI::Output.term_line(t).ljust(6)}  #{CLI::Output.term_line(pt)}" }
         diff.remove.each { |r| puts "- ##{r.id}  #{CLI::Output.term_line(r.kind).ljust(8)}  #{CLI::Output.term_line(r.match_type).ljust(6)}  #{CLI::Output.term_line(r.pattern)}" }
         on_off = ->(b : Bool) { b ? "on" : "off" }
         diff.enabled.try { |(a, b)| puts "  scope filtering: #{on_off.call(a)} -> #{on_off.call(b)}" }
         diff.sandbox.try { |(a, b)| puts "  sandbox: #{on_off.call(a)} -> #{on_off.call(b)}" }
-        diff.bypass.try { |(_, b)| puts "  bypass hosts: #{b.empty? ? "none" : b.join(", ")}" }
+        diff.bypass.try { |(_, b)| puts "  bypass hosts: #{b.empty? ? "none" : CLI::Output.term_line(b.join(", "))}" }
         puts "Scope #{dry_run ? "would change" : "changed"}: #{diff.add.size} added, #{diff.remove.size} removed#{dry_run ? "" : " (generation #{generation})"}."
       end
 
@@ -1844,7 +1844,7 @@ module Gori
             STDERR.puts "no host overrides configured"
           else
             ov.entries.each do |e|
-              puts "##{e.id}  #{e.ip.ljust(15)}  #{e.host}"
+              puts "##{e.id}  #{CLI::Output.term_line(e.ip).ljust(15)}  #{CLI::Output.term_line(e.host)}"
             end
           end
         end

@@ -127,7 +127,7 @@ module Gori
                   "are always placeholders, and credential headers are never written"
         end
         c.matcher.try &.pattern_errors.each do |e|
-          io.puts "#{cmd}: redaction pattern skipped, it does not compile — #{e}"
+          io.puts "#{cmd}: redaction pattern skipped, it does not compile — #{CLI::Output.term_line(e)}"
         end
         unless c.salt_persisted
           io.puts "#{cmd}: the key behind the tags could not be saved to #{Paths.redaction_key_file}, so these " \

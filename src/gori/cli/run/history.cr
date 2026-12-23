@@ -1629,7 +1629,7 @@ module Gori
           puts ""
         end
         if req
-          puts "=== REQUEST (#{detail.http_version}) ==="
+          puts "=== REQUEST (#{CLI::Output.term_line(detail.http_version)}) ==="
           print_message_text(detail.request_head, display_body(detail.request_head, detail.request_body), detail.request_body, cap)
           puts "  [request body truncated]" if detail.request_body_truncated?
         end
@@ -1861,7 +1861,7 @@ module Gori
             j.field "flow" do
               CLI::Output.flow_row_fields(j, detail.row)
             end
-            j.field "http_version", detail.http_version
+            CLI::Output.json_captured(j, "http_version", detail.http_version)
             # The normalised cache signal (#1247), from the response head in hand — the same
             # `Gori::CacheStatus` classifier the QL `cache:` field and MCP `get_flow` use, so a
             # `gori run history -q cache:hit` listing and `gori run show` agree about a flow.
