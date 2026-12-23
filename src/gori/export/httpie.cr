@@ -37,17 +37,12 @@ module Gori
         end
         method = (parts.method.empty? ? "GET" : parts.method)
         notes = [] of String
-        # A NUL in the method truncates the positional argument (and a non-UTF-8 byte aborts the
-        # whole command); drop it and let httpie infer the method — GET, or POST when a body is
-        # present — the way `Curl.nul_method_note` drops -X.
-        http = program(url)
-        if carriable?(method)
-          out = ["#{http} #{Curl.shell_quote(method)} #{Curl.shell_quote(url)}"]
-        else
-          notes << "# method omitted: it holds #{uncarriable(method)} — httpie will infer " \
-                   "#{s.body.empty? ? "GET" : "POST"} instead. Read the request line with --format raw"
-          out = ["#{http} #{Curl.shell_quote(url)}"]
+        first = [Curl.shell_quote(method), Curl.shell_quote(url)]
+        unless carriable?(method) && method.matches?(METHOD_RE)
+          notes << method_note(method, s.body.empty?)
+          first.shift
         end
+        items = [] of String
         s.headers.each do |(n, v)|
           # A NUL truncates a shell argument (zsh silently, bash by refusing the line) and a byte
           # that is not valid UTF-8 takes the whole command down, so a header carrying either is
@@ -65,12 +60,13 @@ module Gori
                      "cannot be escaped, so httpie would eat it — read the head with --format raw"
             next
           end
-          out << Curl.shell_quote(header_item(n, v))
+          items << Curl.shell_quote(header_item(n, v))
         end
+        raw = nil.as(String?)
         unless s.body.empty?
           if carriable?(s.body)
             # --raw sends the body verbatim, so httpie does not try to parse it as request items.
-            out << "--raw #{Curl.shell_quote(s.body)}"
+            raw = "--raw #{Curl.shell_quote(s.body)}"
           else
             # Stdin is the one way in for such a body: httpie reads a redirected stdin as the
             # raw body, as bytes. Not `--raw`, which takes the body as its ARGUMENT, and not
@@ -83,8 +79,33 @@ module Gori
         end
         # LAST, like curl's notes: a `#` comment swallows the ` \` that continues its line, so a
         # note earlier would truncate the command it annotates.
+        out = arrange(program(url), first.join(' '), items, raw)
         out.concat(notes)
         out.join(" \\\n  ")
+      end
+
+      # httpie takes letters only for a method, and reads anything else in that place as an option
+      # (`-o.zshenv`) or as the URL (`other.host:80`).
+      METHOD_RE = /\A[A-Za-z]+\z/
+
+      # A method httpie cannot take is dropped, and httpie infers one (GET, or POST when a body is
+      # present), the way `Curl.nul_method_note` drops -X.
+      private def self.method_note(method : String, bodyless : Bool) : String
+        bad = carriable?(method) ? "characters httpie does not read as a method" : uncarriable(method)
+        "# method omitted: it holds #{bad} — httpie will infer " \
+        "#{bodyless ? "GET" : "POST"} instead. Read the request line with --format raw"
+      end
+
+      # The command's words, `--raw` last as httpie's own documentation writes it. A header name
+      # may legally open with `-`, where an item would be read as an option: then every option
+      # goes first and `--` ends them. (`$'-` is how `Curl.shell_quote` opens an item with a control
+      # character in it.)
+      private def self.arrange(http : String, first : String, items : Array(String), raw : String?) : Array(String)
+        if items.any?(&.starts_with?(/\$?'-/))
+          ["#{[http, raw, "--"].compact.join(' ')} #{first}"] + items
+        else
+          ["#{http} #{first}"] + items + [raw].compact
+        end
       end
 
       # Can this field ride on an httpie command line at all? Two bytes cannot, for two different
