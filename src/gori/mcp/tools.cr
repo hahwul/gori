@@ -632,6 +632,14 @@ module Gori
         Settings.mcp_feature_groups(@disabled_features)
       end
 
+      # The features `--tools` left out whole, in Preferences order: not one tool of theirs is
+      # selected. One the operator switched off is `disabled_feature_groups`', and says so there.
+      def filtered_feature_groups : Array(Settings::McpFeature)
+        return [] of Settings::McpFeature unless f = @tool_filter
+        kept = TOOL_FEATURES.compact_map { |name, key| key if f.allows?(name) }.to_set
+        Settings::MCP_FEATURES.reject { |feat| kept.includes?(feat.key) || @disabled_features.includes?(feat.key) }
+      end
+
       # The group that refuses THIS call, or nil. The name decides for almost every tool; the
       # arguments decide for the few whose one mode sends and whose other does not, and they
       # are listed here rather than inside each handler so a new one has one place to go.
@@ -2027,7 +2035,7 @@ module Gori
       end
 
       # The longest long-poll `wait_ms` (list_history, list_events, operator_messages, the job
-      # status tools): the server runs one call at a time, so a wait holds every other call
+      # status and results tools): the server runs one call at a time, so a wait holds every other call
       # behind it — the cap `ws_session_send{wait_ms}` takes, for the same reason.
       LONG_POLL_MAX_WAIT_MS = 30_000_i64
 
@@ -2057,7 +2065,8 @@ module Gori
         intprop("hold up to N ms while running, max #{LONG_POLL_MAX_WAIT_MS}")
       end
 
-      # A job status read with `wait_ms`: hold it while the job is still running.
+      # A job status or results read with `wait_ms`: hold it while the job is still running, so
+      # a short run is one start and one results call.
       private def wait_for_job(job : Job, h) : Nil
         long_poll(wait_ms_arg(h)) { !job.live? } if job.live?
       end

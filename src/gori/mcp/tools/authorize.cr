@@ -212,6 +212,7 @@ module Gori
         ajob = lookup_job(h, @authorize_jobs, "authorize", "results", missing_field: "job_id")
         return ajob if ajob.is_a?(Result)
         pg = page_args(h, AUTHORIZE_RESULTS_LIMIT)
+        wait_for_job(ajob, h)
         page = ajob.results[pg.offset, pg.limit]? || [] of Authorize::Target
         # `bypasses` is never paged, so it spends the reply budget FIRST and `results` gets
         # what is left (#1649). The bypasses that do not fit go out as flow ids: every one is
@@ -773,6 +774,7 @@ module Gori
           "`baseline_denied_count`: the BASELINE itself got 4xx/5xx, so its rows are `review`, " \
           "not bypasses. `skipped` / `failed[]`: selected flows NOT replayed." do |s|
           s.field "job_id", strprop("id from authorize_start"), required: true
+          s.field "wait_ms", job_wait_prop
           s.field "offset", intprop("start row (default 0)")
           s.field "limit", limitprop("max requests per page", AUTHORIZE_RESULTS_LIMIT)
         end

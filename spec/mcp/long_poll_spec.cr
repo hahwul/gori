@@ -325,4 +325,31 @@ describe "MCP wait_ms long polls" do
       took.should be < 1.second
     end
   end
+
+  # A short run is then two calls, start and results, instead of three.
+  it "fuzz_results{wait_ms} answers with the finished run's rows" do
+    with_store do |store|
+      port = slow_origin(150.milliseconds)
+      tools = tools_for(store)
+      job_id = call_json(tools, "fuzz_start", {
+        template:       "GET /f?q=§FUZZ§ HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n",
+        url:            "http://127.0.0.1:#{port}",
+        payloads:       [{list: ["a", "b", "c"]}],
+        allow_unscoped: true,
+      }.to_json)["job_id"].as_s
+      j = call_json(tools, "fuzz_results", {job_id: job_id, wait_ms: 15000}.to_json)
+      j["job_complete"].as_bool.should be_true
+      j["results"].as_a.size.should eq(3)
+    end
+  end
+
+  it "every job tool that reads results takes wait_ms" do
+    catalogue = JSON.parse(Gori::MCP::Tools.catalogue_json(nil, true)).as_a
+    %w[fuzz mine discover sequence authorize].each do |job|
+      {"#{job}_status", "#{job}_results"}.each do |name|
+        tool = catalogue.find!(&.["name"].as_s.==(name))
+        tool["inputSchema"]["properties"].as_h.has_key?("wait_ms").should be_true, name
+      end
+    end
+  end
 end

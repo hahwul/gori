@@ -3300,11 +3300,9 @@ module Gori::Tui
     # What every member must share, and the word for each part. The group rides ONE Sender (h2 is
     # literally one connection, and the h1 form is held to the same shape), so a member whose
     # origin, transport, SNI or TLS preset differs would be silently sent under the first one's —
-    # refuse instead of flattening it. Provenance too (P7): the plan has one `evidence:` flag, so
-    # a captured member beside a draft would be `$BIND`-expanded (or a draft's tokens sent
-    # literally). [3]: the HTTP version, nil = h1.
-    private alias GroupShape = {String, String, Int32, String?, String?, String?, Bool}
-    private GROUP_SHAPE_PARTS = {"target", "target", "target", "HTTP version", "SNI", "TLS preset", "source (captured or typed)"}
+    # refuse instead of flattening it. [3]: the HTTP version, nil = h1.
+    private alias GroupShape = {String, String, Int32, String?, String?, String?}
+    private GROUP_SHAPE_PARTS = {"target", "target", "target", "HTTP version", "SNI", "TLS preset"}
 
     # The tabs as one group, or why they cannot be one. It writes no status and sends nothing:
     # the card asks it which modes to dim, and the send asks it again for what it sends.
@@ -3322,6 +3320,7 @@ module Gori::Tui
       labels = [] of String
       literals = Set(String).new
       shapes = [] of GroupShape
+      sources = [] of Bool?
       tabs.each do |t|
         view = t.view
         if why = group_member_refusal(view)
@@ -3336,14 +3335,16 @@ module Gori::Tui
         return "#{subtab_number(view)}: #{probe}" if probe.is_a?(String)
         drafts << draft
         labels << group_member_label(view, draft)
-        shapes << {probe.scheme, probe.host, probe.port, probe.http_version, view.sni_override, view.tls_preset, view.evidence?}
+        shapes << {probe.scheme, probe.host, probe.port, probe.http_version, view.sni_override, view.tls_preset}
+        sources << group_source(view, draft)
         literals.concat(view.evidence_send_literals) if view.evidence?
       end
-      if differs = group_difference(shapes)
+      if differs = group_difference(shapes, sources)
         return "the sub-tabs differ in #{differs}"
       end
       first = tabs.first.view
-      plan = build_plan(first, drafts, http2: first.http2?, http3: first.http3?, literals: literals)
+      plan = build_plan(first, drafts, http2: first.http2?, http3: first.http3?, literals: literals,
+        evidence: !sources.includes?(false))
       return plan if plan.is_a?(String)
       # One blocked member refuses them all: they share a connection, or they are one race.
       plan.refusal || SendGroup.new(plan, labels)
@@ -3361,11 +3362,22 @@ module Gori::Tui
       end
     end
 
-    private def group_difference(shapes : Array(GroupShape)) : String?
+    # Whose bytes a member holds (P7): true a capture with tokens of its own, false a typed
+    # draft, nil a capture with no token, which goes out the same under either rule. The plan has
+    # one `evidence:` flag, so a true beside a false would have the capture `$BIND`-expanded, or
+    # the draft's tokens sent literally. The env pass is already behind `draft`: only the send
+    # seam is left to read a token (`Repeater::DraftMarkers.same_as_draft?` is the headless form).
+    private def group_source(view : RepeaterView, draft : Bytes) : Bool?
+      return false unless view.evidence?
+      Env.may_contain_tokens?(draft, Env::SEND_OWNS) ? true : nil
+    end
+
+    private def group_difference(shapes : Array(GroupShape), sources : Array(Bool?)) : String?
       first = shapes.first
       parts = GROUP_SHAPE_PARTS.each_with_index.compact_map do |(part, i)|
         part if shapes.any? { |s| s[i] != first[i] }
       end.to_a.uniq!
+      parts << "source (captured or typed)" if sources.includes?(true) && sources.includes?(false)
       parts.empty? ? nil : parts.join(" and ")
     end
 
@@ -3706,7 +3718,8 @@ module Gori::Tui
                            http2 : Bool = false, http3 : Bool = false, literals : Set(String)? = nil,
                            sse : Repeater::StreamBound? = nil,
                            slot_overlay : Bool = true,
-                           list : Repeater::FieldList? = nil) : Repeater::Plan | String
+                           list : Repeater::FieldList? = nil,
+                           evidence : Bool = view.evidence?) : Repeater::Plan | String
       # `evidence:` is NOT the same knob as `expand_request: false`, which is why passing
       # only the latter left this tab substituting into a capture. `expand_request` says
       # "these bytes are already final"; the view had already run `Env.expand_wire` over
@@ -3721,8 +3734,8 @@ module Gori::Tui
       # up. Without it a seeded tab autocompleted `$GEN.RANDOM_HEX`, showed its format hint
       # under the caret, and put those bytes in the request line. See `Sender#evidence_literals`.
       Repeater::Plan.build(Repeater::PlanOptions.new(requests,
-        expand_request: false, auto_content_length: false, evidence: view.evidence?,
-        evidence_literals: view.evidence? ? (literals || view.evidence_send_literals) : nil,
+        expand_request: false, auto_content_length: false, evidence: evidence,
+        evidence_literals: evidence ? (literals || view.evidence_send_literals) : nil,
         target: view.target, http2: http2 && !http3, http3: http3, sni: view.sni_override, ws_deflate: view.ws_deflate?,
         # This tab's own TLS fingerprint (#844) — the thing that makes two tabs against one
         # host with different values dial two different SSL contexts.

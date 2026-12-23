@@ -1242,6 +1242,12 @@ module Gori::Fuzz
       @matcher.constrained?
     end
 
+    # Whether the run judges its responses at all (`Matcher#selective?`), i.e. whether its
+    # `matched` tally counts anything. What a saved run records about itself.
+    def selective? : Bool
+      @matcher.selective? || auto_calibrate?
+    end
+
     # Whether the run reads values out of each response (`extract`/`extractors`).
     def extracting? : Bool
       !@matcher.extractors.empty?

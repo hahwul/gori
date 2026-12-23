@@ -186,6 +186,7 @@ module Gori
       private def sequence_results(h) : Result
         sjob = lookup_job(h, @sequence_jobs, "sequence", "results")
         return sjob if sjob.is_a?(Result)
+        wait_for_job(sjob, h)
         Result.new(JSON.build do |j|
           j.object do
             j.field "job_complete", sjob.status != :running
@@ -385,6 +386,7 @@ module Gori
           "`error` and `status` before the rating: a run whose every replay failed rates " \
           "INCONCLUSIVE / 'no usable tokens', which says nothing about the target." do |s|
           s.field "job_id", strprop("id from sequence_start"), required: true
+          s.field "wait_ms", job_wait_prop
         end
 
         tool j, "sequence_stop", "Stop a running sequence job (in-flight requests finish)." do |s|

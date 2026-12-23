@@ -26,9 +26,14 @@ describe Gori::MCP::OperatorNote do
   end
 end
 
-private def answer_msg(outcome : String, text = "yes", question = "Add api.example.com to scope?") : Gori::AgentMessage
+private def answer_msg(outcome : String, text = "yes", question = "Add api.example.com to scope?",
+                       approval = false) : Gori::AgentMessage
   Gori::AgentMessage.new(12_i64, text, "pid:1", "history", [] of Int64, 0_i64,
-    in_reply_to: 4_i64, outcome: outcome, question: question)
+    in_reply_to: 4_i64, outcome: outcome, question: question, approval: approval)
+end
+
+private def approval_line(outcome : String, text : String) : String
+  Note.frame_message(answer_msg(outcome, text, "Allow create_note?", approval: true))
 end
 
 # #1324: the message that closes an `ask_operator` question, as every route frames it.
@@ -47,6 +52,39 @@ describe Gori::MCP::OperatorNote, ".frame_message" do
     expired.should start_with("[gori] Your ask_operator question #4")
     expired.should contain("expired with no answer")
     expired.should contain("do not assume any of the choices")
+  end
+
+  # A held call (#1585) is the one card whose answer DOES grant something. "Not an
+  # authorization" on it told the agent not to retry what the operator had just allowed.
+  describe "for a call held by a permission set to ask" do
+    it "says to retry the call on an approval, and what the answer covers" do
+      once = approval_line("answered", Gori::MCP::Tools::APPROVAL_ONCE)
+      once.should eq(%([gori] The operator approved approval #4 ("Allow create_note?"): "Allow once". ) +
+                     "Retry that same call now, unchanged. It covers that one call.")
+      approval_line("answered", Gori::MCP::Tools::APPROVAL_ALWAYS).should contain("later calls under the same permission")
+      approval_line("answered", Gori::MCP::Tools::APPROVAL_HOST).should contain("on any port")
+      approval_line("answered", Gori::MCP::Tools::APPROVAL_HOST_PORT).should contain("that host and port")
+    end
+
+    it "says the call did not run on a denial, a dismissal and an expiry" do
+      denied = approval_line("answered", Gori::MCP::Tools::APPROVAL_DENY)
+      denied.should contain("denied approval #4")
+      denied.should contain("Do not retry it unless they ask you to")
+      approval_line("dismissed", "").should contain("counts as a denial")
+      expired = approval_line("expired", "")
+      expired.should start_with("[gori] Approval #4")
+      expired.should contain("Retrying it asks the operator again")
+      {denied, approval_line("dismissed", ""), expired}.each do |line|
+        line.should contain("did not run")
+        line.should_not contain("Retry that same call now")
+        line.should_not contain("ask_operator")
+      end
+    end
+
+    # `Tools#settle_approvals` grants nothing for a label it does not know, so this must not either.
+    it "reads a label that is not one of gori's own as a denial" do
+      approval_line("answered", "yes").should contain("denied")
+    end
   end
 
   it "quotes a long question only as far as it takes to recognise it" do

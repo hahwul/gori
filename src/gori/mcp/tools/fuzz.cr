@@ -131,7 +131,7 @@ module Gori
               created_at: audit.started_at_ms * 1000_i64, http2: http2, http3: http3,
               sni: effective_sni, tls_preset: fjob.tls_preset, websocket: fjob.websocket?,
               surface: "mcp", source_ref: id, keep: fuzz_keep(h).label,
-              extractors: Fuzz::Extractor.to_json(extractors)))
+              extractors: Fuzz::Extractor.to_json(extractors), match_rules: engine.selective?))
         end
         # Re-read rather than plumbed back out of `build_fuzz_job`: it is a REPORTING input
         # (it words `grpc_stale_prefix_reason`), read off the same arg and the same default
@@ -614,6 +614,8 @@ module Gori
         return fjob if fjob.is_a?(Result)
         cluster_args = fuzz_cluster_args(h)
         return cluster_args if cluster_args.is_a?(Result)
+        pg = page_args(h, FUZZ_RESULTS_LIMIT)
+        wait_for_job(fjob, h)
         return fuzz_results_clusters(fjob, h, cluster_args) if cluster_args.requested?
         # `matched_only` FILTERS, and it has to: the stored set is not matched-only. Since
         # `store_fuzz_result` began keeping a row whose request was re-sent, retried or came
@@ -628,7 +630,6 @@ module Gori
         rows = fjob.results
         matched_only = bool_arg(h, "matched_only", false)
         picked, pending = fuzz_result_positions(fjob, matched_only)
-        pg = page_args(h, FUZZ_RESULTS_LIMIT)
         last = pg.offset < picked.size ? Math.min(pg.offset + pg.limit, picked.size) : pg.offset
         returned = last - pg.offset
         page = picked[pg.offset...last]? || [] of Int32
@@ -712,7 +713,7 @@ module Gori
       # With no predicate every response passes, so a reflection sweep reads as all hits. Not
       # said when nothing answered: there was no response to count as matched.
       private def emit_match_note(j : JSON::Builder, fjob : FuzzJob) : Nil
-        return if fjob.engine.matcher_constrained? || fjob.engine.auto_calibrate?
+        return if fjob.engine.selective?
         return if fjob.sent > 0 && fjob.failed >= fjob.sent
         hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
@@ -1893,6 +1894,7 @@ module Gori
           "fetch a hit with get_flow(flow_id) or re-send with send_request. On a large run use " \
           "clusters:true first, then cluster:<id>." do |s|
           s.field "job_id", strprop("id from fuzz_start"), required: true
+          s.field "wait_ms", job_wait_prop
           s.field "offset", intprop("start row (default 0)")
           # Prose, not `limitprop`: the numbers depend on the mode, and one `default`/`maximum`
           # pair would be wrong for the cluster listing (Copilot on #1398).

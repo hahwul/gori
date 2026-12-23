@@ -16,13 +16,15 @@ module Gori
   # question's feed id), `outcome` (`AgentQuestion::OUTCOMES`) and the question's own line, so
   # every route that carries a message frames it as the answer it is — the socket and the
   # tool-result carry see only this row, never the question. `text` is then the chosen label,
-  # or a placeholder for a dismissal or an expiry.
+  # or a placeholder for a dismissal or an expiry. `approval` is carried over from the question
+  # (#1585): the answer to a held call grants it, and an `ask_operator` answer grants nothing,
+  # so the two must not be worded alike.
   record AgentMessage, id : Int64, text : String, target : String, from_tab : String?,
     flow_ids : Array(Int64), created_at : Int64, in_reply_to : Int64? = nil,
-    outcome : String? = nil, question : String? = nil do
+    outcome : String? = nil, question : String? = nil, approval : Bool = false do
     def self.payload_json(target : String, from_tab : String?, flow_ids : Array(Int64),
                           in_reply_to : Int64? = nil, outcome : String? = nil,
-                          question : String? = nil) : String
+                          question : String? = nil, approval : Bool = false) : String
       JSON.build do |j|
         j.object do
           j.field "target", target
@@ -31,6 +33,7 @@ module Gori
           j.field "in_reply_to", in_reply_to if in_reply_to
           j.field "outcome", outcome if outcome
           j.field "question", question if question
+          j.field "approval", true if approval
         end
       end
     end
@@ -49,7 +52,8 @@ module Gori
       target = h["target"]?.try(&.as_s?) || return nil
       ids = h["flow_ids"]?.try(&.as_a?).try(&.compact_map(&.as_i64?)) || [] of Int64
       new(row.id, row.message, target, h["from_tab"]?.try(&.as_s?), ids, row.created_at,
-        h["in_reply_to"]?.try(&.as_i64?), h["outcome"]?.try(&.as_s?), h["question"]?.try(&.as_s?))
+        h["in_reply_to"]?.try(&.as_i64?), h["outcome"]?.try(&.as_s?), h["question"]?.try(&.as_s?),
+        h["approval"]?.try(&.as_bool?) || false)
     rescue JSON::ParseException
       nil
     end

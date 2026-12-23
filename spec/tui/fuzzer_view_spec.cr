@@ -1401,6 +1401,19 @@ describe Gori::Tui::FuzzerView do
       seed.tls_preset.should eq("chrome")
     end
 
+    # Reopened, a run with no rule used to call every row a hit.
+    it "reads a saved run's hits by whether it had a match rule" do
+      {false => "no match rule", true => "1 hit", nil => "1 hit"}.each do |rules, label|
+        view = FuzzerView.new
+        run = Gori::Store::FuzzRunRecord.new(9_i64, 2_i64, 3_i64, 4_i64, "https://h", "sniper",
+          1_i64, 1_i64, 1_i64, 0_i64, "done", snapshot_version: 1, match_rules: rules)
+        view.load_saved_run(run, [Gori::Fuzz::Result.new(0_i64, ["x"], nil, 200, 0_i64, 0, 0, 1_i64,
+          nil, true, false, nil)])
+        view.hit_label.should eq(label), rules.inspect
+        view.saved_run_meta(1_i64).match_rules.should eq(rules != false)
+      end
+    end
+
     it "refuses to reconstruct a request from scalar text truncated by the display window" do
       cap = Gori::Fuzz::Persistence::ROW_METADATA_BYTES + 80_i64
       view = FuzzerView.new(FuzzerResultWindow.new(10, cap))

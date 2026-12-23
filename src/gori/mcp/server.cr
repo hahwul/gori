@@ -744,13 +744,15 @@ module Gori
                "(#{traffic_surfaces})" \
                "#{decoder}.#{ql} Timestamps include unix " \
                "microseconds plus *_iso RFC3339 fields where available.#{failure}#{operator_messages_head}#{binding_note}"
+        # The backstop for every name in this text, and for any added later without this treatment:
+        # when a filter is in force at all, say so and name the authority. A sentence that
+        # survives a future edit while its tool does not is then at least contradicted. In the
+        # head, like the poll sentence: a client that keeps only a prefix would lose the names of
+        # the features the filter left out.
+        base += filter_note || ""
         text = @allow_actions ? "#{base}#{actions_note}#{projects_note}" : "#{base}#{read_only_note}#{projects_note}"
         text += UNTRUSTED_BYTES_NOTE + REPLY_BUDGET_NOTE + operator_messages_note
-        text += permissions_note + features_note
-        # The backstop for every name above, and for any added later without this treatment:
-        # when a filter is in force at all, say so and name the authority. A sentence that
-        # survives a future edit while its tool does not is then at least contradicted.
-        text + (filter_note || "")
+        text + permissions_note + features_note
       end
 
       # A client limited to local project metadata and notes has no access to individual captures.
@@ -797,7 +799,7 @@ module Gori
           b << project_read_note
           b << " " << Tools::PROJECT_WRITE_WARNING.capitalize << "." if @tools.serves?("create_project")
           b << read_only_note unless @allow_actions
-          b << permissions_note << features_note << filter_note
+          b << permissions_note << features_note << filter_note(missing: false)
         end
       end
 
@@ -1042,14 +1044,25 @@ module Gori
       # Said once, when `--tools` narrowed the catalogue: whatever the prose above named, the
       # list is the authority. Also the only place the agent learns the surface is deliberate
       # rather than broken.
-      private def filter_note : String?
+      #
+      # `missing` names the features with no tool here, and how the operator adds them: an
+      # installed entry defaults to `@recon`, so an agent asked to fuzz has to learn from this
+      # that gori can. A server held to notes or project metadata was narrowed on purpose.
+      private def filter_note(missing : Bool = true) : String?
         f = @tools.tool_filter
         return nil unless f
         # `served_count`, not the filter's size: under `--read-only` the filter's own count is the set
         # it KEPT, and the gate then withholds some of it. One number here, and it is the one
         # the very next `tools/list` will return.
         " This server was started with #{f.flags} and advertises #{@tools.served_count} of " \
-        "#{Tools::TOOL_NAMES.size} tools; tools/list is the authority on what it has."
+        "#{Tools::TOOL_NAMES.size} tools; tools/list is the authority on what it has.#{missing_features_note if missing}"
+      end
+
+      private def missing_features_note : String
+        feats = @tools.filtered_feature_groups
+        return "" if feats.empty?
+        " gori also has #{feats.join(", ", &.title)}, with no tool here: if a task needs one, ask the " \
+        "operator to start gori mcp with a wider --tools ('*' serves all)."
       end
 
       # #1586: a body the target wrote reaches the model in the same context as its real

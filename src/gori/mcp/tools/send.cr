@@ -334,14 +334,14 @@ module Gori
         end
 
         # One plan, one provenance (#1670): see `DraftMarkers.mixed_group_refusal`.
-        captured = loaded.map { |(id, _)| seeds.includes?(id) }
-        if why = Repeater::DraftMarkers.mixed_group_refusal(captured, verbatim, what)
+        group = loaded.map { |(id, rec)| Repeater::DraftMarkers::GroupMember.new(id, rec.request, seeds.includes?(id)) }
+        if why = Repeater::DraftMarkers.mixed_group_refusal(group, verbatim, what)
           return err(why, "INVALID_ARGUMENT", field: "repeater_ids")
         end
         anchor = loaded.first[1]
         plan = begin
           Repeater::Plan.build(race_member_options(wires, anchor, insecure, overrides, verbatim, timeout, mode,
-            captured.all?), ob)
+            group.all?(&.captured)), ob)
         rescue ex : Repeater::PlanError
           return send_plan_error(ex, "repeater_ids")
         end

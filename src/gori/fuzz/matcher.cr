@@ -969,6 +969,12 @@ module Gori::Fuzz
         @match_header_lc.nil? && @filter_header_lc.nil?)
     end
 
+    # Does the run judge its responses at all? A rule does, and so does calibration. With
+    # neither every response passes, and the matched count says nothing.
+    def selective? : Bool
+      constrained? || auto_calibrate?
+    end
+
     # Every active matcher dimension must pass.
     private def matchers_pass?(raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
                                length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,

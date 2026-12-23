@@ -175,13 +175,27 @@ module Gori
                      "the approval card on", "TOOL_DISABLED")
         end
         now = Time.utc.to_unix_ms * 1000
+        # Counted before the card is written, as `AgentPresence.tui_windows?` asks.
+        windows = AgentPresence.tui_windows?(@db_path)
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
                    approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_request(tool, @calling_args)), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
-            "as an operator message with in_reply_to = #{approval.id}, retry this same call unchanged.",
-          "APPROVAL_PENDING", retryable: true, details: approval_details(approval))
+            "as an operator message with in_reply_to = #{approval.id}, retry this same call unchanged.#{approval_reach(windows)}",
+          "APPROVAL_PENDING", retryable: true, details: approval_details(approval, windows))
+      end
+
+      # What to add when the card may be in front of nobody: "waiting" alone reads as if
+      # someone were looking at it. Empty when a gori TUI is open.
+      private def approval_reach(windows : Int32?) : String
+        case windows
+        when 0
+          " No gori TUI is open on this project, so nobody can see the card yet: the next one to open " \
+          "shows it until it expires. Say so in your own output, so the operator knows to open gori."
+        when nil then " This server cannot tell whether a gori TUI is open to show it, so say it in your own output too."
+        else          ""
+        end
       end
 
       # This call did not run, so what an "Allow once" already lifted for it waits for the
@@ -192,9 +206,18 @@ module Gori
         (@once_waivers[key] ||= Set(String).new).concat(@call_waivers) unless @call_waivers.empty?
       end
 
-      private def approval_details(a : PendingApproval) : JSON::Any
-        JSON.parse({"approval_id" => a.id, "expires_at" => a.expires_at, "expires_at_iso" => Gori.iso_micros(a.expires_at),
-                    "key" => a.groups.join(","), "host" => a.host, "port" => a.port}.compact.to_json)
+      private def approval_details(a : PendingApproval, windows : Int32?) : JSON::Any
+        JSON.parse(JSON.build do |j|
+          j.object do
+            j.field "approval_id", a.id
+            j.field "expires_at", a.expires_at
+            j.field "expires_at_iso", Gori.iso_micros(a.expires_at)
+            j.field "key", a.groups.join(",")
+            a.host.try { |h| j.field "host", h }
+            a.port.try { |p| j.field "port", p }
+            j.field("tui") { AgentPresence.tui_json(j, windows) }
+          end
+        end)
       end
 
       # Write the card for `want` (its id and expiry not yet set) and track it, or the refusal.

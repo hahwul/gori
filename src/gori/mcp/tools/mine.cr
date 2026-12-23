@@ -190,6 +190,7 @@ module Gori
         mjob = lookup_job(h, @mine_jobs, "mine", "results")
         return mjob if mjob.is_a?(Result)
         pg = page_args(h, MINE_RESULTS_LIMIT)
+        wait_for_job(mjob, h)
         page = mjob.results[pg.offset, pg.limit]? || [] of Miner::Finding
         parts = fit_rows(page) { |rj, f, _| Serialize.mine_finding(rj, f) }
         cut = parts.size < page.size
@@ -441,6 +442,7 @@ module Gori
         tool j, "mine_results",
           "Paged discovered parameters for a mine job (name, location, evidence, confidence, canary, status, delta)." do |s|
           s.field "job_id", strprop("id from mine_start"), required: true
+          s.field "wait_ms", job_wait_prop
           s.field "offset", intprop("start row (default 0)")
           s.field "limit", limitprop("max rows", MINE_RESULTS_LIMIT)
         end

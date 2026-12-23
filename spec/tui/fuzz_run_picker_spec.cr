@@ -31,6 +31,21 @@ describe FuzzRunPicker do
     backend.contains?("DONE · stop").should be_false
   end
 
+  # With no rule every response passes, so `9/9 hit` in green read as nine findings.
+  it "counts no hits on a run that had no match rule" do
+    ruleless = Gori::Store::FuzzRunRecord.new(
+      1_i64, 2_i64, 3_i64, 4_i64, "https://example.test", "sniper",
+      9_i64, 9_i64, 9_i64, 0_i64, "done", snapshot_version: 1, match_rules: false)
+    unrecorded = Gori::Store::FuzzRunRecord.new(
+      2_i64, 2_i64, 3_i64, 4_i64, "https://example.test", "sniper",
+      7_i64, 7_i64, 7_i64, 0_i64, "done", snapshot_version: 1)
+    backend = MemoryBackend.new(100, 20)
+    FuzzRunPicker.new([ruleless, unrecorded]).render(Screen.new(backend), Rect.new(0, 0, 100, 20))
+    backend.contains?("9 sent").should be_true
+    backend.contains?("9/9 hit").should be_false
+    backend.contains?("7/7 hit").should be_true
+  end
+
   it "arms load/delete actions for the shell to run only after close" do
     run = Gori::Store::FuzzRunRecord.new(
       7_i64, 2_i64, 3_i64, 4_i64, "https://example.test", "sniper",

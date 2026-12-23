@@ -210,6 +210,22 @@ describe "MCP instructions truthfulness" do
     end
   end
 
+  # The installed default leaves the workbench out, and an agent asked to fuzz has to learn that
+  # gori can and who adds it. A feature with one tool served is not named.
+  it "names the features a filter left out whole, and how to get them" do
+    with_store do |store|
+      text, _ = instructions_under(store, "@recon")
+      note = text.partition("gori also has ")[2].partition("serves all).")[0]
+      text.index!(note).should be < 1400 # a client that keeps ~2 KB of this text still gets it
+      {"Fuzzer", "Miner", "Sequencer", "OAST"}.each { |title| note.should contain(title) }
+      {"Issues", "Notes", "Probe", "Target"}.each { |title| note.should_not contain(title) }
+      note.should contain("ask the operator to start gori mcp with a wider --tools")
+      {nil, "-fuzz_start", "@notes"}.each do |spec|
+        instructions_under(store, spec)[0].should_not contain("gori also has"), spec.inspect
+      end
+    end
+  end
+
   # The unfiltered text is the one every ordinary install gets: it must still carry the
   # things the agent is expected to act on.
   it "keeps the full guidance when nothing is filtered" do
