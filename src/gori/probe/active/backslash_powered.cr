@@ -100,8 +100,10 @@ module Gori
           Plan.new(baseline, params, key, followups)
         end
 
-        # After the pairs, and after each repeated leg, unless a param still waits for its own.
+        # At two baselines that disagree, which nothing can be measured against; then after the
+        # pairs, and after each repeated leg, unless a param still waits for its own.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return stable_baseline(results).nil? if results.size == 2
           pairs = 2 + 2 * plan.params.size
           return false if results.size < pairs
           base, with_size = stable_baseline(results) || return true

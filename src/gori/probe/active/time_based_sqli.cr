@@ -112,6 +112,11 @@ module Gori
           Plan.new(baseline, params, key, followups)
         end
 
+        # Two baselines whose latency disagrees decline the flow, so no delay is injected.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == 2 && TimingOracle.stable_baseline(results).nil?
+        end
+
         # results[0], results[1] are the two baselines; a param's legs follow contiguously as
         # (long, short) pairs, one pair per family. Fire a param when ANY family's two delays scale
         # with the injection. One grouped Critical Detection per host, naming the confirming DB family.

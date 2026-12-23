@@ -42,8 +42,13 @@ module Gori
         end
 
         # case leg + control (safe); + POST/PUT + override leg + control (allow_unsafe).
+        # The control goes out only when a leg was served.
         def requests_per_flow : Range(Int32, Int32)
-          2..5
+          1..5
+        end
+
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == plan.params.size && served_legs(plan, results).empty?
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?

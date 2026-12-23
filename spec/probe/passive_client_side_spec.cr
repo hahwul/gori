@@ -346,10 +346,9 @@ describe "Gori::Probe::Passive::Secrets (client-side shapes)" do
   end
 end
 
-# JsScan lexes an all-ASCII script through a zero-allocation AsciiChars view and anything else
-# through String#chars. The two must stay byte-identical — the fast path is an optimisation, not
-# a behaviour change, and a silent divergence here is a missed finding, not a crash.
-describe "Gori::Probe::Passive::JsScan (ASCII fast path)" do
+# JsScan lexes by byte. Non-ASCII text must not change what it reads around it: a silent
+# divergence here is a missed finding, not a crash.
+describe "Gori::Probe::Passive::JsScan (byte lexer)" do
   samples = [
     %(var a = "hello"; // comment here\nfoo.innerHTML = location.hash;),
     %(/* block\n comment */ eval("x" + location.search);),
@@ -363,11 +362,9 @@ describe "Gori::Probe::Passive::JsScan (ASCII fast path)" do
     %(/* unterminated block),
   ]
 
-  it "produces identical output on both paths" do
+  it "reads a script the same with non-ASCII text after it" do
     samples.each do |src|
-      src.ascii_only?.should be_true # these drive the fast path
-
-      # Appending a non-ASCII char forces the chars path; compare the shared prefix.
+      src.ascii_only?.should be_true
       forced_strip = Gori::Probe::Passive::JsScan.strip(src + "é")
       forced_comments = Gori::Probe::Passive::JsScan.strip_comments(src + "é")
 
@@ -376,10 +373,10 @@ describe "Gori::Probe::Passive::JsScan (ASCII fast path)" do
     end
   end
 
-  it "preserves char count on both paths" do
+  it "preserves byte offsets, multi-byte text included" do
     (samples + ["日本語 = \"文字列\"; // コメント\nel.innerHTML = location.hash;"]).each do |src|
-      Gori::Probe::Passive::JsScan.strip(src).size.should eq(src.size)
-      Gori::Probe::Passive::JsScan.strip_comments(src).size.should eq(src.size)
+      Gori::Probe::Passive::JsScan.strip(src).bytesize.should eq(src.bytesize)
+      Gori::Probe::Passive::JsScan.strip_comments(src).bytesize.should eq(src.bytesize)
     end
   end
 

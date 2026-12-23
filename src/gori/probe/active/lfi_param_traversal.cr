@@ -93,7 +93,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          3..5 # fold + encoded-fold + control, then the two confirming requests on a candidate
+          2..5 # fold + encoded-fold, a control once one was served, then two confirming requests on a candidate
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -115,16 +115,21 @@ module Gori
           Plan.new(fold, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
         end
 
-        # After the control unless a fold was served and the control was refused: the capture is not
+        # After the folds when neither was served. After the control unless it was refused: the capture is not
         # visible here, but a finding needs a fold that matches it and a control that does not, so
         # a control that matches every served fold rules one out.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return results.none? { |r| served?(r) } if results.size == 2
           return false unless results.size == 3
           needles = needles(plan.params.first?.try(&.canary) || "")
           refused = refusal(results[2], needles) || return true
           results.first(2).none? do |r|
-            r.ok? && (200..299).includes?(probe_status(r)) && page(r, needles) != refused
+            served?(r) && page(r, needles) != refused
           end
+        end
+
+        private def served?(result : Repeater::Result) : Bool
+          result.ok? && (200..299).includes?(probe_status(result))
         end
 
         # The differential: flag High iff a folded variant (literal or encoded `..`) returned the
@@ -155,8 +160,7 @@ module Gori
         # matches the captured baseline's shape, or nil if neither did.
         private def matching_fold(results : Array(Repeater::Result), base : Int64, needles : Array(Bytes)) : String?
           [{results[0]?, FOLD}, {results[1]?, ENC_FOLD}].each do |(r, label)|
-            next unless r && r.ok?
-            next unless (200..299).includes?(probe_status(r))
+            next unless r && served?(r)
             return label if shape(decoded_body(r.head, r.body), needles) == base
           end
           nil

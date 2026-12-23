@@ -1,4 +1,3 @@
-require "bit_array"
 require "../../utf8"
 
 module Gori
@@ -137,7 +136,7 @@ module Gori
             # client-side open redirect both land, and neither is reachable through the HTML/eval
             # sinks above. The bare-`location` form deliberately also matches `document.location =`
             # and `window.location =` (the `\b` holds after the dot); `(?!=)` keeps `==`/`===` out.
-            {/\b(?:window\.)?location(?:\.href)?\s*=(?!=)/, NAV_ASSIGN},
+            {/\blocation(?:\.href)?\s*=(?!=)/, NAV_ASSIGN},
             {/\blocation\.(?:replace|assign)\s*\(/, NAV_CALL},
             {/\bwindow\.open\s*\(/, NAV_OPEN},
             # HTML-parsing sinks: both turn a string into live nodes, which is the same capability
@@ -147,24 +146,15 @@ module Gori
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
-        # A random-access `Char` view over ASCII bytes, used instead of `String#chars` on the
-        # (overwhelmingly common) all-ASCII script. `chars` builds an `Array(Char)` sized to the
-        # script — for a 256 KiB minified bundle that is a ~1 MiB heap allocation, and both strip
-        # and strip_comments used to build their own, on every HTML/JS flow, on the fiber the
-        # passive scan shares with the proxy.
+        # A random-access `Char` view over a script's bytes, so the lexer below reads in place.
+        # `String#chars` built an `Array(Char)` instead, ~1 MiB for a 256 KiB bundle, on the fiber
+        # the passive scan shares with the proxy.
         #
-        # This is a struct wrapping a borrowed slice, so it allocates nothing. For ASCII the two
-        # are isomorphic: byte index == char index and `unsafe_chr` on a byte < 0x80 is exactly
-        # the Char `chars` would have held, so the lexers below produce byte-identical output.
-        # A script with any non-ASCII byte still takes the `chars` path, which keeps this file's
-        # char-offset-preserving invariant exactly as documented (blanking a multi-byte char to a
-        # single space) rather than trading it for a byte-offset one.
-        private struct AsciiChars
+        # Every token the lexer looks for is ASCII, and no byte of a multi-byte UTF-8 character
+        # is, so a script with non-ASCII text lexes the same by byte as by character. This is a
+        # struct wrapping a borrowed slice, so it allocates nothing.
+        private struct ByteChars
           def initialize(@bytes : Bytes)
-          end
-
-          def size : Int32
-            @bytes.size
           end
 
           def [](index : Int32) : Char
@@ -205,44 +195,30 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source (for a non-ASCII script, as no marks over
-        # it), and the lexers can only blank one position in it: `blank` on both sides,
-        # `blank_code` on the code side alone. So "every offset in either view is the source's
-        # offset", the invariant this file rests on, is the shape rather than an argument, and a
-        # code char costs nothing at all. Writing every char into
-        # two `String::Builder`s instead was most of the lex on a 1 MiB bundle. `T` is the
-        # buffer `lex` picked: `Bytes` for an all-ASCII script, else a `BitArray` of blanked
-        # positions over its `Array(Char)`.
-        private struct Sink(T)
-          getter code : T?
-          getter kept : T?
-
-          def initialize(@code : T?, @kept : T?)
+        # Each side starts as a COPY of the source, and the lexer can only blank one byte of it:
+        # `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
+        # either view is the source's offset", the invariant this file and `JsRefs` rest on, is
+        # the shape rather than an argument, and a code char costs nothing at all. Writing every
+        # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
+        private struct Sink
+          def initialize(@code : Bytes?, @kept : Bytes?)
           end
 
           def blank(i : Int32) : Nil
             blank_code(i)
-            @kept.try { |side| space(side, i) }
+            @kept.try { |side| side[i] = 0x20_u8 }
           end
 
           def blank_code(i : Int32) : Nil
-            @code.try { |side| space(side, i) }
-          end
-
-          private def space(side : Bytes, i : Int32) : Nil
-            side[i] = 0x20_u8
-          end
-
-          private def space(side : BitArray, i : Int32) : Nil
-            side[i] = true
+            @code.try { |side| side[i] = 0x20_u8 }
           end
         end
 
         # Blank // line comments, /* */ block comments, and '…' / "…" / `…` string literals,
-        # replacing their CONTENTS with spaces so byte/char offsets are preserved. A single
+        # replacing their CONTENTS with spaces so byte offsets are preserved. A single
         # conservative left-to-right pass. Regex literals are consumed as one token but kept
         # verbatim (see `lex_regex`): a `"` or `//` inside one must not open a string or a
-        # comment. Every consumed char emits exactly one char, so indices stay aligned.
+        # comment. Every consumed byte emits exactly one byte, so indices stay aligned.
         def self.strip(js : String) : String
           return js if js.empty?
           lex(js, code: true, kept: false)[0]
@@ -266,9 +242,8 @@ module Gori
         # are blanked or copied). So a Context that needs both — every HTML or JS flow does, one
         # for the DOM-XSS/clobbering rules and one for the postMessage/prototype-pollution rules
         # — was lexing the same bytes twice. Fusing saves the walk: measured over the 256 KiB
-        # bundle in bench/probe_passive_bench, 1.75ms → 1.47ms, and on its non-ASCII variant,
-        # where `lex` falls back to `String#chars`, 2.92ms → 2.05ms, with one ~1 MiB
-        # `Array(Char)` built instead of two. (Both before `Sink` stopped copying char by char.)
+        # bundle in bench/probe_passive_bench, 1.75ms → 1.47ms (before `Sink` stopped copying char
+        # by char).
         #
         # Not a third lexer: `lex` below is the only one, and `strip`/`strip_comments` are it
         # with the other side's builder left nil. Keeping one walk is the point — a copy of this
@@ -289,30 +264,24 @@ module Gori
         # The single left-to-right lexer behind all three entry points above, building the
         # sides asked for ("" for a side it was not asked for).
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
-          if js.ascii_only?
-            src = js.to_slice
-            kept_s = ""
-            code_s = ascii_copy(src, code) do |code_buf|
-              kept_s = ascii_copy(src, kept) do |kept_buf|
-                lex(AsciiChars.new(src), src.size, Sink(Bytes).new(code_buf, kept_buf))
-              end
+          src = js.to_slice
+          chars = js.ascii_only? ? src.size : 0
+          kept_s = ""
+          code_s = blanked_copy(src, chars, code) do |code_buf|
+            kept_s = blanked_copy(src, chars, kept) do |kept_buf|
+              lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_buf))
             end
-            {code_s, kept_s}
-          else
-            chars = js.chars
-            sink = Sink(BitArray).new(code ? BitArray.new(chars.size) : nil, kept ? BitArray.new(chars.size) : nil)
-            lex(chars, chars.size, sink)
-            {sink.code.try { |c| chars_to_s(chars, c, js.bytesize) } || "",
-             sink.kept.try { |c| chars_to_s(chars, c, js.bytesize) } || ""}
           end
+          {code_s, kept_s}
         end
 
-        # A copy of the ASCII `src` that the block blanks in place, as the String it becomes (or
-        # "" and a nil side when `want` is false). The lexer writes straight into the String's
-        # own buffer: a `Bytes` side then `String.new(bytes)` copied every script twice per view,
-        # 1 MiB per 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`).
-        # Blanking writes only spaces, so the result is still ASCII and its length is its size.
-        private def self.ascii_copy(src : Bytes, want : Bool, & : Bytes? -> Nil) : String
+        # A copy of `src` that the block blanks in place, as the String it becomes (or "" and a nil
+        # side when `want` is false). The lexer writes straight into the String's own buffer: a
+        # `Bytes` side then `String.new(bytes)` copied every script twice per view, 1 MiB per
+        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). `chars` is the
+        # result's length when it is known, 0 when it is not: blanking writes only spaces, so an
+        # ASCII script stays one, while each blanked multi-byte character becomes several.
+        private def self.blanked_copy(src : Bytes, chars : Int32, want : Bool, & : Bytes? -> Nil) : String
           unless want
             yield nil
             return ""
@@ -320,22 +289,11 @@ module Gori
           String.new(src.size) do |buf|
             buf.copy_from(src.to_unsafe, src.size)
             yield Bytes.new(buf, src.size)
-            {src.size, src.size}
+            {src.size, chars}
           end
         end
 
-        # `chars` with every position `blanked` marks written as a space. A non-ASCII side is a
-        # bit per char rather than its own `Array(Char)` copy: 4 bytes per char per view was
-        # 2 MiB of the 4 MiB a 256 KiB non-ASCII bundle cost (bench/probe_passive_bench).
-        private def self.chars_to_s(chars : Array(Char), blanked : BitArray, capacity : Int32) : String
-          String.build(capacity) do |io|
-            chars.each_with_index { |ch, i| io << (blanked.unsafe_fetch(i) ? ' ' : ch) }
-          end
-        end
-
-        # Over `chars`, an AsciiChars view of an all-ASCII script (byte index == char index), else
-        # its `Array(Char)`; both have the same `size`/`[]` shape, so this is compiled for each.
-        private def self.lex(chars, n : Int32, out_to) : Nil
+        private def self.lex(chars : ByteChars, n : Int32, out_to : Sink) : Nil
           i = 0
           last = -1 # index of the last non-space CODE char, for `regex_start?`
           while i < n
@@ -372,7 +330,7 @@ module Gori
 
         # Can a `/` start a regex here? `last` is the index of the last non-space code char (-1
         # at the start of the fragment).
-        private def self.regex_start?(chars, last : Int32) : Bool
+        private def self.regex_start?(chars : ByteChars, last : Int32) : Bool
           return true if last < 0
           p = chars[last]
           if p == '+' || p == '-'
@@ -402,7 +360,7 @@ module Gori
         # classes (a `/` inside a class does not close it), or up to a newline if unterminated.
         # Emitted verbatim on both sides — a regex body is code, not string content — so neither
         # view's offsets move. The flags after it are ordinary identifier chars.
-        private def self.lex_regex(chars, i : Int32, n : Int32) : Int32
+        private def self.lex_regex(chars : ByteChars, i : Int32, n : Int32) : Int32
           i += 1
           in_class = false
           while i < n
@@ -441,10 +399,10 @@ module Gori
         # direction (a missed lead, never a false one).
         MAX_INTERP_DEPTH = 64
 
-        # Blank every remaining char of the fragment (one space each, offsets preserved) and
+        # Blank every remaining char of the fragment (one space per byte, offsets preserved) and
         # return the end index, so the caller's `while i < n` loop terminates immediately. Both
         # projections blank here — past the depth cap neither view is trustworthy.
-        private def self.blank_rest(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_rest(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           while i < n
             out_to.blank(i)
             i += 1
@@ -455,7 +413,7 @@ module Gori
         # If chars[i] starts a // or /* */ comment, blank it (→ spaces, offsets preserved) and
         # return the index just past it; else nil. A comment is blanked in BOTH projections —
         # that is the one thing they agree on — and never recurses, so there is no `depth`.
-        private def self.lex_comment_at(chars, i : Int32, n : Int32, out_to) : Int32?
+        private def self.lex_comment_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32?
           c = chars[i]
           if c == '/' && i + 1 < n && chars[i + 1] == '/'
             blank_line_comment(chars, i, n, out_to)
@@ -471,7 +429,7 @@ module Gori
         # content, so it is handed to lex_interpolation — which also keeps a NESTED template's
         # backtick from being mistaken for this template's closing delimiter (that would
         # terminate early and re-lex the real remainder, blanking a URL's // as a comment).
-        private def self.lex_string(chars, i : Int32, n : Int32, out_to, depth : Int32) : Int32
+        private def self.lex_string(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32) : Int32
           quote = chars[i]
           i += 1 # opening delimiter kept on both sides
           while i < n
@@ -502,7 +460,7 @@ module Gori
         # the window at the interpolation, while `kept` copies them. Nested strings and comments
         # recurse through lex_string / lex_comment_at, so each side gets its own treatment there
         # too. `i` points at `$`.
-        private def self.lex_interpolation(chars, i : Int32, n : Int32, out_to, depth : Int32) : Int32
+        private def self.lex_interpolation(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32) : Int32
           return blank_rest(chars, i, n, out_to) if depth >= MAX_INTERP_DEPTH
           out_to.blank_code(i) # blank the '${' delimiter on the code side (offset-preserved)
           out_to.blank_code(i + 1)
@@ -533,7 +491,7 @@ module Gori
         # it and return the index past it; else nil. The regex is what `${s.replace(/"/g,"&quot;")}`
         # needs: read as code, its `"` opened a string and blanked the rest of the script (Vue's
         # production build has one).
-        private def self.lex_literal_at(chars, i : Int32, n : Int32, out_to, depth : Int32, last : Int32) : Int32?
+        private def self.lex_literal_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32, last : Int32) : Int32?
           if quote?(chars[i])
             lex_string(chars, i, n, out_to, depth + 1)
           elsif chars[i] == '/' && regex_start?(chars, last)
@@ -542,7 +500,7 @@ module Gori
         end
 
         # Blank a // comment through end-of-line (the terminating newline is left to the caller).
-        private def self.blank_line_comment(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_line_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           out_to.blank(i)
           out_to.blank(i + 1)
           i += 2
@@ -554,7 +512,7 @@ module Gori
         end
 
         # Blank a /* … */ comment, delimiters included.
-        private def self.blank_block_comment(chars, i : Int32, n : Int32, out_to) : Int32
+        private def self.blank_block_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
           out_to.blank(i)
           out_to.blank(i + 1)
           i += 2
@@ -711,14 +669,14 @@ module Gori
         end
 
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
-        WINDOW_NAMES = {"window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
+        WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
         # property of some other object (`this.location = H.fromUrl(location.href)`, a router).
         # `x.location.href =` and `.replace(` keep any receiver but `this`: only the bare
         # assignment is a shape an ordinary object shares.
         private def self.navigates?(bytes : Bytes, from : Int32, sink : String, text : String) : Bool
-          return true if sink == NAV_OPEN || text.starts_with?("window")
+          return true if sink == NAV_OPEN
           floor = {from - WINDOW, 0}.max
           if from > floor && bytes[from - 1] == '.'.ord
             return true if from - 1 > floor && bytes[from - 2] == ']'.ord # `frames[0].location`

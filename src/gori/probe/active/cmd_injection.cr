@@ -61,8 +61,19 @@ module Gori
             Category::ACTIVE)
         end
 
+        # The second product is asked for only once the first came back.
         def requests_per_flow : Range(Int32, Int32)
-          2..2
+          1..2
+        end
+
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          a = results.first
+          products = plan.params.find(&.location.==(PRODUCTS))
+          return true unless products && usable?(a)
+          body = decoded_text(a)
+          plan.params.none? do |p|
+            p.location != PRODUCTS && FORMS.any? { |f| evaluated?("#{p.canary}#{f}", body, products.name) }
+          end
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -135,7 +146,7 @@ module Gori
         private def surface(detail : Store::FlowDetail, opts : Options) : InsertionPoints::Surface?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, opts) || return nil
+          slots = batch_slots(s, detail, opts) || return nil
           InsertionPoints::Surface.new(s.method, s.path, slots)
         end
 

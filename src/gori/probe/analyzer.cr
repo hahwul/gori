@@ -114,6 +114,9 @@ module Gori
         # has to be retried or the surface is never probed.
         @active_key_owner = {} of String => Int64
         @active_retry = Set(Int64).new
+        # Flows whose rules have already been asked for active work, so the catch-up sweep need
+        # not load them again. What came of asking lives in @active_seen and @active_retry.
+        @active_considered = Set(Int64).new
         @active_error_hosts = Set(String).new # rate-limit probe-failure notifications per host
         @h3_announced_hosts = Set(String).new # rate-limit Alt-Svc h3 event-feed entries per host
         @suppressed = Set(String).new         # "code|host" hard-deleted this session
@@ -224,6 +227,7 @@ module Gori
       # Clearing @analyzed lets the catch-up sweep re-run the current rules over recent traffic.
       private def rescan_recent : Nil
         @analyzed.clear
+        @active_considered.clear
         @retry_flows.clear
         @catchup_seeded = false
         @flow_cursor = 0_i64
@@ -563,8 +567,8 @@ module Gori
       # that lone :updated is its only trigger — a burst that overflows the channel makes
       # passive_loop never see the flow, and nothing else re-scans captured flows (active_backfill
       # re-arms ACTIVE probes only). This sweep re-checks recent flows and scans any the live path
-      # missed. @analyzed dedups, so a steady state where everything was delivered costs only a set
-      # lookup per row (no get_flow). Exits when the analyzer stops.
+      # missed. A steady state where everything was delivered costs only set lookups per row
+      # (`settled?`), no get_flow. Exits when the analyzer stops.
       private def catch_up_loop : Nil
         until @stopped
           sleep CATCHUP_INTERVAL
@@ -609,7 +613,7 @@ module Gori
           remember_retry(@retry_flows, row.id)
           return
         end
-        unless passive_feed?(row)
+        if !passive_feed?(row) || settled?(row)
           @retry_flows.delete(row.id)
           return
         end
@@ -635,6 +639,14 @@ module Gori
         @retry_flows.delete(row.id) if @analyzed.includes?(row.id) && ws_ok
       rescue DB::Error | SQLite3::Exception
         remember_retry(@retry_flows, row.id)
+      end
+
+      # Has the live path done everything this sweep would do for `row`? Read off the row, before
+      # its heads and bodies are loaded: the sweep reaches every captured flow once, and loading
+      # them all again was as many megabytes of reads as the capture itself.
+      private def settled?(row : Store::FlowRow) : Bool
+        return false unless @analyzed.includes?(row.id) && !Probe.ws_transcript_possible?(row)
+        @active_considered.includes?(row.id) || !active_eligible?(row)
       end
 
       private def retry_active : Nil
@@ -801,21 +813,26 @@ module Gori
         emit(IssueEvent.new(host || ""))
       end
 
-      private def maybe_enqueue_active(detail : Store::FlowDetail) : Bool
-        return false if @stopped
+      # May the automatic pipeline probe this flow at all? Asked of the row alone.
+      private def active_eligible?(row : Store::FlowRow) : Bool
         return false unless @mode.probes_actively?
         return false if active_degraded? # fail closed: unknown which rules are disabled
         # Skipped here too, purely to keep stubbed flows out of the queue — `Active.analyze`
         # is the refusal that matters and would reject this job anyway (#511).
-        return false if detail.row.short_circuited?
-        row = detail.row
+        return false if row.short_circuited?
         # Active probes only on hosts/paths covered by Project scope INCLUDE rules
         # (the Outbound ALLOWLIST gate — lens-independent; requires ≥1 include so
         # excludes-only never means "probe everything"). in_scope_url? is wrong here: it is
         # permissive when the `s` display lens is off. AGGRESSIVE never widens this.
         # Gate on the port-less scope URL (check_request), not FlowRow#url — a non-default
         # port in the latter made string/regex includes miss every active probe on that origin.
-        return false if @outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
+        !@outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
+      end
+
+      private def maybe_enqueue_active(detail : Store::FlowDetail) : Bool
+        return false if @stopped || !active_eligible?(detail.row)
+        @active_considered << detail.row.id
+        trim(@active_considered, ANALYZED_CAP)
         opts = active_opts
         keys, waiting = active_admission(detail, opts)
         # The key belongs to a task already in the queue. Remember this flow so a plan
@@ -840,7 +857,12 @@ module Gori
           next unless key
           if @active_queued_keys.includes?(key)
             waiting = true if @active_key_owner[key]? != detail.row.id
-          elsif !@active_seen.includes?(key)
+          elsif @active_seen.delete(key)
+            # Back in at the end, so `trim` drops the surfaces nobody visits any more rather than
+            # the ones probed first: those are the busiest, and were probed again every
+            # ACTIVE_SEEN_CAP keys.
+            @active_seen << key
+          else
             keys << key
           end
         end
@@ -891,6 +913,7 @@ module Gori
       private def arm_active_backfill : Nil
         return if @stopped
         return unless @mode.probes_actively?
+        @active_considered.clear
         return unless @running # queue consumer must be up (start) or about to be (set_mode mid-session)
         spawn(name: "gori-probe-active-backfill") { supervise("active backfill") { active_backfill } }
       end
@@ -916,11 +939,7 @@ module Gori
       end
 
       private def active_work_pending?(detail : Store::FlowDetail) : Bool
-        return false unless @mode.probes_actively?
-        return false if active_degraded?
-        return false if detail.row.short_circuited?
-        row = detail.row
-        return false if @outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
+        return false unless active_eligible?(detail.row)
         opts = active_opts
         Active::RULES.any? do |rule|
           next false if Probe.rule_disabled?(rule.info.id, @disabled)

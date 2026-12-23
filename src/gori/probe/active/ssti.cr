@@ -54,20 +54,28 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          2..2 # product-49 probe + product-56 probe
+          1..2 # product-49 probe, then the product-56 probe once 49 came back
+        end
+
+        # No parameter evaluated the first product, so the second has nothing to confirm.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          a = results.first
+          return true unless a.ok?
+          body = decoded_text(a)
+          plan.params.none? { |p| evaluated?(p.canary, body, PRODUCT_A) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, opts) || return nil
+          slots = batch_slots(s, detail, opts) || return nil
           InsertionPoints.dedup_key("ssti", detail, s.method, s.path, slots)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, opts) || return nil
+          slots = batch_slots(s, detail, opts) || return nil
 
           params = [] of Param
           changes_a = [] of {InsertionPoints::Slot, InsertionPoints::Change}

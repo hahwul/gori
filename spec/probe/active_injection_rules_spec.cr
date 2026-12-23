@@ -680,7 +680,7 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
       ignored.wire.size.should eq(3)
       strict = ProbeSimOrigin.new(->(_req : String) { {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"} })
       lfi_run(lfi_capture(store, "/view?page=about.html", page), strict).should be_empty
-      strict.wire.size.should eq(3)
+      strict.wire.size.should eq(2) # neither fold was served, so no control
     end
   end
 

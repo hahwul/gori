@@ -748,6 +748,14 @@ module Gori::Probe
       maybe_enqueue_active(detail)
     end
 
+    def spec_passive_event(id : Int64) : Nil
+      process_passive_event(Store::FlowEvent.new(id, :updated))
+    end
+
+    def spec_settled?(row : Gori::Store::FlowRow) : Bool
+      settled?(row)
+    end
+
     def spec_active_retry : Set(Int64)
       @active_retry
     end
@@ -992,6 +1000,54 @@ describe "Probe::Analyzer active queue admission" do
       analyzer.spec_active_retry.should contain(second.row.id)
       analyzer.spec_enqueue_active(first).should be_false
       analyzer.stop
+    end
+  end
+
+  # The catch-up sweep reaches every captured flow once. It loads heads and bodies only for the
+  # ones the live path did not finish.
+  it "settles a delivered flow from its row, and nothing that still has work" do
+    with_store do |store|
+      html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "acme.test")
+      page = probe_capture_flow(store, html, target: "/a", body: "x")
+      missed = probe_capture_flow(store, html, target: "/b", body: "x")
+      socket = probe_capture_flow(store, "HTTP/1.1 101 Switching Protocols\r\n\r\n", target: "/ws", status: 101)
+      outside = probe_capture_flow(store, html, host: "other.test", body: "x")
+
+      passive = Gori::Probe::Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
+      [page, socket].each { |d| passive.spec_passive_event(d.row.id) }
+      passive.spec_settled?(page.row).should be_true
+      passive.spec_settled?(missed.row).should be_false
+      passive.spec_settled?(socket.row).should be_false # frames may have arrived since
+      passive.stop
+
+      active = Gori::Probe::Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
+      [page, outside].each { |d| active.spec_passive_event(d.row.id) }
+      active.set_mode(Gori::Probe::Mode::Active)
+      active.spec_settled?(page.row).should be_false # analyzed before active probing was on
+      active.spec_settled?(outside.row).should be_true
+      active.spec_enqueue_active(page).should be_true
+      active.spec_settled?(page.row).should be_true
+      active.stop
+    end
+  end
+
+  # The cap drops from the front: an old key that traffic still hits must not be the first to go.
+  it "keeps a surface that is still visited at the recent end of the probed keys" do
+    with_store do |store|
+      Gori::Probe::Active::RULES.each do |rule|
+        set_probe_rule_enabled(store, rule.info.id, false) unless rule.info.id == "reflected_param"
+      end
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "acme.test")
+      a = Gori::Probe::Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, true)
+      busy, idle = {"/busy?q=1", "/idle?q=1"}.map { |t| probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: t, body: "x") }
+      keys = {busy, idle}.map { |d| Gori::Probe::Active::ReflectedParam.new.dedup_key(d).not_nil! }
+      keys.each { |k| a.@active_seen << k }
+      a.spec_enqueue_active(busy).should be_false
+      a.@active_seen.to_a.should eq([keys[1], keys[0]])
+      a.stop
     end
   end
 

@@ -214,7 +214,7 @@ module Gori
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
           cap = opts.aggressive ? max_params_aggressive : max_params
-          slots = probe_slots(s)
+          slots = probe_slots(s, detail, opts)
           # Stable, so the enumeration order still decides among the rest.
           slots = slots.reject { |slot| inert_name?(slot.name) } + slots.select { |slot| inert_name?(slot.name) } if slots.size > cap
           return nil if slots.empty?
@@ -224,14 +224,38 @@ module Gori
         # The slots a probe may change. An anti-CSRF token stays as captured: the server refuses a
         # changed one before the handler runs, so a batch probe that rewrote it along with the rest
         # tested nothing, and a per-parameter rule spent one of its few legs on it.
-        protected def probe_slots(surface : InsertionPoints::Surface) : Array(InsertionPoints::Slot)
-          surface.slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
+        #
+        # Nor does the cache buster of a file (`/app.js?v=3`): the web server that hands the file
+        # out reads no parameter, and a page load brings dozens of them. AGGRESSIVE probes those too.
+        protected def probe_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
+                                  opts : Options) : Array(InsertionPoints::Slot)
+          slots = surface.slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
+          return slots if opts.aggressive || slots.none? { |slot| inert_name?(slot.name) } || !static_file?(detail)
+          slots.reject { |slot| slot.loc.query? && inert_name?(slot.name) }
+        end
+
+        # Script and stylesheet extensions with what their Content-Type must contain. `StaticAsset`
+        # leaves these out on purpose (their CONTENT is worth reading); here the question is only
+        # whether a handler produced the response.
+        TEXT_ASSETS = {"js" => "javascript", "mjs" => "javascript", "css" => "text/css", "svg" => "image/svg"}
+
+        # Is this flow a file fetched by its own name? Both the extension and the media type have to
+        # say so: `/image?v=3` and `/report.png` answering HTML are handlers.
+        protected def static_file?(detail : Store::FlowDetail) : Bool
+          row = detail.row
+          ext = StaticAsset.extension(row.target) || return false
+          type = row.content_type || return false
+          if wanted = TEXT_ASSETS[ext]?
+            return row.status == 200 && type.downcase.includes?(wanted)
+          end
+          StaticAsset::MEDIA_EXT.includes?(ext) && StaticAsset.static?(type, row.target, row.status)
         end
 
         # `probe_slots` for a rule that changes every parameter in one request, nil when there are
         # none or more than it may touch.
-        protected def batch_slots(surface : InsertionPoints::Surface, opts : Options) : Array(InsertionPoints::Slot)?
-          slots = probe_slots(surface)
+        protected def batch_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
+                                  opts : Options) : Array(InsertionPoints::Slot)?
+          slots = probe_slots(surface, detail, opts)
           slots unless slots.empty? || slots.size > opts.max_params
         end
 

@@ -95,9 +95,15 @@ module Gori
           key_string(detail, method.upcase, target, opts.aggressive)
         end
 
-        # probe (spoofed headers) + control (the request UNCHANGED).
+        # probe (spoofed headers), then the control (the request UNCHANGED) once the probe was served.
         def requests_per_flow : Range(Int32, Int32)
-          2..2
+          1..2
+        end
+
+        # A probe that was not served is a definite no, whatever the control says.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          probe = results.first
+          !(probe.ok? && (200..299).includes?(probe_status(probe)))
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?

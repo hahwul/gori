@@ -287,6 +287,7 @@ describe Gori::Probe::Passive::DomXss do
       "frames[0].location = location.hash.slice(1)"                         => "location.hash → location assignment",
       "w.location.href = location.hash.slice(1)"                            => "location.hash → location assignment",
       "top.location = location.hash.substring(1)"                           => "location.hash → location assignment",
+      "$window.location = location.hash.substring(1)"                       => "location.hash → location assignment",
     }.each do |code, evidence|
       it "flags #{code}" do
         with_store do |store|

@@ -62,7 +62,7 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          slots = batch_slots(s, opts) || return nil
+          slots = batch_slots(s, detail, opts) || return nil
           InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, slots)
         end
 
@@ -70,7 +70,7 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          slots = batch_slots(s, opts) || return nil
+          slots = batch_slots(s, detail, opts) || return nil
 
           params = [] of Param
           changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}

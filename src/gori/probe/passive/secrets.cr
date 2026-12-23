@@ -102,8 +102,10 @@ module Gori
             {/\bxapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{64}\b/, "Slack app-level token"},
             {/\bshp(?:at|ss|ca|pa)_[0-9a-f]{32}\b/, "Shopify access token"},
             {/\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{20,}/, "Square access token"},
-            # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part.
-            {/\b\d{8,10}:AA[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
+            # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part. Anchored on
+            # its `:AA`, with the id looked back for: opening on `\d{8,10}` made every digit of a
+            # minified bundle a start to try, which was most of this whole list's time.
+            {/:AA(?<=\b\d{8}:AA|\b\d{9}:AA|\b\d{10}:AA)[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
             {/\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}/, "PyPI API token"},
             # Hugging Face user/org access token (`hf_` + 34 alphanumerics) and DigitalOcean
             # personal / OAuth / refresh tokens (`dop_v1_` / `doo_v1_` / `dor_v1_` + 64 hex). Both

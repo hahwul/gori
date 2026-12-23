@@ -56,8 +56,25 @@ module Gori
             Category::ACTIVE)
         end
 
+        # Two baselines, the token-less control, then the two tampered tokens.
         def requests_per_flow : Range(Int32, Int32)
-          5..5
+          1..5
+        end
+
+        # Stops at the first leg that rules a finding out: a baseline that is not a complete 2xx or
+        # not reproducible, then a control the server answers like the original.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          case results.size
+          when 1
+            !(Evidence.complete?(results[0]) && (200..299).includes?(probe_status(results[0])))
+          when 2
+            stable_baseline(results).nil?
+          when 3
+            base = stable_baseline(results)
+            !(base && Evidence.complete?(results[2]) && rejected?(fingerprint(results[2]), base))
+          else
+            false
+          end
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -128,7 +145,9 @@ module Gori
           return nil if req.malformed?
           method_up = req.method.upcase
           return nil unless diff_method_allowed?(method_up, opts)
-          slot = bearer_slot(req) || cookie_slot(req) || return nil
+          # A browser attaches the session cookie to every script and image, and none of those checks
+          # it. A bearer on a file was put there by the page, so that one is probed.
+          slot = bearer_slot(req) || (cookie_slot(req) unless static_file?(detail)) || return nil
           alg = Jwt.token_alg(slot.token) || return nil
           return nil if alg.downcase == "none"
           {method_up, path_only(Active.origin_form(req.target)), slot}

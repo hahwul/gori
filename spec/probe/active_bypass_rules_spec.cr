@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/probe_harness"
+require "../support/probe_sim_origin"
 
 describe "Gori::Probe::Active::CorsReflection" do
   probe = Gori::Probe::Active::CorsReflection.new

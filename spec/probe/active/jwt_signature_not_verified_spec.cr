@@ -54,6 +54,35 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  it "stops at the first leg that rules a finding out" do
+    with_store do |store|
+      # {what the server does, requests sent}
+      public_page = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", ACCOUNT} })
+      expired = ProbeSimOrigin.new(->(_req : String) { {"401 Unauthorized", "", "expired"} })
+      n = 0
+      moving = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", (n += 1).odd? ? ACCOUNT : GUEST} })
+      { {public_page, 3}, {expired, 1}, {moving, 2}, {verifying_origin, 5} }.each do |origin, sent|
+        probe_run_only(ID, bearer_flow(store), origin).should be_empty
+        origin.wire.size.should eq(sent)
+      end
+    end
+  end
+
+  it "leaves the session cookie on a script or an image alone, and still probes a bearer there" do
+    with_store do |store|
+      file = ->(target : String, type : String, headers : String) {
+        rule.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          target: target, content_type: type, body: "x", req_headers: headers))
+      }
+      cookie = "Cookie: session=#{PROBE_JWT}\r\n"
+      file.call("/app.js", "application/javascript", cookie).should be_nil
+      file.call("/me.png", "image/png", cookie).should be_nil
+      file.call("/me.png", "image/png", "Authorization: Bearer #{PROBE_JWT}\r\n").should_not be_nil
+      file.call("/report.png", "text/html", cookie).should_not be_nil
+      file.call("/account", "text/html", cookie).should_not be_nil
+    end
+  end
+
   it "finds the token in a cookie crumb and drops only that crumb for the control" do
     with_store do |store|
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",

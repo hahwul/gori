@@ -10,12 +10,11 @@
 #                  so its stretch is one YIELD_EVERY-sized slice of the total
 #
 # Measured on an M-series laptop, release: 2 MiB → strip ~5.5 ms, literals ~9 ms in all, a resolve
-# slice ~0.15 ms; the non-ASCII 2 MiB bundle → strip ~8 ms (the lexer's `String#chars` path),
-# literals ~15 ms in all.
+# slice ~0.15 ms; the non-ASCII 2 MiB bundle → strip the same, literals ~15 ms in all.
 #
 # Fixtures: a 256 KiB bundle (the Probe's CLIENT_BODY_CAP, the passive-bench shape), a 2 MiB one
 # (`Extract::MAX_SCAN`, the largest body the scan reads), and the 2 MiB one with Hangul in its
-# comments, which takes `CommentProbe`'s lockstep walk instead of the byte-aligned read.
+# comments.
 #
 # Build: crystal build bench/js_refs_bench.cr -o bin/js_refs_bench --release
 # Run:   bin/js_refs_bench

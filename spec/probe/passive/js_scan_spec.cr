@@ -102,20 +102,25 @@ describe Gori::Probe::Passive::JsScan do
       JsScan.strip_both("").should eq({"", ""})
     end
 
-    # The lexer stopped writing every char into two builders and now only blanks positions in
-    # copies of the source. Pinned to the digests the char-by-char lexer produced over a 1 MiB
-    # bundle-sized soup, all-ASCII and not, so the two views are byte-identical to before. The
-    # digests have since moved once, when `lex_interpolation` learned to skip a regex literal.
+    # The lexer stopped writing every char into two builders and now only blanks bytes in copies
+    # of the source. Pinned to the digest the char-by-char lexer produced over a 1 MiB
+    # bundle-sized soup, so the two views are byte-identical to before. The digest has since
+    # moved once, when `lex_interpolation` learned to skip a regex literal.
     it "produces the same views as the char-by-char lexer over a 1 MiB script" do
       ascii = ['a', '/', '*', '\'', '"', '`', '$', '{', '}', '\\', '\n', ';', ' ', '=', '(', '+']
-      {ascii => "41cdcc276a54ffe4a735eddcd955422c9c6b98bcb70c93e9098770bf2128dbd7", ascii + ['é'] => "cb475fba2bdcf058e8ca9d8c2e48f1e2631b3f32186b3053bcbc4ec470c28885"}.each do |alphabet, digest|
+      soup = ->(alphabet : Array(Char)) do
         rng = Random.new(20_261_119)
-        src = String.build { |io| (1 << 20).times { io << alphabet[rng.rand(alphabet.size)] } }
-        code, kept = JsScan.strip_both(src)
-        code.size.should eq(src.size)
-        {code, kept}.should eq({JsScan.strip(src), JsScan.strip_comments(src)})
-        Digest::SHA256.hexdigest("#{code}\0#{kept}").should eq(digest)
+        String.build { |io| (1 << 20).times { io << alphabet[rng.rand(alphabet.size)] } }
       end
+      src = soup.call(ascii)
+      code, kept = JsScan.strip_both(src)
+      code.size.should eq(src.size)
+      {code, kept}.should eq({JsScan.strip(src), JsScan.strip_comments(src)})
+      Digest::SHA256.hexdigest("#{code}\0#{kept}").should eq("41cdcc276a54ffe4a735eddcd955422c9c6b98bcb70c93e9098770bf2128dbd7")
+
+      # A multi-byte character reads as any other character that opens nothing.
+      wide = soup.call(ascii + ['한'])
+      JsScan.strip_both(wide).map(&.gsub('한', "###")).should eq(JsScan.strip_both(wide.gsub('한', "###")))
     end
   end
 

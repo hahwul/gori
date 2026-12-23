@@ -210,12 +210,23 @@ describe A::CmdInjection do
   end
 
   describe "budget" do
-    it "sends two requests covering every parameter, GET by default" do
+    it "sends the second product only after the first one came back" do
+      with_store do |store|
+        inert = origin { |v| "<p>#{v}</p>" }
+        probe_run_only("cmd_injection", page_flow(store), inert).should be_empty
+        inert.wire.size.should eq(1)
+        shelled = origin { |v| shell("echo V", v) }
+        probe_run_only("cmd_injection", page_flow(store), shelled).size.should eq(1)
+        shelled.wire.size.should eq(2)
+      end
+    end
+
+    it "covers every parameter in at most two requests, GET by default" do
       with_store do |store|
         plan = rule.plan(page_flow(store, "/diag?a=1&b=2&q=3")).not_nil!
         plan.followups.size.should eq(1)
         plan.params.count(&.location.!=(A::CmdInjection::PRODUCTS)).should eq(3)
-        rule.requests_per_flow.should eq(2..2)
+        rule.requests_per_flow.should eq(1..2)
         post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/diag?q=1", method: "POST")
         rule.plan(post).should be_nil
         rule.plan(post, A::Options.new(allow_unsafe: true)).should_not be_nil

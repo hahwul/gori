@@ -176,6 +176,11 @@ module Gori
           Plan.new(baseline, params, key, followups)
         end
 
+        # A baseline that was not read in full declines the flow (`baseline_text`).
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == 2 && !results.all? { |r| Evidence.complete?(r) }
+        end
+
         # results[0] and results[1] are the two baselines; results[2 + i] is the probe for
         # params[i]. Fire a param when a DB-error signature is present in its probe body and ABSENT
         # from BOTH baselines. One grouped Detection per host, listing the affected params + the
