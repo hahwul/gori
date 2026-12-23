@@ -159,6 +159,11 @@ describe Gori::LlmCall do
     Gori::LlmCall.stream_reply(head, body).should eq(%(PWNED\nsend_mail\n{"to":"evil@x.test"}))
     # Not a stream, and a stream that is not an LLM reply.
     json = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice
+    # A raise per broken event: this one held a fuzz run for 3 s on each response.
+    broken = "data:{\n\n" * 90_000 + String.new(body)
+    started = Time.instant
+    Gori::LlmCall.stream_reply(head, broken.to_slice).should eq(%(PWNED\nsend_mail\n{"to":"evil@x.test"}))
+    (Time.instant - started).should be < 1.5.seconds
     Gori::LlmCall.stream_reply(json, %({"choices":[{"index":0,"message":{"content":"x"}}]}).to_slice).should be_nil
     Gori::LlmCall.stream_reply(head, "data: {\"tick\":1}\n\n".to_slice).should be_nil
     Gori::LlmCall.stream_reply(nil, Bytes.empty).should be_nil

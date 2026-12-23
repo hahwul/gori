@@ -104,6 +104,20 @@ describe "Gori::Jwt.from_flow" do
     Gori::Jwt.from_flow("/cb?auth=Bearer%20#{TOKEN}", nil, nil, nil, nil).map(&.token).should eq([TOKEN])
   end
 
+  # Each miss raises: 2 MiB of them, 4 KB as gzip, stopped the pane for 11 s.
+  it "gives up on a body of token look-alikes, after the ones before them" do
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice
+    body = "#{TOKEN} #{"eyJh.eyJh.a " * 170_000}"
+    started = Time.instant
+    Gori::Jwt.from_flow("/", nil, nil, head, body.to_slice).map(&.token).should eq([TOKEN])
+    (Time.instant - started).should be < 2.seconds
+  end
+
+  it "does not count ordinary values as misses" do
+    query = (0..Gori::Jwt::LOCATE_MISSES).join('&') { |i| "k#{i}=v" }
+    Gori::Jwt.from_flow("/?#{query}&t=#{TOKEN}", nil, nil, nil, nil).map(&.token).should eq([TOKEN])
+  end
+
   # One request to `/?x=%ff` made the flow unreadable, and opening it three times ended the TUI.
   it "reads past a value that is not UTF-8, and still finds the token beside it" do
     head = "GET / HTTP/1.1\r\nAuthorization: x \xff\r\nCookie: a=\xff; s=\"#{TOKEN}\xff\"\r\nDPoP: \xff;\r\n\r\n".to_slice

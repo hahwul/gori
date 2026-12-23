@@ -63,7 +63,7 @@ module Gori
       if events.empty?
         doc(Entity.bytes(resp_head, resp_body, MAX_BODY), "{").try { |(r, raw)| acc.feed(r, raw) }
       else
-        events.each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } }
+        feed_events(acc, events)
       end
       # `model` + `input` is also an embeddings or moderation request: only a Responses-shaped
       # reply (or none yet) makes it an LLM call.
@@ -79,8 +79,12 @@ module Gori
     def stream_reply(resp_head : Bytes?, decoded : Bytes) : String?
       return nil unless Sse.event_stream?(resp_head) && decoded.size <= MAX_BODY
       acc = Acc.new(CHAT, nil)
-      Sse.events(decoded).each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } }
+      feed_events(acc, Sse.events(decoded))
       acc.raw_reply if acc.shaped?
+    end
+
+    private def feed_events(acc : Acc, events : Array(Sse::Event)) : Nil
+      events.each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } if RawJson.valid?(e.data) }
     end
 
     # The call as a Markdown transcript for a report (#1912): each request message under its

@@ -118,6 +118,10 @@ module Gori
     # (`"\ud83d"`, RFC 8259 grammar, what `JSON.stringify` emits for a cut emoji) that the
     # stdlib lexer raises on — so such a body is still JSON to every tool that asks. A caller
     # that then DECODES a string must survive that one shape (`JsonSpans.decode_string`).
+    #
+    # It also answers without raising. A reader offered one remote-chosen record after another
+    # (an SSE event, a WebSocket frame) asks this before it parses: a raise costs tens of
+    # microseconds, and 100,000 broken records were seconds of a stopped scheduler.
     def valid?(json : String) : Bool
       !Reindenter.new(json, "", nil, check_only: true).run.nil?
     end

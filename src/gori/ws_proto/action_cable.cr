@@ -79,7 +79,9 @@ module Gori
         # RAW member text (the last of a duplicated key, as `JSON.parse` reads it), since
         # `message` is shown: `JSON.parse` refused the frame over one number past Int64 in a
         # broadcast, and re-emitting a tree respelled the payload's numbers.
-        h = RawJson.members(RawJson.tolerant(String.new(payload).scrub)).try(&.to_h) || return nil
+        raw = String.new(payload).scrub
+        return nil unless RawJson.valid?(raw)
+        h = RawJson.members(RawJson.tolerant(raw)).try(&.to_h) || return nil
         d = client(h) || server(h) || return nil
         [d]
       rescue
@@ -132,7 +134,8 @@ module Gori
       # One key out of a JSON document that travelled as a JSON STRING. nil when the string is
       # not an object (some apps pass a bare name), which the caller reports verbatim instead.
       private def inner(json : String, key : String) : String?
-        return nil unless json.starts_with?('{') # some apps pass a bare name; do not raise over it
+        # Some apps pass a bare name; do not raise over it.
+        return nil unless json.starts_with?('{') && RawJson.valid?(json)
         RawJson.parse_typed(json).as_h?.try(&.[key]?).try(&.as_s?)
       rescue JSON::ParseException
         nil

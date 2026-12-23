@@ -53,7 +53,8 @@ module Gori
         else
           return nil unless payload[last] == ']'.ord
         end
-        RawJson.tolerant(String.new(payload[first..last]).scrub)
+        raw = String.new(payload[first..last]).scrub
+        RawJson.tolerant(raw) if RawJson.valid?(raw)
       end
 
       private def decoded_record(topic : String?, event : String?, payload : String?,

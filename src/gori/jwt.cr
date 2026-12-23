@@ -45,13 +45,19 @@ module Gori
                   resp_head : Bytes?, resp_body : Bytes?) : Array(Found)
       found = [] of Found
       seen = Set(String).new
+      misses = 0
       # Scrubbed: a header or a decoded query value holds any octet, and PCRE raises on one that is
       # not UTF-8. A token is ASCII, so this never changes one.
+      # Its misses are counted too, as `locate` counts them and across the whole flow: 4 KB of
+      # gzip holds enough `eyJ` fragments to stall the pane for seconds.
       add = ->(loc : String, value : String) do
-        raw = value.scrub
-        if found.size < MAX_TOKENS && (tok = narrow(raw) || held(raw)) && !seen.includes?(tok)
-          seen << tok
-          found << Found.new(loc, tok, brief(tok), decode(tok))
+        if found.size < MAX_TOKENS && misses < LOCATE_MISSES
+          raw = value.scrub
+          if tok = narrow(raw) || held(raw)
+            found << Found.new(loc, tok, brief(tok), decode(tok)) if seen.add?(tok)
+          else
+            misses += anchors(raw)
+          end
         end
         nil
       end
@@ -365,6 +371,17 @@ module Gori
       # bytes nor synthesizes them, so its presence in the raw bytes == presence in the string.
       return unless contains_eyj?(body)
       String.new(body).scrub.scan(SCAN_RE) { |m| yield label, m[0] }
+    end
+
+    # How many tokens could open in `value`: each one that is not a token costs `narrow` a raise.
+    private def anchors(value : String) : Int32
+      n = 0
+      at = 0
+      while at = value.byte_index("eyJ", at)
+        n += 1
+        at += 3
+      end
+      n
     end
 
     # Raw-byte search for the ASCII sequence `eyJ` (0x65 0x79 0x4a) — the JWT header anchor.
