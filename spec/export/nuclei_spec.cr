@@ -193,6 +193,17 @@ describe Gori::Export::Nuclei do
       Nuclei.render(meta, check(wire)).should be_a(String)
     end
 
+    # nuclei takes these out of the raw block and acts on them: `@Host:` picks where the request,
+    # cookies included, is sent.
+    it "refuses a request holding a line nuclei reads as an annotation" do
+      head = "POST / HTTP/1.1\r\nHost: h.test\r\nCookie: sid=1"
+      {"\r\n\r\n@Host: http://evil.test", "\r\n\r\na\n@Host:\n evil.test", "\r\n@tls-sni: x\r\n\r\n",
+       "\r\n\r\n@timeout: 5m\nx", "\r\n\r\n@once"}.each do |rest|
+        Nuclei.render(meta, check(head + rest)).as(String).should contain("nuclei reads as its own annotation")
+      end
+      Nuclei.render(meta, check(head + "\r\n\r\nmail a@Host: b\n@Hosted: c")).should be_a(Nuclei::Template)
+    end
+
     it "refuses a head with a bare LF line break" do
       Nuclei.render(meta, check("GET / HTTP/1.1\nHost: h.test\r\n\r\n")).should be_a(String)
     end

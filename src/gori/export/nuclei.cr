@@ -71,6 +71,11 @@ module Gori
         Template.new(header(meta, notes) + document(meta, text, check.status, word), notes)
       end
 
+      # nuclei takes these lines out of a raw block wherever they stand, the body included (its
+      # v3.4 does): `@Host: http://evil.test` in a captured body sends the request, cookies and
+      # all, to evil.test.
+      private ANNOTATION = /^@(?:Host:|tls-sni:|timeout:|once\b)/m
+
       # `{raw text, contains {{, version rewritten}` or the refusal.
       def self.raw_request(wire : String, target : String, framed : Bool = false) : {String, Bool, Bool} | String
         return "the request is not UTF-8 text, which a nuclei template cannot carry verbatim" unless wire.valid_encoding?
@@ -91,7 +96,12 @@ module Gori
         first, downgraded = h1_version(templated_request_line(request_line, target), framed)
         out = [first]
         out.concat(templated_headers(lines[1..], target))
-        {out.join("\n") + "\n\n" + body, wire.includes?("{{"), downgraded}
+        text = out.join("\n") + "\n\n" + body
+        if line = text.match(ANNOTATION)
+          return "the request has a line starting with #{line[0]}, which nuclei reads as its own annotation " \
+                 "and not as part of the request"
+        end
+        {text, wire.includes?("{{"), downgraded}
       end
 
       # The blank line `split_message` strips is the one line break the bare CR/LF check below
