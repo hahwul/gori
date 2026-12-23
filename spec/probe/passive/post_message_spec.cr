@@ -23,6 +23,8 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.onmessage=((e)=>{run(e.data)});),
         # Not a verdict on the event.
         %q(window.addEventListener("message",function(e){if(isObject(e.data))run(e.data)});),
+        %q(window.addEventListener("message",function(e){if(isString(e))return;run(e.data)});),
+        %q(window.addEventListener("message",function(e){if(!e||Array.isArray(e))return;run(e.data)});),
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
     end
   end
@@ -69,6 +71,13 @@ describe Gori::Probe::Passive::PostMessage do
         %q(f.contentWindow.postMessage({token:t},o&&"null"!==o?o:"*");),
         %q(window.parent.postMessage?.({token:t},"*");),
         %q(w.addEventListener("load",go);w.postMessage(m,"*");),
+        # Another window, whatever its last name is.
+        %q(parent.window.postMessage(t,"*");),
+        %q(top.window.postMessage({t:token},"*");),
+        %q(parent.addEventListener("message",h);parent.postMessage(token,"*");),
+        # A minifier gives two windows of two functions one name.
+        %q(function a(e,t){e.addEventListener("message",t)}function b(e,t){e.postMessage(t,"*")}),
+        %q(var e=new Worker("w.js");e.onmessage=h;function r(e){e.postMessage({token:k},"*")}r(parent);),
       }.each { |code| js(store, code).should contain("postmessage_wildcard"), code }
     end
   end

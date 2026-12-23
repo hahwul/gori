@@ -60,7 +60,7 @@ describe Gori::Probe::Passive::JsScan do
 
     # The guard blanks the rest of the fragment rather than declining to descend in place, so
     # the one-char-in-one-char-out invariant the whole file rests on must still hold. This is
-    # what keeps source_in_window's window arithmetic meaningful.
+    # what keeps the byte offsets of the source index meaningful.
     it "preserves offsets when the guard trips" do
       {deep_unterminated(200_000), deep_terminated(100_000)}.each do |src|
         JsScan.strip(src).size.should eq(src.size)
@@ -183,7 +183,7 @@ describe Gori::Probe::Passive::JsScan do
     end
   end
 
-  # source_in_window works on BYTE offsets: char-index slicing was O(1) only while the script
+  # The source index works on BYTE offsets: char-index slicing was O(1) only while the script
   # stayed all-ASCII, and one non-ASCII byte turned every window slice into a walk from the
   # start of the string (measured 9ms -> 1765ms per flow). The pairs must be identical either
   # way — that equivalence is what the byte-offset rewrite had to preserve, and it is the part

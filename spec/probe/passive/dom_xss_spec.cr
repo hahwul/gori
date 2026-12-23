@@ -255,6 +255,13 @@ describe Gori::Probe::Passive::DomXss do
         # An AJAX response and a jQuery event payload.
         js.call("axios.post('/api/checkout', x).then(e => window.location.href = e.data.url)").should be_empty
         js.call("$.ajax({success: function(msg){ $('#list').html(msg.data) }})").should be_empty
+        # A socket, a feed or a worker answers the page itself.
+        js.call("ws.onmessage = function(t){ n.innerHTML = t.data }").should be_empty
+        js.call("socket.addEventListener('message', t => { n.innerHTML = t.data })").should be_empty
+        js.call("w = new Worker('md.js'); w.onmessage = t => { n.innerHTML = t.data }").should be_empty
+        # However many handlers come first.
+        js.call("addEventListener('message',t=>{a(t.data)});" * 80 + "addEventListener('message',e=>{q.innerHTML=e.data});")
+          .should eq(["postMessage data → innerHTML"])
       end
     end
   end
@@ -276,6 +283,7 @@ describe Gori::Probe::Passive::DomXss do
       "this.location.replace(window.name)",
       # The app's own path, page or host in front of the value.
       "location.href = '/search?q=' + new URLSearchParams(location.search).get('q')",
+      "location.href = '/검색?q=' + location.hash.slice(1)",
       "location.href = 'item.php?id=' + location.hash.slice(1)",
       "location.href = `/login?next=${escape(location.href)}`",
       "location = 'https://sso.test/login?rd=' + document.referrer",
@@ -294,24 +302,28 @@ describe Gori::Probe::Passive::DomXss do
     end
 
     {
-      "location.href = location.hash.slice(1)"                               => "location.hash → location assignment",
-      "location.href = location.href.split('next=')[1]"                      => "location.href → location assignment",
-      "location.href = location.href.split('next=').pop()"                   => "location.href → location assignment",
-      "location = location.href.substring(location.href.indexOf('u=') + 2)"  => "location.href → location assignment",
-      "location.href = new URL(location.href).searchParams.get('next')"      => "location.href → location assignment",
-      "document.location = decodeURIComponent(location.hash).slice(1)"       => "location.hash → location assignment",
-      "location.replace(new URLSearchParams(location.search).get('u'))"      => "location.search → location.replace/assign",
-      "window.location = document.referrer"                                  => "document.referrer → location assignment",
-      "window.open(window.name)"                                             => "window.name → window.open",
-      "frames[0].location = location.hash.slice(1)"                          => "location.hash → location assignment",
-      "w.location.href = location.hash.slice(1)"                             => "location.hash → location assignment",
-      "top.location = location.hash.substring(1)"                            => "location.hash → location assignment",
-      "$window.location = location.hash.substring(1)"                        => "location.hash → location assignment",
-      "location.href = '/' + location.hash.slice(1)"                         => "location.hash → location assignment",
-      "location.href = 'https://' + location.hash.slice(1)"                  => "location.hash → location assignment",
-      "location.href = '//' + location.hash.slice(1)"                        => "location.hash → location assignment",
-      "u = new URLSearchParams(location.search).get('n'), location.href = u" => "location.search → location assignment",
-      "(u = location.hash.slice(1)) && (location.href = u)"                  => "location.hash → location assignment",
+      "location.href = location.hash.slice(1)"                                                               => "location.hash → location assignment",
+      "location.href = location.href.split('next=')[1]"                                                      => "location.href → location assignment",
+      "location.href = location.href.split('next=').pop()"                                                   => "location.href → location assignment",
+      "location = location.href.substring(location.href.indexOf('u=') + 2)"                                  => "location.href → location assignment",
+      "location.href = new URL(location.href).searchParams.get('next')"                                      => "location.href → location assignment",
+      "document.location = decodeURIComponent(location.hash).slice(1)"                                       => "location.hash → location assignment",
+      "location.replace(new URLSearchParams(location.search).get('u'))"                                      => "location.search → location.replace/assign",
+      "window.location = document.referrer"                                                                  => "document.referrer → location assignment",
+      "window.open(window.name)"                                                                             => "window.name → window.open",
+      "frames[0].location = location.hash.slice(1)"                                                          => "location.hash → location assignment",
+      "w.location.href = location.hash.slice(1)"                                                             => "location.hash → location assignment",
+      "top.location = location.hash.substring(1)"                                                            => "location.hash → location assignment",
+      "$window.location = location.hash.substring(1)"                                                        => "location.hash → location assignment",
+      "location.href = '/' + location.hash.slice(1)"                                                         => "location.hash → location assignment",
+      "location.href = 'https://' + location.hash.slice(1)"                                                  => "location.hash → location assignment",
+      "location.href = '//' + location.hash.slice(1)"                                                        => "location.hash → location assignment",
+      "u = new URLSearchParams(location.search).get('n'), location.href = u"                                 => "location.search → location assignment",
+      "(u = location.hash.slice(1)) && (location.href = u)"                                                  => "location.hash → location assignment",
+      "(m = /next=([^&]*)/.exec(location.search)) && (location.href = m[1])"                                 => "location.search → location assignment",
+      "u = '', u += new URLSearchParams(location.search).get('n'), location.href = u"                        => "location.search → location assignment",
+      "location.href = '/login' === location.pathname ? new URLSearchParams(location.search).get('n') : '/'" => "location.search → location assignment",
+      "(u => location.href = u)(location.hash.slice(1))"                                                     => "location.hash → location assignment",
     }.each do |code, evidence|
       it "flags #{code}" do
         with_store do |store|
@@ -348,6 +360,12 @@ describe Gori::Probe::Passive::DomXss do
       "location.hash && setTimeout(scrollToHash, 100)",
       "setTimeout(() => history.replaceState(null, '', location.pathname), 0)",
       "setTimeout(restoreScroll, 300, location.pathname)",
+      # the page's own answer, and another link of a call chain
+      "fetch(location.href).then(r => r.text()).then(t => el.innerHTML = t)",
+      "fetch(location.pathname + '?partial=1')\n  .then(r => r.text())\n  .then(t => el.innerHTML = t)",
+      "$.get(location.pathname)\n  .done(d => $('#x').html(d))",
+      "$('#share')\n  .attr('href', 'https://x.test/s?u=' + location.href)\n  .html('Share')",
+      "$('a[href=\"' + location.hash + '\"]')\n  .parent()\n  .html('<b>x</b>')",
       "(async () => { location.href.includes('t=1') && await new Promise(e => setTimeout(e, 1e3)) })()",
     ].each do |code|
       it "does not flag #{code}" do
@@ -366,6 +384,26 @@ describe Gori::Probe::Passive::DomXss do
       "eval(sanitize(location.hash))"                                           => "location.hash → eval",
       "setTimeout(\"go('\" + location.hash.slice(1) + \"')\", 100)"             => "location.hash → setTimeout/setInterval",
       "el.insertAdjacentHTML('beforeend', location.hash)"                       => "location.hash → insertAdjacentHTML",
+      # Every way a minifier hands the value on.
+      "e = '<a href=x>', e += location.hash.slice(1), e += '</a>', t.innerHTML = e"             => "location.hash → innerHTML",
+      "e ||= location.hash.slice(1), t.innerHTML = e"                                           => "location.hash → innerHTML",
+      "e = 'a' === n ? location.hash.slice(1) : '', t.innerHTML = e"                            => "location.hash → innerHTML",
+      "e = location.hash.length > 1 ? location.hash.slice(1) : '', t.innerHTML = e"             => "location.hash → innerHTML",
+      "(e = /[?&]q=([^&]*)/.exec(location.search)) && (t.innerHTML = decodeURIComponent(e[1]))" => "location.search → innerHTML",
+      "e = (0, r.decode)(location.hash), t.innerHTML = e"                                       => "location.hash → innerHTML",
+      "e = f(a, b) + location.hash.slice(1), t.innerHTML = e"                                   => "location.hash → innerHTML",
+      "e = ['<a href=', location.hash, '>'].join(''), t.innerHTML = e"                          => "location.hash → innerHTML",
+      "[, e] = location.hash.split('='), t.innerHTML = e"                                       => "location.hash → innerHTML",
+      "o.push(location.hash.slice(1)), t.innerHTML = o.join('')"                                => "location.hash → innerHTML",
+      "this.q = location.hash.slice(1), this.el.innerHTML = this.q"                             => "location.hash → innerHTML",
+      "for (const n of location.hash.slice(1).split('&')) t.innerHTML += n"                     => "location.hash → innerHTML",
+      "(e => t.innerHTML = e)(location.hash.slice(1))"                                          => "location.hash → innerHTML",
+      "location.hash.slice(1).split('&').forEach(e => t.innerHTML += e)"                        => "location.hash → innerHTML",
+      "fetch(location.hash.slice(1)).then(e => e.text()).then(e => t.innerHTML = e)"            => "location.hash → innerHTML",
+      "t.innerHTML = n.replace(/\\)/g, '') + location.hash.slice(1)"                            => "location.hash → innerHTML",
+      "t.innerHTML = new URL('', location.href).searchParams.get('q')"                          => "location.href → innerHTML",
+      "setTimeout('go(' + location.hash.split('&').map(e => +e) + ')', 0)"                      => "location.hash → setTimeout/setInterval",
+      "setTimeout(functionName + location.hash.slice(1), 0)"                                    => "location.hash → setTimeout/setInterval",
     }.each do |code, evidence|
       it "flags #{code}" do
         with_store do |store|
@@ -566,6 +604,21 @@ describe Gori::Probe::Passive::DomXss do
           dom(store, content_type: "application/javascript", body: bait).should be_empty
         end
         elapsed.should be < 5.seconds
+      end
+    end
+  end
+
+  # Each of these took from 7 to 54 seconds: the work per sink grew with the script.
+  it "stays quick on a script built to be read again and again" do
+    with_store do |store|
+      {
+        "a=location.hash,b=a," * 6_000 + "t.innerHTML=b",
+        "t.innerHTML=(" * 9_000 + "location.hash",
+        "location.hash+(" * 6_000 + "t.innerHTML=" * 6_000,
+        "addEventListener('message',t=>{t.data;" * 3_000 + "n.innerHTML=t.data",
+        "/[(]/.test(location.hash)&&" * 4_000 + "(t.innerHTML=e)",
+      }.each_with_index do |code, i|
+        Time.measure { dom(store, content_type: "application/javascript", body: code) }.total_seconds.should be < 3.0, "script #{i}"
       end
     end
   end

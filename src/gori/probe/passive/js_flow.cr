@@ -34,29 +34,32 @@ module Gori
         # (`setTimeout(restore, 300, location.pathname)`).
         EVERY_ARGUMENT = {"insertAdjacentHTML", "document.write", "Function"}
 
-        # The first source, in SOURCES order, whose value reaches the sink matched at [from, to).
+        # The first source, in SOURCES order, whose value reaches the sink matched at [from, to), or
+        # nil. The caller knows one is in the statement (`source_beside?`).
         private def self.source_reaching(code : String, twin : Twin?, sources : SourceIndex,
                                          from : Int32, to : Int32, sink : String) : String?
           bytes = code.to_slice
-          lo, hi = statement_bounds(bytes, from, to)
-          return nil unless source_within?(sources, lo, from, to, hi)
-          hi = value_end(bytes, to, hi, EVERY_ARGUMENT.includes?(sink))
+          lo, stop = statement_bounds(bytes, from, to)
+          hi = value_end(bytes, to, stop, EVERY_ARGUMENT.includes?(sink))
           use = sink_use(sink)
           return nil if use.navigation? && twin && JsScan.own_host.matches?(twin.text_at(to, OWN_HOST_WINDOW))
-          return nil if sink == TIMER && function?(bytes, to, hi)
-          before, after = calls_in(bytes, lo, from), calls_in(bytes, to, hi)
+          return nil if sink == TIMER && function?(bytes, sources, to, hi)
+          before = calls_in(bytes, lo, from)
+          given = [{to, hi}, handed_in(bytes, lo, from, hi, stop)].compact.map { |(a, z)| {a, z, calls_in(bytes, a, z)} }
           encoded = nil
           sources.each do |(spans, label)|
             each_span_in(spans, lo, from) do |b, e|
-              next unless hands_on?(bytes, before, lo, b, e, from, hi)
+              next unless hands_on?(bytes, before, label, lo, b, e, from, hi)
               reach = reach(bytes, before, use, label, lo, b, e, from)
               return label if reach.yes?
               encoded ||= label if reach.encoded?
             end
-            each_span_in(spans, to, hi) do |b, e|
-              reach = reach(bytes, after, use, label, to, b, e, hi)
-              return label if reach.yes?
-              encoded ||= label if reach.encoded?
+            given.each do |(a, z, calls)|
+              each_span_in(spans, a, z) do |b, e|
+                reach = reach(bytes, calls, use, label, a, b, e, z)
+                return label if reach.yes?
+                encoded ||= label if reach.encoded?
+              end
             end
           end
           encoded.try { |label| "#{label}#{ENCODED}" }
@@ -72,22 +75,22 @@ module Gori
         private def self.reach(bytes : Bytes, calls : Array(Call), use : Use, label : String,
                                lo : Int32, b : Int32, e : Int32, hi : Int32) : Reach
           return Reach::No if judged?(bytes, calls, lo, b, e, hi)
-          reach = cleaned(calls, use, b)
+          reach = cleaned(bytes, calls, use, b)
           return reach unless use.navigation? && reach.yes?
           steers?(bytes, calls, label, b, e, hi) ? reach : Reach::No
         end
 
         # What the calls around the source leave of it. Innermost first: `decodeURIComponent(
         # escape(…))` gives back what `escape` took.
-        private def self.cleaned(calls : Array(Call), use : Use, b : Int32) : Reach
+        private def self.cleaned(bytes : Bytes, calls : Array(Call), use : Use, b : Int32) : Reach
           reach = Reach::Yes
           calls.each do |call|
             next unless call.holds?(b)
             case call.kind
             when .number? then return Reach::No
             when .url?
-              # `new URL("/me", location.href)`: only the base.
-              return Reach::No if call.comma.try { |comma| b > comma }
+              # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
+              return Reach::No if call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
             when .decoder? then reach = Reach::Yes
             when .markup?  then reach = Reach::No if use.markup?
             when .encoder? then reach = percent_encoded(reach, use)
@@ -96,6 +99,8 @@ module Gori
           reach
         end
 
+        EMPTY_STRING = 2 # `""`
+
         private def self.percent_encoded(reach : Reach, use : Use) : Reach
           return Reach::No if use.navigation? || use.request?
           use.markup? && reach.yes? ? Reach::Encoded : reach
@@ -103,9 +108,10 @@ module Gori
 
         # What a navigation URL opens with when the app chose its host: a path, a query or a
         # relative file on its own, a whole origin, or a scheme that opens another program. Not a
-        # lone `"/"`, which `/evil.test` turns into another host.
+        # lone `"/"`, which `/evil.test` turns into another host, nor a literal that is only compared
+        # (`"/login"===location.pathname?next:"/"`).
         class_getter own_host : Regex do
-          Utf8.tolerant(%r{\A\s*["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):)})
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):)})
         end
 
         OWN_HOST_WINDOW = 120
@@ -127,8 +133,13 @@ module Gori
           return true if calls.any? { |call| !call.kind.condition? && call.holds?(b) }
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
-          # A short copy, not a match at an offset: PCRE re-validates the whole script per call.
-          !whole_url || JsScan.url_part.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+          !whole_url || part_taken?(bytes, k, hi)
+        end
+
+        # Does what follows a whole URL at `e` take a part out of it? A short copy, not a match at an
+        # offset: PCRE re-validates the whole script per call.
+        private def self.part_taken?(bytes : Bytes, e : Int32, hi : Int32) : Bool
+          JsScan.url_part.matches?(Utf8.text(bytes[e, {hi - e, URL_PART_WINDOW}.min]))
         end
 
         # The calls that matter by name. The HTML escapers are the names libraries and apps share
@@ -136,6 +147,7 @@ module Gori
         private enum CallKind
           Plain
           Condition # `if (…)`: tested, not used
+          Request   # `fetch(…)`, `$.get(…)`: a URL, for what that brings back
           Url       # `new URL(…, base)`
           Encoder
           Decoder
@@ -150,7 +162,9 @@ module Gori
           "sanitize" => CallKind::Markup, "sanitizeHtml" => CallKind::Markup, "sanitizeHTML" => CallKind::Markup,
           "escape" => CallKind::Markup, "escapeHtml" => CallKind::Markup, "escapeHTML" => CallKind::Markup,
           "text" => CallKind::Markup, "parseInt" => CallKind::Number, "parseFloat" => CallKind::Number,
-          "Number" => CallKind::Number,
+          "Number" => CallKind::Number, "test" => CallKind::Number,
+          "fetch" => CallKind::Request, "get" => CallKind::Request, "post" => CallKind::Request,
+          "getJSON" => CallKind::Request, "ajax" => CallKind::Request,
         }.map { |name, kind| {name.to_slice, kind} }
 
         # A call's parentheses, as the byte offsets of `(`, of `)` and of the first `,` between its
@@ -164,25 +178,33 @@ module Gori
         # The calls in [lo, hi), inner before outer, one never closed there running to `hi`. A
         # plain group is no call. One pass for the whole side: walking back from each source
         # instead made a script that is one long comma-joined statement 16x slower.
+        #
+        # Stripped code keeps its regex literals, so `/\)/` and `/[^)]/` hold brackets that belong to
+        # no call: one behind a backslash is skipped, and a `)` closes nothing that a `[` opened.
         private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
           calls = [] of Call
           opened = [] of {Int32, Int32?}
-          (lo...hi).each do |i|
+          i = lo
+          while i < hi
             case bytes[i]
+            when '\\'.ord         then i += 1
             when '('.ord, '['.ord then opened << {i, nil}
-            when ')'.ord, ']'.ord then close_call(calls, bytes, lo, opened.pop?, i)
+            when ')'.ord
+              close_call(calls, bytes, lo, opened.pop, i) if opened.last?.try { |(open, _)| bytes[open] == '('.ord }
+            when ']'.ord
+              opened.rindex { |(open, _)| bytes[open] == '['.ord }.try { |at| opened.truncate(0, at) }
             when ','.ord
               if (last = opened.last?) && last[1].nil?
                 opened[-1] = {last[0], i}
               end
             end
+            i += 1
           end
           opened.reverse_each { |entry| close_call(calls, bytes, lo, entry, hi) }
           calls
         end
 
-        private def self.close_call(calls : Array(Call), bytes : Bytes, lo : Int32, entry : {Int32, Int32?}?, at : Int32) : Nil
-          return unless entry
+        private def self.close_call(calls : Array(Call), bytes : Bytes, lo : Int32, entry : {Int32, Int32?}, at : Int32) : Nil
           open, comma = entry
           return unless bytes[open] == '('.ord
           kind = call_kind(bytes, lo, open) || return
@@ -254,14 +276,27 @@ module Gori
 
         # Just past the bracket that closes the one at `i`, or `hi`.
         private def self.close_of(bytes : Bytes, i : Int32, hi : Int32) : Int32
+          closed_at(bytes, i, hi) || hi
+        end
+
+        # The same, or nil when it is not closed before `hi`. What stands in square brackets is
+        # skipped whole, for the `)` in `/[^)]/`.
+        private def self.closed_at(bytes : Bytes, i : Int32, hi : Int32) : Int32?
+          open = bytes[i]
+          close = open == '('.ord ? ')'.ord : ']'.ord
           depth = 0
-          (i...hi).each do |k|
-            case bytes[k]
-            when '('.ord, '['.ord then depth += 1
-            when ')'.ord, ']'.ord then return k + 1 if (depth -= 1) == 0
+          while i < hi
+            case bytes[i]
+            when '\\'.ord then i += 1
+            when open     then depth += 1
+            when close    then return i + 1 if (depth -= 1) == 0
+            when '['.ord
+              i = close_of(bytes, i, hi)
+              next
             end
+            i += 1
           end
-          hi
+          nil
         end
 
         # Does the operator at `k` write or test what stands before it? `=>` does neither, nor do
@@ -279,46 +314,169 @@ module Gori
           end
         end
 
-        # A source in front of the sink. Next to it (`$(location.hash).html(x)`) it counts. Behind a
-        # `,`, a condition or a `?` it is another expression, whose value goes on only through a
-        # name: `e=location.hash.slice(1),el.innerHTML=e`.
-        private def self.hands_on?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32, e : Int32, from : Int32, hi : Int32) : Bool
-          tested = calls.any? { |call| call.kind.condition? && call.holds?(b) }
-          return true unless tested || separated?(bytes, e, from)
-          name = assigned_name(bytes, calls, lo, b)
-          !name.nil? && word_in?(bytes, name, e, hi)
+        # A source in front of the sink. Joined to it (`$(location.hash).html(x)`,
+        # `fetch(location.hash.slice(1)).then(t=>el.innerHTML=t)`) it counts. In a condition, or
+        # behind a `,` or a `?`, it is another expression, whose value goes on only through a name:
+        # `e=location.hash.slice(1),el.innerHTML=e`.
+        private def self.hands_on?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32,
+                                   b : Int32, e : Int32, from : Int32, hi : Int32) : Bool
+          return carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
+          if request = calls.find { |call| call.kind.request? && call.holds?(b) }
+            # The page's own URL brings back the page (a PJAX refresh).
+            return false if WHOLE_URL.includes?(label) && !part_taken?(bytes, e, from)
+            return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
+          end
+          joined?(bytes, e, from) || carried?(bytes, lo, b, e, hi)
         end
 
-        private def self.separated?(bytes : Bytes, e : Int32, from : Int32) : Bool
-          depth = 0
-          (e...from).each do |i|
+        # Does the expression with a source that ends at `e` go on into the sink at `from`: as the
+        # sink's own receiver, or around it, as the callback of a chain? A link further along the
+        # chain has nothing of it (`$(a).attr("href", location.href).find(b).html(x)`).
+        private def self.joined?(bytes : Bytes, e : Int32, from : Int32) : Bool
+          apart = false
+          left = nil # just past the last bracket that held the source
+          i = e
+          while i < from
             case bytes[i]
-            when '('.ord, '['.ord then depth += 1
-            when ')'.ord, ']'.ord then depth -= 1 if depth > 0
-            when ','.ord          then return true if depth == 0
-            when '&'.ord, '|'.ord then return true if depth == 0 && bytes[i + 1] == bytes[i]
-            when '?'.ord          then return true if depth == 0 && bytes[i + 1] != '.'.ord
+            when '\\'.ord then i += 1
+            when '('.ord, '['.ord
+              stop = closed_at(bytes, i, from) || return !apart
+              left = stop if bytes[i] == '['.ord && left && skip_space(bytes, left, from) == i
+              i = stop
+              next
+            when ')'.ord, ']'.ord
+              apart = false
+              left = i + 1
+            else apart ||= separates?(bytes, i)
+            end
+            i += 1
+          end
+          !apart && (left.nil? || skip_space(bytes, left, from) == from)
+        end
+
+        # `,`, `&&`, `||` and the `?` of a ternary: what follows is another expression.
+        private def self.separates?(bytes : Bytes, i : Int32) : Bool
+          case bytes[i]
+          when ','.ord          then true
+          when '&'.ord, '|'.ord then bytes[i + 1] == bytes[i]
+          when '?'.ord          then bytes[i + 1] != '.'.ord
+          else                       false
+          end
+        end
+
+        # Names tried for one source, which bounds what a run of `a=a=a=…` costs.
+        MAX_NAMES = 8
+
+        # Is the source at [b, e) given to a name that the rest of the statement, up to `hi`, reads?
+        # Tries each name an `=` in front of it assigns, the variable of a `for(n of …)`, and the
+        # array of an `o.push(…)`. All of them, since the first `=` may be one in a regex literal
+        # (`e=/[?&]q=([^&]*)/.exec(location.search)`).
+        private def self.carried?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          names = 0
+          each_around(bytes, lo, b) do |i|
+            if bytes[i] == '('.ord
+              return true if call_carries?(bytes, lo, i, b, e, hi)
+            elsif at = operator_start(bytes, lo, i)
+              return true if assigns?(bytes, lo, at, e, hi)
+              return false if (names += 1) == MAX_NAMES
             end
           end
           false
         end
 
-        # The name the expression around the source at `b` is assigned to, or nil.
-        private def self.assigned_name(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bytes?
-          i = b - 1
-          while i > lo
-            case bytes[i]
-            when ','.ord
-              return nil if calls.none? { |call| call.open < i && call.holds?(b) }
-            when '='.ord
-              return nil if bytes[i + 1].in?('='.ord, '>'.ord) || bytes[i - 1].in?('='.ord, '!'.ord, '<'.ord, '>'.ord)
-              stop = skip_space_back(bytes, i, lo)
-              start = word_start(bytes, stop, lo)
-              return start < stop ? bytes[start, stop - start] : nil
+        # Walks back from the source at `b` and yields each `(` that is open around it and each `=` in
+        # front of it, but not one left of a `,`, which is another expression.
+        private def self.each_around(bytes : Bytes, lo : Int32, b : Int32, & : Int32 ->) : Nil
+          closers = [] of UInt8 # of the brackets closed on the way, not yet opened
+          other = false         # left of a `,`, until the bracket around both
+          i = b
+          while (i -= 1) >= lo
+            c = bytes[i]
+            if i > lo && bytes[i - 1] == '\\'.ord
+              i -= 1 # escaped, in a regex literal
+            elsif c.in?(')'.ord, ']'.ord)
+              closers << c
+            elsif c.in?('('.ord, '['.ord)
+              next unless opens(closers, c)
+              yield i if c == '('.ord
+              other = false
+            elsif closers.empty?
+              other = true if c == ','.ord
+              yield i if c == '='.ord && !other
             end
+          end
+        end
+
+        # Takes the closer that the bracket `c` opens off `closers`. True when there is none: `c` is
+        # open around the source. A `(` under a `]` is text in a regex class.
+        private def self.opens(closers : Array(UInt8), c : UInt8) : Bool
+          return true if closers.empty?
+          if c == '['.ord
+            closers.rindex(']'.ord.to_u8).try { |at| closers.truncate(0, at) }
+          elsif closers.last == ')'.ord
+            closers.pop
+          end
+          false
+        end
+
+        # Where the assignment operator that ends with the `=` at `i` starts (`||=`, `+=`), or nil for
+        # `==`, `<=` and `=>`.
+        private def self.operator_start(bytes : Bytes, lo : Int32, i : Int32) : Int32?
+          return nil if bytes[i + 1].in?('='.ord, '>'.ord)
+          return nil if i > lo && bytes[i - 1].in?('='.ord, '!'.ord, '<'.ord, '>'.ord)
+          while i > lo && COMPOUND.includes?(bytes[i - 1])
             i -= 1
           end
-          nil
+          i
+        end
+
+        COMPOUND = "+-*/%&|^?".to_slice
+
+        # Does [e, hi) read what the `=` at `at` assigns: `x=`, `o.x=`, `o["x"]=`, `[,x]=`?
+        private def self.assigns?(bytes : Bytes, lo : Int32, at : Int32, e : Int32, hi : Int32) : Bool
+          stop = skip_space_back(bytes, at, lo)
+          if stop > lo && bytes[stop - 1] == ']'.ord
+            open = stop - 1
+            while open > lo && bytes[open] != '['.ord
+              open -= 1
+            end
+            holder = word_start(bytes, open, lo)
+            return any_word_in?(bytes, open, stop, e, hi) if holder == open
+            stop = open
+          end
+          start = word_start(bytes, stop, lo)
+          start < stop && word_in?(bytes, bytes[start, stop - start], e, hi)
+        end
+
+        # Does the call whose `(` is at `open`, around the source at `b`, hand it to a name of its own?
+        private def self.call_carries?(bytes : Bytes, lo : Int32, open : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          stop = skip_space_back(bytes, open, lo)
+          start = word_start(bytes, stop, lo)
+          case bytes[start, stop - start]
+          when FOR then any_word_in?(bytes, open, b, e, hi)
+          when PUSH, UNSHIFT
+            holder = skip_space_back(bytes, start - 1, lo)
+            from = word_start(bytes, holder, lo)
+            from < holder && word_in?(bytes, bytes[from, holder - from], e, hi)
+          else false
+          end
+        end
+
+        FOR     = "for".to_slice
+        PUSH    = "push".to_slice
+        UNSHIFT = "unshift".to_slice
+
+        # Is any word of [from, to) one of [lo, hi) too?
+        private def self.any_word_in?(bytes : Bytes, from : Int32, to : Int32, lo : Int32, hi : Int32) : Bool
+          tried = 0
+          i = from
+          while i < to && tried < MAX_NAMES
+            stop = word_end(bytes, i, to)
+            return true if stop > i && word_in?(bytes, bytes[i, stop - i], lo, hi)
+            tried += 1 if stop > i
+            i = stop + 1
+          end
+          false
         end
 
         # Is `name` a whole word somewhere in [lo, hi)?
@@ -338,24 +496,42 @@ module Gori
 
         # Where the value a sink takes at `to` ends: the `)` of its call, or the `,` after it.
         private def self.value_end(bytes : Bytes, to : Int32, hi : Int32, every_argument : Bool) : Int32
-          depth = 0
-          (to...hi).each do |i|
+          i = to
+          while i < hi
             case bytes[i]
-            when '('.ord, '['.ord then depth += 1
-            when ')'.ord, ']'.ord
-              return i if depth == 0
-              depth -= 1
-            when ','.ord then return i if depth == 0 && !every_argument
+            when '\\'.ord then i += 1
+            when '('.ord, '['.ord
+              i = close_of(bytes, i, hi)
+              next
+            when ')'.ord, ']'.ord then return i
+            when ','.ord          then return i unless every_argument
             end
+            i += 1
           end
           hi
         end
 
-        # A timer given a function runs that, not a string.
-        private def self.function?(bytes : Bytes, to : Int32, hi : Int32) : Bool
+        # The arguments of an arrow function called on the spot around the sink, whose value ends at
+        # `hi`: `(e=>el.innerHTML=e)(location.hash)`, `(e=>eval(e))(location.hash)`.
+        private def self.handed_in(bytes : Bytes, lo : Int32, from : Int32, hi : Int32, stop : Int32) : {Int32, Int32}?
+          return nil unless hi < stop && bytes[hi] == ')'.ord && arrow_at(bytes, lo, from)
+          k = skip_space(bytes, hi + 1, stop)
+          k = skip_space(bytes, k + 1, stop) if k < stop && bytes[k] == ')'.ord # the sink's own
+          return nil unless k < stop && bytes[k] == '('.ord
+          {k + 1, {close_of(bytes, k, stop) - 1, k + 1}.max}
+        end
+
+        private def self.arrow_at(bytes : Bytes, lo : Int32, hi : Int32) : Int32?
+          (lo...hi - 1).find { |k| bytes[k] == '='.ord && bytes[k + 1] == '>'.ord }
+        end
+
+        # A timer given a function runs that, not a string. An arrow behind a source is only a part of
+        # the string (`"go("+location.hash.split("&").map(e=>+e)+")"`).
+        private def self.function?(bytes : Bytes, sources : SourceIndex, to : Int32, hi : Int32) : Bool
           i = skip_space(bytes, to, hi)
-          return true if bytes[i, {FUNCTION.size, hi - i}.min] == FUNCTION
-          (i...hi - 1).any? { |k| bytes[k] == '='.ord && bytes[k + 1] == '>'.ord }
+          return true if bytes[i, word_end(bytes, i, hi) - i] == FUNCTION
+          arrow = arrow_at(bytes, i, hi) || return false
+          sources.none? { |(spans, _)| span_within?(spans, to, arrow) }
         end
 
         FUNCTION = "function".to_slice

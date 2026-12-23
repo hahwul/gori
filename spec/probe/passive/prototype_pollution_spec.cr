@@ -241,6 +241,17 @@ describe Gori::Probe::Passive::PrototypePollution do
         split = analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
           target: "/api?constructor=1&role=prototype", content_type: nil)
         codes_of(split).should_not contain("prototype_pollution_param")
+
+        # Inside another parameter, encoded, dotted, or as JSON.
+        {
+          "/api?user[constructor][prototype][isAdmin]=1",
+          "/api?user%5Bconstructor%5D%5Bprototype%5D%5BisAdmin%5D=1",
+          "/api?constructor%2Eprototype%2Ex=1",
+          "/api?filter=%7B%22constructor%22%3A%7B%22prototype%22%3A%7B%22x%22%3A1%7D%7D%7D",
+        }.each do |target|
+          found = analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+          codes_of(found).should contain("prototype_pollution_param"), target
+        end
       end
     end
 
