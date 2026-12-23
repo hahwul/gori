@@ -373,4 +373,20 @@ describe Gori::Url do
     uri.port.should eq(8443)
     uri.path.should eq("/*")
   end
+
+  describe ".plain_host?" do
+    it "accepts host names and addresses" do
+      ["a.test", "x_y-1.test", "bücher.test", "10.0.0.5", "::1", "[::1]", "fe80::1%en0", "[fe80::1%en0]"].each do |host|
+        Gori::Url.plain_host?(host).should be_true, host
+      end
+    end
+
+    # The shapes `URI#host` hands over for `http://a%2Fb/` and its siblings.
+    it "refuses a decoded host that is more than a host" do
+      ["", "a/b.test", "a?b", "a#b", "a@b.test", "a\\b", "a b", "a\tb", "a\u0000b", "a:80.test", "[a:80.test]", "[a",
+       "%24ENV.X", "::1/x", "::1%25a/b"].each do |host|
+        Gori::Url.plain_host?(host).should be_false, host.inspect
+      end
+    end
+  end
 end

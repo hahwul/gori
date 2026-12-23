@@ -178,10 +178,22 @@ module Gori::Repeater
       nport = uri.port || default_port(nscheme)
       return Refusal.new(status, loc, "the Location's port #{nport} is out of range") unless 1 <= nport <= 65535
       lhost = unbracket(h)
+      if why = host_refusal(status, loc, nscheme, lhost, nport, request_target_of(uri))
+        return why
+      end
       same_origin = same_dial?(nscheme, lhost, nport, scheme, host, port, a_host)
       # `Host` is rewritten only when the authority the request addressed actually moves.
       authority = same_host?(lhost, a_host) && nport == a_port ? nil : FlowRequest.authority(nscheme, lhost, nport)
       Dest.new(nscheme, same_origin ? host : lhost, nport, request_target_of(uri), authority, same_origin)
+    end
+
+    # The host as `URI#host` percent-decoded it: `%24ENV.X` in the `Location` is a `$ENV.X` only
+    # here, where the hop's TARGET, `Host` line and URL are written from it. The whole
+    # destination is the response's, so it is checked whatever the base was.
+    private def self.host_refusal(status : Int32, loc : String, scheme : String, host : String, port : Int32,
+                                  target : String) : Refusal?
+      return Refusal.new(status, loc, "the Location's host is not a plain host name or address") unless Url.plain_host?(host)
+      token_refusal(status, loc, "#{FlowRequest.authority(scheme, host, port)}#{target}")
     end
 
     # Same origin is the dial origin OR the host the request addressed on the DIAL port, as the
@@ -191,14 +203,11 @@ module Gori::Repeater
       nscheme == scheme && nport == port && (same_host?(nhost, host) || same_host?(nhost, a_host))
     end
 
-    # The spliced target goes into a request line gori writes, and the authority into a `Host`
-    # line: the same rule as every other remote-chosen request-line token (#397).
+    # The spliced target goes into a request line gori writes: the same rule as every other
+    # remote-chosen request-line token (#397). The host has its own, `host_refusal`.
     private def self.splice_refusal(status : Int32, loc : String, dest : Dest) : Refusal?
       unless Proxy::Codec::Http1.request_token_safe?(dest.target)
         return Refusal.new(status, loc, "the Location resolves to a target with whitespace or control bytes")
-      end
-      if (a = dest.authority) && !Proxy::Codec::Http1.request_token_safe?(a)
-        return Refusal.new(status, loc, "the Location's host has whitespace or control bytes")
       end
       nil
     end
