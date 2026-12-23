@@ -41,7 +41,7 @@ end
 private HISTORY_GATED = %w[
   repeater_selected fuzz_selected mine_selected probe_active_selected history_discover
   comparer_add_selected authorize_seed_selected scope_add_host issue_create link_attach
-  copy_as_open copy_selection tell_agent tell_agent_entry
+  copy_as_open copy_selection tell_agent tell_agent_entry steps_selected
 ]
 
 # Methods that read `history_target_flow_ids` but are not verbs of their own: the resolver
@@ -95,6 +95,7 @@ describe "the hidden-marks gate wiring" do
      "fuzz_selected"         => "batch_within_cap",
      "mine_selected"         => "batch_within_cap",
      "probe_active_selected" => "batch_within_cap",
+     "steps_selected"        => "batch_within_cap",
      "comparer_add_selected" => "if ids.size > 2"}.each do |name, refusal|
       body = methods[name]
       gate = body.index("history_hidden_marks_gate?").not_nil!

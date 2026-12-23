@@ -436,7 +436,7 @@ module Gori::Tui
       @host.confirm("DELETE SCENARIO", "Delete scenario “#{view.scenario.name}”?#{lost}", confirm_label: "delete", danger: true) do
         ok = store.delete_steps_scenario(view.scenario.id)
         reload
-        @host.status(ok ? "deleted scenario “#{view.scenario.name}”" : "NOT deleted (project busy)")
+        @host.status(ok ? "scenario deleted: #{view.scenario.name}" : "scenario NOT deleted (project busy)")
         @host.resolve_subtab_focus
       end
     end
@@ -464,7 +464,7 @@ module Gori::Tui
         @host.confirm("DELETE VARIANT", "Delete variant “#{variant.label}”?", confirm_label: "delete", danger: true) do
           ok = store.delete_steps_variant(variant.id)
           reload
-          @host.status(ok ? "deleted variant “#{variant.label}”" : "NOT deleted (project busy)")
+          @host.status(ok ? "variant deleted: #{variant.label}" : "variant NOT deleted (project busy)")
         end
       elsif step = view.selected_step
         used = view.changing(step)
@@ -474,7 +474,7 @@ module Gori::Tui
           wrote = store.remove_steps_item(step.id)
           reload
           # Gone already is what was asked for.
-          @host.status(wrote.ok? || wrote.gone? ? "removed step “#{step.label}”" : "NOT removed (project busy)")
+          @host.status(wrote.ok? || wrote.gone? ? "step removed: #{step.label}" : "step NOT removed (project busy)")
         end
       end
     end
