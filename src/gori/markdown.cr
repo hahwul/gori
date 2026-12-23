@@ -38,8 +38,11 @@ module Gori
       "#{mark}#{pad}#{s}#{pad}#{mark}"
     end
 
-    # `s` as a code block of its own, ending in a newline.
+    # `s` as a code block of its own, ending in a newline. Without its control characters, which a
+    # report drops from notes (`Issues::Export.scrub_controls`): one of them between two runs of
+    # backticks would leave a run longer than the fence.
     def self.block(s : String) : String
+      s = s.scrub.delete { |c| c.control? && c != '\n' && c != '\t' }
       mark = fence(s)
       "#{mark}\n#{s}#{"\n" unless s.ends_with?('\n')}#{mark}\n"
     end

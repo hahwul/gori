@@ -126,6 +126,8 @@ describe Gori::Issues::Export do
         store.freeze_evidence(issue, Gori::Evidence.from_flow(store.get_flow(flow).not_nil!))
         issues = store.issues
         md = Gori::Issues::Export.markdown(issues, store, "proj")
+        named = Gori::Issues::Export.markdown(issues, store, "Acme ![x](http://evil.test/i.png)")
+        named.should start_with("# Issues — Acme !\\[x](") # an imported archive names its own project
         md.should contain("## [low] Server: \\<img src=//e.test>\n")
         md.should contain("- **Host:** `<b>.test`\n")
         md.should contain("- **hist** `http://h.test#{target}` — GET h.test/a?q=!\\[x](http://e.test/i.png)")

@@ -30,7 +30,7 @@ module Gori
                         matcher : Redact::Matcher? = nil,
                         flow_loader : Proc(Int64, Store::FlowDetail?)? = nil, *, include_sensitive : Bool = false) : String
         String.build do |io|
-          io << "# Issues — " << project_name << "\n\n"
+          io << "# Issues — " << Markdown.escape(project_name) << "\n\n"
           io << "_" << issues.size << " issues · exported " << Time.local.to_s("%Y-%m-%d %H:%M") << "_\n"
           first_copy = nil
           issues.each do |f|

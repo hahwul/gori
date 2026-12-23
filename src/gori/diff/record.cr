@@ -70,6 +70,11 @@ module Gori::Diff
         @b_path = Issues::Export.one_line(b_path)
       end
 
+      # For the body, which is Markdown. The title stays plain: a report escapes it.
+      def in_markdown : Context
+        Context.new(Markdown.escape(@a_label), Markdown.escape(@b_label), @home, @linked, @a_path, @b_path)
+      end
+
       def paths? : Bool
         !@a_path.empty? || !@b_path.empty?
       end
@@ -197,7 +202,7 @@ module Gori::Diff
       # tabs are structure. Same chokepoint argument as `title` — a captured content type
       # reaches the two side lines through `Render.facts_line`, and a captured target reaches
       # the evidence block.
-      Issues::Export.scrub_controls(build_body(row, ctx))
+      Issues::Export.scrub_controls(build_body(row, ctx.in_markdown))
     end
 
     private def self.build_body(row : Row, ctx : Context) : String
@@ -209,8 +214,8 @@ module Gori::Diff
         field(io, "Endpoint", Markdown.exact(endpoint(row.key)))
         field(io, "Verdict", Render.heading(row.verdict))
         io << '\n'
-        field(io, "Baseline", Markdown.escape(side_line(ctx.a_label, row.a)))
-        field(io, "Newer", Markdown.escape(side_line(ctx.b_label, row.b)))
+        field(io, "Baseline", side_line(ctx.a_label, row.a))
+        field(io, "Newer", side_line(ctx.b_label, row.b))
         unless row.changes.empty?
           io << '\n'
           row.changes.each_with_index { |c, i| field(io, i.zero? ? "Changes" : "", Markdown.escape(c.to_s)) }
@@ -280,7 +285,7 @@ module Gori::Diff
 
     private def self.side_line(label : String, f : Facts?) : String
       return "#{label} · no request captured" unless f
-      "#{label} · #{Render.facts_line(f)} · flow ##{f.sample_flow_id}"
+      "#{label} · #{Markdown.escape(Render.facts_line(f))} · flow ##{f.sample_flow_id}"
     end
 
     private def self.evidence_lines(row : Row, ctx : Context) : Array(String)

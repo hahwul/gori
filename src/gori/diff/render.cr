@@ -123,13 +123,13 @@ module Gori::Diff
     # `text`, laid out for a document rather than a terminal.
     def self.markdown(r : Report, *, verdicts : Array(Verdict) = LISTED, issues : Bool = true) : String
       String.build do |io|
-        io << "## Retest diff — " << r.a.label << " → " << r.b.label << "\n\n"
+        io << "## Retest diff — " << Markdown.escape(r.a.label) << " → " << Markdown.escape(r.b.label) << "\n\n"
         markdown_coverage(io, r)
         io << '\n' << "**" << summary_line(r) << "**\n\n"
         # ONE blockquote, its lines separated by a bare `>` — several `>` blocks in a row
         # would render as several quotes, and the caveats are one statement about how to
         # read the counts above them.
-        io << "> " << r.caveats.join("\n>\n> ") << '\n' unless r.caveats.empty?
+        io << "> " << r.caveats.join("\n>\n> ") { |c| Markdown.escape(c) } << '\n' unless r.caveats.empty?
         ORDER.each do |verdict|
           next unless verdicts.includes?(verdict)
           rows = r.rows_of(verdict)

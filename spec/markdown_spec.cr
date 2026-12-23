@@ -56,5 +56,7 @@ describe Gori::Markdown do
   it "fences a block so nothing in it closes the fence" do
     Gori::Markdown.block("a").should eq("```\na\n```\n")
     Gori::Markdown.block("x\n```\n![i](http://evil.test/i.png)\n").should eq("````\nx\n```\n![i](http://evil.test/i.png)\n````\n")
+    # A report drops control characters from notes, which would join these three.
+    Gori::Markdown.block("``\u0001`\r\n\t![i](x)").should eq("````\n```\n\t![i](x)\n````\n")
   end
 end
