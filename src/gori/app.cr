@@ -306,7 +306,7 @@ module Gori
     # The returned cause is nil when `--for` / `--max` ended the run on purpose.
     def run_capture(project : Project, format : Symbol, max : Int32?, every : Time::Span?,
                     ready_file : String? = nil, parent : HostWatch::Parent? = nil,
-                    stdin_close_exits : Bool = false) : CaptureEnd
+                    stdin_close_exits : Bool = false, dom_hooks : Bool = false) : CaptureEnd
       setup_logging
       App.quiet_broken_stdio
       session =
@@ -334,6 +334,7 @@ module Gori
         session.close
         exit 1
       end
+      enable_dom_hooks(session) if dom_hooks
       # Before the ready file exists: a host that sends TERM the moment it appears must reach
       # the orderly stop, not the default action. A signal that lands this early is held in
       # `@shutdown` and `serve_capture` stops at once.
@@ -345,6 +346,15 @@ module Gori
       end
       serve_capture(session, format, max, every, ready_file, parent: parent,
         stdin: stdin_close_exits ? STDIN : nil)
+    end
+
+    # `--dom-hooks`: refused rather than ignored when no scope says whose pages to change.
+    private def enable_dom_hooks(session : Session) : Nil
+      return if session.dom.enable
+      STDERR.puts "gori: --dom-hooks needs a scope include rule, so gori knows whose pages to change" rescue nil
+      STDERR.puts "  add one with `gori run project scope add`." rescue nil
+      session.close
+      exit 1
     end
 
     # The capture once its listener is up: the ready file, the printer, the reload loop, the
@@ -765,6 +775,7 @@ module Gori
       Settings.outbound_tls_warnings.each { |w| STDERR.puts "  ⚠ #{w}" }
       # See the sibling emission in `open_and_run`.
       Settings.upstream_proxy_warnings.each { |w| STDERR.puts "  ⚠ #{w}" }
+      STDERR.puts "  DOM hooks on: pages in scope get gori's script" if session.dom.active?
       # A timed or counted run ends by itself, so "press Ctrl-C to stop" alone read as if it
       # would not (#1507). `--for` only takes whole s/m/h, which `span_label` prints exactly.
       stops = [every.try { |e| "after #{SessionSlot::RefreshBefore.span_label(e)}" },

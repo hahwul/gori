@@ -772,6 +772,45 @@ module Gori
         end.rstrip
       end
 
+      # --- DOM events ---------------------------------------------------------
+
+      # "#12  innerHTML  hash:name  Hi <b>gx7q</b>  app.js:4:58  https://app.test/profile  ×3"
+      def self.dom_event_text(e : Store::DomEvent) : String
+        from, width, value = e.kind.sink? ? {e.source.presence || "—", 18, e.value} : {e.origin.presence || "no message yet", 32, e.message}
+        String.build do |io|
+          io << pad_cell("##{e.id}", 7) << pad_cell(term_line(e.name), 20) << pad_cell(term_line(from), width)
+          io << pad_cell(dom_clip(value, 40), 42) << pad_cell(term_line(e.place.presence || "—"), 22) << term_line(e.page) << "  ×" << e.hits
+        end
+      end
+
+      def self.dom_event_detail_text(e : Store::DomEvent, page_flow : Int64?, script_flow : Int64?) : String
+        String.build do |io|
+          io << "##{e.id} " << term_line(e.name) << "  ×" << e.hits << "  last seen " << LocalTime.format(e.last_at, "%Y-%m-%d %H:%M:%S") << '\n'
+          if e.kind.sink?
+            io << "\nfrom      " << term_line(e.source.presence || "nothing the page received")
+          else
+            io << "\nmessage   " << term_line(e.origin.presence || "none yet")
+          end
+          io << "\npage      " << term_line(e.page_url) << dom_flow(page_flow)
+          io << "\nscript    " << term_line(e.location.presence || "not named") << dom_flow(script_flow)
+          e.frames.each_with_index do |f, i|
+            io << (i == 0 ? "\nstack     " : "\n          ") << term_line(f.function.presence || "(anonymous)") << "  " << term_line("#{f.url}:#{f.line}:#{f.column}")
+          end
+          shown = e.value.size < e.value_size ? " (#{e.value.size} of #{e.value_size} characters, around the match)" : ""
+          io << "\n\n" << (e.kind.sink? ? "value#{shown}" : "handler") << '\n' << term_safe_multiline(e.value)
+          io << "\n\nlast message\n" << term_safe_multiline(e.message) unless e.message.empty?
+        end
+      end
+
+      private def self.dom_clip(text : String, cells : Int32) : String
+        line = term_line(text[0, cells * 2])
+        line.size > cells ? "#{line[0, cells - 1]}…" : line
+      end
+
+      private def self.dom_flow(id : Int64?) : String
+        id ? "  flow ##{id} (gori run show #{id})" : ""
+      end
+
       # --- scan rule catalog --------------------------------------------------
 
       # "[on ] passive  secret_in_url    Secret in URL          infoleak"

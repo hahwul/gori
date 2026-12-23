@@ -23,6 +23,7 @@ module Gori
         ready_file : String? = nil
         parent_pid : Int64? = nil
         stdin_close_exits = false
+        dom_hooks = false
 
         parse_no_positionals(args, "gori run capture",
           "pass the project as --project NAME and the bind address as --listen/--port") do |p|
@@ -42,6 +43,7 @@ module Gori
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--ca-dir=DIR", "Directory for the root CA (default #{Paths.default_ca_dir}), as `gori --ca-dir` and `gori ca` take it") { |v| ca_dir = v }
           format_flag(p, [:text, :json, :jsonl], "Output: text (default) | jsonl (one object per flow, streamed) | json (one array, closed when the capture stops)") { |f| format = f }
+          p.on("--dom-hooks", "Add gori's script to the pages in scope and record what they write to dangerous sinks (read them with `gori run dom`). Needs a scope include rule; the response recorded in History stays the origin's") { dom_hooks = true }
           p.on("--for=DURATION", "Stop after DURATION (e.g. 30s, 5m, 1h)") { |v| every = parse_duration(v) }
           p.on("--max=N", "Stop after N completed flows") { |v| max = parse_count(v, "--max") }
           p.on("--ready-file=PATH", "Once listening, write {host, port, listening, ca, pid, db, applied_generation} as JSON to PATH (atomically, again when a scope reload applies a new generation); removed on exit") do |v|
@@ -66,7 +68,7 @@ module Gori
           abort "gori run capture: --ready-file directory does not exist: #{File.dirname(path)}"
         end
         ended = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file,
-          parent: parent, stdin_close_exits: stdin_close_exits)
+          parent: parent, stdin_close_exits: stdin_close_exits, dom_hooks: dom_hooks)
         exit_capture(ended)
       ensure
         parent.try(&.close)
