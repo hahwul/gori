@@ -67,8 +67,10 @@ module Gori::Tui
     # Hard cap on rows held in memory. The initial load is PAGE; live capture
     # then appends, but never past MAX_ROWS — the oldest are dropped from the
     # window (in TRIM_SLACK batches so the id index is rebuilt amortized, not per
-    # flow). This keeps a long high-traffic session's footprint bounded; the
-    # authoritative history still lives in SQLite (reload/QL re-query it).
+    # flow). A cursor on the live tail keeps one PAGE (`window_max`): the rest is for
+    # one parked on a flow that new captures push down. This keeps a long high-traffic
+    # session's footprint bounded; the authoritative history still lives in SQLite
+    # (reload/QL re-query it).
     MAX_ROWS = 5000
     # Width the Colormarker `strip` column costs the fixed left block when armed: one colour
     # cell plus a one-column gap. See render_list_body.
@@ -211,6 +213,7 @@ module Gori::Tui
       @inc_capped = false
       @inc_updated = Set(Int64).new
       @inc_full = false
+      @flow_changes = nil.as(Store::FlowChanges?) # as of the last `unannounced_change?`
       @last_filter_flush = nil.as(Time::Instant?) # debounce clock for flush_filter (nil ⇒ first flush is immediate)
       @query = ""
       @qcx = 0
@@ -1271,6 +1274,20 @@ module Gori::Tui
       @host_suggest_dirty = true
     end
 
+    # Whether the store moved in a way the flow events did not describe since this was last
+    # asked. The Runner's poll sees every commit, this process's own included, and an idle
+    # capture commits a heartbeat every 3 s: re-asking the whole question for those walked the
+    # table each time (140 ms for `header:` at 200k flows) to draw the same rows.
+    #
+    # A failed search counts as unanswered, so the poll still retries it.
+    def unannounced_change?(store : Store) : Bool
+      seen, @flow_changes = @flow_changes, store.flow_changes
+      now = @flow_changes
+      return true if now.nil? || seen.nil? || @search_error
+      return true unless now.peer == seen.peer && now.silent == seen.silent
+      now.indexed != seen.indexed && (@inc_prepared || @inc_base).try(&.[0].filter.uses_fts?) != false
+    end
+
     # More moved flows than this in one flush and the whole question is cheaper to re-ask.
     INC_MAX_UPDATES = 500
 
@@ -1301,6 +1318,7 @@ module Gori::Tui
       @inc_prepared = {request, newest, identity}
       if fresh.empty? && moved_ids.empty?
         @inc_base, @inc_prepared = @inc_prepared, nil
+        @no_flows = false if newest > 0 # the project's first flow may be one this filter hides
         return true
       end
       by_id = {} of Int64 => Store::FlowRow
@@ -1377,7 +1395,7 @@ module Gori::Tui
       case event.kind
       when :inserted
         return if index_of(event.id)
-        if row = store.flow_row(event.id)
+        if row = event_row(event.id, store)
           # Inserts arrive increasing-id (FIFO). Prepend for newest-first (id DESC),
           # append for oldest-first (id ASC) so binary search stays valid.
           if newest_first?
@@ -1406,13 +1424,24 @@ module Gori::Tui
             @selected = @rows.size - 1 if @follow && !cursor_held?
             # Not following (or held under a card): selection/scroll stay put (new row is past the end).
           end
-          trim_window if @rows.size > @max_rows + @trim_slack
+          trim_window if @rows.size > window_max + @trim_slack
         end
       when :updated
-        if (idx = index_of(event.id)) && (row = store.flow_row(event.id))
+        if (idx = index_of(event.id)) && (row = event_row(event.id, store))
           @rows[idx] = row
         end
       end
+    end
+
+    # The row an event names. The event is already off the channel, and the poll asks again
+    # only for what no event described (`unannounced_change?`), so a read that fails here has
+    # to mark the list itself or the flow stays missing from it.
+    private def event_row(id : Int64, store : Store) : Store::FlowRow?
+      store.flow_row(id)
+    rescue ex
+      ::Log.warn { "history row read failed (reloading): #{ex.message}" }
+      stale_filter
+      nil
     end
 
     def move(delta : Int32) : Nil
@@ -4893,7 +4922,11 @@ module Gori::Tui
       best_idx
     end
 
-    # Drop the oldest rows so the window stays at MAX_ROWS. Newest-first: oldest
+    private def window_max : Int32
+      @follow && !cursor_held? ? {PAGE, @max_rows}.min : @max_rows
+    end
+
+    # Drop the oldest rows so the window stays at `window_max`. Newest-first: oldest
     # are at the END (pop). Oldest-first: oldest are at the START (shift).
     #
     # A cursor held under a card (`cursor_hold`) is never trimmed away: the card's verb will
@@ -4908,7 +4941,7 @@ module Gori::Tui
     # preview that changes after thousands of arrivals is the lesser surprise. A card is never
     # released that way, because its verb would then run on a flow nobody chose.
     private def trim_window : Nil
-      drop = @rows.size - @max_rows
+      drop = @rows.size - window_max
       released = false
       if @follow && cursor_held?
         keep = newest_first? ? @rows.size - 1 - @selected : @selected

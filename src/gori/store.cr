@@ -175,11 +175,15 @@ module Gori
     # UPDATE/DELETE was indistinguishable from a successful one — a busy/locked mutation
     # reported success. This variant carries an unambiguous commit/rollback signal so a
     # caller (e.g. an MCP mutation tool) can surface PROJECT_BUSY on a dropped write.
+    #
+    # `flows?` marks a task that changes captured flows: it publishes no FlowEvent, so it has to
+    # move `Store#flow_changes` instead.
     struct ExecTaskChecked < WriteOp
       getter run : DB::Connection -> Nil
       getter reply : Channel(Bool)
+      getter? flows : Bool
 
-      def initialize(@run, @reply)
+      def initialize(@run, @reply, @flows = false)
       end
     end
 
@@ -312,7 +316,7 @@ module Gori
     # for the fiber's whole lifetime with `using_connection`, because a write that fails can
     # leave a SQLite connection unusable and the loop has to be able to throw it away (#752 —
     # see `writer_conn`). Nil before the loop takes its first one and after it gives the last
-    # one back; the writer fiber is the only reader or writer of this field.
+    # one back; only the writer fiber sets it, and only `flow_changes` reads it from outside.
     @writer_conn : DB::Connection?
 
     # crystal-sqlite3 form-decodes the URI path into the filename. Encode the whole
@@ -858,6 +862,11 @@ module Gori
       # Set when a write on the writer's connection failed, so the NEXT use of that connection
       # takes a fresh one instead (see `writer_conn`). Writer-fiber-only, like @fts_backlog_hint.
       @writer_conn_suspect = false
+      # What `flow_changes` reports besides the writer connection's own counter. Written by the
+      # writer fiber only, each right after the commit it describes.
+      @writer_conn_epoch = 0
+      @silent_flow_changes = 0_i64
+      @flows_indexed = 0_i64
       # A read-only store starts no writer fiber, so it does not contend for SQLite's one
       # writer slot. Closing @writes here, before anything can send, is what makes the rest
       # of the class need no read-only branches: every write API already treats a closed
@@ -1417,6 +1426,7 @@ module Gori
         fresh.exec("PRAGMA wal_autocheckpoint=#{WAL_AUTOCHECKPOINT_PAGES}") rescue nil
         fresh.exec("PRAGMA journal_size_limit=#{WAL_SIZE_LIMIT}") rescue nil
         fresh.exec("PRAGMA cache_size=#{WRITER_CACHE_KIB}") rescue nil
+        @writer_conn_epoch += 1
         @writer_conn = fresh
       end
     end
@@ -1672,10 +1682,14 @@ module Gori
                   deferred << -> { task_reply.send(rowid) }
                 when ExecTaskChecked
                   checked_reply = op.reply
+                  silent = op.flows?
                   op.run.call(c)
                   # Deferred until the batch commits (below), so `true` truthfully means
                   # persisted; a rollback routes through fail_reply → `false`.
-                  deferred << -> { checked_reply.send(true) }
+                  deferred << -> {
+                    @silent_flow_changes += 1 if silent
+                    checked_reply.send(true)
+                  }
                 when AbandonPending
                   ab_reply = op.reply
                   ids = abandon_all_pending(c, op.message)
@@ -1858,7 +1872,9 @@ module Gori
       # Say that history was dropped. A sweep is otherwise completely silent, so a flow the
       # operator looked at an hour ago simply vanishing is indistinguishable from a bug. At most
       # one line per PRUNE_INTERVAL inserts, and only when flow rows actually went.
-      log_retention_drop(dropped) if dropped > 0
+      return unless dropped > 0
+      @silent_flow_changes += 1
+      log_retention_drop(dropped)
     rescue ex
       ::Log.warn { "retention prune failed (will retry): #{ex.message}" } # gori.log, not STDERR (#411)
       # The sweep's transaction may not have rolled back, so this connection can still be
@@ -2172,6 +2188,7 @@ module Gori
             c.exec("UPDATE flows SET fts_dirty = 0 WHERE id = ?", id)
           end
         end
+        @flows_indexed += rows.size
         rows.size
       rescue ex
         # gori.log, not STDERR (#411). The rows stay dirty, so this self-heals; fts_backlog
@@ -2344,7 +2361,7 @@ module Gori
     # rule per socket direction, the first time it changes a message, never per message.
     def record_rule_hits(flow_id : Int64, side : RuleTarget, hits : Array(RuleRef)) : Nil
       return if flow_id <= 0 || hits.empty?
-      exec_task ->(c : DB::Connection) { write_rule_hits(c, flow_id, side, hits) }
+      exec_task_ok(->(c : DB::Connection) { write_rule_hits(c, flow_id, side, hits) }, flows: true)
     end
 
     # `insert_one`'s statement, once per `Store.blob_slot` answer for `request_head` — built at
@@ -2678,9 +2695,9 @@ module Gori
     # a caller must know the write actually persisted (last_insert_rowid can't tell a
     # committed non-INSERT from a rollback). A false is transient (cross-process SQLite
     # busy/lock) → the caller surfaces PROJECT_BUSY (retryable).
-    private def exec_task_ok(run : DB::Connection -> Nil) : Bool
+    private def exec_task_ok(run : DB::Connection -> Nil, *, flows : Bool = false) : Bool
       reply = Channel(Bool).new(1) # buffered: the writer must never block sending a reply
-      @writes.send(ExecTaskChecked.new(run, reply))
+      @writes.send(ExecTaskChecked.new(run, reply, flows))
       reply.receive
     rescue Channel::ClosedError
       false # store closing — treat as a failed write
@@ -2788,14 +2805,14 @@ module Gori
     end
 
     # Non-blocking best-effort publish: if the TUI is behind and the channel is
-    # full, drop (its periodic re-query of the authoritative projection covers
-    # the gap, P5). Never stalls the writer/data path (P6).
+    # full, drop (the count moves `flow_changes`, and the re-query of the authoritative
+    # projection that asks for covers the gap, P5). Never stalls the writer/data path (P6).
     private def publish(event : FlowEvent) : Nil
       if events = @events
         select
         when events.send(event)
         else
-          # dropped; authoritative state still in SQLite
+          @silent_flow_changes += 1 # dropped; authoritative state still in SQLite
         end
       end
       if probe = @probe_events

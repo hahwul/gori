@@ -36,7 +36,7 @@ module Gori::Tui
     private def refresh_search : Nil
       if !@query_reload_at && @search_identity != @history.search_identity
         request_search(@host.session.store)
-      else
+      elsif @history.unannounced_change?(@host.session.store)
         @history.stale_filter
       end
     end
