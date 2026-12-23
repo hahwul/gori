@@ -7795,6 +7795,8 @@ six of the nine default tabs took three keys to reach a pane: `5 ↵ ↵`.
   the tab the digit names. One press still selects and nothing more, and from the strip, the body
   or the `0:Tabs` stop the digit still lands on the bar. It resumes the pane `↵ ↵` would, in the
   mode that would find it in.
+- **Accepted: a doubled digit in text typed on the bar goes in too,** and the letters after it are
+  then the tab's keys, not refused with directions (2026-11-14). Pasted text is dropped there as before.
 - **`↵` keeps stopping on the strip.** Sending it straight to the body would turn the `↵ ↵` hands
   already know into "enter, then edit the request".
 - **Said where it saves a key.** The tab bar's footer and the "press … to enter the body" toast
