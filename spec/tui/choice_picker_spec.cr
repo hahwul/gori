@@ -222,6 +222,21 @@ describe "ChoicePicker — Overlay contract" do
     row[row.index("● current").not_nil! - 1].should eq(' ')
   end
 
+  it "gives up the end of a label before the note after it" do
+    p = ChoicePicker.new("PICK", [ChoicePicker::Choice.new("GET /a/very/long/path?with=a&query=string", nil, Theme.text, 0, " · Cookie changed"),
+                                  ChoicePicker::Choice.new("GET /", nil, Theme.text, 1, " · body changed")], -1, :past_sends)
+    drawn = ->(w : Int32) {
+      backend = MemoryBackend.new(w, 20)
+      area = Rect.new(0, 0, w, 20)
+      p.render(Screen.new(backend), area)
+      box = p.overlay_box(area).not_nil!
+      {backend.row(box.y + 1), backend.row(box.y + 2)}
+    }
+    drawn.call(60)[0].should match(/GET \/a\/very\S*… · Cookie changed *│/)
+    drawn.call(60)[1].should contain("GET / · body changed")
+    drawn.call(120)[0].should contain("query=string · Cookie changed")
+  end
+
   # `overlay_box` sizes the card from the widest label. Measured in CHARACTERS it under-sizes
   # by half for a CJK or emoji name, which is the same overflow one step earlier.
   it "sizes the card by display columns, not by character count" do

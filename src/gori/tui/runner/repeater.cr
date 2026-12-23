@@ -115,13 +115,17 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return unless view = repeater_controller.current_view
     return @toast = "past sends: not on a WebSocket, gRPC or decoded tab" unless view.send_history_kind?
     sends = view.send_history
-    return @toast = "past sends: nothing sent from this tab yet" if sends.empty?
+    if sends.empty?
+      # A reopened tab shows its last answer, but the list is this session's.
+      return @toast = "past sends: #{view.sent_result ? "none this session — see History" : "nothing sent from this tab yet"}"
+    end
     choices = sends.each_with_index.map do |(e, i)|
       line = (view.field_list_summary(e.request) || e.request.each_line.first?.to_s).split(' ')
+      changed = i > 0 ? e.changed_since(sends[i - 1]) : ""
       label = "##{i + 1}  #{e.at.to_s("%H:%M:%S")}  " \
               "#{Repeater::SubtabFilter::Subject.status_token(e.result.error, e.result.head).ljust(6)}" \
               "#{Fmt.size(e.result.body.try(&.size.to_i64)).rjust(6)}  #{line[0]?} #{line[1]?}"
-      ChoicePicker::Choice.new(label, nil, e.result.ok? ? Theme.text : Theme.muted, i)
+      ChoicePicker::Choice.new(label, nil, e.result.ok? ? Theme.text : Theme.muted, i, changed)
     end.to_a.reverse!
     picker = ChoicePicker.new("PAST SENDS · #{sends.size}", choices, -1, :past_sends)
     # A snapshot, read by the picked row's value: a send landing while the picker is up shifts

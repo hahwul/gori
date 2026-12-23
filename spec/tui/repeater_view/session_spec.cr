@@ -26,6 +26,25 @@ describe "Gori::Tui::RepeaterView send history" do
     view.send_history.map(&.result.head).map { |h| String.new(h)[9, 3] }.should eq(%w[200 403 500])
   end
 
+  it "says what each send changed from the one before it" do
+    view = RepeaterView.new
+    view.load_blank
+    base = "GET /me HTTP/1.1\r\nHost: example.com\r\nCookie: s=a\r\n\r\n"
+    send(view, base, 200)
+    send(view, base.sub("s=a", "s=b"), 200)
+    send(view, base.sub("s=a", "s=b"), 200)
+    send(view, "PUT /x HTTP/1.0\r\nHost: example.com\r\n\r\nq", 200)
+    sends = view.send_history
+    sends[1].changed_since(sends[0]).should eq(" · Cookie changed")
+    sends[2].changed_since(sends[1]).should eq(" · same request")
+    sends[3].changed_since(sends[2]).should eq(" · method, path, version +2 changed")
+    sends[2].copy_with(wire: "a".to_slice).changed_since(sends[1].copy_with(wire: "b".to_slice)).should eq(" · same text, sent bytes changed")
+    sends[2].copy_with(wire: "a".to_slice).changed_since(sends[1]).should eq(" · same text")
+    long = sends[1].copy_with(request: base.sub("Cookie", "#{"x" * 90}\r\nCookie"))
+    long.changed_since(sends[0]).size.should be < 40
+    sends[1].copy_with(target: "https://b.test", http2: true).changed_since(sends[1]).should eq(" · target, protocol changed")
+  end
+
   it "keeps the newest #{RepeaterView::SEND_HISTORY_CAP} sends" do
     view = RepeaterView.new
     view.load_blank

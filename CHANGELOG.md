@@ -135,6 +135,12 @@
 - Security: `gori run` listings and the TUI log no longer pass control characters from captured traffic to your terminal, the `fetch` export escapes them, and a captured method or header can no longer become an option of the `httpie` command. Redaction covers a credential header captured with a space in its name, and `--ready-file` replaces a symlink instead of writing through it (#2343).
 - Security: `install.sh` ignores a `json.py` in the folder you run it from, and the AUR package checks the binary's checksum (#2343).
 - gori finds the JWTs in a request or response that also holds a header or query value that is not valid UTF-8 (#2343).
+- In the filter bars, `↑` on an empty bar brings back the filter `Esc` cleared (#2351).
+- The Repeater's **Past sends…** says what each send changed from the one before it, such as `Cookie, body changed`, and closing marked sub-tabs names them (#2351).
+- A running Fuzzer shows the elapsed time and about how long is left. In a new number set, typing replaces the prefilled value instead of adding to it (#2351).
+- In a narrow window the Comparer header shows the part of a long path that differs instead of the host both sides share, and a Repeater side names its path (#2351).
+- `gori history` points to `gori run history` instead of printing the whole help, and `gori run help fuzz` shows that command's help (#2351).
+- MCP takes `issue_id`, `note_id`, `step_id` and `rule_id` where a tool's own argument is `id`, and a parameter search that found nothing explains how to test names that need a specific value (#2351).
 
 ## v0.11.1
 

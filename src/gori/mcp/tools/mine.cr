@@ -223,7 +223,8 @@ module Gori
       private def emit_nothing_found_note(j : JSON::Builder, mjob : MineJob) : Nil
         return unless mjob.status == :done && mjob.results.empty? && mjob.engine.successful_sends > 0
         return if mjob.names_untested > 0
-        j.field "note", Miner::NOTHING_FOUND_NOTE
+        j.field "note", "#{Miner::NOTHING_FOUND_NOTE}: send_request{flow_id, path}, then " \
+                        "fuzz_start{flow_id: its recorded_flow_id, marks: [\"NAME\"], payloads, auto_calibrate: true}"
       end
 
       @[Tool("mine_stop", gated: true, agent_action: true, permission: "send", feature: "miner")]

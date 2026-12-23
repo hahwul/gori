@@ -958,6 +958,16 @@ module Gori::Tui
       hidden > 0 ? "#{base} (#{hidden} not on screen — the filter is hiding them)" : base
     end
 
+    # A bulk confirm's question. Marking a chip steps the cursor on, so the session on screen is
+    # often not the one asked about: a few are named by their chips, one a line.
+    MARKED_NAMED_MAX = 3
+
+    protected def marked_subtab_question(verb : String, refs : Array(SubtabRef)) : String
+      question = "#{verb} #{marked_subtab_phrase(refs.size)}?"
+      return question if refs.size > MARKED_NAMED_MAX || !(labels = subtab_labels)
+      resolve_subtab_refs(refs).reduce(question) { |text, i| "#{text}\n#{labels[i]?}" }
+    end
+
     # The batch half of a DUPLICATE gesture: clone every marked chip and say one thing.
     # Capped (it opens a sub-tab per item, which is what `BATCH_SUBTAB_CAP` exists for) but
     # deliberately not confirm-gated — the confirms on these strips guard what is destructive
@@ -1424,12 +1434,18 @@ module Gori::Tui
         bar.query_edit(act)
         on_query_edit if LineEdit.mutating?(act)
       when key.down?  then bar.popup_down
-      when key.up?    then bar.popup_up
+      when key.up?    then ql_bar_up(bar)
       when key.left?  then bar.query_move(-1)
       when key.right? then bar.query_move(1)
       else                 return false
       end
       true
+    end
+
+    # `↑`: up in the open dropdown, else the filter this bar held last, back into an empty bar.
+    private def ql_bar_up(bar) : Nil
+      return bar.popup_up if bar.popup_open?
+      on_query_edit if bar.recall_query
     end
 
     # ↵ with the dropdown open takes the highlighted candidate and SHUTS it — the same thing ↹

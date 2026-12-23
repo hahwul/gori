@@ -131,6 +131,33 @@ describe Gori::Tui::FuzzSetOverlay do
     backend.contains?("payloads").should be_true # the count meta line
   end
 
+  it "Numbers: the first character typed replaces an untouched default" do
+    ov = FuzzSetOverlay.for_new(:numbers)
+    down = Termisu::Input::Key::Down
+    ov.handle_key(okey(down))
+    otype(ov, "10")
+    ov.handle_key(okey(down))
+    otype(ov, "20")
+    ov.build_spec.not_nil!.value.should eq("10-20:1") # was 110-10020
+    # Back on a row that was typed in: what is there is kept.
+    ov.handle_key(okey(Termisu::Input::Key::Up))
+    otype(ov, "0")
+    ov.build_spec.not_nil!.value.should eq("100-20:1")
+  end
+
+  it "Numbers: a caret key keeps the default, and a stored set is appended to" do
+    ov = FuzzSetOverlay.for_new(:numbers)
+    ov.handle_key(okey(Termisu::Input::Key::Down))
+    ov.handle_key(okey(Termisu::Input::Key::Down))
+    ov.handle_key(okey(Termisu::Input::Key::End))
+    otype(ov, "0")
+    ov.build_spec.not_nil!.value.should eq("1-1000:1")
+    stored = FuzzSetOverlay.editing(Gori::Tui::SetSpec.new(:numbers, "5-50:5"), 0)
+    stored.handle_key(okey(Termisu::Input::Key::Down))
+    otype(stored, "0")
+    stored.build_spec.not_nil!.value.should eq("50-50:5")
+  end
+
   it "seeds a Numbers set back into its from/to/step fields" do
     ov = FuzzSetOverlay.editing(Gori::Tui::SetSpec.new(:numbers, "5-50:5"), 2)
     ov.build_spec.not_nil!.value.should eq("5-50:5")

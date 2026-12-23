@@ -233,16 +233,20 @@ module Gori
         if args[0]? == "--json" && args[1]? == "notes"
           usage_abort("gori run notes: put --json after the command, e.g. gori run notes list --json")
         end
-        return args unless args[0]? == "help"
-        case args[1]?
-        when "notes"
-          return ["notes", "--help"] if args.size == 2
-          return ["notes", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "update", "append", "delete")
-        when "project"
-          return ["project", "--help"] if args.size == 2
-          return ["project", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "switch")
+        return args unless args[0]? == "help" && args.size.in?(2, 3) && args[1..].none?(&.starts_with?('-'))
+        sub, verb = args[1], args[2]?
+        return [sub] unless SUBCOMMAND_NAMES.includes?(sub) # refused by name, with the near one
+        return [sub, "--help"] unless verb && help_verb?(sub, verb)
+        [sub, verb, "--help"]
+      end
+
+      # Whether `gori run -h` lists `sub verb`. `notes` and `project` list some verbs in one row.
+      private def self.help_verb?(sub : String, verb : String) : Bool
+        case sub
+        when "notes"   then return true if verb.in?("list", "create", "update", "append", "delete")
+        when "project" then return true if verb.in?("list", "create", "switch")
         end
-        args
+        COMMAND_PATHS.includes?("#{sub} #{verb}")
       end
 
       # The flags that take the NEXT word as their value (`-q x`, `--query x`), whatever it
@@ -448,6 +452,7 @@ module Gori
           # tail slice is safe).
           case sub = args.first?
           # `help` too: it is the word people type, and refusing it pointed them at `shell`.
+          # `help fuzz` never gets here (`local_help_args`).
           when nil, "-h", "--help", "help" then print_help
           {% for m in cmds %}
             when {{ m.annotation(Subcommand).args.splat }} then {{ m.name }}(args[1..])

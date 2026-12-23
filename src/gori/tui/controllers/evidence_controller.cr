@@ -118,6 +118,8 @@ module Gori::Tui
         @evidence.stop_query
       elsif key.escape?
         @evidence.cancel_query
+      elsif key.up?
+        @evidence.recall_query
       elsif key.left?
         @evidence.query_move(-1)
       elsif key.right?

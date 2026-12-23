@@ -10,7 +10,7 @@ describe "MCP required arguments" do
       r = tools.call("delete_note", JSON.parse("{}"))
       r.is_error.should be_true
       r.error_code.should eq("INVALID_ARGUMENT")
-      r.text.should eq("missing required 'id'")
+      r.text.should eq("missing required 'id' (or 'note_id')")
       r.field.should eq("id")
 
       r = tools.call("delete_note", JSON.parse(%({"id":"oops"})))

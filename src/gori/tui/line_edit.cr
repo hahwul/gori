@@ -255,18 +255,42 @@ module Gori::Tui
       {cur.start, cur.stop}
     end
 
+    # The last filter this bar held, for `↑` on an empty one. Esc drops a filter in one press,
+    # and typing it again was the only way back.
+    @last_query : String = ""
+
     def start_query : Nil
+      keep_last_query
       @querying = true
       @qcx = @query.size
     end
 
+    # Whether `↑` has a filter to bring back.
+    def recall_query? : Bool
+      @query.empty? && !@last_query.empty?
+    end
+
+    def recall_query : Bool
+      return false unless recall_query?
+      @query = @last_query
+      @qcx = @query.size
+      query_edited
+      true
+    end
+
+    private def keep_last_query : Nil
+      @last_query = @query unless @query.blank?
+    end
+
     def stop_query : Nil # Enter: keep the filter, leave edit mode
+      keep_last_query
       @querying = false
       @preedit = ""
       query_left
     end
 
     def cancel_query : Nil # Esc: clear the filter, leave edit mode
+      keep_last_query
       @querying = false
       @query = ""
       @qcx = 0

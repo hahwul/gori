@@ -25,6 +25,7 @@ module Gori::Tui
     # Keeping the clicked String here could outlive even the undo stack.
     def value=(value : String) : String
       @word_press = nil
+      @untouched = false
       @value = value
     end
 
@@ -39,6 +40,9 @@ module Gori::Tui
     # The caret and selection paint actual glyphs over the field's trailing ellipsis.
     @last_painted = nil.as(Range(Int32, Int32)?)
     @last_composing = false
+
+    # Whether the value is still the one the field was built with.
+    @untouched = true
 
     def initialize(@value : String = "")
       @caret = @value.size
@@ -80,6 +84,13 @@ module Gori::Tui
       @preedit = ""
       @sel.clear_selection # the old anchor indexes a string that no longer exists
       @undo_stack.clear
+    end
+
+    # The focus arrived on a field a form filled in itself: select that value, so the first
+    # character typed replaces it (`1` over a prefilled `100` was `1001`). A value someone typed
+    # or loaded is left alone, with the caret at its end.
+    def select_untouched : Nil
+      @caret = @sel.select_line(@value.size) if @untouched
     end
 
     def set_preedit(text : String) : Nil

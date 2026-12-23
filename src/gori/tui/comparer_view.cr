@@ -623,8 +623,8 @@ module Gori::Tui
 
     private def draw_header(screen : Screen, rect : Rect, y : Int32, left_w : Int32,
                             right_x : Int32, right_w : Int32) : Nil
-      draw_slot_header(screen, rect.x, y, left_w, "A", @slot_a) if left_w > 0
-      draw_slot_header(screen, right_x, y, right_w, "B", @slot_b) if right_w > 0
+      draw_slot_header(screen, rect.x, y, left_w, "A", @slot_a, @slot_b) if left_w > 0
+      draw_slot_header(screen, right_x, y, right_w, "B", @slot_b, @slot_a) if right_w > 0
     end
 
     # One column's header: the slot summary on the left, its status · size · time readout
@@ -633,7 +633,7 @@ module Gori::Tui
     # used to mean going back to History for each side. It is DROPPED, not truncated, when
     # the column can't hold both: a half-printed "12" is worse than no readout.
     private def draw_slot_header(screen : Screen, x : Int32, y : Int32, w : Int32,
-                                 tag : String, s : ComparerSlot?) : Nil
+                                 tag : String, s : ComparerSlot?, other : ComparerSlot?) : Nil
       unless s
         screen.text(x, y, "#{tag}: — empty (press #{tag.downcase} to pick) —", Theme.muted, width: w)
         return
@@ -645,7 +645,7 @@ module Gori::Tui
         screen.text(x + w - mw, y, meta, s.status_color, width: mw)
         label_w = w - mw - 1
       end
-      screen.text(x, y, "#{tag}: #{s.summary}", Theme.accent, attr: Attribute::Bold, width: label_w)
+      screen.text(x, y, "#{tag}: #{s.header(label_w - 3, other)}", Theme.accent, attr: Attribute::Bold, width: label_w)
     end
 
     # The A→B delta, on the LEFT of the divider row the REQ/RES chips already ride. It is a

@@ -157,6 +157,7 @@ module Gori::Tui
       else
         row.tab("Complete")
         row.add("Down", "Suggestions", :secondary, compact: "↓")
+        row.add("Up", "Last filter", :primary, compact: "↑") if bar.recall_query?
         row.add("?", "Help", :extra) if bar.query.empty?
         row.enter("Apply", :essential)
         row.add("Esc", "Clear", :exit)

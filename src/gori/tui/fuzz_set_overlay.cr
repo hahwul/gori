@@ -476,6 +476,7 @@ module Gori::Tui
 
     private def move_row(d : Int32) : Nil
       @sel = (@sel + d).clamp(0, rows.size - 1)
+      @fields[focused]?.try(&.select_untouched)
       sync_path_complete
     end
 
