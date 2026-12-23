@@ -3592,7 +3592,7 @@ module Gori::Tui
           # Race bypasses Mode/sets entirely (Config#race_count) — say so here rather than
           # let the row go blank (the normal "empty sets" case this summary otherwise reads
           # as) or report a payload count that was never computed.
-          "↳ race ×#{race} (last-byte-sync, Mode/sets ignored)"
+          "↳ race ×#{race} (#{@http2 || @http3 ? "single packet" : "last-byte-sync"}, Mode/sets ignored)"
         elsif n = run_request_count
           "↳ #{Fmt.count(n)} request#{n == 1 ? "" : "s"}"
         elsif @sets.empty?

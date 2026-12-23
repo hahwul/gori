@@ -1044,8 +1044,8 @@ module Gori::Fuzz
     # to the budget, only refused. Refused HERE, before any dial, so the cap stays a true
     # bound on what leaves gori (#1204); `CappedBackend#send_race` holds the same line at
     # send time. Counts the group as the engine will run it (clamped to `MAX_RACE_SIZE`),
-    # plus one warm-up per connection when the run carries one — not under h2, where
-    # `Sender#send_race` degrades to independent sends and never sends the warm-up.
+    # plus one warm-up per connection when the run carries one — not over h2/h3, where the
+    # group shares one connection and `Sender#send_race` sends no warm-up.
     private def self.validate_race_budget(race_count : Int32?, config : Config, http2 : Bool,
                                           extra : Int64 = 0_i64) : Nil
       return unless (n = race_count) && (cap = config.max_requests) && cap > 0

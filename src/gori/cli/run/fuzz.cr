@@ -179,11 +179,11 @@ module Gori
           # calibration all charge it (Fuzz::CappedBackend), matching mine/discover/sequence
           # and MCP's `max_requests`, which honoured this knob while the CLI had no way to set it.
           p.on("--max-requests=N", "Hard cap on total requests sent (retries and redirect hops count)") { |v| max_requests = parse_count(v, "--max-requests").to_i64 }
-          # Race condition (last-byte-sync): N dedicated connections, each held back one byte
+          # Race condition: N dedicated connections, each held back one byte
           # short of complete, released together in one tight write loop. Bypasses --mode and
           # every payload/position flag entirely — a race group is N copies of ONE request, not
           # a payload sweep (see Fuzz::Config#race_count).
-          p.on("--race=N", "Race condition (last-byte-sync): dial N connections and release them together, instead of a --mode sweep") { |v| race = parse_count(v, "--race") }
+          p.on("--race=N", "Race condition: release N copies of the request together (HTTP/1.1 last-byte sync, HTTP/2 or HTTP/3 single packet), instead of a --mode sweep") { |v| race = parse_count(v, "--race") }
           p.on("--race-warmup=FILE", "Race mode: send+read this raw request on each connection before it holds the race request") { |v| race_warmup_file = v }
           p.on("--follow-redirects", "Follow same-origin redirects") { follow = true }
           p.on("--no-keep-alive", "Dial a fresh connection for every request (default: reuse, on HTTP/1.1 and h2 alike)") { keep_alive = false }
@@ -517,13 +517,11 @@ module Gori
         note_fuzz_ws_ignored(plan)
         note_fuzz_race_ignored(race, follow, retries, !sources.empty? || mode_given, auto_cal)
         note_fuzz_unused_sets(plan) unless race
-        # Last-byte-sync needs ONE persistent socket per connection to hold back the final byte;
-        # h2 frames its own connection per send, so `Backend#send_race` degrades to independent
-        # sends and a configured --race-warmup cannot be honored. Say so rather than drop it
-        # silently (a true single-packet HTTP/2 race is a separate, larger change). HTTP/3 too.
+        # An h2/h3 group shares one connection, so there is no per-connection latency to even out
+        # and `Sender#send_race` sends no warm-up. Say so rather than drop it silently.
         if (http2 || http3) && race && race_warmup_file
           STDERR.puts "gori run fuzz: note: --race-warmup is ignored under #{http3 ? "HTTP/3" : "HTTP/2"} " \
-                      "(last-byte-sync degrades to independent per-connection sends)"
+                      "(the whole group shares one connection)"
         end
         origin = plan.origin
         guard_outbound(outbound, origin.scheme, origin.host, plan.request_target, origin.port, "gori run fuzz")

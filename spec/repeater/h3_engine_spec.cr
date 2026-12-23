@@ -299,6 +299,19 @@ describe Gori::Repeater::H3Engine do
       end
     end
 
+    it "carries a Fuzzer race on one connection" do
+      H3Origin.open do |origin|
+        origin.on { |request, stream| H3Origin.respond(stream, 200, body: request.path) }
+        sender = Gori::Fuzz::Sender.new(Gori::Fuzz::Origin.new("https", "127.0.0.1", origin.port),
+          ungated_outbound, http2: false, http3: true, verify: false, sni: "localhost", timeout: 5.seconds)
+        req = "POST /race HTTP/1.1\r\nHost: t.example\r\nContent-Length: 3\r\n\r\nabc".to_slice
+        jobs = Array.new(8) { |i| Gori::Fuzz::Job.new(i.to_i64, [] of String, nil, req) }
+        sender.send_race(jobs).map(&.error).should eq(Array(String?).new(8) { nil })
+        origin.connections.should eq(1)
+        origin.requests.size.should eq(8)
+      end
+    end
+
     it "refuses a race that has fewer than two sendable members" do
       H3Origin.open do |origin|
         wires = ["GET /ok HTTP/1.1\r\nHost: t.example\r\n\r\n".to_slice,
