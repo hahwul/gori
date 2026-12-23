@@ -331,7 +331,7 @@ module Gori::CLI
       p.banner = "Usage: gori settings import FILE [--sections a,b] [--dry-run] [--allow-commands]"
       p.on("--sections=LIST", "Comma-separated top-level sections to apply (default: every section in FILE)") { |v| sections = split_sections("import", v) }
       p.on("--dry-run", "Print which sections would be applied, then exit without writing") { dry = true }
-      p.on("--allow-commands", "Apply rules that run an external command, serve a local file or send an env var to a proxy (required when the profile carries one)") { allow_commands = true }
+      p.on("--allow-commands", "Apply rules that run an external command, serve a local file or send a stored value to a host it names (required when the profile carries one)") { allow_commands = true }
     end
     # Same leftovers as every other verb, read as FILENAMES instead of refused — `--` carries
     # its POSIX meaning here. See `stray_args` for both halves of what dropping its run cost.
@@ -376,9 +376,10 @@ module Gori::CLI
     end
 
     applicable, changed, unknown = Settings.import_preview(raw, sections)
-    STDERR.puts "warning: unrecognised section(s) ignored: #{unknown.join(", ")}" unless unknown.empty?
+    STDERR.puts "warning: unrecognised section(s) ignored: #{unknown.map { |k| printable(k) }.join(", ")}" unless unknown.empty?
     report_env_syntax_change(root, applicable)
     report_env_prefix_change(root, applicable)
+    Settings.import_exposures(root, applicable).each { |what| STDERR.puts "note: this profile #{printable(what)}" }
 
     # Over the sections that would ACTUALLY be applied, not over the file: `--sections network`
     # against a profile whose `rewriter` block happens to carry a hook arms nothing, so it must

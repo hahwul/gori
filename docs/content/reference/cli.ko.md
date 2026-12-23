@@ -2332,7 +2332,7 @@ rewriter  (can carry commands)
 | `--sections a,b` | 공통 | 쉼표로 구분한 섹션 이름, 최소 하나. export 기본값은 비밀을 담은 섹션을 제외한 전부, import 기본값은 파일에 있는 전부 |
 | `-o`, `--out FILE` | export | stdout 대신 파일로 기록 |
 | `--dry-run` | import | 적용될 섹션만 출력하고 아무것도 쓰지 않고 종료 |
-| `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
+| `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시나 재작성한 요청으로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
 | `--json` | tls-fingerprint | 리포트를 JSON으로 출력. 분해된 JA3 문자열과 `ja4_r`가 항상 포함됩니다 |
 | `--preset NAME` | tls-fingerprint | 전송 단위 `--tls-preset NAME` 오버라이드가 대신 보낼 것을 보고 (아래 참고) |
 
@@ -2369,7 +2369,7 @@ export가 그런 섹션을 담게 되면 `-o FILE`은 `0600`으로 생성되고,
 
 앞의 셋은 [프로세스 훅](/ko/guide/scripting/#process-hooks)입니다. 다섯 중 위험이 가장 큰 것은 `statusline`입니다. argv exec이 아니라 완전한 셸을 쓰고, 같은 섹션에 자기 `enabled`를 들고 있어 프로필 하나로 바로 활성화되며, 트래픽 없이 타이머만으로 실행됩니다. `editor`는 프로필이 값을 지정했을 때만 보고합니다. 비어 있으면 gori는 받는 쪽의 `$VISUAL`/`$EDITOR`/`vi`로 넘어갑니다.
 
-명령을 실행하지는 않지만 같은 방식으로 나열되고 차단되는 형태가 둘 더 있으며, `env`와 `file` 행으로 표시됩니다. `password_env`가 있는 `upstream_rules` 항목(gori가 내 머신에서 그 변수를 읽어 프로필이 지정한 프록시로 보냅니다)과 `body_file`이 있는 `rewriter` short-circuit(매칭된 호스트의 페이지에 로컬 파일을, `respond: dir`이면 디렉터리를 제공합니다)입니다.
+명령을 실행하지는 않지만 같은 방식으로 나열되고 차단되는 형태가 셋 더 있으며, `env`와 `file` 행으로 표시됩니다. `password_env`가 있는 `upstream_rules` 항목(gori가 내 머신에서 그 변수를 읽어 프로필이 지정한 프록시로 보냅니다), 치환 값에 `$ENV`나 `$BIND` 토큰이 있는 `rewriter` 룰(내 머신에 저장된 값을 룰이 매칭하는 호스트로 가는 트래픽에 써 넣습니다), 그리고 `body_file`이 있는 `rewriter` short-circuit(매칭된 호스트의 페이지에 로컬 파일을, `respond: dir`이면 디렉터리를 제공합니다)입니다.
 
 `export`는 개수를 stderr로 알리고, stdout의 프로필은 깨끗하게 둡니다:
 
@@ -2391,7 +2391,7 @@ importing them is the same trust decision as running the author's script
 gori settings import: refused — the 5 entries listed above run a local command with your privileges. Read them, then pass --allow-commands. Nothing was written.
 ```
 
-명령을 읽고 나서 `--allow-commands`를 주세요. 대화형 프롬프트는 없으므로 이 플래그가 확인 절차입니다. 프로필이 담고는 있지만 꺼둔 항목은 `[disabled]`로 표시됩니다. 누군가 켜기 전까지는 아무것도 실행하지 않지만, 파일에는 여전히 들어 있습니다. `--sections`로 범위를 좁히면 이 판단도 함께 좁아집니다. `network`만 적용하는 import는 아무것도 활성화하지 않으므로 항목을 나열하지도, 플래그를 요구하지도 않습니다.
+명령을 읽고 나서 `--allow-commands`를 주세요. 대화형 프롬프트는 없으므로 이 플래그가 확인 절차입니다. 프로필이 담고는 있지만 꺼둔 항목은 `[disabled]`로 표시됩니다. 누군가 켜기 전까지는 아무것도 실행하지 않지만, 파일에는 여전히 들어 있습니다. `--sections`로 범위를 좁히면 이 판단도 함께 좁아집니다. `network`만 적용하는 import는 아무것도 활성화하지 않으므로 항목을 나열하지도, 플래그를 요구하지도 않습니다. 다만 프로필이 인증서 검증을 끄거나, 새 업스트림 프록시로 트래픽을 보내거나, 프록시나 리스너를 루프백 밖에 바인드하면 안내를 출력합니다.
 
 ### `gori settings tls-fingerprint` {#gori-settings-tls-fingerprint}
 

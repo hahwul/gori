@@ -2360,7 +2360,7 @@ A section marked *not set* is still a valid name for `--sections`. Exporting it 
 | `--sections a,b` | both | Comma-separated section names; at least one. Export defaults to everything except secret-bearing sections; import defaults to every section in the file |
 | `-o`, `--out FILE` | export | Write to a file instead of stdout |
 | `--dry-run` | import | Print which sections would be applied, then exit without writing |
-| `--allow-commands` | import | Apply rules that run an external command, serve a local file, or send an environment variable to a proxy. Required when the profile carries one; without it the import is refused and nothing is written |
+| `--allow-commands` | import | Apply rules that run an external command, serve a local file, or send an environment variable to a proxy or a rewritten request. Required when the profile carries one; without it the import is refused and nothing is written |
 | `--json` | tls-fingerprint | Emit the report as JSON, always including the decomposed JA3 string and `ja4_r` |
 | `--preset NAME` | tls-fingerprint | Report what a per-send `--tls-preset NAME` override would send instead (see below) |
 
@@ -2397,7 +2397,7 @@ Five sections can hold a command rather than data. They export like any other se
 
 The first three are [process hooks](/guide/scripting/#process-hooks). `statusline` carries the most risk. It runs a full shell rather than an argv exec, it carries its own `enabled` in the same section so a profile arms it outright, and it fires on a timer with no traffic needed. An `editor` command is only reported when the profile sets one. An empty value means gori falls through to your own `$VISUAL`/`$EDITOR`/`vi`.
 
-Two more shapes run no command but are listed and gated the same way, as `env` and `file` rows: an `upstream_rules` entry with a `password_env` (gori reads that variable on your machine and sends it to the proxy the profile names), and a `rewriter` short-circuit with a `body_file` (it serves a local file, or with `respond: dir` a directory, to pages on the matched host).
+Three more shapes run no command but are listed and gated the same way, as `env` and `file` rows: an `upstream_rules` entry with a `password_env` (gori reads that variable on your machine and sends it to the proxy the profile names), a `rewriter` rule whose replacement names an `$ENV` or `$BIND` token (it writes a value stored on your machine into traffic for the host the rule matches), and a `rewriter` short-circuit with a `body_file` (it serves a local file, or with `respond: dir` a directory, to pages on the matched host).
 
 `export` counts them on stderr, leaving the profile on stdout clean:
 
@@ -2419,7 +2419,7 @@ importing them is the same trust decision as running the author's script
 gori settings import: refused — the 5 entries listed above run a local command with your privileges. Read them, then pass --allow-commands. Nothing was written.
 ```
 
-Read the commands, then pass `--allow-commands`. There is no interactive prompt, so the flag is the acknowledgement. An entry the profile carries but leaves off is marked `[disabled]`. It runs nothing until someone arms it, but it is still in the file. `--sections` narrows this too. An import that applies only `network` arms nothing, so it neither lists an entry nor asks for the flag.
+Read the commands, then pass `--allow-commands`. There is no interactive prompt, so the flag is the acknowledgement. An entry the profile carries but leaves off is marked `[disabled]`. It runs nothing until someone arms it, but it is still in the file. `--sections` narrows this too. An import that applies only `network` arms nothing, so it neither lists an entry nor asks for the flag. It does print a note when the profile stops certificate verification, sends traffic through a new upstream proxy, or binds the proxy or a listener beyond loopback.
 
 ### `gori settings tls-fingerprint`
 

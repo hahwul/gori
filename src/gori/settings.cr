@@ -1469,7 +1469,9 @@ module Gori
     # Two shapes run no command but are the same trust decision, so they ride the same gate:
     #
     #   env   an `upstream_rules` entry's `password_env` — gori reads that variable from THIS
-    #         machine and sends it as `Proxy-Authorization` to the proxy the profile names
+    #         machine and sends it as `Proxy-Authorization` to the proxy the profile names;
+    #         or a `rewriter` rule whose replacement names an `$ENV` or `$BIND` token, which
+    #         writes a value stored on this machine into traffic for a host the profile names
     #   file  a `rewriter` short-circuit with a `body_file` — it serves a local file (or, with
     #         `respond: dir`, a whole directory) to any page on the matched host. A project
     #         archive imports these disabled for the same reason (`disabled_body_file_stubs`).
@@ -1540,7 +1542,36 @@ module Gori
         if Store::RuleOp.from_label?(r.op) == Store::RuleOp::ShortCircuit && !r.body_file.empty?
           acc << CommandEntry.new("rewriter", "file", r.name, r.body_file, r.enabled)
         end
+        next if cmd # its command, tokens included, is already the row above
+        # Read in THIS install's grammar, which an import never changes. `$GEN` holds nothing.
+        tokens = Env.token_refs(r.replacement).reject(&.ns.gen?).map { |ref| Env.spell(ref) }.uniq!
+        unless tokens.empty?
+          acc << CommandEntry.new("rewriter", "env", r.name, "#{tokens.join(" ")} → #{r.host.presence || "every host"}", r.enabled)
+        end
       end
+    end
+
+    # What a profile's `network` section and `listeners` would open on this machine, one phrase
+    # each. Not gated like `command_entries`: a team profile pins these on purpose, and the
+    # summary names only the section.
+    def self.import_exposures(root : JSON::Any, applicable : Array(String)) : Array(String)
+      found = [] of String
+      if applicable.includes?("network") && (net = object_section(root, "network"))
+        found << "stops verifying upstream TLS certificates" if verify_upstream? && !load_bool(net, "verify_upstream", true)
+        found << "stops verifying the upstream proxy's certificate" if !upstream_proxy_insecure? && load_bool(net, "upstream_proxy_insecure", false)
+        proxy = net["upstream_proxy"]?.try(&.as_s?)
+        if proxy && proxy != upstream_proxy && (fields = upstream_proxy_fields(proxy))
+          found << "sends upstream traffic through #{fields[0]}://#{fields[1]}:#{fields[2]}" unless fields[1].empty?
+        end
+        host = net["bind_host"]?.try(&.as_s?)
+        found << "opens the proxy to the network on #{host}" if host && host != bind_host && !loopback_bind?(host)
+      end
+      if applicable.includes?("listeners") && (arr = root["listeners"]?.try(&.as_a?))
+        listeners_from(arr).each do |l|
+          found << "opens a listener to the network on #{l.host}:#{l.port}" unless loopback_bind?(l.host) || listeners.includes?(l)
+        end
+      end
+      found
     end
 
     # `upstream_rules`: one entry per rule naming a `password_env` (see LOCAL_READ_KINDS). A
