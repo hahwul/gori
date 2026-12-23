@@ -219,6 +219,14 @@ module Gori::Tui
         :macro_expect     => TextField.new(snap.macro_expect),
         :macro_on_failure => TextField.new(snap.macro_on_failure),
       }
+      select_number
+    end
+
+    # The rows that hold one plain number, which is retyped and not added to.
+    NUMBER_ROWS = {:conc, :rate, :timeout, :retries, :max_requests, :stop_after}
+
+    private def select_number : Nil
+      @fields[current[0]].select_untouched if NUMBER_ROWS.includes?(current[0])
     end
 
     private def current : {Symbol, String, Symbol}
@@ -322,6 +330,7 @@ module Gori::Tui
         i += d
       end
       @sel = i if 0 <= i && i < ROWS.size && ROWS[i][2] != :header
+      select_number
     end
 
     # --- result -------------------------------------------------------------

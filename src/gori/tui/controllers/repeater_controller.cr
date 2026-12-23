@@ -2233,7 +2233,7 @@ module Gori::Tui
         return
       end
       if hidden_marked_count > 0
-        @host.confirm("DUPLICATE SUB-TABS", "Duplicate #{marked_subtab_phrase(srcs.size)}?",
+        @host.confirm("DUPLICATE SUB-TABS", marked_subtab_question("Duplicate", batch_subtab_refs || [] of SubtabRef),
           confirm_label: "duplicate", danger: false) do
           live = srcs.select { |v| @repeaters.any?(&.view.same?(v)) }
           next if live.empty?
@@ -2335,7 +2335,7 @@ module Gori::Tui
     def request_close : Nil
       return unless tab = current_repeater_tab
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE REPEATERS", "Close #{marked_subtab_phrase(refs.size)}?\nEach edited request and its response are discarded.",
+        @host.confirm("CLOSE REPEATERS", "#{marked_subtab_question("Close", refs)}\nEach edited request and its response are discarded.",
           confirm_label: "close", danger: true) { close_marked_repeaters(refs) }
         return
       end

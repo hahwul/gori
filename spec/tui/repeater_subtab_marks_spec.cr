@@ -120,7 +120,9 @@ describe "RepeaterController sub-tab marks" do
       c.jump_subtab(3)        # …and step right, onto d
       c.request_close
       host.confirms.last[0].should eq("CLOSE REPEATERS")
-      host.confirms.last[1].should start_with("Close 1 sub-tab?")
+      # Named: the chip on screen is d.
+      host.confirms.last[1].should start_with("Close 1 sub-tab?\n3:")
+      host.confirms.last[1].lines[1].should contain("/c")
       paths(c).should eq(%w[a b d]) # c went, not d
       c.subtab_mark_count.should eq(0)
       host.statuses.last.should eq("closed 1 sub-tab")

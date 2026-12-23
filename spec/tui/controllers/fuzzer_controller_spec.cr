@@ -741,6 +741,18 @@ describe "FuzzerController.done_line — retried rows" do
   end
 end
 
+describe "FuzzerController#request_close over marked sub-tabs" do
+  it "names the sessions whose runs it deletes" do
+    with_fuzzer_controller do |ctl|
+      ctl.fuzz_new
+      ctl.fuzz_new
+      ctl.toggle_subtab_mark(0)
+      ctl.request_close
+      ctl.@host.as(FakeHost).confirms.last[1].should start_with("Delete 1 sub-tab?\n#{ctl.subtab_labels[0]}\nEach template/config")
+    end
+  end
+end
+
 describe "FuzzerController.run_notes" do
   view = ->(statuses : Array(Int32)) do
     v = FuzzerView.new
@@ -756,7 +768,7 @@ describe "FuzzerController.run_notes" do
 
   it "points a run with no match rule at its response shapes" do
     p = Gori::Fuzz::Progress.new(3_i64, 3_i64, 3_i64, 0_i64)
-    FuzzerController.run_notes(view.call([200, 200, 500]), p).should eq(" · 2 shapes: {space:fuzz.group}")
+    FuzzerController.run_notes(view.call([200, 200, 500]), p).should eq(" · 2 shapes: {space:fuzz.group} in RESULTS")
     FuzzerController.run_notes(view.call([200, 200]), p).should eq("")
   end
 

@@ -76,6 +76,8 @@ module Gori::Tui
                            size : Int64? = nil, label : String? = nil,
                            request_cut : Bool = false, response_cut : Bool = false) : ComparerSlot
       host, path = split_url(url)
+      # A sender may hand over its origin alone; the request line says what was asked for.
+      path = target_of(request_head) || path
       # `label` overrides the method+path chip for a source whose rows are not told apart by
       # their target — every row of a fuzz run shares one, and the payload is what names it.
       # `size` likewise overrides the held body's length: a sender that measured the response
@@ -147,11 +149,39 @@ module Gori::Tui
     # the half a narrow column truncates away last: two rows of one fuzz run rendered as the
     # same "[fuzz] GET api.test/search" on both sides of a diff whose whole point was which
     # payload produced which response.
-    def summary : String
-      base = "#{@method} #{@host}#{@path}".strip
+    def summary(host : String = @host) : String
+      base = "#{@method} #{host}#{@path}".strip
       base = @label if base.empty?
       base = "#{@label} · #{base}" if @named && @label != base
       (s = @source) ? "[#{s}] #{base}" : base
+    end
+
+    # The summary in a column `w` wide, beside `other`'s. A pair is mostly one endpoint with one
+    # part changed, and a cut at the end hid exactly that part. A line too long for the column
+    # drops the host both share, and then starts its path late enough to show where they differ.
+    def header(w : Int32, other : ComparerSlot?) : String
+      whole = summary
+      return whole if other.nil? || Screen.display_width(whole) <= w
+      host = other.host == @host ? "" : @host
+      line = summary(host)
+      tail = "#{host}#{@path}"
+      other_tail = "#{host.empty? ? "" : other.host}#{other.path}"
+      room = w - (Screen.display_width(line) - Screen.display_width(tail))
+      return line if Screen.display_width(line) <= w || tail == other_tail || room < 6 || !line.ends_with?(tail)
+      same = tail.each_char.zip(other_tail.each_char).take_while { |a, b| a == b }.size
+      # The end whole when the difference reaches no further back, else from shortly before it.
+      from = tail.size - same < room ? tail.size - room + 1 : same - {8, room // 3}.min
+      return line if from <= 0
+      "#{line.rchop(tail)}…#{tail[Screen.cluster_start(tail, from)..]}"
+    end
+
+    # The origin-form path a raw request asks for, or nil when its first line names none.
+    def self.target_of(request : Bytes?) : String?
+      return nil unless request
+      line = String.new(request[0, {request.size, 4096}.min]).scrub.each_line.first? || return nil
+      # All of it: a raw space in the target is the operator's own.
+      path = Url.origin_path(line.partition(' ')[2].sub(/ HTTP\/\S*\z/, ""))
+      path if path.starts_with?('/')
     end
 
     # The method of a raw request: the first token of its request line, "?" when there is

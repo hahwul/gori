@@ -450,11 +450,14 @@ end
 
 describe "local help paths" do
   it "maps exact paths without forwarding arbitrary arguments to writers" do
-    [%w[notes], %w[notes create], %w[notes update], %w[project list]].each do |path|
+    [%w[notes], %w[notes create], %w[notes update], %w[project list], %w[fuzz], %w[repeater race]].each do |path|
       Gori::CLI::Run.local_help_args_for_spec(["help"] + path).should eq(path + ["--help"])
     end
     [%w[help notes create --text], %w[help notes delete --yes], %w[help project create --]].each do |args|
       Gori::CLI::Run.local_help_args_for_spec(args).should eq(args)
     end
+    # A verb nobody lists shows its command's help. A command nobody has is refused by name.
+    Gori::CLI::Run.local_help_args_for_spec(%w[help fuzz nope]).should eq(%w[fuzz --help])
+    Gori::CLI::Run.local_help_args_for_spec(%w[help fuz]).should eq(%w[fuz])
   end
 end

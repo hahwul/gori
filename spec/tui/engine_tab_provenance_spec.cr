@@ -622,6 +622,34 @@ describe "Fuzzer tab — the requests it actually put on the wire (T3)" do
     view.apply_progress(Gori::Fuzz::Progress.new(1_i64, 3_i64, 0_i64, 0_i64, requests: 1_i64))
     view.results_count_label.should eq("running 1/3 · no match rule")
   end
+
+  it "says how long a run has been out and how long it has to go" do
+    view = drafted_fuzzer("http://t.test", "GET /?x=§1§ HTTP/1.1\r\nHost: t.test\r\n\r\n")
+    view.begin_run(5000_i64)
+    label = ->(sent : Int64, secs : Int32, width : Int32?) {
+      view.running_label(Gori::Fuzz::Progress.new(sent, 5000_i64, 0_i64, 0_i64), "", secs.seconds, width)
+    }
+    label.call(10_i64, 2, nil).should eq("running 10/5000 · no match rule") # a short run is over by then
+    label.call(0_i64, 9, nil).should eq("running 0/5000 · no match rule · 9s")
+    label.call(1200_i64, 12, nil).should eq("running 1200/5000 · no match rule · 12s, ~38s left")
+    label.call(1000_i64, 65, nil).should eq("running 1000/5000 · no match rule · 1m 05s, ~4m 20s left")
+    label.call(5000_i64, 65, nil).should eq("running 5000/5000 · no match rule · 1m 05s")
+
+    # An estimate no Int64 holds: the time spent alone.
+    view.begin_run(Int64::MAX - 1)
+    label.call(1_i64, 9, nil).should eq("running 1/#{Int64::MAX - 1} · no match rule · 9s")
+    view.begin_run(5000_i64)
+
+    # The card of an 80-column screen, whole and beside the DIST card.
+    label.call(1200_i64, 12, 76).should eq("running 1200/5000 · no match rule · 12s, ~38s left")
+    label.call(1200_i64, 12, 53).should eq("running 1200/5000 · ~38s left")
+    label.call(1200_i64, 2, 53).should eq("running 1200/5000 · no match rule")
+    # A run with a rule keeps its hits, and the clock waits for room.
+    view.apply_advanced(view.advanced_snapshot.copy_with(m_status: "200"))
+    view.begin_run(5000_i64)
+    label.call(1200_i64, 12, 76).should eq("running 1200/5000 · 0 hit · 12s, ~38s left")
+    label.call(1200_i64, 12, 53).should eq("running 1200/5000 · 0 hit")
+  end
 end
 
 describe "Discover custom headers — a refusal, not a drop (T4)" do

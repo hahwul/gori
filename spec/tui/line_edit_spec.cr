@@ -297,3 +297,54 @@ describe Gori::Tui::LineEdit do
     LineEdit.apply(:end, line, 2).should eq({line, 4})
   end
 end
+
+private class RecallBar
+  include Gori::Tui::QueryBarEdit
+
+  getter edits = 0
+  getter query : String = ""
+  @qcx = 0
+  @querying = false
+  @preedit = ""
+
+  def query_edited : Nil
+    @edits += 1
+  end
+
+  def query_caret_moved : Nil
+  end
+end
+
+describe Gori::Tui::QueryBarEdit do
+  it "brings back the filter Esc dropped, into an empty bar only" do
+    bar = RecallBar.new
+    bar.start_query
+    bar.recall_query.should be_false # nothing yet
+    "host:a".each_char { |c| bar.query_insert(c) }
+    bar.recall_query.should be_false # not over text
+    bar.cancel_query
+    bar.query.should eq("")
+
+    bar.start_query
+    edits = bar.edits
+    bar.recall_query?.should be_true
+    bar.recall_query.should be_true
+    bar.query.should eq("host:a")
+    bar.edits.should eq(edits + 1) # the bar settles it as any edit
+    bar.query_insert('b')          # the caret is at its end
+    bar.query.should eq("host:ab")
+  end
+
+  it "keeps the applied filter when the bar was emptied by hand first" do
+    bar = RecallBar.new
+    bar.start_query
+    "x".each_char { |c| bar.query_insert(c) }
+    bar.stop_query
+    bar.start_query
+    bar.query_backspace
+    bar.cancel_query
+    bar.start_query
+    bar.recall_query
+    bar.query.should eq("x")
+  end
+end

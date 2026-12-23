@@ -82,9 +82,10 @@ describe "MCP mine_status" do
       st = JSON.parse(tools.call("mine_status", JSON.parse({job_id: job_id, wait_ms: 20_000}.to_json)).text)
       st["status"].as_s.should eq("done")
       st["found"].as_i.should eq(0)
-      st["note"].as_s.should eq(Gori::Miner::NOTHING_FOUND_NOTE)
+      st["note"].as_s.should start_with(Gori::Miner::NOTHING_FOUND_NOTE)
+      st["note"].as_s.should contain("recorded_flow_id")
       res = JSON.parse(tools.call("mine_results", JSON.parse({job_id: job_id}.to_json)).text)
-      res["note"].as_s.should eq(Gori::Miner::NOTHING_FOUND_NOTE)
+      res["note"].should eq(st["note"])
     end
   end
 

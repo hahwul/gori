@@ -157,9 +157,13 @@ module Gori
     # What a run that FINISHED with nothing found cannot see, said once by every surface. Every
     # value the miner sends is a fresh `Canary`, so a switch that only acts on its own value
     # (`debug=1`) answers like the baseline and reads as absent — and was concluded absent.
+    #
+    # The way to check is to fuzz the NAME with the value held. A fuzz of a likely name's value
+    # is refused, because the request has no such parameter.
     NOTHING_FOUND_NOTE = "each name was sent with a random value, so a parameter that only " \
-                         "reacts to a specific one (debug=1, admin=true) does not show: fuzz " \
-                         "a likely name's value with the Fuzzer to check"
+                         "reacts to a specific one (debug=1, admin=true) does not show. To check, " \
+                         "send the request once with ?NAME=1 added, then fuzz the word NAME with " \
+                         "likely names"
 
     # Fixed-length canary so no canary can be a substring of another (which would
     # wrongly attribute a reflection). "gq" + 8 lower-hex chars — all URL/JSON/header/cookie

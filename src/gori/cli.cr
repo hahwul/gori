@@ -83,9 +83,11 @@ module Gori
         run_mcp(subargs)
       when "update"
         run_update(subargs)
+      when "help"
+        # `gori help run fuzz` is `gori run fuzz --help`.
+        subargs.empty? ? print_main_help : run(subargs + ["--help"])
       else
-        STDERR.puts "Unknown command: #{subcmd}"
-        print_main_help
+        STDERR.puts unknown_command_message(subcmd)
         exit 1
       end
     rescue ex : IO::Error
@@ -106,6 +108,21 @@ module Gori
       # file, both landed that way. Deliberately narrow — an IO error, a nil, anything gori
       # did not anticipate still backtraces, because those are bugs and want a trace.
       abort "gori: #{ex.message.presence || ex.class}"
+    end
+
+    COMMANDS = %w[tui settings ca run wizard tutorial mcp update]
+
+    # The refusal for a word that is no command. `gori history` is a `gori run` subcommand with
+    # the `run` left out, which the whole help on stdout never said.
+    def self.unknown_command_message(word : String) : String
+      near = if Run::SUBCOMMAND_NAMES.includes?(word)
+               "run #{word}"
+             else
+               Run.nearest_name(word, COMMANDS) ||
+                 (Run.nearest_name(word, Run::SUBCOMMAND_NAMES) || Run.cli_spelling(word)).try { |path| "run #{path}" }
+             end
+      hint = near ? " — did you mean 'gori #{near}'?" : ""
+      "gori: unknown command '#{Output.term_safe(word)}'#{hint}\nRun 'gori --help' for the list."
     end
 
     private VERSION_FLAGS     = {"-v", "-V", "--version"}

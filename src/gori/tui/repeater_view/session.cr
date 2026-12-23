@@ -177,7 +177,30 @@ class Gori::Tui::RepeaterView
   # Session-only, oldest first; a restore-then-send appends, it never truncates.
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
     tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false,
-    wire : Bytes? = nil
+    wire : Bytes? = nil do
+    # ` · Cookie, body changed`: what this send tried that the one before it did not.
+    def changed_since(before : SendEntry) : String
+      parts = [] of String
+      parts << "target" if target != before.target
+      parts << "protocol" if {http2, http3} != {before.http2, before.http3}
+      parts << "SNI" if sni.presence != before.sni.presence
+      parts << "TLS" if tls_preset != before.tls_preset
+      # A malformed line is its own name, and may be any length.
+      parts.concat(Repeater::ChangedParts.of(before.request, request).map { |name| Screen.fit(name, 20) })
+      # The text holds `$KEY` tokens as typed, so one text can put different bytes on the wire.
+      return same_text_note(before) if parts.empty?
+      more = parts.size > 3 ? " +#{parts.size - 3}" : ""
+      " · #{parts.first(3).join(", ")}#{more} changed"
+    end
+
+    # A send that kept no wire bytes (one of a group) holds its text in `wire`, which tells
+    # nothing about what went out.
+    private def same_text_note(before : SendEntry) : String
+      return " · same request" if wire == before.wire
+      kept = {self, before}.none? { |e| e.wire == e.request.to_slice }
+      kept ? " · same text, sent bytes changed" : " · same text"
+    end
+  end
 
   SEND_HISTORY_CAP = 50
   getter send_history = [] of SendEntry
