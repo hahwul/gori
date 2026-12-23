@@ -61,9 +61,38 @@ module Gori
                              columns : Array({String, String})? = nil,
                              *, include_sensitive : Bool = false,
                              columns_redacted : Bool = false) : String
-        JSON.build do |j|
+        json_safe(JSON.build do |j|
           flow_row_fields(j, row, request_head, columns,
             include_sensitive: include_sensitive, columns_redacted: columns_redacted)
+        end)
+      end
+
+      # A JSON document for STDOUT, with U+0080–U+009F spelled `\u00XX`. `JSON::Builder` escapes
+      # the ASCII controls only, and a terminal that honours 8-bit controls reads U+009B as CSI and
+      # U+009D as OSC. JSON holds them inside strings only, so the parsed value is the same.
+      # `Run.puts` applies it to every `--json` answer; a writer that takes an `io` calls it itself.
+      def self.json_safe(json : String) : String
+        bytes = json.to_slice
+        at = c1_index(bytes, 0)
+        return json unless at
+        String.build(bytes.size + 16) do |io|
+          from = 0
+          while at
+            io.write bytes[from, at - from]
+            io << "\\u00"
+            bytes[at + 1].to_s(io, 16)
+            from = at + 2
+            at = c1_index(bytes, from)
+          end
+          io.write bytes[from..]
+        end
+      end
+
+      # Where the next C1 control starts: 0xC2 0x80–0x9F in UTF-8.
+      private def self.c1_index(bytes : Bytes, from : Int32) : Int32?
+        while (i = bytes.index(0xc2_u8, from)) && i + 1 < bytes.size
+          return i if 0x80_u8 <= bytes[i + 1] <= 0x9f_u8
+          from = i + 1
         end
       end
 
@@ -326,9 +355,10 @@ module Gori
       # discover rows, `sequence_sample_json` and the `error` fields kept emitting raw. `MCP::Serialize.text` is the same decision on the agent
       # surface; this is its name here.
       #
-      # NOT `term_safe`: control bytes are legitimate content in a JSON string (they are
-      # escaped as \u00XX and no terminal ever sees them raw), so replacing them with '·'
-      # would corrupt a value a script is meant to read. Only the invalid-UTF-8 half applies.
+      # NOT `term_safe`: control bytes are legitimate content in a JSON string, so replacing them
+      # with '·' would corrupt a value a script is meant to read. Only the invalid-UTF-8 half
+      # applies; the terminal's half is the escaping (the builder's for ASCII, `json_safe`'s for
+      # U+0080–U+009F).
       #
       # Scope is WIRE-DERIVED values. Operator-authored config that happens to be a string —
       # a rule's name/host, a project name, an OAST provider host, a saved repeater's
@@ -585,7 +615,7 @@ module Gori
 
         private def write(encoded : String) : Nil
           @io << ',' unless @first
-          @io << encoded
+          @io << Output.json_safe(encoded)
           @io.flush
           @first = false
         end

@@ -1147,7 +1147,7 @@ module Gori
         end
         capped = !view.decode_complete && view.decoded? && view.bytes.size >= Proxy::Codec::ContentDecode::MAX_OUT
         if json
-          io.puts show_find_json(d.row.id, request, pattern, f.from, view, page, capped, truncated)
+          io.puts CLI::Output.json_safe(show_find_json(d.row.id, request, pattern, f.from, view, page, capped, truncated))
         else
           page.matches.each { |m| io.puts "#{m.offset}\t#{m.length}\t#{m.snippet.inspect}" }
         end

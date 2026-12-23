@@ -224,6 +224,30 @@ describe "CLI::Output JSON emitters — no display projection" do
   end
 end
 
+# `JSON::Builder` escapes the ASCII controls only, so the 8-bit ones reached a terminal raw.
+describe "Gori::CLI::Output.json_safe" do
+  it "spells C1 controls as escapes that parse back to the same value" do
+    value = {"k\u{9b}" => "a\u{7f}b\u{80}\u{9b}31m\u{9d}0;x\u{9c}\u{9f}\u{a0}é한\e"}
+    doc = Gori::CLI::Output.json_safe(value.to_json)
+    doc.should eq(%q({"k\u009b":"a\u007fb\u0080\u009b31m\u009d0;x\u009c\u009f) + "\u{a0}é한" + %q(\u001b"}))
+    Hash(String, String).from_json(doc).should eq(value)
+  end
+
+  it "returns the same String when there is nothing to escape" do
+    doc = {"a" => "\u{a0}é한©\u{202e}"}.to_json
+    Gori::CLI::Output.json_safe(doc).should be(doc)
+  end
+
+  it "covers a flow row and a streamed fuzz array" do
+    row = Gori::Store::FlowRow.new(
+      id: 1_i64, created_at: 0_i64, scheme: "https", method: "GET", host: "h\u{9b}2J", port: 443,
+      target: "/", status: 200, size: 0_i64, state: Gori::Store::FlowState::Complete)
+    doc = Gori::CLI::Output.flow_row_json(row)
+    doc.should_not contain('\u{9b}')
+    JSON.parse(doc)["host"].as_s.should eq("h\u{9b}2J")
+  end
+end
+
 # A crawled href is page-authored; Discover's encoder leaves C1 controls and bidi overrides alone.
 describe "Gori::CLI::Output.discover_row_text" do
   it "scrubs terminal controls out of a crawled URL" do

@@ -70,7 +70,7 @@ module Gori
           end
 
         if print && format == :json
-          STDOUT.puts shell_print_json(result, target, client_tag)
+          STDOUT.puts CLI::Output.json_safe(shell_print_json(result, target, client_tag))
           return
         end
         if print

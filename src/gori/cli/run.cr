@@ -188,7 +188,8 @@ module Gori
       # stdout is a command's answer. `abort` needs to know whether one is already out.
       def self.puts(*objects) : Nil
         self.answered = true
-        ::puts(*objects)
+        return ::puts(*objects) unless json_stdout?
+        ::puts(*objects.map { |o| o.is_a?(String) ? Output.json_safe(o) : o })
       end
 
       # A refusal: inside this module a bare `abort` is this method, so no command has to

@@ -543,7 +543,7 @@ module Gori
         hits = store.oast_callback_count(id)
         payload = bound.provider.generate_payload(bound.session)
         if json
-          io.puts Oast::Present.payload(payload, id, label).to_json
+          io.puts CLI::Output.json_safe(Oast::Present.payload(payload, id, label).to_json)
           self.answered = true # written past `Run.puts`
         else
           err.puts "resumed session ##{id} on #{CLI::Output.term_line(bound.session.host)} (#{CLI::Output.term_line(bound.label)}) — " \
@@ -594,7 +594,7 @@ module Gori
       private def self.oast_emit_callback(io : IO, i : Oast::Interaction, label : String,
                                           json : Bool) : Nil
         if json
-          io.puts Oast::Present.interaction(i, label).to_json
+          io.puts CLI::Output.json_safe(Oast::Present.interaction(i, label).to_json)
         else
           io.puts oast_interaction_line(i)
         end

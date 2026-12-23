@@ -1574,7 +1574,7 @@ module Gori
           origin: "#{plan.scheme}://#{plan.host}:#{plan.port}", transport: transport,
           mode: run_mode.to_s.underscore, warmup: warmup)
         if format == :json
-          STDOUT.puts Repeater::Timing::Present.report_json(rep, subject)
+          STDOUT.puts CLI::Output.json_safe(Repeater::Timing::Present.report_json(rep, subject))
         else
           STDOUT.print CLI::Output.term_safe_multiline(Repeater::Timing::Present.report_text(rep, subject))
         end
@@ -2482,7 +2482,7 @@ module Gori
         entries.each do |entry|
           cursor = entry.seq
           line = if format == :json
-                   JSON.build { |j| entry.to_json(j) }
+                   CLI::Output.json_safe(JSON.build { |j| entry.to_json(j) })
                  else
                    CLI::Output.term_safe(ws_transcript_line(entry.message))
                  end
@@ -2711,7 +2711,7 @@ module Gori
                                       response_write : WriteOutcome? = nil,
                                       *, stdout : IO = STDOUT, stderr : IO = STDERR) : Nil
         # A failure is said on STDERR in both formats: JSON keeps stdout to its one object.
-        stdout.puts ws_result_json(id, result, response_write) if format == :json
+        stdout.puts CLI::Output.json_safe(ws_result_json(id, result, response_write)) if format == :json
         if !result.ok?
           stderr.puts send_failed_line("gori run repeater send", result.error)
         end

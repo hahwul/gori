@@ -127,3 +127,23 @@ describe "gori run — stored fields on a terminal" do
     end
   end
 end
+
+describe "gori run --json — C1 controls on a terminal" do
+  it "escapes them in a listing and in one flow, and the parsed value is unchanged" do
+    with_db do |store, db|
+      host = "c\u{9b}2J.test"
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: host, port: 80, method: "GET", target: "/é",
+        http_version: "HTTP/1.1", head: "GET /é HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      list = stdout_captured { Gori::CLI::Run.dispatch(["history", "--json", "--db", db]) }
+      show = stdout_captured { Gori::CLI::Run.dispatch(["history", "show", id.to_s, "--json", "--db", db]) }
+      {list, show}.each do |doc|
+        no_controls(doc)
+        doc.should contain("/é")
+      end
+      JSON.parse(list).as_a[0]["host"].as_s.should eq(host)
+      JSON.parse(show)["flow"]["host"].as_s.should eq(host)
+    end
+  end
+end
