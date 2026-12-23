@@ -203,6 +203,26 @@ describe "MCP approvals (ask)" do
     end
   end
 
+  it "names every command of a bulk seeding on one card, and makes no session before the answer" do
+    with_store do |store|
+      flows = {"/?a=§a¦exec:/bin/echo one§", "/?b=§b¦exec:/bin/echo two§", "/plain"}.map do |path|
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "api.test", port: 443, method: "GET", target: path,
+          http_version: "HTTP/1.1", head: "GET #{path} HTTP/1.1\r\nHost: api.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Import))
+      end
+      tools = ask_tools(store, "exec")
+      args = {"flow_ids" => flows.to_a}.to_json
+      id = approval_id(call(tools, "create_repeaters", args))
+      store.repeaters_mcp.should be_empty
+      card = store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).first
+      card.detail.not_nil!.should contain("exec:/bin/echo one ; exec:/bin/echo two")
+      answer(store, id, Gori::MCP::Tools::APPROVAL_ONCE)
+      JSON.parse(call(tools, "create_repeaters", args).text)["created_count"].should eq(3)
+      store.repeaters_mcp.size.should eq(3)
+    end
+  end
+
   it "asks about exec only when the probe rule being enabled is an exec rule" do
     with_store do |store|
       tools = ask_tools(store, "exec")

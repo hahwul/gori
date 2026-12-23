@@ -1071,6 +1071,10 @@ module Gori
             details: JSON.parse({"missing" => missing}.to_json)), "flows #{feed_ids(flow_ids)}")
         end
 
+        if pending = bulk_exec_approval(flow_ids)
+          return pending
+        end
+
         keep_request_line = bool_arg(h, "keep_request_line", false)
         # An empty affix renames nothing, so it is absent: storing it would freeze the derived
         # label as a fixed name (a schema-filling client sends "" for what it leaves alone).
@@ -1090,6 +1094,7 @@ module Gori
           seed = seed_from_flow(flow, fid, keep_request_line, seed_ws_messages: true)
           # The `create_repeater` gate, per flow: a capture can carry a `§v¦exec:…§` too (an
           # imported HAR), and a session holding one is a command the operator's send can run.
+          # Refuses only while the group is off: `bulk_exec_approval` has asked already.
           if (commands = marker_commands(seed.request)) && (denied = exec_refusal(commands))
             next failed << {fid, "its request holds a §…§ chain that runs a local command: #{denied.text}"}
           end
@@ -1170,6 +1175,15 @@ module Gori
         end), repeaters_outcome("created", created_ids, failed_note), jump)
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
+      end
+
+      # One card naming every command the flows of a bulk call bring, before any session is made:
+      # "Allow once" lifts `exec` for the whole call, and a flow that needs no card would be
+      # seeded again by the retry.
+      private def bulk_exec_approval(flow_ids : Array(Int64)) : Result?
+        return nil unless approval_asks.includes?("exec")
+        commands = flow_ids.compact_map { |fid| flow_commands(fid) }.uniq!.join(" ; ").presence
+        commands ? exec_refusal(commands) : nil
       end
 
       # Delete several sessions by database id.
