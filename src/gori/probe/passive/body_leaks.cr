@@ -1,4 +1,5 @@
 require "./rule"
+require "./markup"
 require "./secrets"
 require "./cleartext_credentials"
 require "../../media_type"
@@ -104,7 +105,7 @@ module Gori
             {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
             {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
             {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;)/, "SQL Server error", Shown::Inline},
-            {/\bSQLITE_ERROR: |\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
+            {/\bSQLITE_ERROR: (?=[a-z0-9]+ ["'\w])|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
@@ -126,8 +127,9 @@ module Gori
             {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError, /\.cs:line \d+/},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
-            # while the ubiquitous doc mention "ActiveRecord::Base guide" is not.
-            {/\bActiveRecord::[A-Z]\w+(?::(?!:)|\r?\n\s*at )/, "Rails error", Shown::OnError},
+            # while the ubiquitous doc mention "ActiveRecord::Base guide" is not. The class may be
+            # nested (`ActiveRecord::Encryption::Errors::Decryption`).
+            {/\bActiveRecord(?:::[A-Z]\w+){1,6}(?::(?!:)|\r?\n\s*at )/, "Rails error", Shown::OnError},
             {/\b(?:NoMethodError|NameError|NoMatchingPatternError)(?::| \()/, "Ruby error", Shown::OnError},
             # Laravel with APP_DEBUG answering a JSON request: the exception class, its file and
             # its line as adjacent members, never one of them alone.
@@ -321,7 +323,8 @@ module Gori
           flag_reverse_tabnabbing(ctx, acc, text) if BodyLeaks.blank_gate.matches?(text)
         end
 
-        class_getter upgrade_meta : Regex { Utf8.tolerant(/<meta\b(?=[^>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["'\s])[^>]*\bupgrade-insecure-requests\b/i) }
+        # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
+        class_getter upgrade_meta : Regex { Utf8.tolerant(/<meta\b(?=[^<>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["'\s])[^<>]*\bupgrade-insecure-requests\b/i) }
 
         # The page has the browser fetch every `http://` sub-resource, and send every form, over
         # https instead (CSP `upgrade-insecure-requests`).
@@ -335,12 +338,12 @@ module Gori
         # has passed, so a page with no cleartext URL at all pays one literal PCRE pass (56.9µs
         # on a 200 KiB page) instead of five structural ones.
         private def check_mixed_content(ctx : Context, acc : Array(Detection), text : String) : Nil
-          hits = cleartext_targets(text)
-          return if hits.none? || upgrades_requests?(ctx, text)
+          return if cleartext_targets(text).none?
           # A conditional comment for old IE is where many themes still name an `http://` script.
           # Taken out only after a hit, so a clean page is not copied.
-          hits = cleartext_targets(text.gsub(CleartextCredentials.html_comment, ""))
-          active, passive, form = hits
+          text = Passive.without_comments(text)
+          return if upgrades_requests?(ctx, text)
+          active, passive, form = cleartext_targets(text)
           if active
             acc << Detection.new("mixed_content", Category::HEADERS, ctx.host, ctx.url,
               "Active mixed content (http:// sub-resource on an HTTPS page)", Store::Severity::Low, nil, ctx.fid)
@@ -410,7 +413,7 @@ module Gori
         # The keyword must be the last token before the number (allowing quotes/`:`/`=`/space
         # separators, as in `version: 10.0.1.2` or `{"version":"10.0.0.0"}`) — an incidental
         # earlier mention ("Our firmware serves 10.0.0.5") must NOT suppress a genuine IP leak.
-        # So is a cache buster, `/style.css?ver=10.4.2.1`.
+        # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
         class_getter version_context : Regex { /(?:version|build|assembly|revision|firmware|[?&;]v(?:er)?)["'\s:=]*\z/i }
 
         private def version_context?(pre : String) : Bool

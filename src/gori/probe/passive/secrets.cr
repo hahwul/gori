@@ -19,7 +19,7 @@ module Gori
 
         # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
         # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your|db|root|user)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C)|[<{\[•]|\$[{\x28]|%\x28|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}@)
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|(?:db|root|user)[_\-]?pass(?:word|wd)?@(?![\w\-]+\.)|changeme@|secret@|yourpass|&lt;|%3C)|[<{\[•]|\$[{\x28]|%\x28|\$[A-Z_]+@|\*{3}|\d{1,5};)[^\s:@\/]{8,}@)
 
         # A vendor's own placeholder: the key format with its random part written as a run
         # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
@@ -161,7 +161,8 @@ module Gori
             # The user may be empty (`redis://:password@host`, Redis's usual form), the scheme may
             # name a driver (SQLAlchemy's `postgresql+psycopg2`), and PHP's JSON escapes each `/`.
             # Nor is `postgres:postgres@db` one: the user's name again, on a host with no dot, is
-            # the compose file every image's README prints. On a real host it stays reported.
+            # the compose file every image's README prints. On a real host it stays reported, and so
+            # is `root:rootpassword`. JDBC's `sqlserver://host:1433;user=a@b` has a port there.
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?)} }

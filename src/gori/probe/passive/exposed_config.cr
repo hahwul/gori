@@ -30,6 +30,9 @@ module Gori
             Category::INFOLEAK)
         end
 
+        PHPINFO   = "phpinfo() output"
+        WP_CONFIG = "wp-config.php credentials"
+
         # {confirming pattern, evidence label, severity}.
         #
         # There is no separate prefilter, and that is a measured decision rather than an
@@ -43,8 +46,6 @@ module Gori
         # `directory_listing` — the rule is: do not hand-roll a prefilter in front of something
         # that already prefilters itself, and settle it by measurement, not by reasoning about
         # allocations.
-        PHPINFO = "phpinfo() output"
-
         class_getter signatures : Array({Regex, String, Store::Severity}) do
           [
             # A `.git/config`: the `[core]` section header is immediately followed by the
@@ -64,7 +65,7 @@ module Gori
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,/,
-             "wp-config.php credentials", Store::Severity::High},
+             WP_CONFIG, Store::Severity::High},
             # Spring Boot Actuator /env (or /configprops): the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,
              "Spring actuator env", Store::Severity::Medium},
@@ -88,10 +89,11 @@ module Gori
         # `^` under `/m` for the reason `.htpasswd` has it (27.1µs to 4.3µs over 18 KB).
         class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))[^\s#]/m) }
 
-        # What a `.env` opens with: an assignment, after blank lines and comments. A Markdown page, an
+        # What a `.env` opens with: an assignment, after blank lines, comments and the `[section]` of
+        # the same keys in an ini file. A Markdown page, an
         # `llms.txt`, a React Server Components payload or an install script that quotes one opens
         # with its own text. Possessive, so a long run of comments is walked once.
-        class_getter dotenv_open : Regex { Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:#[^\n]*+)?+\r?\n)*+[ \t]*+(?:export[ \t]+)?[A-Za-z_][\w.\-]*[ \t]*=/) }
+        class_getter dotenv_open : Regex { Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:(?:[#;]|\/\/)[^\n]*+|\[[\w .\-]++\][ \t]*+)?+\r?\n)*+[ \t]*+(?:export[ \t]+)?[A-Za-z_][\w.\-]*[ \t]*=/) }
 
         # Every artifact here DECLARES ITSELF in its opening bytes: `[core]` opens a git config,
         # `<title>phpinfo()</title>` is in the document head, an `.htpasswd` record is line one,
@@ -115,11 +117,14 @@ module Gori
           text = head_of(full)
 
           # A page of markup is not one of these files, it quotes one (a post about exposed `.git`
-          # directories, WordPress or Spring docs). phpinfo() is the one that IS a page.
+          # directories, WordPress or Spring docs). phpinfo() is the one that IS a page, and an
+          # include can put wp-config.php into one: raw, where a page that quotes it writes `&lt;?php`.
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
-            next if markup && label != PHPINFO
-            acc << det(ctx, label, severity) if pattern.matches?(text)
+            next if markup && !label.in?(PHPINFO, WP_CONFIG)
+            next unless pattern.matches?(text)
+            next if markup && label == WP_CONFIG && !ExposedConfig.raw_php.matches?(text)
+            acc << det(ctx, label, severity)
           end
           check_dotenv(ctx, acc, text) unless markup
         end
@@ -133,6 +138,8 @@ module Gori
           return unless ExposedConfig.dotenv.matches?(text) && ExposedConfig.dotenv_open.matches?(text)
           acc << det(ctx, ".env file", Store::Severity::High)
         end
+
+        class_getter raw_php : Regex { Utf8.tolerant(/<\?php\b/) }
 
         # The first byte that is not blank opens a tag, a `<?php` file's aside.
         private def markup?(text : String) : Bool

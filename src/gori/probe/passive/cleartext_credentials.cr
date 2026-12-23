@@ -1,6 +1,7 @@
 require "uri"
 require "socket"
 require "./rule"
+require "./markup"
 require "./secrets"
 require "./secret_in_url"
 require "../../media_type"
@@ -58,8 +59,6 @@ module Gori
         # scans use: without it a `data-type="password"` attribute matches, because `\b` treats the
         # hyphen as a boundary.
         class_getter password_input : Regex { Utf8.tolerant(/<input\b[^>]*(?<![-\w])type\s*=\s*["']?password\b/i) }
-        # HTML comments are not rendered; a documentation example must not look like a login form.
-        class_getter html_comment : Regex { Utf8.tolerant(/<!--[\s\S]*?(?:-->|\z)/) }
         # Cheap necessary-condition gate for it, a REGEX for the reason `body_leaks` documents at
         # length: PCRE2 memchr-skips a literal where `String#includes?` walks every offset, and
         # PASSWORD_INPUT itself opens on `<input`, which a form-heavy page carries everywhere.
@@ -120,8 +119,8 @@ module Gori
           return unless ctx.html?
           text = ctx.client_body_text
           return if text.nil? || !CleartextCredentials.password_gate.matches?(text)
-          visible = text.gsub(CleartextCredentials.html_comment, "")
-          return unless CleartextCredentials.password_input.matches?(visible)
+          # HTML comments are not rendered; a documentation example must not look like a login form.
+          return unless CleartextCredentials.password_input.matches?(Passive.without_comments(text))
           acc << det(ctx, "cleartext_password_form",
             "Password field served over cleartext HTTP", Store::Severity::Medium,
             "<input type=password>")

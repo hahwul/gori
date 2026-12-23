@@ -91,14 +91,20 @@ describe Gori::Probe::Passive::SubdomainTakeover do
   it "does not flag a storage server asked for a bucket it does not have" do
     with_store do |store|
       error = %(<Error><Code>NoSuchBucket</Code><BucketName>backups</BucketName></Error>)
-      found = ->(host : String, target : String) do
-        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\n\r\n",
-          host: host, target: target, status: 404, content_type: "application/xml", body: error)).includes?("subdomain_takeover")
+      found = ->(host : String, target : String, server : String, body : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 404 Not Found\r\nServer: #{server}\r\nContent-Type: application/xml\r\n\r\n",
+          host: host, target: target, status: 404, content_type: "application/xml", body: body)).includes?("subdomain_takeover")
       end
-      found.call("s3.corp.test", "/backups/db.sql?x=1").should be_false
-      found.call("acme.r2.cloudflarestorage.com", "/").should be_false
-      found.call("backups.nyc3.digitaloceanspaces.com", "/").should be_false
-      found.call("backups.acme.test", "/db.sql").should be_true
+      minio = error.sub("</Error>", "<HostId>#{"dd9025bab4ad464b" * 4}</HostId></Error>")
+      aws = error.sub("</Error>", "<HostId>eftixk72aD6Ap51TnqcoF8eFidJG9Z/2mkiDFu8yU9AS1ed4OpIszj7UDNEHGran</HostId></Error>")
+      found.call("s3.corp.test", "/backups/db.sql?x=1", "nginx", error).should be_false
+      found.call("s3.corp.test", "/backups/db.sql?x=1", "MinIO", minio).should be_false
+      found.call("acme.r2.cloudflarestorage.com", "/", "nginx", error).should be_false
+      found.call("backups.nyc3.digitaloceanspaces.com", "/", "nginx", error).should be_false
+      found.call("backups.acme.test", "/db.sql", "nginx", error).should be_true
+      # A site that proxies `/backups/` to S3: the bucket is AWS's to give away.
+      found.call("www.acme.test", "/backups/db.sql", "AmazonS3", error).should be_true
+      found.call("www.acme.test", "/backups/db.sql", "nginx", aws).should be_true
     end
   end
 end

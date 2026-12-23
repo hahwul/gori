@@ -27,6 +27,11 @@ describe Gori::Probe::Passive::ExposedConfig do
       code.call("text/html", "<?php define('DB_PASSWORD', 'x');").should be_true
       code.call("text/plain", "# local\n\nexport APP_ENV=prod\nexport DB_PASSWORD=hunter2\n").should be_true
       code.call("application/octet-stream", "PORT=3000\nMONGODB_URI=mongodb://a\n").should be_true
+      code.call("text/plain", "; prod\n[database]\nDB_USERNAME = shop\nDB_PASSWORD = hunter2\n").should be_true
+      code.call("text/plain", "// production\nDB_PASSWORD=hunter2\n").should be_true
+      code.call("text/plain", "[setup](https://acme.test)\nDB_PASSWORD=hunter2\n").should be_false
+      # An include that put the source into a page, where a page quoting it writes `&lt;?php`.
+      code.call("text/html", "<html><body><?php\ndefine('DB_PASSWORD', 'hunter2');\n?></body>").should be_true
     end
   end
 

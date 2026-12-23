@@ -173,9 +173,12 @@ describe Gori::Probe::Passive::Secrets do
     ["mongodb+srv://&lt;username&gt;:&lt;password&gt;@cluster0.ab1cd.mongodb.net", "postgres://postgres:[YOUR-PASSWORD]@db.x.supabase.co",
      "postgres://app:$(DB_PASSWORD)@db.internal", "postgres://app:{password}@db.internal", "mysql://root:mypassword@db.internal",
      "mysql://app:your_password@db.internal", "redis://u:N0tARealOne@redis2.example.com", "postgres://app:••••••••@db.internal",
-     "postgres://postgres:postgres@db:5432/app"].each { |value| hits.call(value).should be_empty, value }
+     "postgres://postgres:postgres@db:5432/app", "mysql://root:rootpassword@db/app",
+     # JDBC: a port and properties, no credentials before an `@`.
+     "jdbc:sqlserver://acme.database.windows.net:1433;database=shop;user=admin@acme;encrypt=true"].each { |value| hits.call(value).should be_empty, value }
     # The same guessable pair on a real host is a disclosure.
-    ["postgres://postgres:postgres@db.acme.test/app", "postgres://postgres:postgres@10.0.0.5", "mysql://app:pass-N0tReal@db"].each do |value|
+    ["postgres://postgres:postgres@db.acme.test/app", "postgres://postgres:postgres@10.0.0.5", "mysql://app:pass-N0tReal@db",
+     "mysql://root:rootpassword@10.20.0.5:3306/app", "mssql://sa:S3cretPw99@db.acme.test/shop"].each do |value|
       hits.call(value).should eq(["database URI with inline credentials"]), value
     end
   end

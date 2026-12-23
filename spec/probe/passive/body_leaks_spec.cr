@@ -73,6 +73,16 @@ describe Gori::Probe::Passive::BodyLeaks do
     with_store do |store|
       leaks(store, "ActiveRecord::Associations::CollectionProxy", 200).should be_empty
       leaks(store, "ActiveRecord::RecordNotFound: Couldn't find User").should contain("Rails error")
+      leaks(store, %({"error":"ActiveRecord::Encryption::Errors::Decryption: bad key"})).should contain("Rails error")
+    end
+  end
+
+  it "does not read a table of SQLite's result codes as an error" do
+    with_store do |store|
+      leaks(store, "const codes = { SQLITE_OK: 0, SQLITE_ERROR: 1, SQLITE_BUSY: 5 };", 200).should be_empty
+      ["no such table: users", %(near "x": syntax error)].each do |message|
+        leaks(store, "Error: SQLITE_ERROR: #{message}", 200).should contain("SQLite error")
+      end
     end
   end
 
@@ -110,6 +120,25 @@ describe Gori::Probe::Passive::BodyLeaks do
         probe_codes_of(probe_analyze_html(store, old_ie)).should_not contain("mixed_content")
         probe_codes_of(probe_analyze_html(store, old_ie)).should_not contain("insecure_form_action")
         probe_codes_of(probe_analyze_html(store, "#{old_ie}#{script}")).should contain("mixed_content")
+        # In a script it is a string, and hides nothing.
+        probe_codes_of(probe_analyze_html(store, %(<script>var open = "<!--";</script>#{script}))).should contain("mixed_content")
+      end
+    end
+
+    it "takes the comments out of a page and leaves the scripts" do
+      strip = ->(html : String) { Gori::Probe::Passive.without_comments(html) }
+      strip.call("a<!-- b -->c<!-->d<!-- é -->é").should eq("acdé")
+      strip.call("a<!-- b").should eq("a")
+      strip.call(%(<!--x--><SCRIPT>"<!--"</Script>y<!-- <script> -->z<script>"<!--")).should eq(%(<SCRIPT>"<!--"</Script>yz<script>"<!--"))
+      strip.call("plain").should eq("plain")
+    end
+
+    it "reads a page of unclosed tags and empty comments in one pass" do
+      with_store do |store|
+        [%(<meta ) * 40_000, "<!---->" * 35_000, "<!--" * 60_000, "<script" * 35_000].each do |filler|
+          page = %(<img src="http://x.test/a.png">#{filler})
+          Time.measure { probe_analyze_html(store, page) }.should be < 2.seconds
+        end
       end
     end
 
@@ -124,6 +153,7 @@ describe Gori::Probe::Passive::BodyLeaks do
         end
         meta = %(<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">)
         probe_codes_of(probe_analyze_html(store, meta + page)).should_not contain("mixed_content")
+        probe_codes_of(probe_analyze_html(store, "<!-- #{meta} -->#{page}")).should contain("mixed_content")
       end
     end
   end

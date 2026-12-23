@@ -715,12 +715,23 @@ describe "Gori::Probe::Passive (secret in URL)" do
           content_type: nil)).includes?("secret_in_url")
       end
       ["user=a&pass=Hunter2", "userPassword=Hunter2", "new_password=Hunter2", "password_new=Hunter2",
-       "password1=Hunter2", "db_pass=Hunter2", "passphrase=Hunter2", "user%5Bpassword%5D=Hunter2"].each do |q|
+       "password1=Hunter2", "db_pass=Hunter2", "email=a%40b.c&pass=Hunter2", "passphrase=Hunter2", "user%5Bpassword%5D=Hunter2"].each do |q|
         {q, code.call(q)}.should eq({q, true})
       end
-      ["boarding_pass=1234", "bypass=x9", "compass=north", "password_hint=dog", "show_password=x",
+      ["pass=weekend&qty=2", "pass=2&frame=10", "change_password=success", "mustChangePassword=Y", "boarding_pass=1234", "bypass=x9", "compass=north", "password_hint=dog", "show_password=x",
        "reset_password=start", "passport=M123", "pass_count=3x"].each do |q|
         {q, code.call(q)}.should eq({q, false})
+      end
+    end
+  end
+
+  # A page can send the browser to this with one `<img>`.
+  it "reads a URL of ten thousand session parameters in one pass" do
+    with_store do |store|
+      ["", "EIO=4&transport=polling&"].each do |lead|
+        target = "/x?#{lead}#{"sid=a&" * 10_000}#{"sid=1700000000&" * 5_000}"
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+        Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, detail) }.should be < 1.second
       end
     end
   end

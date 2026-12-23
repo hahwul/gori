@@ -40,16 +40,38 @@ module Gori
         # next to the property it reports to. It opens nothing.
         class_getter analytics_property : Regex { /\AG-[A-Z0-9]{4,}\z/ }
 
-        private def analytics_sid?(pairs : Array({String, String}), value : String) : Bool
-          return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
-                         pairs.any? { |(n, v)| n == "tid" && SecretInUrl.analytics_property.matches?(v) }
-          # Microsoft Ads (`bat.bing.com/action/0?ti=…&Ver=2&mid=…&sid=…`) and the Snowplow tracker
-          # (`/i?e=pv&tv=js-3…&duid=…&sid=…`) name their visit the same way.
-          named?(pairs, "ti", "Ver", "mid") || named?(pairs, "e", "tv", "duid")
+        # The query of one request. Its names are looked up from maps built once: a page can send
+        # the operator's browser to a URL of ten thousand `sid=` pairs, and a walk over the pairs for
+        # each of them stalled the scan for seconds.
+        private class Query
+          getter pairs : Array({String, String})
+          # Each pair's name, normalized.
+          getter norms : Array(String) { @pairs.map { |(name, _)| SecretInUrl.normalize(name) } }
+          # The first value under each normalized name.
+          getter values : Hash(String, String) do
+            norms.each_with_index.with_object({} of String => String) { |(name, i), acc| acc[name] ||= @pairs[i][1] }
+          end
+          getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
+
+          def initialize(@pairs : Array({String, String}))
+          end
+
+          def named?(*names : String) : Bool
+            names.all? { |name| values.has_key?(name) }
+          end
         end
 
-        private def named?(pairs : Array({String, String}), *names : String) : Bool
-          names.all? { |name| pairs.any? { |(n, _)| n == name } }
+        # What stands beside a `pass` that is a password. On its own the word is as often a ticket
+        # (`?pass=weekend`) or a render pass (`?pass=2`).
+        LOGIN_NAMES = Set{"user", "username", "usr", "uname", "login", "loginname", "email", "mail", "account",
+                          "uid", "userid"}
+
+        private def analytics_sid?(query : Query, value : String) : Bool
+          return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
+                         query.values["tid"]?.try { |v| SecretInUrl.analytics_property.matches?(v) }
+          # Microsoft Ads (`bat.bing.com/action/0?ti=…&Ver=2&mid=…&sid=…`) and the Snowplow tracker
+          # (`/i?e=pv&tv=js-3…&duid=…&sid=…`) name their visit the same way.
+          query.named?("ti", "ver", "mid") || query.named?("e", "tv", "duid")
         end
 
         # A key the vendor issues to be read by every visitor: a Google `AIza…` key (Firebase sign-in
@@ -61,36 +83,36 @@ module Gori
 
         # What this parameter's value is worth, given what its name says (`tier`); nil for a value
         # that opens nothing.
-        private def severity(ctx : Context, pairs : Array({String, String}), idx : Int32, name : String,
-                             tier : Store::Severity) : Store::Severity?
-          value = pairs[idx][1]
+        private def severity(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
+          name, value = query.norms[idx], query.pairs[idx][1]
           return if placeholder?(value) || value.starts_with?(MAPBOX_PUBLIC)
-          return Store::Severity::Low if SecretInUrl.public_google_key.matches?(value) || firebase_download?(ctx, pairs)
+          return if SecretInUrl.bare_pass.matches?(name) && !query.login?
+          return Store::Severity::Low if SecretInUrl.public_google_key.matches?(value) || firebase_download?(ctx, query)
           return tier unless name == "sid"
-          return if analytics_sid?(pairs, value)
+          return if analytics_sid?(query, value)
           # Engine.IO names the polling transport it is on (Socket.IO sends this on every request).
           # The id dies with the connection and is no login, but it does address a live one.
-          named?(pairs, "EIO", "transport") ? Store::Severity::Info : tier
+          query.named?("eio", "transport") ? Store::Severity::Info : tier
         end
 
         # A Firebase Storage download link: its `token` is what makes the link work, like the
         # signature of a signed URL.
-        private def firebase_download?(ctx : Context, pairs : Array({String, String})) : Bool
+        private def firebase_download?(ctx : Context, query : Query) : Bool
           ctx.host.compare("firebasestorage.googleapis.com", case_insensitive: true) == 0 &&
-            pairs.any? { |(n, v)| n == "alt" && v == "media" }
+            query.values["alt"]? == "media"
         end
 
         # The severity of a JWT under `name`, or nil when the protocol puts one there that opens
         # nothing: OAuth's `state`, which providers sign as a JWT (Supabase), a signed authorization
         # request (RFC 9101 `request`), and the login page of Cloudflare Access. `id_token_hint` is
         # what OIDC logout sends; it is no credential but it does leak its claims.
-        private def jwt_severity(ctx : Context, pairs : Array({String, String}), name : String) : Store::Severity?
+        private def jwt_severity(ctx : Context, query : Query, name : String) : Store::Severity?
           case name
           when "id_token_hint" then Store::Severity::Low
           when "state"
-            {"client_id", "response_type", "code", "error"}.any? { |n| named?(pairs, n) } ? nil : Store::Severity::High
-          when "request" then named?(pairs, "client_id") ? nil : Store::Severity::High
-          when "meta"    then ctx.req.target.includes?("/cdn-cgi/access/") ? nil : Store::Severity::High
+            {"clientid", "responsetype", "code", "error"}.any? { |n| query.named?(n) } ? nil : Store::Severity::High
+          when "request" then query.named?("clientid") ? nil : Store::Severity::High
+          when "meta"    then ctx.req.target.starts_with?("/cdn-cgi/access/") ? nil : Store::Severity::High
           else                Store::Severity::High
           end
         end
@@ -98,17 +120,18 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           pairs = query_pairs(ctx.req.target)
           return if pairs.empty?
+          query = Query.new(pairs)
           # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
-          best = jwt_param(ctx, pairs)
-          best = named_param(ctx, pairs, best) unless best && best[1].high?
+          best = jwt_param(ctx, query)
+          best = named_param(ctx, query, best) unless best && best[1].high?
           emit(acc, ctx, best[0], best[1]) if best
         end
 
-        private def jwt_param(ctx : Context, pairs : Array({String, String})) : {String, Store::Severity}?
+        private def jwt_param(ctx : Context, query : Query) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
-          pairs.each do |(n, v)|
+          query.pairs.each do |(n, v)|
             next unless SecretInUrl.jwt_value.matches?(v) && !v.starts_with?(MAPBOX_PUBLIC)
-            next unless sev = jwt_severity(ctx, pairs, n)
+            next unless sev = jwt_severity(ctx, query, n)
             best = {n, sev} if best.nil? || sev > best[1]
           end
           best
@@ -116,7 +139,7 @@ module Gori
 
         # The parameter with the highest name tier (High > Medium > Low), or `best` when that ranks
         # at least as high.
-        private def named_param(ctx : Context, pairs : Array({String, String}),
+        private def named_param(ctx : Context, query : Query,
                                 best : {String, Store::Severity}?) : {String, Store::Severity}?
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
@@ -127,12 +150,11 @@ module Gori
           # The value is screened only for a parameter whose name already matched: screening
           # every value decoded and downcased each one on every flow with a query
           # (bench/probe_passive_bench --rules, `302 redirect`).
-          norms = pairs.map { |(n, _)| normalize(n) }
           TIERS.each do |(tier, names)|
-            norms.each_with_index do |nm, idx|
+            query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
-              next unless sev = severity(ctx, pairs, idx, nm, tier)
-              best = {pairs[idx][0], sev} if best.nil? || sev > best[1]
+              next unless sev = severity(ctx, query, idx, tier)
+              best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
             break if best && best[1] >= tier
           end
@@ -140,7 +162,9 @@ module Gori
         end
 
         # A field that names what a page DOES about a password holds no password.
-        class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover/ }
+        class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover|change|update|require|expire|\A(?:is(?!su)|has(?!h)|must|needs?|force|allow|enable)/ }
+
+        class_getter bare_pass : Regex { /\Apass\d?\z/ }
 
         private def password_param?(norm : String) : Bool
           (norm.includes?("pass") || norm.includes?("pwd")) &&
@@ -169,10 +193,6 @@ module Gori
         private def placeholder?(value : String) : Bool
           v = decode(value).strip
           v.empty? || Secrets::PLACEHOLDER_VALUES.includes?(v.downcase)
-        end
-
-        private def normalize(name : String) : String
-          SecretInUrl.normalize(name)
         end
 
         def self.normalize(name : String) : String

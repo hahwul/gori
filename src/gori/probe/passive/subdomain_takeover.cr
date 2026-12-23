@@ -92,11 +92,16 @@ module Gori
 
         class_getter bucket_name : Regex { Utf8.tolerant(/<BucketName>([^<]{3,63})<\/BucketName>/) }
 
+        # AWS's `HostId` is base64. MinIO writes lower-case hex there and Ceph the zone's name.
+        class_getter aws_host_id : Regex { Utf8.tolerant(/<HostId>(?=[a-z0-9+\/]{0,60}[A-Z])[A-Za-z0-9+\/=]{40,}<\/HostId>/) }
+
         # The bucket the error names is the one the PATH asked for (`s3.corp.test/backups/…`): a
         # storage server of the target's own (MinIO, Ceph) says so for every name it does not have.
-        # A dangling record is the other way round, the host names the bucket.
+        # A dangling record is the other way round, the host names the bucket. When the answer is
+        # AWS's own, a site that proxies a path to S3 is asking for a bucket anyone can create.
         private def bucket_in_path?(ctx : Context, text : String) : Bool
           return false unless m = SubdomainTakeover.bucket_name.match(text)
+          return false if ctx.response.try(&.headers.get?("Server")) == "AmazonS3" || SubdomainTakeover.aws_host_id.matches?(text)
           ctx.req.target.partition('?')[0].split('/')[1]? == m[1]
         end
 
