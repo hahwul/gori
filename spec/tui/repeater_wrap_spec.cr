@@ -442,3 +442,46 @@ describe "Gori::Tui::RepeaterView diff pane decoration memo" do
     Gori::Settings.wrap_lines = true
   end
 end
+
+# A pane whose text goes on below its last row says so on its bottom border, and stops saying it
+# at the end.
+describe "Gori::Tui::RepeaterView rows below the pane" do
+  mark = Frame::MORE_BELOW
+
+  draw = ->(view : Gori::Tui::RepeaterView, w : Int32, h : Int32) do
+    b = MemoryBackend.new(w, h)
+    view.render(Screen.new(b), Rect.new(0, 0, w, h))
+    b
+  end
+
+  [true, false].each do |wrap|
+    it "marks a long response until its end is on screen (wrap #{wrap ? "on" : "off"})" do
+      Gori::Settings.wrap_lines = wrap
+      rect = Rect.new(0, 0, 80, 14)
+      body = resp_body_rect(rect)
+      view = loaded_view("line\n" * 60)
+      border = draw.call(view, 80, 14).row(body.bottom)
+      border[body.right - mark.size, mark.size].should eq(mark)
+      view.resp_move(100, 0)
+      draw.call(view, 80, 14).row(body.bottom).should_not contain("▾")
+    ensure
+      Gori::Settings.wrap_lines = true
+    end
+  end
+
+  it "marks one folded line whose rest is below, and nothing for a body that fits" do
+    body = resp_body_rect(Rect.new(0, 0, 80, 14))
+    draw.call(loaded_view("x" * 2000), 80, 14).row(body.bottom).should contain("▾")
+    draw.call(loaded_view("short"), 80, 14).row(body.bottom).should_not contain("▾")
+  end
+
+  it "marks the request pane too" do
+    view = Gori::Tui::RepeaterView.new
+    view.load_blank
+    view.focus_pane(:request)
+    body = resp_body_rect(Rect.new(0, 0, 80, 14))
+    draw.call(view, 80, 14).row(body.bottom).should_not contain("▾")
+    view.@editor.set_text("POST / HTTP/1.1\nHost: h\n\n#{"row\n" * 40}")
+    draw.call(view, 80, 14).row(body.bottom).index("▾").not_nil!.should be < body.x
+  end
+end

@@ -233,7 +233,8 @@ module Gori::Tui
     private def widths(w : Int32) : {Int32, Int32}
       # Over the node-filtered rows, not the `/`-narrowed ones: the columns hold still while typing.
       name_w = ((@scoped.max_of? { |r| Screen.display_width(r.name) } || 4) + 2).clamp(6, NAME_MAX)
-      single = (t = @target) && (paths = t.paths) && paths.size <= 1
+      # A host row can stand for one path too (Untested only), and its label does not name it.
+      single = (t = @target) && t.path_prefix && (paths = t.paths) && paths.size <= 1
       ep_w = single || w < 80 ? 0 : ENDPOINT_MAX
       {name_w, ep_w}
     end

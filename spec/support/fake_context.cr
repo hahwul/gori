@@ -147,6 +147,8 @@ class FakeExecContext < Gori::Verb::ExecContext
     @fuzzer_results_saveable
   end
 
+  property? fuzzer_set_selected : Bool = false # CONFIG's cursor is on a payload set
+
   # Settable so the read-mode-gated Fuzzer verbs can be exercised.
   property? fuzzer_read_mode : Bool = false
 

@@ -1857,6 +1857,12 @@ module Gori::Tui
       yield.slice(line, a, b)
     end
 
+    # Does the buffer go on below the last row the frame drew? What `Frame.more_below` marks.
+    def more_below? : Bool
+      last = @last_rows.last? || return false
+      last.li < @lines.size - 1 || (wrapping? && last.sub + 1 < layout_of(last.li, @last_cw).rows)
+    end
+
     # --- soft-wrap layout ------------------------------------------------------
     # Everything below is inert (or trivially one-row-per-line) while @wrap is off.
 

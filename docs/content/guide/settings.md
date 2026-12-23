@@ -54,7 +54,7 @@ With a project open, check the label at the top of the editor before making a ch
 | **Network → Host overrides** | **Project → Hosts** | A project entry wins for the same hostname. Deleting it leaves the global list intact. |
 | **Variables → Prefix** | — | The prefix changes for all projects, including projects with their own variables. |
 
-In **Project → Settings**, select a row to see its saved source. **Inherits global** follows changes to the global default. A **project override** stays in effect until changed or removed. Removing it restores inheritance. **Project only** has no global value to fall back to. A blank field may be invalid, so check the source again after saving.
+In **Project → Settings**, select a row to see its saved source. **Inherits global** follows changes to the global default. A **project override** stays in effect until changed or removed. Removing it restores inheritance. **Project only** has no global value to fall back to. To remove one, clear the field and press `Enter`: Bind IP, Bind Port, both timeouts and the capture limit go back to the global value. While an edit is not applied yet, the border of the card shows `● unsaved`.
 
 ## Field Types
 

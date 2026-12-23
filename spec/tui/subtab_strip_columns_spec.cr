@@ -177,6 +177,57 @@ describe "Chrome sub-tab strip — names fit the strip's width" do
   end
 end
 
+# Two tabs on one API share the head of their names, so a head cut drew them alike.
+describe "Chrome.clip_name" do
+  it "keeps the end of a request-line name, which is what tells two tabs apart" do
+    Chrome.clip_name("GET /api/v1/organizations/acme/members", 17).should eq("GET /api…/members")
+    Chrome.clip_name("GET /api/v1/organizations/acme/invites", 17).should eq("GET /api…/invites")
+    Chrome.clip_name("GET /api/v1/organizations/acme/members/", 18).should eq("GET /api…/members/")
+    Chrome.clip_name("GET /api/v1/orgs/acme/members?page=2", 24).should eq("GET /api…/members?page=2")
+  end
+
+  it "keeps half the room when the last segment is too long for it" do
+    Chrome.clip_name("GET /files/#{"0123456789" * 3}", 17).should eq("GET /fil…23456789")
+  end
+
+  it "leaves a name that fits, and cuts any other name at its end" do
+    Chrome.clip_name("GET /a", 6).should eq("GET /a")
+    Chrome.clip_name("acme/login and the billing flow", 12).should eq("acme/login …")
+    Chrome.clip_name("CONNECT acme.example:443", 12).should eq("CONNECT acm…")
+    Chrome.clip_name("Get /api/v1/members", 12).should eq("Get /api/v1…")
+  end
+
+  it "never drops the method, however narrow" do
+    (6..12).each { |cols| Chrome.clip_name("DELETE /api/v1/members", cols).should start_with("DELET") }
+  end
+
+  it "cuts a name a label builder already cut without a second mark" do
+    once = Chrome.clip_name("GET /api/v1/organizations/acme/projects/members", Chrome::SUBTAB_LABEL_MAX)
+    once.count('…').should eq(1)
+    (12..39).each do |cols|
+      twice = Chrome.clip_name(once, cols)
+      twice.count('…').should eq(1)
+      Screen.display_width(twice).should be <= cols
+    end
+  end
+
+  it "measures wide glyphs in columns, and takes a target of any length or bytes" do
+    wide = "GET /조직/회원/초대목록전체보기"
+    (8..24).each { |cols| Screen.display_width(Chrome.clip_name(wide, cols)).should be <= cols }
+    long = Chrome.clip_name("GET /#{"a" * 200_000}/end", 20)
+    long.should start_with("GET /a")
+    long.should end_with("…/end")
+    Screen.display_width(Chrome.clip_name("GET /\xff\xfe#{"b" * 60}/x", 20)).should be <= 20
+  end
+
+  it "reaches the strip, so a narrow one tells its tabs apart" do
+    labels = ["members", "invites", "billing", "audit"].map_with_index { |s, i| "#{i + 1}:GET /api/v1/organizations/#{s}" }
+    b = MemoryBackend.new(80, 1)
+    Chrome.render_tab_strip(Screen.new(b), Rect.new(0, 0, 80, 1), labels, 0, false)
+    %w[/members /invites /billing].each { |tail| b.row(0).should contain("…#{tail}") }
+  end
+end
+
 # The top bar used to drop the project name first at 80 columns (`𝓰𝓸𝓻𝓲 ·…`) while ⌘ and ⚙
 # — two chords' mouse twins — stayed. The name now keeps its columns and those step aside.
 private def top_bar_row(w : Int32, project : String, probe : String = "probe:passive") : String

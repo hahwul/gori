@@ -97,7 +97,7 @@ module Gori::Tui
 
     private def settings_hints : HintRow
       view = @project_view
-      pending = view.settings_dirty? || view.protos_dirty?
+      pending = view.settings_pending?
       row = HintRow.new
       if view.settings_text_row?
         row.enter("Apply")
@@ -1352,6 +1352,12 @@ module Gori::Tui
     private def project_network_config : Settings::ProjectNetworkConfig | NetworkRefusal
       host, port_s, _protocol, _proxy_host, _proxy_port, destination, auth_s, username, password, connect_s, idle_s, cap_s =
         @project_view.settings_values
+      inherit = [] of String
+      host = or_global(host, Settings::PROJECT_BIND_HOST_KEY, Settings.bind_host, inherit)
+      port_s = or_global(port_s, Settings::PROJECT_BIND_PORT_KEY, Settings.bind_port, inherit)
+      connect_s = or_global(connect_s, Settings::PROJECT_CONNECT_TIMEOUT_KEY, Settings.connect_timeout_secs, inherit)
+      idle_s = or_global(idle_s, Settings::PROJECT_IO_TIMEOUT_KEY, Settings.io_timeout_secs, inherit)
+      cap_s = or_global(cap_s, Settings::PROJECT_CAPTURE_MAX_KEY, Settings.capture_max_mib, inherit)
       if err = bind_host_problem(host)
         return refusal(err, "bind IP", host, [0])
       end
@@ -1378,7 +1384,16 @@ module Gori::Tui
       cap = positive_secs(cap_s)
       return refusal("invalid capture limit #{cap_s.inspect} (MiB, min 1)", "capture limit", cap_s, [CONNECT_FIELD + 2]) unless cap
       cap = cap.clamp(1, Settings::MAX_CAPTURE_MAX_MIB) # keep cap*1024*1024 inside Int32
-      Settings::ProjectNetworkConfig.new(host, port, upstream, auth, connect, idle, cap, destination)
+      Settings::ProjectNetworkConfig.new(host, port, upstream, auth, connect, idle, cap, destination, inherit)
+    end
+
+    # A blank field with a global value behind it takes that value back, which is what the
+    # card's border says of a pinned row: "removing it restores global". `inherit` collects the
+    # rows to drop, since the global value alone would read as "left it as it was".
+    private def or_global(value : String, key : String, global : String | Int32, inherit : Array(String)) : String
+      return value unless value.empty?
+      inherit << key
+      global.to_s
     end
 
     # A proxy that is off or unusable is what an "auth requires an upstream proxy" refusal is

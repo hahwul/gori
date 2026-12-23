@@ -1108,6 +1108,16 @@ module Gori
         "fuzz.list-paste", "Add List payload set", "Open the payload-set editor pre-seeded to a List — a multi-line editor, one value per line (paste splits automatically)",
         Verb::Scope::Fuzzer, [Verb::Chord.new("l", ctrl: true)],
         available: fuzz_session, section: :template, menu: :palette, keywords: ["quick list"]) { |ctx| ctx.fuzz_list_paste; nil }
+      # CONFIG's set rows: the reorder keys of the Rewriter and Colormarker rules.
+      payload_set = ->(ctx : Verb::ExecContext) { ctx.current_tab == :fuzzer && ctx.fuzzer_set_selected? }
+      r.register Verb::Definition.new(
+        "fuzz.set-up", "Move payload set up", "Swap the selected payload set with the one above; set N feeds the §N position",
+        Verb::Scope::Fuzzer, [Verb::Chord.new("k", shift: true)], available: payload_set, intent: :move_up,
+        section: :config, menu: :palette, chord_sections: [:config]) { |ctx| ctx.fuzz_move_set(-1); nil }
+      r.register Verb::Definition.new(
+        "fuzz.set-down", "Move payload set down", "Swap the selected payload set with the one below; set N feeds the §N position",
+        Verb::Scope::Fuzzer, [Verb::Chord.new("j", shift: true)], available: payload_set, intent: :move_down,
+        section: :config, menu: :palette, chord_sections: [:config]) { |ctx| ctx.fuzz_move_set(1); nil }
       r.register Verb::Definition.new(
         "fuzz.pretty-template", "Pretty-print template", "Format the request template body in-place (JSON/XML/form-urlencoded)",
         Verb::Scope::Fuzzer, [Verb::Chord.new("u", ctrl: true)],

@@ -3044,6 +3044,29 @@ describe Gori::Settings do
       end
     end
 
+    # A blanked field says "inherit" outright, where the same value re-submitted does not.
+    it "drops a pin the pane blanked, even one that equals the global" do
+      with_net_store do |store|
+        reset_net
+        port = Gori::Settings.bind_port
+        store.set_setting(Gori::Settings::PROJECT_BIND_PORT_KEY, port.to_s).should be_true
+        Gori::Settings.load_project_network(store, bind: true)
+        config = Gori::Settings::ProjectNetworkConfig.new(
+          Gori::Settings.bind_host, port, "", nil, 7, Gori::Settings.io_timeout_secs, Gori::Settings.capture_max_mib
+        )
+        Gori::Settings.save_project_network(store, config).should be_true
+        store.setting(Gori::Settings::PROJECT_BIND_PORT_KEY).should eq(port.to_s)
+
+        blanked = config.copy_with(inherit: [Gori::Settings::PROJECT_BIND_PORT_KEY])
+        Gori::Settings.save_project_network(store, blanked).should be_true
+        store.setting(Gori::Settings::PROJECT_BIND_PORT_KEY).should be_nil
+        Gori::Settings.project_bind_port.should be_nil
+        store.setting(Gori::Settings::PROJECT_CONNECT_TIMEOUT_KEY).should eq("7")
+      ensure
+        reset_net
+      end
+    end
+
     # The pin, the credential and the destination gate are one decision about where this
     # project's traffic goes. Written as three tasks, a busy row could commit the credential
     # beside the address the project used to have — and the next open would send the secret

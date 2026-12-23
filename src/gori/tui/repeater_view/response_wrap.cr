@@ -150,10 +150,20 @@ class Gori::Tui::RepeaterView
     @scroll = @scroll.clamp(0, size - 1)
     unless resp_wrap?
       @scroll = @scroll.clamp(0, {size - h, 0}.max)
+      @resp_more_below = @scroll + h < size
       return Wrap.plain_rows(@scroll, h, size, line_at)
     end
-    Wrap.rows(@scroll, @scroll_sub, h, size, resp_layout_fn(cw, line_at))
+    rows = Wrap.rows(@scroll, @scroll_sub, h, size, resp_layout_fn(cw, line_at))
+    @resp_more_below = rows.last?.try do |last|
+      last.li < size - 1 || last.sub + 1 < resp_layout(last.li, cw, line_at).rows
+    end || false
+    rows
   end
+
+  # Whether the pane that last drew through `resp_rows` goes on below its last row: what
+  # `Frame.more_below` marks. Hex and the empty states never draw through it, so
+  # `render_response` clears it each frame.
+  @resp_more_below = false
 
   @resend_unsettled = false
 

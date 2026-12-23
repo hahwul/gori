@@ -43,6 +43,7 @@ class Gori::Tui::RepeaterView
     ins = focused && request_insert?
     @decoded.render(screen, inner, cursor: ins, highlight: nil, peek: focused, gauge: true, gauge_focused: focused)
     paint_request_read_chrome(screen, inner, @decoded, focused && !ins)
+    Frame.more_below(screen, inner, focused) if @decoded.more_below?
     draw_ws_sent_marks(screen, inner) if ws_connected?
   end
 
@@ -192,6 +193,7 @@ class Gori::Tui::RepeaterView
   private def render_plain_request_editor(screen : Screen, inner : Rect, focused : Bool, ins : Bool) : Nil
     @editor.render(screen, inner, cursor: ins, highlight: @field_list_mode ? :json : :request, peek: focused, gauge: true, gauge_focused: focused)
     paint_request_read_chrome(screen, inner, @editor, focused && !ins)
+    Frame.more_below(screen, inner, focused) if @editor.more_below?
   end
 
   # READ-mode over-paint (selection tint + block caret) on top of the frame the editor just

@@ -645,6 +645,35 @@ describe "ProjectView PROJECT SETTINGS pane" do
     end
   end
 
+  it "says an edit is not applied yet, beside the saved scope where both fit" do
+    with_store do |store|
+      reset_projnet
+      Gori::Settings.project_bind_port = 9100
+      view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
+      view.refresh_settings
+      view.focus_pane(:settings)
+      view.select_setting(ProjectView::SETTINGS_FIELD_BASE + ProjectView::SETTINGS_BIND_PORT_INDEX)
+      border = ->(width : Int32) {
+        b = MemoryBackend.new(width, 30)
+        view.render(Screen.new(b), Rect.new(0, 0, width, 30))
+        (0...30).map { |y| b.row(y) }.find(&.includes?("unsaved")) || ""
+      }
+      border.call(80).should be_empty
+      view.set_backspace
+      line = border.call(80)
+      line.should contain(" ● unsaved · Enter applies ")
+      line.should contain(" project override ")
+      border.call(24).should contain(" ● unsaved ")
+      # Enter flips this row, so it is not what applies the edit from here.
+      view.select_setting(ProjectView::SETTINGS_PROTOCOL_ROW)
+      border.call(80).should contain(" ● unsaved · leaving applies ")
+      view.refresh_settings
+      border.call(80).should be_empty
+    ensure
+      reset_projnet
+    end
+  end
+
   it "identifies the local Hosts and Env lists before editing" do
     with_store do |store|
       view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
