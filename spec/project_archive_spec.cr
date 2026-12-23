@@ -1466,6 +1466,53 @@ describe Gori::ProjectArchive do
         disclosure = Gori::ProjectArchive.disclosure(prepared.inventory)
         disclosure.should contain("Still on, so review first: 1 Rewriter rule, 1 extract rule.")
         disclosure.should contain("Redaction by default is off in the copy")
+        disclosure.should_not contain("overrides yours")
+      ensure
+        prepared.close
+      end
+    end
+  end
+
+  it "words the redaction notice for an active name, for profiles, and for both" do
+    words = ->(raw : String) do
+      with_archive_project do |_registry, project, store, _root|
+        store.set_setting(Gori::Store::REDACTION_KEY, raw)
+        prepared = Gori::ProjectArchive.prepare_export(project)
+        begin
+          prepared.inventory.kept_active
+        ensure
+          prepared.close
+        end
+      end
+    end
+    words.call(%({"active":"strict"})).should eq(%(Its active redaction profile, "strict", overrides yours.))
+    two = %([{"name":"default"},{"name":"b"}])
+    words.call(%({"profiles":#{two}})).should eq("Its 2 redaction profiles override yours.")
+    words.call(%({"default":false,"active":"b","profiles":#{two}}))
+      .should eq(%(Redaction by default is off in the copy. Its 2 profiles ("b" active) override yours.))
+    words.call(%({"default":true,"active":" ","profiles":"none"})).should be_nil
+    words.call("not json").should be_nil
+  end
+
+  # A project's active profile beats the global one, so an archive could switch `--redact` to a
+  # profile that matches nothing with no word about it.
+  it "says the archive picks its own redaction profile, and keeps the row" do
+    with_archive_project do |registry, project, store, root|
+      row = %({"active":" hush\\u001b[2J ","profiles":[{"name":"hush","json_fields":["unused"]},{"name":""}]})
+      store.set_setting(Gori::Store::REDACTION_KEY, row)
+      prepared = Gori::ProjectArchive.prepare_import(export_archive(project, File.join(root, "hush.gori")))
+      begin
+        prepared.inventory.redaction_profiles.should eq(1) # the nameless one is no profile
+        disclosure = Gori::ProjectArchive.disclosure(prepared.inventory)
+        disclosure.should contain(%(Its 1 redaction profile ("hush\\x1b[2J" active) overrides yours.))
+        disclosure.should_not contain("Redaction by default is off")
+        imported = prepared.import_into(registry, "Hush copy")
+        copied = Gori::Store.open(imported.db_path)
+        begin
+          copied.setting(Gori::Store::REDACTION_KEY).should eq(row)
+        ensure
+          copied.close
+        end
       ensure
         prepared.close
       end

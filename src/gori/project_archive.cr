@@ -14,6 +14,7 @@ require "./settings/project_network"
 require "./probe/mode"
 require "./store/schema"
 require "./protobuf/schemas"
+require "./redact/policy"
 
 module Gori
   # A portable project archive. The archive is a ZIP containing exactly a manifest and a
@@ -128,7 +129,10 @@ module Gori
       reset_bypass_hosts : Int32 = 0,
       kept_rewriter_rules : Int32 = 0,
       kept_extract_rules : Int32 = 0,
-      redaction_off : Bool = false do
+      redaction_off : Bool = false,
+      # The profile name the project makes active, "" for none, and how many it defines.
+      redaction_active : String = "",
+      redaction_profiles : Int32 = 0 do
       def summary : String
         "#{flows} #{flows == 1 ? "flow" : "flows"}, " \
         "#{session_slots} #{session_slots == 1 ? "session slot" : "session slots"}, " \
@@ -175,20 +179,24 @@ module Gori
 
       def local_files : String?
         return nil if local_file_paths.empty?
-        shown = local_file_paths.first(LISTED_PATHS).map do |path|
-          text = Export::Escape.comment(path)
-          text = "#{text[0, 200]}…" if text.size > 200
-          %("#{text}")
-        end
+        shown = local_file_paths.first(LISTED_PATHS).map { |path| quoted(path, 200) }
         more = local_file_paths.size - shown.size
         "#{local_file_paths.size} Fuzzer or Miner wordlist #{local_file_paths.size == 1 ? "path reads" : "paths read"} " \
         "a local file into the requests that tab sends when run: #{shown.join(", ")}#{more > 0 ? " and #{more} more" : ""}."
       end
 
+      # Archive-authored text for a sentence that reaches a terminal: escaped byte-wise, capped.
+      private def quoted(raw : String, max : Int32) : String
+        text = Export::Escape.comment(raw)
+        text = "#{text[0, max]}…" if text.size > max
+        %("#{text}")
+      end
+
       # What stays switched on in the copy and acts with no further step: the Rewriter and
       # extract rules change and read live traffic from the first capture (and a replacement may
       # spell the importer's own global `$ENV` names), and a project `default: false` wins over a
-      # global "redact by default".
+      # global "redact by default". So do its profiles over global ones: one that matches nothing
+      # leaves `--redact` printing every value.
       def kept_active : String?
         parts = [] of String
         counted("Still on, so review first:", parts, {
@@ -196,7 +204,20 @@ module Gori
         })
         parts.map! { |text| "#{text}." }
         parts << "Redaction by default is off in the copy." if redaction_off
+        redaction_choice.try { |text| parts << text }
         parts.empty? ? nil : parts.join(' ')
+      end
+
+      # Short, because the TUI's card has to show it all: after "Redaction by default is off" the
+      # word is not repeated.
+      private def redaction_choice : String?
+        noun = redaction_off ? "profile" : "redaction profile"
+        active = quoted(redaction_active, 60) unless redaction_active.empty?
+        case redaction_profiles
+        when 0 then active.try { |name| "Its active #{noun}, #{name}, overrides yours." }
+        when 1 then "Its 1 #{noun}#{active.try { |name| " (#{name} active)" }} overrides yours."
+        else        "Its #{redaction_profiles} #{noun}s#{active.try { |name| " (#{name} active)" }} override yours."
+        end
       end
 
       # Stored `exec:` chain steps stay as the operator-visible bytes they are; they run a local
@@ -889,14 +910,15 @@ module Gori
       end || 0
       reset_grpc_descriptors = !setting(conn, Protobuf::Schemas::SETTING_KEY).try(&.strip.presence).nil?
       kept_rewriter_rules = count_enabled(conn, tables, "match_rules") - disabled_pipe_rules - disabled_body_file_stubs
-      redaction_off = json?(setting(conn, Store::REDACTION_KEY)).try(&.as_h?).try(&.["default"]?).try(&.as_bool?) == false
+      redaction = Redact::Policy.parse_scope(setting(conn, Store::REDACTION_KEY))
       Inventory.new(flows, slots, env_vars, upstream_credentials,
         disabled_pipe_rules, disabled_exec_probe_rules, disabled_body_file_stubs,
         reset_network_settings, reset_host_overrides, reset_global_overrides,
         disabled_auto_refresh_slots, reset_probe_mode,
         exec_repeaters, exec_fuzz_templates, exec_decoder_tabs, exec_env_vars,
         local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn),
-        kept_rewriter_rules, count_enabled(conn, tables, "extract_rules"), redaction_off)
+        kept_rewriter_rules, count_enabled(conn, tables, "extract_rules"),
+        redaction.default == false, redaction.active, redaction.profiles.size)
     end
 
     private def self.count_enabled(conn : DB::Connection, tables : Array(String), table : String) : Int32

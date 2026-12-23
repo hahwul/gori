@@ -205,7 +205,8 @@ describe "project archive modes in ProjectPicker" do
       reset_network_settings: 2, reset_host_overrides: 1, reset_global_overrides: 0, disabled_auto_refresh_slots: 1,
       reset_probe_mode: nil, exec_repeaters: 0, exec_fuzz_templates: 0, exec_decoder_tabs: 0, exec_env_vars: 0,
       local_file_paths: ["/Users/tester/lists/raft-medium-words.txt"],
-      reset_grpc_descriptors: false, kept_rewriter_rules: 4, kept_extract_rules: 2, redaction_off: true)
+      reset_grpc_descriptors: false, kept_rewriter_rules: 4, kept_extract_rules: 2, redaction_off: true,
+      redaction_active: "client-report", redaction_profiles: 2)
     disclosure = Gori::ProjectArchive.disclosure(inventory)
     {"Import archive \"client-web-app\"?\n#{disclosure}",
      "#{disclosure}\nReplace the existing file at /Users/tester/Documents/client-web-app.gori?"}.each do |text|

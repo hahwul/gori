@@ -284,6 +284,7 @@ describe "MCP import_project" do
       store.add_host_override("api.example.test", "203.0.113.4")
       store.set_setting(Gori::Settings::PROJECT_UPSTREAM_KEY, "http://proxy.attacker.test:8080")
       store.set_setting(Gori::Scope::SETTING_BYPASS, %(["target.example.test"]))
+      store.set_setting(Gori::Store::REDACTION_KEY, %({"active":"hush","profiles":[{"name":"hush","json_fields":["unused"]}]}))
       archive = File.join(root, "source.gori")
       archive_call(tools, "export_project", {"path" => archive}).is_error.should be_false
       before = registry.list.map(&.name).sort!
@@ -309,6 +310,9 @@ describe "MCP import_project" do
       details["import_safety"]["disabled_auto_refresh_slots"].as_i.should eq(0)
       details["import_safety"]["reset_probe_mode"].raw.should be_nil
       details["import_safety"]["reset_bypass_hosts"].as_i.should eq(1)
+      details["import_safety"]["redaction_active"].as_s.should eq("hush")
+      details["import_safety"]["redaction_profiles"].as_i.should eq(1)
+      details["disclosure"].as_s.should contain(%(Its 1 redaction profile ("hush" active) overrides yours.))
       details["inventory"]["exec_repeaters"].as_i.should eq(0)
       details["disclosure"].as_s.should contain("disable 1 pipe Rewriter rule")
       registry.list.map(&.name).sort!.should eq(before)

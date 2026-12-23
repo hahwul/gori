@@ -286,6 +286,8 @@ module Gori
           kept_rewriter_rules:         inventory.kept_rewriter_rules,
           kept_extract_rules:          inventory.kept_extract_rules,
           redaction_off:               inventory.redaction_off,
+          redaction_active:            inventory.redaction_active.presence.try { |name| Serialize.text(name) },
+          redaction_profiles:          inventory.redaction_profiles,
         }
         j.field "disclosure", ProjectArchive.disclosure(inventory)
       end
