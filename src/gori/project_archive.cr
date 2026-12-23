@@ -132,7 +132,8 @@ module Gori
       redaction_off : Bool = false,
       # The profile name the project makes active, "" for none, and how many it defines.
       redaction_active : String = "",
-      redaction_profiles : Int32 = 0 do
+      redaction_profiles : Int32 = 0,
+      imported_description : Bool = false do
       def summary : String
         "#{flows} #{flows == 1 ? "flow" : "flows"}, " \
         "#{session_slots} #{session_slots == 1 ? "session slot" : "session slots"}, " \
@@ -218,6 +219,12 @@ module Gori
         when 1 then "Its 1 #{noun}#{active.try { |name| " (#{name} active)" }} overrides yours."
         else        "Its #{redaction_profiles} #{noun}s#{active.try { |name| " (#{name} active)" }} override yours."
         end
+      end
+
+      # The description is the one text in here that an agent is handed at bind, so the copy keeps
+      # it marked (`Project::IMPORTED_DESCRIPTION_KEY`) and the review says it is there.
+      def kept_description : String?
+        "Its project description comes along; agents are told it was imported." if imported_description
       end
 
       # Stored `exec:` chain steps stay as the operator-visible bytes they are; they run a local
@@ -559,6 +566,7 @@ module Gori
         # The sanitizer comes last: it reads and writes by gori's names, through gori's indexes.
         inventory = adopt_schema!(database, own, inventory.flows)
         sanitize_import_database(database)
+        inventory = inventory.copy_with(imported_description: mark_description(database))
         prepared = PreparedImport.new(workdir, database, manifest, inventory, info.size)
         success = true
         prepared
@@ -633,6 +641,7 @@ module Gori
     def self.disclosure(inventory : Inventory) : String
       "Contains the complete project database: #{inventory.summary}. " \
       "#{inventory.import_safety.try { |text| "#{text} " }}#{inventory.kept_active.try { |text| "#{text} " }}" \
+      "#{inventory.kept_description.try { |text| "#{text} " }}" \
       "#{inventory.exec_chains.try { |text| "#{text} " }}" \
       "#{inventory.local_files.try { |text| "#{text} " }}" \
       "The archive is unredacted and may contain " \
@@ -1249,6 +1258,23 @@ module Gori
       DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
         db.exec("DELETE FROM scope_rules")
         FENCE_SETTING_KEYS.each { |key| db.exec("DELETE FROM settings WHERE key = ?", key) }
+      end
+    end
+
+    # Whoever packed the archive wrote its description, and an agent reads that text at bind: kept
+    # for the operator, and marked so the agent is not told it is guidance from this one. Whether
+    # there was one.
+    private def self.mark_description(path : String) : Bool
+      DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
+        db.using_connection do |conn|
+          return false unless table_exists?(conn, "settings")
+          conn.exec("DELETE FROM settings WHERE key = ?", Project::IMPORTED_DESCRIPTION_KEY)
+          text = setting(conn, Project::DESCRIPTION_KEY).presence
+          return false unless text
+          conn.exec("INSERT INTO settings (key, value) VALUES (?, ?)",
+            Project::IMPORTED_DESCRIPTION_KEY, Project.description_mark(text))
+          true
+        end
       end
     end
 

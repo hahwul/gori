@@ -799,7 +799,8 @@ module Gori
         registry = ProjectRegistry.new(Paths.projects_dir)
         project = find_named_project(registry, positional[0], "gori run project describe")
         with_store(project) do |store|
-          ok = text ? store.set_setting(Project::DESCRIPTION_KEY, text) : store.delete_setting(Project::DESCRIPTION_KEY)
+          # The mark goes too: the same words an archive brought, set here, are this operator's.
+          ok = store.set_settings([{Project::DESCRIPTION_KEY, text}, {Project::IMPORTED_DESCRIPTION_KEY, nil}] of {String, String?})
           ok || busy_abort("gori run project describe", "project is busy (write did not commit) — try again", store)
         end
         puts "Project #{terminal_project_name(project.name, quoted: true)} description #{text ? "set" : "cleared"}."

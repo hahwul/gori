@@ -312,6 +312,10 @@ describe "gori run project rename / describe" do
       with_project_store(project, &.setting(Gori::Project::DESCRIPTION_KEY).should(eq("d1")))
       Gori::CLI::Run.cmd_project_describe_for_spec(["describe-1703", "  staging sweep  "])
       with_project_store(project, &.setting(Gori::Project::DESCRIPTION_KEY).should(eq("staging sweep")))
+      # The words an archive brought, set again here, are this operator's.
+      with_project_store(project, &.set_setting(Gori::Project::IMPORTED_DESCRIPTION_KEY, Gori::Project.description_mark("staging sweep")).should(be_true))
+      Gori::CLI::Run.cmd_project_describe_for_spec(["describe-1703", "staging sweep"])
+      with_project_store(project, &.setting(Gori::Project::IMPORTED_DESCRIPTION_KEY).should(be_nil))
       Gori::CLI::Run.cmd_project_describe_for_spec(["describe-1703", "--clear"])
       with_project_store(project, &.setting(Gori::Project::DESCRIPTION_KEY).should(be_nil))
     ensure

@@ -208,7 +208,9 @@ describe "project archive modes in ProjectPicker" do
       reset_grpc_descriptors: false, kept_rewriter_rules: 4, kept_extract_rules: 2, redaction_off: true,
       redaction_active: "client-report", redaction_profiles: 2)
     disclosure = Gori::ProjectArchive.disclosure(inventory)
-    {"Import archive \"client-web-app\"?\n#{disclosure}",
+    imported = Gori::ProjectArchive.disclosure(inventory.copy_with(imported_description: true))
+    imported.should contain("Its project description comes along")
+    {"Import archive \"client-web-app\"?\n#{imported}",
      "#{disclosure}\nReplace the existing file at /Users/tester/Documents/client-web-app.gori?"}.each do |text|
       Gori::Tui::ConfirmDialog.new("PROJECT", text, confirm_label: "continue", cancel_label: "cancel", danger: false)
         .message_fits?(Gori::Tui::Rect.new(0, 0, 80, 24)).should be_true

@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "file_utils"
 require "./capture_lock"
 require "./capture_status"
@@ -17,6 +18,21 @@ module Gori
     # another: a reader keyed on a typo is an empty description, which reads as a project
     # that was never described.
     DESCRIPTION_KEY = "description"
+
+    # What `ProjectArchive` leaves beside a description an archive brought: its digest. Not a flag,
+    # so any later write of the description, by any surface or an older gori, makes it this
+    # operator's own with nothing to clear.
+    IMPORTED_DESCRIPTION_KEY = "description_imported"
+
+    def self.description_mark(description : String) : String
+      Digest::SHA256.hexdigest(description)
+    end
+
+    # Whether `description` is still the text an archive brought, given the stored `mark`.
+    def self.imported_description?(description : String?, mark : String?) : Bool
+      return false unless description && mark
+      description_mark(description) == mark
+    end
 
     getter name : String
     getter db_path : String

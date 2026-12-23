@@ -7785,3 +7785,11 @@ wrote the secret into a `--config` a team shares. `redaction.salt` in an install
 still wins, so its old tags keep their meaning, and it stays where it is. When the key cannot
 be written the mask carries no tag, because a tag from a key that dies with the process would
 say "different" about equal values in the next one.
+
+### 2026-12-24 — An archive's description is data, not the operator's guidance
+
+Refines: 2026-11-17 (#1911). A project description reaches an agent as guidance from whoever set
+the project up, and an imported archive's was written by whoever packed it. Import keeps the text
+for the operator and stores its digest beside it (`Project::IMPORTED_DESCRIPTION_KEY`); while the
+two match, the handshake and `description_note` call it data from an archive. A digest rather than
+a flag, so a write from any surface, or from an older gori, ends the mark with nothing to clear.

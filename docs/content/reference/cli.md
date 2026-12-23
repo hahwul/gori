@@ -1982,6 +1982,8 @@ Before creating the project, gori prints the archive's flow, session-slot and en
 
 The copy is imported as data only. Import drops the project's network settings (`net.*`), host overrides, Rewriter/Colormarker global-rule overrides and Probe mode, turns off every session slot's auto-refresh, and disables `pipe` rules, file-backed short-circuit rules and `exec` custom probe rules. Every other enabled Rewriter and extract rule stays on and acts on traffic as soon as the copy captures, so gori prints how many there are, and says when the archive turns off redaction by default or brings a redaction profile of its own. An archive whose tables or columns are spelled in another letter case is refused. Re-enable what you trust after reviewing it.
 
+The archive's project description stays, marked as imported: MCP hands it to an agent as data rather than as your guidance until you write one yourself (`project describe`, or the Project tab).
+
 #### project delete
 
 Delete a project directory and everything captured in it (flows, issues, notes, scope, rules). It cannot be undone. Without `--yes` it only prints the target and exits non-zero.
