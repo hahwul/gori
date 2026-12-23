@@ -13,7 +13,8 @@ module Gori
       #   * response `WWW-Authenticate: Basic` — the server challenges for Basic over cleartext, so
       #     the browser will send credentials in the clear on the next request (Medium).
       # Bearer tokens are reusable credentials too (RFC 6750 §5.3), even when opaque rather
-      # than JWT-shaped. Report the observed cleartext submission without recording the token.
+      # than JWT-shaped, and so is one under the schemes `Token` (Django REST Framework, Rails) and
+      # `JWT`, or a JWT with no scheme at all. Report the observed cleartext submission without recording the token.
       class Auth < Rule
         def info : RuleInfo
           RuleInfo.new("auth", "Insecure authentication",
@@ -27,10 +28,10 @@ module Gori
           # report only credentials that cross a non-local cleartext link.
           return if loopback?(ctx.host)
 
-          if ctx.req.headers.get_all("Authorization").any? { |v| bearer?(v) }
+          if scheme = ctx.req.headers.get_all("Authorization").each { |v| (s = bearer_scheme(v)) && break s }
             acc << Detection.new("insecure_bearer_auth", Category::HEADERS, ctx.host, ctx.url,
               "Bearer token sent over cleartext HTTP", Store::Severity::High,
-              "request Authorization: Bearer (token redacted)", ctx.fid)
+              "request Authorization: #{scheme} (token redacted)", ctx.fid)
           end
 
           if ctx.req.headers.get_all("Authorization").any? { |v| basic_credentials?(v) }
@@ -48,9 +49,13 @@ module Gori
           end
         end
 
-        private def bearer?(value : String) : Bool
+        # The scheme of a header that carries a reusable token, as this rule spells it, or nil.
+        private def bearer_scheme(value : String) : String?
           scheme, separator, token = value.strip.partition(' ')
-          scheme.compare("Bearer", case_insensitive: true) == 0 && !separator.empty? && !token.strip.empty?
+          if separator.empty?
+            return scheme.starts_with?("eyJ") && scheme.count('.') == 2 ? "a JWT with no scheme" : nil
+          end
+          {"Bearer", "Token", "JWT"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless token.strip.empty?
         end
 
         # A WWW-Authenticate header may list several comma-separated challenges

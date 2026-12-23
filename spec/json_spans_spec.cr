@@ -31,6 +31,19 @@ describe Gori::JsonSpans do
     J.objects(%([{"a":{"x":1}},{"b":2}]).to_slice, 2).not_nil!.size.should eq(2)
   end
 
+  it "lists scalars level by level with their address, the first element standing for an array" do
+    src = %({"o":{"k":"v","e":{}},"n":1,"l":[[],2],"m":[[5,6],7],"":{"x~/":null}})
+    leaves = J.leaves(src.to_slice, 10).not_nil!
+    leaves.map { |l| {l.pointer, l.label, l.key, l.depth} }.should eq([
+      {"/n", "n", "n", 1}, {"/o/k", "o.k", "k", 2}, {"//x~0~1", "x~/", "x~/", 2}, {"/m/0/0", "m[0][0]", "m", 3},
+    ])
+    leaves.map { |l| src.byte_slice(l.value_start, l.value_end - l.value_start) }.should eq(["1", %("v"), "null", "5"])
+    J.leaves(src.to_slice, 2).not_nil!.size.should eq(2)
+    J.leaves("[]".to_slice, 5).not_nil!.should be_empty
+    J.leaves("3".to_slice, 5).should be_nil
+    J.leaves("{".to_slice, 5).should be_nil
+  end
+
   it "reports member keys decoded and value spans exact" do
     src = %({"k\\u0031":"v","n":-2,"o":{"z":null}})
     root = J.root_object(src.to_slice).not_nil!

@@ -74,6 +74,50 @@ module Gori
       container(bytes, root_start(bytes)).try { |r| r if r.object? }
     end
 
+    # One scalar anywhere in the document. `pointer` is its RFC 6901 address (`/filter/ids/0`),
+    # `label` how a person reads it (`filter.ids[0]`), `key` the nearest member name above it.
+    record Leaf, pointer : String, label : String, key : String, depth : Int32,
+      value_start : Int32, value_end : Int32
+
+    # The scalars of `bytes`, the root's own first, then level by level in document order. Of an
+    # array only the first element is entered: its siblings are the same field again. nil when
+    # `bytes` is not one JSON value holding members or elements.
+    def leaves(bytes : Bytes, cap : Int32) : Array(Leaf)?
+      return nil unless valid?(bytes) && (root = walk(bytes))
+      acc = [] of Leaf
+      queue = Deque({Container, Leaf}){ {root, Leaf.new("", "", "", 0, 0, 0)} }
+      while acc.size < cap && (entry = queue.shift?)
+        node, at = entry
+        child = 0
+        each_leaf_slot(node, at) do |leaf|
+          # Containers are listed in the order their values appear, so one cursor pairs them.
+          while (c = node.children[child]?) && c.open < leaf.value_start
+            child += 1
+          end
+          if c && c.open == leaf.value_start
+            queue << {c, leaf}
+          elsif acc.size < cap
+            acc << leaf
+          end
+        end
+      end
+      acc
+    end
+
+    private def each_leaf_slot(node : Container, at : Leaf, & : Leaf ->) : Nil
+      unless node.object?
+        if first = node.elements.first?
+          yield Leaf.new("#{at.pointer}/0", "#{at.label}[0]", at.key, at.depth + 1, first[0], first[1])
+        end
+        return
+      end
+      node.members.each do |m|
+        step = m.key.includes?('~') || m.key.includes?('/') ? m.key.gsub('~', "~0").gsub('/', "~1") : m.key
+        label = at.label.empty? ? m.key : "#{at.label}.#{m.key}"
+        yield Leaf.new("#{at.pointer}/#{step}", label, m.key, at.depth + 1, m.value_start, m.value_end)
+      end
+    end
+
     # The root object's members as {raw key bytes, value start, value end}, read at the top
     # level only: nil when the root is not an object, the top level is malformed or cut short, or
     # it holds more than `max` members. Bounded work for a remote-chosen body: nested values are

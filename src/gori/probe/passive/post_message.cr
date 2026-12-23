@@ -21,11 +21,12 @@ module Gori
 
         # A window message handler whose body we can actually SEE: the listener must be followed
         # by an inline function literal (`function (e) {`, `(e) => {`, or what a minifier makes of
-        # it, `e=>{` and `e=>run(e.data)`). The group is an arrow's sole plain parameter. A handler
+        # it: `e=>{`, `e=>run(e.data)`, Terser's `(e=>{`). The groups are a function's first
+        # parameter and an arrow's sole plain one. A handler
         # passed by NAME (`addEventListener("message", onMsg)`) is deliberately not matched — its body is defined
         # elsewhere, so no window around this call site can tell whether it checks the origin, and
         # guessing would be a false positive.
-        class_getter listener : Regex { Utf8.tolerant(/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))\s*(?:async\b\s*)?(?:function\b[^(]{0,80}\([^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/) }
+        class_getter listener : Regex { Utf8.tolerant(/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/) }
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, and `e.data.source` is the sender's own claim), or either one destructured
         # from the event in the body. Searched in a WINDOW after the handler opens, not across the
@@ -37,10 +38,6 @@ module Gori
         class_getter sender_check : Regex { Utf8.tolerant(/\.origin\b|(?<!\bdata)\.source\s*(?:[!=]==?|[,)])|[!=]==?\s*[\w$]+\.source\b|\{[^{}]*\b(?:origin|source)\b[^{}]*\}\s*=(?!=)/) }
         # …or in the handler's own parameter list: `({origin, data}) => {`.
         class_getter destructured : Regex { Utf8.tolerant(/\(\s*\{[^)]*\b(?:origin|source)\b/) }
-        # What `addEventListener` / `onmessage` may hang off and still be a window. Everything else
-        # with a `message` event (WebSocket, Worker, MessagePort, BroadcastChannel, EventSource, a
-        # service worker container) has one fixed peer, so there is no origin to check.
-        WINDOWS = {"window", "globalThis", "self", "top", "parent", "frames"}
         # `self`, `globalThis` and a bare call are the window in a page and the worker's own scope in a worker
         # script, where the only sender is the page that started it. A worker gives itself away by
         # answering with a bare `postMessage(…)`, loading with `importScripts(…)`, or its file name
@@ -54,12 +51,26 @@ module Gori
         MAX_HANDLERS = 64
         # An argument that is one plain name, `(e)` / `(t, e)`: the handler hands the event on.
         class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?=\s*[,)])/) }
-        # postMessage(<data>, "*"): the wildcard target origin as the last argument, or as the
-        # `targetOrigin` of an options object. Matched against the call's own text (`call_text`), so
-        # a payload spread over several lines, as a formatter leaves it, still reads as one call.
-        class_getter post_call : Regex { Utf8.tolerant(/\.postMessage\s*\(/) }
-        class_getter wildcard_target : Regex { Utf8.tolerant(/,\s*(?:["'`]\*["'`]|\{[^{}]*\btargetOrigin["'`]?\s*:\s*["'`]\*["'`][^{}]*\})\s*,?\s*\)\z/) }
+        # The event itself given to a function that decides whether to go on:
+        # `if(!trusted(e))return`, `ours(e)&&run(e.data)`. That function is elsewhere, so the
+        # handler cannot be judged here. Looked for where such a check sits, at the start. A type
+        # check (`if(isString(e))return`) judges no sender.
+        class_getter event_judged : Regex { Utf8.tolerant(/\bif\s*\(\s*!?\s*(?!(?:[\w$]+\.)*(?:is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|Boolean|String)\s*\()[\w$.]+\s*\(\s*([\w$]+)\s*[,)]|[\w$]\s*\(\s*([\w$]+)\s*\)\s*(?:&&|\|\||\?(?!\.))/) }
+        CHECK_WINDOW = 300
+        # postMessage(<data>, "*"): the wildcard target origin as the second argument (a transfer
+        # list may follow), as the fallback of one (`o||"*"`), or as the `targetOrigin` of an options
+        # object. Matched against the call's own text (`call_text`), so a payload spread over
+        # several lines, as a formatter leaves it, still reads as one call.
+        class_getter post_call : Regex { Utf8.tolerant(/\.postMessage\s*(?:\?\.\s*)?\(/) }
+        class_getter wildcard_target : Regex { Utf8.tolerant(/,(?:(?:[^,(){}]*(?:\|\||\?\?|:))?\s*["'`]\*["'`]|\s*\{[^{}]*\btargetOrigin["'`]?\s*:\s*["'`]\*["'`][^{}]*\})\s*(?:,\s*(?:\[[^\]]*\]|[\w$.]+)\s*)?,?\s*\)\z/) }
         CALL_WINDOW = 1000
+        # A window that posts to itself (a scheduler, a `setImmediate` shim) hands the message to
+        # nobody else. It is `window`, or a name that listens for messages close by.
+        OWN_WINDOW  = {"window", "self", "globalThis"}
+        NEAR_WINDOW = 3000
+        # Wildcard posts weighed against the listeners around them, per script.
+        MAX_POSTS = 64
+        class_getter own_listener : Regex { Utf8.tolerant(/([\w$]+)\s*\.\s*(?:addEventListener\s*\(\s*["'`]message["'`]|attachEvent\s*\(\s*["'`]onmessage["'`]|onmessage\s*=(?!=))/) }
         # document.domain = … (assignment, not the === comparison).
         class_getter domain_set : Regex { Utf8.tolerant(/\bdocument\.domain\s*=(?!=)/) }
 
@@ -67,12 +78,12 @@ module Gori
           scripts = ctx.client_scripts_nocomment # keep string literals, drop comments (no commented-out-code FPs)
           return if scripts.empty?
           emitted = Set(String).new
-          scripts.each do |code|
-            if unchecked_handler?(code, ctx) && emitted.add?("no_origin")
+          scripts.each_with_index do |code, i|
+            if unchecked_handler?(code, ctx, ctx.client_code[i]) && emitted.add?("no_origin")
               acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
                 Store::Severity::Medium, "message listener, no .origin or .source check")
             end
-            if !emitted.includes?("wildcard") && wildcard_post?(code) && emitted.add?("wildcard")
+            if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i]) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
             end
@@ -91,27 +102,44 @@ module Gori
         # BYTE offsets: `m.end(0)` and a char slice each re-walk a non-ASCII script from its
         # start, per handler (792ms on one 256 KiB flow). `Utf8.text` repairs a window cut
         # mid-character.
-        private def unchecked_handler?(code : String, ctx : Context) : Bool
+        #
+        # `stripped` is the same script with string contents blanked: a handler that is blank there
+        # is text, such as the source of a worker the page starts from a `Blob`.
+        private def unchecked_handler?(code : String, ctx : Context, stripped : String) : Bool
           bytes = code.to_slice
+          live = stripped.bytesize == code.bytesize ? stripped.to_slice : bytes
           worker = ctx.html? ? false : nil # read once per script, and only for a handler it can decide
           judged = 0
           code.scan(PostMessage.listener) do |m|
-            receiver = receiver_before(bytes, m.byte_begin(0))
-            next unless receiver.nil? || WINDOWS.includes?(receiver)
-            if receiver.nil? || receiver.in?("self", "globalThis")
+            next if live[m.byte_begin(0)] == ' '.ord || PostMessage.destructured.matches?(m[0])
+            receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
+            next unless JsScan.window?(receiver)
+            if own_scope?(receiver)
               worker = worker?(code, ctx) if worker.nil?
               next if worker
             end
-            next if PostMessage.destructured.matches?(m[0])
             return false if (judged += 1) > MAX_HANDLERS
-            return true if unchecked_body?(bytes, m.byte_end(0), m[1]? || m[2]?)
+            return true if unchecked_body?(bytes, m.byte_end(0), m[1]?, m[2]? || m[3]?)
           end
           false
         end
 
-        private def unchecked_body?(bytes : Bytes, at : Int32, param : String?) : Bool
+        # The names a worker has too: `window`, `parent` and the rest exist only in a page.
+        private def own_scope?(receiver : String?) : Bool
+          receiver.nil? || receiver.in?("self", "globalThis")
+        end
+
+        private def unchecked_body?(bytes : Bytes, at : Int32, function_param : String?, arrow_param : String?) : Bool
           body = Utf8.text(bytes[at, Math.min(HANDLER_WINDOW, bytes.size - at)])
-          !PostMessage.sender_check.matches?(body) && !hands_event_on?(body, param)
+          !PostMessage.sender_check.matches?(body) && !hands_event_on?(body, arrow_param) &&
+            !event_judged?(body, function_param || arrow_param)
+        end
+
+        private def event_judged?(body : String, param : String?) : Bool
+          return false if param.nil? || param.empty?
+          start = Utf8.text(body.to_slice[0, {CHECK_WINDOW, body.bytesize}.min])
+          start.scan(PostMessage.event_judged) { |m| return true if (m[1]? || m[2]?) == param }
+          false
         end
 
         private def worker?(code : String, ctx : Context) : Bool
@@ -127,14 +155,70 @@ module Gori
           false
         end
 
-        private def wildcard_post?(code : String) : Bool
+        private def wildcard_post?(code : String, stripped : String) : Bool
           bytes = code.to_slice
+          live = stripped.bytesize == code.bytesize ? stripped.to_slice : bytes
+          posts = 0
           code.scan(PostMessage.post_call) do |m|
             text = call_text(bytes, m.byte_end(0)) || next
-            return true if PostMessage.wildcard_target.matches?(text)
+            next unless PostMessage.wildcard_target.matches?(text)
+            return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
         end
+
+        # Does the `.postMessage` at `pos` post to the window the script runs in?
+        private def own_window?(bytes : Bytes, live : Bytes, pos : Int32) : Bool
+          receiver = JsScan.receiver_before(bytes, pos + 1) || return false
+          # `f.contentWindow.` and `parent.window.` are other windows, whatever listens under that name.
+          return false if receiver.empty? || bytes[{pos - receiver.bytesize - 1, 0}.max] == '.'.ord
+          return true if OWN_WINDOW.includes?(receiver)
+          return false if receiver.in?("parent", "top", "opener")
+          from = {pos - NEAR_WINDOW, 0}.max
+          near = Utf8.text(bytes[from, {pos + NEAR_WINDOW, bytes.size}.min - from])
+          declared = nil
+          near.scan(PostMessage.own_listener) do |m|
+            next unless m[1] == receiver
+            declared ||= declared_at(live, from, pos, receiver)
+            return true if declared_at(live, from, from + m.byte_begin(0), receiver) == declared
+          end
+          false
+        end
+
+        # Where the innermost function around `pos` with a parameter `name` begins its body, looking
+        # back to `from`, or `from` itself. A minifier calls every first parameter `e`, so the same
+        # name in two functions is two objects.
+        private def declared_at(code : Bytes, from : Int32, pos : Int32, name : String) : Int32
+          depth = 0
+          i = pos
+          while (i -= 1) > from
+            case code[i]
+            when ')'.ord, ']'.ord, '}'.ord then depth += 1
+            when '('.ord, '['.ord, '{'.ord
+              return i if depth == 0 && code[i] == '{'.ord && takes?(code, from, i, name)
+              depth -= 1 if depth > 0
+            when '>'.ord
+              return i if depth == 0 && code[i - 1] == '='.ord && takes?(code, from, i - 1, name)
+            end
+          end
+          from
+        end
+
+        # Does the function head that ends at `at` have a parameter `name`: `function(e,t)`, `(e,t)=>`,
+        # `e=>`? Not an `if (e)`.
+        private def takes?(code : Bytes, from : Int32, at : Int32, name : String) : Bool
+          stop = at
+          while stop > from && code[stop - 1].unsafe_chr.ascii_whitespace?
+            stop -= 1
+          end
+          head = Utf8.text(code[{stop - HEAD_WINDOW, from}.max...stop])
+          m = PostMessage.parameters.match(head)
+          return false if m.nil? || m[1]?.in?("if", "for", "while", "switch")
+          (m[2]? || m[3]).split(',').any? { |word| word.strip == name }
+        end
+
+        HEAD_WINDOW = 200
+        class_getter parameters : Regex { Utf8.tolerant(/([\w$]*)\s*\(([^()]*)\)\z|([\w$]+)\z/) }
 
         # A call's text from just after its `(` through the matching `)`, or nil when it does not
         # close within CALL_WINDOW bytes. Parentheses inside a string do not count.
@@ -163,28 +247,6 @@ module Gori
             i += 1
           end
           nil
-        end
-
-        # The name in front of `.addEventListener` / `.onmessage` at `pos`: nil for a bare call, ""
-        # for something that is not a plain name (`frames[0].`, `port().`). Walks back over bytes, so
-        # the listener pattern keeps the literal PCRE skips ahead on.
-        private def receiver_before(bytes : Bytes, pos : Int32) : String?
-          i = skip_space_back(bytes, pos)
-          return nil unless i > 0 && bytes[i - 1] == '.'.ord
-          stop = skip_space_back(bytes, i - 1)
-          stop -= 1 if stop > 0 && bytes[stop - 1] == '?'.ord # `window?.addEventListener`
-          start = stop
-          while start > 0 && (bytes[start - 1].unsafe_chr.ascii_alphanumeric? || bytes[start - 1].in?(0x5F_u8, 0x24_u8))
-            start -= 1
-          end
-          String.new(bytes[start, stop - start])
-        end
-
-        private def skip_space_back(bytes : Bytes, pos : Int32) : Int32
-          while pos > 0 && bytes[pos - 1].unsafe_chr.ascii_whitespace?
-            pos -= 1
-          end
-          pos
         end
 
         private def pm(ctx : Context, code : String, title : String, sev : Store::Severity, evidence : String) : Detection

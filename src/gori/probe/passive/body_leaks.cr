@@ -1,5 +1,7 @@
 require "./rule"
+require "./markup"
 require "./secrets"
+require "./cleartext_credentials"
 require "../../media_type"
 
 module Gori
@@ -49,9 +51,12 @@ module Gori
         # forum, docs); `Inline` is a runtime diagnostic printed into whatever page was being built
         # (PHP's display_errors, a driver's SQLSTATE), so it counts on any status. The passive
         # check reads both alike; `verbose_error` reads an `OnError` entry only on a 4xx/5xx.
+        # `ErrorOnly` is a trace in a spelling documentation shares (HTML-escaped quotes), which
+        # neither reads on a page that is not an error.
         enum Shown
           Inline
           OnError
+          ErrorOnly
         end
 
         # The last field is a prefilter for a pattern PCRE cannot skip a clean body on, because it
@@ -73,12 +78,16 @@ module Gori
             # A real CPython frame (`File "x.py", line N`) — the exact shape, so a bare
             # "app.py:42" path reference (the old colon form's false positive) stays out.
             {/File "[^"]*\.py", line \d+/, "Python stack frame", Shown::OnError},
+            # The same frame through an HTML escaper, as aiohttp's and CherryPy's error pages print it.
+            {/File &(?:quot|#34);[^&]*&(?:quot|#34);, line \d+/, "Python stack frame", Shown::ErrorOnly},
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
-            {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame", Shown::OnError, /\.java:\d+\)/},
+            # Tomcat's own error page leaves the `at` out, and a module or a class loader stands in
+            # front of a `/`.
+            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/m, "Java stack frame", Shown::OnError, /\.(?:java|kt):\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
-            {/\\tat [\w.$\/]+\([\w$]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
+            {/\\tat [\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
@@ -88,7 +97,17 @@ module Gori
             # cannot see. The markup plus a `path:line:col` is that page and nothing else.
             {/<br> &nbsp; &nbsp;at \S[^<]*?:\d+:\d+/, "Node.js stack frame", Shown::OnError},
             {/\bORA-\d{5}\b/, "Oracle error", Shown::Inline},
-            {/\bSQLSTATE\[/, "SQL error", Shown::Inline},
+            # PDO's bracket, and the suffix Go's pgx puts on every PostgreSQL error.
+            {/\bSQLSTATE(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
+            # What the drivers of the other databases say, in the server's own words: MySQL and
+            # MariaDB, PostgreSQL, SQL Server, SQLite (Node and Python), MongoDB, and the member
+            # node's mysql2 adds to an error that was sent whole.
+            {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
+            {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
+            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;)/, "SQL Server error", Shown::Inline},
+            {/\bSQLITE_ERROR: (?=[a-z0-9]+ ["'\w])|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
+            {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
+            {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
             {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
@@ -101,16 +120,23 @@ module Gori
             # depth is bounded: an open repeat was quadratic on a body of `System.` segments.
             {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError,
              /Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/},
+            # ASP.NET Web API's error body: the type and the trace are members, so neither has the
+            # tail above, and without a .pdb no frame has a position.
+            {/"[Ee]xceptionType"\s*:\s*"[\w.`+]+"\s*,\s*"[Ss]tackTrace"\s*:\s*"[^"]/, ".NET exception", Shown::OnError},
             # A .NET frame with its source position, the shape a developer exception page prints.
             {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError, /\.cs:line \d+/},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
-            # while the ubiquitous doc mention "ActiveRecord::Base guide" is not.
-            {/\bActiveRecord::[A-Z]\w+(?::|\r?\n\s*at )/, "Rails error", Shown::OnError},
+            # while the ubiquitous doc mention "ActiveRecord::Base guide" is not. The class may be
+            # nested (`ActiveRecord::Encryption::Errors::Decryption`).
+            {/\bActiveRecord(?:::[A-Z]\w+){1,6}(?::(?!:)|\r?\n\s*at )/, "Rails error", Shown::OnError},
             {/\b(?:NoMethodError|NameError|NoMatchingPatternError)(?::| \()/, "Ruby error", Shown::OnError},
             # Laravel with APP_DEBUG answering a JSON request: the exception class, its file and
             # its line as adjacent members, never one of them alone.
             {/"exception"\s*:\s*"[\w\\]+"\s*,\s*"file"\s*:\s*"[^"]+\.php"\s*,\s*"line"\s*:\s*\d+/, "Laravel exception (APP_DEBUG)", Shown::OnError},
+            # The file and the line alone, adjacent: Symfony, Slim, Whoops and any handler that
+            # sends `getFile()` and `getLine()`.
+            {/"file"\s*:\s*"[^"]+\.php"\s*,\s*"line"\s*:\s*\d+/, "PHP exception", Shown::OnError},
             {/PHP (?:Fatal error|Parse error|Warning|Notice):/, "PHP error", Shown::Inline},
             # The same errors as rendered TO A BROWSER, which the `PHP ` prefix above never sees.
             # That prefix is the LOG spelling (error_log, or display_errors with html_errors=Off);
@@ -193,11 +219,10 @@ module Gori
         class_getter blank_gate : Regex { Utf8.tolerant(/_blank/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.response
+          return unless resp = ctx.response
           content_type = ctx.ct_low
-          return unless texty?(content_type)
-          text = ctx.body_text
-          return if text.nil? || text.empty?
+          return check_served_file(ctx, acc, content_type) unless texty?(content_type)
+          text = ctx.body_text.presence || return
           check_private_ip(ctx, acc, text) unless scripty?(content_type)
           # Report EVERY distinct error-signature / secret TYPE present, not just the
           # first: a body leaking both a Java exception and a Go panic (or an AWS key
@@ -208,12 +233,11 @@ module Gori
           # that PCRE's first-byte optimization uses to skip a clean body in ~memchr time.
           # A single `Regex.union` alternation is ~5× SLOWER (measured, bench/probe_bench):
           # it defeats that per-pattern prefilter, so the loop stays.
-          BodyLeaks.error_signatures.each do |(pat, label, _, gate)|
+          BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
+            next if shown.error_only? && resp.status < 400
             acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if disclosed?(pat, gate, text)
           end
-          Secrets.patterns.each do |(pat, label, gate)|
-            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if disclosed?(pat, gate, text)
-          end
+          check_secrets(ctx, acc, text)
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
             Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
@@ -225,6 +249,25 @@ module Gori
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        # What a web server sends for a file it has no better type for, or a key, config or script by
+        # its extension. Such a body is read for credentials alone, and only when it is text: a
+        # binary download fails on its first bytes.
+        FILE_TYPES = Set{"application/octet-stream", "application/x-x509-ca-cert", "application/x-pem-file",
+                         "application/pkcs8", "application/x-yaml", "application/yaml", "application/toml",
+                         "application/x-sh", "application/sql", "application/x-sql", "application/x-httpd-php-source"}
+
+        private def check_served_file(ctx : Context, acc : Array(Detection), low : String?) : Nil
+          return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
+          text = ctx.text_file_body
+          check_secrets(ctx, acc, text) if text
+        end
+
+        private def check_secrets(ctx : Context, acc : Array(Detection), text : String) : Nil
+          Secrets.patterns.each do |(pat, label, gate)|
+            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if Secrets.leaked?(pat, gate, text)
+          end
         end
 
         private def disclosed?(pattern : Regex, prefilter : Regex?, text : String) : Bool
@@ -280,23 +323,47 @@ module Gori
           flag_reverse_tabnabbing(ctx, acc, text) if BodyLeaks.blank_gate.matches?(text)
         end
 
+        # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
+        class_getter upgrade_meta : Regex { Utf8.tolerant(/<meta\b(?=[^<>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["'\s])[^<>]*\bupgrade-insecure-requests\b/i) }
+
+        # The page has the browser fetch every `http://` sub-resource, and send every form, over
+        # https instead (CSP `upgrade-insecure-requests`).
+        private def upgrades_requests?(ctx : Context, text : String) : Bool
+          header = ctx.response.try(&.headers.get_all("Content-Security-Policy"))
+          return true if header && header.any?(&.downcase.includes?("upgrade-insecure-requests"))
+          BodyLeaks.upgrade_meta.matches?(text)
+        end
+
         # The three cleartext-subresource findings on an HTTPS page. Reached only once HTTP_GATE
         # has passed, so a page with no cleartext URL at all pays one literal PCRE pass (56.9µs
         # on a 200 KiB page) instead of five structural ones.
         private def check_mixed_content(ctx : Context, acc : Array(Detection), text : String) : Nil
-          cleartext_src = BodyLeaks.src_gate.matches?(text)
-          if (cleartext_src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) || BodyLeaks.mixed_active_object.matches?(text)
+          return if cleartext_targets(text).none?
+          # A conditional comment for old IE is where many themes still name an `http://` script.
+          # Taken out only after a hit, so a clean page is not copied.
+          text = Passive.without_comments(text)
+          return if upgrades_requests?(ctx, text)
+          active, passive, form = cleartext_targets(text)
+          if active
             acc << Detection.new("mixed_content", Category::HEADERS, ctx.host, ctx.url,
               "Active mixed content (http:// sub-resource on an HTTPS page)", Store::Severity::Low, nil, ctx.fid)
           end
-          if cleartext_src && BodyLeaks.mixed_passive.matches?(text)
+          if passive
             acc << Detection.new("mixed_passive", Category::HEADERS, ctx.host, ctx.url,
               "Passive mixed content (http:// image/media on an HTTPS page)", Store::Severity::Info, nil, ctx.fid)
           end
-          if BodyLeaks.insecure_form.matches?(text)
+          if form
             acc << Detection.new("insecure_form_action", Category::HEADERS, ctx.host, ctx.url,
               "Form on an HTTPS page submits over cleartext http://", Store::Severity::Medium, nil, ctx.fid)
           end
+        end
+
+        # {active sub-resource, image or media, form} that name an `http://` URL.
+        private def cleartext_targets(text : String) : {Bool, Bool, Bool}
+          src = BodyLeaks.src_gate.matches?(text)
+          active = (src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) ||
+                   BodyLeaks.mixed_active_object.matches?(text)
+          {active, src && BodyLeaks.mixed_passive.matches?(text), BodyLeaks.insecure_form.matches?(text)}
         end
 
         # A target="_blank" anchor with no rel=noopener/noreferrer lets the opened page repoint
@@ -346,7 +413,8 @@ module Gori
         # The keyword must be the last token before the number (allowing quotes/`:`/`=`/space
         # separators, as in `version: 10.0.1.2` or `{"version":"10.0.0.0"}`) — an incidental
         # earlier mention ("Our firmware serves 10.0.0.5") must NOT suppress a genuine IP leak.
-        class_getter version_context : Regex { /(?:version|build|assembly|revision|firmware)["'\s:=]*\z/i }
+        # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
+        class_getter version_context : Regex { /(?:version|build|assembly|revision|firmware|[?&;]v(?:er)?)["'\s:=]*\z/i }
 
         private def version_context?(pre : String) : Bool
           tail = pre.size > 24 ? pre[(pre.size - 24)..] : pre

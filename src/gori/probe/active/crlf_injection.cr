@@ -44,28 +44,32 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          slots = batch_slots(s, detail, opts) || return nil
-          InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, slots)
+          groups = batch_groups(s, detail, opts) || return nil
+          InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, groups.flatten)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          slots = batch_slots(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts) || return nil
 
           params = [] of Param
-          changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          slots.each do |slot|
-            canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
-            # RAW suffix: wire-ready, single-encoded — the encoded CRLF stays `%0d%0a` on the query/
-            # form wire (server percent-decodes it), and the JSON path URL-decodes it into the string
-            # value; either way the server sees a real CRLF only if it fails to sanitize.
-            changes << {slot, InsertionPoints::Change.new(suffix: "#{INJECT}#{canary}")}
+          requests = groups.map do |slots|
+            InsertionPoints.build(detail, slots.map do |slot|
+              canary = Miner::Canary.fresh
+              params << Param.new(slot.loc.label, slot.name, canary, minted: true)
+              # RAW suffix: wire-ready, single-encoded — the encoded CRLF stays `%0d%0a` on the query/
+              # form wire (server percent-decodes it), and the JSON path URL-decodes it into the string
+              # value; either way the server sees a real CRLF only if it fails to sanitize.
+              {slot, InsertionPoints::Change.new(suffix: "#{INJECT}#{canary}")}
+            end)
           end
-          request = InsertionPoints.build(detail, changes)
-          key = InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, slots)
-          Plan.new(request, params, key)
+          key = InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, groups.flatten)
+          Plan.new(requests[0], params, key, requests[1..])
+        end
+
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          strongest(plan, results, detail)
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)

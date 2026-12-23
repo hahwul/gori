@@ -134,12 +134,27 @@ module Gori
 
         private def read_oauth_token_grant : String?
           return unless req.method == "POST" && response.try(&.status) == 200
-          return unless MediaType.essence(req.headers.get?("Content-Type")) == "application/x-www-form-urlencoded"
+          # RFC 6749 names the form; Auth0, Laravel Passport and Doorkeeper take the same request as
+          # JSON.
+          form = MediaType.essence(req.headers.get?("Content-Type")) == "application/x-www-form-urlencoded"
+          return unless form || MediaType.json_document?(req.headers.get?("Content-Type"))
           return unless MediaType.essence(content_type) == "application/json"
           return if detail.request_body_truncated? || detail.response_body_truncated?
-          return unless grant = oauth_form_grant
+          return unless grant = form ? oauth_form_grant : oauth_json_grant
           grant if oauth_token_json?
         end
+
+        # Any API call can be a JSON POST, so the answer is asked first: it is small as a rule, and
+        # read by other rules anyway.
+        private def oauth_json_grant : String?
+          return unless (answer = body_text) && Context.access_token.matches?(answer)
+          return unless (body = request_body_text) && body.bytesize < BODY_CAP && body.includes?("grant_type")
+          JSON.parse(body).as_h?.try(&.["grant_type"]?).try(&.as_s?).try(&.presence)
+        rescue JSON::ParseException
+          nil
+        end
+
+        class_getter access_token : Regex { Utf8.tolerant(/access_token"/) }
 
         private def oauth_form_grant : String?
           return unless (body = request_body_text) && body.bytesize < BODY_CAP
@@ -306,6 +321,15 @@ module Gori
           # held against it.
           return @body_text = nil if binary_media? && !Unicode.valid?(Context.whole_chars(slice))
           @body_text = Utf8.text(slice)
+        end
+
+        # `body_text` of a response whose type says nothing about its content: nil when the bytes are
+        # not text, judged on them before anything is copied.
+        def text_file_body : String?
+          return if (bytes = decoded_body).nil? || bytes.empty?
+          slice = bytes[0, {bytes.size, BODY_CAP}.min]
+          return if slice[0, {slice.size, 1024}.min].includes?(0_u8) || !Unicode.valid?(Context.whole_chars(slice))
+          body_text
         end
 
         # `body_text` WITHOUT the binary skip, for the operator's custom rules. The skip was

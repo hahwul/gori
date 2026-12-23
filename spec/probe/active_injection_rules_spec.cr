@@ -23,17 +23,26 @@ describe "Gori::Probe::Active::BackslashPowered" do
     Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
   end
 
-  it "plans a GET query param into a baseline + a `\\` / `\\\\` follow-up pair, then the `\\` again" do
+  # `results` with the three controls, answered like the first baseline, in front of the `repeated`
+  # `\\` legs at its end.
+  held = ->(results : Array(Gori::Repeater::Result), repeated : Int32) do
+    results[0...-repeated] + [results[0]] * 3 + results[-repeated..]
+  end
+
+  it "plans a GET query param into a baseline + a `\\` / `\\\\` follow-up pair, then controls and the `\\` again" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["q"])
-      plan.followups.size.should eq(4)
+      plan.followups.size.should eq(7)
       String.new(plan.request).should contain("/s?q=hi ")         # baseline: value unchanged
       String.new(plan.followups[0]).should contain("/s?q=hi ")    # baseline again (stability check)
       String.new(plan.followups[1]).should contain("q=hi%5C ")    # single: value\
       String.new(plan.followups[2]).should contain("q=hi%5C%5C ") # double: value\\
-      String.new(plan.followups[3]).should contain("q=hi%5C ")    # single again, to confirm
+      # The captured request three times, then single again, each under a URL no cache has seen.
+      targets = plan.followups[3..].map { |b| String.new(b).split(' ')[1] }
+      targets.map(&.partition("&__gori_cache_bust=")[0]).should eq(["/s?q=hi"] * 3 + ["/s?q=hi%5c"])
+      targets.uniq.size.should eq(4)
     end
   end
 
@@ -42,7 +51,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4")
       plan = probe.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["a", "b", "c"])
-      plan.followups.size.should eq(10)                              # 2nd baseline + 3 per probed param
+      plan.followups.size.should eq(13)                              # 2nd baseline + 3 per probed param + 3 controls
       String.new(plan.request).should contain("/s?a=1&b=2&c=3&d=4 ") # every param kept in the baseline
     end
   end
@@ -94,7 +103,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       dets = probe.detections_all(plan,
-        [resp.call(200, ""), resp.call(200, ""), resp.call(500, ""), resp.call(200, ""), resp.call(500, "")], detail)
+        held.call([resp.call(200, ""), resp.call(200, ""), resp.call(500, ""), resp.call(200, ""), resp.call(500, "")], 1), detail)
       dets.size.should eq(1)
       dets.first.code.should eq("backslash_powered")
       dets.first.category.should eq(Gori::Probe::Category::ACTIVE)
@@ -110,7 +119,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       results = [resp.call(200, "welcome"), resp.call(200, "welcome"),
                  resp.call(200, "You have an error in your SQL syntax"), resp.call(200, "welcome"),
                  resp.call(200, "You have an error in your SQL syntax")]
-      dets = probe.detections_all(plan, results, detail)
+      dets = probe.detections_all(plan, held.call(results, 1), detail)
       dets.size.should eq(1)
       dets.first.evidence.not_nil!.downcase.should contain("sql")
     end
@@ -152,7 +161,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       results = [resp.call(200, ""), resp.call(200, ""),
                  resp.call(500, ""), resp.call(200, ""), resp.call(200, ""), resp.call(200, ""),
                  resp.call(500, ""), resp.call(200, "")]
-      dets = probe.detections_all(plan, results, detail)
+      dets = probe.detections_all(plan, held.call(results, 2), detail)
       dets.size.should eq(1)
       ev = dets.first.evidence.not_nil!
       ev.should contain("a")
@@ -179,37 +188,37 @@ describe "Gori::Probe::Active::BackslashPowered" do
 
   # The technique's central signal is a body that CHANGED, which a {status, error-class}
   # fingerprint alone could not see: same 200, no recognised error string, completely different
-  # page read as "identical". Body length joins the fingerprint only when the two baselines
-  # proved the endpoint reproduces its own length.
+  # page read as "identical". The body's shape joins the fingerprint only when the two baselines
+  # proved the endpoint reproduces its own page.
   it "fires on a body that changed shape with no status flip and no error string" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      # Both baselines are byte-identical → length is trustworthy → the `\` leg's shorter body
+      # Both baselines are byte-identical → the shape is trustworthy → the `\` leg's shorter body
       # is a real difference, and the `\\` leg reverting to baseline is the escape asymmetry.
       dets = probe.detections_all(plan,
-        [resp.call(200, "the full rendered page"), resp.call(200, "the full rendered page"),
-         resp.call(200, "oops"), resp.call(200, "the full rendered page"), resp.call(200, "oops")], detail)
+        held.call([resp.call(200, "the full rendered page"), resp.call(200, "the full rendered page"),
+                   resp.call(200, "oops"), resp.call(200, "the full rendered page"), resp.call(200, "oops")], 1), detail)
       dets.size.should eq(1)
       dets.first.evidence.not_nil!.should contain("body")
     end
   end
 
-  # …but a length-jittery endpoint must NOT get the sharper comparison, or every page with a
+  # …but a page that rewords itself must NOT get the sharper comparison, or every page with a
   # timestamp in it becomes a finding. It falls back to status + error-class, not to nothing.
-  it "falls back to the status/error fingerprint when the baseline length is not reproducible" do
+  it "falls back to the status/error fingerprint when the baseline page is not reproducible" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      # Baselines differ ONLY in length → length is dropped from the fingerprint → a `\` leg that
-      # differs only in length is no longer a difference.
+      # Baselines differ ONLY in a word → the shape is dropped from the fingerprint → a `\` leg that
+      # differs only in its words is no longer a difference.
       probe.detections_all(plan,
-        [resp.call(200, "rendered at 10:00:00"), resp.call(200, "rendered at 10:00:01x"),
-         resp.call(200, "short"), resp.call(200, "rendered at 10:00:02")], detail).should be_empty
+        held.call([resp.call(200, "rendered at 10:00:00"), resp.call(200, "rendered at noon"),
+                   resp.call(200, "short"), resp.call(200, "rendered at 10:00:02"), resp.call(200, "short")], 1), detail).should be_empty
       # The status flip still fires on that same jittery endpoint — the check is not lost.
       probe.detections_all(plan,
-        [resp.call(200, "rendered at 10:00:00"), resp.call(200, "rendered at 10:00:01x"),
-         resp.call(500, "boom"), resp.call(200, "rendered at 10:00:02"), resp.call(500, "boom")], detail).size.should eq(1)
+        held.call([resp.call(200, "rendered at 10:00:00"), resp.call(200, "rendered at noon"),
+                   resp.call(500, "boom"), resp.call(200, "rendered at 10:00:02"), resp.call(500, "boom")], 1), detail).size.should eq(1)
     end
   end
 
@@ -234,7 +243,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       sent = 0
       flaky = ProbeSimOrigin.new(->(_req : String) { {(sent += 1) == 3 ? "503 Service Unavailable" : "200 OK", "", "ok"} })
       probe_run_only("backslash_powered", detail, flaky).should be_empty
-      flaky.wire.size.should eq(7) # 2 baselines + 2 pairs + q's repeat; r never needed one
+      flaky.wire.size.should eq(10) # 2 baselines + 2 pairs + 3 controls + q's repeat; r never needed one
       inert = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
       probe_run_only("backslash_powered", detail, inert).should be_empty
       inert.wire.size.should eq(6)
@@ -245,6 +254,50 @@ describe "Gori::Probe::Active::BackslashPowered" do
       hit = probe_run_only("backslash_powered", detail, broken)
       hit.size.should eq(1)
       hit.first.evidence.should eq("r (200→500)")
+    end
+  end
+
+  it "confirms on a server that refuses a parameter it does not know" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      strict = ProbeSimOrigin.new(->(req : String) {
+        if req.lines.first.includes?("__gori_cache_bust")
+          {"400 Bad Request", "", "unknown parameter"}
+        else
+          query_value(req, "q").count('\\').odd? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", "ok"}
+        end
+      })
+      probe_run_only("backslash_powered", detail, strict).size.should eq(1)
+    end
+  end
+
+  # A length without its digits still moved with the letters of a random token, which hex and
+  # base64 hold a different number of every time.
+  it "does not read a fresh token as a broken string" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=a&r=b&t=c")
+      random = Random.new(5)
+      page = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", %(<meta name="csrf" content="#{random.hex(16)}"><p>Lamps</p>)} })
+      60.times { probe_run_only("backslash_powered", detail, page).should be_empty }
+    end
+  end
+
+  # A URL-keyed cache answers both baselines with one stored copy, so they agree on a page that
+  # draws one of three quotes per render, while every probe is a render of its own.
+  it "refuses a random block that a cache hides from the baselines" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      random = Random.new(11)
+      hits = 0
+      100.times do
+        cache = {} of String => String
+        quotes = ["Great lamps, fast delivery", "My second order from them", "Would buy again any time"]
+        cdn = ProbeSimOrigin.new(->(req : String) {
+          {"200 OK", "", cache.put_if_absent(req.split(' ', 3)[1]) { "<h1>Lamps</h1><blockquote>#{quotes.sample(random)}</blockquote>" }}
+        })
+        hits += probe_run_only("backslash_powered", detail, cdn).size
+      end
+      hits.should be <= 3 # 24 before the controls
     end
   end
 
@@ -445,19 +498,20 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
   end
 
-  # The two confirming answers of a candidate: a second refusal, then the capture again.
-  confirm = ->(body : String) { [resp.call(404, "nope"), resp.call(200, body)] }
+  # The confirming answers of a candidate: a second refusal, then the capture again, twice.
+  confirm = ->(body : String) { [resp.call(404, "nope"), resp.call(200, body), resp.call(200, body)] }
 
-  it "plans a fold + encoded-fold + control, then a second control and the captured value" do
+  it "plans a fold + encoded-fold + control, then a second control and the captured value, twice" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "X")
       plan = probe.plan(detail).not_nil!
-      plan.followups.size.should eq(4)
+      plan.followups.size.should eq(5)
       String.new(plan.request).should contain("file=x/../doc.pdf")
       String.new(plan.followups[0]).should contain("file=x/%2e%2e/doc.pdf")
       String.new(plan.followups[1]).should contain("file=x/zzznope/doc.pdf")
       String.new(plan.followups[2]).should contain("file=x/zzzgone/doc.pdf")
-      String.new(plan.followups[3]).should contain("file=doc.pdf")
+      String.new(plan.followups[3]).should contain("file=doc.pdf ")
+      String.new(plan.followups[4]).should contain("file=doc.pdf&__gori_cache_bust=")
     end
   end
 
@@ -572,12 +626,36 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     with_store do |store|
       # `data.jsonp` / `notes.mdx` are not the .js / .md files the old substring test saw — and
       # neither name is a file param, so nothing else qualifies them.
-      probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a?q=data.jsonp", body: "X")).should be_nil
-      probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a?q=notes.mdx", body: "X")).should be_nil
+      probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a?asset=data.jsonp", body: "X")).should be_nil
+      probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a?asset=notes.mdx", body: "X")).should be_nil
       # The real extensions still qualify.
-      ["/a?q=app.js", "/a?q=data.json", "/a?q=notes.md"].each do |t|
+      ["/a?asset=app.js", "/a?asset=data.json", "/a?asset=notes.md"].each do |t|
         probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: t, body: "X")).should_not be_nil, t
       end
+    end
+  end
+
+  # `q=TCP/../TCP/IP` holds the words of `q=TCP/IP`, and the control adds one no document has.
+  it "leaves a search box alone unless its value is a path" do
+    with_store do |store|
+      flow = ->(target : String) { probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, body: "X") }
+      ["/s?q=TCP/IP", "/s?q=node.js", "/s?keyword=a/b", "/s?search=readme.md"].each { |t| probe.plan(flow.call(t)).should be_nil, t }
+      probe.plan(flow.call("/s?q=/docs/a.pdf")).should_not be_nil
+      # The next parameter still gets its turn.
+      probe.plan(flow.call("/s?q=TCP/IP&file=a.pdf")).not_nil!.params.map(&.name).should eq(["file"])
+    end
+  end
+
+  it "requires one refusal for both controls, and the capture under a fresh URL" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
+      plan = probe.plan(detail).not_nil!
+      folds = [resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA"), resp.call(404, "nope")]
+      again = resp.call(200, "PDFDATA")
+      probe.detections_all(plan, folds + [resp.call(404, "another page"), again, again], detail).should be_empty
+      probe.detections_all(plan, folds + [resp.call(404, "nope"), again, resp.call(200, "another draw")], detail).should be_empty
+      # A server that knows its parameters and refuses the cache buster is not held to it.
+      probe.detections_all(plan, folds + [resp.call(404, "nope"), again, resp.call(400, "unknown parameter")], detail).size.should eq(1)
     end
   end
 
@@ -641,7 +719,7 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
       origin = lfi_include_app { LFI_SMALL_HEAD }
       detail = lfi_capture(store, "/index.php?page=about.html", LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER)
       lfi_run(detail, origin).should eq(["lfi_param_traversal"])
-      origin.wire.size.should eq(5)
+      origin.wire.size.should eq(6)
     end
   end
 
@@ -969,8 +1047,35 @@ describe "Gori::Probe::Active::OpenRedirect" do
     end
   end
 
-  it "costs 1..2 requests per flow" do
-    probe.requests_per_flow.should eq(1..2)
+  it "costs 1..3 requests per flow" do
+    probe.requests_per_flow.should eq(1..3)
+  end
+
+  # A guard that allows a path and refuses `//`, and one that compares a host by its first characters.
+  it "asks behind the guard the captured value suggests, after two negatives" do
+    with_store do |store|
+      path = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n", target: "/login?next=%2Fdashboard", status: 302)
+      host = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: https://app.test/cb\r\n\r\n",
+        target: "/login?next=https%3A%2F%2Fapp.test%2Fcb", status: 302)
+      {path => ->(v : String) { v.starts_with?('/') && !v.starts_with?("//") },
+       host => ->(v : String) { v.starts_with?("https://app.test") }}.each do |detail, allowed|
+        server = SimBackend.new do |req|
+          v = query_value(req, "next")
+          {"HTTP/1.1 302 F\r\nLocation: #{allowed.call(v) ? v : "/"}\r\n\r\n", ""}
+        end
+        dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
+          disabled: only_rule("open_redirect"))
+        dets.map(&.evidence).should eq(["param `next` redirected to gori-redir-probe.example (look-alike)"])
+        server.sent.size.should eq(3)
+      end
+      # A guard that compares the whole host holds.
+      strict = SimBackend.new do |req|
+        v = query_value(req, "next")
+        {"HTTP/1.1 302 F\r\nLocation: #{v.starts_with?("https://app.test/") ? v : "/"}\r\n\r\n", ""}
+      end
+      Gori::Probe::Active.analyze(host, outbound: ungated_outbound, overrides: nil, backend: strict,
+        disabled: only_rule("open_redirect")).should be_empty
+    end
   end
 
   it "mirrors the captured encoding in the scheme-relative leg" do
@@ -1367,6 +1472,18 @@ describe "Gori::Probe::Active::Ssti" do
       # The raw echo comes first (a search box), the template output second.
       real = ProbeSimOrigin.new(->(req : String) { v = query_value(req, "q"); page.call(v, evaluate.call(v)) })
       probe_run_only("ssti", detail, real).map(&.code).should eq(["ssti"])
+    end
+  end
+
+  # A calculator works out `7*7` wherever it stands and leaves the delimiters, which an engine eats.
+  it "does not read arithmetic done inside untouched delimiters as a template" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      sums = ->(v : String) { v.gsub(/(\d+)\*(\d+)/) { ($1.to_i * $2.to_i).to_s } }
+      {"raw" => ->(v : String) { v }, "escaped" => ->(v : String) { HTML.escape(v) }}.each do |label, print|
+        calculator = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<p>#{print.call(sums.call(query_value(req, "q")))}</p>"} })
+        probe_run_only("ssti", detail, calculator).should be_empty, label
+      end
     end
   end
 

@@ -44,11 +44,11 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a (long, short) pair per parameter. AGGRESSIVE raises the parameter cap and
-        # so sends up to 12, but the sub-tab annotation reports the default posture like the
-        # sibling rules.
+        # 2 baselines + a (long, short) pair per parameter, sent again to confirm a candidate.
+        # AGGRESSIVE raises the parameter cap, but the sub-tab annotation reports the default
+        # posture like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 2 * MAX_PROBE_PARAMS)
+          4..(2 + 4 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -63,38 +63,31 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          params = [] of Param
-          slots.each do |slot|
-            # LONG first: a throttle that slows every later request then makes the short leg the
-            # slower one, which fails the increment instead of passing it.
-            {TimingOracle::DELAY_LONG, TimingOracle::DELAY_SHORT}.each do |seconds|
-              followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(seconds))}])
+          # LONG first: a throttle that slows every later request then makes the short leg the
+          # slower one, which fails the increment instead of passing it.
+          first, again = {false, true}.map do |repeat|
+            slots.flat_map do |slot|
+              [TimingOracle::DELAY_LONG, TimingOracle::DELAY_SHORT].map do |seconds|
+                InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix(seconds, repeat))}])
+              end
             end
-            params << Param.new(slot.loc.label, slot.name, slot.raw_value)
           end
+          followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), first, again)
+          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
         end
 
-        # Two baselines whose latency disagrees decline the flow, so no delay is injected.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 2 && TimingOracle.stable_baseline(results).nil?
+          TimingOracle.stop_after?(plan, results)
         end
 
-        # results[0..1] are the baselines; parameter i's (long, short) pair follows at 2 + 2i.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          t0 = TimingOracle.stable_baseline(results) || return [] of Detection
-          hits = [] of String
-          leg = nil.as(Int32?)
-          plan.params.each_with_index do |param, i|
-            next unless TimingOracle.confirms?(t0, results[2 + i * 2]?, results[3 + i * 2]?)
-            hits << "param `#{param.name}`"
-            leg ||= 2 + i * 2
-          end
+          hits = TimingOracle.confirmed(plan, results)
           return [] of Detection if hits.empty?
+          names = hits.map { |i| "param `#{plan.params[i].name}`" }
           [Detection.new("cmd_injection_time_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Time-based blind OS command injection (response delay scales with injected sleep)",
-            Store::Severity::Critical, hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
+            Store::Severity::Critical, names.join(", ")[0, 120], detail.row.id, leg: 2 + 2 * hits.first)]
         rescue
           [] of Detection
         end
@@ -103,12 +96,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        def self.payload(seconds : Int32) : String
+        def self.payload(seconds : Int32 | String) : String
           "$(sleep #{seconds}) #';sleep #{seconds};#"
         end
 
-        private def suffix(seconds : Int32) : String
-          URI.encode_www_form(CmdInjectionTimeBased.payload(seconds), space_to_plus: false)
+        private def suffix(seconds : Int32, repeat : Bool) : String
+          URI.encode_www_form(CmdInjectionTimeBased.payload(TimingOracle.digits(seconds, repeat)), space_to_plus: false)
         end
       end
     end

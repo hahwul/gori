@@ -67,60 +67,63 @@ module Gori
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          a = results.first
-          products = plan.params.find(&.location.==(PRODUCTS))
-          return true unless products && usable?(a)
-          body = decoded_text(a)
+          groups = (plan.followups.size + 1) // 2
+          return false if results.size < groups
+          products = plan.params.find(&.location.==(PRODUCTS)) || return true
+          bodies = answers(results.first(groups))
           plan.params.none? do |p|
-            p.location != PRODUCTS && FORMS.any? { |f| evaluated?("#{p.canary}#{f}", body, products.name) }
+            p.location != PRODUCTS && printed?(p, bodies) &&
+              FORMS.any? { |f| bodies.any? { |body| evaluated?("#{p.canary}#{f}", body, products.name) } }
           end
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          s = surface(detail, opts) || return nil
-          InsertionPoints.dedup_key("cmd_injection", detail, s.method, s.path, s.slots)
+          s, groups = gate(detail, opts) || return nil
+          InsertionPoints.dedup_key("cmd_injection", detail, s.method, s.path, groups.flatten)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          s = surface(detail, opts) || return nil
+          s, groups = gate(detail, opts) || return nil
           a = operands
           b = operands
           while b[0] * b[1] == a[0] * a[1]
             b = operands
           end
-          params = [] of Param
-          changes_a = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          changes_b = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          s.slots.each do |slot|
-            canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
-            changes_a << {slot, suffix(CmdInjection.payload(canary, *a))}
-            changes_b << {slot, suffix(CmdInjection.payload(canary, *b))}
+          canaries = groups.map(&.map { Miner::Canary.fresh })
+          params = groups.flatten.zip(canaries.flatten).map { |slot, canary| Param.new(slot.loc.label, slot.name, canary, minted: true) }
+          requests = [a, b].flat_map do |pair|
+            groups.zip(canaries).map do |slots, marks|
+              InsertionPoints.build(detail, slots.zip(marks).map { |slot, canary| {slot, suffix(CmdInjection.payload(canary, *pair))} })
+            end
           end
-          key = InsertionPoints.dedup_key("cmd_injection", detail, s.method, s.path, s.slots)
+          key = InsertionPoints.dedup_key("cmd_injection", detail, s.method, s.path, groups.flatten)
           params << Param.new(PRODUCTS, (a[0] * a[1]).to_s, (b[0] * b[1]).to_s)
-          Plan.new(InsertionPoints.build(detail, changes_a), params, key, [InsertionPoints.build(detail, changes_b)])
+          Plan.new(requests[0], params, key, requests[1..])
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          ra = results[0]?
-          rb = results[1]?
-          return [] of Detection unless ra && rb && usable?(ra) && usable?(rb)
-          a_body = decoded_text(ra)
-          b_body = decoded_text(rb)
+          groups = (plan.followups.size + 1) // 2
+          return [] of Detection if groups == 0 || results.size <= groups
+          a_bodies = answers(results.first(groups))
+          b_bodies = answers(results[groups..])
           products = plan.params.find(&.location.==(PRODUCTS)) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each do |p|
-            next if p.location == PRODUCTS
-            hits << p.name if FORMS.any? do |f|
-                                c = "#{p.canary}#{f}"
-                                evaluated?(c, a_body, products.name) && evaluated?(c, b_body, products.canary)
-                              end
+            next if p.location == PRODUCTS || !printed?(p, a_bodies)
+            FORMS.each do |f|
+              c = "#{p.canary}#{f}"
+              at = a_bodies.index { |body| evaluated?(c, body, products.name) } || next
+              next unless b_bodies.any? { |body| evaluated?(c, body, products.canary) }
+              hits << p.name
+              leg ||= at
+              break
+            end
           end
           return [] of Detection if hits.empty?
           [Detection.new("cmd_injection", Category::ACTIVE, detail.row.host, detail.row.url,
             "OS command injection (shell arithmetic evaluated)", Store::Severity::Critical,
-            hits.uniq.join(", ")[0, 120], detail.row.id)]
+            hits.uniq.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end
@@ -143,11 +146,21 @@ module Gori
             "';echo " + canary + "s" + e + canary + "s" + ";#"
         end
 
-        private def surface(detail : Store::FlowDetail, opts : Options) : InsertionPoints::Surface?
+        private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(Array(InsertionPoints::Slot))}?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          slots = batch_slots(s, detail, opts) || return nil
-          InsertionPoints::Surface.new(s.method, s.path, slots)
+          groups = batch_groups(s, detail, opts) || return nil
+          {s, groups}
+        end
+
+        # Is there anything to read for this parameter: one walk of a page, not one per form.
+        private def printed?(param : Param, bodies : Array(String)) : Bool
+          bodies.any?(&.byte_index(param.canary))
+        end
+
+        # The text of each usable answer, "" for another so an index still names its request.
+        private def answers(results : Array(Repeater::Result)) : Array(String)
+          results.map { |r| usable?(r) ? decoded_text(r) : "" }
         end
 
         # Two four-digit operands whose product has eight digits, the width no operand, port,
@@ -170,7 +183,8 @@ module Gori
 
         # The region is the product and nothing else once its whitespace and HTML line breaks
         # are dropped: every shell form prints it alone between its canaries (cmd.exe's `set /a`
-        # on the line after the first `echo`, which an ASP page may render as `<br>`). An origin
+        # on the line after the first `echo`, which an ASP page may render as `<br>` and a JSON API as
+        # `\r\n` or one string per line). An origin
         # that only evaluates `a*b` in place (a calculator, an eval-style search) leaves the
         # syntax around its product and is refused.
         #
@@ -182,10 +196,12 @@ module Gori
             from = at + canary.bytesize
             at = text.byte_index(canary, from) || return false
             region = text.byte_slice(from, at - from)
-            return true if region.bytesize <= REGION_MAX && region.gsub(/\s|<br\s*\/?>/i, "") == product
+            return true if region.bytesize <= REGION_MAX && region.gsub(LINE_BREAK, "") == product
           end
           false
         end
+
+        LINE_BREAK = /\s|<br\s*\/?>|\\[rnt]|",\s*"/i
 
         # A product is eight digits; the rest is room for line breaks.
         REGION_MAX = 256

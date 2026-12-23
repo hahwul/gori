@@ -71,4 +71,21 @@ describe Gori::Probe::Passive::DirectoryListing do
       listing(store, content_type: "application/json", body: NGINX_INDEX).should be_empty
     end
   end
+
+  it "flags the index pages of IIS, Python, Tomcat, Jetty and Express" do
+    with_store do |store|
+      {
+        %(<title>acme.test - /files/</title><H1>acme.test - /files/</H1><hr><pre><A HREF="/">[To Parent Directory]</A>),
+        "<title>Directory listing for /</title><h1>Directory listing for /</h1>",
+        "<title>Directory Listing For [/]</title><h1>Directory Listing For [/]</h1>",
+        %(<title>Directory: /files/</title><h1 class="title">Directory: /files/</h1>),
+        %(<title>listing directory /files</title><ul id="files" class="view-tiles">),
+      }.each { |body| listing(store, body: body).size.should eq(1), body }
+      {
+        "<title>Directory listing for /r/python</title><p>How do I turn it off?</p>",
+        "<title>Go - /home/</title><p>links</p>",
+        "<title>Directory: /people</title><h1>People</h1>",
+      }.each { |body| listing(store, body: body).should be_empty, body }
+    end
+  end
 end

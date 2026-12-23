@@ -35,11 +35,12 @@ module Gori
       # into), a spec under any other path, one behind authentication, and one larger than the
       # sender's 8 MiB read ceiling, which arrives incomplete.
       class ApiDocsActive < Rule
-        PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/swagger/v1/swagger.json"]
+        PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/swagger/v1/swagger.json",
+                 "/openapi/v1.json", "/api-json", "/swagger/doc.json"]
 
         def info : RuleInfo
           RuleInfo.new("api_docs_active", "API documentation exposed (active)",
-            "Requests five well-known OpenAPI/Swagger spec paths once per origin; confirms each by the " \
+            "Requests eight well-known OpenAPI/Swagger spec paths once per origin; confirms each by the " \
             "document's top-level version key and paths object against a random-path control.",
             Category::INFOLEAK)
         end

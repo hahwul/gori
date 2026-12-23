@@ -55,19 +55,32 @@ module Gori
       # Two boundaries is where it stops: `alias` roots three levels down are rare enough not to
       # be worth a third request on every static asset in a browse, and the confirmation below is
       # per-probe anyway, so an extra leg can only add coverage, never a false positive.
+      #
+      # A fold can only name the file when the aliased directory has the prefix's own name
+      # (`location /static { alias /srv/app/static/; }`). For any other name the directory is asked
+      # for instead: `/static..` is then `/srv/app/staticfiles/..`, a directory, and nginx sends
+      # `301 /static../`. `/static..gorinx` controls it, because an app that appends a slash to every
+      # path answers both. The files below a directory share its `location`, so a directory is
+      # asked once per file extension, not once per file.
       class NginxAliasTraversal < Rule
         CONTROL_SUFFIX = "..gorinx"
 
+        # The body of nginx's own redirect. A Windows server drops trailing dots, so it redirects
+        # `/static..` too, and there the directory is only `/static`.
+        NGINX_PAGE = /<center>(?:nginx|openresty|tengine|angie)\b/i
+
         def info : RuleInfo
           RuleInfo.new("nginx_alias_traversal", "NGINX alias traversal",
-            "Re-fetches a static asset through a folded `..` (/static../static/…) and flags a byte-identical hit.",
+            "Re-fetches a static asset through a folded `..` (/static../static/…) and flags a byte-identical hit, " \
+            "or nginx redirecting /static.. as a directory.",
             Category::ACTIVE)
         end
 
         # The dedup key WITHOUT rebuilding the probe — same gates as `plan`, same key (nil in
         # exactly the same cases). Both funnel through `gate`, so the two paths cannot drift.
-        # The key is rule + host:PORT + METHOD + PATH (no query — alias resolution is per-path,
-        # not per-value), so the same host on another port/service is a distinct surface.
+        # The key is rule + host:PORT + METHOD + the deepest probed prefix + the file extension, so
+        # the same host on another port/service is a distinct surface. An alias covers every file
+        # below its prefix; only a regex `location` may take the files of one extension away.
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
           endpoint_key(detail, g[0], g[1])
@@ -82,10 +95,9 @@ module Gori
           origin_target = Active.origin_form(target)
           targets = traversal_targets(origin_target)
           return nil if targets.empty?
-          primary = rebuild_target(detail.request_head, detail.request_body, targets[0])
-          followups = (targets[1..] << control_target(targets.last)).map do |t|
-            rebuild_target(detail.request_head, detail.request_body, t)
-          end
+          dirs = directory_targets(targets)
+          sent = targets + dirs + [control_target(targets.last), "#{dirs.last.rchop("..")}#{CONTROL_SUFFIX}"]
+          primary, *followups = sent.map { |t| rebuild_target(detail.request_head, detail.request_body, t) }
           # The Param carries the captured body's digest, so `stop_after?` (which sees no detail)
           # can tell whether a fold matched.
           base = decoded_body(detail.response_head, detail.response_body)
@@ -93,11 +105,16 @@ module Gori
             endpoint_key(detail, method_up, path_key), followups: followups)
         end
 
-        # Before the control when no fold returned the capture: there is nothing to confirm.
+        # Before the controls when no leg answered like an alias, and before the second one when it
+        # has nothing to confirm.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          return false if results.size < plan.followups.size # a fold leg is still to come
+          legs = plan.followups.size - 1
+          return false if results.size < legs # a leg is still to come
+          folds = legs // 2
           base = plan.params.first?.try(&.canary) || ""
-          results.none? { |r| served_digest(r) == base }
+          redirected = (folds...legs).any? { |i| nginx_redirect?(results[i]) }
+          return !redirected if results.size > legs
+          !redirected && results.first(folds).none? { |r| served_digest(r) == base }
         end
 
         # One probe per candidate boundary, interpreted independently: the FIRST leg whose body is
@@ -105,7 +122,8 @@ module Gori
         # rest are ordinary 404s. Reported once — the finding is "this path is reachable through a
         # folded `..`", not "…through N of them" — with the winning target named in the evidence so
         # the operator can replay the exact request. Results arrive primary-first in the order
-        # `plan` built them, which is the order `traversal_targets` returns, then the control.
+        # `plan` built them: the folds `traversal_targets` returns, the directories, the control of
+        # the folds, the control of the directories.
         def detections_all(plan : Plan, results : Array(Repeater::Result),
                            detail : Store::FlowDetail) : Array(Detection)
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
@@ -113,21 +131,57 @@ module Gori
           targets = traversal_targets(origin_target)
           base = decoded_body(detail.response_head, detail.response_body)
           return [] of Detection if base.nil? || base.empty?
-          # No usable control answer means the match could be a host that serves this to any path.
-          control = results[targets.size]?
-          return [] of Detection unless control && Evidence.complete?(control)
-          return [] of Detection if confirmed?(control, base)
-          results.first(targets.size).each_with_index do |result, i|
-            tt = targets[i]? || next
-            next unless confirmed?(result, base)
-            return [Detection.new("nginx_alias_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
-              "NGINX alias traversal (path normalization)", Store::Severity::High,
-              "#{path_only(origin_target)} also served via #{tt} (byte-identical) — `location` prefix lacks a trailing slash",
-              detail.row.id, leg: i)]
+          if i = folded_leg(results, targets.size, base)
+            return [finding(detail, i,
+              "#{path_only(origin_target)} also served via #{targets[i]} (byte-identical) — `location` prefix lacks a trailing slash")]
+          end
+          dirs = directory_targets(targets)
+          if i = directory_leg(results, targets.size)
+            dir = dirs[i - targets.size]
+            return [finding(detail, i,
+              "#{dir} redirected to #{dir}/ as a directory: `location` prefix lacks a trailing slash (nothing was read)")]
           end
           [] of Detection
         rescue
           [] of Detection
+        end
+
+        private def finding(detail : Store::FlowDetail, leg : Int32, evidence : String) : Detection
+          Detection.new("nginx_alias_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
+            "NGINX alias traversal (path normalization)", Store::Severity::High, evidence, detail.row.id, leg: leg)
+        end
+
+        # The first fold that returned the capture, unless the control did too. No usable control
+        # answer means the match could be a host that serves this to any path. Another page (an app
+        # shell, a redirect home) is as good a refusal as a 404, since the match was byte for byte;
+        # an error is not.
+        private def folded_leg(results : Array(Repeater::Result), folds : Int32, base : Bytes) : Int32?
+          control = results[folds * 2]?
+          return nil unless control && Evidence.answered?(control) && probe_status(control) < 500
+          return nil if confirmed?(control, base)
+          (0...folds).find { |i| confirmed?(results[i], base) }
+        end
+
+        # The first directory nginx redirected to itself, unless it does that to any name.
+        private def directory_leg(results : Array(Repeater::Result), folds : Int32) : Int32?
+          control = results[folds * 2 + 1]?
+          return nil unless control && refused?(control)
+          (folds...folds * 2).find { |i| nginx_redirect?(results[i]) }
+        end
+
+        # A control names nothing that exists, so what clears a redirect is a 4xx about the path. A
+        # catch-all answers 2xx, a slash-appending app 3xx, a limiter or an outage says nothing.
+        private def refused?(control : Repeater::Result) : Bool
+          Evidence.answered?(control) && (400..499).includes?(probe_status(control))
+        end
+
+        # nginx's own `301` from a directory to the same path with a slash.
+        private def nginx_redirect?(result : Repeater::Result) : Bool
+          return false unless Evidence.complete?(result) && probe_status(result) == 301
+          location = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Location")
+          return false unless location && location.ends_with?("../")
+          body = decoded_body(result.head, result.body)
+          !!body && NGINX_PAGE.matches?(String.new(body).scrub)
         end
 
         # One probe leg's verdict: a 2xx whose decoded body is byte-identical to the captured one.
@@ -149,10 +203,9 @@ module Gori
           Digest::SHA256.hexdigest(body)
         end
 
-        # Two folds at most (see the class comment), so a static-asset-heavy browse spends at most
-        # one extra request per distinct path. The control follows only a match.
+        # A fold and a directory for each of one or two prefixes. The controls follow only a match.
         def requests_per_flow : Range(Int32, Int32)
-          1..3
+          2..6
         end
 
         # Single-response fallback for the base-class contract; `detections_all` above is what the
@@ -162,7 +215,7 @@ module Gori
         end
 
         # The shared gate both `plan` and `dedup_key` funnel through, returning
-        # {method_upcase, path-without-query} or nil. Cheap: only the start line + FlowRow fields
+        # {method_upcase, prefix and extension} or nil. Cheap: only the start line + FlowRow fields
         # (status / content_type), no header re-parse.
         private def gate(detail : Store::FlowDetail, opts : Options) : {String, String}?
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
@@ -179,8 +232,14 @@ module Gori
           # would byte-match the traversal probe with no alias bug. nil type → treat as ineligible.
           return nil unless ct && !Gori::MediaType.html_document?(ct)
           path = path_only(Active.origin_form(target))
-          return nil unless first_segment(path) # path must be /<seg>/<more>
-          {method_up, path}
+          seg = first_segment(path) || return nil # path must be /<seg>/<more>
+          ext = File.extname(path[(path.rindex!('/') + 1)..])
+          {method_up, "#{second_prefix(path) || "/#{seg}"}/*#{ext}"}
+        end
+
+        # `/static..` for each fold of `traversal_targets`, in the same order.
+        private def directory_targets(folds : Array(String)) : Array(String)
+          folds.map { |fold| fold[0, fold.index!("../") + 2] }
         end
 
         # The leading path segment to fold `..` after, or nil unless the path is `/<seg>/<more>`:

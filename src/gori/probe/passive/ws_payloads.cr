@@ -38,8 +38,7 @@ module Gori
             next if text.nil? || text.empty?
             Secrets.patterns.each do |(pat, label, gate)|
               next if seen.includes?(label)
-              next if gate && !gate.matches?(text)
-              next unless pat.matches?(text)
+              next unless Secrets.leaked?(pat, gate, text)
               seen << label
               acc << Detection.new("secret_in_ws", Category::INFOLEAK, ctx.host, ctx.url,
                 "Credential/secret disclosed in WebSocket message", Store::Severity::High,

@@ -49,7 +49,8 @@ module Gori
             # S3 and GCS both answer a missing bucket with this XML error code. The S3 website
             # endpoint, which a static site's CNAME points at, answers with an HTML list instead.
             {/<Code>NoSuchBucket<\/Code>|<li>Code: NoSuchBucket<\/li>/, "unclaimed S3/GCS bucket",
-             ["amazonaws.com", "googleapis.com"], Store::Severity::High},
+             ["amazonaws.com", "googleapis.com", "r2.cloudflarestorage.com", "digitaloceanspaces.com",
+              "backblazeb2.com", "wasabisys.com", "linodeobjects.com"], Store::Severity::High},
             {/There isn[’']t a GitHub Pages site here\./, "unclaimed GitHub Pages site",
              ["github.io", "github.com"], Store::Severity::High},
             # Heroku's 404 for an app that does not exist is served from its CDN error page.
@@ -82,11 +83,26 @@ module Gori
           # over an 18 KB page).
           SubdomainTakeover.signatures.each do |(marker, service, own, sev)|
             next unless marker.matches?(text)
-            next if provider_host?(host, own)
+            next if provider_host?(host, own) || bucket_in_path?(ctx, text)
             acc << Detection.new("subdomain_takeover", Category::INFOLEAK, ctx.host, ctx.url,
               "Possible subdomain takeover (#{service})", sev, service, ctx.fid)
             return # one provider per response; a page cannot be two providers' error pages
           end
+        end
+
+        class_getter bucket_name : Regex { Utf8.tolerant(/<BucketName>([^<]{3,63})<\/BucketName>/) }
+
+        # AWS's `HostId` is base64. MinIO writes lower-case hex there and Ceph the zone's name.
+        class_getter aws_host_id : Regex { Utf8.tolerant(/<HostId>(?=[a-z0-9+\/]{0,60}[A-Z])[A-Za-z0-9+\/=]{40,}<\/HostId>/) }
+
+        # The bucket the error names is the one the PATH asked for (`s3.corp.test/backups/…`): a
+        # storage server of the target's own (MinIO, Ceph) says so for every name it does not have.
+        # A dangling record is the other way round, the host names the bucket. When the answer is
+        # AWS's own, a site that proxies a path to S3 is asking for a bucket anyone can create.
+        private def bucket_in_path?(ctx : Context, text : String) : Bool
+          return false unless m = SubdomainTakeover.bucket_name.match(text)
+          return false if ctx.response.try(&.headers.get?("Server")) == "AmazonS3" || SubdomainTakeover.aws_host_id.matches?(text)
+          ctx.req.target.partition('?')[0].split('/')[1]? == m[1]
         end
 
         # The request host IS the provider (or a name under it), so there is no customer record

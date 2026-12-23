@@ -137,7 +137,7 @@ describe A::VerboseError do
         flow = post_flow(store, "application/json", %({"name":"bob","age":7}))
         backend = origin({"500 Internal Server Error", "Content-Type: application/json\r\n", envelope})
         dets = run(store, backend, flow, UNSAFE)
-        dets.map(&.evidence).should eq(["Node.js stack frame, 1 param sent as an array (json: name)"])
+        dets.map(&.evidence).should eq(["Node.js stack frame, 2 params sent as arrays (json: name, age)"])
         backend.wire.first.should end_with(%({"name":["bob"],"age":[7]}))
       end
     end
