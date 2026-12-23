@@ -1567,22 +1567,31 @@ module Gori
     # summary names only the section.
     def self.import_exposures(root : JSON::Any, applicable : Array(String)) : Array(String)
       found = [] of String
-      if applicable.includes?("network") && (net = object_section(root, "network"))
-        found << "stops verifying upstream TLS certificates" if verify_upstream? && !load_bool(net, "verify_upstream", true)
-        found << "stops verifying the upstream proxy's certificate" if !upstream_proxy_insecure? && load_bool(net, "upstream_proxy_insecure", false)
-        proxy = net["upstream_proxy"]?.try(&.as_s?)
-        if proxy && proxy != upstream_proxy && (fields = upstream_proxy_fields(proxy))
-          found << "sends upstream traffic through #{fields[0]}://#{fields[1]}:#{fields[2]}" unless fields[1].empty?
-        end
-        host = net["bind_host"]?.try(&.as_s?)
-        found << "opens the proxy to the network on #{host}" if host && host != bind_host && !loopback_bind?(host)
-      end
-      if applicable.includes?("listeners") && (arr = root["listeners"]?.try(&.as_a?))
-        listeners_from(arr).each do |l|
-          found << "opens a listener to the network on #{l.host}:#{l.port}" unless loopback_bind?(l.host) || listeners.includes?(l)
-        end
-      end
+      network_exposures(root, found) if applicable.includes?("network")
+      listener_exposures(root, found) if applicable.includes?("listeners")
       found
+    end
+
+    private def self.network_exposures(root : JSON::Any, found : Array(String)) : Nil
+      net = object_section(root, "network") || return
+      found << "stops verifying upstream TLS certificates" if verify_upstream? && !load_bool(net, "verify_upstream", true)
+      found << "stops verifying the upstream proxy's certificate" if !upstream_proxy_insecure? && load_bool(net, "upstream_proxy_insecure", false)
+      net["upstream_proxy"]?.try(&.as_s?).try { |proxy| proxy_exposure(proxy, found) }
+      host = net["bind_host"]?.try(&.as_s?)
+      found << "opens the proxy to the network on #{host}" if host && host != bind_host && !loopback_bind?(host)
+    end
+
+    private def self.proxy_exposure(proxy : String, found : Array(String)) : Nil
+      return if proxy == upstream_proxy
+      fields = upstream_proxy_fields(proxy) || return
+      found << "sends upstream traffic through #{fields[0]}://#{fields[1]}:#{fields[2]}" unless fields[1].empty?
+    end
+
+    private def self.listener_exposures(root : JSON::Any, found : Array(String)) : Nil
+      arr = root["listeners"]?.try(&.as_a?) || return
+      listeners_from(arr).each do |l|
+        found << "opens a listener to the network on #{l.host}:#{l.port}" unless loopback_bind?(l.host) || listeners.includes?(l)
+      end
     end
 
     # `upstream_rules`: one entry per rule naming a `password_env` (see LOCAL_READ_KINDS). A

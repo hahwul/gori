@@ -87,20 +87,8 @@ module Gori
         if present?(h, "host") && (refusal = oast_provider_host_refusal(host))
           return refusal
         end
-        # `presence ||` cannot express "clear it": an explicit `"token": ""` folded into the
-        # same nil as an OMITTED field, so the old auth credential stayed on the provider and
-        # kept going out. Presence of the KEY decides whether to change it; its value decides
-        # what to. `name`/`host` above keep the fallback deliberately — a provider with no name
-        # or no host is not a thing you can save.
-        token = if present?(h, "token")
-                  str(h, "token").try(&.strip).presence
-                elsif existing.token.presence && !same_oast_endpoint?(existing.host, host)
-                  # The token was saved for the old server. Moving it takes the caller naming it.
-                  return err("'host' moves this provider to another server, and its saved token would go there: " \
-                             "pass 'token' for the new server, or \"\" to clear it", "INVALID_ARGUMENT", field: "token")
-                else
-                  existing.token
-                end
+        token = updated_oast_token(h, existing, host)
+        return token if token.is_a?(Result)
         enabled = bool_arg(h, "enabled", existing.enabled?)
 
         return busy("provider NOT updated (store busy or unwritable); it is unchanged") unless store.update_oast_provider(row, name, kind.label, host, token, enabled)
@@ -132,6 +120,19 @@ module Gori
           return err(e, "INVALID_ARGUMENT", field: "host")
         end
         oast_endpoint_refusal(host, "host")
+      end
+
+      # `presence ||` cannot express "clear it": an explicit `"token": ""` folded into the
+      # same nil as an OMITTED field, so the old auth credential stayed on the provider and
+      # kept going out. Presence of the KEY decides whether to change it; its value decides
+      # what to. `name`/`host` keep the fallback deliberately — a provider with no name or no
+      # host is not a thing you can save.
+      private def updated_oast_token(h, existing : Store::OastProviderRecord, host : String) : (String | Result)?
+        return str(h, "token").try(&.strip).presence if present?(h, "token")
+        return existing.token if existing.token.presence.nil? || same_oast_endpoint?(existing.host, host)
+        # The token was saved for the old server. Moving it takes the caller naming it.
+        err("'host' moves this provider to another server, and its saved token would go there: " \
+            "pass 'token' for the new server, or \"\" to clear it", "INVALID_ARGUMENT", field: "token")
       end
 
       # Whether two saved hosts are one server, whatever way each is spelled.

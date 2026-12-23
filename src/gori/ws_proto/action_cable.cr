@@ -76,16 +76,20 @@ module Gori
         payload = payload[first..last]
         return nil unless AsciiBytes.contains_ci?(payload, IDENTIFIER_NEEDLE) ||
                           (payload.size <= SMALL_FRAME && lifecycle?(payload))
-        # RAW member text (the last of a duplicated key, as `JSON.parse` reads it), since
-        # `message` is shown: `JSON.parse` refused the frame over one number past Int64 in a
-        # broadcast, and re-emitting a tree respelled the payload's numbers.
-        raw = String.new(payload).scrub
-        return nil unless RawJson.valid?(raw)
-        h = RawJson.members(RawJson.tolerant(raw)).try(&.to_h) || return nil
+        h = members(payload) || return nil
         d = client(h) || server(h) || return nil
         [d]
       rescue
         nil
+      end
+
+      # RAW member text (the last of a duplicated key, as `JSON.parse` reads it), since
+      # `message` is shown: `JSON.parse` refused the frame over one number past Int64 in a
+      # broadcast, and re-emitting a tree respelled the payload's numbers.
+      private def members(payload : Bytes) : Hash(String, String)?
+        raw = String.new(payload).scrub
+        return nil unless RawJson.valid?(raw)
+        RawJson.members(RawJson.tolerant(raw)).try(&.to_h)
       end
 
       private def json_space?(byte : UInt8) : Bool

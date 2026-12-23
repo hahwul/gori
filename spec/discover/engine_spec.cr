@@ -478,7 +478,7 @@ describe Gori::Discover::Engine do
     hits = [] of String
     page = %(<a href="#{long}">x</a><a href="/ok">y</a>)
     cfg = D::Config.new(spider: true, bruteforce: false, max_depth: 2, concurrency: 1, retries: 0)
-    run_discover("http://h/", %w(), cfg) do |t|
+    run_discover("http://h/", %w[], cfg) do |t|
       hits << t
       html(t == "/" ? page : "ok")
     end
