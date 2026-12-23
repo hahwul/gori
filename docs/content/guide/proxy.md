@@ -528,7 +528,7 @@ For example, `/ status:5xx` → `Shift-T` → `Space` → `d` deletes every erro
 | Repeater / Fuzzer | `Ctrl-R` / `Shift-I` | One sub-tab per flow (max 20) |
 | Mine parameters | `Space` `>` `m` | One config popup, one session per flow (max 20) |
 | Run active scan | `Space` `A` | The request estimate is summed across the set |
-| Add host to scope | `Space` `H` | Hosts deduplicated: 12 flows on 2 hosts adds 2 rules |
+| Add host to scope | `Space` `H` | Hosts deduplicated: 12 flows on 2 hosts adds 2 rules. A one-label host such as `com` asks first, because a host rule covers every name under it |
 | Send to Comparer | `Space` `>` `c` | Exactly 2 marked fills A (older) and B (newer) directly |
 
 Marks survive a filter change, a re-sort, and leaving the tab and coming back. The count chip tells you how many are currently off-screen. Anything that sends traffic still asks first and honours scope per request. Marking changes only the request count. A few actions stay single-target (opening the detail, the Sequencer, opening a response in the browser, mocking a response). The first three say `(cursor)` in the menu while marks are set.
