@@ -112,4 +112,25 @@ describe Gori::Probe::Passive::Secrets do
       findings.select(&.code.==("secret_in_ws")).map(&.evidence).should eq(["GitLab pipeline trigger token"])
     end
   end
+
+  it "recognizes the current provider key prefixes and every spelling of a connection string" do
+    with_store do |store|
+      hits = ->(value : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+          content_type: "application/json", body: %({"v":"#{value}"})).select(&.code.==("secret_in_body")).map(&.evidence)
+      end
+      {
+        "sk-svcacct-#{"a1" * 30}"                                           => "OpenAI API key",
+        "sk-admin-#{"a1" * 30}"                                             => "OpenAI API key",
+        "sk-#{"a1" * 10}T3BlbkFJ#{"b2" * 10}"                               => "OpenAI API key",
+        "sk-ant-oat01-#{"a1" * 30}"                                         => "Anthropic API key",
+        "https:\\/\\/hooks.slack.com\\/services\\/T00\\/B00\\/#{"x1" * 10}" => "Slack webhook url",
+        "redis://:N0tARealOne@cache.internal:6379/0"                        => "database URI with inline credentials",
+        "postgresql+psycopg2://app:N0tARealOne@db.internal/x"               => "database URI with inline credentials",
+        "postgres:\\/\\/app:N0tARealOne@db.internal\\/x"                    => "database URI with inline credentials",
+      }.each { |value, label| hits.call(value).should eq([label]), value }
+      {"redis://:password@redis", "redis://:changeme@cache.internal", "postgresql+asyncpg://u:$DB_PASS@db.internal",
+       "redis://localhost:6379/0", "sk-admin-panel", "sk-#{"a1" * 24}"}.each { |value| hits.call(value).should be_empty, value }
+    end
+  end
 end

@@ -250,4 +250,15 @@ describe Gori::Probe::Passive::CleartextCredentials do
       dets(store, req_body: body).should be_empty
     end
   end
+
+  it "reads a JSON login sent as text/plain or with no type at all" do
+    with_store do |store|
+      {"text/plain;charset=UTF-8", nil}.each do |ct|
+        dets(store, req_content_type: ct, req_body: %({"user":"a","password":"hunter22"}))
+          .map(&.code).should contain("cleartext_credentials")
+      end
+      dets(store, req_content_type: "text/plain", req_body: "password reset {now}").map(&.code)
+        .should_not contain("cleartext_credentials")
+    end
+  end
 end

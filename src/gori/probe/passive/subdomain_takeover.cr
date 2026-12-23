@@ -46,8 +46,9 @@ module Gori
         # account-level step (a verified domain, a paid plan) that this response does not evidence.
         class_getter signatures : Array({Regex, String, Array(String), Store::Severity}) do
           [
-            # S3 and GCS both answer a missing bucket with this XML error code.
-            {/<Code>NoSuchBucket<\/Code>/, "unclaimed S3/GCS bucket",
+            # S3 and GCS both answer a missing bucket with this XML error code. The S3 website
+            # endpoint, which a static site's CNAME points at, answers with an HTML list instead.
+            {/<Code>NoSuchBucket<\/Code>|<li>Code: NoSuchBucket<\/li>/, "unclaimed S3/GCS bucket",
              ["amazonaws.com", "googleapis.com"], Store::Severity::High},
             {/There isn[’']t a GitHub Pages site here\./, "unclaimed GitHub Pages site",
              ["github.io", "github.com"], Store::Severity::High},

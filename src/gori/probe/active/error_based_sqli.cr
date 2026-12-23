@@ -76,6 +76,7 @@ module Gori
           "postgresql query failed",
           "psqlexception",
           "unterminated quoted string at or near",
+          "unterminated quoted identifier at or near",
           "syntax error at or near",
           # MS SQL Server
           "microsoft ole db provider for sql server",
@@ -90,6 +91,14 @@ module Gori
           "sqlite3.operationalerror",
           "sqlite_error",
           "unrecognized token:",
+          # H2, DB2, MS Access, ClickHouse
+          "org.h2.jdbc.jdbcsqlsyntaxerrorexception",
+          "db2 sql error: sqlcode",
+          "syntax error in string in query expression",
+          "db::exception: syntax error",
+          # Hibernate's HQL parser
+          "org.hibernate.query.syntaxexception",
+          "org.hibernate.hql.internal.ast.querysyntaxexception",
           # Generic drivers — kept specific: bare "jdbc" was dropped (it matches any page
           # documenting a JDBC connection string or a Java stack trace, and the differential
           # cannot suppress it when the surrounding content varies between baseline and probe).

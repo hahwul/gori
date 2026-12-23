@@ -104,10 +104,11 @@ describe Gori::Probe::Passive::JsScan do
 
     # The lexer stopped writing every char into two builders and now only blanks positions in
     # copies of the source. Pinned to the digests the char-by-char lexer produced over a 1 MiB
-    # bundle-sized soup, all-ASCII and not, so the two views are byte-identical to before.
+    # bundle-sized soup, all-ASCII and not, so the two views are byte-identical to before. The
+    # digests have since moved once, when `lex_interpolation` learned to skip a regex literal.
     it "produces the same views as the char-by-char lexer over a 1 MiB script" do
       ascii = ['a', '/', '*', '\'', '"', '`', '$', '{', '}', '\\', '\n', ';', ' ', '=', '(', '+']
-      {ascii => "a73197c50e3f779d86c7d9da75c6115db4a7fd0cd59498514307003504f244e8", ascii + ['é'] => "f413cdf5c8b113216b1f82dab50d03b4ea58d1a00e075267777835ecdcc5b858"}.each do |alphabet, digest|
+      {ascii => "41cdcc276a54ffe4a735eddcd955422c9c6b98bcb70c93e9098770bf2128dbd7", ascii + ['é'] => "cb475fba2bdcf058e8ca9d8c2e48f1e2631b3f32186b3053bcbc4ec470c28885"}.each do |alphabet, digest|
         rng = Random.new(20_261_119)
         src = String.build { |io| (1 << 20).times { io << alphabet[rng.rand(alphabet.size)] } }
         code, kept = JsScan.strip_both(src)

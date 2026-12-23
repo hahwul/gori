@@ -225,3 +225,22 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     end
   end
 end
+
+describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
+  rule = Gori::Probe::Active::ErrorBasedSqli.new
+
+  it "reads PostgreSQL's unterminated identifier and the H2, DB2, Access, ClickHouse and Hibernate wordings" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
+      plan = rule.plan(detail).not_nil!
+      {
+        %q(ERROR: unterminated quoted identifier at or near "" LIMIT 1"),
+        "org.h2.jdbc.JdbcSQLSyntaxErrorException: Syntax error in SQL statement",
+        "DB2 SQL Error: SQLCODE=-10, SQLSTATE=42603",
+        "Syntax error in string in query expression 'name = ''\"'.",
+        "Code: 62. DB::Exception: Syntax error: failed at position 38",
+        "org.hibernate.query.SyntaxException: At 1:40",
+      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).size.should eq(1), err }
+    end
+  end
+end

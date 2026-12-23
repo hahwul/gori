@@ -103,8 +103,7 @@ module Gori
             next if p.location == PRODUCTS
             hits << p.name if FORMS.any? do |f|
                                 c = "#{p.canary}#{f}"
-                                evaluated?(between(c, a_body), products.name) &&
-                                evaluated?(between(c, b_body), products.canary)
+                                evaluated?(c, a_body, products.name) && evaluated?(c, b_body, products.canary)
                               end
           end
           return [] of Detection if hits.empty?
@@ -136,8 +135,8 @@ module Gori
         private def surface(detail : Store::FlowDetail, opts : Options) : InsertionPoints::Surface?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
-          s
+          slots = batch_slots(s, opts) || return nil
+          InsertionPoints::Surface.new(s.method, s.path, slots)
         end
 
         # Two four-digit operands whose product has eight digits, the width no operand, port,
@@ -163,16 +162,22 @@ module Gori
         # on the line after the first `echo`, which an ASP page may render as `<br>`). An origin
         # that only evaluates `a*b` in place (a calculator, an eval-style search) leaves the
         # syntax around its product and is refused.
-        private def evaluated?(region : String?, product : String) : Bool
-          !region.nil? && region.gsub(/\s|<br\s*\/?>/i, "") == product
+        #
+        # Every neighbouring pair of canaries is read, not only the first: a page that prints the
+        # value (the search box above the ping output) puts the payload's own two in front.
+        private def evaluated?(canary : String, text : String, product : String) : Bool
+          at = text.byte_index(canary)
+          while at
+            from = at + canary.bytesize
+            at = text.byte_index(canary, from) || return false
+            region = text.byte_slice(from, at - from)
+            return true if region.bytesize <= REGION_MAX && region.gsub(/\s|<br\s*\/?>/i, "") == product
+          end
+          false
         end
 
-        # The text strictly between the first two occurrences of `canary`, or nil.
-        private def between(canary : String, text : String) : String?
-          i = text.index(canary) || return nil
-          j = text.index(canary, i + canary.size) || return nil
-          text[(i + canary.size)...j]
-        end
+        # A product is eight digits; the rest is room for line breaks.
+        REGION_MAX = 256
       end
     end
   end

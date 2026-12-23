@@ -51,7 +51,8 @@ module Gori
              ".git/config", Store::Severity::High},
             # phpinfo() output. The <title> is emitted by the function itself and is not something
             # a page merely DISCUSSING phpinfo would carry; the PHP Version table row confirms it.
-            {/<title>phpinfo\(\)<\/title>/i,
+            # PHP 8 puts its version in front (`PHP 8.2.12 - phpinfo()`).
+            {/<title>(?:PHP [^<\s]{1,40} - )?phpinfo\(\)<\/title>/i,
              "phpinfo() output", Store::Severity::Medium},
             # An Apache/nginx password file: `user:$apr1$…` (or bcrypt / SHA-512 crypt). The hash
             # prefix is the anchor — a bare `user:password` line would match nothing here. This is

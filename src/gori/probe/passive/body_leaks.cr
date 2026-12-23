@@ -73,7 +73,13 @@ module Gori
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
             {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
+            # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
+            # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
+            {/\\tat [\w.$\/]+\([\w$]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError},
+            # The same frame inside JSON: one string with escaped newlines (Express and Nest error
+            # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
+            {/(?:\\n|") {2,8}at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError},
             # Express's default handler (finalhandler) escapes the stack onto ONE line, each
             # newline a `<br>` and each indent `&nbsp;`, which the line-anchored frame above
             # cannot see. The markup plus a `path:line:col` is that page and nothing else.
@@ -90,7 +96,7 @@ module Gori
             # KeyNotFoundException`, `Microsoft.AspNetCore.Http.BadHttpRequestException`), with the
             # same error-shaped tail, so a type merely named in prose still does not match. The
             # depth is bounded: an open repeat was quadratic on a body of `System.` segments.
-            {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError},
+            {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError},
             # A .NET frame with its source position, the shape a developer exception page prints.
             {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-

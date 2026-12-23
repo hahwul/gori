@@ -62,25 +62,25 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
-          InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, s.slots)
+          slots = batch_slots(s, opts) || return nil
+          InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, slots)
         end
 
         # Build a probe from a captured flow, or nil if there is nothing reflectable.
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
+          slots = batch_slots(s, opts) || return nil
 
           params = [] of Param
           changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          s.slots.each do |slot|
+          slots.each do |slot|
             canary = Miner::Canary.fresh
             params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             changes << {slot, InsertionPoints::Change.new(replace: ReflectedParam.probe_value(canary))}
           end
           request = InsertionPoints.build(detail, changes)
-          key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, s.slots)
+          key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, slots)
           Plan.new(request, params, key)
         end
 

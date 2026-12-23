@@ -66,8 +66,9 @@ module Gori
              "Rails web-console", Store::Severity::High},
             # Django DEBUG=True technical error page, by the row of its request table. The bare
             # `Django Version:` is also in every traceback pasted into a forum post or a bug report.
+            # The debug 404 has no such row; its footer names the setting, in markup of its own.
             {nil,
-             /<th[^>]*>\s*Django Version:/,
+             /<th[^>]*>\s*Django Version:|<code>DEBUG = True<\/code> in\s+your Django settings/,
              "Django debug page (DEBUG=True)", Store::Severity::Medium},
             # Laravel Ignition (the modern debug page). Its client bundle / config marker.
             {nil,

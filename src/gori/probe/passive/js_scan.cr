@@ -126,7 +126,9 @@ module Gori
             {/\beval\s*\(/, "eval"},
             {/\bnew\s+Function\s*\(/, "Function"},
             {/\bset(?:Timeout|Interval)\s*\(/, "setTimeout/setInterval"},
-            {/\bdangerouslySetInnerHTML\b/, "dangerouslySetInnerHTML"},
+            # With the prop's own `:{__html:` / `={{__html:`: a `{` ends a statement here, so without
+            # it the value React code writes was outside the window.
+            {/\bdangerouslySetInnerHTML\b(?:\s*[:=]\s*\{{1,2}\s*__html\s*:)?/, "dangerouslySetInnerHTML"},
             # `(?!\))` keeps the ARGUMENT-LESS form out: `$(el).html()` READS the markup, it does not
             # write it — the same distinction the `(?!=)` guards above draw between `=` and `==`.
             # `\s*` before it so a newline-wrapped argument still counts as a sink.
@@ -506,21 +508,37 @@ module Gori
           out_to.blank_code(i + 1)
           i += 2
           braces = 1
+          last = i - 1 # the `{`: a `/` right after it opens a regex
           while i < n && braces > 0
             ch = chars[i]
             if ch == '{' || ch == '}'
               braces += ch == '{' ? 1 : -1
               out_to.blank_code(i) if ch == '}' && braces == 0 # blank the OUTER closing '}'
+              last = i
               i += 1
             elsif j = lex_comment_at(chars, i, n, out_to)
               i = j
-            elsif quote?(ch)
-              i = lex_string(chars, i, n, out_to, depth + 1)
+            elsif j = lex_literal_at(chars, i, n, out_to, depth, last)
+              i = j
+              last = i - 1
             else
+              last = i unless ch.ascii_whitespace?
               i += 1
             end
           end
           i
+        end
+
+        # If chars[i] starts a string, a template or a regex literal inside an interpolation, consume
+        # it and return the index past it; else nil. The regex is what `${s.replace(/"/g,"&quot;")}`
+        # needs: read as code, its `"` opened a string and blanked the rest of the script (Vue's
+        # production build has one).
+        private def self.lex_literal_at(chars, i : Int32, n : Int32, out_to, depth : Int32, last : Int32) : Int32?
+          if quote?(chars[i])
+            lex_string(chars, i, n, out_to, depth + 1)
+          elsif chars[i] == '/' && regex_start?(chars, last)
+            lex_regex(chars, i, n)
+          end
         end
 
         # Blank a // comment through end-of-line (the terminating newline is left to the caller).

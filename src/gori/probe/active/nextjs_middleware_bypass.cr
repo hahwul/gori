@@ -47,9 +47,11 @@ module Gori
 
         REDIRECTS = {301, 302, 303, 307, 308}
 
-        # A Location path segment (extension dropped) that names a sign-in step.
+        # A Location path segment (extension dropped) that names a sign-in step or a denial page.
         SIGN_IN = Set{"login", "log-in", "log_in", "logon", "signin", "sign-in", "sign_in", "auth",
-                      "authenticate", "authorize", "sso", "session", "sessions", "oauth", "oauth2", "saml"}
+                      "authenticate", "authorize", "sso", "session", "sessions", "oauth", "oauth2", "saml",
+                      "unauthorized", "unauthorised", "not-authorized", "forbidden", "denied",
+                      "access-denied", "access_denied", "accessdenied", "no-access", "401", "403"}
 
         SIMHASH_DISTANCE = 3
 

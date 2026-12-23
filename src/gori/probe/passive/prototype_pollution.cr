@@ -36,7 +36,7 @@ module Gori
         end
 
         # A prototype key inside a request body region (urlencoded / JSON / bracketed).
-        class_getter req_body_proto : Regex { Utf8.tolerant(/(?:["'\[]\s*__proto__|__proto__\s*[\]"':=]|constructor(?:\[|%5[Bb]).{0,12}prototype)/i) }
+        class_getter req_body_proto : Regex { Utf8.tolerant(/(?:["'\[]\s*__proto__|__proto__\s*[\]"':=]|constructor(?:\[|%5[Bb]).{0,12}prototype|["']constructor["']\s*:\s*\{\s*["']prototype["']\s*:)/i) }
 
         # Every alternative of REQ_BODY_PROTO needs one of these two literals, so their absence
         # from the body is proof the pattern cannot match. Lowercase because the pattern is /i and

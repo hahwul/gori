@@ -44,18 +44,18 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
-          InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, s.slots)
+          slots = batch_slots(s, opts) || return nil
+          InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, slots)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
+          slots = batch_slots(s, opts) || return nil
 
           params = [] of Param
           changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          s.slots.each do |slot|
+          slots.each do |slot|
             canary = Miner::Canary.fresh
             params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             # RAW suffix: wire-ready, single-encoded — the encoded CRLF stays `%0d%0a` on the query/
@@ -64,7 +64,7 @@ module Gori
             changes << {slot, InsertionPoints::Change.new(suffix: "#{INJECT}#{canary}")}
           end
           request = InsertionPoints.build(detail, changes)
-          key = InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, s.slots)
+          key = InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, slots)
           Plan.new(request, params, key)
         end
 

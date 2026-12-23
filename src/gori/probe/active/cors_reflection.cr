@@ -99,7 +99,7 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status) && !answered?(detail, resp)
           key_string(detail, method.upcase, target)
         end
 
@@ -111,7 +111,7 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status) && !answered?(detail, resp)
           sent = legs(detail).map { |leg| Param.new("header", "Origin", leg.origin) }
           requests = sent.map do |param|
             rebuild_with_headers(detail.request_head, detail.request_body, DROPPED, ["Origin: #{param.canary}"])
@@ -121,6 +121,11 @@ module Gori
 
         def requests_per_flow : Range(Int32, Int32)
           1..2
+        end
+
+        # Whether the capture already answers what this rule would ask.
+        protected def answered?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
+          false
         end
 
         # A capture answered by a redirect would be replayed into the same redirect, which no leg
@@ -261,6 +266,13 @@ module Gori
 
         def requests_per_flow : Range(Int32, Int32)
           1..1
+        end
+
+        # An endpoint that answered a real Origin with `*` grants no credentials to any origin.
+        # Asking it would spend the host's one probe on an answer already known.
+        protected def answered?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
+          return false unless resp.headers.get?("Access-Control-Allow-Origin").try(&.strip) == "*"
+          !!Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get?("Origin")
         end
 
         protected def legs(detail : Store::FlowDetail) : Array(Leg)

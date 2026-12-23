@@ -14,11 +14,9 @@ module Gori
       # project's "representative technologies" summary. Runs on every flow (not response-gated):
       # several signals live on the request side or on a 101 upgrade.
       class Tech < Rule
-        # Lowercase needles for the allocation-free byte gates in graphql? (AsciiBytes.contains_ci?
-        # requires an already-lowercase needle). Held as constants so the slices are built once
-        # for the process, not per flow.
-        private GRAPHQL_PATH = "/graphql".to_slice
-        private QUERY_KEY    = %("query").to_slice
+        # Lowercase needle for the allocation-free byte gate in graphql? (AsciiBytes.contains_ci?
+        # requires an already-lowercase needle).
+        #
         # The request families outside the JSON-document branch that a GraphQL API accepts just as
         # happily: a raw GraphQL document and a `query=…` urlencoded body. `+json` envelopes stay
         # on the JSON branch and are handled by the same top-level query check.
@@ -168,44 +166,17 @@ module Gori
           end
         end
 
-        # GraphQL is identified by the path, or by a JSON request body whose `query` field is a
-        # STRING holding a GraphQL document. Requiring a string value keeps Elasticsearch /
-        # OpenSearch query DSL bodies (where `query` is an OBJECT) out of the match.
+        # GraphQL is identified by the path, or by a request body that is one (`Gori::Graphql`
+        # decides both, for this fingerprint and for the active GraphQL probes alike).
         private def graphql?(ctx : Context, req_ct : String?) : Bool
-          # Byte scans over the borrowed slices (String#to_slice is a view): the target can carry
-          # a multi-KB query string, and downcasing it — plus the Content-Type — allocated a full
-          # copy of each on every flow just to run two case-insensitive substring tests.
-          return true if AsciiBytes.contains_ci?(ctx.req.target.to_slice, GRAPHQL_PATH)
+          return true if Graphql.endpoint_path?(ctx.req.target)
           ct = req_ct || return false
           body = ctx.detail.request_body
           return false unless body
           return other_ct_graphql?(ct, body) unless Gori::MediaType.json_document?(ct)
           # 8 KB truncated mid-JSON on real GraphQL requests (a sizeable `variables` object),
           # which then fails JSON.parse and mis-classified them as non-GraphQL; allow up to 256 KB.
-          capped = body[0, {body.size, 256 * 1024}.min]
-          # A GraphQL request body always carries a top-level `"query"` key; a cheap substring
-          # check lets the overwhelming majority of non-GraphQL JSON POSTs skip the full
-          # JSON.parse (a tree build over ≤256 KB) on the shared passive-scan fiber. Conservative:
-          # a `"query"` appearing only inside a value still parses, then the as_h?/as_s? guards reject.
-          #
-          # Scan the RAW BYTES, before materialising `text`. The gate was already here, but it ran
-          # against a String that had just been copied+scrubbed out of those same ≤256 KB — so an
-          # ordinary JSON API POST still paid a full-body copy and a UTF-8 validation pass to be
-          # told "not GraphQL". Gating first makes the common case allocation-free. Byte-scanning
-          # is case-insensitive where `includes?` was exact, which only ever opens the gate wider
-          # (scrub cannot create or destroy an ASCII `"query"`), and the as_h?/as_s? guards below
-          # still decide the outcome — so no detection is lost.
-          return false unless AsciiBytes.contains_ci?(capped, QUERY_KEY)
-          text = Utf8.text(capped)
-          q = begin
-            RawJson.parse(text).as_h?.try(&.["query"]?).try(&.as_s?) # numbers of any size (#1200)
-          rescue JSON::ParseException
-            nil
-          end
-          return false unless q
-          doc = q.lstrip
-          doc.starts_with?('{') || doc.starts_with?("query") || doc.starts_with?("mutation") ||
-            doc.starts_with?("subscription") || doc.starts_with?("fragment")
+          Graphql.json_request?(body[0, {body.size, 256 * 1024}.min])
         end
 
         # The non-JSON GraphQL request families, decided by `Gori::Graphql` rather than by a

@@ -67,6 +67,31 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  it "reads a token sent without a scheme, and drops the capture's validators" do
+    with_store do |store|
+      {PROBE_JWT, "JWT #{PROBE_JWT}"}.each do |value|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+          req_headers: "Authorization: #{value}\r\nIf-None-Match: \"a1\"\r\nIf-Modified-Since: Mon, 01 Jan 2024 00:00:00 GMT\r\n")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          claims = req.match(/Authorization: (?:JWT )?[^.\s]+\.([^.]+)\./).try(&.[1])
+          claims == PROBE_JWT.split('.')[1] ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "unauthorized"}
+        })
+        probe_run_only(ID, flow, origin).size.should eq(1), value
+        origin.wire.none?(&.includes?("If-")).should be_true
+      end
+      basic = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "Authorization: Basic #{PROBE_JWT}\r\n")
+      rule.plan(basic).should be_nil
+    end
+  end
+
+  it "takes the access token when a request carries several JWT cookies" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+        req_headers: "Cookie: id_token=#{PROBE_JWT}; refresh_token=#{PROBE_JWT}; prefs=#{PROBE_JWT}; access_token=#{PROBE_JWT}\r\n")
+      rule.dedup_key(flow).not_nil!.should end_with("cookie:access_token")
+    end
+  end
+
   it "stays silent on a server that verifies the signature" do
     with_store do |store|
       probe_run_only(ID, bearer_flow(store), verifying_origin).should be_empty

@@ -472,4 +472,24 @@ describe Gori::Probe::Passive::DomXss do
       end
     end
   end
+
+  it "reads the value React code gives dangerouslySetInnerHTML" do
+    with_store do |store|
+      [%q(h("div",{dangerouslySetInnerHTML:{__html:location.hash.slice(1)}})),
+       "<div dangerouslySetInnerHTML={{ __html: location.hash }} />"].each do |code|
+        dom(store, content_type: "application/javascript", body: code).map(&.evidence)
+          .should eq(["location.hash → dangerouslySetInnerHTML"]), code
+      end
+      dom(store, content_type: "application/javascript", body: %q(h("div",{dangerouslySetInnerHTML:{__html:t}}))).should be_empty
+    end
+  end
+
+  it "keeps reading after a regex literal inside a template interpolation" do
+    with_store do |store|
+      code = %q(const a=`<a title="${s.replace(/"/g,'&quot;')}">`;b.innerHTML=location.hash;)
+      dom(store, content_type: "application/javascript", body: code).size.should eq(1)
+      divided = %q(const a=`${ a / b / "x" }`;b.innerHTML="location.hash";)
+      dom(store, content_type: "application/javascript", body: divided).should be_empty
+    end
+  end
 end

@@ -43,6 +43,9 @@ module Gori
         # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
         SIMHASH_DISTANCE = 3
 
+        # A revalidating capture answered 304 would decline at the baseline, which must be a 2xx.
+        VALIDATORS = {"if-none-match", "if-modified-since"}
+
         # Where the token rides. `cookie` is nil for a bearer token, else the crumb name.
         record Slot, token : String, cookie : String?
 
@@ -134,9 +137,10 @@ module Gori
         private def bearer_slot(req : Proxy::Codec::RawRequest) : Slot?
           values = req.headers.get_all("Authorization")
           return nil unless values.size == 1
-          scheme, _, token = values.first.strip.partition(' ')
-          return nil unless scheme.downcase == "bearer"
-          token = token.strip
+          # Some stacks spell the scheme `JWT` or `Token`, and some send the token alone.
+          scheme, space, token = values.first.strip.partition(' ')
+          return nil unless space.empty? || scheme.downcase.in?("bearer", "jwt", "token")
+          token = space.empty? ? scheme : token.strip
           # `valid_encoding?` before PCRE: `JWS.matches?` raises on invalid UTF-8, which would make
           # `dedup_key` report an error for the flow instead of probing it. A JWS is pure ASCII, so
           # an invalid-encoding value is never one.
@@ -144,24 +148,32 @@ module Gori
           JWS.matches?(token) ? Slot.new(token, nil) : nil
         end
 
-        # The first crumb of a single Cookie header whose value is a JWS, unless that name is
-        # repeated. A duplicate name (the same cookie set at two paths/domains) is ambiguous: the
+        # The crumb of a single Cookie header whose value is a JWS, the likeliest access token
+        # first (`cookie_rank`), and never a name that is repeated. A duplicate name (the same
+        # cookie set at two paths/domains) is ambiguous: the
         # tamper legs rewrite one copy while the control removes every copy, so a server reading a
         # surviving second copy would look like a signature-ignoring bypass. Decline it.
         private def cookie_slot(req : Proxy::Codec::RawRequest) : Slot?
           values = req.headers.get_all("Cookie")
           return nil unless values.size == 1
-          crumbs = values.first.split(';')
-          crumbs.each do |crumb|
+          pairs = values.first.split(';').compact_map do |crumb|
             name, eq, value = crumb.partition('=')
-            next if eq.empty?
-            value = value.strip
-            next unless value.valid_encoding? && JWS.matches?(value)
-            bare = name.strip
-            return nil if crumbs.count { |c| c.partition('=')[0].strip == bare } > 1
-            return Slot.new(value, bare)
+            {name.strip, value.strip} unless eq.empty?
           end
-          nil
+          found = pairs.select do |(name, value)|
+            value.valid_encoding? && JWS.matches?(value) && pairs.count { |(other, _)| other == name } == 1
+          end
+          found.min_by? { |(name, _)| cookie_rank(name) }.try { |(name, value)| Slot.new(value, name) }
+        end
+
+        # An app often sets several JWTs. The page is served by the access token; removing the id,
+        # refresh or CSRF one changes nothing, so the control would not be rejected and the rule
+        # would stay silent about the token that matters.
+        private def cookie_rank(name : String) : Int32
+          n = name.downcase
+          return 3 if {"refresh", "csrf", "xsrf", "state", "nonce", "id_token", "idtoken", "id-token"}.any? { |w| n.includes?(w) }
+          return 0 if n.includes?("access")
+          {"auth", "session", "token", "jwt"}.any? { |w| n.includes?(w) } ? 1 : 2
         end
 
         private def location(slot : Slot) : String
@@ -187,6 +199,7 @@ module Gori
           name = slot.cookie ? "cookie" : "authorization"
           rebuild(head, body) do |lines|
             origin_form_request_line!(lines)
+            (1...lines.size).reverse_each { |i| lines.delete_at(i) if VALIDATORS.includes?(header_name(lines[i])) }
             idx = (1...lines.size).find { |i| header_name(lines[i]) == name } || next
             line = lines[idx]
             if token

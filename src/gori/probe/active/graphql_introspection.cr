@@ -28,9 +28,8 @@ module Gori
       # sanctioned AGGRESSIVE-mode auto-unsafe override: a reasoned, documented exception, not a
       # blanket one.
       #
-      # Gated to keep it quiet and low-FP: only GraphQL endpoints (a `/graphql` path or a captured
-      # JSON body carrying a top-level `"query"` GraphQL document — the same predicate as
-      # Passive::Tech), and confirmation is the binary `"__schema":{` anchor (a query echo, where
+      # Gated to keep it quiet and low-FP: only GraphQL endpoints (a `/graphql` or `/gql` path, or a
+      # captured body that is a GraphQL request, by the same predicate as Passive::Tech), and confirmation is the binary `"__schema":{` anchor (a query echo, where
       # `__schema` is unquoted, never matches). A server with introspection disabled answers with an
       # error and is never flagged.
       class GraphqlIntrospection < Rule
@@ -40,10 +39,8 @@ module Gori
             Category::INFOLEAK)
         end
 
-        # Lowercase byte needles for the allocation-free gate (mirrors Passive::Tech).
-        GRAPHQL_PATH = "/graphql".to_slice
-        JSON_CT      = "json".to_slice
-        QUERY_KEY    = "\"query\"".to_slice
+        # Lowercase byte needles for the allocation-free gate.
+        JSON_CT = "json".to_slice
         # The two request families the JSON gate excludes and a GraphQL API still accepts: the
         # raw-document / `+json` content-types, and a `query=…` urlencoded body. Same widening
         # as `Passive::Tech#graphql?` — the two predicates are deliberately the same predicate.
@@ -119,18 +116,15 @@ module Gori
           "graphql_introspection|#{detail.row.host}:#{detail.row.port}|#{probe_method}|#{path}"
         end
 
-        # A GraphQL endpoint: a `/graphql` path, or a captured JSON request whose top-level `"query"`
-        # is a string holding a GraphQL document (same predicate as Passive::Tech#graphql?). The
-        # string-value requirement keeps Elasticsearch query-DSL bodies (where `query` is an object)
-        # out. Cheap path check first, so the common `/graphql` case never parses the body.
+        # A GraphQL endpoint: a `/graphql` or `/gql` path, or a captured request body that is a
+        # GraphQL request (`Gori::Graphql`, as in Passive::Tech). Cheap path check first, so the
+        # common `/graphql` case never parses the body.
         def self.endpoint?(detail : Store::FlowDetail, target : String) : Bool
-          return true if AsciiBytes.contains_ci?(target.to_slice, GRAPHQL_PATH)
-          graphql_body?(detail)
+          Graphql.endpoint_path?(target) || graphql_body?(detail)
         end
 
-        # A captured JSON request body whose top-level `"query"` is a string holding a GraphQL
-        # document. The string-value requirement keeps Elasticsearch query-DSL bodies (where `query`
-        # is an object) out. Cheap byte prefilters before the JSON.parse.
+        # A captured request body that is one GraphQL operation, a batch of them or a persisted
+        # query. Cheap byte prefilters before any parse.
         private def self.graphql_body?(detail : Store::FlowDetail) : Bool
           body = detail.request_body
           return false if body.nil? || body.empty?
@@ -148,22 +142,7 @@ module Gori
                                 AsciiBytes.contains_ci?(capped, QUERY_PARAM))
             return !Graphql.from_body(capped, ct).nil?
           end
-          return false unless AsciiBytes.contains_ci?(capped, QUERY_KEY)
-          q = begin
-            # Twin of the same gate in `Passive::Tech`, down to the `Utf8.text` spelling: the
-            # prefilter above has already decided this body is worth parsing, so the repair only
-            # has to not cost a full character walk on the valid bodies that reach it.
-            RawJson.parse(Utf8.text(capped)).as_h?.try(&.["query"]?).try(&.as_s?)
-          rescue JSON::ParseException
-            nil
-          end
-          return false unless q
-          graphql_document?(q.lstrip)
-        end
-
-        private def self.graphql_document?(doc : String) : Bool
-          doc.starts_with?('{') || doc.starts_with?("query") || doc.starts_with?("mutation") ||
-            doc.starts_with?("subscription") || doc.starts_with?("fragment")
+          Graphql.json_request?(capped)
         end
 
         # GET <path>?query=<introspection> — drop any body-framing headers (this probe carries none),
@@ -177,6 +156,9 @@ module Gori
           lines[1..].each do |l|
             kept << l unless GraphqlIntrospection.body_framing_header?(l)
           end
+          # Apollo Server refuses a GET it takes for a cross-site form (no JSON content type, no
+          # such header) before it looks at the query, which read as introspection being off.
+          kept << "Apollo-Require-Preflight: true"
           io = IO::Memory.new
           io << kept.join(eol) << eol << eol
           Fuzz::ContentLength.sync(io.to_slice, false)

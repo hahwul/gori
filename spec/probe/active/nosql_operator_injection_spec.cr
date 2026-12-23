@@ -59,9 +59,24 @@ describe A::NosqlOperatorInjection do
       dets.first.code.should eq(ID)
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
-      origin.wire.size.should eq(6)
+      origin.wire.size.should eq(8) # 2 baselines, 2 pairs, `name` confirmed; `lang` is not
       origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
       origin.wire[3].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+    end
+  end
+
+  it "flags an operator that adds rows to a long page, and drops one the second pair does not repeat" do
+    with_store do |store|
+      filler = (1..80).map { |i| "<li>Section #{%w[alpine birch cedar dogwood][i % 4]} guide and price list</li>" }.join
+      page = ->(names : Array(String)) { "<ul>#{filler}</ul>#{names.map { |x| "<p>#{x}</p>" }.join}" }
+      flow = lookup_flow(store, "/users?name=alice")
+      mongo = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "", page.call(query_of(req).has_key?("name[$ne]") ? ["bob"] : ["alice"])}
+      })
+      probe_run_only(ID, flow, mongo).size.should eq(1)
+      n = 0
+      once = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", page.call([(n += 1) == 3 ? "offer" : "alice"])} })
+      probe_run_only(ID, flow, once).should be_empty
     end
   end
 
@@ -95,6 +110,10 @@ describe A::NosqlOperatorInjection do
         req.lines.first.includes?("%24ne") ? {"400 Bad Request", "", "invalid filter"} : {"200 OK", "", listing(["alice"])}
       })
       probe_run_only(ID, lookup_flow(store), filter).should be_empty
+      strict = ProbeSimOrigin.new(->(req : String) {
+        req.lines.first.includes?("%24ne") ? {"422 Unprocessable Entity", "", "invalid filter"} : {"200 OK", "", listing(["alice"])}
+      })
+      probe_run_only(ID, lookup_flow(store), strict).should be_empty
     end
   end
 

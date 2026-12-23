@@ -87,13 +87,16 @@ module Gori
             # these as `GOCSPX-` + 28 chars since 2021, so it is prefix-anchored and high-
             # confidence like the rest of this list, and a server has no business emitting one.
             {/\bGOCSPX-[A-Za-z0-9_\-]{28}\b/, "Google OAuth client secret"},
-            {/\bhttps:\/\/hooks\.slack\.com\/services\/T[0-9A-Za-z]+\/B[0-9A-Za-z]+\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
+            {/\bhttps:\\?\/\\?\/hooks\.slack\.com\\?\/services\\?\/T[0-9A-Za-z]+\\?\/B[0-9A-Za-z]+\\?\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
             {/\bSK[0-9a-f]{32}\b/, "Twilio api key"},
             # LLM provider keys. Both vendors' formats are prefix-anchored and long, so the
             # prefix alone is already the discriminator — the length floors just stop a prose
             # mention of the prefix ("keys start with sk-ant-") from matching.
-            {/\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_\-]{40,}/, "Anthropic API key"},
+            {/\bsk-ant-(?:api|admin|oat)\d{2}-[A-Za-z0-9_\-]{40,}/, "Anthropic API key"},
             {/\bsk-proj-[A-Za-z0-9_\-]{40,}/, "OpenAI project key"},
+            # OpenAI's service-account and admin keys, and the older user key, whose middle is the
+            # fixed `T3BlbkFJ`.
+            {/\bsk-(?:(?:svcacct|admin)-[A-Za-z0-9_\-]{40,}|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b)/, "OpenAI API key"},
             # Slack app-level token (`xapp-`), a shape the existing xox[baprs]- pattern does not
             # cover: different prefix, different body (version-counter, app id, 64 hex chars).
             {/\bxapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{64}\b/, "Slack app-level token"},
@@ -120,8 +123,10 @@ module Gori
             # The placeholder words match in any case (`USER:PASSWORD@`), and a templated password
             # (`<password>`, `${DB_PASSWORD}`, `{{ db_pass }}`, `$DB_PASS`, `****`) is a slot for
             # one, not a credential: config templates and compose files print exactly those.
-            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|clickhouse):\/\/
-            [^\s:@\/]{1,64}:
+            # The user may be empty (`redis://:password@host`, Redis's usual form), the scheme may
+            # name a driver (SQLAlchemy's `postgresql+psycopg2`), and PHP's JSON escapes each `/`.
+            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse)(?:\+[a-z0-9_]{1,20})?:\\?\/\\?\/
+            [^\s:@\/]{0,64}:
             (?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}
             @(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/x,
              "database URI with inline credentials"},

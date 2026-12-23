@@ -78,4 +78,12 @@ describe Gori::Probe::Passive::SubdomainTakeover do
       dets.size.should eq(1)
     end
   end
+
+  it "reads the HTML error the S3 website endpoint answers with" do
+    with_store do |store|
+      page = "<html><head><title>404 Not Found</title></head><body><ul>\n<li>Code: %s</li>\n</ul></body></html>"
+      takeovers(store, body: page % "NoSuchBucket").size.should eq(1)
+      takeovers(store, body: page % "NoSuchKey").should be_empty
+    end
+  end
 end

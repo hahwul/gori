@@ -229,4 +229,14 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       probe_codes_of(probe_analyze_html(store, tag("/js/jquery-1.12.4.min.js"))).should contain("vulnerable_js_library")
     end
   end
+
+  it "reads a package CDN URL that names no file" do
+    with_store do |store|
+      codes = ->(src : String) { probe_codes_of(probe_analyze_html(store, %(<script src="#{src}"></script>))) }
+      codes.call("https://cdn.jsdelivr.net/npm/jquery@3.4.1").should contain("vulnerable_js_library")
+      codes.call("https://unpkg.com/lodash@4.17.15").should contain("vulnerable_js_library")
+      codes.call("https://cdn.jsdelivr.net/npm/jquery@3.7.1").should_not contain("vulnerable_js_library")
+      codes.call("https://cdn.jsdelivr.net/npm/jquery-ui@1.12.1").should_not contain("vulnerable_js_library")
+    end
+  end
 end

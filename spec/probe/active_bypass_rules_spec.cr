@@ -797,6 +797,27 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     end
   end
 
+  it "keeps the captured query on the variants and the controls" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin/user?id=7", status: 403)
+      needs_id = ProbeSimOrigin.new(->(req : String) {
+        path, _, query = req.split(' ', 3)[1].partition('?')
+        if path == "/admin/user"
+          {"403 Forbidden", "", "denied"}
+        elsif path == "/admin/user%20"
+          query == "id=7" ? {"200 OK", "", "user seven"} : {"400 Bad Request", "", "id is required"}
+        else
+          {"404 Not Found", "", "no"}
+        end
+      })
+      probe_run_only("path_normalization_bypass", detail, needs_id).size.should eq(1)
+      needs_id.wire.all?(&.includes?("?id=7 HTTP/1.1")).should be_true
+      rule = Gori::Probe::Active::PathNormalizationBypass.new
+      rule.dedup_key(detail).should eq(rule.plan(detail).not_nil!.dedup_key)
+      rule.dedup_key(detail).not_nil!.should_not contain("id=7")
+    end
+  end
+
   it "sends no control unless a variant was served, and stops when the gate is open" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)

@@ -64,6 +64,7 @@ describe Gori::Probe::Passive::ExposedConfig do
     with_store do |store|
       [
         {"<html><head><title>phpinfo()</title></head><body>PHP Version 8.2.1</body></html>", "text/html", "phpinfo() output"},
+        {"<html><head><title>PHP 8.2.12 - phpinfo()</title></head><body></body></html>", "text/html", "phpinfo() output"},
         {"admin:$apr1$abcd1234$0123456789abcdefghijkl\n", "text/plain", ".htpasswd credentials"},
         {"<?php define('DB_PASSWORD', 'p4ssw0rd'); ?>", "text/plain", "wp-config.php credentials"},
         {"{\"activeProfiles\":[\"prod\"],\"propertySources\":[{\"name\":\"systemEnvironment\"}]}",
@@ -81,6 +82,7 @@ describe Gori::Probe::Passive::ExposedConfig do
   it "does not flag documentation that merely names these artifacts" do
     with_store do |store|
       [
+        "<title>phpinfo() - Manual</title>",
         "Run phpinfo() to inspect your build; see the phpinfo() docs for details.",
         "Edit the [core] section of your repository configuration to set autocrlf.",
         "Generate a .htpasswd with htpasswd -c, then point AuthUserFile at it.",

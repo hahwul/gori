@@ -170,7 +170,8 @@ describe R do
   describe ".refusal?" do
     it "reads a sign-in path segment, an absolute Location and the request path in the query" do
       {"/login", "/account/login?x=1", "https://idp.example/oauth2/authorize?client_id=a", "/users/sign_in",
-       "/signin.aspx", "//acme.test/sso#frag", "/api/auth/session"}.each do |loc|
+       "/signin.aspx", "//acme.test/sso#frag", "/api/auth/session",
+       "/unauthorized", "/errors/403", "/access-denied?from=x", "/forbidden.html"}.each do |loc|
         R.refusal?(302, loc, "/dashboard").should_not be_nil, loc
       end
       R.refusal?(302, "/gate?return_to=https%3A%2F%2Facme.test%2Fdashboard%3Ftab%3D2", "/dashboard").should eq({302, "/gate"})
@@ -179,7 +180,7 @@ describe R do
     end
 
     it "refuses look-alike segments and other statuses" do
-      {"/blog/login-tips-2024", "/author/jane", "/sessionstorage", "/catalog", "/home?next=%2Fother"}.each do |loc|
+      {"/", "/blog/login-tips-2024", "/rooms/4031", "/author/jane", "/sessionstorage", "/catalog", "/home?next=%2Fother"}.each do |loc|
         R.refusal?(302, loc, "/dashboard").should be_nil, loc
       end
       R.refusal?(200, "/login", "/x").should be_nil

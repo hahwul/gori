@@ -19,7 +19,7 @@ module Gori
         HIGH_PARAMS = Set{"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
                           "secret", "clientsecret", "secretkey", "password", "passwd", "pwd",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
-                          "privatetoken", "accesskey"}
+                          "privatetoken", "accesskey", "apitoken", "apisecret"}
         MED_PARAMS = Set{"session", "sessionid", "sid"} # session identifiers
         LOW_PARAMS = Set{"sig", "signature"}            # signed-URL params (frequently intentional)
 

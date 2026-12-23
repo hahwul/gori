@@ -63,19 +63,22 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
-          method_up, path = g
+          method_up, path, query = g
           vs = variants(path, opts.aggressive)
-          requests = vs.map { |(_, np)| rebuild_target(detail.request_head, detail.request_body, np) }
+          # The captured query rides on every request, the controls included: a handler behind the
+          # gate that needs `?id=7` answers 400 without it, which hides the bypass.
+          at = ->(target : String) { rebuild_target(detail.request_head, detail.request_body, "#{target}#{query}") }
+          requests = vs.map { |(_, np)| at.call(np) }
           params = vs.map { |(label, np)| Param.new("path", label, np) }
           # The control is the CANONICAL path, appended LAST so it is sent after every variant:
           # `params` keeps indexing results 0..n-1 and the control lands at results[params.size].
-          requests << rebuild_target(detail.request_head, detail.request_body, path)
+          requests << at.call(path)
           # The soft-404 control rides after it, at results[params.size + 1].
           unknown = "#{path}#{SOFT_404_SUFFIX}"
-          requests << rebuild_target(detail.request_head, detail.request_body, unknown)
+          requests << at.call(unknown)
           # Then one per PREFIX_TRICKS, in that order, from results[params.size + 2].
           variants(unknown, false).each do |(label, np)|
-            requests << rebuild_target(detail.request_head, detail.request_body, np) if PREFIX_TRICKS.includes?(label)
+            requests << at.call(np) if PREFIX_TRICKS.includes?(label)
           end
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
@@ -124,19 +127,20 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # Shared gate for plan + dedup_key: {METHOD, path-no-query} for a safe-method 401/403 with a
+        # Shared gate for plan + dedup_key: {METHOD, path, `?query` or ""} for a safe-method 401/403 with a
         # non-root, non-degenerate path, else nil.
-        private def gate(detail : Store::FlowDetail, opts : Options) : {String, String}?
+        private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, String}?
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
           method_up = method.upcase
           return nil unless method_allowed?(method_up, opts)
           status = detail.row.status
           return nil unless status == 401 || status == 403
-          path = path_only(Active.origin_form(target))
+          origin = Active.origin_form(target)
+          path = path_only(origin)
           return nil unless path.starts_with?('/') && path.size > 1
           return nil if path.includes?("..") # already-traversing / degenerate
-          {method_up, path}
+          {method_up, path, origin[path.size..]}
         end
 
         # host:PORT + METHOD + path, plus an `|aggr` tag under aggressive opts: AGGRESSIVE adds a

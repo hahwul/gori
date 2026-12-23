@@ -280,6 +280,26 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
     end
   end
 
+  it "plans for a /gql path, a batched body and a persisted query, and not for a look-alike" do
+    with_store do |store|
+      json = "Content-Type: application/json\r\n"
+      {
+        {"/gql", ""}                                                                                        => true,
+        {"/v1/gql?x=1", ""}                                                                                 => true,
+        {"/api", %([{"query":"{me{id}}"},{"query":"{me{id}}"}])}                                            => true,
+        {"/api", %({"operationName":"Me","extensions":{"persistedQuery":{"version":1,"sha256Hash":"ab"}}})} => true,
+        {"/gqlite", ""}                                                                                     => false,
+        {"/api", %({"query":{"match_all":{}}})}                                                             => false,
+        {"/api", %([{"query":"shoes"}])}                                                                    => false,
+        {"/api", %({"query":"shoes"})}                                                                      => false,
+      }.each do |(target, body), planned|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, method: "POST", req_headers: json, req_body: body)
+        probe.plan(detail).nil?.should eq(!planned), "#{target} #{body}"
+        probe_codes_of(Gori::Probe::Passive.analyze(detail)).includes?("tech_graphql").should eq(planned), "#{target} #{body}"
+      end
+    end
+  end
+
   it "strips Transfer-Encoding from a chunked source so the POST probe is well-framed" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql", method: "POST",
@@ -296,6 +316,7 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql?x=1", method: "GET")
       req = String.new(probe.plan(detail).not_nil!.request)
       req.should contain("GET /graphql?query=%7B__schema")
+      req.should contain("\r\nApollo-Require-Preflight: true\r\n\r\n")
       req.should_not contain("x=1") # the original query is replaced, not appended
     end
   end
@@ -392,6 +413,26 @@ private def only_rule(id : String) : Set(String)
 end
 
 # The decoded value of query param `name` in a raw request.
+describe "Gori::Probe::Active batch rules and anti-CSRF tokens" do
+  # One request carries every parameter's payload, so a rewritten token got the whole batch refused.
+  it "leaves the token as captured and rewrites the rest" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi&csrf_token=t0k&authenticity_token=a1")
+      only = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?csrf_token=t0k")
+      {"reflected_param", "ssti", "crlf_injection", "cmd_injection"}.each do |id|
+        rule = Gori::Probe::Active::RULES.find!(&.info.id.==(id))
+        plan = rule.plan(detail).not_nil!
+        plan.dedup_key.should eq(rule.dedup_key(detail))
+        sent = String.new(plan.request)
+        sent.should contain("&csrf_token=t0k&authenticity_token=a1 HTTP/1.1"), id
+        sent.should_not contain("?q=hi&"), id
+        rule.plan(only).should be_nil, id
+        rule.dedup_key(only).should be_nil, id
+      end
+    end
+  end
+end
+
 private def query_value(req : String, name : String) : String
   target = req.split(' ', 3)[1]
   URI::Params.parse(target.partition('?')[2])[name]? || ""
@@ -971,6 +1012,30 @@ describe "Gori::Probe::Active::OpenRedirect" do
       ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/", "///gori-redir-probe.example/"].each do |loc|
         probe.detections_all(plan, [resp.call(302, "/dashboard"), resp.call(302, loc)], detail)
           .map(&.code).should eq(["open_redirect"]), loc
+      end
+    end
+  end
+
+  it "plans for a value that is the path of an absolute, file-shaped or undecoded Location" do
+    with_store do |store|
+      {"/login?next=%2Fdashboard" => "https://acme.test/dashboard",
+       "/login?next=/dashboard"   => "https://acme.test/dashboard?ok=1",
+       "/go?url=home.php"         => "home.php",
+       "/go?url=home.php&x=1"     => "/home.php",
+       "/go?next=/a%20b"          => "/a%20b",
+      }.each do |target, loc|
+        detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: #{loc}\r\n\r\n", target: target, status: 302)
+        plan = probe.plan(detail)
+        plan.should_not be_nil, "#{target} → #{loc}"
+        probe.dedup_key(detail).should eq(plan.not_nil!.dedup_key)
+      end
+      {"/login?next=%2Fdashboard" => "https://sso.example/dashboard",
+       "/go?tab=home"             => "/home",
+       "/go?url=home.php"         => "/home.php5",
+       "/go?next=%2F"             => "https://acme.test/",
+      }.each do |target, loc|
+        detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: #{loc}\r\n\r\n", target: target, status: 302)
+        probe.plan(detail).should be_nil, "#{target} → #{loc}"
       end
     end
   end

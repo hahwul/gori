@@ -1,5 +1,6 @@
 require "../issue"
 require "../out_of_band"
+require "../secret_params"
 require "../../store"
 require "../../repeater/engine"
 require "../../proxy/codec/http1"
@@ -213,9 +214,35 @@ module Gori
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
           cap = opts.aggressive ? max_params_aggressive : max_params
-          slots = s.slots.first(cap)
+          slots = probe_slots(s)
+          # Stable, so the enumeration order still decides among the rest.
+          slots = slots.reject { |slot| inert_name?(slot.name) } + slots.select { |slot| inert_name?(slot.name) } if slots.size > cap
           return nil if slots.empty?
-          {s, slots}
+          {s, slots.first(cap)}
+        end
+
+        # The slots a probe may change. An anti-CSRF token stays as captured: the server refuses a
+        # changed one before the handler runs, so a batch probe that rewrote it along with the rest
+        # tested nothing, and a per-parameter rule spent one of its few legs on it.
+        protected def probe_slots(surface : InsertionPoints::Surface) : Array(InsertionPoints::Slot)
+          surface.slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
+        end
+
+        # `probe_slots` for a rule that changes every parameter in one request, nil when there are
+        # none or more than it may touch.
+        protected def batch_slots(surface : InsertionPoints::Surface, opts : Options) : Array(InsertionPoints::Slot)?
+          slots = probe_slots(surface)
+          slots unless slots.empty? || slots.size > opts.max_params
+        end
+
+        # Names the application itself never reads: campaign tags, click ids and cache busters.
+        # Probed last, so three of them in front of `id` no longer use up the per-flow cap.
+        INERT_NAMES = Set{"gclid", "fbclid", "msclkid", "dclid", "yclid", "_ga", "_gl", "mc_cid",
+                          "mc_eid", "_", "v", "ver", "cb", "cachebuster", "_t"}
+
+        private def inert_name?(name : String) : Bool
+          n = name.downcase
+          n.starts_with?("utm_") || INERT_NAMES.includes?(n)
         end
 
         # How many probe legs each param carries: the followups minus the second baseline, divided

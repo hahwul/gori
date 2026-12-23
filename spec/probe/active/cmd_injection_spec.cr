@@ -115,6 +115,19 @@ describe A::CmdInjection do
     end
   end
 
+  it "reads past the page's own copy of the value" do
+    sent = ""
+    page = origin do |v|
+      sent = v
+      marks = v.scan(/(gq[0-9a-f]{8}n)\$\(\((\d+)\*(\d+)\)\)/).first
+      out = "#{marks[1]}#{marks[2].to_i64 * marks[3].to_i64}#{marks[1]}"
+      "<input value=\"#{HTML.escape(v)}\"><pre>#{out}</pre>"
+    end
+    run_with(page).size.should eq(1), sent
+    echo = origin { |v| "<input value=\"#{HTML.escape(v)}\"><p>#{HTML.escape(v)}</p>" }
+    run_with(echo).should be_empty
+  end
+
   describe "refuses" do
     it "a verbatim or HTML-escaped reflection of the payload" do
       run_with(origin { |v| "<p>#{v}</p>" }).should be_empty

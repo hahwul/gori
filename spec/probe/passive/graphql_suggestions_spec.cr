@@ -79,4 +79,16 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
       probe_codes_of(gql(store, beside)).should_not contain("graphql_field_suggestions")
     end
   end
+
+  it "flags a suggestion for an input field, an enum value or a variable" do
+    with_store do |store|
+      {
+        %q(Field \"nmae\" is not defined by type \"UserInput\". Did you mean \"name\"?),
+        %q(Value \"ADMN\" does not exist in \"Role\" enum. Did you mean the enum value \"ADMIN\"?),
+        %q(Variable \"$u\" got invalid value; Field \"nmae\" is not defined by type \"UserInput\". Did you mean \"name\"?),
+      }.each do |message|
+        probe_codes_of(gql(store, %({"errors":[{"message":"#{message}"}]}), status: 400)).should contain("graphql_field_suggestions"), message
+      end
+    end
+  end
 end

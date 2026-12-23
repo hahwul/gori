@@ -199,15 +199,7 @@ module Gori
               acc << hdr(ctx, "missing_csp", "Missing Content-Security-Policy", Store::Severity::Medium)
             end
           end
-          # A CSP frame-ancestors directive only substitutes for X-Frame-Options when it is
-          # actually restrictive (not '*'). Only the enforcing CSP counts — Report-Only does not
-          # block framing.
-          # Only DENY / SAMEORIGIN actually restrict framing; the obsolete ALLOW-FROM (and any
-          # other value) is ignored by modern browsers, so a present-but-ineffective XFO is no
-          # protection — flag it too, not just a missing header (validate the value like XCTO).
-          if !xfo_protective?(h) && !framed_ok
-            acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low)
-          end
+          check_framing(ctx, h, framed_ok, acc)
           unless SecurityHeaders.nosniff?(h)
             acc << hdr(ctx, "missing_x_content_type_options", "Missing X-Content-Type-Options: nosniff", Store::Severity::Low)
           end
@@ -223,6 +215,23 @@ module Gori
           acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info) if h.get?("Cross-Origin-Opener-Policy").nil?
           check_referrer_policy(ctx, h, acc)
           check_permissions_policy(ctx, h, acc)
+        end
+
+        private def check_framing(ctx : Context, h, framed_ok : Bool?, acc : Array(Detection)) : Nil
+          # A CSP frame-ancestors directive only substitutes for X-Frame-Options when it is
+          # actually restrictive (not '*'). Only the enforcing CSP counts — Report-Only does not
+          # block framing.
+          # Only DENY / SAMEORIGIN actually restrict framing; the obsolete ALLOW-FROM (and any
+          # other value) is ignored by modern browsers, so a present-but-ineffective XFO is no
+          # protection — flag it too, not just a missing header (validate the value like XCTO).
+          # The reverse holds too: a browser ignores X-Frame-Options once an enforcing policy has a
+          # frame-ancestors, so one that admits any site undoes a SAMEORIGIN beside it.
+          if framed_ok == false
+            acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low,
+              xfo_protective?(h) ? "frame-ancestors admits any site and overrides X-Frame-Options" : nil)
+          elsif !xfo_protective?(h) && !framed_ok
+            acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low)
+          end
         end
 
         # HTML's X-Frame-Options processing reads every field as one comma list and folds it into
@@ -402,9 +411,11 @@ module Gori
         # Complementary policies can each allow a different kind of script without sharing any
         # permissive path. Fold the capabilities and directive presence as each policy is
         # parsed so a large comma-separated header cannot retain a hash for every policy.
-        private def assess_csp(fields : Array(String)) : {Bool, Bool, Bool, Bool}
+        # The last member is whether frame-ancestors restricts framing: nil when no policy has one.
+        private def assess_csp(fields : Array(String)) : {Bool, Bool, Bool, Bool?}
           shared = ScriptCapability::All
-          base_uri = resource_sources = framed_ok = false
+          base_uri = resource_sources = false
+          framed_ok = nil.as(Bool?)
           fields.each do |field|
             field.split(',') do |serialized|
               next if serialized.strip.empty?
@@ -412,8 +423,9 @@ module Gori
               shared &= weak_script_capabilities(policy) unless shared.none?
               base_uri ||= policy.has_key?("base-uri")
               resource_sources ||= {"script-src-elem", "script-src", "default-src", "object-src"}.any? { |name| policy.has_key?(name) }
-              if (ancestors = policy["frame-ancestors"]?) && !ancestors.empty? && !ancestors.includes?("*")
-                framed_ok = true
+              if (ancestors = policy["frame-ancestors"]?) && !ancestors.empty?
+                framed_ok = true if ancestors.none? { |s| ANY_WEB_HOST.includes?(s) }
+                framed_ok = false if framed_ok.nil?
               end
             end
           end
@@ -441,13 +453,16 @@ module Gori
             sources.none? { |s| STRICT_DYNAMIC.includes?(s) || SecurityHeaders.script_nonce_hash.matches?(s) }
         end
 
+        # The source expressions that admit every host.
+        ANY_WEB_HOST = {"*", "http:", "https:", "http://*", "https://*"}
+
         private def external_script_capabilities(sources : Array(String)?) : ScriptCapability
           return ScriptCapability::WebSource | ScriptCapability::DataSource unless sources
           return ScriptCapability::None if sources.any? { |s| STRICT_DYNAMIC.includes?(s) }
           # All three broad web source expressions match HTTPS. A policy that allows only data
           # URLs shares no broad external source with a policy that allows only web URLs.
           capabilities = ScriptCapability::None
-          capabilities |= ScriptCapability::WebSource if sources.any? { |s| s == "*" || s == "http:" || s == "https:" }
+          capabilities |= ScriptCapability::WebSource if sources.any? { |s| ANY_WEB_HOST.includes?(s) }
           capabilities |= ScriptCapability::DataSource if sources.includes?("data:")
           capabilities
         end

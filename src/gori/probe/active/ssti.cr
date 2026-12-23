@@ -60,19 +60,19 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
-          InsertionPoints.dedup_key("ssti", detail, s.method, s.path, s.slots)
+          slots = batch_slots(s, opts) || return nil
+          InsertionPoints.dedup_key("ssti", detail, s.method, s.path, slots)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
-          return nil if s.slots.empty? || s.slots.size > opts.max_params
+          slots = batch_slots(s, opts) || return nil
 
           params = [] of Param
           changes_a = [] of {InsertionPoints::Slot, InsertionPoints::Change}
           changes_b = [] of {InsertionPoints::Slot, InsertionPoints::Change}
-          s.slots.each do |slot|
+          slots.each do |slot|
             canary = Miner::Canary.fresh
             params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             changes_a << {slot, InsertionPoints::Change.new(replace: polyglot(canary, EXPR_A))}
@@ -80,7 +80,7 @@ module Gori
           end
           probe_a = InsertionPoints.build(detail, changes_a)
           probe_b = InsertionPoints.build(detail, changes_b)
-          key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, s.slots)
+          key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, slots)
           Plan.new(probe_a, params, key, [probe_b])
         end
 
