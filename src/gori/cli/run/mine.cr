@@ -178,7 +178,7 @@ module Gori
         note_payload_from("gori run mine", plan.project_reports)
         note_request_macro("gori run mine", plan.request_macro_info)
         warn_mine_locations(plan)
-        Miner.write_note(plan.request).try { |n| STDERR.puts "gori run mine: note: #{n}" }
+        Miner.write_note(plan.request).try { |n| STDERR.puts "gori run mine: note: #{CLI::Output.term_line(n)}" }
         origin = plan.origin
         guard_outbound(outbound, origin.scheme, origin.host, plan.request_target, origin.port, "gori run mine")
         # A writable handle for the run when it has a macro: the steps are recorded in History
@@ -265,7 +265,7 @@ module Gori
                                        port : Int32, config : Miner::Config, format : Symbol,
                                        pool : Fuzz::Pool? = nil) : Nil
         total = engine.total_names
-        STDERR.puts "mining #{scheme}://#{host}:#{port} · #{config.locations.map(&.label).join("/")} · #{total} names"
+        STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{total} names"
         # Names the wordlist supplied that this location cannot carry. Dropping them is
         # correct; dropping them silently made the headline count differ between two runs of
         # the same wordlist with no explanation anywhere. See `Miner::Engine#skipped_names`.
@@ -296,7 +296,7 @@ module Gori
           when Miner::FindingEvent  then findings << ev.finding; emit_mine_finding(ev.finding, format)
           when Miner::ProgressEvent then mine_progress(ev, total)
           when Miner::DoneEvent     then mine_done(ev, findings.size, config, engine); note_request_macro_result("gori run mine", ev.progress.request_macro); print_pool_connections(pool)
-          when Miner::ErrorEvent    then had_error = true; STDERR.puts "mine error: #{ev.message}"
+          when Miner::ErrorEvent    then had_error = true; STDERR.puts "mine error: #{CLI::Output.term_line(ev.message)}"
           end
         end
         puts CLI::Output.mine_array_json(findings) if format == :json
@@ -333,10 +333,10 @@ module Gori
 
       private def self.mine_baseline(ev : Miner::BaselineEvent) : Nil
         line = ev.stable ? "stable" : "UNSTABLE"
-        line += " — #{ev.warning}" if ev.warning
+        ev.warning.try { |w| line += " — #{CLI::Output.term_line(w)}" }
         # The calibration note is its own line: it is not a caveat on the findings, and running
         # it into the same sentence as `warning` is what makes it read like one.
-        line += "\n  #{ev.note}" if ev.note
+        ev.note.try { |n| line += "\n  #{CLI::Output.term_safe_multiline(n)}" }
         STDERR.puts "baseline: #{line}"
       end
 

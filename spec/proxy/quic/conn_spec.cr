@@ -337,6 +337,24 @@ describe Gori::Proxy::Quic::Conn do
       end
     end
 
+    it "badges the control bytes in the peer's reason" do
+      handler = ->(conn : Quic::Conn) do
+        conn.await_handshake(5.seconds)
+        conn.accept_stream
+        conn.close(0x0101_u64, "refused\e]0;QUICPWN\a\u{9b}31m")
+        nil
+      end
+      Loopback.open(handler: handler) do |loopback|
+        conn = loopback.dial
+        stream = conn.open_bidi
+        stream.read_timeout = 5.seconds
+        stream.write("x".to_slice)
+        message = expect_raises(Quic::Error) { read_all(stream) }.message.not_nil!
+        message.should contain("(refused⟨ESC⟩]0;QUICPWN⟨BEL⟩")
+        message.each_char.any?(&.control?).should be_false
+      end
+    end
+
     it "frees the listener's slot once a connection is gone" do
       Loopback.open(handler: ECHO) do |loopback|
         conn = loopback.dial

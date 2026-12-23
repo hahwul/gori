@@ -1576,7 +1576,7 @@ module Gori
         if format == :json
           STDOUT.puts Repeater::Timing::Present.report_json(rep, subject)
         else
-          STDOUT.print Repeater::Timing::Present.report_text(rep, subject)
+          STDOUT.print CLI::Output.term_safe_multiline(Repeater::Timing::Present.report_text(rep, subject))
         end
         # A run that never got a single usable pair (every send errored) is a failure, like a race
         # with no ok result.
@@ -1787,7 +1787,7 @@ module Gori
                                       plan : Repeater::Plan) : Nil
         transport = race_transport(plan)
         ok2xx = race_won_2xx(results)
-        puts "race → #{plan.scheme}://#{plan.host}:#{plan.port} · #{results.size} requests together (#{transport})"
+        puts "race → #{CLI::Output.term_line("#{plan.scheme}://#{plan.host}:#{plan.port}")} · #{results.size} requests together (#{transport})"
         labels.each_with_index { |label, i| puts race_member_line(label, results[i]?) }
         puts "→ #{results.count(&.ok?)}/#{results.size} responded · #{ok2xx}×2xx"
       end
@@ -1798,7 +1798,7 @@ module Gori
         return "  #{label}\n    (no result)" unless r
         if err = r.error
           head = r.head.empty? ? "" : "HTTP #{r.response.try(&.status)} · "
-          "  #{label}\n    ✗ #{head}#{err}"
+          "  #{label}\n    ✗ #{head}#{CLI::Output.term_line(err)}"
         else
           size = CLI::Output.human_size((r.head.size + (r.body.try(&.size) || 0)).to_i64)
           "  #{label}\n    HTTP #{r.response.try(&.status)} · #{size} · #{CLI::Output.human_us(r.duration_us)}#{r.incomplete? ? " ⚠ incomplete" : ""}"
@@ -2717,8 +2717,8 @@ module Gori
         end
         if format != :json && (result.ok? || !result.messages.empty?)
           stderr.puts "→ WebSocket upgraded=#{result.upgraded?} in #{CLI::Output.human_us(result.duration_us)}#{result.close_code ? " (close #{result.close_code})" : ""}"
-          stderr.puts "note: #{result.note}" if result.note
-          stderr.puts "truncated: #{result.truncated}" if result.truncated
+          result.note.try { |n| stderr.puts "note: #{CLI::Output.term_line(n)}" }
+          result.truncated.try { |t| stderr.puts "truncated: #{CLI::Output.term_line(t)}" }
           # A server frame's text is the remote's choice of bytes: named, never replayed raw.
           result.messages.each { |m| stdout.puts CLI::Output.term_safe(ws_transcript_line(m)) }
         end

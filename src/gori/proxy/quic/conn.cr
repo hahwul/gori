@@ -1,5 +1,6 @@
 require "./lib"
 require "./stream"
+require "../../unicode_reveal"
 
 {% unless flag?(:without_http3) %}
   module Gori::Proxy::Quic
@@ -511,7 +512,10 @@ require "./stream"
 
       private def peer_close_error : Quic::Error
         cc = LibNgtcp2.conn_get_ccerr(@conn).value
-        reason = cc.reasonlen > 0 && !cc.reason.null? ? String.new(Bytes.new(cc.reason, cc.reasonlen)).scrub : ""
+        reason = cc.reasonlen > 0 && !cc.reason.null? ? String.new(Bytes.new(cc.reason, cc.reasonlen)).scrub.strip : ""
+        # The PEER's bytes, in a message every surface prints as a send's error: the controls are
+        # badged here, once, as `H2Engine.goaway_reason` does.
+        reason = UnicodeReveal.visible(reason) || reason
         application = cc.type == LibNgtcp2::CCERR_TYPE_APPLICATION
         detail = reason.empty? ? "" : " (#{reason})"
         if application

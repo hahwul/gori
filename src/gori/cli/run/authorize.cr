@@ -259,13 +259,13 @@ module Gori
         return false if sent.zero?
         if blocked_runs == sent
           STDERR.puts "authorize: every send was refused before the socket — " \
-                      "#{blocked_reason || "blocked by the project's Sandbox or an exclude rule"}"
+                      "#{CLI::Output.term_line(blocked_reason || "blocked by the project's Sandbox or an exclude rule")}"
           return true
         end
         return false unless unanswered + blocked_runs == sent
         what = baseline_only_answered == unanswered ? "the baseline answered but every other identity's send failed" : "nothing came back — every send failed"
         STDERR.puts "authorize: #{what}" \
-                    "#{unanswered_reason ? " (#{unanswered_reason})" : ""}. Nothing was compared, " \
+                    "#{unanswered_reason.try { |r| " (#{CLI::Output.term_line(r)})" }}. Nothing was compared, " \
                     "so this is not evidence that access control works"
         true
       end

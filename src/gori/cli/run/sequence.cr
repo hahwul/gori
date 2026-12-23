@@ -289,7 +289,7 @@ module Gori
 
       private def self.run_sequence_stream(engine : Sequencer::Engine, scheme : String, host : String,
                                            port : Int32, loc : Sequencer::TokenLoc, goal : Int32, format : Symbol) : Nil
-        STDERR.puts "sequencing #{scheme}://#{host}:#{port} · #{loc.label} · goal #{goal}"
+        STDERR.puts "sequencing #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{loc.label} · goal #{goal}"
         tokens = [] of String
         had_error = false
         subject = Sequencer::Present::Subject.new(
@@ -308,7 +308,7 @@ module Gori
             puts CLI::Output.sequence_sample_json(s) if format == :jsonl
           when Sequencer::ProgressEvent then sequence_progress(ev, goal)
           when Sequencer::DoneEvent     then sequence_done(ev, tokens.size)
-          when Sequencer::ErrorEvent    then had_error = true; STDERR.puts "sequence error: #{ev.message}"
+          when Sequencer::ErrorEvent    then had_error = true; STDERR.puts "sequence error: #{CLI::Output.term_line(ev.message)}"
           end
         end
         emit_sequence_report(Sequencer::Stats.analyze(tokens), format, subject)

@@ -146,7 +146,7 @@ module Gori
 
       def self.sitemap_js_unpack_summary(id : Int64, r : Gori::Sourcemap::Report) : String
         if err = r.error
-          return "--unpack ##{id}: #{err}"
+          return "--unpack ##{id}: #{CLI::Output.term_line(err)}"
         end
         origin = r.origin.try(&.to_s.downcase) || "parsed"
         parts = ["--unpack ##{id}: #{origin} source map",
