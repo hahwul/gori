@@ -569,8 +569,11 @@ module Gori
 
         # The benign follow-up that rides the socket right behind the smuggle. On a desyncing
         # back-end it is prefixed by the buffered `GET /<canary>` and answers anomalously.
+        #
+        # Its query is its own, so a cache in front files the wrong answer under a key nobody else
+        # asks for, and cannot answer it from a copy of `/`.
         private def diff_benign(hdr : String) : Bytes
-          plain_get(hdr, "/")
+          plain_get(hdr, "/?gori-cb=#{Random::Secure.hex(4)}")
         end
 
         # CL.0 differential smuggle (aggressive+unsafe only, h1): a COMPLETE POST whose
@@ -590,7 +593,7 @@ module Gori
         # `diff_benign` (a bare `GET /`). Kept separate so the two differential pairs read back at
         # distinct offsets.
         private def cl0_benign(hdr : String) : Bytes
-          plain_get(hdr, "/")
+          diff_benign(hdr)
         end
 
         # H2.CL downgrade probe: an h2 request whose Content-Length (6) EXCEEDS the DATA body it

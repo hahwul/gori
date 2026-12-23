@@ -296,9 +296,11 @@ describe Gori::Probe::Active::RequestSmuggling do
       # The open last line swallows the follow-up's request line; a CRLF here would make that a
       # header line with no colon, which a strict back-end refuses.
       String.new(aplan.pipeline[0]).should end_with("X-Gori-Smuggle: 1")
-      String.new(aplan.pipeline[1]).should start_with("GET / HTTP/1.1")
+      String.new(aplan.pipeline[1]).should start_with("GET /?gori-cb=")
       # What the follow-up and the smuggled path answer on their own, each off the shared socket.
-      aplan.followups[-2].should eq(aplan.pipeline[1])
+      String.new(aplan.followups[-2]).should start_with("GET /?gori-cb=")
+      # A key of its own each, so no cache files the wrong answer under `/`.
+      [aplan.followups[-2], aplan.pipeline[1], aplan.pipeline[3]].uniq.size.should eq(3)
       String.new(aplan.followups[-1]).should start_with("GET /gori-smuggle-")
       (aplan.followups.size + 1).should eq(P::Active::RequestSmuggling::DIFF_SMUGGLE_IDX)
       # CL.0 smuggle: a plain Content-Length POST whose body IS a self-contained GET /canary —
@@ -307,7 +309,7 @@ describe Gori::Probe::Active::RequestSmuggling do
       s.should contain("gori-smuggle-")
       s.should_not contain("Transfer-Encoding")
       s.should contain("Content-Length:")
-      String.new(aplan.pipeline[3]).should start_with("GET / HTTP/1.1")
+      String.new(aplan.pipeline[3]).should start_with("GET /?gori-cb=")
       aplan.probe_timeout.should_not be_nil
     end
 
