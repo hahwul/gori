@@ -78,7 +78,7 @@ homes:
 
 Only HTTP status keeps functional colour in the TUI, and the theme decides
 that. The [Themes guide](/guide/themes/) covers all
-thirty-two built-in palettes.
+thirty-four built-in palettes.
 
 ## Wallpaper {#wallpaper}
 
