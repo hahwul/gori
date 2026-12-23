@@ -168,4 +168,20 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       end
     end
   end
+
+  # Every postback of a WebForms page carries its state, and MAC on with encryption off is the
+  # framework's default.
+  it "rates a posted ViewState by whether it is signed" do
+    with_store do |store|
+      sev = ->(state : Bytes, name : String) do
+        probe_analyze(store, resp_head: HTML_HEAD, method: "POST",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\n",
+          req_body: "#{name}=#{URI.encode_www_form(b64(state))}").find(&.code.==("serialized_object")).try(&.severity)
+      end
+      classic = SerializedVectors::VIEWSTATE_CLASSIC
+      sev.call(classic + Bytes.new(32, 0x5a_u8), "__VIEWSTATE").should eq(Gori::Store::Severity::Low)
+      sev.call(classic, "__VIEWSTATE").should eq(Gori::Store::Severity::Medium)
+      sev.call(classic + Bytes.new(32, 0x5a_u8), "state").should eq(Gori::Store::Severity::Medium)
+    end
+  end
 end

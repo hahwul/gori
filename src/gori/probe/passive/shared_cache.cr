@@ -1,5 +1,6 @@
 require "./rule"
 require "./cache_control"
+require "./cacheable_api"
 
 module Gori
   module Probe
@@ -52,10 +53,13 @@ module Gori
                                      parts : Array(String), acc : Array(Detection)) : Nil
           cookies = resp.headers.get_all("Set-Cookie")
           return if cookies.empty?
+          return unless ctx.req.method.in?("GET", "HEAD") # an answer to POST is not reused
           return unless CacheControl.shared_storeable?(parts)
           return if withholds_set_cookie?(parts)
           return if always_revalidated?(parts)
-          names = cookies.compact_map { |c| cookie_name(c) }
+          # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
+          # after its own cache, on every static file of the site.
+          names = cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) }
           return if names.empty?
           session = names.any? { |n| SharedCache.session_ish.matches?(n) }
           shown = names.first(MAX_COOKIE_NAMES).join(" ")

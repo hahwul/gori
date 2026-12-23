@@ -86,4 +86,19 @@ describe Gori::Probe::Passive::SubdomainTakeover do
       takeovers(store, body: page % "NoSuchKey").should be_empty
     end
   end
+
+  # MinIO, Ceph and the other S3-compatible stores answer for any bucket a client makes up.
+  it "does not flag a storage server asked for a bucket it does not have" do
+    with_store do |store|
+      error = %(<Error><Code>NoSuchBucket</Code><BucketName>backups</BucketName></Error>)
+      found = ->(host : String, target : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\n\r\n",
+          host: host, target: target, status: 404, content_type: "application/xml", body: error)).includes?("subdomain_takeover")
+      end
+      found.call("s3.corp.test", "/backups/db.sql?x=1").should be_false
+      found.call("acme.r2.cloudflarestorage.com", "/").should be_false
+      found.call("backups.nyc3.digitaloceanspaces.com", "/").should be_false
+      found.call("backups.acme.test", "/db.sql").should be_true
+    end
+  end
 end

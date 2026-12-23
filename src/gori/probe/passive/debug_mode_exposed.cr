@@ -21,7 +21,7 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("debug_mode_exposed", "Debug mode exposed",
             "Detects framework debug mode, interactive debuggers, and profilers reachable in " \
-            "production (Symfony, Werkzeug/Flask, Django, Laravel, Rails, ASP.NET).",
+            "production (Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET).",
             Category::INFOLEAK)
         end
 
@@ -72,6 +72,10 @@ module Gori
             {[] of Regex,
              /<th[^>]*>\s*Django Version:|<code>DEBUG = True<\/code> in\s+your Django settings/,
              "Django debug page (DEBUG=True)", Store::Severity::Medium},
+            # Starlette and FastAPI with `debug=True`, by the page's own title.
+            {[] of Regex,
+             /<title>Starlette Debugger<\/title>/,
+             "Starlette debug page", Store::Severity::Medium},
             # Laravel Ignition (the modern debug page). Its client bundle / config marker.
             {[/ignition/i, /flare-client/i],
              /laravel-ignition|"ignitionConfig"|flare-client/i,

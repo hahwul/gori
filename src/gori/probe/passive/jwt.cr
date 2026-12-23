@@ -32,7 +32,7 @@ module Gori
       class JwtWeaknesses < Rule
         def info : RuleInfo
           RuleInfo.new("jwt", "JWT weaknesses",
-            "Decodes JWTs carried in Authorization/Cookie/Set-Cookie and flags alg:none, non-standard algorithms, key-injection header parameters (jku/x5u/jwk), missing expiry, and sensitive claim names.",
+            "Decodes JWTs carried in Authorization, Cookie, Set-Cookie or a token header (x-access-token) and flags alg:none, non-standard algorithms, key-injection header parameters (jku/x5u/jwk), missing expiry, and sensitive claim names.",
             Category::HEADERS)
         end
 
@@ -50,6 +50,23 @@ module Gori
         KNOWN_ALGS = Set{"HS256", "HS384", "HS512", "RS256", "RS384", "RS512",
                          "ES256", "ES256K", "ES384", "ES512", "PS256", "PS384", "PS512",
                          "EDDSA", "ED25519", "ED448"}
+
+        # Key-management algorithms of an ENCRYPTED token (RFC 7518 §4.1), compared upcased. A whole
+        # JWE never reaches `check_alg`; NextAuth splits a long one over several cookies, and the
+        # first piece has the header but not the five segments.
+        JWE_ALGS = Set{"DIR", "RSA1_5", "RSA-OAEP", "RSA-OAEP-256", "RSA-OAEP-384", "RSA-OAEP-512",
+                       "A128KW", "A192KW", "A256KW", "A128GCMKW", "A192GCMKW", "A256GCMKW",
+                       "ECDH-ES", "ECDH-ES+A128KW", "ECDH-ES+A192KW", "ECDH-ES+A256KW"}
+
+        # Request headers other than `Authorization` that applications send their token in, lower case
+        # (`x-access-token` is the one most Node tutorials use).
+        TOKEN_HEADERS = {"x-access-token", "x-auth-token", "x-jwt-token", "x-session-token",
+                         "x-id-token", "x-token", "x-jwt", "jwt", "token"}
+
+        # The name of the header in TOKEN_HEADERS that `name` is, or nil.
+        def self.token_header(name : String) : String?
+          TOKEN_HEADERS.find { |known| known.compare(name, case_insensitive: true) == 0 }
+        end
 
         # Payload claim names worth surfacing when they ride inside a client-held token:
         # authorization decisions the client can read (and, if verification is weak, edit), and
@@ -97,6 +114,8 @@ module Gori
               scan(value.strip) { |tok| yield "Authorization", tok }
             elsif h.name.compare("Cookie", case_insensitive: true) == 0
               each_cookie_pair(h.value) { |name, val| scan(val) { |tok| yield "Cookie #{name}", tok } }
+            elsif name = JwtWeaknesses.token_header(h.name)
+              scan(h.value.strip) { |tok| yield name, tok }
             end
           end
           return unless resp = ctx.response
@@ -157,7 +176,7 @@ module Gori
             acc << det(ctx, "jwt_alg_none", Category::HEADERS,
               "JWT with alg:none (unsigned token in use)", Store::Severity::High,
               "#{location}: alg=none")
-          elsif !KNOWN_ALGS.includes?(up)
+          elsif !KNOWN_ALGS.includes?(up) && !JWE_ALGS.includes?(up)
             acc << det(ctx, "jwt_weak_alg", Category::HEADERS,
               "JWT signed with a non-standard algorithm", Store::Severity::Low,
               "#{location}: alg=#{safe_alg(alg)}")

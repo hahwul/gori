@@ -129,10 +129,10 @@ module Gori
         end
 
         # The first signature present in some view of the answer and in no view of `refused`; an
-        # `OnError` one only when the answer is an error (`error`).
+        # one that is not `Inline` only when the answer is an error (`error`).
         private def signature(answer : Array(String), refused : Array(String), error : Bool) : String?
           VerboseError.signatures.each do |(prefilters, pattern, label, shown)|
-            next if shown.on_error? && !error
+            next unless error || shown.inline?
             next unless answer.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
             return label unless refused.any? { |t| pattern.matches?(t) }
           end

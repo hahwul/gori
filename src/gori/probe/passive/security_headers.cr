@@ -44,7 +44,9 @@ module Gori
           return unless resp = ctx.response
           # RFC 6797 §8.1: a UA never notes an IP-literal host as a Known HSTS Host, so on
           # `https://10.0.0.5` the header can do nothing and its absence is no finding.
-          if ctx.scheme == "https" && !Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
+          # Nor is it one on a 304: some servers send only the validators there (Apache drops the
+          # rest), and the browser goes on using the headers of the 200 it has.
+          if ctx.scheme == "https" && resp.status != 304 && !Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
             hsts = resp.headers.get_all("Strict-Transport-Security").first? # RFC 6797 §8.1: UA honours the FIRST STS header
             # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
             # to call hsts_max_age up to three times for the same value, and each call scrubs,
@@ -57,7 +59,7 @@ module Gori
                 "max-age=#{age}")
             end
           end
-          check_doc_headers(ctx, resp.headers, acc) if ctx.html? && rendered_document?(resp.status)
+          check_doc_headers(ctx, resp.headers, acc) if ctx.html? && rendered_document?(resp.status) && !no_page?(ctx, resp)
         end
 
         # CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy / Permissions-Policy all
@@ -68,6 +70,13 @@ module Gori
         # HSTS is unaffected: it applies to any HTTPS response, redirects included, and is checked above.
         private def rendered_document?(status : Int32) : Bool
           !((300..399).includes?(status) || status == 204)
+        end
+
+        # Labelled HTML by a framework's default, with no page in it: the answer to a preflight
+        # (Flask and Express send `text/html`), or an empty beacon answer from PHP.
+        private def no_page?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          return true if ctx.req.method == "OPTIONS"
+          ctx.req.method != "HEAD" && resp.headers.get?("Content-Length").try(&.strip) == "0"
         end
 
         # HSTS with no max-age, max-age=0 (RFC 6797: instructs the UA to DROP the policy), a

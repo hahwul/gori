@@ -12,6 +12,24 @@ describe Gori::Probe::Passive::ExposedConfig do
   # content. The repair behind the cut changed spelling (`String#scrub` → `Utf8.text`, which
   # validates before repairing), so pin that the scan still sees a clean prefix and still
   # reports the signature sitting inside it.
+  # Documentation of these files: a Markdown page, an `llms.txt`, an install script, a blog post.
+  it "does not flag a page that quotes a configuration file" do
+    with_store do |store|
+      code = ->(type : String, body : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          content_type: type, body: body)).includes?("exposed_config")
+      end
+      code.call("text/markdown", "# Setup\n\n```\nDB_PASSWORD=hunter2\n```\n").should be_false
+      code.call("application/x-sh", "#!/bin/sh\nset -e\ncat > .env <<E\nDB_PASSWORD=hunter2\nE\n").should be_false
+      code.call("text/html", "<p>exposed:</p><pre>[core]\n\trepositoryformatversion = 0</pre>").should be_false
+      code.call("text/html", "<pre>define('DB_PASSWORD', 'x');</pre>").should be_false
+      code.call("text/html", "<html><head><title>phpinfo()</title>").should be_true
+      code.call("text/html", "<?php define('DB_PASSWORD', 'x');").should be_true
+      code.call("text/plain", "# local\n\nexport APP_ENV=prod\nexport DB_PASSWORD=hunter2\n").should be_true
+      code.call("application/octet-stream", "PORT=3000\nMONGODB_URI=mongodb://a\n").should be_true
+    end
+  end
+
   it "scans a prefix whose cut lands mid-codepoint" do
     with_store do |store|
       body = "[core]\n\trepositoryformatversion = 0\n" + ("가" * 20_000)

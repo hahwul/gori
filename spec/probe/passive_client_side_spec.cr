@@ -316,8 +316,12 @@ end
 describe "Gori::Probe::Passive::Secrets (client-side shapes)" do
   it "flags a Slack webhook embedded in a JS bundle" do
     with_store do |store|
-      hook = "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+      hook = "https://hooks.slack.com/services/T02AB3CD4/B05EF6GH7/" + "q8Zt3LmPx0RvW5yKc2NsJd7F"
       probe_codes_of(analyze_js(store, "var w = '#{hook}';")).should contain("secret_in_body")
+      # Slack's own documentation prints the format this way.
+      doc = "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+      probe_codes_of(analyze_js(store, "var w = '#{doc}';")).should_not contain("secret_in_body")
+      probe_codes_of(analyze_js(store, "var a = '#{doc}', w = '#{hook}';")).should contain("secret_in_body")
     end
   end
 

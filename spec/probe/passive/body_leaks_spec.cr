@@ -26,4 +26,105 @@ describe Gori::Probe::Passive::BodyLeaks do
       leaks(store, %q({"code":"import a\n    at the end (see 1:2)"}), 200).should be_empty
     end
   end
+
+  it "reads what each database says about a broken statement, on any status" do
+    with_store do |store|
+      {
+        "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version" => "MySQL error",
+        %q({"code":"ER_PARSE_ERROR","sqlMessage":"You have an error"})                                         => "MySQL error",
+        %q(pq: syntax error at or near "'")                                                                    => "PostgreSQL error",
+        %q({"error":"unterminated quoted string at or near \"'1'\""})                                          => "PostgreSQL error",
+        "ERROR: syntax error at end of input (SQLSTATE 42601)"                                                 => "SQL error",
+        "Unclosed quotation mark after the character string ''."                                               => "SQL Server error",
+        "SQLITE_ERROR: unrecognized token"                                                                     => "SQLite error",
+        "sqlite3.OperationalError: near \"x\": syntax error"                                                   => "SQLite error",
+        "E11000 duplicate key error collection: shop.users index: email_1"                                     => "MongoDB error",
+      }.each do |body, label|
+        leaks(store, body, 200).should contain(label)
+      end
+      leaks(store, "Check the SQL syntax near the top; SQLSTATE codes are listed below", 200).should be_empty
+    end
+  end
+
+  it "reads the trace spellings of Tomcat, Kotlin, Web API and PHP's JSON handlers" do
+    with_store do |store|
+      {
+        "<pre>com.acme.CartException: gone\n\tcom.acme.Cart.add(Cart.java:41)\n\tjava.base/java.lang.Thread.run(Thread.java:833)</pre>" => "Java stack frame",
+        %q({"trace":"x\n\tat com.acme.CartKt.add(Cart.kt:9)\n"})                                                                        => "Java stack frame",
+        %q({"Message":"An error has occurred.","ExceptionType":"System.FormatException","StackTrace":"   at Acme.Cart.Add()"})          => ".NET exception",
+        %q({"error":{"message":"boom","file":"/srv/app/src/Cart.php","line":41}})                                                       => "PHP exception",
+      }.each do |body, label|
+        leaks(store, body).should contain(label)
+      end
+      leaks(store, "Cart.java:41 and (Cart.java:41)", 200).should be_empty
+    end
+  end
+
+  # An error page and a documentation page escape the same text; only the status tells them apart.
+  it "reads an HTML-escaped Python frame on an error page only" do
+    with_store do |store|
+      frame = "<pre>Traceback (most recent call last):\n  File &quot;/srv/app.py&quot;, line 12, in get</pre>"
+      leaks(store, frame).should contain("Python stack frame")
+      leaks(store, frame, 200).should be_empty
+    end
+  end
+
+  it "does not read a namespaced Rails class as an error" do
+    with_store do |store|
+      leaks(store, "ActiveRecord::Associations::CollectionProxy", 200).should be_empty
+      leaks(store, "ActiveRecord::RecordNotFound: Couldn't find User").should contain("Rails error")
+    end
+  end
+
+  it "does not read a cache buster as a private address" do
+    with_store do |store|
+      code = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("private_ip_leak") }
+      code.call(%(<link href="/a.css?ver=10.4.2.1"><script src="/a.js?x=1&amp;v=10.2.0.1"></script>)).should be_false
+      code.call(%(<a href="/status?host=10.4.2.1">)).should be_true
+    end
+  end
+
+  # nginx sends a `.key` or a `.yml` it has no type for as octet-stream.
+  it "reads a file served as a download for credentials, when it is text" do
+    with_store do |store|
+      key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0B" * 3 + "\n"
+      code = ->(type : String, body : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          content_type: type, body: body))
+      end
+      code.call("application/octet-stream", key).should contain("secret_in_body")
+      code.call("application/x-x509-ca-cert", key).should contain("secret_in_body")
+      code.call("application/octet-stream", "\0\u0001#{key}").should_not contain("secret_in_body")
+      code.call("application/octet-stream", "java.lang.IllegalStateException: x").should_not contain("error_stack_leak")
+      code.call("application/pdf", key).should_not contain("secret_in_body")
+    end
+  end
+
+  describe "cleartext sub-resources" do
+    script = %(<script src="http://cdn.test/a.js"></script>)
+    form = %(<form action="http://acme.test/login">)
+
+    it "ignores markup inside a comment" do
+      with_store do |store|
+        old_ie = "<!--[if lt IE 9]>#{script}<![endif]--><!-- #{form} -->"
+        probe_codes_of(probe_analyze_html(store, old_ie)).should_not contain("mixed_content")
+        probe_codes_of(probe_analyze_html(store, old_ie)).should_not contain("insecure_form_action")
+        probe_codes_of(probe_analyze_html(store, "#{old_ie}#{script}")).should contain("mixed_content")
+      end
+    end
+
+    it "stays silent when the page upgrades insecure requests" do
+      with_store do |store|
+        page = script + form
+        csp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n%s: upgrade-insecure-requests\r\n\r\n"
+        {csp % "Content-Security-Policy" => false, csp % "Content-Security-Policy-Report-Only" => true}.each do |head, flagged|
+          found = probe_codes_of(probe_analyze(store, resp_head: head, content_type: "text/html", body: page))
+          found.includes?("mixed_content").should eq(flagged)
+          found.includes?("insecure_form_action").should eq(flagged)
+        end
+        meta = %(<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">)
+        probe_codes_of(probe_analyze_html(store, meta + page)).should_not contain("mixed_content")
+      end
+    end
+  end
 end

@@ -12,7 +12,7 @@ module Gori
       # Two signals, both required:
       #   * a JSON STRING VALUE that is exactly one hash in a known modular format, at its exact
       #     length and alphabet: bcrypt, argon2, SHA-crypt (`$5$`/`$6$`), MD5-crypt (`$1$`), and
-      #     the Django/Werkzeug PBKDF2 and scrypt encodings. PHP's `json_encode` escapes `/` as
+      #     the Django/Werkzeug PBKDF2 and scrypt encodings, ASP.NET Core Identity. PHP's `json_encode` escapes `/` as
       #     `\/`, so the escape is undone before the length is checked;
       #   * a 2xx JSON response, and the hash is not in the request body (an import, or an admin
       #     form that posted it back, is the operator's own bytes).
@@ -24,7 +24,7 @@ module Gori
       class PasswordHashExposed < Rule
         def info : RuleInfo
           RuleInfo.new("password_hash_exposed", "Password hash in response",
-            "Flags a bcrypt, argon2, crypt(3), PBKDF2 or scrypt password hash returned as a JSON value.",
+            "Flags a bcrypt, argon2, crypt(3), PBKDF2, scrypt or ASP.NET Identity password hash returned as a JSON value.",
             Category::INFOLEAK)
         end
 
@@ -35,6 +35,7 @@ module Gori
           [
             /(?<=")\$(?:2[aby]|argon2(?:id|i|d)|[156])\$[^"\s]{8,300}(?=")/,
             /(?<=")(?:pbkdf2[_:]sha(?:1|256|512)[$:]|scrypt:\d)[^"\s]{8,300}(?=")/,
+            /(?<=")AQAAAA[EI]AA[^"\s]{75,110}(?=")/,
           ].map { |rx| Utf8.tolerant(rx) }
         end
 
@@ -50,6 +51,8 @@ module Gori
             {"MD5 crypt", /\A\$1\$#{B64C}{1,8}\$#{B64C}{22}\z/},
             {"PBKDF2", /\Apbkdf2_sha(?:1|256|512)\$\d+\$[A-Za-z0-9]{1,128}\$[A-Za-z0-9+\/]{27,86}={0,2}\z/},
             {"PBKDF2", /\Apbkdf2:sha(?:1|256|512):\d+\$[A-Za-z0-9]{1,64}\$[0-9a-f]{40,128}\z/},
+            # ASP.NET Core Identity: version 3 of its format with a 16-byte salt and a 32-byte key.
+            {"ASP.NET Identity", /\AAQAAAA(?:EAACcQ|IAAYag)AAAAE[A-Za-z0-9+\/]{65}==\z/},
             {"scrypt", /\Ascrypt:\d+:\d+:\d+\$[A-Za-z0-9]{1,64}\$[0-9a-f]{64,256}\z/},
           ]
         end

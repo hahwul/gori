@@ -132,6 +132,20 @@ describe Gori::Probe::Passive::OAuthAuthorization do
     end
   end
 
+  # Auth0, Laravel Passport and Doorkeeper take the token request as JSON.
+  it "reads a JSON token request" do
+    with_store do |store|
+      json = ->(body : String) { probe_codes_of(oauth_exchange(store, body, form_type: "application/json")) }
+      found = json.call(%({"grant_type":"password","username":"USER_FIXTURE","password":"PASSWORD_FIXTURE"}))
+      found.should contain("oauth_password_grant")
+      found.should contain("oauth_token_no_store")
+      json.call(%({"grant_type":"client_credentials"})).should_not contain("oauth_password_grant")
+      [%({"grant_type":), %(["grant_type"]), %({"grant_type":1}), %({"note":"grant_type"})].each do |body|
+        json.call(body).should_not contain("oauth_token_no_store")
+      end
+    end
+  end
+
   it "requires a successful OAuth exchange with a real form grant and top-level token fields" do
     with_store do |store|
       password = "grant_type=password&username=USER_FIXTURE&password=PASSWORD_FIXTURE"

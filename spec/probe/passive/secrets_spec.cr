@@ -133,4 +133,50 @@ describe Gori::Probe::Passive::Secrets do
        "redis://localhost:6379/0", "sk-admin-panel", "sk-#{"a1" * 24}"}.each { |value| hits.call(value).should be_empty, value }
     end
   end
+
+  it "recognizes the vendor keys that have a prefix and a shape of their own" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    {
+      "ghr_#{"a1" * 38}"                                          => "GitHub token",
+      "hvs.#{"a1" * 48}"                                          => "HashiCorp Vault token",
+      "glsa_#{"a1" * 16}_#{"a1" * 4}"                             => "Grafana service account token",
+      "dckr_pat_#{"a1" * 14}"                                     => "Docker Hub token",
+      "ATATT3xFfGF0#{"a1" * 40}"                                  => "Atlassian API token",
+      "sb_secret_#{"a1" * 12}"                                    => "Supabase secret key",
+      "sbp_#{"a1" * 20}"                                          => "Supabase access token",
+      "gsk_#{"a1" * 26}"                                          => "Groq API key",
+      "sk-or-v1-#{"a1" * 32}"                                     => "OpenRouter API key",
+      "xai-#{"a1" * 40}"                                          => "xAI API key",
+      "xkeysib-#{"a1" * 32}-#{"a1" * 8}"                          => "Brevo API key",
+      "https://discord.com/api/webhooks/#{"12" * 9}/#{"a1" * 34}" => "Discord webhook url",
+      "Endpoint=sb://a.test/;SharedAccessKey=#{"a1" * 21}a="      => "Azure Service Bus key",
+    }.each { |value, label| hits.call(value).should eq([label]), value }
+  end
+
+  # The format with its random part written as a run, as docs and input hints print it.
+  it "does not read a vendor's placeholder as a key" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    ["AKIA#{"X" * 16}", "ghp_#{"x" * 36}", "npm_#{"x" * 36}", "sk_live_#{"x" * 24}", "hf_#{"x" * 34}",
+     "https://hooks.slack.com/services/T00000000/B00000000/#{"X" * 24}"].each { |value| hits.call(value).should be_empty, value }
+    # One beside a real key does not hide it.
+    hits.call("ghp_#{"x" * 36} ghp_#{"a1" * 18}").should eq(["GitHub token"])
+  end
+
+  it "does not read a slot for a database password as one" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    ["mongodb+srv://&lt;username&gt;:&lt;password&gt;@cluster0.ab1cd.mongodb.net", "postgres://postgres:[YOUR-PASSWORD]@db.x.supabase.co",
+     "postgres://app:$(DB_PASSWORD)@db.internal", "postgres://app:{password}@db.internal", "mysql://root:mypassword@db.internal",
+     "mysql://app:your_password@db.internal", "redis://u:N0tARealOne@redis2.example.com", "postgres://app:••••••••@db.internal",
+     "postgres://postgres:postgres@db:5432/app"].each { |value| hits.call(value).should be_empty, value }
+    # The same guessable pair on a real host is a disclosure.
+    ["postgres://postgres:postgres@db.acme.test/app", "postgres://postgres:postgres@10.0.0.5", "mysql://app:pass-N0tReal@db"].each do |value|
+      hits.call(value).should eq(["database URI with inline credentials"]), value
+    end
+  end
 end

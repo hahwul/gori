@@ -19,7 +19,20 @@ module Gori
 
         # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
         # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}@)
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your|db|root|user)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C)|[<{\[•]|\$[{\x28]|%\x28|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}@)
+
+        # A vendor's own placeholder: the key format with its random part written as a run
+        # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
+        # `ghp_xxxx…`), which docs, input hints and translation bundles carry. Eight in a row is
+        # out of reach for a random key.
+        class_getter masked : Regex { Utf8.tolerant(/[xX]{8}|0{8}|\*{8}/) }
+
+        # Does `text` hold a real match of one `patterns` entry, a placeholder not being one?
+        def self.leaked?(pattern : Regex, prefilter : Regex?, text : String) : Bool
+          return false unless (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
+          text.scan(pattern) { |m| return true unless masked.matches?(m[0]) }
+          false
+        end
 
         # The third field is an optional prefilter, true of every text the pattern matches. A
         # caller reading a short value can ignore it.
@@ -43,7 +56,7 @@ module Gori
             {/\b(?:AKIA|ASIA)(?!IOSFODNN7EXAMPLE\b|I44QH8DHBEXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
               (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})/x, "AWS access key id"},
-            {/\bgh[pousr]_[0-9A-Za-z]{36}\b/, "GitHub token"},
+            {/\bgh(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
             {/\bglpat-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
@@ -121,6 +134,20 @@ module Gori
             # Azure Storage connection string — AccountKey is the credential; the surrounding
             # DefaultEndpointsProtocol/AccountName literals make it unmistakable.
             {/AccountKey=[A-Za-z0-9+\/]{86}==/, "Azure Storage account key"},
+            {/SharedAccessKey=[A-Za-z0-9+\/]{43}=(?![A-Za-z0-9+\/=])/, "Azure Service Bus key"},
+            # Vendor keys with a prefix of their own and a fixed shape, none of them meant for a
+            # page. A format with a weak prefix (`dapi`, `r8_`, `key-`) is left out.
+            {/\bhvs\.[A-Za-z0-9_\-]{90,120}(?![A-Za-z0-9_\-])/, "HashiCorp Vault token"},
+            {/\bglsa_[A-Za-z0-9]{32}_[0-9a-fA-F]{8}\b/, "Grafana service account token"},
+            {/\bdckr_[po]at_[A-Za-z0-9_\-]{27,}/, "Docker Hub token"},
+            {/\bATATT3xFfGF0[A-Za-z0-9_\-=]{60,}/, "Atlassian API token"},
+            {/\bsb_secret_[A-Za-z0-9_\-]{22,}/, "Supabase secret key"},
+            {/\bsbp_(?:oauth_)?[0-9a-f]{40}\b/, "Supabase access token"},
+            {/\bgsk_[A-Za-z0-9]{52}\b/, "Groq API key"},
+            {/\bsk-or-v1-[0-9a-f]{64}\b/, "OpenRouter API key"},
+            {/\bxai-[A-Za-z0-9]{80}\b/, "xAI API key"},
+            {/\bxkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16}\b/, "Brevo API key"},
+            {/\bdiscord(?:app)?\.com\\?\/api\\?\/webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url"},
             # A database/broker URI carrying inline credentials — the single most common shape a
             # leaked config file or a stack trace exposes. Guarded twice against the tutorial /
             # docs-page false positive that a bare `scheme://user:pass@host` would produce: the
@@ -133,7 +160,9 @@ module Gori
             # one, not a credential: config templates and compose files print exactly those.
             # The user may be empty (`redis://:password@host`, Redis's usual form), the scheme may
             # name a driver (SQLAlchemy's `postgresql+psycopg2`), and PHP's JSON escapes each `/`.
-            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse)(?:\+[a-z0-9_]{1,20})?#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/,
+            # Nor is `postgres:postgres@db` one: the user's name again, on a host with no dot, is
+            # the compose file every image's README prints. On a real host it stays reported.
+            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?)} }
         end

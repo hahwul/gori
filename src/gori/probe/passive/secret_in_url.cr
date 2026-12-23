@@ -18,6 +18,7 @@ module Gori
 
         HIGH_PARAMS = Set{"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
                           "secret", "clientsecret", "secretkey", "password", "passwd", "pwd",
+                          "pass", "passphrase",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
                           "privatetoken", "accesskey", "apitoken", "apisecret"}
         MED_PARAMS = Set{"session", "sessionid", "sid"} # session identifiers
@@ -39,18 +40,72 @@ module Gori
         # next to the property it reports to. It opens nothing.
         class_getter analytics_property : Regex { /\AG-[A-Z0-9]{4,}\z/ }
 
-        private def analytics_sid?(pairs : Array({String, String}), name : String, value : String) : Bool
-          name == "sid" && value.size == 10 && value.each_char.all?(&.ascii_number?) &&
-            pairs.any? { |(n, v)| n == "tid" && SecretInUrl.analytics_property.matches?(v) }
+        private def analytics_sid?(pairs : Array({String, String}), value : String) : Bool
+          return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
+                         pairs.any? { |(n, v)| n == "tid" && SecretInUrl.analytics_property.matches?(v) }
+          # Microsoft Ads (`bat.bing.com/action/0?ti=…&Ver=2&mid=…&sid=…`) and the Snowplow tracker
+          # (`/i?e=pv&tv=js-3…&duid=…&sid=…`) name their visit the same way.
+          named?(pairs, "ti", "Ver", "mid") || named?(pairs, "e", "tv", "duid")
+        end
+
+        private def named?(pairs : Array({String, String}), *names : String) : Bool
+          names.all? { |name| pairs.any? { |(n, _)| n == name } }
+        end
+
+        # A key the vendor issues to be read by every visitor: a Google `AIza…` key (Firebase sign-in
+        # and Maps load with it, and `secrets` rates it Low in a body for the same reason).
+        class_getter public_google_key : Regex { /\AAIza[0-9A-Za-z_\-]{35}\z/ }
+
+        # A Mapbox PUBLIC token. It is JWT-shaped after `pk.`; the secret kind starts `sk.`.
+        MAPBOX_PUBLIC = "pk.eyJ"
+
+        # What this parameter's value is worth, given what its name says (`tier`); nil for a value
+        # that opens nothing.
+        private def severity(ctx : Context, pairs : Array({String, String}), idx : Int32, name : String,
+                             tier : Store::Severity) : Store::Severity?
+          value = pairs[idx][1]
+          return if placeholder?(value) || value.starts_with?(MAPBOX_PUBLIC)
+          return Store::Severity::Low if SecretInUrl.public_google_key.matches?(value) || firebase_download?(ctx, pairs)
+          return tier unless name == "sid"
+          return if analytics_sid?(pairs, value)
+          # Engine.IO names the polling transport it is on (Socket.IO sends this on every request).
+          # The id dies with the connection and is no login, but it does address a live one.
+          named?(pairs, "EIO", "transport") ? Store::Severity::Info : tier
+        end
+
+        # A Firebase Storage download link: its `token` is what makes the link work, like the
+        # signature of a signed URL.
+        private def firebase_download?(ctx : Context, pairs : Array({String, String})) : Bool
+          ctx.host.compare("firebasestorage.googleapis.com", case_insensitive: true) == 0 &&
+            pairs.any? { |(n, v)| n == "alt" && v == "media" }
+        end
+
+        # The severity of a JWT under `name`, or nil when the protocol puts one there that opens
+        # nothing: OAuth's `state`, which providers sign as a JWT (Supabase), a signed authorization
+        # request (RFC 9101 `request`), and the login page of Cloudflare Access. `id_token_hint` is
+        # what OIDC logout sends; it is no credential but it does leak its claims.
+        private def jwt_severity(ctx : Context, pairs : Array({String, String}), name : String) : Store::Severity?
+          case name
+          when "id_token_hint" then Store::Severity::Low
+          when "state"
+            {"client_id", "response_type", "code", "error"}.any? { |n| named?(pairs, n) } ? nil : Store::Severity::High
+          when "request" then named?(pairs, "client_id") ? nil : Store::Severity::High
+          when "meta"    then ctx.req.target.includes?("/cdn-cgi/access/") ? nil : Store::Severity::High
+          else                Store::Severity::High
+          end
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           pairs = query_pairs(ctx.req.target)
           return if pairs.empty?
           # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
-          if hit = pairs.find { |(_, v)| SecretInUrl.jwt_value.matches?(v) }
-            return emit(acc, ctx, hit[0], Store::Severity::High)
+          best = nil.as({String, Store::Severity}?)
+          pairs.each do |(n, v)|
+            next unless SecretInUrl.jwt_value.matches?(v) && !v.starts_with?(MAPBOX_PUBLIC)
+            next unless sev = jwt_severity(ctx, pairs, n)
+            best = {n, sev} if best.nil? || sev > best[1]
           end
+          return emit(acc, ctx, best[0], best[1]) if best && best[1].high?
           # Otherwise rank by the name tier (High > Medium > Low); the highest present wins.
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
@@ -62,13 +117,34 @@ module Gori
           # every value decoded and downcased each one on every flow with a query
           # (bench/probe_passive_bench --rules, `302 redirect`).
           norms = pairs.map { |(n, _)| normalize(n) }
-          TIERS.each do |(sev, names)|
+          TIERS.each do |(tier, names)|
             norms.each_with_index do |nm, idx|
-              next unless names.includes?(nm) && !placeholder?(pairs[idx][1])
-              next if analytics_sid?(pairs, nm, pairs[idx][1])
-              return emit(acc, ctx, pairs[idx][0], sev)
+              next unless names.includes?(nm) || (tier.high? && password_param?(nm))
+              next unless sev = severity(ctx, pairs, idx, nm, tier)
+              best = {pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
+            break if best && best[1] >= tier
           end
+          emit(acc, ctx, best[0], best[1]) if best
+        end
+
+        # A field that names what a page DOES about a password holds no password.
+        class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover/ }
+
+        private def password_param?(norm : String) : Bool
+          (norm.includes?("pass") || norm.includes?("pwd")) &&
+            SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
+        end
+
+        # A name once lowercased and stripped of punctuation: the password words themselves with
+        # whatever stands in front (`confirm_password`, `user[pwd]`), a number or a role behind
+        # (`password1`, `password_new`), and `pass` only behind a word that makes it a password
+        # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not). `password_hint` and
+        # `password_strength` stay out.
+        class_getter password_word : Regex { /(?:(?:password|passwd|pwd)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase)\d?\z/ }
+
+        def self.password_name?(name : String) : Bool
+          SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))
         end
 
         private def emit(acc : Array(Detection), ctx : Context, name : String, sev : Store::Severity) : Nil
@@ -95,7 +171,7 @@ module Gori
         # A parameter name that marks its value as a credential or session id (High or Medium tier).
         def self.credential_name?(name : String) : Bool
           n = normalize(name)
-          HIGH_PARAMS.includes?(n) || MED_PARAMS.includes?(n)
+          HIGH_PARAMS.includes?(n) || MED_PARAMS.includes?(n) || password_name?(n)
         end
 
         private def display_name(name : String) : String

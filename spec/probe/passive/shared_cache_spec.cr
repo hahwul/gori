@@ -49,6 +49,16 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    # Cloudflare and an AWS load balancer add these after the cache, to every static file.
+    it "ignores the cookies the edge adds itself" do
+      with_store do |store|
+        edge = "Cache-Control: public, max-age=600\r\nSet-Cookie: __cf_bm=a; path=/\r\nSet-Cookie: AWSALB=b; Path=/\r\n"
+        dets(store, "cacheable_set_cookie", resp_headers: edge).should be_empty
+        found = dets(store, "cacheable_set_cookie", resp_headers: "#{edge}Set-Cookie: sessionid=abc; Path=/\r\n")
+        found.map(&.evidence).should eq(["sessionid (Cache-Control: public)"])
+      end
+    end
+
     # The RFC-prescribed way to cache a page that also sets a cookie: the shared copy is kept,
     # but the named field is never replayed without revalidating with the origin.
     it "stays silent when Cache-Control withholds Set-Cookie from the shared copy" do

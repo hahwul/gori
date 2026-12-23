@@ -1,5 +1,6 @@
 require "uri"
 require "./rule"
+require "./jwt"
 require "../../jwt"
 require "../../jwt/crack"
 require "../../cookie"
@@ -12,7 +13,7 @@ module Gori
       # signature check, not a guess, so the precision work is all in WHICH tokens are tested.
       #
       # Sources, and only these: a response `Set-Cookie` value, a request `Cookie` value, and a
-      # request `Authorization: Bearer` JWT. Never a body: the jwt.io sample token (signed with
+      # request JWT in `Authorization` or one of `JwtWeaknesses::TOKEN_HEADERS`. Never a body: the jwt.io sample token (signed with
       # `your-256-bit-secret`) sits on documentation pages and proves nothing about the host.
       #
       # A request-borne token proves nothing when the server rejected it, or when the operator
@@ -65,6 +66,11 @@ module Gori
           "super secret key", "change-me", "changeit", "change_me", "s3cr3t", "mysecret",
           "my-secret-key", "flask-secret", "you-will-never-guess", "hard to guess string",
           "secret-key-goes-here", "default",
+          # Apache Superset's shipped keys (CVE-2023-27524), Airflow's, and self-hosted Supabase's.
+          "\u0002\u0001thisismyscretkey\u0001\u0002\\e\\y\\y\\h", "CHANGE_ME_TO_A_COMPLEX_RANDOM_SECRET",
+          "thisISaSECRET_1234", "YOUR_OWN_RANDOM_GENERATED_SECRET_KEY", "TEST_NON_DEV_SECRET",
+          "temporary_key", "super-secret-jwt-token-with-at-least-32-characters-long",
+          "your-super-secret-jwt-token-with-at-least-32-characters-long",
         ]).uniq
 
         MAX_TOKEN      = 2048
@@ -121,6 +127,9 @@ module Gori
               each_pair(h.value) do |name, val|
                 found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
               end
+            elsif h.value.includes?("eyJ") && (name = JwtWeaknesses.token_header(h.name))
+              tok = bearer(h.value.strip)
+              found = add(found, Candidate.new(name, tok, true)) if jwt_shaped?(tok)
             end
           end
           found

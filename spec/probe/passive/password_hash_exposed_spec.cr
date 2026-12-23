@@ -98,4 +98,14 @@ describe Gori::Probe::Passive::PasswordHashExposed do
         .should_not contain("password_hash_exposed")
     end
   end
+
+  it "recognises an ASP.NET Core Identity hash" do
+    with_store do |store|
+      {"AQAAAAIAAYagAAAAE", "AQAAAAEAACcQAAAAE"}.each do |head|
+        found = pw_json(store, %({"passwordHash":"#{head}#{"Ab3/x" * 13}=="})).find(&.code.==("password_hash_exposed"))
+        found.try(&.evidence).should eq(%(ASP.NET Identity in "passwordHash"))
+      end
+      probe_codes_of(pw_json(store, %({"blob":"AQAAAAIAAYagAAAAE#{"Ab3/x" * 12}=="}))).should_not contain("password_hash_exposed")
+    end
+  end
 end

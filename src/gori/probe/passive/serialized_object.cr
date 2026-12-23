@@ -115,17 +115,30 @@ module Gori
 
           query_pairs(ctx.req.target).each do |name, value|
             if fmt = classify(value)
-              mark(hits, fmt, "parameter '#{display(name)}'", Store::Severity::Medium)
+              mark(hits, fmt, "parameter '#{display(name)}'", request_severity(name, value))
             end
           end
 
           if urlencoded_request?(ctx) && (body = ctx.request_body_text)
             each_pair(body, '&') do |name, value|
               if fmt = classify(value)
-                mark(hits, fmt, "parameter '#{display(name)}'", Store::Severity::Medium)
+                mark(hits, fmt, "parameter '#{display(name)}'", request_severity(name, value))
               end
             end
           end
+        end
+
+        # A postback of an ASP.NET page carries its state back signed, unless MAC was switched off:
+        # without the machine key nobody but the server can change it, so it is worth what the
+        # hidden field it came from is. A state the parser cannot judge keeps the request's tier.
+        private def request_severity(name : String, value : String) : Store::Severity
+          return Store::Severity::Medium unless name == "__VIEWSTATE"
+          value = percent_decode(value).strip
+          return Store::Severity::Medium if value.bytesize > MAX_VIEWSTATE_B64
+          mac = Decoder::Serialized::DotnetViewState.mac(Base64.decode(value))
+          mac.present? ? Store::Severity::Low : Store::Severity::Medium
+        rescue Base64::Error
+          Store::Severity::Medium
         end
 
         # Response side is a SURFACE INDICATOR: the server emits the blob (a Set-Cookie, an

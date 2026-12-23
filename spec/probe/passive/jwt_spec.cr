@@ -36,6 +36,28 @@ private def token(header : String, payload : String, sig : String = "c2ln") : St
 end
 
 describe Gori::Probe::Passive::JwtWeaknesses do
+  it "reads a token from the header applications use instead of Authorization" do
+    with_store do |store|
+      tok = token(%({"alg":"none"}), %({"sub":"1","exp":9999999999}), "")
+      ["x-access-token", "X-Auth-Token"].each do |name|
+        dets = jwt(store, req_headers: "#{name}: #{tok}\r\n")
+        dets.map(&.evidence).should eq(["#{name.downcase}: alg=none"])
+      end
+      jwt(store, req_headers: "X-Trace: #{tok}\r\n").should be_empty
+    end
+  end
+
+  # NextAuth splits a long encrypted session over `….0`, `….1`: the first piece has the JWE header
+  # and not the five segments.
+  it "does not call a piece of an encrypted cookie weakly signed" do
+    with_store do |store|
+      header = Base64.urlsafe_encode(%({"alg":"dir","enc":"A256CBC-HS512"}), padding: false)
+      jwt(store, req_headers: "Cookie: __Secure-authjs.session-token.0=#{header}..aXY.Y2lwaGVy\r\n").should be_empty
+      odd = token(%({"alg":"XX99"}), %({"sub":"1","exp":9999999999}))
+      codes(jwt(store, req_headers: "Cookie: a=#{odd}\r\n")).should contain("jwt_weak_alg")
+    end
+  end
+
   it "flags alg:none in a Bearer token (signature stripped)" do
     with_store do |store|
       tok = token(%({"alg":"none","typ":"JWT"}), %({"sub":"1","exp":9999999999}), "")

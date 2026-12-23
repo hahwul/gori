@@ -16,7 +16,7 @@ module Gori
       class DirectoryListing < Rule
         def info : RuleInfo
           RuleInfo.new("directory_listing", "Directory listing",
-            "Detects an Apache/nginx auto-generated directory index, which enumerates files for anyone who asks.",
+            "Detects a web server's auto-generated directory index, which enumerates files for anyone who asks.",
             Category::INFOLEAK)
         end
 
@@ -44,18 +44,40 @@ module Gori
           ].map { |pattern| Utf8.tolerant(pattern) }
         end
 
+        # The other servers' index pages, each with the same two markers: a literal of the page,
+        # which is also the prefilter, and what must stand beside it. Python's `http.server` and
+        # Tomcat share a title, IIS names the parent directory in a way of its own, then Jetty and
+        # Express's serve-index. Go and Caddy have no marker a page could not hold by chance.
+        class_getter others : Array({Regex, Regex, Regex}) do
+          [
+            {/Directory listing for \[?\//i, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
+            {/\[To Parent Directory\]/, /<title>[^<]* - \/[^<]*<\/title>/i, /\[To Parent Directory\]<\/A>/i},
+            {/Directory: \//, /<title>\s*Directory: \/[^<]*<\/title>/i, /<h1[^>]*>\s*Directory: \//i},
+            {/listing directory \//, /<title>\s*listing directory \/[^<]*<\/title>/i, /<ul id="files"/i},
+          ].map { |(needle, title, beside)| {Utf8.tolerant(needle), Utf8.tolerant(title), Utf8.tolerant(beside)} }
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           return unless ctx.html?
           # Only a served listing counts; a 403/404 error page can carry the same words.
           return unless (200..299).includes?(resp.status)
           text = ctx.body_text
-          return if text.nil? || !DirectoryListing.needle.matches?(text)
-          return unless DirectoryListing.title.matches?(text)
-          return unless DirectoryListing.structure.any?(&.matches?(text))
+          return if text.nil? || !(autoindex?(text) || other_index?(text))
           acc << Detection.new("directory_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Directory listing enabled (auto-generated index)", Store::Severity::Low,
             "autoindex page", ctx.fid)
+        end
+
+        private def autoindex?(text : String) : Bool
+          DirectoryListing.needle.matches?(text) && DirectoryListing.title.matches?(text) &&
+            DirectoryListing.structure.any?(&.matches?(text))
+        end
+
+        private def other_index?(text : String) : Bool
+          DirectoryListing.others.any? do |(needle, title, beside)|
+            needle.matches?(text) && title.matches?(text) && beside.matches?(text)
+          end
         end
       end
     end

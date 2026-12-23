@@ -81,6 +81,26 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  # Django's stock forms, WordPress, Drupal and ASP.NET.
+  it "reads the numbered and `…pass` names frameworks use" do
+    with_store do |store|
+      form = ->(name : String) { dets(store, req_body: "#{name}=hunter2").any?(&.code.== "cleartext_credentials") }
+      ["password1", "new_password2", "pass1", "pass%5Bpass1%5D", "user_pass", "ctl00%24Main%24txtPass"].each do |name|
+        {name, form.call(name)}.should eq({name, true})
+      end
+      ["bypass", "compass", "boarding_pass", "password_hint", "pass_count", "password12"].each do |name|
+        {name, form.call(name)}.should eq({name, false})
+      end
+      json = ->(name : String) do
+        dets(store, req_content_type: "application/json", req_body: %({"#{name}":"hunter2"}))
+          .any?(&.code.== "cleartext_credentials")
+      end
+      json.call("password1").should be_true
+      json.call("userPass").should be_true
+      json.call("bypass").should be_false
+    end
+  end
+
   it "flags a JSON password member" do
     with_store do |store|
       found = dets(store, req_content_type: "application/json",
