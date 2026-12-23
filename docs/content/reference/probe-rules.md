@@ -39,7 +39,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `cacheable_api` | Cacheable API responses | `headers` | Flags JSON/API responses cacheable by browsers or shared caches, which may retain tokens or PII. |
 | `cookies` | Cookie flags | `cookies` | Checks Set-Cookie flags, SameSite values, Partitioned, security prefixes (including `__Http-`), and parent Domain scope. |
 | `cors` | CORS misconfiguration | `cors` | Flags wildcard, null-origin, and reflected-origin CORS responses. |
-| `body_leaks` | Response body leaks | `infoleak` | Scans response bodies for private IPs, stack traces, secrets, mixed content, and insecure form actions. |
+| `body_leaks` | Response body leaks | `infoleak` | Scans response bodies for private IPs, stack traces, secrets, mixed content, and insecure form actions. A stack trace is Medium on a 4xx/5xx response and Low on any other, where the page may only be quoting it. |
 | `auth` | Insecure authentication | `headers` | Flags Basic authentication and Bearer token submission over cleartext http://. |
 | `graphql_introspection` | GraphQL introspection | `infoleak` | Detects enabled GraphQL introspection, which exposes the full API schema. |
 | `jwt` | JWT weaknesses | `headers` | Decodes JWTs carried in Authorization, Cookie, Set-Cookie or a token header (`x-access-token`) and flags alg:none, non-standard algorithms, key-injection header parameters (jku/x5u/jwk), missing expiry, and sensitive claim names. |
