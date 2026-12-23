@@ -125,7 +125,10 @@ module Gori
       exec_env_vars : Int32,
       local_file_paths : Array(String),
       reset_grpc_descriptors : Bool,
-      reset_bypass_hosts : Int32 = 0 do
+      reset_bypass_hosts : Int32 = 0,
+      kept_rewriter_rules : Int32 = 0,
+      kept_extract_rules : Int32 = 0,
+      redaction_off : Bool = false do
       def summary : String
         "#{flows} #{flows == 1 ? "flow" : "flows"}, " \
         "#{session_slots} #{session_slots == 1 ? "session slot" : "session slots"}, " \
@@ -133,22 +136,34 @@ module Gori
         "upstream proxy credentials #{upstream_credentials ? "set" : "not set"}"
       end
 
-      def import_safety : String
-        sentence = "disable #{disabled_pipe_rules} pipe Rewriter #{disabled_pipe_rules == 1 ? "rule" : "rules"}, " \
-                   "#{disabled_exec_probe_rules} exec Probe #{disabled_exec_probe_rules == 1 ? "rule" : "rules"}, and " \
-                   "#{disabled_body_file_stubs} file-backed short-circuit #{disabled_body_file_stubs == 1 ? "stub" : "stubs"}; " \
-                   "reset #{reset_network_settings} project network #{reset_network_settings == 1 ? "setting" : "settings"}, " \
-                   "#{reset_host_overrides} host #{reset_host_overrides == 1 ? "override" : "overrides"}, and " \
-                   "#{reset_global_overrides} global rule #{reset_global_overrides == 1 ? "override" : "overrides"}; " \
-                   "turn off automatic refresh on #{disabled_auto_refresh_slots} session " \
-                   "#{disabled_auto_refresh_slots == 1 ? "slot" : "slots"}"
-        reset_probe_mode.try { |mode| sentence += "; and reset Probe mode from #{mode.label} to passive" }
-        sentence += "; and clear the gRPC descriptor-set path, a local file read when the project opens" if reset_grpc_descriptors
+      # What the import turns off or resets, naming only what is there: the TUI shows the whole
+      # disclosure on one card, and a row of zeros pushed it past an 80x24 window.
+      def import_safety : String?
+        parts = [] of String
+        counted("disable", parts, {
+          {disabled_pipe_rules, "pipe Rewriter rule"},
+          {disabled_exec_probe_rules, "exec Probe rule"},
+          {disabled_body_file_stubs, "file-backed short-circuit stub"},
+        })
+        counted("reset", parts, {
+          {reset_network_settings, "project network setting"},
+          {reset_host_overrides, "host override"},
+          {reset_global_overrides, "global rule override"},
+        })
+        counted("turn off automatic refresh on", parts, { {disabled_auto_refresh_slots, "session slot"} })
+        reset_probe_mode.try { |mode| parts << "reset Probe mode from #{mode.label} to passive" }
+        parts << "clear the gRPC descriptor-set path, a local file read when the project opens" if reset_grpc_descriptors
         if reset_bypass_hosts > 0
-          sentence += "; and drop #{reset_bypass_hosts} Sandbox bypass #{reset_bypass_hosts == 1 ? "host" : "hosts"}, " \
-                      "which would relay traffic unrecorded and unsandboxed"
+          parts << "drop #{reset_bypass_hosts} Sandbox bypass #{reset_bypass_hosts == 1 ? "host" : "hosts"}, " \
+                   "which would relay traffic unrecorded and unsandboxed"
         end
-        sentence
+        "Import will #{parts.join("; ")}." unless parts.empty?
+      end
+
+      # "<verb> 1 a, 2 bs", without the zero counts and not at all when every count is zero.
+      private def counted(verb : String, parts : Array(String), counts) : Nil
+        named = counts.to_a.select { |(n, _)| n > 0 }.map { |(n, noun)| "#{n} #{noun}#{'s' unless n == 1}" }
+        parts << "#{verb} #{named.join(", ")}" unless named.empty?
       end
 
       # Stored Fuzzer `file` sets and Miner wordlists name a path on the AUTHOR's machine that
@@ -168,6 +183,20 @@ module Gori
         more = local_file_paths.size - shown.size
         "#{local_file_paths.size} Fuzzer or Miner wordlist #{local_file_paths.size == 1 ? "path reads" : "paths read"} " \
         "a local file into the requests that tab sends when run: #{shown.join(", ")}#{more > 0 ? " and #{more} more" : ""}."
+      end
+
+      # What stays switched on in the copy and acts with no further step: the Rewriter and
+      # extract rules change and read live traffic from the first capture (and a replacement may
+      # spell the importer's own global `$ENV` names), and a project `default: false` wins over a
+      # global "redact by default".
+      def kept_active : String?
+        parts = [] of String
+        counted("Still on, so review first:", parts, {
+          {kept_rewriter_rules, "Rewriter rule"}, {kept_extract_rules, "extract rule"},
+        })
+        parts.map! { |text| "#{text}." }
+        parts << "Redaction by default is off in the copy." if redaction_off
+        parts.empty? ? nil : parts.join(' ')
       end
 
       # Stored `exec:` chain steps stay as the operator-visible bytes they are; they run a local
@@ -503,10 +532,12 @@ module Gori
 
       begin
         manifest = parse_manifest(extract_entries(source, database))
-        version, inventory = inspect_database(database, importing: true)
+        own = own_schema
+        version, inventory = inspect_database(database, own)
         validate_manifest_database!(manifest, version, inventory)
+        # The sanitizer comes last: it reads and writes by gori's names, through gori's indexes.
+        inventory = adopt_schema!(database, own, inventory.flows)
         sanitize_import_database(database)
-        refuse_missing_keys!(database)
         prepared = PreparedImport.new(workdir, database, manifest, inventory, info.size)
         success = true
         prepared
@@ -580,12 +611,13 @@ module Gori
     # The one operator-facing disclosure used before an archive is written or installed.
     def self.disclosure(inventory : Inventory) : String
       "Contains the complete project database: #{inventory.summary}. " \
-      "Import will #{inventory.import_safety}. #{inventory.exec_chains.try { |text| "#{text} " }}" \
+      "#{inventory.import_safety.try { |text| "#{text} " }}#{inventory.kept_active.try { |text| "#{text} " }}" \
+      "#{inventory.exec_chains.try { |text| "#{text} " }}" \
       "#{inventory.local_files.try { |text| "#{text} " }}" \
       "The archive is unredacted and may contain " \
       "captured request/response credentials, session and env values, and upstream proxy credentials. " \
-      "OAST sessions and provider tokens, plus Authorize identities, remain in the imported copy; " \
-      "an imported OAST session is not used for probe payloads until you resume it. " \
+      "Authorize identities, OAST provider tokens and OAST sessions remain in the copy; a session " \
+      "takes no probe payloads until resumed. " \
       "Keep the archive as carefully as the source project."
     end
 
@@ -757,7 +789,9 @@ module Gori
       raise Gori::Error.new("could not create a private temporary directory")
     end
 
-    private def self.inspect_database(path : String, *, importing : Bool = false) : {Int32, Inventory}
+    # *own* (`own_schema`) is given for an archive being imported, and holds it to that schema.
+    private def self.inspect_database(path : String, own : OwnSchema? = nil) : {Int32, Inventory}
+      importing = !own.nil?
       DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
         db.using_connection do |conn|
           conn.exec("PRAGMA query_only = ON")
@@ -776,6 +810,7 @@ module Gori
             raise Gori::Error.new("database schema v#{version} was written by a newer version of gori " \
                                   "(this build understands up to v#{Store::Schema::VERSION}) — upgrade gori")
           end
+          refuse_respelled_names!(conn, tables, own) if own
           validate_core_schema!(conn, version, tables)
           # An id counter already at the top of int64 is refused either way. Say that
           # before `PRAGMA quick_check`, which walks every page, including the contentless
@@ -837,12 +872,19 @@ module Gori
         Env.parse_vars_json(raw).count { |(_, value)| exec_text?(value) }
       end || 0
       reset_grpc_descriptors = !setting(conn, Protobuf::Schemas::SETTING_KEY).try(&.strip.presence).nil?
+      kept_rewriter_rules = count_enabled(conn, tables, "match_rules") - disabled_pipe_rules - disabled_body_file_stubs
+      redaction_off = json?(setting(conn, Store::REDACTION_KEY)).try(&.as_h?).try(&.["default"]?).try(&.as_bool?) == false
       Inventory.new(flows, slots, env_vars, upstream_credentials,
         disabled_pipe_rules, disabled_exec_probe_rules, disabled_body_file_stubs,
         reset_network_settings, reset_host_overrides, reset_global_overrides,
         disabled_auto_refresh_slots, reset_probe_mode,
         exec_repeaters, exec_fuzz_templates, exec_decoder_tabs, exec_env_vars,
-        local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn))
+        local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn),
+        kept_rewriter_rules, count_enabled(conn, tables, "extract_rules"), redaction_off)
+    end
+
+    private def self.count_enabled(conn : DB::Connection, tables : Array(String), table : String) : Int32
+      tables.includes?(table) ? count_rows(conn, "SELECT COUNT(*) FROM #{table} WHERE enabled != 0") : 0
     end
 
     # How many Sandbox bypass entries the archive carries (`sanitize_import_database` drops them).
@@ -985,6 +1027,46 @@ module Gori
       end
     end
 
+    # What gori's own schema looks like, read off a fresh database.
+    private record OwnSchema,
+      keys : Hash(String, {Array({String, String}), Array(Array(String?))}),
+      constraints : Hash(String, ConstraintShape),
+      indexes : Hash(String, String)
+
+    private def self.own_schema : OwnSchema
+      DB.open("sqlite3::memory:") do |db|
+        Store::Schema.migrate!(db)
+        OwnSchema.new(key_shapes(db), constraint_shapes(db), db.using_connection { |conn| indexes(conn) })
+      end
+    end
+
+    # SQLite resolves `Match_Rules` for `match_rules`, but every check and every step of the
+    # sanitizer here looks a table or a column up by its exact name, so one that differs only in
+    # case would be read by the store and passed over by the import. gori spells one way.
+    private def self.refuse_respelled_names!(conn : DB::Connection, tables : Array(String), own : OwnSchema) : Nil
+      own_tables = own.constraints.keys.to_h { |name| {ascii_down(name), name} }
+      tables.each do |table|
+        next unless want = own_tables[ascii_down(table)]?
+        raise respelled(table, want) unless table == want
+        own_columns = own.constraints[want][0].keys.to_h { |name| {ascii_down(name), name} }
+        table_columns(conn, table).each do |column|
+          want_column = own_columns[ascii_down(column)]?
+          raise respelled("#{table}.#{column}", "#{table}.#{want_column}") if want_column && column != want_column
+        end
+      end
+    end
+
+    # SQLite folds ASCII letters only.
+    private def self.ascii_down(name : String) : String
+      name.downcase(Unicode::CaseOptions::ASCII)
+    end
+
+    private def self.respelled(name : String, want : String) : Gori::Error
+      Gori::Error.new("project archive database spells #{want} as #{name.inspect}, which gori never writes; refusing to import it")
+    end
+
+    # Migrate the copy, hold it to gori's own schema, and answer what it then holds.
+    #
     # Every key the store writes through — the rowid `id`, and each `ON CONFLICT` target
     # (`settings.key`, `sitemap_tags (host, path)`, …) — must survive in the copy. A table
     # rebuilt with CREATE TABLE … AS SELECT keeps its columns and loses them, and every upsert
@@ -997,26 +1079,48 @@ module Gori
     # capture insert; the same on scope_rules or settings silently refuses an exclude or the
     # sandbox flag. Compared against the fresh schema rather than a list, so a constraint gori
     # itself adds later is not refused.
-    private def self.refuse_missing_keys!(path : String) : Nil
-      expected, expected_constraints = DB.open("sqlite3::memory:") do |db|
-        Store::Schema.migrate!(db)
-        {key_shapes(db), constraint_shapes(db)}
-      end
+    private def self.adopt_schema!(path : String, own : OwnSchema, flows : Int64) : Inventory
       DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
         Store::Schema.migrate!(db)
         actual = key_shapes(db)
-        expected.each do |table, shape|
+        own.keys.each do |table, shape|
           got = actual[table]?
           next if got.nil? || got == shape
           raise Gori::Error.new("project archive database table #{table} lacks the keys gori writes through; refusing to import it")
         end
         constraint_shapes(db).each do |table, (columns, clauses)|
-          if foreign = foreign_constraint(columns, clauses, expected_constraints[table]?)
+          if foreign = foreign_constraint(columns, clauses, own.constraints[table]?)
             raise Gori::Error.new("project archive database table #{table} carries a constraint gori's schema " \
                                   "does not (#{foreign}); refusing to import it")
           end
         end
+        db.using_connection do |conn|
+          adopt_indexes!(conn, own, actual.keys)
+          build_inventory(conn, actual.keys, flows)
+        end
       end
+    end
+
+    # The tables the disclosure and the sanitizer read, and the store acts on.
+    ACTING_TABLES = %w[settings scope_rules match_rules extract_rules probe_custom_rules host_overrides
+      oast_providers oast_sessions flow_rule_hits repeaters fuzz_sessions miner_sessions]
+
+    # Replace the copy's indexes with gori's own, and rebuild those of `ACTING_TABLES` from their
+    # rows. An index holds its own copy of the columns it covers, and `quick_check` does not
+    # compare the two. A crafted one can answer the store's ordered `match_rules` read with an
+    # enabled pipe rule while the sanitizer's UPDATE scans a table that has none. An index on an
+    # expression that raises also fails every write to its table.
+    private def self.adopt_indexes!(conn : DB::Connection, own : OwnSchema, tables : Array(String)) : Nil
+      present = indexes(conn)
+      present.each { |name, sql| conn.exec("DROP INDEX #{quote_ident(name)}") unless own.indexes[name]? == sql }
+      own.indexes.each { |name, sql| conn.exec(sql) unless present[name]? == sql }
+      (ACTING_TABLES & tables).each { |table| conn.exec("REINDEX #{quote_ident(table)}") }
+    end
+
+    # Every index with a statement of its own (a UNIQUE or PRIMARY KEY one has none), by name.
+    private def self.indexes(conn : DB::Connection) : Hash(String, String)
+      conn.query_all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+        as: {String, String}).to_h
     end
 
     # Per table, what can make a write gori issues fail or change: each column's {NOT NULL,
@@ -1297,7 +1401,8 @@ module Gori
     # gori binds only integers (or NULL) into an INTEGER column, and the store reads every one
     # of them with a typed read that raises `DB::ColumnTypeMismatchError` on anything else. So
     # a TEXT, REAL or BLOB cell there, or an out-of-range narrow one, is a crafted archive and
-    # is refused like the others above, not repaired. One scan per table.
+    # is refused like the others above, not repaired. One scan per table, of the rows themselves:
+    # the archive's own indexes may hold other values (`adopt_indexes!`).
     private def self.refuse_mistyped_cells!(conn : DB::Connection, tables : Array(String)) : Nil
       tables.each do |table|
         narrow = INT32_COLUMNS[table]? || [] of String
@@ -1317,7 +1422,7 @@ module Gori
                                  "AND (instr(upper(type), 'CHAR') > 0 OR instr(upper(type), 'TEXT') > 0)",
           table, as: String).reject(&.in?(blob_ok)).map { |column| "typeof(#{quote_ident(column)}) NOT IN ('text', 'null')" }
         next if checks.empty?
-        next unless conn.query_one?("SELECT 1 FROM #{quote_ident(table)} WHERE #{checks.join(" OR ")} LIMIT 1", as: Int64)
+        next unless conn.query_one?("SELECT 1 FROM #{quote_ident(table)} NOT INDEXED WHERE #{checks.join(" OR ")} LIMIT 1", as: Int64)
         raise Gori::Error.new("project archive database has a value gori never writes in #{table.inspect}; refusing to import it")
       end
     end

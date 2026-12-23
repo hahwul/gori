@@ -197,6 +197,24 @@ describe "project archive modes in ProjectPicker" do
     archive_render.should contain("card.shortcut_hints")
   end
 
+  # The card refuses to open unless the whole disclosure shows, so a sentence added to it can take
+  # the import away from a default terminal.
+  it "shows the whole disclosure of an ordinary project in an 80x24 window" do
+    inventory = Gori::ProjectArchive::Inventory.new(flows: 12_345_i64, session_slots: 2, env_vars: 3,
+      upstream_credentials: true, disabled_pipe_rules: 1, disabled_exec_probe_rules: 0, disabled_body_file_stubs: 0,
+      reset_network_settings: 2, reset_host_overrides: 1, reset_global_overrides: 0, disabled_auto_refresh_slots: 1,
+      reset_probe_mode: nil, exec_repeaters: 0, exec_fuzz_templates: 0, exec_decoder_tabs: 0, exec_env_vars: 0,
+      local_file_paths: ["/Users/tester/lists/raft-medium-words.txt"],
+      reset_grpc_descriptors: false, kept_rewriter_rules: 4, kept_extract_rules: 2, redaction_off: true)
+    disclosure = Gori::ProjectArchive.disclosure(inventory)
+    {"Import archive \"client-web-app\"?\n#{disclosure}",
+     "#{disclosure}\nReplace the existing file at /Users/tester/Documents/client-web-app.gori?"}.each do |text|
+      Gori::Tui::ConfirmDialog.new("PROJECT", text, confirm_label: "continue", cancel_label: "cancel", danger: false)
+        .message_fits?(Gori::Tui::Rect.new(0, 0, 80, 24)).should be_true
+    end
+    disclosure.should_not contain(" 0 ")
+  end
+
   it "requires review before writing or importing and releases staged state on cancel" do
     source = picker_archive_code("tui", "project_picker.cr")
     prepare_export = picker_archive_method(source, "prepare_archive_export")

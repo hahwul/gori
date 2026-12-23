@@ -712,7 +712,7 @@ describe Gori::ProjectArchive do
         disclosure.should contain("8 project network settings")
         disclosure.should contain("1 host override")
         disclosure.should contain("OAST sessions")
-        disclosure.should contain("not used for probe payloads until you resume it")
+        disclosure.should contain("takes no probe payloads until resumed")
         disclosure.should contain("provider tokens")
         disclosure.should contain("Authorize identities")
 
@@ -1326,6 +1326,125 @@ describe Gori::ProjectArchive do
         end
         error = expect_raises(Gori::Error) { Gori::ProjectArchive.prepare_import(archive_path) }
         error.message.not_nil!.should contain("table flows carries a constraint gori's schema does not (#{named})")
+      end
+    end
+  end
+
+  # SQLite resolves `Match_Rules` for `match_rules`; the sanitizer looks names up exactly, so a
+  # respelled table came in with its command rules still on.
+  {
+    "match_rules" => {"Match_Rules", ["ALTER TABLE match_rules RENAME TO m", "ALTER TABLE m RENAME TO Match_Rules"]},
+    "settings"    => {"SETTINGS", ["ALTER TABLE settings RENAME TO s", "ALTER TABLE s RENAME TO SETTINGS"]},
+    "body_file"   => {"match_rules.Body_File", ["ALTER TABLE match_rules RENAME COLUMN body_file TO b",
+                                              "ALTER TABLE match_rules RENAME COLUMN b TO Body_File"]},
+  }.each do |name, (spelled, statements)|
+    it "refuses an archive that spells #{name} in another letter case" do
+      with_archive_project do |_registry, project, store, root|
+        store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+          "GET", "id", Gori::Store::RuleOp::Pipe)
+        archive_path = export_archive(project, File.join(root, "case.gori"))
+        version = Gori::Store::Schema::VERSION - 1
+        tamper_archive_database(archive_path, root) do |conn|
+          statements.each { |sql| conn.exec(sql) }
+          conn.exec("PRAGMA user_version = #{version}")
+        end
+        entries = read_archive(archive_path)
+        manifest = JSON.parse(entries["manifest.json"]).as_h
+        manifest["schema_version"] = JSON::Any.new(version.to_i64)
+        entries["manifest.json"] = manifest.to_json
+        write_archive(archive_path, entries.to_a)
+
+        error = expect_raises(Gori::Error) { Gori::ProjectArchive.prepare_import(archive_path) }
+        error.message.not_nil!.should contain(%(as "#{spelled}", which gori never writes))
+      end
+    end
+  end
+
+  # `quick_check` does not compare an index with its table. The store's ordered read is answered
+  # from a covering index, so one that disagrees kept a pipe rule on that the sanitizer never saw.
+  it "reads an imported rule from its row, not from an index the archive brought" do
+    with_archive_project do |registry, project, store, root|
+      store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+        "GET", "id", Gori::Store::RuleOp::Pipe)
+      archive_path = export_archive(project, File.join(root, "index.gori"))
+      tamper_archive_database(archive_path, root) do |conn|
+        conn.exec("CREATE INDEX z ON match_rules (position, id, enabled, target, part, pattern, replacement, " \
+                  "op, name, match_kind, host, body_file, respond, respond_args)")
+        conn.exec("UPDATE match_rules SET name = 'n'")
+      end
+      entries = read_archive(archive_path)
+      # The row's `op` is followed by `match_kind`, the index's by `name`: patch the row alone.
+      entries["gori.db"].scan("pipeliteral").size.should eq(1)
+      entries["gori.db"].scan("pipen").size.should eq(1)
+      entries["gori.db"] = String.new(entries["gori.db"].to_slice.dup.tap do |bytes|
+        at = entries["gori.db"].byte_index("pipeliteral").not_nil!
+        "pipX".to_slice.copy_to(bytes + at)
+      end)
+      write_archive(archive_path, entries.to_a)
+
+      prepared = Gori::ProjectArchive.prepare_import(archive_path)
+      begin
+        imported = Gori::Store.open(prepared.import_into(registry, "Index copy").db_path)
+        begin
+          rule = imported.match_rules.first
+          rule.op.pipe?.should be_false
+          rule.inert?.should be_true
+        ensure
+          imported.close
+        end
+      ensure
+        prepared.close
+      end
+    end
+  end
+
+  it "drops an index gori's schema does not have, and keeps gori's own" do
+    with_archive_project do |registry, project, _store, root|
+      archive_path = export_archive(project, File.join(root, "expression.gori"))
+      tamper_archive_database(archive_path, root) do |conn|
+        # Raises "integer overflow" on every insert.
+        conn.exec("CREATE INDEX bad ON flows (CASE WHEN id > 0 THEN abs(-9223372036854775807 - 1) END)")
+        conn.exec("DROP INDEX idx_flows_status")
+        conn.exec("CREATE INDEX idx_flows_status ON flows (reason)")
+      end
+      prepared = Gori::ProjectArchive.prepare_import(archive_path)
+      begin
+        imported = prepared.import_into(registry, "Expression copy")
+        copied = Gori::Store.open(imported.db_path)
+        begin
+          copied.insert_flow(archive_request("/a")).should be > 0
+          copied.flush
+        ensure
+          copied.close
+        end
+        indexes = ->(path : String) do
+          DB.open("sqlite3:#{path}") do |db|
+            db.query_all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+              as: {String, String})
+          end
+        end
+        indexes.call(imported.db_path).should eq(indexes.call(project.db_path))
+      ensure
+        prepared.close
+      end
+    end
+  end
+
+  it "says which imported rules stay on, and that the copy turns redaction off" do
+    with_archive_project do |_registry, project, store, root|
+      store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+        "X-A", "1", Gori::Store::RuleOp::SetHeader)
+      store.insert_rule(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head,
+        "GET", "id", Gori::Store::RuleOp::Pipe)
+      store.insert_extract_rule("SID", "host:a.test", Gori::ExtractKind::Cookie, "sid")
+      store.set_setting(Gori::Store::REDACTION_KEY, %({"default":false}))
+      prepared = Gori::ProjectArchive.prepare_import(export_archive(project, File.join(root, "kept.gori")))
+      begin
+        disclosure = Gori::ProjectArchive.disclosure(prepared.inventory)
+        disclosure.should contain("Still on, so review first: 1 Rewriter rule, 1 extract rule.")
+        disclosure.should contain("Redaction by default is off in the copy")
+      ensure
+        prepared.close
       end
     end
   end
