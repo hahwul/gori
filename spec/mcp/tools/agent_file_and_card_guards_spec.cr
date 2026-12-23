@@ -82,6 +82,28 @@ describe "MCP agent guards" do
         r = guard_call(tools, "import_flows", {kind: "urls", path: secret})
         r.field.should eq("path")
         r.text.should_not contain("TOKEN-IN-SETTINGS")
+
+        # The container's working directory is gori's home, so a document beside gori's files is
+        # the operator's. A folder gori keeps there, or a name it uses, is not.
+        {"app.urls" => true, "words.txt" => true, "settings.json.bak" => false, "redaction.key" => false,
+         "gori.log" => false, "projects/x.txt" => false}.each do |name, allowed|
+          path = File.join(home, name)
+          Dir.mkdir_p(File.dirname(path))
+          File.write(path, "http://127.0.0.1:9/a\n")
+          guard_call(tools, "import_flows", {kind: "urls", path: path}).is_error.should eq(!allowed)
+          fuzz.call(path).text.includes?("inside gori's home").should eq(!allowed)
+        end
+
+        # Settings named by `--config` or GORI_CONFIG are gori's wherever they are.
+        team = File.join(home, "team.json")
+        File.write(team, "TOKEN-IN-TEAM\n")
+        previous = Gori::Settings.path_override
+        begin
+          Gori::Settings.path_override = team
+          fuzz.call(team).text.should contain("gori's settings file")
+        ensure
+          Gori::Settings.path_override = previous
+        end
       ensure
         prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
         File.delete?(link)

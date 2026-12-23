@@ -26,8 +26,8 @@ module Gori
         return "wordlist path contains a NUL byte, which no file path can hold" if spec.includes?('\0')
         path = WordlistCatalog.resolve_path(spec)
         if gori_private_file?(path)
-          return "wordlist is inside gori's home, which holds every project's database and gori's settings: " \
-                 "#{path}. Only its wordlists directory is readable here"
+          return "wordlist is gori's settings file or inside gori's home, which holds every project's database: " \
+                 "#{path}. Put a list in gori's wordlists directory, or outside its home"
         end
         info = File.info?(path) || return
         return if info.type.file? || info.type.directory?
@@ -41,11 +41,22 @@ module Gori
       private def gori_private_file?(path : String) : Bool
         return false unless File.exists?(path)
         real = Paths.canonical_file(File.realpath(path))
-        return false unless Paths.within?(real, Paths.canonical_file(Paths.home_dir))
+        return true if real == Paths.canonical_file(Settings.path)
+        home = Paths.canonical_file(Paths.home_dir)
+        return false unless Paths.within?(real, home)
+        return false if File.dirname(real) == home && operator_document?(File.basename(real))
         !{Paths.wordlists_dir, Paths.protos_dir}.any? { |dir| Paths.within?(real, Paths.canonical_file(dir)) }
       rescue File::Error
         false # the reader reports what it cannot open
       end
+
+      # In the container gori's home is also the working directory, so a HAR or a list is put beside
+      # gori's files. An extension gori gives none of its own there, `settings.json*` aside.
+      private def operator_document?(name : String) : Bool
+        File.extname(name).downcase.in?(OPERATOR_DOCUMENTS) && !name.downcase.starts_with?("settings.")
+      end
+
+      private OPERATOR_DOCUMENTS = %w[.har .json .xml .wsdl .yaml .yml .graphql .gql .curl .urls .txt .lst .csv]
 
       # The global wordlist catalog (#1353): named lists under `$GORI_HOME/wordlists`. They
       # are GLOBAL, not project data, so every tool here is `unbound` (a server with no
