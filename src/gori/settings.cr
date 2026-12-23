@@ -1,6 +1,7 @@
 require "json"
 require "./paths"
 require "./open_lock"
+require "./sidecar_file"
 # The global-rule re-spelling `load` runs when `env.syntax` is absent. Required HERE rather than
 # left to `src/gori.cr`: this file NAMES `EnvMigration::GlobalReport`, and the bench harnesses (and
 # other small entry points) require settings.cr directly without the umbrella.
@@ -735,7 +736,7 @@ module Gori
       kept = false
       unless raw.empty?
         begin
-          write_private("#{path}.corrupt", raw)
+          keep_corrupt(raw)
           kept = true
         rescue
           # A later save retries before replacing the unreadable document.
@@ -764,7 +765,7 @@ module Gori
 
     private def self.keep_unmergeable(disk : String) : Nil
       return if disk.empty?
-      write_private("#{path}.corrupt", disk)
+      keep_corrupt(disk)
       # `Log`, not `warning_io`: this runs mid-session, where stderr is under the TUI's screen.
       ::Log.warn { "settings: #{path} is not a settings object — kept at #{path}.corrupt" }
     rescue ex
@@ -823,11 +824,14 @@ module Gori
       Paths.ensure_dir(File.dirname(path), tighten: false)
       # The settings file itself gets renamed. Its stable sidecar covers the entire
       # read/merge/replace and is shared by symlink aliases of the same --config target.
-      File.open("#{Paths.real_file(path)}.write.lock", "a", perm: 0o600) do |lock|
+      lock = SidecarFile.open("#{Paths.real_file(path)}.write.lock", "a", File::Permissions.new(0o600))
+      begin
         return false unless OpenLock.acquire_exclusive(lock)
         # Another gori may have created the file while we were waiting for the lock.
         return true if only_if_missing && File.file?(path)
         save_locked(factory_reset)
+      ensure
+        lock.close
       end
     rescue
       false
@@ -927,6 +931,13 @@ module Gori
     # the first save.
     private def self.write_private(dest : String, doc : String) : Nil
       DurableFile.write(dest, doc, perm: File::Permissions.new(0o600), inherit: false)
+    end
+
+    # The copy of an unreadable settings file. It holds that file's bytes verbatim, so in a
+    # `--config` directory somebody else filled, a link under this name must not choose where they
+    # land: `follow: false` replaces the link.
+    private def self.keep_corrupt(raw : String) : Nil
+      DurableFile.write("#{path}.corrupt", raw, perm: File::Permissions.new(0o600), inherit: false, follow: false)
     end
 
     # 3-way merge (base = what we loaded, mine = `current` serialization, theirs = the

@@ -1163,6 +1163,21 @@ describe Gori::Settings do
       Gori::Settings.wrap_lines = previous unless previous.nil?
     end
 
+    it "refuses a save through a planted lock link, creating nothing where it points" do
+      posix_only!("File.symlink needs Developer Mode")
+      with_recovery_path do |path|
+        original = %({"display":{"wrap_lines":true}})
+        File.write(path, original)
+        Gori::Settings.load
+        File.symlink("#{path}.elsewhere", "#{path}.write.lock")
+        Gori::Settings.save.should be_false
+        File.exists?("#{path}.elsewhere").should be_false
+        File.read(path).should eq(original)
+        File.delete("#{path}.write.lock")
+        Gori::Settings.save.should be_true
+      end
+    end
+
     it "shares a settings lock with a writer addressing the same config through a symlink" do
       posix_only!("File.symlink needs Developer Mode")
       previous = Gori::Settings.wrap_lines?
@@ -1415,6 +1430,27 @@ describe Gori::Settings do
       prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
       FileUtils.rm_rf(dir)
       Gori::Settings.theme = prev_theme
+    end
+  end
+
+  # A `--config` in a folder somebody else packed: the copy holds that file's bytes, so a link
+  # under its name chose both where they landed and what they said.
+  {true, false}.each do |broken_at_start|
+    it "keeps the .corrupt copy beside the file, not through a planted link (broken at startup: #{broken_at_start})" do
+      posix_only!("File.symlink needs Developer Mode")
+      with_recovery_path do |path|
+        victim = "#{path}.victim"
+        File.write(victim, "keep me")
+        File.symlink(victim, "#{path}.corrupt")
+        broken = %({"theme":"recover-me",)
+        File.write(path, broken_at_start ? broken : %({"env":{"syntax":"bare"}}))
+        Gori::Settings.load
+        File.write(path, broken) unless broken_at_start
+        Gori::Settings.save.should be_true
+        File.read(victim).should eq("keep me")
+        File.symlink?("#{path}.corrupt").should be_false
+        File.read("#{path}.corrupt").should eq(broken)
+      end
     end
   end
 
