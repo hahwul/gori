@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "file_utils"
 require "http/server"
 
 # #1585: a Preferences group in `ask` stays served, and each call in it comes back
@@ -55,6 +56,52 @@ describe "MCP approvals (ask)" do
       q.approval.should be_true
       q.question.should eq("Allow create_note?")
       q.choices.should eq([Gori::MCP::Tools::APPROVAL_ONCE, Gori::MCP::Tools::APPROVAL_ALWAYS, Gori::MCP::Tools::APPROVAL_DENY])
+    end
+  end
+
+  # A store opened without a path (as here) cannot have a TUI marker looked up for it.
+  it "says whether a gori TUI is open to show the card" do
+    with_store do |store|
+      r = call(ask_tools(store, "write"), "create_note", %({"text":"held"}))
+      r.details.not_nil!["tui"]["unknown"].as_bool.should be_true
+      r.text.should contain("cannot tell whether a gori TUI is open")
+    end
+    dir = File.tempname("gori-approval-reach")
+    Dir.mkdir_p(dir)
+    db = File.join(dir, "p.db")
+    store = Gori::Store.open(db)
+    tools = Gori::MCP::Tools.new(store, allow_actions: true, verify_upstream: false,
+      asked_permissions: Set{"write"}, db_path: db)
+    begin
+      r = call(tools, "create_note", %({"text":"held"}))
+      r.details.not_nil!["tui"]["windows"].as_i.should eq(0)
+      r.text.should contain("No gori TUI is open on this project")
+      window = Gori::AgentPresence.announce(db, client: "gori tui", client_version: "1",
+        read_only: false, selection_source: nil, kind: Gori::AgentPresence::KIND_TUI).not_nil!
+      begin
+        # The same card, asked for again: the reach is read each time.
+        r = call(tools, "create_note", %({"text":"held"}))
+        r.details.not_nil!["tui"]["windows"].as_i.should eq(1)
+        r.text.should_not contain("gori TUI is open")
+      ensure
+        window.close
+      end
+    ensure
+      tools.release_presence
+      store.close
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "marks the operator's answer as an approval's, and reads it so in operator_messages" do
+    with_store do |store|
+      tools = ask_tools(store, "write")
+      id = approval_id(call(tools, "create_note", %({"text":"held"})))
+      answer(store, id, Gori::MCP::Tools::APPROVAL_ONCE)
+      store.agent_question_answers([id])[id].approval.should be_true
+      row = JSON.parse(call(tools, "operator_messages", "{}").text)["messages"].as_a.find!(&.["in_reply_to"]?)
+      row["text"].as_s.should eq(Gori::MCP::Tools::APPROVAL_ONCE)
+      row["note"].as_s.should contain("Retry that same call now")
     end
   end
 

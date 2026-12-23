@@ -343,6 +343,7 @@ describe "MCP fuzz tools" do
       page["results"][0]["matched"].as_bool.should be_false
       page["run"]["surface"].as_s.should eq("mcp")
       page["run"]["source_ref"].as_s.should eq(job_id)
+      page["run"]["match_rules"].as_bool.should be_true
 
       redacted = call_json(reader, "get_fuzz_run", {
         run_id: run_id, result_index: 0, include_content: true,
@@ -543,6 +544,7 @@ describe "MCP fuzz tools" do
       }.to_json)
       wait_fuzz_done(tools, start["job_id"].as_s)
       run_id = start["run_id"].as_i64
+      store.get_fuzz_run(run_id).not_nil!.match_rules.should be_false # nothing judged it
 
       deleted = call_json(tools, "delete_fuzz_run", {run_id: run_id}.to_json)
       deleted["deleted_results"].as_i.should eq(1)

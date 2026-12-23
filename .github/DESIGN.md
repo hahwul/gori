@@ -7519,6 +7519,23 @@ The engines are unchanged, and so are `gori run repeater race|timing` and their 
 tools. `%%%` is recognized only to split an old session (`Repeater::LegacyGroup`):
 a request line must follow it, so a body that holds the line stays one request.
 
+### 2026-12-23 — A mixed group is refused only when a capture's bytes would change
+
+Refines the 2026-10-21 rule (#1666, #1670) that a race or timing group mixing untouched
+seeds with drafts is refused. It also stopped the most common race there is: a captured
+request beside a copy with one id changed. A group goes out one way, as evidence or as
+drafts, and for most captures the two ways give the same octets. So the refusal now
+compares them. An untouched seed that carries no token and is already in wire form joins
+a draft group; one whose bytes would change (`$BIND`, `$GEN`, a bare LF) is still refused,
+by session id. A group of seeds alone stays evidence, and `verbatim` changes nothing.
+
+### 2026-12-23 — A saved run says whether it had a match rule
+
+With no match or filter rule every response passes, so `matched` equals `sent`. The live
+Fuzzer already says `no match rule` there, but a reopened run called every row a hit.
+`fuzz_runs.match_rules` (V60) records it. Older rows stay NULL and keep reading as hits:
+a rule every response met leaves the same counters, so nothing can be filled in.
+
 ### 2026-12-23 — Steps reports what changed, and says nothing about whether it is a flaw
 
 Some flaws need the whole flow: pay left out, a coupon sent three times, another

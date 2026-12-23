@@ -84,16 +84,29 @@ module Gori::Repeater
       "\"these bytes are a capture\" and sends #{Env.spell("NAME", Env::Namespace::Bind)} literally there"
     end
 
-    # Why a race/timing group whose members' `evidence?` answers are `captured` cannot ride one
-    # plan, or nil. The group is one Sender, so an untouched seed beside a draft would have its
-    # captured tokens expanded as the draft's (#1670); the TUI race refuses the same group. A
-    # verbatim group expands no member, so it has nothing to mix.
-    # `what` names the group the caller sends ("a race", "a timing run").
-    def self.mixed_group_refusal(captured : Array(Bool), verbatim : Bool, what : String = "a race") : String?
-      return nil if verbatim || captured.all? || captured.none?
-      "the sessions mix captured requests (untouched flow seeds) and drafts — #{what} needs one " \
-      "provenance (all captured or all drafts), so the seeds' own tokens are not expanded as a " \
-      "draft's. Send them separately, or edit the seeds into drafts"
+    # One member of a race/timing group: its session, its stored bytes, and whether it is still
+    # an untouched flow seed (`evidence?`).
+    record GroupMember, id : Int64, request : Bytes, captured : Bool
+
+    # Why a race/timing group cannot ride one plan, or nil. The group is one Sender, so an
+    # untouched seed beside a draft goes out the draft's way: its captured tokens would be
+    # expanded, its head's bare LFs rewritten (#1670). That matters only for a seed those passes
+    # would CHANGE (`same_as_draft?`). An original raced against its edited copy is the usual
+    # pair, and there the seed goes out as captured either way. A verbatim group changes no
+    # member. `what` names the group the caller sends ("a race", "a timing run").
+    def self.mixed_group_refusal(members : Array(GroupMember), verbatim : Bool, what : String = "a race") : String?
+      return nil if verbatim || members.all?(&.captured) || members.none?(&.captured)
+      return nil unless held = members.find { |m| m.captured && !same_as_draft?(m.request) }
+      "repeater ##{held.id} is an untouched capture whose bytes would change beside an edited session: " \
+      "#{what} sends every member one way, so the capture's own tokens would be expanded or its " \
+      "bare-LF line ends rewritten. Send them separately, or send the group verbatim"
+    end
+
+    # Whether these bytes go out unchanged through the passes a DRAFT gets: no token any
+    # namespace could own, and no bare LF in the head for the env pass to promote. Decided on
+    # the bytes alone, never by expanding them: a binding's value can change before the send.
+    def self.same_as_draft?(request : Bytes) : Bool
+      !Env.may_contain_tokens?(request) && Env.normalize_wire(String.new(request)) == request
     end
 
     # `RepeaterView#adopt_capture_markers`' test, asked of the store instead of the tab: did

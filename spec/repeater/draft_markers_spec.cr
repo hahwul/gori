@@ -243,8 +243,8 @@ describe "replaying an untouched flow seed beyond repeater send (#1670)" do
     end
   end
 
-  # One plan rides one Sender, so a seed beside a draft would be expanded as the draft is: the
-  # group is refused, as the TUI race refuses a group whose provenance differs. Nothing dials.
+  # One plan rides one Sender, so a seed beside a draft would be expanded as the draft is: a seed
+  # holding a token of its own refuses the group, as the TUI race does. Nothing dials.
   it "MCP race_requests refuses a group mixing an untouched seed and a draft" do
     with_store_env do |store|
       with_env_syntax(Gori::Env::Syntax::Namespaced) do
@@ -256,8 +256,45 @@ describe "replaying an untouched flow seed beyond repeater send (#1670)" do
         r = tools_for(store).call("race_requests", JSON.parse(%({"repeater_ids":[#{seed},#{draft}],"allow_unscoped":true})))
         r.is_error.should be_true
         r.error_code.should eq("INVALID_ARGUMENT")
-        r.text.should contain("mix captured requests")
+        r.text.should contain("repeater ##{seed} is an untouched capture whose bytes would change")
       end
+    end
+  end
+
+  # The usual pair: a capture raced against its own edited copy. With no token in it the seed
+  # goes out as captured whichever rule the group is sent by.
+  it "MCP race_requests sends an untouched seed with no token beside an edited copy" do
+    with_store_env do |store|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        sink = Channel(String).new(4)
+        port = start_recording_origin_many(sink)
+        head = "GET /a?$filter=x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: port, method: "GET",
+          target: "/a?$filter=x", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
+          source: Gori::FlowSource::Kind::Import))
+        seed = store.insert_repeater("http://127.0.0.1:#{port}", head.to_slice, false, true, fid, 0)
+        copy = store.insert_repeater("http://127.0.0.1:#{port}", head.sub("/a", "/b").to_slice, false, true, fid, 1)
+        r = tools_for(store).call("race_requests", JSON.parse(%({"repeater_ids":[#{seed},#{copy}],"allow_unscoped":true})))
+        r.is_error.should be_false, r.text
+        heads = [sink.receive, sink.receive].sort!
+        heads[0].should start_with("GET /a?$filter=x HTTP/1.1\r\n")
+        heads[1].should start_with("GET /b?$filter=x HTTP/1.1\r\n")
+      end
+    end
+  end
+
+  it "counts a token of any namespace, an escaped one and a bare-LF head as a changed seed" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      plain = "GET /a?$filter=x&p=$5 HTTP/1.1\r\nHost: h\r\n\r\nline\nline"
+      Gori::Repeater::DraftMarkers.same_as_draft?(plain.to_slice).should be_true
+      {"$ENV.A", "$BIND.A", "$GEN.UUID", "$$ENV.A"}.each do |token|
+        Gori::Repeater::DraftMarkers.same_as_draft?("#{plain}#{token}".to_slice).should be_false, token
+      end
+      Gori::Repeater::DraftMarkers.same_as_draft?("GET / HTTP/1.1\nHost: h\r\n\r\n".to_slice).should be_false
+    end
+    with_env_syntax(Gori::Env::Syntax::Bare) do
+      Gori::Repeater::DraftMarkers.same_as_draft?("GET /?$filter=x HTTP/1.1\r\n\r\n".to_slice).should be_false
     end
   end
 

@@ -568,7 +568,7 @@ module Gori
               "#{origin.scheme}://#{origin.host}:#{origin.port}", saved_mode, total,
               http2: http2, http3: http3, sni: sni, tls_preset: plan.tls_preset,
               websocket: plan.websocket?, surface: "cli", keep: keep.label,
-              extractors: Fuzz::Extractor.to_json(extractors),
+              extractors: Fuzz::Extractor.to_json(extractors), match_rules: plan.engine.selective?,
               source_ref: flow_id.try { |id| "flow:#{id}" } ||
                           repeater_id.try { |id| "repeater:#{id}" }))
           end
@@ -1019,7 +1019,7 @@ module Gori
         fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
         # A run with nothing judging its responses ends with its rarest shapes (#1351's
         # aggregator, fed every result), so what stands out is on screen without `fuzz save`.
-        shapes = format == :text && race.nil? && !engine.matcher_constrained? && !engine.auto_calibrate? ? Fuzz::Clusters.new : nil
+        shapes = format == :text && race.nil? && !engine.selective? ? Fuzz::Clusters.new : nil
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
@@ -1113,7 +1113,7 @@ module Gori
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
               fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc,
-                judged: engine.matcher_constrained? || engine.auto_calibrate?)
+                judged: engine.selective?)
               shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
             when Fuzz::ErrorEvent
               # The engine follows setup errors with Done. Defer the terminal write to that

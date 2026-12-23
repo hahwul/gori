@@ -396,6 +396,7 @@ module Gori
         djob = lookup_job(h, @discover_jobs, "discover", "results")
         return djob if djob.is_a?(Result)
         pg = page_args(h, DISCOVER_RESULTS_LIMIT)
+        wait_for_job(djob, h)
         page = djob.results[pg.offset, pg.limit]? || [] of Discover::Finding
         parts = fit_rows(page) { |rj, f, i| Serialize.discover_finding(rj, f, djob.flow_ids[pg.offset + i]?) }
         cut = parts.size < page.size
@@ -485,6 +486,7 @@ module Gori
           "Paged endpoints of a discover job (url, method, status, length, content_type, source, depth, confidence). " \
           "has_more is about THIS page; incomplete_reason says whether the RUN covered everything it queued." do |s|
           s.field "job_id", strprop("id from discover_start"), required: true
+          s.field "wait_ms", job_wait_prop
           s.field "offset", intprop("start row (default 0)")
           s.field "limit", limitprop("max rows", DISCOVER_RESULTS_LIMIT)
         end

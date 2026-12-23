@@ -44,7 +44,7 @@ module Gori
         # Beside the rows, as the index `fuzz show RUN_ID RESULT_INDEX` takes (issue #1270).
         stop = run.stop_idx.try { |idx| "  stop:##{idx}" } || ""
         "##{run.id}  [#{run.status}] [#{run.proto_label}]  #{run.mode}  " \
-        "#{run.matched}/#{run.sent} hit  #{rows}#{stop}#{session}  " \
+        "#{run.hit_label}  #{rows}#{stop}#{session}  " \
         "→ #{CLI::Output.term_safe(run.target)}"
       end
 
@@ -260,8 +260,9 @@ module Gori
         # A page can hold thousands of rows; the header names the one the run ended on
         # (issue #1270), as the RESULT_INDEX that shows it.
         stop = run.stop_idx.try { |idx| " · stopped on result #{idx}" } || ""
+        found = run.match_rules == false ? "no match rule" : "#{run.matched} hit"
         "fuzz run ##{run.id} · #{run.status} · #{run.proto_label} · #{run.mode} · " \
-        "#{run.sent} sent · #{run.matched} hit · #{run.errors} errors#{keep}#{stop}"
+        "#{run.sent} sent · #{found} · #{run.errors} errors#{keep}#{stop}"
       end
 
       private def self.show_saved_fuzz_result_detail(run : Store::FuzzRunRecord,
@@ -328,6 +329,7 @@ module Gori
           j.field "total", run.total
           j.field "sent", run.sent
           j.field "matched", run.matched
+          j.field "match_rules", run.match_rules
           j.field "errors", run.errors
           j.field "status", run.status.scrub
           j.field "http2", run.http2? && !run.http3?

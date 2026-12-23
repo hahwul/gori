@@ -118,11 +118,12 @@ module Gori::Tui
       # The result a `condition_met` run tripped on (issue #1270), the row a load lands beside.
       stop = FuzzerView.stop_chip(row.stop_idx)
       label = "##{row.id}  #{row.status.upcase}#{stop} · #{proto} · #{row.mode}#{keep}"
-      stats = "#{row.matched}/#{row.sent} hit"
+      # No rule judged it: the short half of `hit_label`, since the label shares the row.
+      stats = row.match_rules == false ? "#{row.sent} sent" : row.hit_label
       sx = box.right - 2 - stats.size
       screen.text(box.x + 3, y, label, active ? Theme.text_bright : Theme.text, bg,
         width: {sx - box.x - 4, 1}.max)
-      screen.text(sx, y, stats, row.matched > 0 ? Theme.green : Theme.muted, bg)
+      screen.text(sx, y, stats, row.matched > 0 && row.match_rules != false ? Theme.green : Theme.muted, bg)
     end
   end
 end

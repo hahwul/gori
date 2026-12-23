@@ -290,12 +290,27 @@ describe "RepeaterController ⌃Home/⌃End on the response (#1425)" do
 end
 
 describe "RepeaterController marked sub-tabs as one group" do
+  # A capture with no token of its own goes out the same under a draft's rules.
+  it "groups a captured tab that holds no token with a draft" do
+    with_repeater_controller do |_, host|
+      req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice
+      host.session.store.insert_repeater("http://127.0.0.1:1/", req, false, true, 1_i64, 0) # captured
+      host.session.store.insert_repeater("http://127.0.0.1:1/", req, false, true, nil, 1)   # draft
+      ctl = RepeaterController.new(host)
+      ctl.toggle_subtab_mark(0)
+      ctl.toggle_subtab_mark(1)
+
+      ctl.repeater_send
+      host.send_cards.last.rows.each(&.blocker.should(be_nil))
+    end
+  end
+
   # The plan takes ONE tab's provenance (`evidence:` + literal set), so a captured tab marked
   # beside a hand-written draft was sent under the other's rules — its capture `$BIND`-expanded,
   # or the draft's tokens sent literally. A mixed group is refused instead.
-  it "refuses a group that mixes a captured tab with a draft" do
+  it "refuses a group that mixes a captured tab holding a token with a draft" do
     with_repeater_controller do |_, host|
-      req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice
+      req = "GET /?a=$BIND.X HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice
       host.session.store.insert_repeater("http://127.0.0.1:1/", req, false, true, 1_i64, 0) # captured
       host.session.store.insert_repeater("http://127.0.0.1:1/", req, false, true, nil, 1)   # draft
       ctl = RepeaterController.new(host)                                                    # the constructor loads the rows just inserted

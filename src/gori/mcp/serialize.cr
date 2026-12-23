@@ -760,6 +760,9 @@ module Gori
           j.field "total", run.total
           j.field "sent", run.sent
           j.field "matched", run.matched
+          # false: no match or filter rule, so every response counts as matched (V60). null: a
+          # run saved before this was recorded.
+          j.field "match_rules", run.match_rules
           j.field "errors", run.errors
           j.field "status", text(run.status)
           j.field "stored_results", stored_results

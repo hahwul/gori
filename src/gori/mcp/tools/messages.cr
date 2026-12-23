@@ -287,6 +287,8 @@ module Gori
                     if qid = m.in_reply_to
                       j.field "in_reply_to", qid
                       j.field "outcome", m.outcome
+                      # A held call's answer (#1585) reads "Allow once"; the note says what to do.
+                      j.field "note", Serialize.text(OperatorNote.answer(m)) if m.approval
                     end
                     j.field "created_at", m.created_at
                     j.field "created_at_iso", Gori.iso_micros(m.created_at)

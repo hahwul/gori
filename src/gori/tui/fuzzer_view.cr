@@ -1180,7 +1180,7 @@ module Gori::Tui
     private def run_labels(config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
       mode = config.race_count.try { |n| "race ×#{n.clamp(2, Fuzz::Engine::MAX_RACE_SIZE)}" } || config.mode.label
       RunLabels.new(mode, config.tls_preset, config.max_requests, config.keep,
-        matcher.constrained? || matcher.auto_calibrate?, matcher.extractors,
+        matcher.selective?, matcher.extractors,
         target_origin, @http2, sni_override, @http3)
     end
 
@@ -1274,8 +1274,8 @@ module Gori::Tui
     # Did this run carry a match/filter rule or calibration? Without one every response
     # passes, so `9 hit` beside `9 sent` reads as nine findings and means none. Fixed at
     # `begin_run`, as the rest of the run's frozen settings are: editing a rule afterwards
-    # does not re-judge rows already drawn. A restored run keeps `hit` (its rules are not
-    # stored with it).
+    # does not re-judge rows already drawn. A restored run carries its own answer (V60); one
+    # saved before that was recorded keeps `hit`.
     getter? run_selective : Bool = true
 
     # The tally beside `N sent`: the hits, or the reason there are none to count.
@@ -1391,7 +1391,7 @@ module Gori::Tui
         created_at: @run_started_at, http2: @run_http2, http3: @run_http3, sni: @run_sni,
         tls_preset: @run_tls_preset, websocket: @run_websocket, surface: "tui",
         source_ref: "tui:#{session_id}:#{@run_started_at}", keep: @run_keep.label,
-        extractors: Fuzz::Extractor.to_json(@run_extractors))
+        extractors: Fuzz::Extractor.to_json(@run_extractors), match_rules: @run_selective)
     end
 
     def saved_run_counters : {Int64, Int64, Int64, String}
@@ -1445,7 +1445,7 @@ module Gori::Tui
     end
 
     private def apply_saved_run(run : Store::FuzzRunRecord) : Nil
-      @run_selective = true
+      @run_selective = run.match_rules != false
       @run_result_count = run.sent
       @run_matched_count = run.matched
       @run_error_count = run.errors

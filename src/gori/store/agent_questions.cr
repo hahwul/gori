@@ -196,7 +196,7 @@ module Gori
         else                                       "(expired without an answer)"
         end
       payload = AgentMessage.payload_json(question.target, from_tab, [] of Int64,
-        in_reply_to: question.id, outcome: outcome, question: question.question)
+        in_reply_to: question.id, outcome: outcome, question: question.question, approval: question.approval)
       insert_event_unless(source, AgentMessage::KIND, "info", text, payload: payload, actor: actor) do |c|
         closed_question_ids(c, question.id - 1, question.id).includes?(question.id)
       end
