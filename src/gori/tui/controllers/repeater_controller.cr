@@ -1843,7 +1843,7 @@ module Gori::Tui
       # the stale row back over the operator's edit. Leave it dirty so a later save retries.
       unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-               tls_preset: v.tls_preset, http3: v.http3?)
+               tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
         @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
         return
       end
@@ -1957,8 +1957,8 @@ module Gori::Tui
         ws_msgs = persisted_ws_messages(row.id, row_request_text)
         v.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
           sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
-          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?,
-          http3: row.http3?)
+          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: row.captured?,
+          reseeds: !row.flow_id.nil?, http3: row.http3?)
         seed_repeater_original(v, row.flow_id) # baseline may need re-seed if it was empty
       end
 
@@ -1999,13 +1999,13 @@ module Gori::Tui
       view = new_view
       request_text = String.new(r.request)
       ws_msgs = persisted_ws_messages(r.id, request_text)
-      # `r.flow_id` is the only provenance that survives a restart — `@flow` is not
-      # persisted — and nothing but a flow seed ever sets it. Same carrier the Fuzzer and
-      # Miner tabs restore from. See `RepeaterView#evidence?`.
+      # `r.captured?` is the only provenance that survives a restart: `@flow` is not
+      # persisted. Same carrier the Fuzzer and Miner tabs restore from. See
+      # `RepeaterView#evidence?`.
       view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
         r.response_head, r.response_body, r.response_error, r.response_duration_us,
         sni: r.sni || "", ws_messages: ws_msgs, ws_keep_key: r.ws_keep_key?,
-        ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: !r.flow_id.nil?,
+        ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: r.captured?,
         http3: r.http3?)
       view.name = r.name                       # custom sub-tab label survives reopen
       view.tags = Repeater::Tags.parse(r.tags) # flat tags survive reopen (V31)
@@ -2129,8 +2129,7 @@ module Gori::Tui
     # `name` is an optional sub-tab chip label (e.g. the Miner param that was injected).
     #
     # `captured` is the text whose `§` and `$NAME`s the operator did not write
-    # (`RepeaterView#load_captured`). `flow_id` is the flow they came from: a row carries its
-    # provenance in that column, so the tab is evidence after a restart too. Given alone it says
+    # (`RepeaterView#load_captured`). `flow_id` is the flow they came from. Given alone it says
     # every byte of the request is that capture's, re-sent (an Authorize identity's).
     def repeater_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
                               name : String? = nil, tls_preset : String? = nil, http3 : Bool = false,
@@ -2314,8 +2313,10 @@ module Gori::Tui
       # into the MIDDLE of the strip — which a batch duplicate (#683) made visible three tabs
       # at a time. MCP and the CLI already ask the store (#904); this was the last caller
       # passing the count.
+      frames = view.ws_content? ? view.ws_out_messages_raw.map(&.payload) : [] of Bytes
       id = @host.session.store.insert_repeater(view.target, view.request_text.to_slice, view.http2?,
-        view.auto_content_length?, flow_id, @host.session.store.next_repeater_position, view.sni_override,
+        view.auto_content_length?, flow_id || Store.captured_ref(view.captured_seed, view.request_text, frames),
+        @host.session.store.next_repeater_position, view.sni_override,
         ws_keep_key: view.ws_keep_key?, ws_http_only: view.ws_http_only?,
         # …and the fingerprint (#844). `duplicate_from` deliberately copies it ("a send knob,
         # so the clone sends the handshake its source would"), and leaving it out of the INSERT
@@ -3838,7 +3839,7 @@ module Gori::Tui
         # tab clean lets reconcile repaint the stale row over the edit.
         unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                  v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset, http3: v.http3?)
+                 tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
           @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
           return false
         end
@@ -3867,7 +3868,7 @@ module Gori::Tui
         # states: a discarded rollback marks the tab clean and reconcile repaints the old row.
         unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                  v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset, http3: v.http3?)
+                 tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
           @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
           return false
         end

@@ -537,7 +537,7 @@ module Gori::Tui
       # NOT NULL constraint on the empty `request` blob, and honours "tokens never persist".
       return nil if view.config.mode.manual?
       id = @host.session.store.insert_sequencer_session(view.target_origin, view.request_bytes, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
+        view.sni_override, view.config_json, flow_id || view.captured_ref, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 

@@ -18,7 +18,7 @@ module Gori::Repeater
   # bodies on the wire, under two different Content-Lengths, with neither surface saying so
   # (#1068). There are TWO such sessions, and the TUI already draws the line for both:
   #
-  #   * NO source flow (`flow_id` NULL) — authored with `^N`, or created by `gori run repeater
+  #   * NOT a capture (`RepeaterRecord#captured?`) — authored with `^N`, or created by `gori run repeater
   #     create` / MCP `create_repeater`. `markers_live?` is `!@evidence || @markers_declared`,
   #     so these are live unconditionally.
   #   * A flow-seeded session the operator MARKED BY HAND. `RepeaterView#adopt_capture_markers`
@@ -55,7 +55,7 @@ module Gori::Repeater
       return false unless Fuzz::Template.marker_bytes_in?(request)
       return false if Fuzz::Template.marked_spans(String.new(request)).empty?
       fid = rec.flow_id
-      return true unless fid
+      return !rec.captured? unless fid
       operator_marked?(store, fid)
     end
 
@@ -66,8 +66,10 @@ module Gori::Repeater
     # tab. Asked of the STORED row: a send's own `--path`/`-H` leaves it evidence and expands only
     # what the operator added, as a flow replay does. An edited row is the operator's draft again,
     # and so is one whose seed is gone: nothing is left to tell the capture's tokens from typed ones.
+    # Unless the row says it still is one (`Store::CAPTURED`).
     def self.evidence?(store : Store, rec : Store::RepeaterRecord) : Bool
-      return false unless (fid = rec.flow_id) && (detail = store.get_flow(fid))
+      return rec.captured? unless fid = rec.flow_id
+      return false unless detail = store.get_flow(fid)
       FlowRequest.build(detail).bytes == rec.request ||
         FlowRequest.build(detail, rewrite_absolute_form: false).bytes == rec.request
     rescue FlowRequest::PseudoHeaderHead

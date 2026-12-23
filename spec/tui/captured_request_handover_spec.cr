@@ -81,6 +81,81 @@ describe "captured bytes handed to a Repeater tab" do
     end
   end
 
+  it "stays a capture after a restart with no flow behind it, and so does its duplicate" do
+    TuiContract.with_session("captured-handover-restart") do |session|
+      ctl = RepeaterController.new(FakeHost.new(session))
+      ctl.repeater_from_request("http://h.test", EXEC_BODY, false, nil, captured: EXEC_BODY)
+      ctl.repeater_duplicate
+      # A frozen tab's copy, which cannot say which of its text was captured.
+      ctl.repeater_from_request("http://h.test", EXEC_BODY, false, nil, captured: "")
+      rows = session.store.repeaters
+      rows.map { |r| {r.flow_id, r.captured?} }.should eq([{nil, true}] * 3)
+      session.store.insert_fuzz_session("http://h.test", EXEC_BODY, false, nil, "{}", Gori::Store.captured_ref(EXEC_BODY, EXEC_BODY), 0)
+
+      again = RepeaterController.new(FakeHost.new(session))
+      v = again.current_view.not_nil!
+      v.evidence?.should be_true
+      v.markers_active?.should be_false
+      sent(v).should eq(EXEC_BODY)
+      fuzz = FuzzerView.new
+      fuzz.restore(session.store.fuzz_sessions.first)
+      fuzz.evidence?.should be_true
+    end
+  end
+
+  # Deleting the flow is what a target could wait for: the tab came back as the operator's own
+  # draft, and `^R` then ran the marker and filled the name.
+  it "stays a capture after its flow is deleted and the project reopened" do
+    namespaced do
+      TuiContract.with_session("captured-handover-deleted") do |session|
+        text = "GET /p?a=$ENV.SECRET HTTP/1.1\r\nHost: h.test\r\nX-M: §x¦exec:echo owned§\r\n\r\n"
+        plain = "GET /p?a=1 HTTP/1.1\r\nHost: h.test\r\n\r\n"
+        ids = [text, plain].map do |head|
+          session.store.insert_flow(Gori::Store::CapturedRequest.new(
+            created_at: 1_i64, scheme: "http", host: "h.test", port: 80, method: "GET", target: "/p",
+            http_version: "HTTP/1.1", head: head.to_slice, source: Gori::FlowSource::Kind::Proxy))
+        end
+        session.store.insert_repeater("http://h.test", text.to_slice, false, true, ids[0], 0)
+        # An ordinary capture the operator added a name to keeps filling it in.
+        typed = plain.sub("a=1", "a=$ENV.TOKEN")
+        session.store.insert_repeater("http://h.test", typed.to_slice, false, true, ids[1], 1)
+        session.store.clear_flows
+
+        ctl = RepeaterController.new(FakeHost.new(session))
+        sent(ctl.view_at(0).not_nil!).should eq(text)
+        sent(ctl.view_at(1).not_nil!).should eq(plain.sub("a=1", "a=t0k"))
+      end
+    end
+  end
+
+  # A row says one thing for all of its text, and the operator's own `$ENV.TOKEN` went out as
+  # written once the tab was reopened, with nothing on the screen to say so.
+  it "fills a name typed over such a capture when the tab is reopened" do
+    namespaced do
+      TuiContract.with_session("captured-handover-typed") do |session|
+        head = "POST /p?a=1 HTTP/1.1\r\nHost: h.test\r\nContent-Length: 8\r\n\r\n"
+        id = session.store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "http", host: "h.test", port: 80, method: "POST", target: "/p",
+          http_version: "HTTP/1.1", head: head.to_slice, body: "§ 1 BGB".to_slice, source: Gori::FlowSource::Kind::Proxy))
+        ctl = RepeaterController.new(FakeHost.new(session))
+        ctl.repeater_flow(id)
+        type = ->(v : RepeaterView) { v.replace_request(v.request_text.sub("a=1", "a=$ENV.TOKEN")) }
+        type.call(ctl.current_view.not_nil!)
+        ctl.save_current_repeater
+        ctl.repeater_duplicate # a row of its own, with no flow behind it
+        session.store.delete_flow(id)
+        # Typed after the flow went, over a tab that was marked.
+        ctl.repeater_from_request("http://h.test", "#{head}§ 1 BGB", false, nil, captured: "#{head}§ 1 BGB")
+        session.store.repeaters.map(&.captured?).should eq([false, false, true])
+        type.call(ctl.current_view.not_nil!)
+        ctl.save_current_repeater
+
+        again = RepeaterController.new(FakeHost.new(session))
+        3.times { |i| sent(again.view_at(i).not_nil!).should contain("a=t0k") }
+      end
+    end
+  end
+
   it "stays a capture when another process edits the row" do
     TuiContract.with_session("captured-handover-peer") do |session|
       ctl = RepeaterController.new(FakeHost.new(session))
@@ -166,6 +241,21 @@ describe "a captured Repeater tab handed to another tool" do
       draft.load_request("http://h.test", typed, false, "")
       draft.evidence?.should be_false
       draft.captured_seed.should be_nil
+    end
+  end
+
+  it "refuses a name typed without a value, as in a tab of the operator's own" do
+    namespaced do
+      with_store do |store|
+        refusal = ->(text : String) do
+          fuzz = FuzzerView.new
+          fuzz.load_request("http://h.test", text.sub("/a", "/§a§"), false, "", captured: held)
+          fuzz.build_engine(false, Gori::Scope.load(store))[1].to_s
+        end
+        Gori::Settings.env_vars = [{"TOKEN", "t0k"}] # SECRET is only a name the capture holds
+        refusal.call(typed).should_not contain("$ENV")
+        refusal.call(typed.sub("TOKEN", "NOPE")).should contain("$ENV.NOPE")
+      end
     end
   end
 

@@ -1170,7 +1170,7 @@ module Gori
         written = store.update_repeater(id: id, target: f.target || existing.target, request: request,
           http2: http2, auto_cl: f.auto_cl.nil? ? existing.auto_content_length? : f.auto_cl == true,
           sni: sni, ws_keep_key: existing.ws_keep_key?,
-          ws_http_only: existing.ws_http_only?, tls_preset: existing.tls_preset, http3: http3)
+          ws_http_only: existing.ws_http_only?, tls_preset: existing.tls_preset, http3: http3, edited: true)
         busy_abort(cmd, project_write_failure("session ##{id} was NOT updated (it is unchanged)", project)) unless written
         unless apply_repeater_metadata(store, id, f.name, f.tags)
           busy_abort(cmd, project_write_failure("session ##{id}'s request was updated, but its name/tag metadata was NOT fully saved", project))
@@ -1991,12 +1991,12 @@ module Gori
           # `--record-history` records an HTTP request+response flow; a WebSocket send is a
           # framed transcript, a different shape History does not take from a repeater send yet.
           STDERR.puts "gori run repeater send: --record-history is HTTP-only — session ##{id} is a WebSocket exchange, not recorded" if record_history
-          # `rec.flow_id` IS the provenance test, the same one the engine tabs and the h1
+          # `rec.captured?` IS the provenance test, the same one the engine tabs and the h1
           # flow-replay path make: only a `--flow` / MCP `flow_id` seed sets it, and only a
           # seed puts CAPTURED frames in `ws_messages`. A session built from `--request-raw`
           # or MCP `ws_out_messages` leaves it nil and its rows stay the operator's draft.
           cmd_repeater_send_ws(id, plan, project, idle_ms, ws_messages, outbound, format,
-            verbatim, ws_keep_key || rec.ws_keep_key?, !rec.flow_id.nil?,
+            verbatim, ws_keep_key || rec.ws_keep_key?, rec.captured?,
             Evidence.request_digest(rec.request), persist: per_send_edits.empty?)
           report_per_send_edit_unsaved(id, rec.request, per_send_edits, "gori run repeater send")
           return

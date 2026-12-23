@@ -736,7 +736,8 @@ module Gori
                  sni: sni,
                  ws_keep_key: ws_keep_key,
                  ws_http_only: ws_http_only,
-                 tls_preset: tls_preset
+                 tls_preset: tls_preset,
+                 edited: true
                )
           return with_event(busy("repeater NOT updated (store busy or unwritable); it is unchanged"), repeater_feed(id, target))
         end

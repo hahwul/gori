@@ -924,6 +924,7 @@ module Gori
     # empty.
     def clear_flows : Bool
       exec_task_ok(->(c : DB::Connection) {
+        keep_captured_refs(c, nil)
         # Captured WS only — WebSocket-Repeater output is keyed by repeater_id.
         c.exec("DELETE FROM ws_messages WHERE repeater_id IS NULL")
         # contentless FTS: per-row DELETE is a tombstone; wipe the whole index in one go
@@ -961,6 +962,7 @@ module Gori
     private def delete_flow_set(conn : DB::Connection, ids : Array(Int64)) : Nil
       marks = Array.new(ids.size, "?").join(", ")
       args = ids.map(&.as(DB::Any))
+      keep_captured_refs(conn, ids)
       conn.exec("DELETE FROM ws_messages WHERE flow_id IN (#{marks}) AND repeater_id IS NULL", args: args)
       conn.exec("DELETE FROM flows_fts WHERE rowid IN (#{marks})", args: args)
       conn.exec("DELETE FROM entity_links WHERE ref_kind = 'flow' AND ref_id IN (#{marks})", args: args)
@@ -1071,7 +1073,7 @@ module Gori
     #
     # `ws_messages.flow_id` is NOT NULL, so a repeater-owned WS row (`repeater_id` set, which
     # `delete_flow_set` deliberately spares) keeps its id. Its session is covered instead:
-    # `repeaters.flow_id` is nulled here, which is where a surface reads the provenance from.
+    # `repeaters.flow_id` is cleared, which is where a surface reads the provenance from.
     # `probe_oast_probes` belongs here even though nothing READS its `flow_id` for display: it
     # COPIES it into a new finding. An outstanding out-of-band probe deliberately outlives the
     # scan that planted it (that is the whole point of the table), so a `history clear` leaves the
@@ -1097,7 +1099,7 @@ module Gori
                   "WHERE source_kind = 'flow' AND source_id IN (#{marks}) AND source_id > 0", args: args)
       else
         FLOW_REF_TABLES.each do |table|
-          conn.exec("UPDATE #{table} SET flow_id = NULL WHERE flow_id IS NOT NULL")
+          conn.exec("UPDATE #{table} SET flow_id = NULL WHERE flow_id <> #{CAPTURED}")
         end
         conn.exec("UPDATE probe_issues SET sample_flow_id = NULL WHERE sample_flow_id IS NOT NULL")
         conn.exec("UPDATE probe_issues SET proof_flow_id = NULL WHERE proof_flow_id IS NOT NULL")
@@ -1106,7 +1108,8 @@ module Gori
       end
     end
 
-    # The tables whose `flow_id` column `detach_flow_refs` nulls.
+    # The tables whose `flow_id` column `detach_flow_refs` nulls. `keep_captured_refs` has already
+    # marked the sessions that stay a capture.
     private FLOW_REF_TABLES = {"issues", "repeaters", "fuzz_sessions", "miner_sessions", "sequencer_sessions",
                                "issue_retest_run_steps", "events", "intercept_held", "probe_oast_probes",
                                "probe_planted_tokens", "steps_cells"}

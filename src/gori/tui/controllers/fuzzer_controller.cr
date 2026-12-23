@@ -2004,7 +2004,8 @@ module Gori::Tui
 
     private def persist_new(view : FuzzerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_fuzz_session(view.target, view.template_text, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
+        view.sni_override, view.config_json, flow_id || view.captured_ref,
+        @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -2144,7 +2145,7 @@ module Gori::Tui
       v = tab.view
       cfg = v.config_json
       unless @host.session.store.update_fuzz_session(id, v.target, v.template_text, v.http2?, v.sni_override, cfg, v.name,
-               http3: v.http3?)
+               http3: v.http3?, typed_over: v.typed_over_capture?)
         @host.status("session NOT saved (project busy, or closed in another gori) — the tab stays dirty")
         return false
       end

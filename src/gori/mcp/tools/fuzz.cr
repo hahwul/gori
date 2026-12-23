@@ -1231,7 +1231,7 @@ module Gori
           if flow_id
             true
           elsif repeater_id
-            !!store.get_repeater(repeater_id).try { |r| !r.flow_id.nil? }
+            !!store.get_repeater(repeater_id).try(&.captured?)
           else
             false
           end

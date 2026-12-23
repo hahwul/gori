@@ -538,10 +538,8 @@ module Gori::Tui
       @target_field = :url
       @editor.set_text(rec.template)
       # Provenance has to survive a restart, or a reopened capture silently becomes a
-      # draft again. `flow_id` is what `insert_fuzz_session` already stored for the ⇧I
-      # path and nothing else sets it — the same one-line test the CLI's `fuzz_source`
-      # makes on `--flow`.
-      @evidence = !rec.flow_id.nil?
+      # draft again.
+      @evidence = rec.captured?
       @typed_binds = false
       seed_env_baseline
       @name = rec.name
@@ -572,7 +570,7 @@ module Gori::Tui
       # See restore. A captured seed with no flow stays one, and keeps the names it came with:
       # the row holds what the operator typed since beside them.
       seed = @evidence_env_seed if @evidence && rec.flow_id.nil?
-      @evidence ||= !rec.flow_id.nil?
+      @evidence ||= rec.captured?
       seed_env_baseline(seed || @editor.wire_text)
       @name = rec.name
       apply_config_json(rec.config)
@@ -596,6 +594,16 @@ module Gori::Tui
     # See `RepeaterView#captured_seed`.
     def captured_seed : String?
       @evidence ? @evidence_env_seed : nil
+    end
+
+    # See `SeededSession#captured_ref`.
+    def captured_ref : Int64?
+      Store.captured_ref(captured_seed, template_text, markers: false)
+    end
+
+    # See `RepeaterView#typed_over_capture?`.
+    def typed_over_capture? : Bool
+      captured_seed.try { |seed| Store.typed_over?(template_text, seed, markers: false) } || false
     end
 
     protected getter? typed_binds : Bool

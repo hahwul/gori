@@ -14,6 +14,12 @@ module Gori::Tui
     # See `Miner::PlanOptions#evidence?` / `Sequencer::PlanOptions#evidence?`.
     getter? evidence : Bool
 
+    # The `flow_id` its row takes when no flow is behind it (a duplicate's).
+    def captured_ref : Int64?
+      text = String.new(@request)
+      Store.captured_ref(@evidence ? text : nil, text)
+    end
+
     # "METHOD path" from the request's first line, or "request" when it has neither. Unclipped:
     # a seed's summary is the whole of it, and a view's `summary` clips it to a chip.
     def self.request_summary(bytes : Bytes) : String
@@ -53,9 +59,7 @@ module Gori::Tui
       @http2 = rec.http2? && !rec.http3?
       @http3 = rec.http3?
       @sni = rec.sni || ""
-      # Provenance survives a restart: `flow_id` is what `insert_*_session` already stored
-      # for a flow-seeded session and nothing else sets it.
-      @evidence = !rec.flow_id.nil?
+      @evidence = rec.captured? # provenance survives a restart
       @name = rec.name
       apply_config_json(rec.config)
       @last_synced_config = rec.config

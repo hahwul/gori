@@ -429,8 +429,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     alive = @session.store.evidence_source_alive?(meta)
     return {text, alive ? meta.source_id : nil} if meta.source_kind.flow?
     return {"", nil} unless alive
-    flow_id = @session.store.get_repeater(meta.source_id).try(&.flow_id)
-    {flow_id ? "" : nil, flow_id}
+    return {nil, nil} unless (tab = @session.store.get_repeater(meta.source_id)) && tab.captured?
+    # With no flow left the tab is still marked only while it holds nothing else (`Store.typed_over?`).
+    {tab.flow_id ? "" : text, tab.flow_id}
   end
 
   # One frozen copy into a new Repeater tab, nothing sent — the Evidence tab's `r` and the

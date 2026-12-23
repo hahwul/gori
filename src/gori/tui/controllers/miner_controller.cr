@@ -561,7 +561,7 @@ module Gori::Tui
 
     private def persist_new(view : MinerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_miner_session(view.target_origin, view.request_bytes, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
+        view.sni_override, view.config_json, flow_id || view.captured_ref, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 

@@ -70,6 +70,11 @@ class Gori::Tui::RepeaterView
     @evidence ? @evidence_env_seed : nil
   end
 
+  # Whether a captured tab holds something the operator typed (`Store.typed_over?`).
+  def typed_over_capture? : Bool
+    captured_seed.try { |seed| Store.typed_over?(request_text, seed) } || false
+  end
+
   # The buffer the external editor (^E) round-trips: the ACTIVE request sub-pane — the
   # envelope, or the decoded payload when it's the split's active pane (so you can edit
   # a big SAML XML / GraphQL query in $EDITOR). Non-decode tabs = the envelope, as before.
@@ -304,7 +309,7 @@ class Gori::Tui::RepeaterView
               http3 : Bool = false) : Nil
     @flow = nil
     # `@flow` is deliberately cleared on a restore (the FlowDetail is not persisted), so
-    # provenance has to arrive from the caller: the store row's `flow_id`, which is the
+    # provenance has to arrive from the caller: the store row's `captured?`, which is the
     # same carrier `FuzzerView`/`MinerView` restore from. Without it a reopened capture
     # silently reverted to a draft on the next gori start.
     @evidence = evidence
@@ -391,10 +396,12 @@ class Gori::Tui::RepeaterView
                          ws_http_only : Bool = false,
                          tls_preset : String? = nil,
                          evidence : Bool = false,
-                         http3 : Bool = false) : Nil
+                         http3 : Bool = false,
+                         *, reseeds : Bool = evidence) : Nil
     # A captured tab whose row names no flow (`load_captured`) keeps what it was opened with: the
-    # row's text holds what the operator typed since, beside the captured names.
-    seed = @evidence_env_seed if @evidence && !evidence
+    # row's text holds what the operator typed since, beside the captured names. With a flow the
+    # caller reads them back from it (`reseeds`).
+    seed = @evidence_env_seed if @evidence && !reseeds
     @evidence = evidence || !seed.nil?
     # A peer's row carries the same two facts a restore does, so the same answer: see restore.
     @markers_declared = false unless seed

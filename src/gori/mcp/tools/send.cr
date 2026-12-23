@@ -1418,13 +1418,13 @@ module Gori
           rows, notice_dropped = CLI::Run.ws_seed_rows(store.ws_messages_for_repeater(repeater_id))
           source = rows.map { |m| Store::WsOutMessage.new(m.opcode, m.payload, m.shape) }
         end
-        # PROVENANCE, keyed on the session's `flow_id` exactly as `gori run repeater send`
+        # PROVENANCE, keyed on the session's `captured?` exactly as `gori run repeater send`
         # keys it: stored rows of a flow-seeded session are the CLIENT's captured frames, so
         # a `$where` / `$ref` / `$filter` in one is a byte the origin saw. Expanding them
         # made a MongoDB-injection capture unreplayable from here at all — the refusal fired
         # with no `verbatim` to escape it, and setting the env vars it recommends sent
         # `{"WHEREVAL":…}`. A `messages` argument is the agent's draft and is unaffected.
-        seeded = field == "repeater_id" && !repeater.flow_id.nil?
+        seeded = field == "repeater_id" && repeater.captured?
         verbatim = bool_arg(h, "verbatim", false)
         # No `.scrub`: `Env.expand` scans BYTES and copies every span that is not a matched
         # token through unchanged, so an invalid-UTF-8 TEXT payload — the §8.1/§5.6 validation
