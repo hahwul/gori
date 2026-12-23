@@ -1900,7 +1900,7 @@ module Gori
         # an HTTP/3 flow rides HTTP/3 where this build and the route can carry it, HTTP/2 where not.
         seed_http2, seed_http3 = built.http3 ? Repeater::H3Engine.replay_transport("HTTP/3", scheme, host, port) : {built.http2, false}
         sender = Repeater::Sender.new(outbound, scheme: scheme, host: host, port: port,
-          verify: !insecure, http2: seed_http2, http3: seed_http3, sni: built.sni, overrides: overrides,
+          verify: !insecure, http2: seed_http2, http3: seed_http3, sni: detail.sni, overrides: overrides,
           evidence: true)
         result = sender.send(built.bytes)
         if err = result.error

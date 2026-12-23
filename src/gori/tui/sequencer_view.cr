@@ -101,8 +101,8 @@ module Gori::Tui
 
     def target_origin : String
       return "manual" if @config.mode.manual?
-      scheme, host, port = Repeater::FlowRequest.parse_target(@target)
-      "#{scheme}://#{host}:#{port}"
+      scheme, _, port = Repeater::FlowRequest.parse_target(@target)
+      "#{scheme}://#{Repeater::FlowRequest.spelled_host(@target)}:#{port}"
     end
 
     # The host an Issue filed from this session belongs to. nil for a manual paste, which has

@@ -1,11 +1,24 @@
 require "../spec_helper"
 
 # A `Store::FlowDetail` the way a proxy capture stores one.
-private def flow_detail(head : String, body : Bytes? = nil, version : String = "HTTP/1.1") : Gori::Store::FlowDetail
+private def flow_detail(head : String, body : Bytes? = nil, version : String = "HTTP/1.1", *,
+                        host : String = "h", sni : String? = nil) : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(
-    id: 1_i64, created_at: 0_i64, scheme: "http", method: "GET", host: "h", port: 80,
+    id: 1_i64, created_at: 0_i64, scheme: "http", method: "GET", host: host, port: 80,
     target: "/", status: 200, size: 0_i64, state: Gori::Store::FlowState::Complete)
-  Gori::Store::FlowDetail.new(row, version, head.to_slice, body, nil, nil)
+  Gori::Store::FlowDetail.new(row, version, head.to_slice, body, nil, nil, sni: sni)
+end
+
+private def with_secret(syntax : Gori::Env::Syntax, prefix : String = Gori::Env::DEFAULT_PREFIX, &)
+  vars, was = Gori::Settings.env_vars, Gori::Settings.env_prefix
+  Gori::Settings.env_vars = [{"SECRET", "s3cr3t"}, {"HOST", "real.test"}]
+  Gori::Settings.env_prefix = prefix
+  Gori::Env.bump_highlight_rev
+  with_env_syntax(syntax) { yield }
+ensure
+  Gori::Settings.env_vars = vars if vars
+  Gori::Settings.env_prefix = was if was
+  Gori::Env.bump_highlight_rev
 end
 
 describe Gori::Repeater::FlowRequest do
@@ -38,6 +51,58 @@ describe Gori::Repeater::FlowRequest do
       t = Gori::Repeater::FlowRequest.build_target("https", "2001:db8::1", 8443)
       t.should eq("https://[2001:db8::1]:8443")
       Gori::Repeater::FlowRequest.parse_target(t).should eq({"https", "2001:db8::1", 8443})
+    end
+  end
+
+  # A page chooses the host of the request it makes, and every replay reads its target as text
+  # the operator's `$ENV` resolves in.
+  describe "a captured host or SNI that reads as a token" do
+    fr = Gori::Repeater::FlowRequest
+    head = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    it "dials the captured host, and leaves the operator's own token alone" do
+      [{Gori::Env::Syntax::Namespaced, "$", "$ENV."}, {Gori::Env::Syntax::Bare, "$", "$"},
+       {Gori::Env::Syntax::Namespaced, "{{", "{{ENV."}, {Gori::Env::Syntax::Namespaced, "%", "%ENV."},
+       {Gori::Env::Syntax::Bare, "~~", "~~"}].each do |syntax, prefix, sigil|
+        with_secret(syntax, prefix) do
+          host = "#{sigil}SECRET.evil.test"
+          target = fr.build(flow_detail(head, host: host)).target
+          fr.dial_target(target).should eq({"http", host, 80})
+          fr.dial_target("http://#{sigil}HOST:81").should eq({"http", "real.test", 81})
+        end
+      end
+    end
+
+    it "keeps an ordinary host as it is, a lone sigil under the namespaced grammar included" do
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        fr.build_target("http", "a$b.test", 80).should eq("http://a$b.test")
+        fr.build_target("http", "$env.b.test", 80).should eq("http://$env.b.test")
+      end
+    end
+
+    it "reads a target's host as it is spelled" do
+      fr.spelled_host("https://$ENV.HOST:8443/x").should eq("$ENV.HOST")
+      fr.spelled_host("%24ENV.SECRET.evil.test").should eq("%24ENV.SECRET.evil.test")
+      fr.spelled_host(" http://u:p@[::1]:80/ ").should eq("[::1]")
+    end
+
+    it "presents the captured SNI" do
+      with_secret(Gori::Env::Syntax::Namespaced) do
+        detail = flow_detail(head, sni: "$ENV.SECRET.evil.test")
+        fr.captured_sni(detail).should eq("$ENV.SECRET.evil.test")
+        [fr.seed_sni(detail), fr.build(detail).sni].each do |sni|
+          fr.dial_sni(sni).should eq("$ENV.SECRET.evil.test")
+        end
+        fr.dial_sni("$ENV.HOST").should eq("real.test")
+        # No dial value resolves a binding or a generator, so these are refused as typed ones are.
+        expect_raises(Gori::Repeater::FlowRequest::DialTargetError) { fr.dial_sni(fr.seed_sni(flow_detail(head, sni: "$BIND.A.test"))) }
+        # The host it only repeats needs no override, and `build` keeps an ordinary SNI either way.
+        fr.build(flow_detail(head, host: "$ENV.SECRET", sni: "$ENV.SECRET")).sni.should be_nil
+        fr.build(flow_detail(head, host: "a.test", sni: "a.test")).sni.should eq("a.test")
+      end
+      with_secret(Gori::Env::Syntax::Bare) do
+        fr.dial_sni(fr.seed_sni(flow_detail(head, sni: "$SECRET.evil.test"))).to_s.should_not contain("s3cr3t")
+      end
     end
   end
 

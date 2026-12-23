@@ -35,10 +35,15 @@ module Gori::Tui
       paths.each do |path|
         next unless sub = start_dir(path)
         next if choices.any? { |(label, _)| label == sub }
-        choices << {sub, "#{origin}#{sub}"}
+        choices << {sub, seed_url(origin, sub)}
       end
-      choices << {"/", "#{origin}/"}
+      choices << {"/", seed_url(origin, "/")}
       new(choices, origin.partition("://")[2]) # the authority, port included when not default
+    end
+
+    # `Plan.build` expands a seed, which here is a captured URL and not the operator's text.
+    private def self.seed_url(origin : String, path : String) : String
+      Env.literal_url("#{origin}#{path}")
     end
 
     # The directory a path's subtree starts at, nil for the root. `/notes` reads as a

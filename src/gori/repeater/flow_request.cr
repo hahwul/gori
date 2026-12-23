@@ -1,6 +1,7 @@
 require "uri"
 require "../env"
 require "../store"
+require "../url"
 require "../proxy/codec/content_decode"
 
 module Gori
@@ -51,7 +52,7 @@ module Gori
           target: build_target(row.scheme, row.host, row.port),
           bytes: bytes,
           http2: detail.http_version == "HTTP/2",
-          sni: detail.sni,
+          sni: literal_sni(detail),
           rewrote_request_line: rewrote,
           # A flow captured over HTTP/3 replays over HTTP/3: the transport is part of what
           # was observed, and an origin may answer h2 and h3 differently.
@@ -322,8 +323,22 @@ module Gori
 
       # "scheme://host[:port]", omitting the port when it's the scheme default —
       # matches RepeaterView#build_target so the parsed {scheme,host,port} round-trips.
+      #
+      # `host` is a RESOLVED one, a capture's or a plan's, and the target it lands in expands the
+      # operator's tokens: token text in it is spelled so it stays data (`Env.literal_url`). To
+      # rebuild a target the operator typed, take its host from `spelled_host`.
       def self.build_target(scheme : String, host : String, port : Int32) : String
-        "#{scheme}://#{authority(scheme, host, port)}"
+        "#{scheme}://#{authority(scheme, Env.literal_url(host), port)}"
+      end
+
+      # The host of a target string as the string SPELLS it, brackets included. `parse_target`
+      # percent-decodes, so a target rebuilt from its host turns the `%24ENV.X` of a captured host
+      # back into a token, and one rebuilt through `build_target` freezes the operator's own.
+      def self.spelled_host(target : String) : String
+        raw = target.strip
+        raw = "http://#{raw}" unless raw.includes?("://")
+        return "" unless span = Url.authority_span(raw)
+        raw.byte_slice(span.host_start, span.host_end - span.host_start)
       end
 
       # A dial tuple's refusal, neutral so each tool's `Plan.build` maps it onto its own
@@ -379,13 +394,34 @@ module Gori
         Env.expand(raw).presence
       end
 
-      # The captured SNI as a SAVED session's override: nil when it only repeats the host the
-      # target dials anyway, so a seed carries the one case that matters (SNI != Host: vhost
-      # routing, fronting) without pinning an SNI the operator would then have to clear before
-      # retargeting the tab.
-      def self.seed_sni(detail : Store::FlowDetail) : String?
+      # The captured SNI when it is not just the host the target dials anyway: the one case that
+      # matters (SNI != Host: vhost routing, fronting). As captured, for a sender built on it
+      # directly; a field the operator's tokens resolve in takes `seed_sni`.
+      def self.captured_sni(detail : Store::FlowDetail) : String?
         sni = detail.sni.presence
         sni unless sni.nil? || sni.compare(detail.row.host, case_insensitive: true) == 0
+      end
+
+      # `captured_sni` as a SAVED session's override: nil when it repeats the host, so a seed does
+      # not pin an SNI the operator would then have to clear before retargeting the tab.
+      def self.seed_sni(detail : Store::FlowDetail) : String?
+        captured_sni(detail).try { |sni| escape_sni(sni) }
+      end
+
+      # The SNI a replay of the flow presents. One with token text goes the way `seed_sni` does.
+      private def self.literal_sni(detail : Store::FlowDetail) : String?
+        sni = detail.sni
+        sni && Env.may_contain_tokens?(sni) ? seed_sni(detail) : sni
+      end
+
+      # A captured or already resolved SNI, written for a field the operator's tokens resolve in.
+      #
+      # Only the names a dial value expands are escaped: a `$BIND` or `$GEN` in it is refused.
+      # Under the bare grammar no dial pass takes the escape back out, so such an SNI presents
+      # both sigils, and never a value.
+      def self.escape_sni(sni : String) : String
+        names = Env.token_refs(sni).select(&.ns.env?).map { |ref| Env.literal_key(ref.name, ref.ns) }
+        Env.escape_names(sni, names.to_set)
       end
 
       # {scheme, host, port} parsed back out of a target string (the inverse of

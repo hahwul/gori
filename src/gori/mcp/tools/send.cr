@@ -1049,7 +1049,7 @@ module Gori
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
           request, http2, auto_cl, flow_id, result, h2_fields,
-          sni: sni.presence || send_sni(h), tls_preset: tls_preset, http3: http3)
+          sni: sni.presence.try { |s| Repeater::FlowRequest.escape_sni(s) } || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id
 

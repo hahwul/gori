@@ -178,6 +178,10 @@ describe "Runner — `o`/`r` on a JavaScript-only row" do
     body.should_not contain("Cookie")
     body.should_not contain("Authorization")
   end
+
+  it "opens the page's URL as data, not as a target the operator typed" do
+    sitemap_runner_method("sitemap_repeater_js").should contain("repeater_from_request(Env.literal_url(url), ")
+  end
 end
 
 describe "SitemapController.js_scan_toast" do

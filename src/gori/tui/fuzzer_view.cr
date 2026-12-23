@@ -2375,7 +2375,8 @@ module Gori::Tui
       scheme, host, port = Repeater::FlowRequest.parse_target(Env.expand(@target))
       # Bracketed, or `parse_target` cannot read an IPv6 address back.
       host = "[#{host}]" if host.includes?(':')
-      "#{scheme}://#{host}:#{port}"
+      # Resolved here, and a Repeater tab opened on a result expands it as a TARGET.
+      "#{scheme}://#{Env.literal_url(host)}:#{port}"
     end
 
     # Transport context frozen with the result set. The session editor may have changed since

@@ -2216,6 +2216,17 @@ module Gori
       end
     end
 
+    # `url` — or a host bound for one — with every sigil percent-encoded when it holds token
+    # text, for a URL a capture or a page supplied that lands where the operator's tokens resolve
+    # (a TARGET, a Discover seed). `URI#host` decodes it, so the host dialled is the captured one.
+    # Not `escape_names`: a dial value keeps both sigils of a BARE `$$`.
+    def self.literal_url(url : String, prefix : String = Settings.env_prefix,
+                         syntax : Syntax = Settings.env_syntax) : String
+      return url unless may_contain_tokens?(url, prefix: prefix, syntax: syntax)
+      encoded = String.build { |io| prefix.each_byte { |b| io << '%' << b.to_s(16, upcase: true).rjust(2, '0') } }
+      url.gsub(prefix, encoded)
+    end
+
     # `bytes[from...to]`, the part before `boundary` into `head` and the rest into `body`.
     private def self.copy_split(bytes : Bytes, from : Int32, to : Int32, boundary : Int32,
                                 head : IO, body : IO) : Nil

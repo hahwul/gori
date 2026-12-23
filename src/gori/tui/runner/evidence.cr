@@ -440,7 +440,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def duplicate_evidence_into_repeater(ev : Store::IssueEvidence) : Nil
     text = String.new(join_message(ev.request_head, ev.request_body))
     captured, flow_id = evidence_provenance(ev.meta, text)
-    repeater_controller.repeater_from_request(ev.meta.url, text,
+    # A flow's URL is the capture's, so nothing in it expands. A session's is its own TARGET.
+    target = ev.meta.source_kind.flow? ? Env.literal_url(ev.meta.url) : ev.meta.url
+    repeater_controller.repeater_from_request(target, text,
       ev.meta.protocol == "HTTP/2", nil, name: "evidence ##{ev.meta.id}", captured: captured, flow_id: flow_id)
     # A WebSocket copy is its HANDSHAKE (the frame transcript was never frozen), so the tab
     # this opens is an ordinary HTTP one — `repeater_flow` seeds a WS tab from a capture's
