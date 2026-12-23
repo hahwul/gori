@@ -2,6 +2,7 @@ require "base64"
 require "./types"
 require "./evidence"
 require "./look_alike"
+require "../passive/cookies"
 require "../passive/websocket_origin"
 require "../passive/secret_in_url"
 require "../secret_params"
@@ -25,7 +26,7 @@ module Gori
       # Two handshakes, both from the foreign origin, each with a fresh key:
       #   1. with the cookies: must come back 101 with the upgrade completed for THAT key, so a
       #      canned or cached 101 does not count;
-      #   2. without them (bar edge cookies, see EDGE_COOKIE_NAMES): must be REFUSED outright.
+      #   2. without them (bar edge cookies, see `Passive::Cookies.edge?`): must be REFUSED outright.
       #      A 101 means the socket opens for anyone and the cookie is not what authenticates it:
       #      a token in the URL or in Sec-WebSocket-Protocol (which a cross-site page cannot
       #      know), an in-band login after the upgrade, or a public feed. None of those is
@@ -159,11 +160,8 @@ module Gori
         end
 
         # The cookie-less leg keeps these: a bot-management or load-balancer cookie that the edge
-        # demands on an otherwise public socket would otherwise read as the credential. Exact
-        # names, except where the vendor issues a family under one prefix.
-        EDGE_COOKIE_NAMES    = Set{"cf_clearance", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "ak_bmsc", "_abck"}
-        EDGE_COOKIE_PREFIXES = {"__cf", "awsalb", "incap_ses_", "visid_incap_", "nlbi_", "__ddg"}
-
+        # demands on an otherwise public socket would otherwise read as the credential
+        # (`Passive::Cookies.edge?`).
         private def handshake(head : Bytes, key : String, cookies : Bool, stamp : Array(String)) : Bytes
           rebuild(head, nil) do |lines|
             (lines.size - 1).downto(1) do |i|
@@ -180,8 +178,7 @@ module Gori
         # The Cookie line with only its edge crumbs, or "" when none remain.
         private def edge_cookies_only(line : String) : String
           crumbs = line.partition(':')[2].split(';').select do |crumb|
-            crumb_name = crumb.partition('=')[0].strip.downcase
-            EDGE_COOKIE_NAMES.includes?(crumb_name) || EDGE_COOKIE_PREFIXES.any? { |p| crumb_name.starts_with?(p) }
+            Passive::Cookies.edge?(crumb.partition('=')[0].strip)
           end
           crumbs.empty? ? "" : "Cookie:#{crumbs.join(';')}"
         end

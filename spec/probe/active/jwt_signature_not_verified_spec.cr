@@ -68,6 +68,18 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  it "asks once for paths that differ only in a number" do
+    with_store do |store|
+      key = ->(target : String) { rule.dedup_key(bearer_flow(store, target: target)).not_nil! }
+      key.call("/users/1/orders").should eq(key.call("/users/2/orders"))
+      key.call("/users/1/orders").should_not eq(key.call("/users/me/orders"))
+      flow = bearer_flow(store, target: "/users/1/orders")
+      plan = rule.plan(flow).not_nil!
+      plan.dedup_key.should eq(rule.dedup_key(flow))
+      String.new(plan.request).should start_with("GET /users/1/orders ") # the request keeps the id
+    end
+  end
+
   it "leaves the session cookie on a script or an image alone, and still probes a bearer there" do
     with_store do |store|
       file = ->(target : String, type : String, headers : String) {

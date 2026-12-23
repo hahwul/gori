@@ -29,6 +29,17 @@ module Gori
         HOST_PREFIX   = "__Host-"
         SECURE_PREFIX = "__Secure-"
 
+        # Cookies a CDN, a bot manager or a load balancer adds on its own: no session of the
+        # application's, and nothing its code can set a flag on. Exact names, except where the vendor
+        # issues a family under one prefix.
+        EDGE_NAMES    = Set{"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "ak_bmsc", "_abck"}
+        EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "bigipserver", "incap_ses_", "visid_incap_", "nlbi_", "__ddg"}
+
+        def self.edge?(name : String) : Bool
+          name = name.downcase
+          EDGE_NAMES.includes?(name) || EDGE_PREFIXES.any? { |prefix| name.starts_with?(prefix) }
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           resp.headers.get_all("Set-Cookie").each do |raw|
@@ -82,7 +93,10 @@ module Gori
             # Secure: the generic issue is subsumed by the more specific prefix violation, so a
             # prefixed cookie reports at most one Secure-related issue.
             if ctx.scheme == "https" && !has_secure && !prefixed
-              acc << cookie(ctx, "cookie_no_secure", "Cookie without Secure flag", Store::Severity::Medium, name)
+              edge = Cookies.edge?(name)
+              acc << cookie(ctx, "cookie_no_secure",
+                edge ? "CDN or load balancer cookie without Secure flag" : "Cookie without Secure flag",
+                edge ? Store::Severity::Low : Store::Severity::Medium, name)
             end
             unless flags.has_key?("httponly") || script_read_csrf?(name)
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)

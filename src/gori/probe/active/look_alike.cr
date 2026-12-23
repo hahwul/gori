@@ -31,7 +31,7 @@ module Gori
 
         # ponytail: two or three trailing labels, not the Public Suffix List; a PSL if a target's
         # base domain is ever misread.
-        private def self.base_domain(host : String) : String
+        def self.base_domain(host : String) : String
           labels = host.split('.')
           n = labels.size >= 3 && labels[-1].size == 2 && SECOND_LEVEL.includes?(labels[-2]) ? 3 : 2
           labels.last(n).join('.')

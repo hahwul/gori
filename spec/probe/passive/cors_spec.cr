@@ -19,4 +19,26 @@ describe Gori::Probe::Passive::Cors do
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: NULL\r\n\r\n")).should_not contain("cors_null_origin")
     end
   end
+
+  # `app.acme.test` calling `api.acme.test` gets this answer from a sound allowlist as well.
+  it "reports a same-site Origin as Low, on the browser's word and matching names" do
+    with_store do |store|
+      severity = ->(origin : String, fetch_site : String) {
+        site = fetch_site.empty? ? "" : "Sec-Fetch-Site: #{fetch_site}\r\n"
+        probe_analyze(store, host: "api.acme.test", content_type: "application/json", body: "{}",
+          req_headers: "Origin: #{origin}\r\n#{site}",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .select(&.code.==("cors_reflected_origin")).map(&.severity)
+      }
+      low, high = [Gori::Store::Severity::Low], [Gori::Store::Severity::High]
+      severity.call("https://app.acme.test", "same-site").should eq(low)
+      severity.call("https://api.acme.test:8443", "same-site").should eq(low)
+
+      severity.call("https://app.acme.test", "").should eq(high)
+      severity.call("https://app.acme.test", "cross-site").should eq(high)
+      severity.call("http://app.acme.test", "cross-site").should eq(high)
+      severity.call("https://evil.example", "same-site").should eq(high) # the Origin was edited
+      severity.call("https://acme.test.evil.example", "same-site").should eq(high)
+    end
+  end
 end

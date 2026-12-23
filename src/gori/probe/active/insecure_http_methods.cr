@@ -12,7 +12,9 @@ module Gori
       #     (headers, cookies) back in the response body, so script that can force a TRACE reads
       #     headers a victim's browser would otherwise keep from it.
       #   * OPTIONS advertising write / otherwise-dangerous verbs (PUT, DELETE, CONNECT, PATCH,
-      #     TRACE) in its Allow list — a signpost for an unlocked WebDAV / upload surface.
+      #     TRACE) in its Allow list — a signpost for an unlocked WebDAV / upload surface. A REST
+      #     resource lists PUT, PATCH and DELETE by design, so those alone are Info; next to a
+      #     WebDAV verb, or with CONNECT or TRACE, the list is Low.
       #
       # The rule sends ONLY OPTIONS and TRACE — both safe, idempotent, body-less — so it never
       # mutates state regardless of the captured method, and runs by default. It self-attributes the
@@ -20,7 +22,7 @@ module Gori
       # static page that merely contains the word "TRACE" cannot false-fire. Deduped per (host,
       # PATH): TRACE is server-wide, but the OPTIONS Allow list is per-resource — a write surface
       # like /api/upload advertising PUT/DELETE would be missed if only one path per host were
-      # probed — so each captured path is checked once.
+      # probed — so each captured path is checked once, `/users/1` and `/users/2` as one.
       class InsecureHttpMethods < Rule
         # A random header the TRACE request carries; a reflecting server echoes it into the body,
         # proving the echo is OURS.
@@ -30,6 +32,10 @@ module Gori
 
         # Methods whose presence in an Allow / Public list is worth reporting.
         DANGEROUS = %w[PUT DELETE CONNECT PATCH TRACE]
+        # The ones a REST resource supports by design.
+        REST = %w[PUT DELETE PATCH]
+        # A file server open to writes lists these too; a REST resource never does.
+        WEBDAV = %w[PROPFIND PROPPATCH MKCOL COPY MOVE LOCK]
 
         def info : RuleInfo
           RuleInfo.new("insecure_http_methods", "Insecure HTTP methods",
@@ -61,21 +67,20 @@ module Gori
         end
 
         private def key_string(detail : Store::FlowDetail, target : String) : String
-          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{path_only(Active.origin_form(target))}"
+          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{fold_ids(path_only(Active.origin_form(target)))}"
         end
 
         # results = [OPTIONS, TRACE]. Up to two independent detections.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           acc = [] of Detection
           if (opt = results[0]?) && opt.ok?
-            dangerous = advertised_dangerous(opt)
+            listed = advertised(opt)
+            dangerous = DANGEROUS & listed
             # The other leg asked: a complete answer that does not echo says TRACE is off.
             dangerous.delete("TRACE") if (tr = results[1]?) && Evidence.answered?(tr) &&
                                          !trace_reflected?(tr, plan.params.first?.try(&.canary))
             unless dangerous.empty?
-              acc << Detection.new("dangerous_methods_allowed", Category::ACTIVE, detail.row.host, detail.row.url,
-                "Dangerous HTTP methods advertised", Store::Severity::Low,
-                "Allow: #{dangerous.join(", ")}"[0, 120], detail.row.id)
+              acc << methods_detection(dangerous, rest: (dangerous - REST).empty? && (listed & WEBDAV).empty?, detail: detail)
             end
           end
           if (tr = results[1]?) && tr.ok? && trace_reflected?(tr, plan.params.first?.try(&.canary))
@@ -92,12 +97,18 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # The DANGEROUS methods listed in the response's Allow / Public headers, upcased.
-        private def advertised_dangerous(result : Repeater::Result) : Array(String)
+        private def methods_detection(methods : Array(String), rest : Bool, detail : Store::FlowDetail) : Detection
+          Detection.new("dangerous_methods_allowed", Category::ACTIVE, detail.row.host, detail.row.url,
+            rest ? "HTTP write methods advertised" : "Dangerous HTTP methods advertised",
+            rest ? Store::Severity::Info : Store::Severity::Low,
+            "Allow: #{methods.join(", ")}"[0, 120], detail.row.id)
+        end
+
+        # The methods listed in the response's Allow / Public headers, upcased.
+        private def advertised(result : Repeater::Result) : Array(String)
           resp = result.response || Proxy::Codec::Http1.parse_response_head(result.head)
           listed = (resp.headers.get_all("Allow") + resp.headers.get_all("Public")).join(",")
-          methods = listed.upcase.split(',').map(&.strip).reject(&.empty?)
-          DANGEROUS.select { |m| methods.includes?(m) }
+          listed.upcase.split(',').map(&.strip).reject(&.empty?)
         rescue
           [] of String
         end

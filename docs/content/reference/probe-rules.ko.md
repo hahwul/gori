@@ -37,8 +37,8 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `security_headers` | Security headers | `headers` | HSTS, CSP(report-only만 있는 경우와 base-uri 누락 포함), X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy가 없거나 약한지 확인합니다. |
 | `mime_confusion` | MIME type confusion | `headers` | 본문 유형이 Content-Type과 어긋나 MIME 스니핑 XSS가 가능한 응답을 표시합니다(nosniff 없이 스니핑 가능한 타입으로 나가는 HTML 본문, text/html로 제공되는 JSON). |
 | `cacheable_api` | Cacheable API responses | `headers` | 브라우저나 공유 캐시가 저장할 수 있는 JSON/API 응답을 표시합니다. 토큰이나 개인정보가 남을 수 있습니다. |
-| `cookies` | Cookie flags | `cookies` | Set-Cookie 플래그, SameSite 값, Partitioned, 보안 접두사(`__Http-` 포함), 상위 Domain 범위를 확인합니다. |
-| `cors` | CORS misconfiguration | `cors` | 와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. |
+| `cookies` | Cookie flags | `cookies` | Set-Cookie 플래그, SameSite 값, Partitioned, 보안 접두사(`__Http-` 포함), 상위 Domain 범위를 확인합니다. `Secure`가 없으면 Medium이고, CDN·봇 차단·로드밸런서가 넣는 쿠키(`AWSALB`, `__cf_bm`)면 Low입니다. |
+| `cors` | CORS misconfiguration | `cors` | 와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. 자격 증명과 함께 반사된 origin은 High이고, 브라우저가 `same-site`로 표시한 요청(`app.example.com`에서 `api.example.com` 호출)이면 Low입니다. |
 | `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. |
 | `auth` | Insecure authentication | `headers` | 평문 http://로 보내는 Basic 인증과 Bearer 토큰을 표시합니다. |
 | `graphql_introspection` | GraphQL introspection | `infoleak` | 켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다. |
@@ -56,7 +56,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `ws_payloads` | WebSocket payload secrets | `infoleak` | WebSocket 텍스트·바이너리 프레임에서 노출된 비밀 값을 찾습니다. |
 | `dom_xss` | DOM-based XSS (suspected) | `client` | 페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 값이 실제로 도달해야 하므로, 비교하거나 길이만 재거나 정화한 소스는 세지 않습니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 셉니다. HTML 싱크에서 `encodeURIComponent()`로 감싼 소스는 Low입니다. |
 | `dom_clobbering` | DOM clobbering (suspected) | `client` | 클로버링될 수 있는 전역을 신뢰하는 클라이언트 코드를 표시합니다. 이름으로 접근하는 HTMLCollection(document.forms[…], document.all[…])이나 window.X = window.X \|\| … 폴백 관용구가 해당합니다. |
-| `prototype_pollution` | Prototype pollution (suspected) | `client` | `__proto__`/`constructor.prototype`에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 `__proto__`/`constructor[prototype]` 파라미터를 실은 요청을 표시합니다. |
+| `prototype_pollution` | Prototype pollution (suspected) | `client` | `__proto__`/`constructor.prototype`에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 `__proto__`/`constructor[prototype]` 파라미터를 실은 요청을 표시합니다. Babel과 TypeScript의 클래스 상속 헬퍼와 경로가 고정된 `_.set`은 표시하지 않습니다. |
 | `post_message` | Cross-origin messaging (postMessage) | `client` | origin 검사가 없는 message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. |
 | `cspt` | Client-side path traversal (suspected) | `client` | 페이지/번들 스크립트에서 URL로 조작 가능한 값(location.hash, 라우터 파라미터 등)이 인코딩 없이 요청 호출(fetch, XMLHttpRequest, axios, jQuery.ajax)의 URL 인자에 들어가는 경우를 표시합니다. |
 | `api_docs_exposed` | API documentation exposed | `infoleak` | 프로덕션에서 접근할 수 있는 Swagger UI, OpenAPI/Swagger 스펙, 대화형 GraphQL IDE(GraphiQL, Playground, ReDoc)를 탐지합니다. |
@@ -123,8 +123,8 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `rfi_oast` | Remote file inclusion (out-of-band) | `active` | 1 | OAST 필요 | 포함형 파라미터 하나를 언어 표식이 담긴 OAST 리소스로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |
 | `ratelimit_bypass` | Rate-limit bypass (spoofed client IP) | `active` | 1-5 |  | 레이트리밋에 걸린(429) 요청을 캡처 그대로, 이어서 위조한 클라이언트 IP 헤더와 함께 재전송합니다. 위조한 요청은 두 번 처리되고 원래 요청은 그 앞뒤로 계속 제한되면 표시합니다. |
 | `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 1-9 |  | 거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. 일반 `POST`나 `PUT`만 처리되면 다른 공개 동작일 수 있어 Low이고, 오버라이드는 헤더 없는 같은 메서드가 처리되지 않을 때만 인정합니다. |
-| `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. |
-| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-6 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
+| `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. 메서드는 Low이고, REST 리소스처럼 `PUT`, `PATCH`, `DELETE`만 있으면 Info입니다. 숫자만 다른 경로(`/users/1`, `/users/2`)는 한 번만 테스트합니다. |
+| `jwt_signature_not_verified` | JWT signature not verified | `active` | 1-6 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. 숫자만 다른 경로(`/users/1`, `/users/2`)는 한 번만 테스트합니다. |
 | `nosql_operator_injection` | NoSQL operator injection | `active` | 4-17 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. 8개가 넘는 요청은 후보를 확인할 때만 보냅니다. |
 | `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록되며, `server-status`는 `ops_endpoint_exposed`로 기록됩니다. |
 | `ops_endpoints_active` | Operations endpoints (active) | `infoleak` | 4 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/metrics`, `/actuator`, `/debug/pprof/`를 요청합니다. 각 응답은 출력 형식으로 확인하고, 무작위 경로 control과 비교합니다. `ops_endpoint_exposed`로 기록됩니다. |

@@ -76,4 +76,19 @@ describe Gori::Probe::Passive::Cookies do
       probe_codes_of(parent).should contain("cookie_broad_domain")
     end
   end
+
+  it "reports a CDN or load balancer cookie without Secure as Low, any other as Medium" do
+    with_store do |store|
+      severity = ->(name : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{name}=x; Path=/\r\n\r\n")
+          .find!(&.code.==("cookie_no_secure")).severity
+      }
+      %w[AWSALB AWSALBCORS AWSELB __cf_bm _cfuvid ARRAffinity BIGipServerpool_web incap_ses_123_456 datadome].each do |name|
+        severity.call(name).should eq(Gori::Store::Severity::Low), name
+      end
+      %w[sid JSESSIONID auth_token _ga cf_token myawsalb].each do |name|
+        severity.call(name).should eq(Gori::Store::Severity::Medium), name
+      end
+    end
+  end
 end

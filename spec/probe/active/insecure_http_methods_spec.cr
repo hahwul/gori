@@ -87,4 +87,34 @@ describe Gori::Probe::Active::InsecureHttpMethods do
       run.call("GET, TRACE", "503 Service Unavailable").should eq(["Allow: TRACE"])
     end
   end
+
+  it "reports the methods of a REST resource as Info, and any wider list as Low" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/items", content_type: nil)
+      run = ->(allow : String) {
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.starts_with?("TRACE ") ? {"405 Method Not Allowed", "", "refused"} : {"200 OK", "Allow: #{allow}\r\n", ""}
+        })
+        probe_run_only("insecure_http_methods", flow, origin).map { |d| {d.severity, d.evidence} }
+      }
+      info, low = Gori::Store::Severity::Info, Gori::Store::Severity::Low
+      run.call("GET, HEAD, PUT, PATCH, DELETE, OPTIONS").should eq([{info, "Allow: PUT, DELETE, PATCH"}])
+      run.call("GET, PUT, TRACE").should eq([{info, "Allow: PUT"}]) # TRACE itself was refused
+      run.call("GET, PUT, CONNECT").should eq([{low, "Allow: PUT, CONNECT"}])
+      # A file server open to writes, not a REST resource.
+      run.call("OPTIONS, GET, PUT, DELETE, PROPFIND, MKCOL").should eq([{low, "Allow: PUT, DELETE"}])
+    end
+  end
+
+  it "asks once for paths that differ only in a number" do
+    with_store do |store|
+      key = ->(target : String) {
+        probe.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil))
+      }
+      key.call("/users/1/orders/20").should eq(key.call("/users/2/orders/31?page=3"))
+      key.call("/users/1").should_not eq(key.call("/users/me"))
+      key.call("/users/1").should_not eq(key.call("/users/1/"))
+      key.call("/api/v1/users").should_not eq(key.call("/api/v2/users"))
+    end
+  end
 end
