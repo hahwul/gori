@@ -364,6 +364,7 @@ gori run show <flow-id> --format raw
 - **헤드는 정제된 본문을 설명하도록 고쳐집니다.** `Content-Length`가 다시 쓰이고, 읽기 위해 압축을 풀거나 청크를 해제해야 했던 본문에서는 `Content-Encoding` / `Transfer-Encoding`이 빠집니다(STDERR로 알립니다).
 - **gori가 읽을 수 없는 본문은 전부 보류됩니다.** 유효한 UTF-8이 아닌 본문과 모든 `multipart/*`가 여기에 해당합니다(gori는 아직 파트를 분해하지 않으므로 업로드된 파일과 폼 필드를 구분할 수 없습니다). 자리표시자에 빠진 바이트 수와 이유가 적힙니다.
 - **파싱되지 않는 본문에는 보수적인 텍스트 패스를 적용합니다.** 프로파일의 패턴, 필드 이름을 `"name": "value"` / `name=value` 텍스트 규칙으로 다시 표현한 것(잘린 값도 허용), 어디에 나타나든 모호하지 않은 두 가지 내장 형태(JWS/JWE 컴팩트 직렬화와 PEM `PRIVATE KEY` 블록)입니다.
+- **다른 문법 안의 필드 이름은 찾지 못합니다.** XML 요소(`<password>…</password>`), HTML input의 `value`, GraphQL 인자(`password:"…"`), JSON 문자열이나 폼 값 안에 든 JSON의 값은 그대로 남습니다. 이런 본문은 공유하기 전에 직접 읽어 보거나, 프로파일에 `--pattern`을 추가하세요.
 
 모든 주의사항과 개수는 STDERR로 나가고 STDOUT은 문서로 남습니다. 그래서 `gori run show 42 --format har --redact > evidence.har`는 여전히 순수한 HAR입니다.
 

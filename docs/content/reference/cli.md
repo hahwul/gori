@@ -382,6 +382,7 @@ What it covers and what it does not:
 - **The head is repaired to describe the sanitized body**: `Content-Length` is rewritten, and a body gori had to decompress or de-chunk to read loses its `Content-Encoding` / `Transfer-Encoding` (reported on STDERR).
 - **A body gori cannot read is withheld whole**: anything that is not valid UTF-8, and any `multipart/*` (gori does not split its parts yet, so it cannot tell an uploaded file from a form field). The placeholder says how many bytes went and why.
 - **A body that does not parse falls back to a conservative text pass**: the profile's own patterns, its field names re-expressed as `"name": "value"` / `name=value` text rules (truncation tolerated), and two built-in shapes that are unambiguous wherever they appear: a JWS/JWE compact serialization and a PEM `PRIVATE KEY` block.
+- **A field name is not matched in other syntaxes.** An XML element (`<password>…</password>`), an HTML input's `value`, a GraphQL argument (`password:"…"`) and JSON inside a JSON string or a form value keep their value. Read such a body before you share it, or add a `--pattern` for it to the profile.
 
 Every caveat, and the count, go to STDERR. STDOUT stays the document, so `gori run show 42 --format har --redact > evidence.har` is still a pure HAR.
 
