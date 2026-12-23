@@ -137,9 +137,9 @@ describe Gori::Tui::CopyMenu do
       wscat.should contain("-s 'superchat'")
       wscat.should contain("-H 'Authorization: Bearer test-token'")
       wscat.should contain("-H 'Cookie: sid=abc'")
-      wscat.should contain("-H 'X-Note: it'\\''s here'")
+      wscat.should contain(%(-H 'X-Note: it'"'"'s here'))
       wscat.should contain(%(-x '{"op":1}'))
-      wscat.should contain(%(-x '{"text":"it'\\''s"}'))
+      wscat.should contain(%(-x '{"text":"it'"'"'s"}'))
       wscat.should contain("-w -1")
       wscat.should_not contain("Sec-WebSocket-Key")
       wscat.should_not contain("Sec-WebSocket-Version")
@@ -183,7 +183,7 @@ describe Gori::Tui::CopyMenu do
     it "shell-escapes an embedded single quote in curl" do
       req = "GET /p HTTP/1.1\r\nHost: h\r\nX-Note: it's here\r\n\r\n"
       curl = opt(CopyMenu.request_options(req, "http://h"), 'l').not_nil!.text
-      curl.should contain("-H 'X-Note: it'\\''s here'")
+      curl.should contain(%(-H 'X-Note: it'"'"'s here'))
     end
 
     # ── byte safety ──────────────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ describe Gori::Tui::CopyMenu do
       # 0x01/0x02 put the argument in ANSI-C quoting (`Export::Curl.shell_quote`): the high
       # bytes stay verbatim, the controls become `\NNN` — what the shell decodes is `bin`.
       want = IO::Memory.new
-      want << "--data-raw $'a=\\'x\\'&bin="
+      want << "--data-raw $'a=\\047x\\047&bin="
       want.write(bin[0, 2])
       want << "\\001\\002'"
       subseq?(curl, want.to_slice).should be_true

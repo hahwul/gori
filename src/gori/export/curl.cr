@@ -98,9 +98,8 @@ module Gori
       # A copy-pasteable `curl` invocation reproducing the request. URL first (browser
       # "Copy as cURL" convention), then the protocol flag when the capture was not h1, then -X
       # for the method, each header as -H (dropping Host/Content-Length — curl derives those),
-      # then --data-raw for a body. Every argument is single-quoted with embedded quotes
-      # escaped, so it survives a paste into any POSIX shell verbatim. Continuation lines keep
-      # it readable.
+      # then --data-raw for a body. Every argument goes through `shell_quote`, so it survives a
+      # paste verbatim. Continuation lines keep it readable.
       #
       # EVERY argument means the METHOD too, and that one is not decoration. The method is
       # UNVALIDATED bytes off the wire — `parse_request_head` is `start.split(' ')` with no
@@ -715,20 +714,18 @@ module Gori
         b == 0x20_u8 || b == 0x09_u8
       end
 
-      # POSIX single-quote: wrap in '…' and rewrite each embedded ' as '\'' so the
-      # result is one safe shell word regardless of what's inside (incl. newlines).
+      # One shell word holding exactly `s`, for a command an operator will paste: '…', with the
+      # bytes that cannot stand in there moved to a "…" segment — `it's` is `'it'"'"'s'`.
       #
-      # BYTE SAFETY — this was `s.gsub("'", "'\\''")`. `String#gsub(String, String)` delegates to
-      # the CHAR overload as soon as the needle is ONE BYTE long, and Crystal's char iteration
-      # substitutes the three bytes of U+FFFD for every byte that is not valid UTF-8. `s` here is
-      # a CAPTURE — `--data-raw` gets the request body straight off the wire — so "Copy as cURL"
-      # of a binary body handed the operator a command that did not reproduce the request.
-      # Measured on body `a='x'&bin=<ff fe 01 02>`:
+      # SHELLS — nothing says which one the command is pasted into, so a word has to read the same
+      # in bash, zsh, ksh, dash and fish. The POSIX idiom `'\''` does not: fish reads `\'` as an
+      # escape INSIDE '…', so a captured `\'; cmd; #` closed its quote there and ran `cmd`. For the
+      # same reason a `\` that fish would read as an escape (before `'` or `\`, or last in the
+      # value) goes to the "…" segment as `\\`. Any other `\` is literal in every shell and stays.
       #
-      #   before  … 26 62 69 6e 3d ef bf bd ef bf bd 01 02   4 captured bytes → 8
-      #   after   … 26 62 69 6e 3d ff fe 01 02               intact
-      #
-      # Scanning and splicing BYTES is the rule `Fuzz::Plan.wrap_token` already writes down.
+      # BYTE SAFETY — bytes, never chars: `String#gsub(String, String)` goes through Crystal's
+      # char iteration for a one-byte needle, which substitutes U+FFFD for every byte that is not
+      # valid UTF-8, and `s` is a CAPTURE (`--data-raw` gets the body straight off the wire).
       #
       # CONTROL BYTES — '…' carries them verbatim, which is byte-exact for the shell and hostile
       # for everything between gori and the shell. The command is printed to a TTY (`gori run
@@ -742,22 +739,31 @@ module Gori
       # quote is inert on paste, and multi-line JSON bodies stay readable. A C1 control spelled
       # as UTF-8 (U+0080–U+009F, which a terminal may act on as CSI &c.) does switch.
       #
-      # POSIX shells only, like the rest of this command: fish has no `$'…'` (and already reads
-      # `\\` inside '…' differently), and there is no PowerShell flavour of these exports.
+      # fish and dash have no `$'…'`: fish refuses the command, dash passes the escapes through as
+      # text. There is no PowerShell flavour of these exports.
       def self.shell_quote(s : String) : String
         bytes = s.to_slice
         return ansi_c_quote(bytes) if needs_ansi_c?(bytes)
         io = IO::Memory.new(bytes.size + 2)
         io << '\''
-        bytes.each do |b|
-          if b == 0x27_u8 # '
-            io << "'\\''"
-          else
-            io.write_byte(b)
+        apart = false # inside a "…" segment
+        bytes.each_with_index do |b, i|
+          if needs_apart?(bytes, i) != apart
+            io << (apart ? "\"'" : "'\"")
+            apart = !apart
           end
+          io << '\\' if apart && b == 0x5c_u8
+          io.write_byte(b)
         end
-        io << '\''
+        io << (apart ? "\"''" : "'")
         String.new(io.to_slice)
+      end
+
+      # A byte that cannot stand inside '…' in every shell: a quote, or a `\` fish would read as
+      # an escape.
+      private def self.needs_apart?(bytes : Bytes, i : Int32) : Bool
+        return true if bytes[i] == 0x27_u8
+        bytes[i] == 0x5c_u8 && (bytes[i + 1]? || 0x27_u8).in?(0x27_u8, 0x5c_u8)
       end
 
       # A byte a terminal or a paste would act on: C0 except LF, DEL, or a UTF-8 C1 (0xC2 0x80–0x9F).
@@ -772,11 +778,13 @@ module Gori
         bytes[i] == 0xc2_u8 && (bytes[i + 1]? || 0_u8).in?(0x80_u8..0x9f_u8)
       end
 
-      # `$'…'`: `'` and `\` escaped, CR / LF / TAB by name (a CRLF form body reads as Chrome's
-      # "Copy as cURL (bash)" writes it), every other control and both bytes of a UTF-8 C1 as a
-      # three-digit octal `\NNN`, any other byte verbatim — so a non-ASCII body stays readable.
+      # `$'…'`: CR / LF / TAB by name (a CRLF form body reads as Chrome's "Copy as cURL (bash)"
+      # writes it), every other control and both bytes of a UTF-8 C1 as a three-digit octal
+      # `\NNN`, any other byte verbatim — so a non-ASCII body stays readable.
       # Octal, not `\xNN`: ksh93 lets `\x` swallow every hex digit that follows, so `$'\x7f3'`
       # is U+07F3 there, where three octal digits are the cap in every shell.
+      # `'` and `\` are octal too: an interactive bash 3.2 (macOS's) ends the quote at `\'` when it
+      # looks for `!`, and expanded what followed from the history; fish reads `\\` and `\'` in '…'.
       CONTROL_NAMES = {0x0d_u8 => "\\r", 0x0a_u8 => "\\n", 0x09_u8 => "\\t"}
 
       private def self.ansi_c_quote(bytes : Bytes) : String
@@ -785,11 +793,9 @@ module Gori
         c1 = false
         bytes.each_with_index do |b, i|
           lead_c1 = c1_lead?(bytes, i)
-          if b == 0x27_u8 || b == 0x5c_u8
-            io << '\\' << b.unsafe_chr
-          elsif name = CONTROL_NAMES[b]?
+          if name = CONTROL_NAMES[b]?
             io << name
-          elsif b < 0x20_u8 || b == 0x7f_u8 || lead_c1 || c1
+          elsif b.in?(0x27_u8, 0x5c_u8, 0x7f_u8) || b < 0x20_u8 || lead_c1 || c1
             io << '\\' << b.to_s(8).rjust(3, '0')
           else
             io.write_byte(b)

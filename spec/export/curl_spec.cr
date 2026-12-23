@@ -84,7 +84,7 @@ describe Gori::Export::Curl do
     # goes through the same rewrite as every other argument, so the token stays one word.
     it "escapes a single quote in a captured method instead of breaking out of the quoting" do
       curl_of("GE'T /a HTTP/1.1\r\nHost: h\r\n\r\n", "http://h")
-        .should contain(%q(-X 'GE'\''T'))
+        .should contain(%q(-X 'GE'"'"'T'))
     end
 
     it "keeps -X GET when a GET carries a body, which curl would otherwise promote to POST" do
@@ -105,8 +105,8 @@ describe Gori::Export::Curl do
       cmd = curl_of("POST /api HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n" \
                     "{\"user\":\"neo\",\"note\":\"it's fine\"}", "https://h")
       cmd.should contain("-H 'Content-Type: application/json'")
-      # POSIX single-quote: the body's own ' becomes '\'' and the rest rides through as typed.
-      cmd.should contain(%q(--data-raw '{"user":"neo","note":"it'\''s fine"}'))
+      # The body's own ' moves to a "…" segment and the rest rides through as typed.
+      cmd.should contain(%q(--data-raw '{"user":"neo","note":"it'"'"'s fine"}'))
     end
 
     it "resolves an absolute-form request line (a plain-HTTP forward proxy capture) as-is" do
@@ -270,7 +270,7 @@ describe Gori::Export::Curl do
     it "folds a HTAB continuation, and a colon-less one, the same way" do
       cmd = curl_of("GET /a HTTP/1.1\r\nHost: h\r\nX-Csp: default-src 'self';\r\n\tscript-src 'none'\r\n\r\n",
         "https://h")
-      cmd.should contain(%q(-H 'X-Csp: default-src '\''self'\''; script-src '\''none'\'''))
+      cmd.should contain(%q(-H 'X-Csp: default-src '"'"'self'"'"'; script-src '"'"'none'"'"''))
     end
   end
 
@@ -495,18 +495,87 @@ describe "Gori::Export::Curl notes" do
   end
 end
 
+# Values a page can put in a request, and random ones built from the same pieces.
+private def hostile_values : Array(String)
+  pieces = ["'", "\\", "\"", "$(echo x)", "`echo x`", "; echo x;", "\n", "!x", "#", " ", "a", "*", "{a,b}", "%", "\u{2019}",
+            "\u{d55c}", String.new(Bytes[0xff]), "\t", "\e[201~", "\u009b"]
+  random = Random.new(1)
+  ["", "'", "\\", "''", "\\\\", "\\'", "'\\", "\\'; echo x; #", "\\\n"] +
+    Array.new(200) { Array.new(random.rand(1..7)) { pieces.sample(random) }.join }
+end
+
+# `text` read as one word by fish's quoting rules, or nil when it is not one: `\'` and `\\` are
+# escapes inside '…', and `"…"` takes `\\`, `\"` and `\$`.
+private def fish_word(text : String) : String?
+  io = IO::Memory.new
+  quote = nil.as(UInt8?)
+  bytes = text.to_slice
+  i = 0
+  while i < bytes.size
+    b = bytes[i]
+    nxt = bytes[i + 1]?
+    if quote.nil?
+      return nil unless b.in?(0x27_u8, 0x22_u8)
+      quote = b
+    elsif b == quote
+      quote = nil
+    elsif b == 0x5c_u8 && nxt && (nxt == 0x5c_u8 || nxt == quote || (quote == 0x22_u8 && nxt == 0x24_u8))
+      io.write_byte(nxt)
+      i += 1
+    else
+      io.write_byte(b)
+    end
+    i += 1
+  end
+  quote ? nil : String.new(io.to_slice)
+end
+
 # A target's JS can set a header value fetch allows — ESC and ^U included — and '…' carried those
 # raw to the TTY that prints the command and the terminal it is pasted into, where `\e[201~`
 # ends a bracketed paste and ^U kills the line. ANSI-C quoting keeps the bytes and drops the raw
 # controls.
 describe "Gori::Export::Curl.shell_quote" do
   it "keeps plain single quotes for printable text and a newline" do
-    Gori::Export::Curl.shell_quote("it's\nfine").should eq("'it'\\''s\nfine'")
+    Gori::Export::Curl.shell_quote("it's\nfine").should eq(%('it'"'"'s\nfine'))
+    Gori::Export::Curl.shell_quote(%({"a":"x\\"y","p":"C:\\dir"})).should eq(%('{"a":"x\\"y","p":"C:\\dir"}'))
+    Gori::Export::Curl.shell_quote("").should eq("''")
   end
 
-  it "switches to $'…' with octal escapes for control bytes, escaping ' and \\" do
+  # A `'` in $'…' is octal: an interactive bash 3.2 ends the quote at `\'` when it looks for a `!`
+  # to expand from the history.
+  it "switches to $'…' with octal escapes for control bytes, ' and \\" do
     Gori::Export::Curl.shell_quote("X-A: \e[201~\u0015; id>/tmp/pwn #'\\\n")
-      .should eq("$'X-A: \\033[201~\\025; id>/tmp/pwn #\\'\\\\\\n'")
+      .should eq("$'X-A: \\033[201~\\025; id>/tmp/pwn #\\047\\134\\n'")
+  end
+
+  # fish reads `\'` inside '…' as an escaped quote, so the POSIX `'\''` closed the quote for a
+  # captured `\'` and ran what followed.
+  it "moves a quote, and a backslash fish would read as an escape, out of the '…'" do
+    Gori::Export::Curl.shell_quote("\\'; touch /tmp/pwn; #").should eq(%q(''"\\'"'; touch /tmp/pwn; #'))
+    Gori::Export::Curl.shell_quote("\\\\srv\\x\\").should eq(%q(''"\\"'\srv\x'"\\"''))
+  end
+
+  it "is one word holding the same bytes in POSIX and in fish quoting" do
+    hostile_values.each do |value|
+      quoted = Gori::Export::Curl.shell_quote(value)
+      words = Gori::Import::Shell.commands("x #{quoted}").first.words
+      words.map(&.to_slice).should eq(["x".to_slice, value.to_slice])
+      fish_word(quoted).try(&.to_slice).should eq(value.to_slice) unless quoted.starts_with?('$')
+    end
+  end
+
+  it "reaches a command as the same bytes in every shell installed here" do
+    posix_only!("runs the quoted word in the POSIX shells and fish")
+    no_rc = {"HOME" => "/nonexistent", "ZDOTDIR" => "/nonexistent", "XDG_CONFIG_HOME" => "/nonexistent"}
+    # dash and fish have no $'…'.
+    {"sh" => false, "bash" => true, "zsh" => true, "ksh" => true, "fish" => false}.each do |name, ansi_c|
+      shell = Process.find_executable(name) || next
+      values = hostile_values.select { |v| ansi_c || !Gori::Export::Curl.shell_quote(v).starts_with?('$') }
+      script = "printf '%s|' " + values.join(' ') { |v| Gori::Export::Curl.shell_quote(v) }
+      got = IO::Memory.new
+      Process.run(shell, ["-c", script], env: no_rc, output: got, error: Process::Redirect::Close)
+      {name, got.to_slice}.should eq({name, values.join { |v| "#{v}|" }.to_slice})
+    end
   end
 
   it "escapes a UTF-8 C1 control but keeps other non-ASCII verbatim" do
