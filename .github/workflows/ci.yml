@@ -15,6 +15,7 @@ on:
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
       - scripts/run_specs.sh
+      - scripts/spec_compiler/**
       - scripts/spec_batches.sh
       - scripts/spec_cache.py
       - scripts/spec_order.py
@@ -318,8 +319,63 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: scripts/run_specs.sh ci changed "$BASE_REF"
 
-  tests:
+  # Prepare one compiler for all four runners. Its cache contains no application
+  # sources, test binaries or Crystal build cache. Small PRs skip this job.
+  spec-compiler:
     needs: test-scope
+    if: ${{ needs.test-scope.outputs.mode == 'full' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.toolchain.outputs.key }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-19 libjemalloc2
+          versions=$(dpkg-query -W llvm-19 libjemalloc2 | sha256sum | cut -d' ' -f1)
+          echo "key=spec-compiler-noble-$versions-${{ hashFiles('scripts/spec_compiler/**') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: compiler
+        with:
+          path: bin/spec-compiler
+          key: ${{ steps.toolchain.outputs.key }}
+          lookup-only: true
+      - uses: crystal-lang/install-crystal@v1
+        if: steps.compiler.outputs.cache-hit != 'true'
+        with:
+          crystal: 1.22.0
+      - name: Build and verify spec compiler
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: |
+          scripts/spec_compiler/build.sh
+          scripts/spec_compiler/verify.sh
+
+  # Noble needs a private OpenSSL. A cache from ubuntu-latest can contain
+  # only the QUIC libraries, forcing every shard to rebuild OpenSSL. Prepare
+  # the matching libraries once, in parallel with the compiler.
+  spec-libraries:
+    needs: test-scope
+    if: ${{ needs.test-scope.outputs.mode == 'full' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.libraries.outputs.key }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: libraries
+        run: echo "key=quic-deps-noble-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: .quic-deps
+          key: ${{ steps.libraries.outputs.key }}
+          lookup-only: true
+      - name: Prepare HTTP/3 libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-http3-setup.sh
+
+  tests:
+    needs: [test-scope, spec-compiler, spec-libraries]
     if: ${{ needs.test-scope.outputs.mode == 'full' }}
     # Each runner builds only its share. Keep executions sequential within
     # a runner because some specs bind the same loopback port.
@@ -331,7 +387,7 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     name: tests (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - name: Refresh apt index
@@ -344,12 +400,18 @@ jobs:
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
-      - name: Cache QUIC libraries
-        uses: actions/cache@v4
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2
+      - uses: actions/cache/restore@v4
+        with:
+          path: bin/spec-compiler
+          key: ${{ needs.spec-compiler.outputs.key }}
+      - name: Ensure spec compiler is available even after cache eviction
+        run: scripts/spec_compiler/build.sh
+      - name: Restore QUIC libraries
+        uses: actions/cache/restore@v4
         with:
           path: .quic-deps
-          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
+          key: ${{ needs.spec-libraries.outputs.key }}
       - name: Set up HTTP/3 libraries
         run: scripts/ci-http3-setup.sh
       - name: Install dependencies

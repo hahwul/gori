@@ -1,0 +1,168 @@
+# A build-only frontend for scripts/run_specs.sh on Crystal 1.22.0.
+# Use the installed compiler sources without the docs and playground dependencies
+# that compiler/requires would pull in through the command line interface.
+require "log"
+require "compiler/crystal/annotatable"
+require "compiler/crystal/program"
+require "compiler/crystal/compiler"
+require "compiler/crystal/config"
+require "compiler/crystal/crystal_path"
+require "compiler/crystal/error"
+require "compiler/crystal/exception"
+require "compiler/crystal/macros"
+require "compiler/crystal/progress_tracker"
+require "compiler/crystal/semantic"
+require "compiler/crystal/types"
+require "compiler/crystal/util"
+require "compiler/crystal/warnings"
+require "compiler/crystal/formatter"
+require "compiler/crystal/tools/formatter"
+require "compiler/crystal/syntax"
+require "compiler/crystal/tools/dependencies"
+require "compiler/crystal/semantic/*"
+require "compiler/crystal/macros/*"
+require "compiler/crystal/codegen/*"
+
+# These are the two Crystal::Command exits used by compiler.cr.
+class Crystal::Command
+  enum Exit
+    FAILURE     = 1
+    USAGE_ERROR = FAILURE
+  end
+end
+
+lib LibLLVM
+  fun discard_value_names = LLVMContextSetDiscardValueNames(context : ContextRef, discard : Int)
+end
+
+lib LibGC
+  fun collect_and_unmap = GC_gcollect_and_unmap
+end
+
+# This compiler only builds without debug info. Local SSA names would be
+# discarded on the way to the object file anyway.
+class LLVM::Context
+  def self.new(*, dispose_on_finalize : Bool = true)
+    context = previous_def
+    LibLLVM.discard_value_names(context, 1)
+    context
+  end
+end
+
+# Once inference is complete, no more type changes are broadcast. Drop the
+# reverse links during the existing final traversal. Keep dependencies and
+# typed call targets, which the code generator still reads.
+class Crystal::ASTNode
+  def release_inference
+    @observers = SmallNodeList.new
+    @enclosing_call = nil
+  end
+end
+
+class Crystal::Call
+  def release_inference
+    super
+    @parent_visitor = nil
+  end
+end
+
+class Crystal::CleanupTransformer
+  def after_transform(node)
+    previous_def
+    node.release_inference
+  end
+end
+
+class Crystal::Program
+  # A run macro such as ECR's template processor can trigger a second build
+  # late in type inference. Populate Crystal's normal macro cache in a short-
+  # lived process, then let Crystal validate and read its dependency manifest.
+  def macro_compile(filename)
+    if compiler.try(&.building_specs?)
+      executable = Process.executable_path || abort "Cannot locate the spec compiler"
+      status = Process.run(executable, ["--macro", filename], output: :inherit, error: :inherit)
+      abort "Could not compile macro #{filename}" unless status.success?
+    end
+    previous_def
+  end
+
+  def codegen(node, single_module = false, debug = Debug::Default, frame_pointers = FramePointers::Auto)
+    LibGC.collect_and_unmap
+    previous_def
+  end
+end
+
+class Crystal::CodeGenVisitor
+  # Keep Crystal's main module and distribute type methods over three more.
+  # IR generation is single-threaded. Modules can share the context and type
+  # cache here because the parallel backend reads each in its own process.
+  def type_module(type)
+    return @main_module_info if @single_module || !type || type.is_a?(Program) || type.is_a?(LibType)
+    @types_to_modules[type] ||= begin
+      name = type.remove_typedef.instance_type.to_s
+      group = name.each_byte.reduce(0_u32) { |hash, byte| (hash &* 31) &+ byte } % 3
+      key = "spec-#{group}"
+      @modules[key] ||= begin
+        mod = configure_module(@main_llvm_context.new_module(key))
+        ModuleInfo.new(mod, @main_llvm_typer, new_builder(@main_llvm_context))
+      end
+    end
+  end
+end
+
+class Crystal::Compiler
+  getter? building_specs = false
+
+  private def codegen(program, units : Array(CompilationUnit), output_filename, output_dir)
+    # Crystal also creates a compiler for macro runs. It must finish compiling
+    # and linking the macro before the outer semantic pass can continue.
+    return previous_def unless @building_specs
+
+    warnings.report(STDERR)
+    LibGC.collect_and_unmap
+    # The runner owns a private directory for the executable and objects.
+    output = File.expand_path(output_filename)
+    paths = units.map_with_index do |unit, i|
+      path = "#{output}.#{i}.o"
+      raise "Could not write #{path}.bc" unless unit.llvm_mod.write_bitcode_to_file(path + ".bc") == 0
+      path
+    end
+    linker, command, args = linker_command(program, paths, output, output_dir, expand: true)
+    # Replacing the process gives the OS the entire compiler heap back before
+    # any LLVM workers start. Preserve the compiler's own link flags and argv.
+    executable = Process.executable_path || abort "Cannot locate the spec compiler"
+    abort "Missing linker arguments" unless args
+    Process.exec(executable, ["--emit", linker, command] + args)
+  end
+
+  private def emit_specs(linker, command, paths)
+    workers = paths.map do |path|
+      Process.new("llc-19", ["-O0", "-filetype=obj", "-relocation-model=pic", "-global-isel=0",
+                             path + ".bc", "-o", path], error: :inherit)
+    end
+    statuses = workers.map(&.wait)
+    abort "Failed to generate spec objects" unless statuses.all?(&.success?)
+    run_linker(linker, command, paths)
+  end
+
+  def build_specs(args)
+    case args.first
+    when "--macro"
+      return new_program([Source.new("spec", "")]).macro_compile(args[1])
+    when "--emit"
+      return emit_specs(args[1], args[2], args[3..])
+    end
+    @building_specs = true
+    self.single_module = false
+    self.debug = Crystal::Debug::None
+    warnings.exclude_lib_path = true
+    compile(Source.new("spec", STDIN.gets_to_end), args.first)
+  rescue ex : Crystal::CodeError
+    ex.color = STDERR.tty?
+    abort ex.to_s
+  rescue ex : Crystal::CompilerError
+    abort ex.message.to_s, ex.status
+  end
+end
+
+Crystal::Compiler.new.build_specs(ARGV)

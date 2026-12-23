@@ -104,6 +104,11 @@ test area="":
     @test -d "spec/{{area}}" || { echo "Unknown spec area: {{area}}" >&2; exit 1; }
     @scripts/run_specs.sh local "spec/{{area}}"
 
+[doc('Prepare the optional Linux compiler for large spec batches.')]
+[group('development')]
+spec-compiler:
+    @scripts/spec_compiler/build.sh
+
 [doc('Run specs for changes against a Git ref.')]
 [group('development')]
 test-changed base="origin/main":
