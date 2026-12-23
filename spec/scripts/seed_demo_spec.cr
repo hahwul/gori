@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../../scripts/seed_demo/activity"
+require "../../scripts/seed_demo/tools"
 
 # Exercise the feed without running the registry script that replaces "demo".
 private def seed_activity(store)
@@ -57,6 +58,86 @@ describe DemoActivity do
         {:miner, 21_i64}, {:sequencer, 22_i64}, {:target, nil}, {:fuzzer, 23_i64},
       ])
       jobs.last.message.should contain("10 sent, 3 matched")
+    end
+  end
+end
+
+private def demo_flow(store, host : String) : Int64
+  store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_000_000_i64, scheme: "https", host: host,
+    port: 443, method: "GET", target: "/", http_version: "HTTP/1.1", head: "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
+    body: nil, source: :proxy))
+end
+
+describe DemoTools do
+  it "leaves a finished checkout run whose unpaid order is filed with a retest" do
+    with_store do |store|
+      tools = DemoTools.new(store, "demo.jwt")
+      scenario = tools.steps(0, 1_000_000_000_i64)
+      grid = Gori::Steps::Grid.load(store, scenario, ["anonymous"])
+      grid.plan.passes.size.should eq(4)
+      run = store.steps_runs(scenario.id).first
+      cells = store.steps_cells(run.id)
+      store.recent_flows(100).count(&.source.try(&.steps?)).should eq(run.requests)
+      cells.compact_map(&.flow_id).size.should eq(run.requests)
+
+      issue = store.get_issue(tools.file_unpaid_order(scenario)).not_nil!
+      issue.severity.high?.should be_true
+      store.retest_steps(issue.id).should_not be_empty
+    end
+  end
+
+  it "records one retest run that could not log in and one that still fails" do
+    with_store do |store|
+      issue = store.insert_issue("IDOR", Gori::Store::Severity::High, nil, nil)
+      sessions = {"auth.demo.test/oauth/token", "api.demo.test/v1/users/2"}.map do |url|
+        host, _, path = url.partition('/')
+        store.insert_repeater("https://#{host}", "POST /#{path} HTTP/1.1\r\nHost: #{host}\r\nContent-Length: 3\r\n\r\na=1".to_slice, false, true, nil, 0)
+      end
+      store.add_retest_step(issue, :setup, :repeater, sessions[0], "status:200")
+      store.add_retest_step(issue, :variant, :repeater, sessions[1], "json-absent:email")
+      DemoTools.new(store, "demo.jwt").retest_runs(issue, 1_000_000_000_i64, 2_000_000_000_i64)
+      store.retest_runs(issue).map(&.verdict.to_s).should eq(["Fail", "Inconclusive"])
+      sent = store.recent_flows(10).map { |row| store.get_flow(row.id).not_nil! }
+      sent.map { |d| String.new(d.request_head) + String.new(d.request_body || Bytes.empty) }.sort!
+        .should eq(sessions.to_a.map { |id| String.new(store.get_repeater_full(id).not_nil!.request) }.sort!)
+    end
+  end
+
+  it "points every DOM row at a line its script has, and shows each kind of origin check" do
+    with_store do |store|
+      DemoTools.new(store, "demo.jwt").dom(1_000_000_i64, 2_000_000_i64).should eq(9)
+      listeners = store.dom_events(Gori::Dom::Kind::Listener)
+      listeners.map(&.name).to_set.should eq(Set{"none seen", "origin !==", "origin.indexOf()"})
+      sinks = store.dom_events(Gori::Dom::Kind::Sink)
+      {sinks => /\A(\.innerHTML|\.src|box\.i|setTimeout)/, listeners => /\Afunction \(e\)/}.each do |rows, code|
+        rows.each do |row|
+          next unless script = DemoTools::SCRIPTS.find { |name, _| row.location.includes?("/#{name}:") }
+          line, column = row.location.split(':').last(2).map(&.to_i)
+          script[1].lines[line - 1][(column - 1)..].should match(code)
+        end
+      end
+    end
+  end
+
+  it "confirms one smuggling finding, leaves the other a lead, and joins the stored marker" do
+    with_store do |store|
+      tools = DemoTools.new(store, "demo.jwt")
+      tools.smuggling(demo_flow(store, DemoTools::LEGACY), demo_flow(store, DemoTools::API))
+      found = store.probe_issues.to_h { |i| {i.code, i} }
+      found["request_smuggling_clte"].proof_flow_id.should_not be_nil
+      found["request_smuggling_cl0"].proof_flow_id.should be_nil
+
+      tools.stored_marker(3_000_000_i64)
+      planted = Gori::Probe::Planted.lookup(store)
+      page = store.get_flow(store.recent_flows(1).first.id).not_nil!
+      Gori::Probe::Passive.analyze(page, planted: planted).map(&.code).should contain("second_order_reflection")
+    end
+  end
+
+  it "writes a gRPC schema the store can hand back" do
+    with_store do |store|
+      DemoTools.new(store, "demo.jwt").grpc_schema(1_000_000_i64)
+      store.grpc_reflections.map(&.target).should eq(["https://api.demo.test:443"])
     end
   end
 end
