@@ -55,6 +55,9 @@ module Gori
       header_seg, payload_seg = parts[0], parts[1]
       header = decode_header(header_seg)
       return list unless header
+      # Every payload below carries this segment as it is. One that is no base64url (a token cut
+      # with `…`, text pasted over it) makes a list of tokens no server could read.
+      return list unless base64url?(payload_seg)
 
       none_family(list, header, header_seg, payload_seg)
       weak_secret_family(list, header, payload_seg, signature_of(parts), header_seg)
@@ -64,6 +67,10 @@ module Gori
       # verified weak-secret row is a finding, so it stays.
       list.reject! { |a| a.token == t && !a.verified }
       list
+    end
+
+    private def base64url?(seg : String) : Bool
+      seg.each_char.all? { |c| c.ascii_alphanumeric? || c.in?('-', '_', '+', '/', '=') }
     end
 
     # The token's own signature segment, or nil when there is none to check a key against —

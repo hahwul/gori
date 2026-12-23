@@ -58,6 +58,7 @@ module Gori
         # already spent, so an unintelligible value would refuse a run that had put up to 250
         # real requests on the wire.
         apply = bool_arg(h, "apply", false)
+        include_sensitive = bool_arg(h, "include_sensitive", false)
         target = minimize_target(id, rec, text, ob)
         return target if target.is_a?(Result)
         scheme, host, port = target
@@ -113,7 +114,7 @@ module Gori
           Repeater::Minimize::SEND_CAP)
 
         run_or_background(h, "minimize_repeater", "#{scheme}://#{host}:#{port}") do |cancel|
-          minimize_run(id, rec, text, ob, backend, resolve, auto_cl, apply, cancel)
+          minimize_run(id, rec, text, ob, backend, resolve, auto_cl, apply, include_sensitive, cancel)
         end
       end
 
@@ -121,7 +122,7 @@ module Gori
       # predicate, or on a `background:true` job's fiber with its stop.
       private def minimize_run(id : Int64, rec : Store::RepeaterRecord, text : String, ob : Outbound,
                                backend : Fuzz::CappedBackend, resolve : Proc(String, Bytes), auto_cl : Bool,
-                               apply : Bool, cancel : Proc(Bool)?) : Result
+                               apply : Bool, include_sensitive : Bool, cancel : Proc(Bool)?) : Result
         # `Stop` polls the cancellation predicate immediately before every send, so a
         # cancelled call stops at the next candidate instead of riding SEND_CAP out at the
         # origin (#1103). This is the same token the TUI arms on pane close and `gori run
@@ -195,7 +196,10 @@ module Gori
               j.field "derived_from_flow_note", Repeater::DraftMarkers.derived_from_flow_note(id, fid)
             end
             emit_auto_refresh_disarmed(j, disarmed)
-            j.field "minimized_request", report.minimized_text
+            # The session's own credentials, masked as every other read of a stored request is.
+            j.field "minimized_request", Serialize.redact_head(report.minimized_text, include_sensitive)
+            Serialize.emit_sensitive_headers(j,
+              Serialize.header_values_redacted?(include_sensitive, [report.minimized_text]))
           end
         end)
       end
@@ -307,6 +311,7 @@ module Gori
           s.field "apply", boolprop("write the minimized request back into the session (default false)")
           s.field "verbatim", boolprop("search with the stored bytes EXACTLY: no token expansion, bare-LF->CRLF promotion or Content-Length resync (body params stop being removal candidates). For a capture-seeded session whose stored $filter/$top is evidence, not a reference. Default false")
           s.field "allow_unscoped", boolprop("minimize outside (or without) a configured scope (default false)")
+          s.field "include_sensitive", boolprop("show Authorization/Cookie/etc values in minimized_request instead of [REDACTED]")
           s.field "background", background_prop
         end
       end

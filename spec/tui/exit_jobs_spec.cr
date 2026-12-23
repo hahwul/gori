@@ -474,3 +474,24 @@ describe "exiting with held Intercept items or active jobs" do
     quit.should contain("1 held Intercept item — quitting forwards it unedited")
   end
 end
+
+describe "exiting with unsaved run results" do
+  it "says what is lost, and how to save the part that can be saved" do
+    Runner.unsaved_results_summary(0_i64, 0, 0, 0, "^S").should be_nil
+    Runner.unsaved_results_summary(3_i64, 2, 1, 4, "^S").should eq(
+      "Unsaved results will be lost:\n" \
+      "Fuzzer: 3 hits\nMiner: 2 params\nSequencer: 1 token\nAuthorize: 4 flagged requests\n" \
+      "Cancel first to save fuzz results (^S).")
+    # Only the Fuzzer saves its results, so nothing is promised for the others.
+    Runner.unsaved_results_summary(0_i64, 1, 0, 0, "^S").should eq("Unsaved results will be lost:\nMiner: 1 param")
+  end
+
+  it "rides both prompts, inside ConfirmDialog's card" do
+    summary = Runner.unsaved_results_summary(100_000_i64, 100, 100_000, 100_000, "Ctrl+S")
+    [Runner.leave_confirm_message(nil, 0, unsaved_results: summary),
+     Runner.quit_confirm_message(nil, 0, unsaved_results: summary)].each do |message|
+      message.should contain("Unsaved results will be lost")
+      message.split('\n').each { |line| Screen.display_width(line).should be <= 54 }
+    end
+  end
+end

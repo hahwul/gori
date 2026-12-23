@@ -27,10 +27,15 @@ module Gori::CLI::Run
     authorize_skip_text(s)
   end
 
-  def self.authorize_done_for_spec(sent : Int32, total : Int32, wire : Int32) : String
+  def self.authorize_done_for_spec(sent : Int32, total : Int32, wire : Int32, reviews : Int32 = 0,
+                                   untested : Int32 = 0) : String
     io = IO::Memory.new
-    authorize_done(sent, total, wire, 0, 0, 0, 0, io)
+    authorize_done(sent, total, wire, 0, reviews, 0, 0, 0, untested, io)
     io.to_s
+  end
+
+  def self.authorize_tally_key_for_spec(target : Gori::Authorize::Target) : Symbol
+    authorize_tally_key(target)
   end
 end
 
@@ -383,6 +388,24 @@ describe "gori run authorize — done line" do
   it "counts the requests that reached the wire" do
     Gori::CLI::Run.authorize_done_for_spec(1, 1, 2).should contain("1 request replayed · 2 sends")
   end
+
+  it "does not let `0 possible bypasses` speak for answers it could not judge" do
+    Gori::CLI::Run.authorize_done_for_spec(3, 3, 6, reviews: 2).should contain("0 possible bypasses · 2 to review")
+    Gori::CLI::Run.authorize_done_for_spec(3, 3, 6).should_not contain("review")
+  end
+
+  it "counts a bypass even when another owner's baseline was denied" do
+    denied = trial("as-captured", A::Verdict::Baseline, 403, 9_i64, baseline: true)
+    unjudged = trial("bob", A::Verdict::Review, 200, 70_i64)
+    leaked = [trial("bob", A::Verdict::Baseline, 200, 70_i64, baseline: true),
+              trial("as-captured", A::Verdict::Same, 200, 70_i64)]
+    mixed = A::Target.new(7_i64, "GET", "https://acme.test/orders/1", [denied, unjudged] + leaked)
+    Gori::CLI::Run.authorize_tally_key_for_spec(mixed).should eq(:bypass)
+
+    only_denied = A::Target.new(7_i64, "GET", "https://acme.test/orders/1", [denied, unjudged])
+    Gori::CLI::Run.authorize_tally_key_for_spec(only_denied).should eq(:baseline_denied)
+    Gori::CLI::Run.authorize_tally_key_for_spec(bypass_target).should eq(:bypass)
+  end
 end
 
 describe "gori run authorize — object ids" do
@@ -422,5 +445,21 @@ describe "gori run authorize — object ids" do
   it "leaves an ordinary run's output alone" do
     t = A::Target.new(1_i64, "GET", "https://acme.test/a", [trial("as-captured", A::Verdict::Baseline, 200, 1_i64, baseline: true)])
     Gori::CLI::Output.authorize_target_json(t).should_not match(/object|control|note/)
+  end
+end
+
+describe "gori run authorize — an identity that was never sent" do
+  it "is counted on the row, in its JSON and in the summary" do
+    t = A::Target.new(7_i64, "GET", "https://acme.test/admin", [
+      trial("as-captured", A::Verdict::Baseline, 200, 1200_i64, baseline: true),
+      trial("anonymous", A::Verdict::Different, 403, 30_i64),
+      trial("nokey", A::Verdict::NoEffect, 200, 1200_i64),
+    ])
+    Gori::CLI::Output.authorize_target_text(t).lines[0].should match(/enforced.*1 not tested/)
+    JSON.parse(Gori::CLI::Output.authorize_target_json(t))["not_tested_count"].as_i.should eq(1)
+    Gori::CLI::Output.authorize_target_text(bypass_target).should_not contain("not tested")
+    JSON.parse(Gori::CLI::Output.authorize_target_json(bypass_target))["not_tested_count"]?.should be_nil
+    Gori::CLI::Run.authorize_done_for_spec(1, 1, 2, untested: 1).should contain("1 identity check not tested")
+    Gori::CLI::Run.authorize_done_for_spec(1, 1, 2).should_not contain("not tested")
   end
 end

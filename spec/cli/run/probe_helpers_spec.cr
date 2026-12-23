@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # `gori run probe` — the argument parses and id decoding, which are the parts of this
 # subcommand that run before any traffic does.
@@ -236,5 +237,23 @@ describe "gori run probe show" do
     text.should contain("proof     flow #9")
     text.should contain("seen in   flow #7")
     text.should_not contain("repeater #")
+  end
+end
+
+describe "gori run probe --active that tested nothing" do
+  it "is told apart from a clean scan, and says which half failed" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "/p?q=mug", body: "x")
+      coverage = Gori::Probe::Active::Coverage.new
+      Gori::CLI::Run.probe_untested_note(coverage).not_nil!.should contain("no active probe was sent")
+
+      dead = Gori::Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, "connection refused")
+      coverage.judged(Gori::Probe::Active::ReflectedParam.new, flow, [dead], found: false)
+      Gori::CLI::Run.probe_untested_note(coverage).not_nil!.should contain("no active probe got an answer")
+
+      ok = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, "x".to_slice, nil, 0_i64)
+      coverage.judged(Gori::Probe::Active::ReflectedParam.new, flow, [ok], found: false)
+      Gori::CLI::Run.probe_untested_note(coverage).should be_nil
+    end
   end
 end

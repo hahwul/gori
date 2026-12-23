@@ -162,6 +162,16 @@ module Gori
         refresh, refresh_before)
     end
 
+    # Why `names` cannot be a drop list, or nil. A header NAME never holds a colon, so
+    # `Cookie: a=1` drops nothing and the slot goes out with the credential it was to remove.
+    # Only that is refused: a captured header may carry a name no RFC allows. The value is left
+    # out of the sentence, since it is usually the credential.
+    def self.drop_name_error(names : Array(String)) : String?
+      return nil unless bad = names.find(&.includes?(':'))
+      name = bad.partition(':')[0].strip
+      name.empty? ? "a header name cannot start with a colon" : "write the header's name only, #{name.inspect}, without a value"
+    end
+
     # Does this slot have a way to re-authenticate at all? A negative (detached) step still
     # counts: the slot HAS a refresh, and running it reports the deleted step rather than
     # pretending the list is empty.

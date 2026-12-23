@@ -518,11 +518,11 @@ module Gori::Tui
           @host.session.store.insert_event("probe", "error", "error", "Probe: #{ev.message}", goto_tab: "probe")
           @host.status("probe error: #{ev.message}", :error)
         when Probe::CompleteEvent
-          # A manual "Run active scan" in Always mode came back clean — the analyzer only emits
-          # this when the operator asked to be told either way, so it always posts to the tray.
+          # The Miner's rule (#1379): the status line answers the start toast unless the scan's
+          # notify is Off. The mode gates the notification center, and Activity logs either way.
           @host.session.store.insert_event("probe", "scan_complete", "info", "Probe: #{ev.message}", goto_tab: "probe")
-          @host.notifications.push(:info, "Probe: #{ev.message}", source: "probe")
-          @host.status("Probe: #{ev.message}") if Settings.notify_toast?
+          @host.notifications.push(:info, "Probe: #{ev.message}", source: "probe") if ev.notify.always?
+          @host.status("Probe: #{ev.message}") unless ev.notify.off?
         end
       end
       refresh_if_moved if needs_refresh && @host.active_tab == :probe
@@ -544,6 +544,30 @@ module Gori::Tui
       end
       return @host.request_focus(:subtabs) if delta < 0 && @probe.at_top? # ↑ at top pops to the sub-tab strip
       @probe.move(delta)
+    end
+
+    # The flow behind one AFFECTED URL, and whether it is the finding's own evidence. The list
+    # holds bare URLs, so only the sample and the proof can name the exchange that triggered the
+    # finding; any other row gets the newest capture of that URL.
+    #
+    # The two need not be one URL's: the sample is the first one seen and the proof follows the
+    # most severe (`Store#upsert_probe_issue`). A probe changes the query or the path, so the
+    # proof is matched without its query, and one that matches no row is the sample's.
+    def affected_flow(issue : Store::ProbeIssue, url : String) : {Int64, Bool}?
+      store = @host.session.store
+      sample = issue.sample_flow_id.try { |id| store.flow_row(id) }
+      proof = issue.proof_flow_id.try { |id| store.flow_row(id) }
+      endpoint = ->(u : String) { u.partition('?')[0] }
+      sampled = sample.try(&.url) == url
+      if proof
+        proved = issue.affected.select { |u| endpoint.call(u) == endpoint.call(proof.url) }
+        ours = proved.empty? || proved.any?(&.==(sample.try(&.url))) ? sampled : proved.includes?(url)
+        return {proof.id, true} if ours
+      end
+      return {sample.id, true} if sample && sampled
+      # The sample's METHOD, so a group that fired on `GET /v1/me` cannot open the `POST` to the
+      # same URL (`Store#flow_id_for_url` ranks on it first).
+      store.flow_id_for_url(url, issue.host, sample.try(&.method)).try { |id| {id, false} }
     end
 
     # ↵ on a group row expands it; on a finding it opens the detail.

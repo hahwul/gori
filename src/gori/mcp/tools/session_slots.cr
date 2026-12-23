@@ -88,12 +88,16 @@ module Gori
                                            "identity and refuses a set with both"),
             "INVALID_ARGUMENT", field: "name")
         end
+        dropped = slot_names_arg(h, "remove_headers", [] of String)
+        if refusal = drop_names_refusal(dropped)
+          return refusal
+        end
         built = slot_set_headers_or_flow(h)
         return built if built.is_a?(Result)
         set_headers, sources, literal_headers = built
         refresh = slot_refresh_args(h, [] of Int64, Gori::SessionSlot::RefreshBefore.off)
         return refresh if refresh.is_a?(Result)
-        slot = Gori::SessionSlot.new(name, set_headers, str_list(h, "remove_headers").map(&.strip).reject(&.empty?),
+        slot = Gori::SessionSlot.new(name, set_headers, dropped,
           bool_arg(h, "baseline", false), str_list(h, "rules").map(&.strip).reject(&.empty?),
           literal_headers, refresh[0], refresh[1])
         unless registry.add(slot)
@@ -212,6 +216,11 @@ module Gori
         target = update_slot_target(registry, name, h)
         return target if target.is_a?(Result)
         target_name = target[0]
+        dropped = slot_names_arg(h, "remove_headers", current.remove_headers)
+        # Only a list this call writes: another edit must not fail over the stored one.
+        if dropped != current.remove_headers && (refusal = drop_names_refusal(dropped))
+          return refusal
+        end
         headers = update_slot_headers(h, current)
         return headers if headers.is_a?(Result)
         set_headers, literal_headers = headers
@@ -225,7 +234,7 @@ module Gori
         disarmed = ids != current.refresh && !policy.off?
         policy = Gori::SessionSlot::RefreshBefore.off if disarmed
         updated = current.copy_with(name: target_name, set_headers: set_headers,
-          remove_headers: slot_names_arg(h, "remove_headers", current.remove_headers),
+          remove_headers: dropped,
           baseline: bool_arg(h, "baseline", current.baseline?),
           rules: slot_names_arg(h, "rules", current.rules), literal_headers: literal_headers,
           refresh: ids, refresh_before: policy)
@@ -410,6 +419,12 @@ module Gori
       private def slot_names_arg(h, key : String, current : Array(String)) : Array(String)
         return current unless slot_list_given?(h, key)
         str_list(h, key).map(&.strip).reject(&.empty?)
+      end
+
+      private def drop_names_refusal(names : Array(String)) : Result?
+        Gori::SessionSlot.drop_name_error(names).try do |why|
+          err("'remove_headers': #{why}. Nothing was saved.", "INVALID_ARGUMENT", field: "remove_headers")
+        end
       end
 
       # `set_headers` in either shape a client sends: the `[{name, value}, …]` objects the

@@ -11,7 +11,9 @@ class Gori::Tui::RepeaterView
     chips_end = rect.x + 12 # clear of the " RESPONSE " title
     # The right-anchored read-outs chain leftwards from the corner: latency·size + the lit
     # views, then the ⚠ for a cut-short body, then the frozen-copy marker.
-    right = if result = shown_result
+    right = if resending?
+              draw_resending(screen, rect, chips_end)
+            elsif result = shown_result
               draw_response_meta(screen, rect, result, chips_end)
             elsif (states = response_states).empty?
               rect.right - 1
@@ -19,6 +21,24 @@ class Gori::Tui::RepeaterView
               Frame.border_meta(screen, rect, "", states.join(" · "), min_x: chips_end + 1) || rect.right - 1
             end
     draw_frozen_marker(screen, rect, right, chips_end)
+  end
+
+  # A send is out and the pane still holds the answer before it. An event stream that has begun
+  # is the new answer (`@live_result`).
+  private def resending? : Bool
+    @inflight && @live_result.nil? && !@result.nil?
+  end
+
+  # The border while a send is out: the latency and size of the answer before it would read as
+  # the new one's. The status line says "sending…" too, but the next key clears that.
+  private def draw_resending(screen : Screen, rect : Rect, chips_end : Int32) : Int32
+    clock = "sending #{Fmt.ago(@inflight_since)}"
+    full = "#{clock} · previous answer"
+    [([full] + response_states).join(" · "), full, clock].each do |meta|
+      x = Frame.border_meta(screen, rect, "", meta, fg: Theme.yellow, min_x: chips_end + 1)
+      return x if x
+    end
+    rect.right - 1
   end
 
   # The response views that are ON, as the border names them. Unicode decode counts only

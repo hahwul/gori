@@ -67,14 +67,19 @@ module Gori
       nil
     end
 
+    # The request side of every row, and whether it was answered (`response_body_size` or
+    # `response_error`, as `repeaters_mcp` reads them) without the answer itself.
     def repeaters_meta : Array(RepeaterRecord)
       list = [] of RepeaterRecord
-      @db.query("SELECT #{HEAD_COLS}, sni, ws_keep_key, ws_http_only, tls_preset, name, tags, http3 FROM repeaters ORDER BY position, id") do |rs|
+      @db.query("SELECT #{HEAD_COLS}, sni, ws_keep_key, ws_http_only, tls_preset, name, tags, http3, response_error, " \
+                "IFNULL(length(response_body), CASE WHEN length(response_head) > 0 THEN 0 END), response_request_sha256 " \
+                "FROM repeaters ORDER BY position, id") do |rs|
         rs.each do
           list << RepeaterRecord.new(*read_head(rs),
             sni: rs.read(String?), ws_keep_key: rs.read(Int32) != 0, ws_http_only: rs.read(Int32) != 0,
             tls_preset: rs.read(String?), name: rs.read(String?), tags: rs.read(String?),
-            http3: rs.read(Int32) != 0)
+            http3: rs.read(Int32) != 0, response_error: rs.read(String?), response_body_size: rs.read(Int64?),
+            response_request_sha256: rs.read(String?))
         end
       end
       list

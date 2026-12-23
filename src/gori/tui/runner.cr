@@ -1723,7 +1723,7 @@ module Gori::Tui
         # The policy is `Runner.quit_decision`, shared with `quit!` (the palette's Quit) so
         # the two entry points cannot answer "does this need a confirm?" differently again.
         case Runner.quit_decision(Settings.confirm_quit?, chord: true, armed: @quit_armed,
-          notes_conflict: issues_notes_conflict?, temporary_sessions: !temporary_session_summary.nil?,
+          notes_conflict: issues_notes_conflict?, temporary_sessions: unkept_work?,
           active_jobs: !@jobs.active.empty?, held_intercept: @session.interceptor.pending_count > 0)
         in .confirm?
           # A quit preference or temporary work replaces the double-press arm with a modal. Skip
@@ -4030,7 +4030,7 @@ module Gori::Tui
       # `active_jobs`, and `held_intercept` turn that into a question so nothing live or held is
       # dropped or forwarded unedited without asking.
       if Runner.quit_decision(Settings.confirm_quit?, chord: false, armed: false,
-           notes_conflict: issues_notes_conflict?, temporary_sessions: !temporary_session_summary.nil?,
+           notes_conflict: issues_notes_conflict?, temporary_sessions: unkept_work?,
            active_jobs: !@jobs.active.empty?, held_intercept: @session.interceptor.pending_count > 0).confirm?
         raise_quit_confirm
       else
@@ -4072,11 +4072,12 @@ module Gori::Tui
       active = @jobs.active_summary
       notes_conflict = issues_notes_conflict?
       temporary = temporary_session_summary
+      unsaved = unsaved_results_summary
       held = @session.interceptor.pending_count
       held_edited = !intercept_controller.held_edit_id.nil?
       confirm("LEAVE PROJECT", Runner.leave_confirm_message(active, @jobs.active.size, notes_conflict,
-        temporary_sessions: temporary, held_intercept: held, held_edited: held_edited),
-        confirm_label: "leave", danger: !active.nil? || notes_conflict || !temporary.nil? || held > 0,
+        temporary_sessions: temporary, held_intercept: held, held_edited: held_edited, unsaved_results: unsaved),
+        confirm_label: "leave", danger: !active.nil? || notes_conflict || !(temporary || unsaved).nil? || held > 0,
         return_to: @overlay.to_sym) do
         # Inside the accept block, so a CANCEL leaves every job running untouched.
         finish_exit(:back)
@@ -4114,8 +4115,35 @@ module Gori::Tui
     private def quit_message : String
       Runner.quit_confirm_message(@jobs.active_summary, @jobs.active.size, issues_notes_conflict?,
         temporary_sessions: temporary_session_summary,
+        unsaved_results: unsaved_results_summary,
         held_intercept: @session.interceptor.pending_count,
         held_edited: !intercept_controller.held_edit_id.nil?)
+    end
+
+    # Work that ends with the project and that nothing on disk keeps.
+    private def unkept_work? : Bool
+      !temporary_session_summary.nil? || !unsaved_results_summary.nil?
+    end
+
+    private def unsaved_results_summary : String?
+      Runner.unsaved_results_summary(fuzzer_controller.unsaved_hits, miner_controller.unsaved_findings,
+        sequencer_controller.unsaved_tokens, authorize_controller.unsaved_findings,
+        Shortcut.label(@session.registry, "fuzz.save-results"))
+    end
+
+    # What a run found and no store row holds. Its session comes back with the project, so an
+    # exit that names only running jobs reads as if the results did too. One tool a line: three
+    # large counts on one overran the dialog. Only the Fuzzer can save, so only it names a key.
+    def self.unsaved_results_summary(hits : Int64, params : Int32, tokens : Int32, flagged : Int32,
+                                     save_key : String?) : String?
+      found = [] of String
+      found << "Fuzzer: #{Gori.plural(hits, "hit")}" if hits > 0
+      found << "Miner: #{Gori.plural(params, "param")}" if params > 0
+      found << "Sequencer: #{Gori.plural(tokens, "token")}" if tokens > 0
+      found << "Authorize: #{Gori.plural(flagged, "flagged request")}" if flagged > 0
+      return nil if found.empty?
+      text = "Unsaved results will be lost:\n#{found.join('\n')}"
+      hits > 0 && save_key ? "#{text}\nCancel first to save fuzz results (#{save_key})." : text
     end
 
     private def temporary_session_summary : String?
@@ -4128,6 +4156,10 @@ module Gori::Tui
       tools = [{"JWT", jwt}, {"Cookie", cookie}, {"Comparer", comparer}, {"Repeater field list", field_lists}]
         .select { |_, count| count > 0 }.map { |name, count| "#{name}: #{count}" }
       tools.empty? ? nil : tools.join(", ")
+    end
+
+    private def self.warn_unsaved_results(message : String, summary : String?) : String
+      summary ? "#{message}\n#{summary}" : message
     end
 
     private def self.warn_temporary_sessions(message : String, summary : String?) : String
@@ -4178,19 +4210,19 @@ module Gori::Tui
     # columns, so one combined sentence lost its own verb to the ellipsis.
     def self.leave_confirm_message(active : String?, count : Int32, notes_conflict : Bool = false, *,
                                    temporary_sessions : String? = nil, held_intercept : Int32 = 0,
-                                   held_edited : Bool = false) : String
+                                   held_edited : Bool = false, unsaved_results : String? = nil) : String
       base = "Close this project and return to the picker?"
       msg = active ? "#{base}\n#{job_count(count)} still running — leaving stops #{count == 1 ? "it" : "them"}.\n#{active}" : base
       msg = warn_held_intercept(msg, held_intercept, held_edited, "leaving")
       msg = notes_conflict ? "#{msg}\n#{NOTES_CONFLICT_LINE}" : msg
-      warn_temporary_sessions(msg, temporary_sessions)
+      warn_temporary_sessions(warn_unsaved_results(msg, unsaved_results), temporary_sessions)
     end
 
     # Quit's two prompts — the opt-in modal and the double-press arm — name the live jobs
     # for the same reason the leave confirm does: quitting abandons them.
     def self.quit_confirm_message(active : String?, count : Int32, notes_conflict : Bool = false, *,
                                   temporary_sessions : String? = nil, held_intercept : Int32 = 0,
-                                  held_edited : Bool = false) : String
+                                  held_edited : Bool = false, unsaved_results : String? = nil) : String
       # The parenthetical is a PROMISE, so it only gets made when it is true. `commit_pending_edits`
       # refuses an Issues writeup a peer has rewritten (IssuesController#commit), and saying
       # "pending edits are committed first" over the top of that is the lie that made this the
@@ -4199,7 +4231,7 @@ module Gori::Tui
       msg = active ? "#{base}\n#{job_count(count)} still running — quitting stops #{count == 1 ? "it" : "them"}.\n#{active}" : base
       msg = warn_held_intercept(msg, held_intercept, held_edited, "quitting")
       msg = notes_conflict ? "#{msg}\n#{NOTES_CONFLICT_LINE}" : msg
-      warn_temporary_sessions(msg, temporary_sessions)
+      warn_temporary_sessions(warn_unsaved_results(msg, unsaved_results), temporary_sessions)
     end
 
     private def self.warn_held_intercept(message : String, count : Int32, edited : Bool, verb : String) : String

@@ -59,3 +59,12 @@ describe "Gori::Redact.redact_head" do
     Gori::Redact.redact_head(head, include_sensitive: true, truncated: true).should eq(head)
   end
 end
+
+describe "Gori::Redact.placeholder_headers" do
+  it "names the credential headers that hold the mask, and only those" do
+    head = "GET / HTTP/1.1\r\nCookie: [REDACTED]\r\nSet-Cookie: a=[REDACTED]; Path=/\r\nX-Note: [REDACTED]\r\n" \
+           "Authorization: Bearer t\r\n\r\nApi-Key: [REDACTED]"
+    Gori::Redact.placeholder_headers(head).should eq(["cookie", "set-cookie"])
+    Gori::Redact.valued_headers(head).should eq(["authorization"])
+  end
+end

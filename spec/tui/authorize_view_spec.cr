@@ -58,6 +58,21 @@ private def verdict_col(be : MemoryBackend, header_row : Int32) : Int32
 end
 
 describe AuthorizeView do
+  # What quitting would lose: an endpoint that held is no finding, and nor is an unanswered one.
+  it "counts the requests a run flagged" do
+    v = AuthorizeView.new
+    ids = %w[/a /b /c /d].map { |path| v.add(flow("GET", path)) }
+    v.flagged_count.should eq(0)
+    v.apply_result(ids[0], target(true))
+    v.apply_result(ids[1], target(false))
+    v.apply_result(ids[2], unanswered_target)
+    v.apply_result(ids[3], Gori::Authorize::Target.new(1_i64, "GET", "https://h.test/d", [
+      trial("as-captured", true, 200, Gori::Authorize::Verdict::Baseline),
+      trial("anonymous", false, 200, Gori::Authorize::Verdict::Review),
+    ]))
+    v.flagged_count.should eq(2)
+  end
+
   # A run re-labels every row, so a `/` lens on the verdict word reshuffles the visible list
   # with no keypress. The cursor follows the request, not the row number — a later `d` acts on
   # what is under it.
@@ -766,5 +781,22 @@ describe "AuthorizeView object id rows" do
     e.host_path.should eq("h.test/orders/{3 ids}")
     e.target.should be_nil
     e.state.should eq(:pending)
+  end
+end
+
+describe "AuthorizeView with an identity that was never sent" do
+  it "keeps the verdict and says how many identities it does not cover" do
+    v = AuthorizeView.new
+    id = v.add(flow)
+    v.apply_result(id, Gori::Authorize::Target.new(1_i64, "GET", "https://h.test/admin", [
+      trial("as-captured", true, 200, Gori::Authorize::Verdict::Baseline),
+      trial("anonymous", false, 403, Gori::Authorize::Verdict::Different),
+      trial("nokey", false, 200, Gori::Authorize::Verdict::NoEffect),
+    ]))
+    be = render_to(v, 80)
+    (0...30).any? { |y| be.row(y).includes?("enforced · 1 not tested") }.should be_true
+    v.apply_result(id, target(false))
+    be = render_to(v, 80)
+    (0...30).any? { |y| be.row(y).includes?("not tested") }.should be_false
   end
 end

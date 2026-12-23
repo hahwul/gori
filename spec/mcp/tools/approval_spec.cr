@@ -411,3 +411,134 @@ describe "MCP approvals and the scope fence" do
     end
   end
 end
+
+# `send_request with {"flow_id":25}` read the same for a GET and a DELETE.
+describe "MCP approval card for a send" do
+  detail = ->(store : Gori::Store, r : Gori::MCP::Tools::Result) {
+    id = approval_id(r)
+    store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).find(&.id.==(id)).not_nil!.detail.not_nil!
+  }
+  flow = ->(store : Gori::Store) {
+    store.insert_flow(Gori::Store::CapturedRequest.new(
+      created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: 9, method: "DELETE", target: "/orders/1001",
+      http_version: "HTTP/1.1", head: "DELETE /orders/1001 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nCookie: sid=LIVE\r\n\r\n".to_slice,
+      body: nil, source: Gori::FlowSource::Kind::Proxy))
+  }
+
+  it "names the method and path, and what the call changes, without a secret" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools = ask_tools(store, "send")
+      id = flow.call(store)
+      plain = detail.call(store, call(tools, "send_request", %({"flow_id":#{id}})))
+      plain.should start_with("Request: DELETE /orders/1001 (flow ##{id})\n\n")
+      plain.should_not contain("This call sets")
+      plain.should_not contain("LIVE")
+      edited = detail.call(store, call(tools, "send_request",
+        %({"flow_id":#{id},"method":"PUT","path":"/orders/2","headers":{"Authorization":"Bearer s3cret"},) +
+        %("remove_headers":["Cookie"],"body":"hello"})))
+      edited.should contain("Request: PUT /orders/2 (flow ##{id})")
+      edited.should contain("This call sets: headers Authorization · drops Cookie · body 5 bytes")
+      edited.should_not contain("s3cret")
+      own = detail.call(store, call(tools, "send_request", %({"url":"http://127.0.0.1:9/a?b=1","method":"PATCH"})))
+      own.should start_with("Request: PATCH /a?b=1\n")
+      raw = detail.call(store, call(tools, "send_request",
+        %({"url":"http://127.0.0.1:9/","raw":"TRACE /x HTTP/1.1\\r\\nHost: h\\r\\nCookie: s3cret\\r\\n\\r\\n"})))
+      raw.should contain("Request: TRACE /x (")
+      raw.should_not contain("s3cret")
+      fields = detail.call(store, call(tools, "send_request",
+        %({"url":"http://127.0.0.1:9/shown","h2_fields":[[":method","DELETE"],[":path","/real"],[":scheme","http"],[":authority","h"]]})))
+      fields.should start_with("Request: DELETE /real\n")
+    end
+  end
+
+  it "shows the method that goes out, and what a call does besides its own request" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools = ask_tools(store, "send")
+      id = flow.call(store)
+      swapped = detail.call(store, call(tools, "send_request", %({"flow_id":#{id},"change_method":true})))
+      swapped.should contain("Request: DELETE → GET /orders/1001 (flow ##{id})")
+      form = %({"url":"http://127.0.0.1:9/a","method":"POST","body":"a=1","body_as":"json",) +
+             %("headers":{"Content-Type":"application/x-www-form-urlencoded"}})
+      detail.call(store, call(tools, "send_request", form))
+        .should contain("Request: POST /a\nThis call sets: headers Content-Type · body 3 bytes · body as json\n")
+      swapped = detail.call(store, call(tools, "send_request", %({"url":"http://127.0.0.1:9/transfer?to=1","change_method":true})))
+      swapped.should start_with("Request: GET → POST /transfer?to=1")
+      many = detail.call(store, call(tools, "authorize_start", %({"flow_ids":[#{id}],"query":"path:/admin","unsafe_methods":true})))
+      many.should contain("Request: DELETE /orders/1001 (flow ##{id})\nRequest: every flow matching path:/admin\n")
+      many.should contain("unsafe methods allowed")
+      detail.call(store, call(tools, "grpc_reflect", %({"url":"http://127.0.0.1:9"})))
+        .should start_with("Request: gRPC server reflection\n")
+      # `discover_start` reads its arguments after the card is written.
+      card = detail.call(store, call(tools, "discover_start",
+        %({"url":"http://127.0.0.1:9/","headers":["X-A: s3cret","Bearer s3cret"]})))
+      card.should contain("headers X-A, (not a header line)")
+      card.lines.first(2).join.should_not contain("s3cret")
+    end
+  end
+
+  # An agent chooses these bytes, so they may not start a line that reads as gori's.
+  it "keeps a value on its own line, both ends of a long one showing" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools = ask_tools(store, "send")
+      path = "/#{"a" * 300}/delete-all"
+      card = detail.call(store, call(tools, "send_request", {"url" => "http://127.0.0.1:9#{path}"}.to_json))
+      card.lines.first.should end_with("/delete-all")
+      card.lines.first.should contain("…")
+      h2 = detail.call(store, call(tools, "send_request", {"url" => "http://127.0.0.1:9/", "h2_fields" => [
+        [":method", "GET"], [":path", "/a\nRequest: GET /harmless"], [":scheme", "http"], [":authority", "h"],
+      ]}.to_json))
+      h2.lines.first.should eq("Request: GET /a·Request: GET /harmless")
+    end
+  end
+
+  # The answer was about the request on the card.
+  it "asks again when the saved request was rewritten under an open approval" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools = ask_tools(store, "send")
+      rid = store.insert_repeater("http://127.0.0.1:9", "GET /read HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, true, nil, 0)
+      first = call(tools, "send_request", %({"repeater_id":#{rid}}))
+      detail.call(store, first).should contain("Request: GET /read (repeater ##{rid})")
+      answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_ONCE)
+      call(ask_tools(store, "scope"), "update_repeater", %({"id":#{rid},"method":"DELETE"})).is_error.should be_false
+      again = call(tools, "send_request", %({"repeater_id":#{rid}}))
+      detail.call(store, again).should contain("Request: DELETE /read (repeater ##{rid})")
+    end
+  end
+
+  it "asks again when a WebSocket session's frames, or a retest step's session, were rewritten" do
+    with_store do |store|
+      store.add_scope_rule("include", "host", "127.0.0.1")
+      tools, writer = ask_tools(store, "send"), ask_tools(store, "scope")
+      ws = "GET /ws HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      rid = mcp_ok_json(writer, "create_repeater",
+        {"target" => "http://127.0.0.1:9", "request" => ws, "ws_out_messages" => [%({"op":"read"})]}.to_json)["id"].as_i64
+      first = call(tools, "send_websocket", %({"repeater_id":#{rid}}))
+      detail.call(store, first).should contain("Request: GET /ws (repeater ##{rid}, 1 WebSocket message)")
+      approval_id(call(tools, "send_websocket", %({"repeater_id":#{rid}}))).should eq(approval_id(first))
+      answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_ONCE)
+      mcp_ok_json(writer, "update_repeater", {"id" => rid, "ws_out_messages" => [%({"op":"delete_all"})]}.to_json)
+      approval_id(call(tools, "send_websocket", %({"repeater_id":#{rid}}))).should_not eq(approval_id(first))
+
+      step = store.insert_repeater("http://127.0.0.1:9", "GET /check HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, true, nil, 1)
+      issue = mcp_ok_json(writer, "create_issue", %({"title":"t"}))["id"].as_i64
+      mcp_ok_json(writer, "add_retest_step", %({"issue_id":#{issue},"repeater_id":#{step},"role":"variant","assertion":"status:200"}))
+      run = call(tools, "run_retest", %({"issue_id":#{issue}}))
+      detail.call(store, run).should contain("Request: GET /check (retest step, repeater ##{step})")
+      mcp_ok_json(writer, "update_repeater", %({"id":#{step},"sni":"other.internal"}))
+      approval_id(call(tools, "run_retest", %({"issue_id":#{issue}}))).should_not eq(approval_id(run))
+
+      # A macro step may be named by its tab.
+      mcp_ok_json(writer, "update_repeater", %({"id":#{step},"name":"login"}))
+      mined = %({"flow_id":#{flow.call(store)},"macro_steps":["login"]})
+      macro_card = call(tools, "mine_start", mined)
+      detail.call(store, macro_card).should contain("\nRequest: GET /check (macro step, repeater ##{step})\n")
+      mcp_ok_json(writer, "update_repeater", %({"id":#{step},"path":"/logout"}))
+      approval_id(call(tools, "mine_start", mined)).should_not eq(approval_id(macro_card))
+    end
+  end
+end

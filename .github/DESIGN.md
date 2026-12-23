@@ -7390,3 +7390,64 @@ keystrokes, and a paste has no CR, so this one edits the buffer itself
 and an escaped `§§` as one `§`, and writes one undo step. It replaces only when
 the selection is still what the picker was opened on. Both it and Insert marker
 refuse a selection that takes part of a marker, and never repair one.
+
+### 2026-12-23 — Similar is not the same
+
+Authorize called two bodies the same when their SimHash was close. The hash skips
+numbers, so two users' own order lists read BYPASS, exactly like a real IDOR.
+`same` now needs identical decoded bodies. A similar pair is `review`, with the
+number of values that differ. That also lowers a leaked page with a fresh token
+in it, which is the price: such a page and a per-user page cannot be told apart
+from two responses. So every summary counts what is left to review.
+
+A caller with evidence of its own still takes similar as a match
+(`Judge.verdict`'s `similar:`). Object id tests look for the owner's values in
+the answer, and the cache deception check needs a cache hit and a control.
+
+### 2026-12-23 — An active scan that tested nothing fails
+
+`gori run probe --active` exits 1 when no active probe got an answer, as the other
+sweeps do. The reason does not matter to a CI job: no scope, a scope for another
+host, no selected flow and a dead target all printed an empty result and passed.
+An issue at `--fail-on` still exits 3, since the passive half did find it.
+
+### 2026-12-23 — An approval is for a request the operator can see
+
+The card for a send named the tool and the host, so an agent's `DELETE` looked
+like its `GET`. It now starts with the method and path, read from the flow, the
+session or the call itself, and lists what the call changes. Names only: the card
+is stored, and a header value is often a credential. The bytes are the agent's
+choice, so a control character is drawn as a dot and cannot start a line that
+reads as gori's own.
+
+The answer is bound to what the card showed. A call that sends stored sessions (by
+`repeater_id`, or as macro, retest or refresh steps) digests all that shapes their
+send as well as its arguments: target, request, transport and outbound WebSocket
+messages. The same call sends something else once one of them is rewritten.
+
+### 2026-12-23 — gori's own mask is never saved over a credential
+
+`update_repeater` took only a whole request, and every read masks credentials, so
+an agent that changed one path wrote `Cookie: [REDACTED]` into the session. It now
+takes the edits `send_request{flow_id}` takes, through the same merge, and refuses
+a whole `request` that puts the mask where the session holds a real value.
+
+This does not sanitize operator bytes (P7). Only a value the row still holds is
+protected, `request_base64` writes the mask on purpose, and a send that carries it
+goes out as written with a warning in the reply.
+
+### 2026-12-23 — Quitting asks about results nothing on disk keeps
+
+A Fuzzer, Miner or Sequencer session comes back with its project, but its unsaved
+results do not, and quitting said so only for running jobs. An Authorize queue is
+not kept at all. Fuzzer matches, mined parameters, collected tokens and requests
+Authorize flagged now count as temporary work, so they take the modal that already
+guards the temporary tabs. A run that found nothing does not ask.
+
+### 2026-12-23 — An open Repeater tab takes a peer's answer once
+
+Peer sync carried the request alone, so a peer's resend could not replace the
+answer on screen. It also left a session an agent had created and sent reading
+"not sent yet", which invites a second send. A tab that never held an answer now
+takes the stored one, unless the request was rewritten after it was sent. A tab that
+has one keeps it.

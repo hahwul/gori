@@ -146,7 +146,7 @@ module Gori
     # engine; a partial run is not a verdict.
     def self.check(engine : Authorize::Engine, detail : Store::FlowDetail,
                    stop : Proc(Bool)? = nil) : Report?
-      target = engine.run(detail, identities, stop)
+      target = engine.run(detail, identities, stop, similar: Authorize::Verdict::Same)
       return nil unless target
       sent = target.sent_count
       return classify(target, sent_count: sent) if target.fully_blocked?
@@ -162,7 +162,8 @@ module Gori
 
       request_target = Repeater::FlowRequest.target_with_query(detail, [Repeater::FlowRequest.cache_buster])
       return classify(target, sent_count: sent) unless request_target
-      control_target = engine.run(detail, [cache_bust_identity], stop, request_target: request_target)
+      control_target = engine.run(detail, [cache_bust_identity], stop, request_target: request_target,
+        similar: Authorize::Verdict::Same)
       return nil unless control_target
       control = control_target.trials.first?
       return nil unless control
@@ -187,9 +188,15 @@ module Gori
         target.blocked_reason || control_blocked_reason, sent_count)
     end
 
+    # Similar counts as the same content here: a page that is public but carries a fresh token on
+    # each load is still public, and a finding also needs a cache hit and a control that differs.
+    private def self.judge(baseline : Authorize::Trial, other : Authorize::Trial) : Authorize::Verdict
+      Authorize::Judge.verdict(baseline.summary, other.summary, similar: Authorize::Verdict::Same)
+    end
+
     private def self.compare_control(baseline : Authorize::Trial,
                                      control : Authorize::Trial) : Authorize::Trial
-      verdict = Authorize::Judge.verdict(baseline.summary, control.summary)
+      verdict = judge(baseline, control)
       delta = Repeater::ExchangeMeta.delta(baseline.meta, control.meta)
       Authorize::Trial.new(control.identity, false, control.meta, verdict, delta, control.summary,
         control.request, control.response_head, control.response_body)
@@ -235,7 +242,7 @@ module Gori
     end
 
     private def self.verdict_for_control(authed : Authorize::Trial, control : Authorize::Trial) : Verdict
-      case Authorize::Judge.verdict(authed.summary, control.summary)
+      case judge(authed, control)
       when .same?
         # A matching control can prove public content only if the buster got past the cache. If
         # it is a hit too, the query may not be part of the cache key, so leave the result open.

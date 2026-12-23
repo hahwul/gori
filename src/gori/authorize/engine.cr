@@ -143,6 +143,13 @@ module Gori
         @trials.reject { |t| t.baseline? || t.control? || t.verdict.no_effect? }
       end
 
+      # Identities this request says nothing about: their overlay changes no byte of it, so
+      # nothing was sent for them. Counted because the aggregate reads only `compared`, and an
+      # `enforced` row must not speak for an identity that was never tried.
+      def untested_count : Int32
+        @trials.count { |t| t.verdict.no_effect? && !t.baseline? && !t.control? }
+      end
+
       # Requests that reached the wire: a `no_effect` trial is never sent, and a gate-refused one
       # never left gori.
       def sent_count : Int32
@@ -268,8 +275,12 @@ module Gori
       # non-baseline identity differed, and claiming that from identities that were never tried
       # says a resource is protected on the strength of a test that did not run — worse than a
       # false positive. The traffic that did go out is reported by the caller's run summary.
+      #
+      # `similar` is what an answer that is alike but not identical to the baseline's counts as
+      # (`Judge.verdict`).
       def run(detail : Store::FlowDetail, identities : Array(Identity),
-              stop : Proc(Bool)? = nil, *, request_target : String? = nil) : Target?
+              stop : Proc(Bool)? = nil, *, request_target : String? = nil,
+              similar : Verdict = Verdict::Review) : Target?
         @outbound.try(&.halt=(stop)) if stop
         row = detail.row
         ordered = order_baseline_first(identities)
@@ -302,7 +313,7 @@ module Gori
             break if stop.try(&.call)
             # nil: the stop ended this identity's wait for the project budget, so it was never
             # sent and the set is partial (an Error trial here completed it).
-            trial = send_one(base_bytes, id, backend, baseline_trial, head_request, origin) || break
+            trial = send_one(base_bytes, id, backend, baseline_trial, head_request, origin, similar) || break
             baseline_trial ||= trial if id.baseline?
             trials << trial
           end
@@ -357,7 +368,7 @@ module Gori
 
       private def send_one(base_bytes : Bytes, id : Identity,
                            backend : Fuzz::Backend, baseline_trial : Trial?,
-                           head_request : Bool, origin : Fuzz::Origin) : Trial?
+                           head_request : Bool, origin : Fuzz::Origin, similar : Verdict) : Trial?
         # RESOLVED first: a `$NAME` in this identity's own header value expands out of this
         # identity's binding table. Nothing downstream will do it — `all_verbatim` below stops
         # the message-level pass, and `Engine.live` turns the active-slot overlay off precisely
@@ -388,12 +399,17 @@ module Gori
         status = result.response.try(&.status) || summary.status
         # Wire size for the readout (raw body), not the decoded size the verdict uses.
         meta = Repeater::ExchangeMeta.of(status, result.body.try(&.size.to_i64), result.duration_us, result.error)
+        note = nil
         if id.baseline?
           verdict = Verdict::Baseline
           delta = nil
         elsif base = baseline_trial
-          verdict = Judge.verdict(base.summary, summary)
+          verdict = Judge.verdict(base.summary, summary, similar: similar)
           delta = Repeater::ExchangeMeta.delta(base.meta, meta)
+          if verdict.review? && Judge.similar_only?(base.summary, summary)
+            note = Judge.similar_note(Authorize.body_values(base.response_head, base.response_body),
+              Authorize.body_values(result.head, result.body))
+          end
         else
           # No baseline was sent (shouldn't happen — order_baseline_first guarantees one), so
           # nothing to compare against.
@@ -401,7 +417,7 @@ module Gori
           delta = nil
         end
         Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
-          result.head.empty? ? nil : result.head, result.body)
+          result.head.empty? ? nil : result.head, result.body, note: note)
       end
 
       # Put the baseline first. Marks the first identity baseline when none is (a run always

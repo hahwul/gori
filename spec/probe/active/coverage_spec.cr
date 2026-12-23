@@ -7,7 +7,7 @@ private alias Coverage = Gori::Probe::Active::Coverage
 private HTML = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
 
 private def lines(coverage : Coverage) : String
-  coverage.lines(unsafe: "--unsafe", enable: "ENABLE").join("\n")
+  coverage.lines(unsafe: "--unsafe", enable: "ENABLE", unscoped: "UNSCOPED").join("\n")
 end
 
 private def reply(body = "ok", error : String? = nil, timed_out = false) : Gori::Repeater::Result
@@ -64,6 +64,32 @@ describe Coverage do
       rule.limits(probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x"), Active::Options::DEFAULT).should be_nil
       many = probe_capture_flow(store, HTML, target: "/p?a=x&b=x&c=x&d=x", body: "x")
       rule.limits(many, Active::Options::DEFAULT).not_nil!.should contain("only the first 3 parameters")
+    end
+  end
+
+  it "names what the scope gate kept out, once per endpoint" do
+    with_store do |store|
+      coverage = Coverage.new
+      coverage.empty?.should be_true
+      {"/p?q=1", "/p?q=2", "/other"}.each { |t| coverage.outside(probe_capture_flow(store, HTML, target: t, body: "x").row) }
+      coverage.out_of_scope.should eq(2)
+      coverage.empty?.should be_false
+      lines(coverage).should match(/outside the project scope — .*UNSCOPED: 2 endpoints, first: .*\/p\?q=1/)
+      coverage.lines(unsafe: "--unsafe", enable: "ENABLE", unscoped: nil).should be_empty
+      JSON.parse(JSON.build { |j| coverage.to_json(j) })["out_of_scope"]["endpoints"].as_i.should eq(2)
+    end
+  end
+
+  it "has tested nothing until one probe is answered" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x")
+      coverage = Coverage.new
+      coverage.consider(flow, Active::Options::DEFAULT, Set(String).new)
+      coverage.answered?.should be_false
+      coverage.judged(Active::ReflectedParam.new, flow, [reply(error: "connection refused")], found: false)
+      coverage.answered?.should be_false
+      coverage.judged(Active::ReflectedParam.new, flow, [reply], found: true)
+      coverage.answered?.should be_true
     end
   end
 

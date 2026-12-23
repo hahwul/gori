@@ -29,6 +29,11 @@ module Gori::Tui
       @seq_events = Channel({SequencerView, Sequencer::Event}).new(256)
     end
 
+    # Tokens collected across the sub-tabs. They are never written to the project.
+    def unsaved_tokens : Int32
+      @sessions.sum(&.view.sample_count)
+    end
+
     def tab : Symbol
       :sequencer
     end

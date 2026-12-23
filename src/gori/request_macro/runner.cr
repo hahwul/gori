@@ -101,6 +101,11 @@ module Gori::RequestMacro
       runner
     end
 
+    # The ids of the sessions `steps` name, in order. Raises `Error` as `build` does.
+    def self.session_ids(store : Store, steps : Array(String)) : Array(Int64)
+      steps.map_with_index(1) { |token, n| resolve(store, token, n).rec.id }
+    end
+
     # One Repeater session for one `steps` entry: `3`, `#3` (an id) or the tab's name.
     private def self.resolve(store : Store, token : String, n : Int32) : Step
       # A char scan, not a Regex: PCRE raises on the invalid UTF-8 an argv can carry.

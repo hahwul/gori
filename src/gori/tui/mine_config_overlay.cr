@@ -117,16 +117,18 @@ module Gori::Tui
 
     # Remember the last confirmed overlay for the next History/Repeater mine.
     def save_prefs : Bool
-      locs = @seed.applicable.select { |l| @checked[l]? }.map(&.label)
+      on, off = @seed.applicable.partition { |l| @checked[l]? }
       notify = NOTIFY_CHOICES[@notify_idx].token
-      Settings.save_mine_prefs(locs, CONC_CHOICES[@conc_idx], notify, @keep_alive)
+      Settings.save_mine_prefs(on.map(&.label), CONC_CHOICES[@conc_idx], notify, @keep_alive, off: off.map(&.label))
     end
 
     private def restore_saved_prefs : Nil
       return unless Settings.mine_prefs_saved?
-      saved = Settings.mine_locations.to_set
+      # Only what a popup asked about. Mining a GET never offers `json`, and reading its absence
+      # as "off" silently dropped the JSON body from the next PUT.
       @seed.applicable.each do |loc|
-        @checked[loc] = saved.includes?(loc.label)
+        @checked[loc] = true if Settings.mine_locations.includes?(loc.label)
+        @checked[loc] = false if Settings.mine_locations_off.includes?(loc.label)
       end
       if idx = CONC_CHOICES.index(Settings.mine_concurrency)
         @conc_idx = idx
