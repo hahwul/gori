@@ -466,12 +466,29 @@ require "./stream"
         path.remote.addrlen = remote.size
         path.user_data = Pointer(Void).null
         pi = LibNgtcp2::PktInfo.new
-        rv = LibNgtcp2.conn_read_pkt(@conn, pointerof(path), LibNgtcp2::PKT_INFO_V1, pointerof(pi),
-          packet, packet.size, Quic.now)
+        rv = calling_back do
+          LibNgtcp2.conn_read_pkt(@conn, pointerof(path), LibNgtcp2::PKT_INFO_V1, pointerof(pi),
+            packet, packet.size, Quic.now)
+        end
         if rv == 0
           flush
-        else
+        elsif !@dead # a callback can already have ended the connection, and freed it
           read_failed(rv)
+        end
+      end
+
+      # An ngtcp2 call that runs this connection's callbacks. The library forbids writing to a
+      # connection, or deleting it, from inside one, and a callback can ask for both: a peer's
+      # RESET_STREAM returns credit, which flushes, and a flush whose send fails ends the
+      # connection. So `flush` and `release` wait here as they do for a flush in progress.
+      private def calling_back(& : -> Int32) : Int32
+        return yield if @flushing
+        @flushing = true
+        begin
+          yield
+        ensure
+          @flushing = false
+          release if @dead
         end
       end
 
@@ -664,7 +681,7 @@ require "./stream"
           expiry = LibNgtcp2.conn_get_expiry(@conn)
           now = Quic.now
           if expiry <= now
-            rv = LibNgtcp2.conn_handle_expiry(@conn, now)
+            rv = calling_back { LibNgtcp2.conn_handle_expiry(@conn, now) }
             if rv != 0
               expired(rv)
               break

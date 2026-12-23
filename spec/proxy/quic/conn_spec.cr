@@ -246,6 +246,37 @@ describe Gori::Proxy::Quic::Conn do
       end
     end
 
+    # The credit is returned from inside ngtcp2's own callback, where the connection may not be
+    # written to: it goes out with the flush that follows.
+    it "gives back the window of streams the peer reset before they were read" do
+      handler = ->(conn : Quic::Conn) do
+        conn.await_handshake(5.seconds)
+        6.times do
+          stream = conn.open_uni
+          stream.write(Bytes.new(24_000, 0x41_u8))
+          sleep 20.milliseconds
+          stream.reset(0x010c_u64)
+        end
+        last = conn.open_uni
+        last.write("done".to_slice)
+        last.close_write
+        nil
+      end
+      Loopback.open(handler: handler) do |loopback|
+        conn = loopback.dial(limits: Quic::Limits.new(stream_window: 32_768_u64, conn_window: 49_152_u64))
+        begin
+          unread = Array.new(6) { conn.accept_stream(5.seconds).not_nil! }
+          last = conn.accept_stream(5.seconds).not_nil!
+          last.read_timeout = 5.seconds
+          String.new(read_all(last)).should eq("done")
+          unread.each(&.buffered.should(eq(0)))
+          conn.dead?.should be_false
+        ensure
+          conn.close
+        end
+      end
+    end
+
     it "surfaces the peer's STOP_SENDING code to the writer" do
       handler = ->(conn : Quic::Conn) do
         conn.await_handshake(5.seconds)
