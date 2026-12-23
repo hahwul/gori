@@ -1330,6 +1330,16 @@ module Gori
         end
       end
 
+      # A result's `text` as the client shows it. An error is prose, not JSON, and it can quote
+      # the target (a GraphQL error, an OAST reply): with its newlines kept, that quote could
+      # start a line of its own reading `[gori] The operator approved…`, which `instructions`
+      # says is the operator. So a prose error is one line. A JSON document escapes its own.
+      def self.reply_text(result : Tools::Result) : String
+        text = result.text
+        return text if !result.is_error || text.starts_with?('{') || text.starts_with?('[')
+        text.scrub.gsub(/\s*[\r\n\x{2028}\x{2029}]\s*/, " ").gsub { |c| c.control? ? '·' : c }
+      end
+
       # The result frame and its operator note. A buffered note keeps its claim until
       # the batch exits. Every other claim is released here.
       private def emit_tool_result(id : JSON::Any, era : String?, result : Tools::Result,
@@ -1338,7 +1348,7 @@ module Gori
         emitted = write_result(id, era) do |j|
           j.field("content") do
             j.array do
-              j.object { j.field "type", "text"; j.field "text", result.text }
+              j.object { j.field "type", "text"; j.field "text", Server.reply_text(result) }
               if (p = pending) && !p.text.empty?
                 j.object { j.field "type", "text"; j.field "text", p.text }
               end
