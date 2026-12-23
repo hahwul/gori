@@ -36,8 +36,9 @@ module Gori
             next if msg.control? || msg.notice? || msg.injected?
             text = payload_text(msg.payload, msg.text?)
             next if text.nil? || text.empty?
-            Secrets.patterns.each do |(pat, label)|
+            Secrets.patterns.each do |(pat, label, gate)|
               next if seen.includes?(label)
+              next if gate && !gate.matches?(text)
               next unless pat.matches?(text)
               seen << label
               acc << Detection.new("secret_in_ws", Category::INFOLEAK, ctx.host, ctx.url,

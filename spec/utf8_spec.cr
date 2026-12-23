@@ -63,7 +63,27 @@ describe "Gori::Utf8.tolerant" do
     Gori::Probe::Passive::Secrets.patterns.each { |(rx, _)| rx.options.includes?(flag).should be_true }
     Gori::Probe::Passive::Secrets.jwt[0].options.includes?(flag).should be_true
     Gori::Probe::Passive::JsScan.sinks.each { |(rx, _)| rx.options.includes?(flag).should be_true }
-    Gori::Probe::Passive::Tech.framework_markers.each { |(rx, _, _, _)| rx.options.includes?(flag).should be_true }
+    Gori::Probe::Passive::Tech.framework_markers.each { |(markers, _, _, _)| markers.each(&.options.includes?(flag).should(be_true)) }
+  end
+end
+
+# `Utf8.valid?` skips ASCII a block at a time and hands the rest to `Unicode.valid?` in pieces, so
+# the piece boundaries are where it could disagree.
+describe "Gori::Utf8.valid?" do
+  it "answers as Unicode.valid? wherever a sequence falls against a block" do
+    sequences = [Bytes[0xC3, 0xA9], Bytes[0xE2, 0x82, 0xAC], Bytes[0xF0, 0x9F, 0x98, 0x80],
+                 Bytes[0xE2, 0x82], Bytes[0xF0, 0x9F, 0x98], Bytes[0xC3], Bytes[0x80], Bytes[0x80, 0x80, 0x80, 0x80],
+                 Bytes[0xC0, 0x80], Bytes[0xED, 0xA0, 0x80], Bytes[0xF4, 0x90, 0x80, 0x80], Bytes[0xFF]]
+    sequences.each do |seq|
+      (0..70).each do |before|
+        {0, 1, 63, 64, 65, 130}.each do |after|
+          bytes = Bytes.new(before + seq.size + after, 0x61_u8)
+          seq.copy_to(bytes[before, seq.size])
+          Gori::Utf8.valid?(bytes).should eq(Unicode.valid?(bytes)), "#{seq.hexstring} after #{before}, before #{after}"
+        end
+      end
+    end
+    Gori::Utf8.valid?(Bytes.empty).should be_true
   end
 end
 

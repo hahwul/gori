@@ -63,6 +63,39 @@ module Gori
       nil
     end
 
+    # The first offset at or after `from` of any of four bytes, or `hay.size`. For a lexer that
+    # skips to its next delimiter (`JsScan`): eight bytes at a time, where one test per byte was
+    # most of the lex (12.7µs against 2.7µs over an 11 KB script). `x - ONES & ~x & HIGHS` is
+    # non-zero exactly when `x` holds a zero byte, and its LOWEST set bit marks the first one.
+    # Bytes load little-endian, as on every target gori builds for, so that is the first in memory.
+    def self.index_any(hay : Bytes, from : Int32, a : UInt8, b : UInt8, c : UInt8, d : UInt8) : Int32
+      ptr = hay.to_unsafe
+      n = hay.size
+      wa, wb, wc, wd = ONES &* a, ONES &* b, ONES &* c, ONES &* d
+      i = from
+      while i &+ 8 <= n
+        word = uninitialized UInt64
+        (ptr + i).copy_to(pointerof(word).as(UInt8*), 8)
+        found = (zero_bytes(word ^ wa) | zero_bytes(word ^ wb) | zero_bytes(word ^ wc) | zero_bytes(word ^ wd))
+        return i &+ (found.trailing_zeros_count.to_i >> 3) unless found == 0
+        i &+= 8
+      end
+      while i < n
+        x = ptr[i]
+        return i if x == a || x == b || x == c || x == d
+        i &+= 1
+      end
+      n
+    end
+
+    private ONES  = 0x0101010101010101_u64
+    private HIGHS = 0x8080808080808080_u64
+
+    @[AlwaysInline]
+    private def self.zero_bytes(x : UInt64) : UInt64
+      (x &- ONES) & ~x & HIGHS
+    end
+
     private CI_BLOCK = 32
 
     @[AlwaysInline]

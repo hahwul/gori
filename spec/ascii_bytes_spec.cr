@@ -13,6 +13,29 @@ private def starts?(hay : String, needle : String) : Bool
 end
 
 describe Gori::AsciiBytes do
+  describe ".index_any" do
+    it "finds the first of the four bytes, whichever word it falls in" do
+      stops = "/\"'`".to_slice
+      (0..20).each do |at|
+        stops.each do |stop|
+          hay = Bytes.new(24, 0x61_u8)
+          hay[at] = stop
+          hay[at + 2] = 0x2F_u8
+          (0..at).each { |from| Gori::AsciiBytes.index_any(hay, from, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8).should eq(at) }
+          Gori::AsciiBytes.index_any(hay, at + 1, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8).should eq(at + 2)
+        end
+      end
+    end
+
+    it "is the size where none is left, near misses included" do
+      # One bit off each stop, and bytes that borrow in the word test.
+      hay = Bytes[0x2E, 0x23, 0x26, 0x61, 0xAF, 0xA2, 0xA7, 0xE0, 0x00, 0x01, 0x80, 0xFF, 0x2D]
+      Gori::AsciiBytes.index_any(hay, 0, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8).should eq(hay.size)
+      Gori::AsciiBytes.index_any(hay, hay.size, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8).should eq(hay.size)
+      Gori::AsciiBytes.index_any(Bytes.empty, 0, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8).should eq(0)
+    end
+  end
+
   describe ".index" do
     it "finds the first exact occurrence at or after the offset" do
       Gori::AsciiBytes.index(bytes("a\r\nb\r\n\r\nc\r\n\r\n"), bytes("\r\n\r\n")).should eq(4)

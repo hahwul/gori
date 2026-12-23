@@ -81,19 +81,18 @@ module Gori
           # on those statuses is never rendered — there is no sniffing/execution path, and firing
           # would be a false positive. A 4xx/5xx error page IS rendered, so it keeps the checks.
           return unless rendered_document?(resp.status)
+          # The declared type decides first: no other type has a case to test the body for.
+          ct = ctx.ct_low
+          html = Gori::MediaType.essence(ct) == "text/html"
+          sniffable = sniffable_type?(ct) && !nosniff?(resp)
+          return unless html || sniffable
           body = ctx.body_text
           return if body.nil? || body.empty?
-
-          # One trimmed view shared by both cases: leading whitespace and a UTF-8 BOM removed, so
-          # a body that merely starts with a newline or a BOM is judged on its first real byte.
-          trimmed = body.lstrip { |c| c.whitespace? || c == '\uFEFF' }
-          return if trimmed.empty?
-          head_low = trimmed[0, {trimmed.size, SNIFF_PREFIX}.min].downcase
-
-          ct = ctx.ct_low
+          at = content_start(body)
+          return if at >= body.bytesize
 
           # --- case 2: JSON body under text/html -------------------------------------------
-          if Gori::MediaType.essence(ct) == "text/html" && json_body?(trimmed)
+          if html && json_body?(body, at)
             acc << det(ctx, "mime_json_as_html", "JSON body served as text/html",
               Store::Severity::Low, "declared #{ct}")
           end
@@ -102,7 +101,7 @@ module Gori
           # The two cases are mutually exclusive by construction (case 2 needs text/html, which
           # sniffable_type? rejects), but each is applied independently so neither depends on
           # the other's gate staying as it is.
-          if html_body?(head_low) && sniffable_type?(ct) && !nosniff?(resp)
+          if sniffable && html_body?(body, at)
             evidence = ct.nil? ? "no Content-Type; body is HTML" : "declared #{ct}; body is HTML"
             acc << det(ctx, "mime_sniff_html", "Sniffable content served under a non-HTML type",
               Store::Severity::Low, evidence)
@@ -118,7 +117,9 @@ module Gori
 
         # The body looks like a document a sniffer would commit to HTML: an HTML/script/SVG
         # opening tag, or a `<script` anywhere in the sniffed prefix.
-        private def html_body?(head_low : String) : Bool
+        private def html_body?(body : String, at : Int32) : Bool
+          # Cut by bytes first (a character is at most four), so the body is not copied whole.
+          head_low = body.byte_slice(at, SNIFF_PREFIX * 4)[0, SNIFF_PREFIX].downcase
           return true if HTML_STARTS.any? { |m| head_low.starts_with?(m) }
           head_low.includes?("<script")
         end
@@ -126,10 +127,20 @@ module Gori
         # Real JSON, not just a leading brace. The cheap prefix test comes first so the parse is
         # attempted only for a body that could plausibly be JSON; the parse itself is the actual
         # decision. A parse failure means "not JSON" — never an error for the caller.
-        private def json_body?(trimmed : String) : Bool
-          return false unless trimmed.starts_with?('{') || trimmed.starts_with?('[')
+        private def json_body?(body : String, at : Int32) : Bool
+          return false unless body.byte_at(at).unsafe_chr.in?('{', '[')
           # Syntax only: `JSON.parse` called a body with a uint64 id "not JSON" (#1200).
-          RawJson.valid?(trimmed)
+          RawJson.valid?(body.byte_slice(at))
+        end
+
+        # The byte offset of the first character that is neither whitespace nor a BOM, so a body
+        # that merely starts with a newline or a BOM is judged on its first real byte in both cases.
+        private def content_start(body : String) : Int32
+          reader = Char::Reader.new(body)
+          while reader.has_next? && (reader.current_char.whitespace? || reader.current_char == '\uFEFF')
+            reader.next_char
+          end
+          reader.pos
         end
 
         # A missing Content-Type, or a declared media type (parameters stripped) browsers sniff.

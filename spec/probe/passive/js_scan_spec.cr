@@ -18,6 +18,29 @@ private def deep_terminated(levels : Int32) : String
 end
 
 describe Gori::Probe::Passive::JsScan do
+  # The lexer steps over plain code and literal contents a word at a time, so what it must find
+  # is tried at every offset within one.
+  describe "runs of plain bytes" do
+    it "finds a comment, a string and a regex at any offset, blanking only their contents" do
+      (0..17).each do |pad|
+        lead = "a" * pad
+        {
+          {"#{lead}//c\nb", "#{lead}   \nb", "#{lead}   \nb"},
+          {"#{lead}/*c*/b", "#{lead}     b", "#{lead}     b"},
+          {"#{lead}/***c***/b", "#{lead}         b", "#{lead}         b"},
+          {"#{lead}/*c", "#{lead}   ", "#{lead}   "},
+          {"#{lead}+'x//y'+1", "#{lead}+'    '+1", "#{lead}+'x//y'+1"},
+          {"#{lead}+'x\\'y'+1", "#{lead}+'    '+1", "#{lead}+'x\\'y'+1"},
+          {"#{lead}+`$x${b}y`+1", "#{lead}+`    b  `+1", "#{lead}+`$x${b}y`+1"},
+          {"#{lead}=/'/;'x'", "#{lead}=/'/;' '", "#{lead}=/'/;'x'"},
+          {"#{lead})  /b/ 'x'", "#{lead})  /b/ ' '", "#{lead})  /b/ 'x'"},
+        }.each do |(src, code, kept)|
+          JsScan.strip_both(src).should eq({code, kept})
+        end
+      end
+    end
+  end
+
   describe "template-literal nesting depth guard" do
     # Regression: `x=` + "`${" * 87381 (what CLIENT_BODY_CAP / 3 allows) recursed one frame per
     # level and killed the PROCESS — a Crystal stack overflow is a fatal signal, so the

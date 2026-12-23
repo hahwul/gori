@@ -354,7 +354,7 @@ module Gori
           break if stopped?(stop)
           found = [] of Detection
           begin
-            detail = store.get_flow(id)
+            detail = store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
             if detail && detail.response_head
               # passive is request-free — NEVER capped
               found.concat(Passive.analyze(detail, disabled: cfg.disabled, custom: cfg.custom, planted: planted))

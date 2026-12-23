@@ -17,8 +17,14 @@ module Gori
         # What separates the lines of a PEM block in a served page (see "private key block" below).
         PEM_BREAK = %q((?:[\s"'`+,]|\\+[nr]|<br ?/?>|&#1[03];)++)
 
-        class_getter patterns : Array({Regex, String}) do
-          [
+        # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
+        # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}@)
+
+        # The third field is an optional prefilter, true of every text the pattern matches. A
+        # caller reading a short value can ignore it.
+        class_getter patterns : Array({Regex, String, Regex?}) do
+          ([
             # The two key ids AWS itself publishes as documentation placeholders are screened out.
             # `AKIAIOSFODNN7EXAMPLE` (and its `ASIA` temporary-credential twin) is the SigV4
             # signing example carried verbatim through the AWS docs, the CLI guide and every
@@ -127,12 +133,9 @@ module Gori
             # one, not a credential: config templates and compose files print exactly those.
             # The user may be empty (`redis://:password@host`, Redis's usual form), the scheme may
             # name a driver (SQLAlchemy's `postgresql+psycopg2`), and PHP's JSON escapes each `/`.
-            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse)(?:\+[a-z0-9_]{1,20})?:\\?\/\\?\/
-            [^\s:@\/]{0,64}:
-            (?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}
-            @(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/x,
-             "database URI with inline credentials"},
-          ].map { |(pat, label)| {Utf8.tolerant(pat), label} }
+            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse)(?:\+[a-z0-9_]{1,20})?#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/,
+             "database URI with inline credentials", /#{DB_USERINFO}/},
+          ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?)} }
         end
 
         # A Google API key, held OUT of PATTERNS for the reason a JWT is (below): Google issues

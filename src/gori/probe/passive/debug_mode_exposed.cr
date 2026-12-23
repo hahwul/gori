@@ -25,7 +25,8 @@ module Gori
             Category::INFOLEAK)
         end
 
-        # {optional cheap prefilter, confirming pattern, evidence label, severity}.
+        # {cheap prefilters, confirming pattern, evidence label, severity}. With prefilters, one of
+        # them must match before the pattern is tried.
         #
         # The prefilters here used to be `String` needles tested with `String#includes?`, and on
         # this rule that was a straight PESSIMISATION: `String#includes?` is a naive byte search,
@@ -36,16 +37,17 @@ module Gori
         # guards removed elsewhere in this tree: never hand-roll a prefilter in front of
         # something that already prefilters itself, and settle it by measurement.
         #
-        # So the guard is nil for every pattern PCRE already anchors on a literal, and a cheap
-        # LITERAL REGEX (~19µs, not an `includes?`) only where the confirming pattern genuinely
-        # cannot anchor itself — today just the Rails web-console alternation, which opens on
-        # `<[^>]+` and costs ~178µs unguarded.
-        class_getter signatures : Array({Regex?, Regex, String, Store::Severity}) do
+        # So the list is empty for every pattern PCRE already anchors on a literal, and holds cheap
+        # LITERAL REGEXES (not `includes?`) only where the confirming pattern cannot anchor itself:
+        # the Rails web-console alternation, which opens on `<[^>]+`, and Ignition's three markers,
+        # which share no byte to skip on (16.4µs over an 18 KB page as one alternation, 1.5µs as
+        # the two literals every one of them holds).
+        class_getter signatures : Array({Array(Regex), Regex, String, Store::Severity}) do
           ([
             # Werkzeug/Flask interactive debugger — a live Python console (RCE if the PIN is off or
             # brute-forced). The page's own <title> suffix, `// Werkzeug Debugger</title>`: the bare
             # name is also what documentation calls it.
-            {nil,
+            {[] of Regex,
              /\/\/ Werkzeug Debugger<\/title>/,
              "Werkzeug interactive debugger", Store::Severity::High},
             # Rails web-console — an in-browser IRB on the error page (RCE). The gem renders
@@ -61,31 +63,33 @@ module Gori
             # regex paired with a case-SENSITIVE membership test. `/i` on a literal costs the same
             # as a case-sensitive one (see the measurements in body_leaks), so there is nothing to
             # trade here.
-            {/data-(?:mount-point|console-session)/i,
+            {[/data-(?:mount-point|console-session)/i],
              /<\w+\b(?=[^>]*\bid\s*=\s*["']console["'])(?=[^>]*\bdata-mount-point\s*=)|data-console-session/i,
              "Rails web-console", Store::Severity::High},
             # Django DEBUG=True technical error page, by the row of its request table. The bare
             # `Django Version:` is also in every traceback pasted into a forum post or a bug report.
             # The debug 404 has no such row; its footer names the setting, in markup of its own.
-            {nil,
+            {[] of Regex,
              /<th[^>]*>\s*Django Version:|<code>DEBUG = True<\/code> in\s+your Django settings/,
              "Django debug page (DEBUG=True)", Store::Severity::Medium},
             # Laravel Ignition (the modern debug page). Its client bundle / config marker.
-            {nil,
+            {[/ignition/i, /flare-client/i],
              /laravel-ignition|"ignitionConfig"|flare-client/i,
              "Laravel Ignition debug page", Store::Severity::Medium},
             # Whoops (older Laravel / generic PHP). The namespaced handler class is printed in the
             # page frames — a prose "whoops" cannot produce `Whoops\Something`.
-            {nil,
+            {[] of Regex,
              /Whoops\\[A-Z]\w+/,
              "PHP Whoops error page", Store::Severity::Medium},
             # Rails development exception page (`config.consider_all_requests_local = true`). The
             # source-extract heading is dev-only; the production page says "something went wrong".
             # The line number is in a tag of its own there, which a quoted heading does not keep.
-            {nil,
+            {[] of Regex,
              /Extracted source \(around lines? <\w+>#/,
              "Rails development error page", Store::Severity::Medium},
-          ] of {Regex?, Regex, String, Store::Severity}).map { |(prefilter, pattern, label, severity)| {Utf8.tolerant(prefilter), Utf8.tolerant(pattern), label, severity} }
+          ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
+            {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
+          end
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -99,8 +103,8 @@ module Gori
           text = ctx.body_text
           return if text.nil? || text.empty?
 
-          DebugModeExposed.signatures.each do |(prefilter, pattern, label, severity)|
-            next if prefilter && !prefilter.matches?(text)
+          DebugModeExposed.signatures.each do |(prefilters, pattern, label, severity)|
+            next unless prefilters.empty? || prefilters.any?(&.matches?(text))
             next unless pattern.matches?(text)
             acc << det(ctx, label, severity)
           end

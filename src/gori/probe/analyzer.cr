@@ -535,6 +535,12 @@ module Gori
         # input closed during shutdown — exit quietly
       end
 
+      # Every flow this analyzer reads, for either pipeline. No rule reads more of a binary body
+      # than this, and an active task holds its flow until the worker reaches it.
+      private def load_flow(id : Int64) : Store::FlowDetail?
+        @store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
+      end
+
       private def process_passive_event(ev : Store::FlowEvent) : Nil
         if @analyzed.includes?(ev.id)
           # Already did the full pass — only re-scan WebSocket payloads if this is a 101
@@ -542,7 +548,7 @@ module Gori
           remember_retry(@retry_flows, ev.id) unless rescan_ws(ev.id)
           return
         end
-        detail = @store.get_flow(ev.id)
+        detail = load_flow(ev.id)
         return unless detail
         unless detail.row.state.complete?
           remember_retry(@retry_flows, ev.id)
@@ -626,7 +632,7 @@ module Gori
           @retry_flows.delete(row.id)
           return
         end
-        detail = @store.get_flow(row.id)
+        detail = load_flow(row.id)
         unless detail
           remember_retry(@retry_flows, row.id)
           return
@@ -666,7 +672,7 @@ module Gori
             @active_retry.delete(id) unless row
             next
           end
-          detail = @store.get_flow(id)
+          detail = load_flow(id)
           unless detail
             next
           end
@@ -931,7 +937,7 @@ module Gori
         @store.recent_flows(ACTIVE_BACKFILL).each do |row|
           break if @stopped || !@mode.probes_actively?
           next unless row.state.complete?
-          detail = @store.get_flow(row.id)
+          detail = load_flow(row.id)
           next unless detail
           maybe_enqueue_active(detail)
         end

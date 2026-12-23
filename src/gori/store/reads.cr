@@ -665,8 +665,41 @@ module Gori
         response_body = "CASE WHEN response_body IS NULL THEN NULL ELSE substr(response_body, 1, ?) END"
         args << max << max
       end
+      with_event_times(with_live_body(flow_detail(id, request_body, response_body, args), body_max))
+    end
+
+    # `get_flow` for a Probe scan: the same row, but the RESPONSE body of an image, audio, video or
+    # font longer than `media_max` comes back cut to it. A scan reads that much of a binary body and
+    # no more, and reading a 200 KB image whole cost 57µs to scan it for 2µs (17µs cut). Cut only
+    # where a prefix is the whole answer: SVG is text and `+json` is parsed further in, and a body
+    # under a content or transfer coding has to be decoded, so those are read whole. The request
+    # body always is.
+    def get_flow_for_scan(id : Int64, media_max : Int32) : FlowDetail?
+      detail = flow_detail(id, "request_body", <<-SQL, [media_max, media_max] of DB::Any)
+        CASE WHEN length(response_body) > ? AND #{BINARY_MEDIA_SQL}
+             THEN substr(response_body, 1, ?) ELSE response_body END
+        SQL
+      return get_flow(id) if detail && cut_under_coding?(detail, media_max)
+      with_event_times(with_live_body(detail, nil))
+    end
+
+    # A subset of the types Probe calls binary (`Passive::Context#binary_media?`): one it leaves
+    # out is only read whole.
+    private BINARY_MEDIA_SQL = "(content_type LIKE 'image/%' OR content_type LIKE 'audio/%' OR " \
+                               "content_type LIKE 'video/%' OR content_type LIKE 'font/%') AND " \
+                               "content_type NOT LIKE '%svg%' AND content_type NOT LIKE '%json%'"
+
+    # `ContentDecode`'s own first test, so a body it would decode is never handed over cut.
+    private def cut_under_coding?(detail : FlowDetail, max : Int32) : Bool
+      return false unless detail.response_body.try(&.size) == max
+      head = detail.response_head || return false
+      Proxy::Codec::ContentDecode.head_has_encoding?(head)
+    end
+
+    # The flow's full row, its bodies selected by the two SQL expressions, whose arguments are
+    # `args` in order.
+    private def flow_detail(id : Int64, request_body : String, response_body : String, args : Array(DB::Any)) : FlowDetail?
       args << id
-      detail = nil.as(FlowDetail?)
       @db.query(<<-SQL, args: args) do |rs|
         SELECT id, created_at, scheme, method, host, port, target, status,
                request_size, response_size, state, duration_us, ttfb_us, content_type,
@@ -677,9 +710,8 @@ module Gori
                sni
         FROM flows WHERE id = ?
         SQL
-        detail = read_flow_detail(rs)
+        return read_flow_detail(rs)
       end
-      with_event_times(with_live_body(detail, body_max))
     end
 
     # An event stream's arrival times (#1631), on every `get_flow` reader as the live body is.
