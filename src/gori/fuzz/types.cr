@@ -669,7 +669,9 @@ module Gori
       # Race condition (last-byte-sync) mode: nil = off (the ordinary Mode-driven sweep runs).
       # N = dial N dedicated connections to the origin, hold back the request's final byte on
       # each, then release every held-back byte in one tight write loop so the target receives
-      # all N as close to simultaneously as gori's single-threaded fiber scheduler allows. This
+      # all N as close to simultaneously as gori's single-threaded fiber scheduler allows. Over
+      # HTTP/2 and HTTP/3 the N requests are streams of one connection whose final frames leave in
+      # a single packet instead. This
       # bypasses `Mode`/`Generator` entirely (see `Fuzz::Engine#run_race`) — a race group is N
       # copies of ONE request, not a payload-substitution sweep, so it does not fit the
       # Sniper/BatteringRam/Pitchfork/ClusterBomb combinatorial model at all.
@@ -680,7 +682,7 @@ module Gori
       # the operator supplies the exact bytes (mirrors `--request=FILE`'s raw-bytes contract),
       # because gori does not guess a "harmless" request on the operator's behalf, and reusing
       # the race request itself as its own warm-up would perform a non-idempotent action once
-      # before the timed attempt.
+      # before the timed attempt. HTTP/1.1 only: an h2/h3 group shares one connection.
       property race_warmup : Bytes?
       # WebSocket only: the gap of server silence that ends each session's drain, and whether to
       # send the template's own `Sec-WebSocket-Key` rather than a fresh one per session.

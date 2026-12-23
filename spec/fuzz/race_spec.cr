@@ -2,6 +2,8 @@ require "../spec_helper"
 require "socket"
 
 private alias F = Gori::Fuzz
+private alias Frame = Gori::Proxy::H2::Frame
+private alias HPACK = Gori::Proxy::H2::HPACK
 
 # Records, per accepted connection, WHEN each request on it became complete (full head plus
 # any declared body), tagged `warmup?` and a monotonic sequence number shared across every
@@ -75,6 +77,43 @@ private class RaceOrigin
   ensure
     conn.close rescue nil
   end
+end
+
+# A cleartext-h2 origin that answers NOBODY until `expect` streams have ended on its one
+# connection. A race that waits for each answer before the next request never gets one here,
+# whatever the timing of the machine. Answers with the request's own body.
+private def start_h2_barrier_origin(expect : Int32) : {Int32, Array(String)}
+  origin = TCPServer.new("127.0.0.1", 0)
+  port = origin.local_address.port
+  bodies = [] of String
+  spawn do
+    next unless conn = origin.accept?
+    origin.close
+    conn.read_timeout = 5.seconds
+    Frame.read_preface(conn)
+    conn.write(Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, Bytes.empty).to_bytes)
+    conn.flush
+    bytes = Hash(UInt32, String).new("")
+    ended = [] of UInt32
+    while ended.size < expect
+      break unless f = Frame.read(conn)
+      type = f.frame_type
+      next unless type == Frame::Type::Headers || type == Frame::Type::Data
+      bytes[f.stream_id] += String.new(f.payload) if type == Frame::Type::Data
+      ended << f.stream_id if f.end_stream?
+    end
+    ended.each do |sid|
+      bodies << bytes[sid]
+      head = HPACK::Encoder.new.encode([{":status", "200"}])
+      conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, sid, head).to_bytes)
+      conn.write(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, sid, bytes[sid].to_slice).to_bytes)
+    end
+    conn.flush
+    sleep 0.2.seconds
+    conn.close rescue nil
+  rescue
+  end
+  {port, bodies}
 end
 
 private RACE_REQ = "GET /race HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice
@@ -203,6 +242,23 @@ describe "Fuzz::Sender#send_race" do
     results.count(&.error.nil?).should be >= 1
     capped.sent.should eq(n) # charged per job, network-independent — stays exact
     origin.close
+  end
+
+  it "releases an HTTP/2 group together on one connection, with no warm-up" do
+    n = 6
+    port, bodies = start_h2_barrier_origin(n)
+    sender = F::Sender.new(F::Origin.new("http", "127.0.0.1", port), ungated_outbound,
+      http2: true, verify: false, timeout: 3.seconds)
+    capped = F::CappedBackend.new(sender, n.to_i64) # a warm-up per member would go over
+    req = "POST /race HTTP/2\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\ncode".to_slice
+    results = capped.send_race(race_jobs(n, req), warmup: "GET /warmup HTTP/1.1\r\nHost: a\r\n\r\n".to_slice)
+
+    results.map(&.error).should eq(Array(String?).new(n) { nil })
+    results.map { |r| String.new(r.body.not_nil!) }.should eq(Array.new(n) { "code" })
+    results.map(&.wire).should eq(Array.new(n) { req })
+    bodies.size.should eq(n)
+    capped.sent.should eq(n)
+    capped.extra_requests.should eq(0)
   end
 
   it "refuses, whole and before any dial, a group that would end over the cap (#1204)" do

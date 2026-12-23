@@ -195,9 +195,9 @@ module Gori::Fuzz
       requests.map { |b| send(b, Backend.all_verbatim(b)) }
     end
 
-    # Race condition (last-byte-sync): dial `jobs.size` DEDICATED connections, hold back the
-    # final byte of every request until every connection is ready, then release them all in
-    # one tight write loop (see `Config#race_count`). `warmup`, when given, is sent and fully
+    # Race condition: dial `jobs.size` DEDICATED connections, hold back the final byte of every
+    # request until every connection is ready, then release them all in one tight write loop
+    # (see `Config#race_count`). Over h2/h3 the group is one connection's single packet. `warmup`, when given, is sent and fully
     # read on each connection BEFORE its held-back request is queued.
     #
     # A CONCRETE DEFAULT, not a second abstract, for the same reason `send_pipeline` is one:
@@ -333,7 +333,9 @@ module Gori::Fuzz
     private def race_wire(job : Job) : Bytes
       verbatim = literal? ? Backend.all_verbatim(job.bytes) : job.payload_spans
       gen = generation
-      wired = Gori::Env.overlay_slot(Gori::Env.expand_bindings(job.bytes, verbatim, generation: gen), gen)
+      lower = @preserve_field_case && framed?
+      wired = Gori::Env.overlay_slot(Gori::Env.expand_bindings(job.bytes, verbatim, generation: gen),
+        generation: gen, lower_names: lower)
       @expand_bindings ? Gori::Env.client_hints(wired, gen) : wired
     end
 
@@ -783,23 +785,20 @@ module Gori::Fuzz
     # `jobs` are byte-identical by construction (`Engine#run_race` renders one baseline
     # request and copies it), so there is exactly ONE distinct request to gate/expand —
     # unlike `send`/`send_pipeline`, which handle a caller-supplied member per call.
+    #
+    # HTTP/1.1 holds the last byte back on a connection per member. HTTP/2 and HTTP/3 carry the
+    # group as streams of ONE connection and release every final frame in a single packet, so
+    # there is no per-connection latency for a warm-up to even out and none is sent.
     def send_race(jobs : Array(Job), warmup : Bytes? = nil, timeout : Time::Span? = nil) : Array(Repeater::Result)
       return [] of Repeater::Result if jobs.empty?
-      # h2 multiplexes its own connection per send with independent stream-state — "hold back
-      # the final TCP byte" has no meaning there. DEGRADE to the per-member default, exactly
-      # the shape `send_pipeline`'s own h2 guard uses. A true HTTP/2 single-packet race needs
-      # real stream multiplexing in H2Engine, a separate, larger change. HTTP/3 degrades the same
-      # way here; the Repeater's race is where its single-packet form lives (`H3Engine`).
-      return super if @http2 || @http3
+      warmup = nil if framed?
 
       # Every member and every warm-up is a request against the project budget, admitted before
       # the group is dialled so the race window itself never waits — and before the refresh and
       # the mint, as in `send`. A refusal below hands the slots back.
       slots = warmup ? jobs.size * 2 : jobs.size
       if err = @outbound.admit(slots)
-        @blocked += jobs.size
-        @blocked_reason ||= err
-        return Array(Repeater::Result).new(jobs.size) { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
+        return refused_group(jobs.size, err)
       end
 
       # A refresh happens BEFORE the group is dialled, never between warm-up and release: the
@@ -813,35 +812,25 @@ module Gori::Fuzz
         return super
       end
 
-      if err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(expanded), @origin.port)
-        @outbound.refund(slots)
-        @blocked += jobs.size
-        @blocked_reason ||= err
-        return jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
-      end
-
       # The WARM-UP is a second, DIFFERENT request on every one of these sockets, so it needs
       # its own decision: both Layer-2 predicates are path-sensitive, and gating only the race
       # request above let an operator's `--race-warmup` reach a path their EXCLUDE rule (or the
       # Sandbox allowlist) carves out — the one send in this file that reached the socket with
       # no `sweep_block` answer. Read off the RAW bytes because raw is exactly what the socket
       # gets: the warm-up is documented as sent verbatim (no `§…§`, no Env expansion), so the
-      # target gated here is the target actually sent, the rule the gate above follows too.
+      # target gated here is the target actually sent, the rule the race request follows too.
       #
       # Refuses the WHOLE group, like `send_pipeline`'s "one blocked member refuses the batch":
       # a race is one unit, and a partially-warmed race proves nothing.
-      #
-      # `Array(Repeater::Result).new` rather than the gate above's `jobs.map`: a caller that
-      # omits the warm-up instantiates this method with `warmup : Nil`, so this branch is dead
-      # code there and a block whose type has to be INFERRED cannot be typed inside it. The
-      # explicit element type gives the compiler the answer without one.
-      if w = warmup
-        if err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(w), @origin.port)
-          @outbound.refund(slots)
-          @blocked += jobs.size
-          @blocked_reason ||= err
-          return Array(Repeater::Result).new(jobs.size) { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
-        end
+      if err = wire_block(expanded) || warmup.try { |w| wire_block(w) }
+        @outbound.refund(slots)
+        return refused_group(jobs.size, err)
+      end
+
+      if framed?
+        results = single_packet(Array.new(jobs.size) { expanded }, timeout || @timeout)
+        refund_unraced(results, 0)
+        return results.map(&.with_wire(expanded))
       end
 
       # Every member of a fuzz race writes the SAME post-seam `expanded` bytes — that is what
@@ -860,6 +849,35 @@ module Gori::Fuzz
         warmup: warmup, on_warmup: -> { @race_warmups += 1; warmed += 1; nil })
       refund_unraced(results, warmup.nil? ? 0 : jobs.size - warmed)
       results
+    end
+
+    private def framed? : Bool
+      @http2 || @http3
+    end
+
+    # Why the Layer-2 gate refuses these wire bytes, or nil.
+    private def wire_block(wire : Bytes) : String?
+      @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(wire), @origin.port)
+    end
+
+    # A group gori refused before the socket: every member counted, and the first reason kept.
+    private def refused_group(size : Int32, err : String) : Array(Repeater::Result)
+      @blocked += size
+      @blocked_reason ||= err
+      Array(Repeater::Result).new(size) { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
+    end
+
+    # `race_h1`'s twin where the group shares one connection.
+    private def single_packet(wires : Array(Bytes), timeout : Time::Span?) : Array(Repeater::Result)
+      if @http3
+        Repeater::H3Engine.single_packet(wires, scheme: @origin.scheme, host: @origin.host,
+          port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: timeout,
+          overrides: @overrides, preserve_field_case: @preserve_field_case, tls_preset: @tls_preset)
+      else
+        Repeater::H2Engine.single_packet(wires, scheme: @origin.scheme, host: @origin.host,
+          port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: timeout,
+          overrides: @overrides, preserve_field_case: @preserve_field_case, tls_preset: @tls_preset)
+      end
     end
 
     # Slots for requests a race never put on the wire come back: a member withdrawn for too few
@@ -1001,7 +1019,7 @@ module Gori::Fuzz
     # one call and are reported after the fact via `extra_requests` (see `Sender#send_race`).
     def send_race(jobs : Array(Job), warmup : Bytes? = nil, timeout : Time::Span? = nil) : Array(Repeater::Result)
       return [] of Repeater::Result if jobs.empty?
-      # No warm-up goes out under h2 — `Sender#send_race` degrades to independent sends there.
+      # No warm-up goes out over h2/h3: the group shares one connection there.
       wire = jobs.size.to_i64 * (warmup && !field_framed? ? 2 : 1)
       if (c = @cap) && c > 0 && @sent + @resent + wire > c
         return jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, CAP_ERROR) }
