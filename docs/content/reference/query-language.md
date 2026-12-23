@@ -84,6 +84,7 @@ capture read out of somebody else's file.
 | `fuzzer` | A fuzz result recorded with `--record-history` / `record_history` |
 | `discover` | A crawl fetch (Discover persists by default) |
 | `retest` | One step of an Issue's retest (`gori run retest run`, MCP `run_retest`, the TUI's RETEST card). Kept apart from `repeater`, which is a request an operator sent by hand |
+| `steps` | One request of a [Steps](/guide/steps/) run (the Steps tab, `gori run steps run`, MCP `run_steps`). `source_ref` names the scenario, the variant and the step |
 | `refresh` | One step of a session slot's [refresh](/guide/authorize/#refreshing-a-slot), by hand or before a send (`source_ref` names `slot NAME step N`). Shown as `RFRSH` |
 | `macro` | One step of a Fuzzer or Miner run's [request-time macro](/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro), replayed before a candidate (`source_ref` names `macro step N`). Shown as `MACRO` |
 | `probe` | The request that proved a finding of an active check (`source_ref` is the finding's code) |

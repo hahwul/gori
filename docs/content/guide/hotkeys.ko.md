@@ -329,7 +329,7 @@ Activity를 엽니다. 기록이 삭제된 뒤에도 `v`나 `Space`로 알림 �
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
 
-**서브탭 스트립**이 있는 탭은 아홉 개입니다. Repeater, Fuzzer, Miner, Sequencer, Decoder, JWT,
+**서브탭 스트립**이 있는 탭은 열 개입니다. Repeater, Fuzzer, Steps, Miner, Sequencer, Decoder, JWT,
 Cookie, Comparer, Notes입니다.
 
 스트립의 액션은 별도의 `SUB-TABS` 버킷을 이루고, 스트립이 있는 탭이라면 모든 레벨의
@@ -343,7 +343,7 @@ Cookie, Comparer, Notes입니다.
 패널에서 `T` `n`입니다. **Paste cURL**(`U`, Repeater)은 패널에서도 별도 행으로 남으며,
 `Ctrl-N` / `Ctrl-W`는 어디서나 동작합니다.
 
-### 아홉 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
+### 모든 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
 
 필터에 맞는 서브탭이 없으면 편집기 자리에 빈 결과 안내가 나타납니다. 편집 내용과 마크는
 그대로 유지되며, 검색 결과가 다시 나타날 때까지 숨은 탭을 조작할 수 없습니다.
@@ -365,7 +365,7 @@ Cookie, Comparer, Notes입니다.
 | `N` | 서브탭 마크 해제 | 스트립에서 `Esc` |
 | `g` | 서브탭 태그 (Repeater) | |
 
-`Ctrl-N`과 `Ctrl-W`는 해당 행 옆에 표시되며, 아홉 탭 어느 패널에서도 동작합니다. Miner와 Sequencer는 실행으로 세션을 만들므로 `n`이
+`Ctrl-N`과 `Ctrl-W`는 해당 행 옆에 표시되며, 이 탭들의 어느 패널에서도 동작합니다. Miner와 Sequencer는 실행으로 세션을 만들므로 `n`이
 없습니다.
 
 패널에서는 `T` `T`가 서브탭 전부를 마크하므로(예전에는 `T` 하나였습니다), 예전 습관대로 눌러도 맞는 카드가 열립니다.
@@ -425,6 +425,7 @@ Notes의 `$EDITOR`(`o`)입니다.
 | `s` | Sequencer |
 | `a` | Authorize |
 | `D` | Discover |
+| `S` | Steps |
 | `b` | 브라우저 (Open response in browser) |
 
 History, Sitemap, Repeater 탭, Fuzzer 결과 어디서든 `Space` `>` `c`가 Comparer로 보냅니다.
@@ -556,7 +557,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 │ x Select line   ⇧V │
 ```
 
-카드에 둘 다 나옵니다. 아홉 개 `SUB-TABS` 글자(`n` `w` `d` `e` `t` `f` `/` `T` `N`, 패널에서는 **Sub-tabs…** 안)도 어떤 키셋을 고르든 아홉 스트립 전부에서 같은 뜻입니다. 메뉴는 모달이고 키셋은 키맵에만 쓰므로 둘은 충돌할 수 없습니다.
+카드에 둘 다 나옵니다. 아홉 개 `SUB-TABS` 글자(`n` `w` `d` `e` `t` `f` `/` `T` `N`, 패널에서는 **Sub-tabs…** 안)도 어떤 키셋을 고르든 모든 스트립에서 같은 뜻입니다. 메뉴는 모달이고 키셋은 키맵에만 쓰므로 둘은 충돌할 수 없습니다.
 
 `/`도 마찬가지로 `SUB-TABS` 글자이면서 `vim-ish`의 찾기 키입니다. 메뉴 글자는 카드가 떠 있는 동안 스트립에 작용하고, 키 조합은 지금 있는 텍스트 패널을 검색합니다. 겹치는 패널 키 하나는 Repeater의 읽기 전용 응답에서 쓰는 `u`입니다. 표시 전용 JSON 유니코드 디코딩을 켜고 끕니다. 요청 편집기는 여전히 Editor 스코프에 있어 `u`가 실행 취소입니다. `validate_chords!`는 부팅 시 같은 스코프 안의 충돌을 검사하며, 이 교차 스코프 예외는 `spec/verb/keyset_spec.cr`에 고정했습니다.
 

@@ -80,6 +80,7 @@ NOT (req.body:token OR resp.body:token)
 | `fuzzer` | `--record-history` / `record_history`로 기록된 퍼즈 결과 |
 | `discover` | 크롤러가 가져온 것(Discover는 기본으로 저장합니다) |
 | `retest` | Issue 리테스트의 한 단계(`gori run retest run`, MCP `run_retest`, TUI의 RETEST 카드). 사람이 직접 보낸 요청인 `repeater`와 구분됩니다 |
+| `steps` | [Steps](/ko/guide/steps/) 실행의 요청 하나(Steps 탭, `gori run steps run`, MCP `run_steps`). `source_ref`에 시나리오, 변형, 단계가 들어 있습니다 |
 | `refresh` | 세션 슬롯 [갱신](/ko/guide/authorize/#refreshing-a-slot)의 한 단계. 수동이든 전송 직전 자동이든 같습니다(`source_ref`에 `slot NAME step N`). `RFRSH`로 표시됩니다 |
 | `macro` | Fuzzer나 Miner 실행의 [요청 시점 매크로](/ko/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro)가 후보 앞에서 실행한 한 단계(`source_ref`에 `macro step N`). `MACRO`로 표시됩니다 |
 | `probe` | 액티브 체크의 결과를 증명한 요청 (`source_ref`는 결과의 코드) |

@@ -123,7 +123,7 @@ These conventions guide shortcut assignments.
 - New pane commands start in the Space menu (L3). Commands that see frequent use can get a dedicated shortcut.
 - **Ctrl** combinations are for commands that need to work while typing (INS) and for running or stopping a task (`Ctrl-R` and `Ctrl-X`).
 - **Shift** carries the whole-tab wipes. `⇧X` is `Clear` in every tab that has one (History, Probe, DOM, Authorize, Issues, and the Activity feed), with `X` as the space-menu letter beside it. The letter is `x` because bare `x` is bound in none of those six scopes, while bare `c` is live in all of them (`capture.toggle`, and `dismiss` on the Probe list), and a project wipe should not sit one shift above a key pressed all day. A destructive chord must also be named where it can be read before it is pressed (the Help sheet and the tab's own body hint, not the Space menu alone), and it must ask first.
-- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (seventeen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the Space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
+- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (eighteen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the Space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
 - **A pane's own key answers only in that pane.** The Repeater's `p` (pretty bodies) and `⇧D` (diff) act in the response pane, and the Fuzzer's `m` (matched only) and `v` (distribution sidebar) in RESULTS. In the request and template panes the bare key does nothing, since those lenses draw nothing there. In the Fuzzer template `v` is the menu's **Clear selection**.
 - **Copy works while typing.** `y` copies in READ, and `Ctrl-Y` copies in INS as well, in every text box. In INS a bare `y` is a literal character, and typing it over a `Shift`+arrows selection replaces the selection, so copy needs a chord there. Both are the same verb (`*.copy`). A rebind moves the READ letter, and `Ctrl-Y` stays pinned in every scope, even through an explicit unbind. Unbinding `y` affects READ mode only, so a text pane always keeps a way to copy what you selected.
 - **Every list that holds something worth copying binds `y`.** A pane that shows bytes, a row, or a line of record and does not answer `y` is a gap. The Intercept queue, the Evidence archive, the Activity feed and the OAST callback detail all answer it. Where two copies live in one place and mean opposite things (OAST's list copies the payload gori *sent*, its detail copies what came *back*), only one can hold the chord (a scope has no focus dimension in the keymap), and the other keeps its space-menu letter.
@@ -344,7 +344,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 
 ### One menu per tab, whatever has focus
 
-Nine tabs carry a **sub-tab strip**: Repeater, Fuzzer, Miner, Sequencer, Decoder, JWT,
+Ten tabs carry a **sub-tab strip**: Repeater, Fuzzer, Steps, Miner, Sequencer, Decoder, JWT,
 Cookie, Comparer and Notes.
 
 The strip's actions form their own `SUB-TABS` bucket, and it is in the menu from every level
@@ -357,7 +357,7 @@ With the strip or the tab bar focused, the strip is the context, so the bucket i
 letters are the same either way: `n` from the strip is `T` `n` from a pane. **Paste cURL**
 (`U`, Repeater) also keeps its own row in the panes, and `Ctrl-N` / `Ctrl-W` work everywhere.
 
-### The same nine letters on all nine strips
+### The same nine letters on every strip {#the-same-nine-letters-on-all-nine-strips}
 
 If a sub-tab filter hides every tab, the empty result takes the place of the
 editor. Edits and marks stay intact. Press `Esc` to clear the filter or, after
@@ -441,6 +441,7 @@ second card. Inside it every tool has the same letter on every tab:
 | `s` | Sequencer |
 | `a` | Authorize |
 | `D` | Discover |
+| `S` | Steps |
 | `b` | the browser (Open response in browser) |
 
 `Space` `>` `c` sends to the Comparer from History, the Sitemap, a Repeater tab or a Fuzzer
@@ -574,7 +575,7 @@ A keyset moves the key you press in the pane, not the letter the [Space menu](#s
 │ x Select line   ⇧V │
 ```
 
-so the card shows both. The nine `SUB-TABS` letters (`n` `w` `d` `e` `t` `f` `/` `T` `N`, inside **Sub-tabs…** from a pane) likewise mean the same thing on all nine strips whichever keyset you pick. The two cannot collide, because the menu is modal and a keyset only writes to the keymap.
+so the card shows both. The nine `SUB-TABS` letters (`n` `w` `d` `e` `t` `f` `/` `T` `N`, inside **Sub-tabs…** from a pane) likewise mean the same thing on every strip whichever keyset you pick. The two cannot collide, because the menu is modal and a keyset only writes to the keymap.
 
 This includes `/`, which is a `SUB-TABS` letter and `vim-ish`'s find key. The menu letter acts on the strip while the card is up, and the chord searches the text pane you are in. The one pane-key overlap is `u` in the Repeater's read-only response: it toggles display-only JSON Unicode decoding. The request editor is still in the Editor scope, where `u` means undo. `validate_chords!` checks same-scope collisions at boot, and the cross-scope exception is pinned in `spec/verb/keyset_spec.cr`.
 

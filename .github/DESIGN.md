@@ -7518,3 +7518,30 @@ aliased: they took no keys of their own, and an old binding would skip the card.
 The engines are unchanged, and so are `gori run repeater race|timing` and their MCP
 tools. `%%%` is recognized only to split an old session (`Repeater::LegacyGroup`):
 a request line must follow it, so a body that holds the line stays one request.
+
+### 2026-12-23 — Steps reports what changed, and says nothing about whether it is a flaw
+
+Some flaws need the whole flow: pay left out, a coupon sent three times, another
+user confirming the order. Nothing in gori sent a flow and then the same flow with
+one thing changed. A retest replays a finding that is already known, a macro runs
+before each candidate of a sweep, and marked sub-tabs go out together (the entry
+above). Steps is a tab of its own (`Gori::Steps`), and the group send stays as it is.
+
+The normal flow goes out twice. What differs between those two runs (an order
+number, a clock) is left out of every comparison and listed, so a `≠` is about the
+variant. It is still a lead: the same mark is a flaw in one flow and a correct error
+in another, and only the operator knows what the target promised (P4). So there is no
+pass or fail, `gori run steps run` exits 0 whatever differed, and an Issue is filed by
+hand from one cell, with a retest that carries the expectation.
+
+Each pass starts from the bindings the run began with, less the names the flow itself
+sets. Without that, the variant that skips the login would go out with the session of
+the pass before it and look like a bypass. The run writes to a table of its own, so
+the project's live bindings are the same after it.
+
+A step points at a Repeater session and sends what it holds at run time, as a retest
+step does. The variants are not sent when the normal flow is refused with a 4xx or
+5xx, since a login refused five times over is also how an account gets locked.
+
+Left out: steps sent at the same instant (the race does that), dropping a parameter
+from a step, and suggesting the extract rules a flow needs.

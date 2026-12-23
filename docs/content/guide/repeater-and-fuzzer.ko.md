@@ -473,6 +473,7 @@ gori run fuzz <flow-id> \
 ## 다음 단계 {#next-steps}
 
 - [Decoder](/ko/guide/decoder/): 로컬 인코드/디코드/해시 체인
+- [여러 단계로 된 흐름 테스트](/ko/guide/steps/): 저장한 요청을 순서대로, 한 단계를 바꿔 보내기
 - [Scanning & Issues](/ko/guide/scanning/): Probe와 Param Miner
 - [CLI Reference](/ko/reference/cli/): 모든 `run` 플래그
 - [MCP Server](/ko/guide/mcp/): 에이전트로 퍼징 구동

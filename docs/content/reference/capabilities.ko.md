@@ -42,6 +42,7 @@ TUI와 커맨드라인(`gori run`), MCP 서버는 같은 프로젝트 데이터�
 | History, Sitemap, Probe 발견, Issues, Notes 읽기 | 지원 | 지원 | 지원 |
 | 요청 재전송과 액티브 send | 지원 | 지원 | 지원 |
 | Fuzzer, Miner, Discover, Sequencer, Authorize 엔진 실행 | 지원 | 지원 | 지원 |
+| 여러 요청으로 된 흐름에서 한 단계를 빼거나 반복하거나 옮기거나 다른 사용자로 보내기 | Steps 탭 | `gori run steps` | `create_steps`, `update_steps`, `run_steps` |
 | DOM 싱크 쓰기와 `message` 리스너 기록 | DOM 탭 | `gori run capture --dom-hooks`, `gori run dom` | `list_dom_events`, 읽기만 |
 | 이슈 보고서 내보내기 | Markdown / SARIF | `issues --format markdown\|sarif` | `list_issues{format:"markdown"\|"sarif"}` (페이지 및 크기 제한) |
 | 이슈를 Nuclei 템플릿으로 내보내기 | Export → Nuclei (이슈 하나) | `issues show <id> --format nuclei` | `get_issue{format:"nuclei"}` |
