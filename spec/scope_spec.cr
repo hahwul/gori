@@ -265,6 +265,16 @@ describe Gori::Scope do
     end
   end
 
+  # Any page can make the browser ask for `http://*/` or `http://com/`, and "Add host to scope"
+  # takes the host of a captured flow.
+  it "tells a captured host that would let in more than itself" do
+    Gori::Scope.captured_host_rule?("api.acme.test").should be_true
+    Gori::Scope.captured_host_rule?("[::1]").should be_true
+    ["*", "*.com", "", "a/b"].each { |host| Gori::Scope.captured_host_rule?(host).should be_false }
+    ["com", "COM.", "intranet"].each { |host| Gori::Scope.one_label?(host).should be_true }
+    ["acme.test", "localhost", "127.0.0.1", "2130706433", "[::1]"].each { |host| Gori::Scope.one_label?(host).should be_false }
+  end
+
   # `validation_error`'s `case match_type` had no `else`, so an unrecognised type returned nil
   # and `valid?` said yes — `Scope#add` stored it and `Rule#matches?` (whose own case DOES end
   # in `else false`) then never matched it. The dangerous direction is EXCLUDE: a typo'd
