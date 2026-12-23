@@ -99,8 +99,8 @@ module Gori
           end
         # The saved session is a Repeater tab, so this is `create_repeater`'s gate, asked before
         # the send: a refusal must not follow a request that went out.
-        saves_chain = save && saved_chain?(plan, built.bytes)
-        denied = exec_refusal if saves_chain
+        saves_chain = save ? saved_chain(plan, built.bytes) : nil
+        denied = exec_refusal(saves_chain) if saves_chain
         return denied if denied
         gate = send_gate(ob, plan)
         return gate if gate.is_a?(Result)
@@ -124,8 +124,8 @@ module Gori
         h1_wire = plan.wire_bytes
         # With a session slot active the row holds the wire, so a header the slot sets, or a value
         # bound from a response, can bring a chain the draft did not have.
-        if save && !saves_chain && plan.h2_fields.nil? && saved_chain?(plan, plan.replay_request(h1_wire)) &&
-           (denied = exec_refusal)
+        if save && !saves_chain && plan.h2_fields.nil? &&
+           (commands = saved_chain(plan, plan.replay_request(h1_wire))) && (denied = exec_refusal(commands))
           discard_wire(ob)
           return denied
         end
@@ -1025,10 +1025,10 @@ module Gori
       end
 
       # Whether the session `persist_send_repeater` would store from `request` runs a command.
-      private def saved_chain?(plan : Repeater::Plan, request : Bytes) : Bool
+      private def saved_chain(plan : Repeater::Plan, request : Bytes) : String?
         stored = Repeater::SendPersistence.replayable_request(plan.h2_fields, plan.scheme, plan.host,
           plan.port, request, http3: plan.http3?)
-        marker_chain_runs_commands?(String.new(stored))
+        marker_commands(String.new(stored))
       end
 
       private def persist_send_repeater(h, save : Bool, built : RequestBuilder::Built,

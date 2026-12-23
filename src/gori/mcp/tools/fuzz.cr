@@ -156,7 +156,7 @@ module Gori
       # and in the builder's own words: approving `exec` would not make the template name it.
       private def fuzz_commands_refused(ex : Fuzz::CommandsRefused, tool : String) : Result
         return err(ex.message || Fuzz::Plan::ENV_COMMAND_REFUSAL, "INVALID_ARGUMENT") if ex.from_env?
-        exec_refusal || permission_denied(tool, "exec")
+        exec_refusal(ex.commands) || permission_denied(tool, "exec")
       end
 
       # `fuzz_start`'s reply object.

@@ -382,6 +382,11 @@ module Gori::Fuzz
       positions.any? { |pos| !pos.chain.empty? && Decoder.chain_runs_commands?(registry, pos.chain) }
     end
 
+    # The chains behind that yes, for a surface that names them to whoever has to allow them.
+    def self.command_chains(positions : Array(Position), registry : Decoder::Registry) : Array(String)
+      positions.map(&.chain).select { |c| !c.empty? && Decoder.chain_runs_commands?(registry, c) }.uniq!
+    end
+
     # Like `apply_chains`, but returns `{value, chain_error}` per payload: the transformed
     # value AND — when the chain FAILED on THIS payload — the named reason it did not run
     # (nil when it ran, or when there was no chain). The value in the failing case is the

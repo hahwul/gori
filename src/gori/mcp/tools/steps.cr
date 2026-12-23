@@ -161,18 +161,19 @@ module Gori
         return repeaters if flows.empty?
         # `create_repeater`'s gate: a capture can carry a `§v¦exec:…§` too, and each flow becomes
         # a Repeater tab.
-        if flows.any? { |id| flow_runs_commands?(id) } && (denied = exec_refusal)
+        commands = flows.compact_map { |id| flow_commands(id) }.uniq!.join(" ; ").presence
+        if commands && (denied = exec_refusal(commands))
           return denied
         end
         made = Steps.sessions_from(store, flows)
         made.is_a?(String) ? err("#{made}, no scenario created", "INVALID_ARGUMENT", field: "flow_ids") : made
       end
 
-      private def flow_runs_commands?(id : Int64) : Bool
-        return false unless detail = store.get_flow(id)
-        marker_chain_runs_commands?(String.new(Repeater::FlowRequest.build(detail).bytes))
+      private def flow_commands(id : Int64) : String?
+        return nil unless detail = store.get_flow(id)
+        marker_commands(String.new(Repeater::FlowRequest.build(detail).bytes))
       rescue Gori::Error
-        false # `Steps.sessions_from` says why it cannot be sent again
+        nil # `Steps.sessions_from` says why it cannot be sent again
       end
 
       # Add, remove or move a step. nil when it went in or none was asked for.

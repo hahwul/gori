@@ -49,6 +49,8 @@ module Gori
 
       APPROVAL_HOST_SHOWN =  80
       APPROVAL_FACT_MAX   = 120
+      # A command decides more than any other fact on a card, so it gets the room to be read.
+      APPROVAL_COMMAND_MAX = 600
 
       @asked_permissions = Set(String).new
       @approvals = {} of Int64 => PendingApproval
@@ -102,6 +104,8 @@ module Gori
       APPROVAL_TARGET_ARGS = %w[url urls target flow_id flow_ids repeater_id]
 
       @calling_facts = nil.as(String?)
+      # What an `exec` card is about, set only while `exec_approval` writes one.
+      @calling_command = nil.as(String?)
       # The arguments of the call in flight, read again only if a card is written for it.
       @calling_args = {} of String => JSON::Any
 
@@ -149,8 +153,12 @@ module Gori
 
       # `exec`'s half: asked from `exec_refusal`, inside the handler that is about to accept a
       # command.
-      private def exec_approval : Result?
-        approval_asks.includes?("exec") ? pending_approval(["exec"]) : nil
+      private def exec_approval(what : String?) : Result?
+        return nil unless approval_asks.includes?("exec")
+        @calling_command = what
+        pending_approval(["exec"])
+      ensure
+        @calling_command = nil
       end
 
       # A Layer-1 refusal the operator could lift (`Outbound::Verdict#pending`), from
@@ -179,12 +187,22 @@ module Gori
         # Counted before the card is written, as `AgentPresence.tui_windows?` asks.
         windows = AgentPresence.tui_windows?(@db_path)
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_request(tool, @calling_args)), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_shown(tool)), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
             "as an operator message with in_reply_to = #{approval.id}, retry this same call unchanged.#{approval_reach(windows)}",
           "APPROVAL_PENDING", retryable: true, details: approval_details(approval, windows))
+      end
+
+      # What the card says the call does: the command first, since it is what an `exec` answer
+      # allows, then the request.
+      private def approval_shown(tool : String) : String?
+        command = @calling_command.try { |c| "Runs or serves: #{approval_clip(c, APPROVAL_COMMAND_MAX)}" }
+        origins = approval_resolved_targets(@calling_args).compact_map { |t| approval_origin(t) }.uniq!
+        # Not through `approval_clip`, which writes an env value back as its name.
+        goes_to = "Goes to: #{origins.first(APPROVAL_NAMES_SHOWN).join(", ")}" unless origins.empty?
+        [command, approval_request(tool, @calling_args), goes_to].compact.join('\n').presence
       end
 
       # What to add when the card may be in front of nobody: "waiting" alone reads as if

@@ -89,6 +89,14 @@ module Gori
       Probe::Passive::SourceMap.marker.match(text).try(&.[1])
     end
 
+    # The URL `unpack` would request, or nil when it sends nothing: an inline map, or a reference
+    # that resolves to no URL. For a surface that asks its operator before the send.
+    def fetch_url(detail : Store::FlowDetail) : String?
+      ref = reference(detail)
+      return nil if ref.nil? || inline_json(ref)
+      Discover::Url.parse(detail.row.url).try { |page| Discover::Url.resolve(page, ref) }
+    end
+
     # Resolve and unpack a flow's source map. Reads the flow's `sourceMappingURL`, fetches (or
     # inline-parses) the `.map`, extracts the endpoints its `sourcesContent` reveals through
     # `JsRefs`, and — when `persist` — appends them to the flow's stored references so they

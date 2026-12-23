@@ -2,6 +2,7 @@ require "../request_builder"
 require "../../env"
 require "../../repeater/flow_request"
 require "../../request_macro/runner"
+require "../../sourcemap"
 
 module Gori
   module MCP
@@ -35,6 +36,7 @@ module Gori
       # `METHOD path` of each request the call sends or starts from.
       private def approval_seeds(name : String, h) : Array(String)
         fids = id_list_arg(h, "flow_id") + id_list_arg(h, "flow_ids")
+        return fids.map { |id| approval_sourcemap_seed(id) } if name == "unpack_sourcemap"
         seeds = approval_named_repeaters(h).map { |id| approval_repeater_seed(h, id) }
         seeds.concat(fids.map { |id| approval_flow_seed(h, id) })
         # `authorize_start`: every row it finds is replayed too, whatever its method.
@@ -110,6 +112,28 @@ module Gori
         approval_line(h, line, "flow ##{id}")
       end
 
+      # `unpack_sourcemap` does not replay its flow: it requests the URL the flow's body names,
+      # which the page chose, so the card names that one.
+      private def approval_sourcemap_seed(id : Int64) : String
+        url = store.get_flow(id).try { |flow| Sourcemap.fetch_url(flow) }
+        url ? "GET #{approval_line_safe(url, APPROVAL_FACT_MAX)} (the source map flow ##{id} names)" : "nothing (flow ##{id} names no source map to fetch)"
+      end
+
+      # Where the call's own URL arguments go once their `$ENV` names resolve, when that is not
+      # what they say: any `write` call can change a name between the card and the retry.
+      private def approval_resolved_targets(h) : Array(String)
+        APPROVAL_TARGET_ARGS.flat_map do |key|
+          values = h[key]?.try { |v| v.as_a?.try(&.compact_map(&.as_s?)) || [v.as_s?].compact } || [] of String
+          values.compact_map { |v| Env.expand(v).try { |to| to unless to == v } }
+        end
+      end
+
+      # A resolved target on a card: its origin alone, since the rest can hold a secret.
+      private def approval_origin(target : String) : String?
+        scheme, host, port = Repeater::FlowRequest.parse_target(target)
+        host.empty? ? nil : approval_line_safe(Repeater::FlowRequest.build_target(scheme, host, port), 80)
+      end
+
       # A stored request's line with the call's own `method` / `path` over it.
       private def approval_line(h, line : {String, String}?, from : String) : String
         method = str(h, "method").presence || line.try(&.[0]) || "?"
@@ -161,10 +185,19 @@ module Gori
         if as_type = str(h, "body_as").presence
           changes << "body as #{approval_clip(as_type, 20)}"
         end
+        lists = approval_wordlists(h)
+        changes << "wordlist #{lists.first(APPROVAL_NAMES_SHOWN).join(", ") { |f| approval_clip(f) }}" unless lists.empty?
         changes << "unsafe methods allowed" if bool_arg(h, "unsafe_methods", false)
         frames = h["messages"]?.try(&.as_a?).try(&.size) || (describes?(h, "messages") ? 1 : 0)
         changes << Gori.plural(frames, "WebSocket message") if frames > 0
         changes
+      end
+
+      # The files whose lines a run sends. A path reads as one only when it is on the card.
+      private def approval_wordlists(h) : Array(String)
+        sets = h["payloads"]?.try(&.as_a?) || [] of JSON::Any
+        files = sets.flat_map { |set| (o = set.as_h?) ? [o["wordlist"]?, o["file"]?] : [] of JSON::Any? }
+        [h["wordlist"]?].concat(files).compact_map(&.try(&.as_s?).try(&.presence)).uniq!
       end
 
       # The names in `headers`, whichever shape a tool takes them in: a map or pairs, or
@@ -202,9 +235,11 @@ module Gori
       private def approval_subject(name : String, h) : String
         return "" if unbound?
         ids = approval_named_repeaters(h) + approval_step_repeaters(name, h)[0]
-        return "" if ids.empty?
+        targets = approval_resolved_targets(h)
+        return "" if ids.empty? && targets.empty?
         variants = name == "run_steps" ? int(h, "id").try { |id| store.steps_variants(id) } : nil
         Digest::SHA256.hexdigest do |d|
+          d.update(targets.inspect) unless targets.empty?
           variants.try(&.each { |v| d.update({v.id, v.name, v.edits.to_json}.inspect) })
           ids.each do |id|
             next unless r = store.get_repeater(id)

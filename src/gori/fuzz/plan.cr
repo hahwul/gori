@@ -316,8 +316,10 @@ module Gori::Fuzz
   # the TUI and `gori run fuzz` print the message as they print every other builder refusal.
   class CommandsRefused < Gori::Error
     getter? from_env : Bool
+    # The chains that run one, for a surface that asks its operator about them.
+    getter commands : String?
 
-    def initialize(message : String, @from_env : Bool = false)
+    def initialize(message : String, @from_env : Bool = false, @commands : String? = nil)
       super(message)
     end
   end
@@ -690,7 +692,8 @@ module Gori::Fuzz
       # also calls).
       refuse_unrunnable_chains(marked.positions, Decoder.shared_registry)
       if !options.commands_allowed? && marked.runs_commands?(Decoder.shared_registry)
-        raise CommandsRefused.new("a §…§ position's ¦chain runs a local command")
+        raise CommandsRefused.new("a §…§ position's ¦chain runs a local command",
+          commands: Template.command_chains(marked.positions, Decoder.shared_registry).join(" ; "))
       end
 
       origin = resolve_origin(options)
