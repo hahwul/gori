@@ -7,11 +7,11 @@ private CLOCK = [1_700_000_000_000_000_i64]
 
 # A captured JS exchange whose RESPONSE is `body`, so `Sourcemap.unpack` can read its
 # sourceMappingURL. `host` is the bundle's origin; the base recovered sources resolve against.
-private def sm_flow(store : Gori::Store, body : String, *, host = "shop.test",
+private def sm_flow(store : Gori::Store, body : String, *, scheme = "https", host = "shop.test", port = 443,
                     target = "/app.js", resp_headers = "") : Gori::Store::FlowDetail
   CLOCK[0] += 1000
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
-    created_at: CLOCK[0], scheme: "https", host: host, port: 443,
+    created_at: CLOCK[0], scheme: scheme, host: host, port: port,
     method: "GET", target: target, http_version: "HTTP/1.1",
     head: "GET #{target} HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
     source: Gori::FlowSource::Kind::Proxy))
@@ -26,6 +26,14 @@ end
 # A minimal source map whose single original source holds `source`.
 private def sm_map(source : String, name = "src/api.js") : String
   {version: 3, sources: [name], sourcesContent: [source]}.to_json
+end
+
+private def with_layer(bindings : Gori::Bindings, &)
+  previous = Gori::Env.layer
+  Gori::Env.layer = bindings
+  yield
+ensure
+  Gori::Env.layer = previous
 end
 
 private SOURCE = <<-JS
@@ -114,6 +122,46 @@ describe Gori::Sourcemap do
         report.refs.should be_empty
         report.stored.should be_false
         store.js_ref_sightings.should be_empty
+      end
+    end
+
+    # The page writes the reference and picks its host.
+    it "sends no slot header and no bound value to another origin's map" do
+      with_store do |store|
+        heads = [] of String
+        server = TCPServer.new("127.0.0.1", 0)
+        spawn do
+          while conn = server.accept?
+            conn.read_timeout = 5.seconds
+            Gori::Proxy::Codec::Http1.read_head(conn).try { |head| heads << String.new(head) }
+            body = sm_map(SOURCE)
+            conn << "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n" << body
+            conn.close
+          end
+        rescue IO::Error
+        end
+        origin = "127.0.0.1:#{server.local_address.port}"
+        slots = Gori::SessionSlots.load(store)
+        slots.save([Gori::SessionSlot.new("admin", set_headers: [{"Authorization", "Bearer slot-secret"}])]).should be_true
+        bindings = Gori::Bindings.load(store, slots)
+        bindings.add("SESSION", "", Gori::ExtractKind::Cookie, "sid").should be_nil
+        login = "HTTP/1.1 200 OK\r\nSet-Cookie: sid=bound-value\r\nContent-Length: 0\r\n\r\n".to_slice
+        bindings.observe(Gori::Repeater::Result.new(login, Bytes.empty,
+          Gori::Proxy::Codec::Http1.parse_response_head(login), 1_i64, nil),
+          Gori::InterceptFilter::Subject.new(method: "GET", host: "h", target: "/", scheme: "https", status: 200)).should eq(["SESSION"])
+        slots.activate("admin").should be_true
+        with_layer(bindings) do
+          other = sm_flow(store, "//# sourceMappingURL=http://#{origin}/a.map?b=$BIND.SESSION&g=$GEN.UUID\n")
+          SM.unpack(store, other, ungated_outbound).error.should be_nil
+          own = sm_flow(store, "//# sourceMappingURL=/a.map\n", scheme: "http", host: "127.0.0.1", port: server.local_address.port)
+          SM.unpack(store, own, ungated_outbound).error.should be_nil
+        end
+        heads.size.should eq(2)
+        heads[0].should contain("GET /a.map?b=$BIND.SESSION&g=$GEN.UUID ")
+        heads[0].should_not contain("slot-secret")
+        heads[1].should contain("Authorization: Bearer slot-secret")
+      ensure
+        server.try(&.close)
       end
     end
 

@@ -129,8 +129,12 @@ module Gori
       # Page-authored bytes (P7): the reference is refused where it would FRAME, never repaired.
       return Report.empty(clip(ref), error: "the source map URL carries a framing character") unless Discover::Headers.safe_url?(parts)
 
+      # The page wrote this URL and picked its host, so nothing in it expands, and the active
+      # session slot's credentials go only to the origin the bundle came from.
+      own = page.scheme == parts.scheme && page.port == parts.port && page.host.compare(parts.host, case_insensitive: true) == 0
       sender = Repeater::Sender.new(outbound, scheme: parts.scheme, host: host_of(parts),
-        port: parts.port, verify: verify, overrides: overrides, timeout: timeout)
+        port: parts.port, verify: verify, overrides: overrides, timeout: timeout,
+        evidence: true, slot_overlay: own)
       result = sender.send(build_get(parts))
       if err = result.error
         return Report.empty(clip(ref), origin: Origin::Fetched, error: err)
