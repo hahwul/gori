@@ -109,9 +109,20 @@ module Gori
             {/\bSQLITE_ERROR: (?=[a-z0-9]+ ["'\w])|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
+            # The driver's own class in front of what the server said: Ruby's pg and mysql2, Python's
+            # psycopg through SQLAlchemy, and classic ASP's OLE DB.
+            {/\bPG::[A-Z]\w{0,60}: ERROR:|\(psycopg2?\.(?:errors\.)?\w{1,60}\) /, "PostgreSQL error", Shown::OnError},
+            {/\bMysql2::Error: /, "MySQL error", Shown::OnError},
+            {/Microsoft OLE DB Provider for [\s\S]{1,90}?error '/, "OLE DB error", Shown::OnError},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
             {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
+            # The same for any other package (`org.postgresql.util.PSQLException: ERROR: …`), and the
+            # member Spring Boot 1 names the class in. Documentation prints both, so only an error
+            # response counts. The depth is bounded for the reason the .NET one is.
+            {/\b(?!java\.lang\.)(?:javax?|jakarta|org|com|net|io)(?:\.[a-z_]\w{0,40}){1,8}\.(?:[A-Z]\w{0,60}\$)?[A-Z]\w{0,80}(?:Exception|Error)(?::|\r?\n\s*at )/, "Java exception", Shown::ErrorOnly,
+             /(?:Exception|Error)(?::|\r?\n\s*at )/},
+            {/"exception"\s*:\s*"(?:[a-z_]\w{0,40}\.){1,8}[A-Z][\w$]{0,80}(?:Exception|Error)"/, "Java exception", Shown::ErrorOnly},
             # Require a real stack-frame shape (start-of-line `at …(` call site) like the sibling
             # Java/Node frames — a bare "…at org.springframework.Foo…" in prose must NOT match.
             {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError, /org\.springframework\./},
@@ -163,29 +174,44 @@ module Gori
           end
         end
 
+        # After `http://` in the cleartext patterns below: a loopback host is not one. A browser
+        # treats it as trustworthy and does not block it, nothing crosses a network, and it is a
+        # development server's leftover (`http://localhost:35729/livereload.js`).
+        PUBLIC_HOST = %q((?!(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])(?:[:\/?#"'\s>]|\z)))
+
         # An active sub-resource (script/iframe) loaded over plain http on an https page —
         # genuine active mixed content (browsers block it; it signals an insecure dependency).
         # The (?<![-\w]) guard requires a real attribute boundary before `src`, so a hyphenated
         # data attribute (`data-src="http://…"`, a lazy-loading placeholder) doesn't false-match
         # — `\b` alone treated the hyphen as a boundary.
-        class_getter mixed_active : Regex { Utf8.tolerant(/<(?:script|iframe|embed)\b[^>]*(?<![-\w])src\s*=\s*["']?http:\/\//i) }
+        class_getter mixed_active : Regex { Utf8.tolerant(/<(?:script|iframe|embed)\b[^>]*(?<![-\w])src\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
         # A stylesheet or <object> is also ACTIVE mixed content (browsers block it). Attribute
         # order varies, so two lookaheads assert both attrs are present in the same <link> tag.
         # `[^<>]` for the reason `upgrade_meta` has: 250 KB of unclosed `<link` took 10 s.
-        class_getter mixed_active_link : Regex { Utf8.tolerant(/<link\b(?=[^<>]*(?<![-\w])rel\s*=\s*["']?stylesheet)(?=[^<>]*(?<![-\w])href\s*=\s*["']?http:\/\/)[^<>]*>/i) }
-        class_getter mixed_active_object : Regex { Utf8.tolerant(/<object\b[^>]*(?<![-\w])data\s*=\s*["']?http:\/\//i) }
+        class_getter mixed_active_link : Regex { Utf8.tolerant(/<link\b(?=[^<>]*(?<![-\w])rel\s*=\s*["']?stylesheet)(?=[^<>]*(?<![-\w])href\s*=\s*["']?http:\/\/#{PUBLIC_HOST})[^<>]*>/i) }
+        class_getter mixed_active_object : Regex { Utf8.tolerant(/<object\b[^>]*(?<![-\w])data\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
         # PASSIVE mixed content: an http:// image/media on an HTTPS page. Lower impact (not
         # blocked, but tamperable + downgrades the lock icon).
-        class_getter mixed_passive : Regex { Utf8.tolerant(/<(?:img|audio|video|source)\b[^>]*(?<![-\w])src\s*=\s*["']?http:\/\//i) }
+        class_getter mixed_passive : Regex { Utf8.tolerant(/<(?:img|audio|video|source)\b[^>]*(?<![-\w])src\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A form on an HTTPS page that SUBMITS to a plain-http action: everything the user types
         # (credentials included) is sent in cleartext. Browsers flag this for password fields;
         # it's a distinct, higher-impact case than a passively-loaded sub-resource.
-        class_getter insecure_form : Regex { Utf8.tolerant(/<form\b[^>]*(?<![-\w])action\s*=\s*["']?http:\/\//i) }
+        class_getter insecure_form : Regex { Utf8.tolerant(/<form\b[^>]*(?<![-\w])action\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A javascript: URL in an executable attribute — a client-side script sink. The negative
-        # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;).
-        class_getter inline_js_uri : Regex { Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:(?!\s*(?:void|;|"|'))/i) }
+        # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare
+        # value or comment, the browser's own navigation calls and the ASP.NET postback every
+        # WebForms link is, each of which must be the whole URL. A comment holding a `%` is not one:
+        # a decoded newline ends it.
+        class_getter inline_js_uri : Regex do
+          Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
+            (?!(?:\s|%20)*(?:\(?void|;|"|'
+              |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
+                |(?:window\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
+              |\/\/[^"'%<>\r\n]*["'>]
+              |__doPostBack\((?:'|&\#39;)[^"'&<>]*(?:'|&\#39;)\s*,|WebForm_DoPostBackWithOptions\())/xi)
+        end
         # An <a target="_blank"> tag; reverse-tabnabbing risk unless it carries rel=noopener.
         class_getter anchor_blank : Regex { Utf8.tolerant(/<a\b[^>]*(?<![-\w])target\s*=\s*["']?_blank\b[^>]*>/i) }
         # The rel token that defuses it. Matched case-INSENSITIVELY: ANCHOR_BLANK is /i, so it
@@ -239,7 +265,17 @@ module Gori
             next if shown.error_only? && resp.status < 400
             acc << error_leak(ctx, shown, resp.status, label) if disclosed?(pat, gate, text)
           end
-          check_secrets(ctx, acc, text)
+          # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
+          # its second 64 KiB as in its first.
+          check_secrets(ctx, acc, ctx.client_body_text || text)
+          check_public_tokens(ctx, acc, text)
+          # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
+          # see check_html_sinks. It is nil only when the body is empty, which `text` above has
+          # already ruled out for this branch, so the fallback is belt-and-braces.
+          check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        private def check_public_tokens(ctx : Context, acc : Array(Detection), text : String) : Nil
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
             Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
@@ -247,10 +283,6 @@ module Gori
           # client its own token is the normal design, not a disclosure (see Secrets.jwt).
           acc << leak(ctx, "jwt_in_body", "JSON Web Token in a response body",
             Store::Severity::Info, nil) if Secrets.jwt[0].matches?(text)
-          # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
-          # see check_html_sinks. It is nil only when the body is empty, which `text` above has
-          # already ruled out for this branch, so the fallback is belt-and-braces.
-          check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
         end
 
         # What a web server sends for a file it has no better type for, or a key, config or script by
@@ -268,8 +300,25 @@ module Gori
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String) : Nil
           Secrets.patterns.each do |(pat, label, gate)|
-            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if Secrets.leaked?(pat, gate, text)
+            next unless Secrets.leaked?(pat, gate, text)
+            severity = Store::Severity::High
+            if label == Secrets::AWS_KEY_ID && issues_credentials?(ctx.host) && !BodyLeaks.long_term_key.matches?(text)
+              severity, label = Store::Severity::Low, "temporary AWS credentials"
+            end
+            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", severity, label)
           end
+        end
+
+        class_getter long_term_key : Regex { Utf8.tolerant(/\bAKIA[0-9A-Z]{16}\b/) }
+
+        # AWS's own endpoints for temporary credentials. A browser signed in through Cognito asks
+        # them for its keys, so the answer is what it asked for; what the role allows is still worth
+        # a look. The same keys from any other host (a metadata service read through the
+        # application) are a leak.
+        private def issues_credentials?(host : String) : Bool
+          host = host.downcase
+          (host.starts_with?("cognito-identity.") || host.starts_with?("sts.")) &&
+            (host.ends_with?(".amazonaws.com") || host.ends_with?(".amazonaws.com.cn"))
         end
 
         # A page that is not an error may only be showing somebody's trace. The store keeps the title
@@ -286,6 +335,9 @@ module Gori
           (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
         end
 
+        # What the ranges themselves are called (`10.0.0.0/8`), which no host has for an address.
+        NETWORK_NAMES = Set{"10.0.0.0", "172.16.0.0", "192.168.0.0"}
+
         private def check_private_ip(ctx : Context, acc : Array(Detection), text : String) : Nil
           # Private-IP scan skips script/style payloads, where dotted version strings dominate
           # and produce the bulk of the false positives. A 4-part software/assembly version
@@ -296,7 +348,7 @@ module Gori
           # `https://10.20.0.15` links its own pages by that address.
           own = ctx.host.downcase
           text.scan(BodyLeaks.private_ip) do |m|
-            next if m[0] == own
+            next if m[0] == own || NETWORK_NAMES.includes?(m[0])
             # Only the few bytes BEFORE the match decide version-context; slice a bounded window
             # off the match's BYTE index rather than m.pre_match (which allocates the whole
             # prefix — over a body full of version-shaped candidates that is O(n²) transient

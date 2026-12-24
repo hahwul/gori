@@ -31,12 +31,13 @@ module Gori
         # Literal prefilter: a clean body is skipped by one memchr-driven pass.
         class_getter needle : Regex { Utf8.tolerant(/Did you mean /) }
 
-        # The suggestion inside one error's `message` string: the graphql-js wording, then up to
+        # The suggestion inside one error's `message` string: the graphql-js wording or that of a
+        # server that words it itself (async-graphql, graphql-core, graphql-ruby), then up to
         # 400 bytes of the same string (escaped quotes included), then the suggestion. Keyed on
         # `"message"` so the same sentence in a data field (an issue title quoting the error)
         # beside an unrelated error is not read as the server's own.
         class_getter suggestion : Regex do
-          Utf8.tolerant(/"message"\s*:\s*"(?:(?:Cannot query field|Unknown argument|Unknown type) |(?:Field|Value|Variable) \\")(?:[^"\\]|\\.){0,400}?Did you mean /)
+          Utf8.tolerant(/"message"\s*:\s*"(?:(?:Cannot query field|Unknown argument|Unknown type|Unknown field) |(?:Field|Value|Variable|Argument) (?:\\"|'|\\u0027))(?:[^"\\]|\\.){0,400}?Did you mean /)
         end
 
         class_getter errors : Regex { Utf8.tolerant(/"errors"\s*:\s*\[/) }

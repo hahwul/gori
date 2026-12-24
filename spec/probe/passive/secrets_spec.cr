@@ -182,4 +182,12 @@ describe Gori::Probe::Passive::Secrets do
       hits.call(value).should eq(["database URI with inline credentials"]), value
     end
   end
+
+  it "reads an Azure storage key through a JSON writer's escapes" do
+    key = "lNZJPJ1cNGC+MSAeaf7aoO7ouZl/XHwpmf2v5ZMlPNZUr0361xQnoK6z/ukjL4ryIR+e5JHFsQvstVY7/B5vkw"
+    entry = Gori::Probe::Passive::Secrets.patterns.find!(&.[1].==("Azure Storage account key"))
+    ["AccountKey=#{key}==", "AccountKey=#{key.gsub("+", "\\u002B")}==", "AccountKey\\u003d#{key}\\u003d\\u003d", "AccountKey=#{key.gsub("/", "\\/")}=="].each do |text|
+      entry[0].matches?(text).should be_true, text
+    end
+  end
 end

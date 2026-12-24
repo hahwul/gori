@@ -63,9 +63,9 @@ describe Gori::Probe::Passive::PostMessage do
     with_store do |store|
       {
         "window.parent.postMessage({\n  type: \"token\",\n  token: t\n}, \"*\");",
-        "window.parent.postMessage(\n  { type: \"token\", note: \"a) b\" },\n  \"*\",\n);",
+        "window.parent.postMessage(\n  { type: t, note: \"a) b\" },\n  \"*\",\n);",
         %q(w.postMessage(m,{targetOrigin:"*"});),
-        %q(w.postMessage(JSON.stringify({a:1}),"*");),
+        %q(w.postMessage(JSON.stringify({a:t}),"*");),
         %q(f.contentWindow.postMessage({token:t},"*",[c.port2]);),
         %q(f.contentWindow.postMessage({token:t},cfg.origin||"*");),
         %q(f.contentWindow.postMessage({token:t},o&&"null"!==o?o:"*");),
@@ -102,6 +102,130 @@ describe Gori::Probe::Passive::PostMessage do
     with_store do |store|
       js(store, %q(const a=`<a title="${s.replace(/"/g,'&quot;')}">`;window.addEventListener("message",(e)=>{run(e.data)});))
         .should contain("postmessage_no_origin")
+    end
+  end
+
+  it "knows a sender check however the handler spells it" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",function(e){if(e["origin"]!==o)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{const{origin:o,data:{type:t}}=e;if(!n(o))return;run(t)});),
+        %q(window.addEventListener("message",e=>{const{data:{type:t},origin:o}=e;if(o!==i)return;run(t)});),
+        %q(window.addEventListener("message",function(e){var t=e.source;t!==window&&null!==t||"process-tick"!==e.data||n.shift()()},!0);),
+        %q(window.addEventListener("message",t=>{if(!J(e.trustedHosts,t))return;let{data:i}=t;run(i)});),
+        # The consent frameworks' own protocol, open to any frame.
+        %q(window.addEventListener("message",function(e){var t=JSON.parse(e.data);if(t.__tcfapiReturn){n[t.__tcfapiReturn.callId]()}},!1);),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      {
+        # The sender's own claim, the page's own origin, and code after the handler.
+        %q(window.addEventListener("message",e=>{if(e.data.origin==="x")run(e.data)});),
+        %q(window.addEventListener("message",e=>{run(e.data,window.location.origin)});),
+        %q(window.addEventListener("message",function(e){run(e.data)});function x(a){return a.origin===b}),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "judges a handler passed by name when its definition stands just before" do
+    with_store do |store|
+      {
+        %q(function onMsg(e){el.innerHTML=e.data}window.addEventListener("message",onMsg,false);),
+        %q(let t=e=>{"resize"===e.data.type&&n(e.data.height)};return window.addEventListener("message",t);),
+        %q(const t=(0,r.useCallback)(e=>{n(e.data)},[]);window.addEventListener("message",t);),
+        # The nearest one of that name.
+        %q(var t=e=>{e.origin===o&&n(e.data)};function b(){var t=function(e){n(e.data)};window.addEventListener("message",t)}),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(function onMsg(e){if(e.origin!==o)return;run(e.data)}window.addEventListener("message",onMsg);),
+        %q(function onMsg(e){if(!ok(e))return;run(e.data)}window.addEventListener("message",onMsg);),
+        %q(function onMsg(e){run(e)}window.addEventListener("message",onMsg);),
+        %q(function onMsg(e){run(e.data)}ws.addEventListener("message",onMsg);),
+        %q(window.addEventListener("message",this.onMsg);),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "knows a service worker by its code, its name or how the browser asked for it" do
+    with_store do |store|
+      code = %q(self.addEventListener("message",e=>{cache(e.data)});)
+      js(store, code).should contain("postmessage_no_origin")
+      js(store, code + "self.skipWaiting();").should_not contain("postmessage_no_origin")
+      js(store, code + "self.clients.claim();").should_not contain("postmessage_no_origin")
+      js(store, code + %q(var a="self.skipWaiting()";)).should contain("postmessage_no_origin")
+      js(store, code, "/firebase-messaging-sw.js").should_not contain("postmessage_no_origin")
+      js(store, code, "/swiper.js").should contain("postmessage_no_origin")
+      ["Sec-Fetch-Dest: worker", "sec-fetch-dest: serviceworker", "Service-Worker: script"].each do |header|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+          target: "/a.js", content_type: "application/javascript", body: code, req_headers: "#{header}\r\n")
+        probe_check(Gori::Probe::Passive::PostMessage.new, detail).should be_empty, header
+      end
+    end
+  end
+
+  it "stays silent about a wildcard post that tells nothing, a consent request and an example" do
+    with_store do |store|
+      {
+        %q(window.parent.postMessage("ready","*");),
+        %q(window.parent.postMessage({type:"ready",v:2,ok:!0},"*");),
+        %q(f.contentWindow.postMessage('{"event":"command","func":"pauseVideo","args":""}','*');),
+        %q(f.contentWindow.postMessage(JSON.stringify({event:"command"}),"*");),
+        %q(o={__tcfapiCall:{command:e,parameter:i,callId:s}};t.postMessage(o,"*");),
+        %q(const t="window.parent.postMessage(token, '*')";),
+      }.each { |code| js(store, code).should_not contain("postmessage_wildcard"), code }
+      js(store, %q(window.parent.postMessage({type:"ready",id:u},"*");)).should contain("postmessage_wildcard")
+      js(store, %q(window.parent.postMessage(`ready ${u}`,"*");)).should contain("postmessage_wildcard")
+    end
+  end
+
+  it "does not take what the message says of its source for a check" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",function(e){if(e.data["source"]==="widget"){run(e.data)}});),
+        %q(window.addEventListener("message",function(e){var d=JSON.parse(e.data);if(d["source"]==="widget"){run(d)}});),
+        %q(window.addEventListener("message",function(e){var d=JSON.parse(e.data);if(d.source!=="widget")return;run(d)});),
+        %q(window.addEventListener("message",function(e){var d=e.data,s=d.source;if(s==="widget"){run(d)}});),
+        %q(window.addEventListener("message",function(e){const {data:{source,cmd}}=e;run(cmd)});),
+        %q(window.addEventListener("message",function(e){const {source,cmd}=e.data;run(cmd)});),
+        %q(window.addEventListener("message",function(e){debug&&console.log("msg",e)||0;run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(window.addEventListener("message",function(e){if(e["source"]===f.contentWindow){run(e.data)}});),
+        %q(window.addEventListener("message",function(e){var s=e.source;if(s!==parent)return;run(e.data)});),
+        %q(window.addEventListener("message",function(e){const {data:{cmd},origin}=e;if(origin===o)run(cmd)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "does not take a page that manages a service worker for the worker" do
+    with_store do |store|
+      listen = %q(self.addEventListener("message",function(e){run(e.data)});)
+      js(store, "var self=this;self.registration=r;#{listen}").should contain("postmessage_no_origin")
+      js(store, "reg.waiting.skipWaiting();#{listen}").should contain("postmessage_no_origin")
+      js(store, listen, "/home.sw.js").should contain("postmessage_no_origin")
+      js(store, "self.skipWaiting();#{listen}").should_not contain("postmessage_no_origin")
+      js(store, "self.registration.showNotification(t);#{listen}").should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "judges a named handler only by the one definition in scope" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",h);)
+      js(store, "#{listen}function h(e){run(e.data)}").should contain("postmessage_no_origin")
+      js(store, "#{listen}function h(e){if(e.origin!==o)return;run(e.data)}").should_not contain("postmessage_no_origin")
+      # Another scope's `h`, and one that a later `h` replaces.
+      js(store, "(function(){function h(e){run(e.data)}})();#{listen}").should_not contain("postmessage_no_origin")
+      js(store, "function h(e){run(e.data)}#{listen}function h(e){if(e.origin!==o)return}").should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "flags a literal that a server wrote into the page, not one of a script file" do
+    with_store do |store|
+      page = ->(code : String) { probe_codes_of(probe_analyze_html(store, "<html><body><script>#{code}</script></body></html>")).includes?("postmessage_wildcard") }
+      page.call(%q(window.opener.postMessage('authorization:github:success:{"token":"x"}',"*");)).should be_true
+      page.call(%q(window.opener.postMessage({code:"4f2a",state:"9c"},"*");)).should be_true
+      page.call(%q(window.opener.postMessage({"name":"bob@corp.test"},"*");)).should be_true
+      page.call(%q(window.parent.postMessage({type:"ready",height:500},"*");)).should be_false
+      page.call(%q(window.parent.postMessage("ready","*");)).should be_false
+      js(store, %q(window.opener.postMessage({code:"cancelled"},"*");)).should_not contain("postmessage_wildcard")
     end
   end
 end

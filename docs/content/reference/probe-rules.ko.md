@@ -57,9 +57,9 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `dom_xss` | DOM-based XSS (suspected) | `client` | 페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 값이 실제로 도달해야 하므로, 비교하거나 길이만 재거나 정화한 소스는 세지 않습니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 셉니다. HTML 싱크에서 `encodeURIComponent()`로 감싼 소스는 Low입니다. |
 | `dom_clobbering` | DOM clobbering (suspected) | `client` | 클로버링될 수 있는 전역을 신뢰하는 클라이언트 코드를 표시합니다. 이름으로 접근하는 HTMLCollection(document.forms[…], document.all[…])이나 window.X = window.X \|\| … 폴백 관용구가 해당합니다. |
 | `prototype_pollution` | Prototype pollution (suspected) | `client` | `__proto__`/`constructor.prototype`에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 `__proto__`/`constructor[prototype]` 파라미터를 실은 요청을 표시합니다. Babel과 TypeScript의 클래스 상속 헬퍼와 경로가 고정된 `_.set`은 표시하지 않습니다. |
-| `post_message` | Cross-origin messaging (postMessage) | `client` | origin 검사가 없는 message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. |
+| `post_message` | Cross-origin messaging (postMessage) | `client` | origin도 source도 검사하지 않는 window message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. 고정된 내용만 보내는 호출과 동의(consent) 프레임워크의 프로토콜은 제외합니다. |
 | `cspt` | Client-side path traversal (suspected) | `client` | 페이지/번들 스크립트에서 URL로 조작 가능한 값(location.hash, 라우터 파라미터 등)이 인코딩 없이 요청 호출(fetch, XMLHttpRequest, axios, jQuery.ajax)의 URL 인자에 들어가는 경우를 표시합니다. |
-| `api_docs_exposed` | API documentation exposed | `infoleak` | 프로덕션에서 접근할 수 있는 Swagger UI, OpenAPI/Swagger 스펙, 대화형 GraphQL IDE(GraphiQL, Playground, ReDoc)를 탐지합니다. |
+| `api_docs_exposed` | API documentation exposed | `infoleak` | 프로덕션에서 접근할 수 있는 Swagger UI, OpenAPI/Swagger 스펙(JSON 또는 YAML), 대화형 GraphQL IDE(GraphiQL, Playground, ReDoc)를 탐지합니다. |
 | `session_id_in_url` | Session identifier in URL | `infoleak` | 요청 URL에 실린 알려진 프레임워크 세션 식별자(PHPSESSID, JSESSIONID, ASP.NET_SessionId 등)를 표시합니다. 로그, 방문 기록, Referer로 새어 나갑니다. |
 | `open_cross_domain_policy` | Permissive cross-domain policy | `cors` | 모든 origin에 접근을 허용하는(`domain="*"`) Flash/Silverlight 크로스 도메인 정책을 표시합니다. |
 | `bare_lf_response` | Bare-LF response head | `headers` | 응답 헤드의 줄 끝이 CRLF가 아닌 단독 LF인 경우를 표시합니다. 파서마다 메시지 프레이밍을 다르게 읽을 수 있습니다(응답 desync / splitting의 전제 조건). |
@@ -67,9 +67,9 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | LLM을 겨냥한 지시문(ignore previous instructions, NOTE TO SYSTEM 같은 덮어쓰기 문구, gori 액션 도구를 호출하라는 명령, 사용자에게 숨기라고 지시하는 MCP 도구 설명)을 담은 응답 본문을 표시합니다. 탐지만 합니다. 본문은 바꾸지 않습니다. |
 | `jsonp` | JSONP data exposure | `cors` | 쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. |
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | 익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다. |
-| `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt, ASP.NET Identity 비밀번호 해시를 표시합니다. |
+| `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt, phpass, WordPress, Drupal, MySQL, ASP.NET Identity 비밀번호 해시를 표시합니다. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |
-| `vulnerable_js_library` | Outdated JavaScript library | `client` | 스크립트 URL이나 배너에서 버전을 읽어, 공개된 보안 권고가 있는 jQuery, AngularJS, Bootstrap, lodash, DOMPurify 버전을 불러오는 페이지를 표시합니다. |
+| `vulnerable_js_library` | Outdated JavaScript library | `client` | 스크립트 URL이나 배너에서 버전을 읽어, 공개된 보안 권고가 있는 jQuery, jQuery UI, AngularJS, Bootstrap, lodash, PDF.js, DOMPurify 버전을 불러오는 페이지를 표시합니다. |
 | `ntlm_info_leak` | NTLM challenge discloses internal names | `infoleak` | WWW-Authenticate에 실린 NTLM type-2 챌린지를 디코딩해, 그 안에 드러난 Windows 도메인·컴퓨터·포리스트 이름을 보고합니다. |
 | `https_downgrade_redirect` | HTTPS to HTTP redirect | `headers` | https 응답이 브라우저를 평문 http:// URL로 리다이렉트하는 경우를 표시합니다. |
 | `sql_in_param` | SQL statement in request parameter | `infoleak` | 클라이언트가 작성해 서버에 실행을 맡기는 완전한 SQL 문이 값으로 들어 있는 쿼리·폼·JSON 파라미터를 표시합니다. |

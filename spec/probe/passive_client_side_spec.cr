@@ -178,12 +178,14 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
-  # A handler passed by NAME has its body elsewhere, so no window around the call site can say
-  # whether it checks the origin — guessing there would be a false positive.
-  it "does not judge a handler passed by name (body not visible here)" do
+  # A handler passed by NAME is judged by its definition. When that stands somewhere else, nothing
+  # here says whether it checks the origin, and guessing would be a false positive.
+  it "does not judge a handler passed by name whose body is not visible here" do
     with_store do |store|
-      js = %(function onMsg(e){ handle(e.data); } window.addEventListener("message", onMsg);)
+      js = %(import {onMsg} from "./a.js"; window.addEventListener("message", onMsg);)
       probe_codes_of(analyze_js(store, js)).should_not contain("postmessage_no_origin")
+      defined = %(function onMsg(e){ handle(e.data); } window.addEventListener("message", onMsg);)
+      probe_codes_of(analyze_js(store, defined)).should contain("postmessage_no_origin")
     end
   end
 

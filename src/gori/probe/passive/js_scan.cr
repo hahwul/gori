@@ -1,6 +1,7 @@
 require "../../ascii_bytes"
 require "../../utf8"
 require "./js_flow"
+require "./markup"
 
 module Gori
   module Probe
@@ -29,8 +30,8 @@ module Gori
         class_getter script_block : Regex { Utf8.tolerant(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/i) }
         # A src= attribute (external script — its inline body is empty) or a non-executable
         # <script type> (data/template island, not JS).
-        class_getter has_src : Regex { /\bsrc\s*=/i }
-        class_getter non_js_type : Regex { /\btype\s*=\s*["']?\s*(?:application\/(?:json|ld\+json)|text\/(?:template|html|x-template|x-handlebars-template)|importmap|speculationrules)/i }
+        class_getter has_src : Regex { /(?<![\w-])src\s*=/i }
+        class_getter non_js_type : Regex { /\btype\s*=\s*["']?\s*(?:application\/(?:[\w.\-]+\+)?json|text\/(?:template|html|markdown|ng-template|x-(?!javascript|ecmascript)[\w.\-]+)|x-shader\/|importmap|speculationrules)/i }
 
         # Character window (each side) used to bound a DOM-XSS source<->sink correlation to the
         # same statement. Large enough for a real one-liner, small enough to stay cheap and to
@@ -49,9 +50,9 @@ module Gori
         # order, so the label a window reports is unchanged.
         class_getter sources : Array({Regex, String}) do
           ([
-            {/\blocation\.hash\b/, "location.hash"},
-            {/\blocation\.search\b/, "location.search"},
-            {/\blocation\.(?:href|pathname)\b/, "location.href"},
+            {/\blocation\??\.hash\b/, "location.hash"},
+            {/\blocation\??\.search\b/, "location.search"},
+            {/\blocation\??\.(?:href|pathname)\b/, "location.href"},
             {/\bdocument\.URL\b/, "document.URL"},
             {/\bdocument\.documentURI\b/, "document.documentURI"},
             {/\bdocument\.baseURI\b/, "document.baseURI"},
@@ -94,12 +95,16 @@ module Gori
         # same spans — and `source_reaching`'s priority semantics are untouched.
         class_getter source_scans : Array({Regex, Hash(String, Int32)}) do
           ([
-            {/\blocation\.(hash|search|href|pathname)\b/, {"hash" => 0, "search" => 1, "href" => 2, "pathname" => 2}},
+            {/\blocation\??\.(hash|search|href|pathname)\b/, {"hash" => 0, "search" => 1, "href" => 2, "pathname" => 2}},
             # `document.location.host` and its like are the page's own, not the attacker's.
             {/\bdocument\.(URL|documentURI|baseURI|referrer|cookie|location(?!\s*\.\s*(?:protocol|host|hostname|origin|port)\b))\b/,
-             {"URL" => 3, "documentURI" => 4, "baseURI" => 5, "referrer" => 6, "cookie" => 7, "location" => 8}},
+             {"URL" => 3, "documentURI" => 4, "baseURI" => 5, "referrer" => 6, "cookie" => 7, "location" => LOCATION_SLOT}},
+            # `new URL(window.location).searchParams.get("next")`
+            {/\bURL\s*\(\s*(?:window\s*\.\s*)?\K(location)(?=\s*\))/, {"location" => LOCATION_SLOT}},
           ] of {Regex, Hash(String, Int32)}).map { |(re, slots)| {Utf8.tolerant(re), slots} }
         end
+
+        LOCATION_SLOT = 8
 
         # The names a message handler's event goes by.
         MESSAGE_VARS = %w[e ev evt event msg message]
@@ -135,6 +140,10 @@ module Gori
         NAV_OPEN   = "window.open"
         TIMER      = "setTimeout/setInterval"
 
+        JQUERY_INSERT = "jQuery insertion"
+        class_getter markup_literal : Regex { Utf8.tolerant(/\A\s*["'`]\s*<[a-z!]/i) }
+        MARKUP_WINDOW = 40
+
         # HTML/JS execution sinks. Each keys on a distinctive identifier so PCRE's first-byte
         # optimisation skips clean code fast (like body_leaks' per-pattern loop). Sinks whose
         # payload is normally a string (setTimeout/eval) still work post-strip: a `foo+source`
@@ -165,7 +174,11 @@ module Gori
             # HTML-parsing sinks: both turn a string into live nodes, which is the same capability
             # as innerHTML once the result is inserted.
             {/\.createContextualFragment\s*\(/, "createContextualFragment"},
+            {/\.setHTMLUnsafe\s*\(/, "setHTMLUnsafe"},
             {/\bparseFromString\s*\(/, "DOMParser.parseFromString"},
+            # jQuery parses a string of markup; `FormData.append("k",v)` and the DOM's own do not. Opens
+            # on `pend(`, a literal PCRE skips ahead on: 12µs a bundle, not 150µs.
+            {/pend\s*\((?=\s*["'`])(?<=\.append\(|\.prepend\()/, JQUERY_INSERT},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
@@ -217,9 +230,84 @@ module Gori
         # from the Context content-type gates.
         def self.scripts(text : String?, html : Bool, js : Bool) : Array(String)
           return [] of String if text.nil? || text.empty?
-          out = [] of String
-          each_script(text, html, js) { |body, _| out << body }
-          out
+          return [text] if js
+          blocks = [] of String
+          return blocks unless html
+          comments = Comments.new(text.to_slice)
+          text.scan(JsScan.script_block) do |m|
+            next if comments.hide?(m.byte_begin(0), m.byte_end(0))
+            inline_code(m).try { |body| blocks << body }
+          end
+          blocks
+        end
+
+        # The `<!-- … -->` around the script elements of a page, asked in document order. A script
+        # inside one never runs.
+        private class Comments
+          # How far back a tag may open and still hold the `<!--` in one of its attributes.
+          TAG_WINDOW = 300
+
+          def initialize(@bytes : Bytes)
+            @past = 0 # where the last element or comment ended
+            @open = nil.as(Int32?)
+            @open = open_after(0)
+          end
+
+          # Is the element at [from, to) inside a comment? What the element holds opens none.
+          def hide?(from : Int32, to : Int32) : Bool
+            return true if @past > from
+            while (open = @open) && open < from
+              stop = close_after(open + 2)
+              # One that never closes is a capture cut short, or text that only looks like one.
+              break @open = nil if stop.nil?
+              @open = open_after(stop)
+              next unless stop > from
+              @past = stop
+              return true
+            end
+            @past = to
+            @open = open_after(to) if @open.try(&.<(to))
+            false
+          end
+
+          private def open_after(from : Int32) : Int32?
+            while open = AsciiBytes.index_ci(@bytes, COMMENT_OPEN, from)
+              return open unless in_tag?(open)
+              from = open + 4
+            end
+            nil
+          end
+
+          # `<a title="<!--">`
+          private def in_tag?(at : Int32) : Bool
+            stop = {at - TAG_WINDOW, 0}.max
+            i = at
+            while (i -= 1) >= stop
+              return false if @bytes[i] == '>'.ord
+              return @bytes[i + 1].unsafe_chr.ascii_letter? if @bytes[i] == '<'.ord
+            end
+            false
+          end
+
+          # Past the `-->`, or the `--!>` that browsers take for one.
+          private def close_after(from : Int32) : Int32?
+            while at = AsciiBytes.index_ci(@bytes, DASHES, from)
+              return at + 3 if @bytes[at + 2]? == '>'.ord
+              return at + 4 if @bytes[at + 2]? == '!'.ord && @bytes[at + 3]? == '>'.ord
+              from = at + 1
+            end
+            nil
+          end
+
+          DASHES = "--".to_slice
+        end
+
+        # The code of a SCRIPT_BLOCK match, or nil when it holds none.
+        private def self.inline_code(m : Regex::MatchData) : String?
+          return nil if m[2].empty?
+          return nil if JsScan.has_src.matches?(m[1])     # external script; body is decorative
+          return nil if JsScan.non_js_type.matches?(m[1]) # data/template island, not code
+          m[2]
         end
 
         # `scripts`, one fragment at a time with the BYTE offset it starts at in `text` (0 for a
@@ -232,12 +320,7 @@ module Gori
             yield text, 0
           elsif html
             text.scan(JsScan.script_block) do |m|
-              attrs = m[1]
-              body = m[2]
-              next if body.empty?
-              next if JsScan.has_src.matches?(attrs)     # external script; body is decorative
-              next if JsScan.non_js_type.matches?(attrs) # data/template island, not code
-              yield body, m.byte_begin(2)
+              inline_code(m).try { |body| yield body, m.byte_begin(2) }
             end
           end
         end
@@ -592,6 +675,7 @@ module Gori
           return pairs if sources.empty?
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           judged = 0
+          live = LiveSources.new(code, sources)
           JsScan.sinks.each do |(sink_re, sink_label)|
             found = Set(String).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
@@ -603,11 +687,12 @@ module Gori
             code.scan(sink_re) do |m|
               from, to = m.byte_begin(0), m.byte_end(0)
               next if navigates && !navigates?(code.to_slice, from, sink_label, m[0])
-              next unless source_beside?(code, sources, from, to)
+              next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next unless src = source_reaching(code, twin, sources, from, to, sink_label)
+              next if sink_label == JQUERY_INSERT && !(twin && JsScan.markup_literal.matches?(twin.text_at(to, MARKUP_WINDOW)))
+              next unless src = live.find { |index| source_reaching(code, twin, index, from, to, sink_label) }
               pairs << {src, sink_label} if found.add?(src)
-              break if found.count { |label| !label.ends_with?(ENCODED) } == sources.size
+              break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
             end
           end
           pairs
@@ -662,7 +747,7 @@ module Gori
         # that also names a SOURCES entry is labelled by that entry.
         class_getter router_sources : Array({Regex, String}) do
           ([
-            {/\buseParams\s*\(/, "useParams()"},
+            {/\buseParams\s*\)?\s*\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
             {/\$?\broute\.params\b/, "route.params"},
             {/\brouter\.query\b/, "router.query"},
             {/\bsearchParams\.get\s*\(/, "searchParams.get()"},
@@ -707,18 +792,19 @@ module Gori
               break if (hits += 1) > MAX_SINK_HITS
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
-              all ||= sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
-                      router_spans(code)
-              return pairs if all.empty?
+              all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
+                                            router_spans(code))
+              return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, lo, hi)
               past = hi if lo < hi
               template = value_template(code, twin, lo, hi) # before `path_end`: the twin walks forward
-              next unless label = url_source(code, all, lo, path_end(code, twin, lo, hi), template)
+              stop = path_end(code, twin, lo, hi)
+              next unless label = all.find { |index| url_source(code, index, lo, stop, template) }
               pair = {label, sink_label}
               next if pairs.includes?(pair)
               pairs << pair
-              break if (found += 1) == all.size # every label already paired with this sink
+              break if (found += 1) == all.index.size # every label already paired with this sink
             end
           end
           pairs
@@ -861,14 +947,21 @@ module Gori
         # page's own path with a suffix (`fetch(location.pathname + "?page=2")`) goes where the
         # navigation already went; behind an app's prefix, it traverses. A prefix is also an argument
         # before it (`join("/api", location.pathname)`).
+        #
+        # `location.origin+` in front says nothing: the page's own path starts there anyway. Nor does the
+        # `"".concat(` Babel writes for a template.
         private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bool
+          own_origin.match(Utf8.text(bytes[lo, {b - lo, ORIGIN_WINDOW}.min])).try { |m| lo += m[0].bytesize }
           (lo...b).any? { |i| bytes[i].in?('+'.ord, '`'.ord) } ||
             calls.any? do |call|
-              call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
+              call.open >= lo && call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
             end
         end
 
         CONCAT = "concat".to_slice
+
+        class_getter own_origin : Regex { Utf8.tolerant(/\A\s*(?:(?:""|'')\s*\.\s*concat\s*\(\s*)?(?:(?:[\w$]+\??\.)*location\??\.origin\s*(?:\+|\)\s*\.\s*concat\s*\(\s*))?/) }
+        ORIGIN_WINDOW = 80
 
         # Nothing but the names a source is reached through: `window.` before `location.pathname`.
         private def self.names_only?(bytes : Bytes, from : Int32, to : Int32) : Bool
@@ -932,6 +1025,7 @@ module Gori
               buckets[slot] << {m.byte_begin(0), m.byte_end(0)}
             end
           end
+          buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
             next if label == MESSAGE_DATA && !JsScan.message_data_gate.matches?(code)
@@ -974,6 +1068,15 @@ module Gori
           end
         end
 
+        # Does `re` match `kept` (comments blanked) anywhere but inside a string, where the match opens on
+        # a blank of `stripped`? A page of documentation carries its examples as data.
+        def self.live_match?(re : Regex, kept : String, stripped : String) : Bool
+          return re.matches?(kept) unless kept.bytesize == stripped.bytesize
+          live = stripped.to_slice
+          kept.scan(re) { |m| return true unless live[m.byte_begin(0)] == ' '.ord }
+          false
+        end
+
         # What `addEventListener` / `onmessage` may hang off and still be a window. Everything else
         # with a `message` event (WebSocket, Worker, MessagePort, BroadcastChannel, EventSource, a
         # service worker container) has one fixed peer, so there is no origin to check.
@@ -997,7 +1100,7 @@ module Gori
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
         # expression the `)`, `,` or `;` after it. HANDLER_WINDOW bytes on at most.
-        private def self.handler_end(bytes : Bytes, from : Int32) : Int32
+        def self.handler_end(bytes : Bytes, from : Int32) : Int32
           stop = {from + HANDLER_WINDOW, bytes.size}.min
           block = (i = skip_space(bytes, from, stop)) < stop && bytes[i] == '{'.ord
           depth = 0
@@ -1015,6 +1118,33 @@ module Gori
 
         HANDLER_WINDOW = 2000
         MAX_HANDLERS   =   64
+
+        # Does a name declared at `start` stand for that at `at`? In front of it, one whose block is
+        # still open there. Behind it, one of the same block or of one around it (`function` and `var`
+        # are hoisted).
+        def self.in_scope?(live : Bytes, start : Int32, at : Int32) : Bool
+          return !block_left?(live, start, at) if start < at
+          depth = 0
+          (at...start).each do |k|
+            case live[k]
+            when '{'.ord then depth += 1
+            when '}'.ord then depth = {depth - 1, 0}.max
+            end
+          end
+          depth == 0
+        end
+
+        # Does the block that `from` stands in close before `to`? What it declares is gone there.
+        private def self.block_left?(bytes : Bytes, from : Int32, to : Int32) : Bool
+          depth = 0
+          (from...to).each do |k|
+            case bytes[k]
+            when '{'.ord then depth += 1
+            when '}'.ord then return true if (depth -= 1) < 0
+            end
+          end
+          false
+        end
 
         # Does `spans` hold an occurrence lying ENTIRELY within [a, b)? Binary-searches for the
         # first span beginning at/after `a`; because the spans are non-overlapping and ordered,

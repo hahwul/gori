@@ -93,6 +93,26 @@ module Gori
             {[] of Regex,
              /Extracted source \(around lines? <\w+>#/,
              "Rails development error page", Store::Severity::Medium},
+            # The development page for a missing route or template has no source extract, but it
+            # prints the application's directory under its message.
+            {[] of Regex,
+             /<code>Rails\.root: \//,
+             "Rails development error page", Store::Severity::Medium},
+            # ASP.NET Core's developer exception page, by its heading.
+            {[] of Regex,
+             /<h1>An unhandled exception occurred while processing the request\.<\/h1>/,
+             "ASP.NET Core developer exception page", Store::Severity::Medium},
+            # The toolbars a framework adds to every page: queries, session, configuration, each by
+            # the element or the asset it puts there itself.
+            {[/debugbar/i] of Regex,
+             /<script\b[^>]{0,200}>[^<]{0,300}?new PhpDebugBar\.DebugBar\(|(?:src|href)\s*=\s*["'][^"'<>\s]{0,200}\/_debugbar\/assets\//,
+             "Laravel Debugbar", Store::Severity::Medium},
+            {[] of Regex,
+             /<div id="djDebug"/,
+             "Django Debug Toolbar", Store::Severity::Medium},
+            {[] of Regex,
+             /<div id="yii-debug-toolbar"/,
+             "Yii debug toolbar", Store::Severity::Medium},
           ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
             {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
           end
@@ -128,21 +148,25 @@ module Gori
           acc << det(ctx, "Symfony profiler (X-Debug-Token header)", Store::Severity::Medium)
         end
 
-        # ASP.NET detailed error page. The "Server Error in '/' Application" banner ALSO appears
-        # on the SAFE remote page (customErrors on), which is the opposite of a finding — that
-        # page says the details are hidden. So the detailed page is confirmed by a real detail
-        # section (`Stack Trace:`) AND the ABSENCE of the "settings … prevent … viewed remotely"
-        # sentence the safe page carries.
-        # The banner regex is run directly — its `Server Error in '` literal prefix is what PCRE
-        # anchors on, so the `includes?("Server Error in")` that used to guard it only added a
-        # naive scan (~85µs) in front of a ~22µs one. The two `includes?` below it stay: they are
-        # reached only once the banner has ALREADY matched, i.e. on an actual ASP.NET error page,
-        # so they cost nothing on the ordinary responses this rule spends its time on.
+        # ASP.NET detailed error page. The "Server Error in '/' Application" banner ALSO appears on the
+        # SAFE remote page (customErrors on), which is the opposite of a finding — that page says the
+        # details are hidden. So the detailed page is confirmed by a real detail section (`Stack
+        # Trace:`, or the source a parser or compilation error quotes) AND the ABSENCE of the "settings
+        # … prevent … viewed remotely" sentence the safe page carries. The banner regex is run directly
+        # — its `Server Error in '` literal prefix is what PCRE anchors on, so the `includes?("Server
+        # Error in")` that used to guard it only added a naive scan (~85µs) in front of a ~22µs one. The
+        # two `includes?` below it stay: they are reached only once the banner has ALREADY matched, i.e.
+        # on an actual ASP.NET error page, so they cost nothing on the ordinary responses this rule
+        # spends its time on.
+        ASPNET_DETAILS = {"Stack Trace:", "Source Error:", "Source File:"}
+        class_getter aspnet_detail_heading : Regex { Utf8.tolerant(/<b>\s*(?:Stack Trace|Source Error|Source File):/) }
         class_getter aspnet_banner : Regex { Utf8.tolerant(/Server Error in '[^']*' Application/) }
 
         private def check_aspnet(ctx : Context, acc : Array(Detection), text : String) : Nil
           return unless DebugModeExposed.aspnet_banner.matches?(text)
-          return unless text.includes?("Stack Trace:")
+          return unless ASPNET_DETAILS.any? { |detail| text.includes?(detail) }
+          # An answer about the page quotes its words, not its markup, and is no error itself.
+          return unless ctx.response.try(&.status.>=(500)) || DebugModeExposed.aspnet_detail_heading.matches?(text)
           return if text.includes?("prevent the details of the application error from being viewed")
           acc << det(ctx, "ASP.NET detailed error page", Store::Severity::Medium)
         end

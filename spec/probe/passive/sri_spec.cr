@@ -287,4 +287,12 @@ describe Gori::Probe::Passive::Sri do
       sri(store, body).map(&.evidence).should eq(["cdn.example"])
     end
   end
+
+  it "leaves a development server's leftover script alone" do
+    with_store do |store|
+      body = %(<script src="http://localhost:35729/livereload.js"></script><script src="//127.0.0.1:8080/a.js"></script>) +
+             %(<script src="http://[::1]:3000/b.js"></script><script src="https://localhost.cdn.example/c.js"></script>)
+      sri(store, body).map(&.evidence).should eq(["localhost.cdn.example"])
+    end
+  end
 end

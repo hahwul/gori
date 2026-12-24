@@ -85,4 +85,18 @@ describe Gori::Probe::Passive::Jsonp do
         .should_not contain("jsonp_credentialed")
     end
   end
+
+  it "reads a call sent under a type a browser still runs as a script" do
+    with_store do |store|
+      {"text/html; charset=UTF-8", "text/plain"}.each do |ct|
+        probe_codes_of(jsonp(store, %(handleMe({"id":42});), ct: ct)).should contain("jsonp_credentialed"), ct
+        guarded = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{ct}\r\nX-Content-Type-Options: NoSniff\r\n\r\n",
+          content_type: ct, body: %(handleMe({"id":42});), target: "/api/me?callback=handleMe", req_headers: "Cookie: sid=1\r\n")
+        probe_codes_of(guarded).should_not contain("jsonp_credentialed"), ct
+      end
+      untyped = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: nil,
+        body: %(handleMe({"id":42});), target: "/api/me?callback=handleMe", req_headers: "Cookie: sid=1\r\n")
+      probe_codes_of(untyped).should contain("jsonp_credentialed")
+    end
+  end
 end

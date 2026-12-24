@@ -233,6 +233,7 @@ module Gori
           authority = authority.split('@', 2)[1] if userinfo
           host = authority.downcase.strip
           return nil if host.empty?
+          return nil if loopback?(host)
           # Compare {host, port} against the flow's, and only both together are right. The host
           # has to be split out because `FlowRow#host` never carries a port (host/port are
           # separate columns), so a `host:port` reference compared whole never matched and a
@@ -248,9 +249,15 @@ module Gori
           # port stays in the evidence string; only the comparison parses it out. Scheme is
           # also part of the tuple even when BOTH schemes explicitly name the same port.
           bare, port = Proxy::Upstream.split_host_port(host, scheme == "https" ? 443 : 80)
-          return nil if scheme == ctx.scheme.downcase && bare == ctx.host.downcase && port == ctx.row.port
+          return nil if {scheme, bare, port} == {ctx.scheme.downcase, ctx.host.downcase, ctx.row.port}
           return nil if ua_negotiated_css?(link, userinfo, bare)
           safe_host(host)
+        end
+
+        # A development server's leftover (`http://localhost:35729/livereload.js`), no third party's code.
+        private def loopback?(host : String) : Bool
+          name = host.starts_with?("[::1]") ? "[::1]" : host.split(':', 2)[0]
+          name.in?("localhost", "127.0.0.1", "[::1]")
         end
 
         # A stylesheet `<link>` from the Google Fonts host, read with no userinfo in the way.

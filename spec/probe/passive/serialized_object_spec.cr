@@ -191,4 +191,21 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       sev.call(classic + Bytes.new(32, 0x5a_u8), "state").should eq(Gori::Store::Severity::Medium)
     end
   end
+
+  it "reads a PHP value behind base64, and jakarta's ViewState field" do
+    with_store do |store|
+      found = ->(cookie : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", body: "ok", req_headers: "Cookie: prefs=#{cookie}\r\n")
+          .select(&.code.==("serialized_object")).map(&.evidence)
+      end
+      object = Base64.strict_encode(%(O:4:"User":2:{s:8:"username";s:6:"wiener";s:5:"admin";b:0;}))
+      found.call(object).should eq(["PHP serialized object in cookie 'prefs'"])
+      found.call(URI.encode_www_form(object)).should eq(["PHP serialized object in cookie 'prefs'"])
+      found.call(Base64.urlsafe_encode(%(a:1:{s:4:"lang";s:2:"en";}), padding: false)).should eq(["PHP serialized array in cookie 'prefs'"])
+      found.call(Base64.strict_encode("O:4 is not one of them")).should be_empty
+      found.call("TzoxMjM0NTY3ODkw").should be_empty
+      probe_analyze_html(store, page("rO0ABXVyABNbTGphdmEubGFuZy5PYmplY3Q7", "jakarta.faces.ViewState"))
+        .select(&.code.==("serialized_object")).map(&.evidence).should eq(["Java serialized object in jakarta.faces.ViewState field"])
+    end
+  end
 end

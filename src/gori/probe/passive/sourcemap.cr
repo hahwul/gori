@@ -27,11 +27,16 @@ module Gori
         end
 
         # `//# sourceMappingURL=…`, the legacy `//@` form, and the block-comment `/*# … */` form.
-        # The value stops at whitespace, a quote, or a `*` (the block comment's terminator). A
-        # `data:` URI must carry its payload: style-loader and css-loader BUILD such a comment at run
-        # time (`…;base64,".concat(btoa(…))`), and that piece of code is no map, yet it came first and
-        # hid the bundle's real reference.
-        class_getter marker : Regex { Utf8.tolerant(/\/[\/*][#@]\s*sourceMappingURL\s*=\s*(?!data:[^\s'"*,]*,(?:[\s'"*$]|\z))([^\s'"*]+)/) }
+        # Group 1 is a `data:` URI, which must carry its payload: style-loader and css-loader BUILD
+        # such a comment at run time (`…;base64,".concat(btoa(…))`), and that piece of code is no map.
+        # Group 2 is a URL, which must reach the end of the comment: in a string or a template
+        # (`"//# sourceMappingURL=" + name`, `` `…=${name}` ``) a quote or a `${` stands there.
+        # Possessive and bounded: a run with no end to it exhausted PCRE's stack, which raises, and a
+        # run of such comments was read again from each of them.
+        class_getter marker : Regex do
+          Utf8.tolerant(/\/[\/*][#@]\s{0,8}+sourceMappingURL\s{0,8}+=\s{0,8}+(?:(data:[^\s'"*,\\\x60]{0,200}+,(?=[A-Za-z0-9+\/=%_\-]{16})[^\s'"*\\\x60]++)|(?!data:)([^\s'"*\\\x60$<>{}#]{1,1024}+(?:\$(?!\{)[^\s'"*\\\x60$<>{}#]{0,1024}+){0,4}+)(?=\s|\*\/|\z))/)
+        end
+
         # MARKER opens on `//`, a byte pair that occurs constantly in a minified bundle (every
         # URL, every regex literal), so PCRE's first-byte optimization can't skip ahead on it and
         # a prefilter really does pay here. But the prefilter has to be a REGEX, not a
@@ -41,6 +46,15 @@ module Gori
         # trap the `includes?` guards in `debug_mode_exposed` fell into; the fix is the same, and
         # the two-stage structure is kept because here the second stage genuinely is the slow one.
         class_getter needle : Regex { Utf8.tolerant(/sourceMappingURL/) }
+
+        # The last reference in `text`: a bundler appends its own, and what comes earlier is a
+        # bundled module's or code that handles such comments.
+        def self.comment(text : String) : String?
+          return unless needle.matches?(text)
+          found = nil
+          text.scan(marker) { |m| found = m[1]? || m[2]? }
+          found
+        end
 
         # The comment sits at the very END of a bundle, i.e. exactly where the shared body prefix
         # (Context::CLIENT_BODY_CAP) gets cut — the big production bundles that matter most would
@@ -69,13 +83,7 @@ module Gori
           return nil unless ctx.js?
           text = ctx.client_body_text
           return nil if text.nil? || text.empty?
-          if SourceMap.needle.matches?(text) && (m = SourceMap.marker.match(text))
-            return m[1]
-          end
-          return nil unless tail = tail_text(ctx)
-          if SourceMap.needle.matches?(tail) && (m = SourceMap.marker.match(tail))
-            m[1]
-          end
+          comment(text) || tail_text(ctx).try { |tail| comment(tail) }
         end
 
         private def emit(ctx : Context, acc : Array(Detection), reference : String) : Nil
@@ -99,9 +107,7 @@ module Gori
         # an unencoded body's tail is a slice of the stored bytes.
         def self.tail_reference(head : Bytes?, body : Bytes?) : String?
           text, _ = tail_window(head, body) || return nil
-          if SourceMap.needle.matches?(text) && (m = SourceMap.marker.match(text))
-            m[1]
-          end
+          comment(text)
         end
 
         # The decoded body's last TAIL_WINDOW bytes as text, and the decoded size.

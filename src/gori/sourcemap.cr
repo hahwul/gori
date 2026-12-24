@@ -90,8 +90,7 @@ module Gori
       body = Entity.bytes(detail.response_head, detail.response_body, MAX_MAP_BYTES)
       return nil if body.nil? || body.empty?
       text = JsRefs.offset_text(body)
-      return nil unless Probe::Passive::SourceMap.needle.matches?(text)
-      Probe::Passive::SourceMap.marker.match(text).try(&.[1])
+      Probe::Passive::SourceMap.comment(text)
     end
 
     # The URL `unpack` would request, or nil when it sends nothing: an inline map, or a reference

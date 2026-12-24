@@ -642,4 +642,145 @@ describe Gori::Probe::Passive::DomXss do
       dom(store, content_type: "application/javascript", body: divided).should be_empty
     end
   end
+
+  it "does not report a navigation that stays on the page's own URL" do
+    with_store do |store|
+      {
+        %q(window.location.replace("".concat(window.location.origin).concat(window.location.pathname));),
+        %q(window.location.href="".concat(t,"/login?next=").concat(window.location.pathname);),
+        %q(window.location.href=updateQueryStringParameter(window.location.href,"page",2);),
+        %q(window.location=removeURLParameter(window.location.href,"utm");),
+        %q(window.location=URI(window.location.href).setSearch("sort",v).toString();),
+        %q(location.replace(location.pathname+location.search.replace(/x=[^&]*/,"$1"));),
+        %q(location.href=`${location.pathname}?q=${location.hash.slice(1)}`;),
+      }.each { |code| dom(store, content_type: "application/javascript", body: code).should be_empty, code }
+      {
+        %q(location.href=new URL(location.href).searchParams.get("next");),
+        %q(location.href=new URL(window.location).searchParams.get("next");),
+        %q(location.href=getParameterByName("next",location.href);),
+        %q(location.href=getRedirectUrl(location.href);),
+        %q(location.href=url.parse(location.href,true).query.next;),
+        %q(location.href=/next=([^&]*)/.exec(location.href)[1];),
+        %q(window.location.href=new URLSearchParams(window.location?.search).get("next");),
+        %q(location.href=location.pathname+location.hash.slice(1);),
+        %q(var _a;location.href=(_a=new URLSearchParams(location.search).get("next"))!==null&&_a!==void 0?_a:"/";),
+      }.each { |code| dom(store, content_type: "application/javascript", body: code).size.should eq(1), code }
+    end
+  end
+
+  it "does not report a source that only picks a value, is compared behind a default, or is escaped" do
+    with_store do |store|
+      {
+        %q(app.innerHTML=routes[location.hash.slice(1)]||notFound;),
+        %q(el.innerHTML=(location.hash||"#home")==="#home"?a:b;),
+        %q(el.innerHTML=JSON.parse(localStorage.getItem("cart")||"[]").length;),
+        %q(el.innerHTML=Math.max(1,location.hash.slice(1));),
+        %q(el.innerHTML="<b>"+esc(location.hash.slice(1))+"</b>";),
+        %q(el.innerHTML=he.encode(location.hash.slice(1));),
+      }.each { |code| dom(store, content_type: "application/javascript", body: code).should be_empty, code }
+      {
+        %q(el.innerHTML=[location.hash].join("");),
+        %q(el.innerHTML=(location.hash||"#home").slice(1);),
+        %q(el.innerHTML=base64.encode(location.hash.slice(1));),
+      }.each { |code| dom(store, content_type: "application/javascript", body: code).size.should eq(1), code }
+    end
+  end
+
+  it "takes e.data for a message only from the window, and not from a request beside it" do
+    with_store do |store|
+      {
+        "n.port1.onmessage=w;axios.get(u).then(e=>{r.innerHTML=e.data});",
+        "ws.onmessage=function(e){el.innerHTML=JSON.parse(e.data).html};",
+        "es.addEventListener('message',function(e){el.innerHTML=e.data});",
+        "window.addEventListener('message',h);axios.get(u).then(function(e){el.innerHTML=e.data.html});",
+        "window.addEventListener('message',h);$.ajax({success:function(e){el.innerHTML=e.data.html}});",
+      }.each { |code| dom(store, content_type: "application/javascript", body: code).should be_empty, code }
+      mixed = "axios.get(u).then(e=>{a.innerHTML=e.data});function h(e){el.innerHTML=e.data.html}window.addEventListener('message',h);"
+      dom(store, content_type: "application/javascript", body: mixed).map(&.evidence).should eq(["postMessage data → innerHTML"])
+    end
+  end
+
+  it "reads markup handed to jQuery's insertion methods and setHTMLUnsafe" do
+    with_store do |store|
+      dom(store, content_type: "application/javascript", body: %q(x.append("<li>"+location.hash+"</li>");)).map(&.evidence)
+        .should eq(["location.hash → jQuery insertion"])
+      dom(store, content_type: "application/javascript", body: "x.setHTMLUnsafe(location.hash.slice(1));").size.should eq(1)
+      dom(store, content_type: "application/javascript", body: %q(form.append("url",location.href);)).should be_empty
+    end
+  end
+
+  it "reads the scripts a page runs, not one in a comment or a data island" do
+    with_store do |store|
+      code = "el.innerHTML=location.hash.slice(1);"
+      page = ->(html : String) { probe_analyze_html(store, "<html><body>#{html}</body></html>").count(&.code.==("dom_xss")) }
+      page.call("<script>#{code}</script>").should eq(1)
+      page.call(%(<script data-src="x">#{code}</script>)).should eq(1)
+      page.call("<!-- <script>#{code}</script> -->").should eq(0)
+      page.call("<!--[if lt IE 9]><script>a()</script><script>#{code}</script><![endif]-->").should eq(0)
+      page.call("<!-- a --><script>#{code}</script><!-- b -->").should eq(1)
+      page.call(%(<script>var a="<!--";</script><script>#{code}</script>)).should eq(1)
+      page.call(%(<script type="text/x-magento-init">#{code}</script>)).should eq(0)
+      page.call(%(<script type="text/markdown">#{code}</script>)).should eq(0)
+      page.call(%(<script type="text/x-javascript">#{code}</script>)).should eq(1)
+      # Comments that never close cost one walk, not one each.
+      Time.measure { page.call("<!-- <script>a</script>" * 10_000) }.total_seconds.should be < 3.0
+    end
+  end
+
+  it "keeps a script that a stray <!-- stands before" do
+    with_store do |store|
+      code = "el.innerHTML=location.hash;"
+      page = ->(body : String) { dom(store, body: "<html><body>#{body}</body></html>").size }
+      page.call(%(<script type="application/json">{"a":"<!--"}</script><script>#{code}</script>)).should eq(1)
+      page.call(%(<a title="<!--">x</a><script>#{code}</script><!-- end -->)).should eq(1)
+      page.call(%(<script src="/a.js"><!-- x</script><script>#{code}</script><!-- end -->)).should eq(1)
+      page.call("<!-- a --!><script>#{code}</script><!-- b -->").should eq(1)
+      page.call("<title>a <!-- b</title><script>#{code}</script>").should eq(1)
+      page.call("<!-- a --!><!-- <script>#{code}</script> -->").should eq(0)
+    end
+  end
+
+  it "reads a value taken out of the whole URL, whatever the helper is called" do
+    with_store do |store|
+      {
+        %q(location.href=(new URL(document.location)).searchParams.get("next");),
+        %q(location.href=qs.parse(location.href).next;),
+        %q(location.href=queryString.parse(location.href).redirect_uri;),
+        %q(location.href=getUrlKey("redirect",location.href);),
+        %q(location.replace(getUrlValue(location.href,"returnUrl"));),
+        %q(location.href=qs("next",location.href);),
+        %q(location.href=$.url(location.href).attr("next");),
+        %q(location.href=decodeURIComponent(location.href.replace(/^.*next=/,""));),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      {
+        %q(location.href=url.parse(location.href).pathname;),
+        %q(location.href=(updateParam(location.href,"page",2));),
+        %q(location.href=location.href.replace(/^http:/,"https:");),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+    end
+  end
+
+  it "tells the message's data from that of a request the handler sent first" do
+    with_store do |store|
+      listen = ->(body : String) { dom(store, body: html_script("window.addEventListener('message',e=>{#{body}});")).size }
+      listen.call(%q($.get("/ping").done(function(e){log(e)});x.innerHTML=e.data)).should eq(1)
+      listen.call(%q(fetch("/p").then(e=>e.json());x.innerHTML=e.data.html)).should eq(1)
+      listen.call(%q(fetch("/p").then(e=>{x.innerHTML=e.data.html}))).should eq(0)
+      dom(store, body: html_script(%q(new Promise(r=>window.addEventListener("message",r,{once:!0})).then(e=>{x.innerHTML=e.data.html});))).size.should eq(1)
+    end
+  end
+
+  it "takes a window under another name for one, and a socket for none" do
+    with_store do |store|
+      {
+        %q((function(w,d){w.addEventListener("message",function(e){x.innerHTML=e.data})})(window,document);),
+        %q(f.contentWindow.addEventListener("message",function(e){x.innerHTML=e.data});),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      {
+        %q(var s=new WebSocket(u);s.addEventListener("message",function(e){x.innerHTML=e.data});),
+        %q(port.addEventListener("message",function(e){x.innerHTML=e.data});),
+        %q(s.onmessage=function(e){x.innerHTML=e.data};),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+    end
+  end
 end

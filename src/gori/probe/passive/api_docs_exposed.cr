@@ -14,7 +14,7 @@ module Gori
       # filename, a DOM id / custom element), never a bare product name, so a page that merely
       # mentions these tools in prose is not flagged:
       #   * HTML documents (ctx.html?) carrying a UI/IDE bootstrap marker;
-      #   * JSON documents (content-type gated) whose top carries the version key next to "paths".
+      #   * JSON or YAML documents (content-type gated) whose top carries the version key next to "paths".
       class ApiDocsExposed < Rule
         def info : RuleInfo
           RuleInfo.new("api_docs_exposed", "API documentation exposed",
@@ -39,14 +39,29 @@ module Gori
              /GraphQLPlayground|react-graphql-playground|graphql-playground-react/i,
              "GraphQL Playground (interactive)", Store::Severity::Medium},
             {/graphiql/i,
-             /graphiql(?:\.min)?\.(?:js|css)|renderGraphiQL|GraphiQL\.createFetcher/i,
+             /graphiql(?:\.min)?\.(?:js|css)|renderGraphiQL|GraphiQL\.createFetcher|createGraphiQLFetcher|renderYogaGraphiQL/i,
              "GraphiQL (interactive)", Store::Severity::Medium},
+            {/embeddable-sandbox/i,
+             /embeddable-sandbox\.umd/i,
+             "Apollo Sandbox (interactive)", Store::Severity::Medium},
+            {/altairgraphql/i,
+             /AltairGraphQL\.init\s*\(/i,
+             "Altair GraphQL (interactive)", Store::Severity::Medium},
             {/wagger-?ui/i,
              /SwaggerUIBundle|swagger-ui(?:-bundle)?(?:\.min)?\.(?:js|css)|id\s*=\s*["']swagger-ui/i,
              "Swagger UI", Store::Severity::Low},
             {/edoc/i,
              /<redoc[\s>]|redoc(?:\.standalone)?(?:\.min)?\.js|Redoc\.init/i,
              "ReDoc API reference", Store::Severity::Low},
+            {/api-?reference/i,
+             /@scalar\/api-reference|Scalar\.createApiReference/i,
+             "Scalar API reference", Store::Severity::Low},
+            {/<rapi-doc/i,
+             /<rapi-doc[\s>]/i,
+             "RapiDoc API reference", Store::Severity::Low},
+            {/<elements-api/i,
+             /<elements-api[\s>]/i,
+             "Stoplight Elements API reference", Store::Severity::Low},
           ] of {Regex, Regex, String, Store::Severity}).map do |(prefilter, pattern, label, severity)|
             {Utf8.tolerant(prefilter), Utf8.tolerant(pattern), label, severity}
           end
@@ -59,8 +74,20 @@ module Gori
         class_getter spec_version : Regex { Utf8.tolerant(/"openapi"\s*:\s*"3|"swagger"\s*:\s*"2/) }
         class_getter spec_paths : Regex { Utf8.tolerant(/"paths"\s*:/) }
 
+        # The same document in YAML, which no server agrees on a type for: its version key opens the
+        # file, behind comments, and `paths` is a key of the first level.
+        class_getter yaml_version : Regex do
+          Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:#[^\n]*+|---[ \t]*+)?\r?\n)*+["']?(?:openapi["']?[ \t]*:[ \t]*["']?3|swagger["']?[ \t]*:[ \t]*["']?2)\./)
+        end
+        class_getter yaml_paths : Regex { Utf8.tolerant(/^["']?paths["']?[ \t]*:/m) }
+
+        # Types a server sends a specification under besides JSON's own.
+        FILE_TYPES = Set{"text/plain", "application/octet-stream", "text/yaml", "text/x-yaml", "text/vnd.yaml",
+                         "application/yaml", "application/x-yaml", "application/vnd.oai.openapi"}
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
+          return check_file(ctx, acc) if spec_file?(ctx)
           json = Gori::MediaType.json_document?(ctx.content_type)
           # Only an HTML document (a UI page) or a JSON body (a spec) can carry these markers.
           # Gating here keeps body_text off images/binaries and keeps the spec regex off every
@@ -76,6 +103,21 @@ module Gori
             end
           elsif json
             check_json(ctx, acc, text)
+          end
+        end
+
+        private def spec_file?(ctx : Context) : Bool
+          return true unless low = ctx.ct_low
+          type = Gori::MediaType.essence(low) || return false
+          FILE_TYPES.includes?(type)
+        end
+
+        private def check_file(ctx : Context, acc : Array(Detection)) : Nil
+          return unless text = ctx.text_file_body
+          if text.lstrip.starts_with?('{')
+            check_json(ctx, acc, text)
+          elsif ApiDocsExposed.yaml_version.matches?(text) && ApiDocsExposed.yaml_paths.matches?(text)
+            emit(acc, ctx, "OpenAPI/Swagger specification", Store::Severity::Low)
           end
         end
 

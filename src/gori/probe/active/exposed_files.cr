@@ -128,44 +128,19 @@ module Gori
             body.size >= DS_STORE_MAGIC.size && body[0, DS_STORE_MAGIC.size] == DS_STORE_MAGIC
           when ".env file"
             ct = response_content_type(result)
-            return dotenv_lines?(text(body)) if Gori::MediaType.html_document?(ct)
+            return Passive::ExposedConfig.dotenv_lines?(text(body)) if Gori::MediaType.html_document?(ct)
             !Gori::MediaType.javascript?(ct) && dotenv_file?(text(body))
           else
-            sig = Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }
-            !sig.nil? && sig[0].matches?(text(body))
+            text = text(body)
+            Passive::ExposedConfig.signatures.any? { |s| s[1] == t.label && s[0].matches?(text) }
           end
         end
-
-        # A line of a `.env`: a comment, or `KEY=value` with an optional `export`.
-        ENV_LINE   = /\A(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)\z/i
-        ENV_SECRET = /SECRET|PASSWORD|PASSWD|_PASS\z|TOKEN|_KEY\z|_URI\z|DATABASE_URL|_DSN\z/i
 
         # The body answered to `/.env` itself, so its structure can speak where the passive rule,
-        # which sees every text response, needs one of a few well-known keys: at least two
-        # assignments, nothing that is not one, and one of them a secret that has a value. That holds
-        # under any label, and a server whose default type is `text/html` sends it as HTML.
+        # which sees every text response, asks for more of the values. That holds under any label,
+        # and a server whose default type is `text/html` sends it as HTML.
         private def dotenv_file?(text : String) : Bool
-          Passive::ExposedConfig.dotenv.matches?(text) || dotenv_lines?(text)
-        end
-
-        private def dotenv_lines?(text : String) : Bool
-          lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') }
-          # The scan prefix may have cut the last line.
-          lines.pop if lines.size > 2 && text.bytesize >= Passive::ExposedConfig::SCAN_PREFIX
-          return false if lines.size < 2
-          secret = quoted = false
-          lines.each do |line|
-            # A value in double quotes may run over lines (a PEM key).
-            if quoted
-              quoted = !line.ends_with?('"')
-              next
-            end
-            m = ENV_LINE.match(line) || return false
-            quoted = m[2].starts_with?('"') && m[2].count('"') == 1
-            value = m[2].strip(%q('" ))
-            secret ||= ENV_SECRET.matches?(m[1]) && !value.empty? && value != "null" && !value.starts_with?('#')
-          end
-          secret
+          Passive::ExposedConfig.dotenv.matches?(text) || Passive::ExposedConfig.dotenv_lines?(text)
         end
 
         # The format the body has when it is the one `t` expects. A kind may vary its severity

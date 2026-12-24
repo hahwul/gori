@@ -88,4 +88,20 @@ describe Gori::Probe::Passive::DirectoryListing do
       }.each { |body| listing(store, body: body).should be_empty, body }
     end
   end
+
+  it "flags lighttpd, an IIS root and Go's file server" do
+    with_store do |store|
+      ["<html><head><title>Index of /</title></head><body><h2>Index of /</h2><table summary=\"Directory Listing\"></table></body></html>",
+       "<html><head><title>shop.test - /</title></head><body><H1>shop.test - /</H1><hr><pre> <A HREF=\"/a.txt\">a.txt</A><br></pre><hr></body></html>",
+       "<pre>\n<a href=\"backup.zip\">backup.zip</a>\n<a href=\".env\">.env</a>\n</pre>\n",
+       "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n<a href=\"backup.zip\">backup.zip</a>\n</pre>\n"].each do |body|
+        listing(store, body: body).size.should eq(1), body
+      end
+      ["<title>Docs - /</title><h1>Docs - /</h1><p>Home</p>",
+       "<pre>\n<a href=\"/a\">a link</a>\nin the text\n</pre>",
+       "<p>Links</p><pre>\n<a href=\"a\">a</a>\n</pre>\n"].each do |body|
+        listing(store, body: body).should be_empty, body
+      end
+    end
+  end
 end

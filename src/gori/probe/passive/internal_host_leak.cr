@@ -46,7 +46,19 @@ module Gori
         CLIENT_IP_HEADERS = Set{
           "x-forwarded-for", "x-real-ip", "x-client-ip", "forwarded",
           "cf-connecting-ip", "true-client-ip", "x-cluster-client-ip",
+          "x-remote-addr", "remote-addr", "x-your-ip", "x-original-forwarded-for", "x-envoy-external-address",
+          "fastly-client-ip", "x-azure-clientip", "x-forwarded-client-ip",
         }
+
+        # Where four numbers are a version and not an address: the whole value of a header named for
+        # one, or behind a product's name (`WebLogic/10.3.6.0`, `WebLogic Server 10.3.6.0`).
+        class_getter version_header : Regex { /(?:version|build|revision)(?:-(?:number|id|tag))?\z/i }
+        class_getter product_header : Regex { /\A(?:server|x-powered-by)\z/i }
+        class_getter product_before : Regex { /[A-Za-z](?:\/|[ \t]+)\z/ }
+
+        # The backend an F5 BIG-IP writes into its persistence cookie: the address and the port as
+        # little-endian numbers, or the address in hex behind a route domain.
+        class_getter bigip : Regex { /(?:=(\d{8,10})\.(\d{1,5})\.0000(?![\w.])|=rd\d{1,5}o0{20}ffff([0-9a-f]{8})o(\d{1,5})(?!\w))/i }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
@@ -55,7 +67,7 @@ module Gori
           # One pass over the head — ~1 KiB, already materialised and memoised on Context — decides
           # whether it is worth splitting into lines at all. Iterating the parsed HeaderList instead
           # would run two PCRE calls per header (~30 on an ordinary response) where this runs two.
-          return unless InternalHostLeak.private_ip.matches?(head) || InternalHostLeak.internal_host.matches?(head)
+          return unless InternalHostLeak.private_ip.matches?(head) || InternalHostLeak.internal_host.matches?(head) || InternalHostLeak.bigip.matches?(head)
           reported = 0
           seen = Set(String).new
           # Skip the status line: it is the only line that is not a header, and a reason phrase
@@ -66,10 +78,11 @@ module Gori
             next if colon.nil? || colon == 0
             name = line[0...colon].strip
             next if name.empty? || gori_marker?(name)
-            next if CLIENT_IP_HEADERS.includes?(name.downcase)
+            # `Content-Disposition` names a file, not a host (`settings.local`).
+            next if CLIENT_IP_HEADERS.includes?(name.downcase) || name.compare("Content-Disposition", case_insensitive: true) == 0
             value = line[(colon + 1)..].strip
             next if value.empty?
-            token = foreign_token(value, ctx.host) || next
+            token = foreign_token(name, value, ctx.host) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
@@ -86,11 +99,34 @@ module Gori
         # The flow's own host, or a parent domain of it (a cookie `Domain=`), is the name the
         # operator is already browsing: on an intranet target every redirect and cookie would
         # otherwise "disclose" the target itself. A sibling host is still a disclosure.
-        private def foreign_token(value : String, host : String) : String?
-          {InternalHostLeak.private_ip, InternalHostLeak.internal_host}.each do |re|
-            value.scan(re) { |m| return m[0] unless own_name?(m[0], host) }
+        private def foreign_token(name : String, value : String, host : String) : String?
+          value.scan(InternalHostLeak.private_ip) do |m|
+            next if version?(name, value, m)
+            return m[0] unless own_name?(m[0], host) || BodyLeaks::NETWORK_NAMES.includes?(m[0])
           end
-          nil
+          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) }
+          bigip_backend(name, value)
+        end
+
+        private def version?(name : String, value : String, m : Regex::MatchData) : Bool
+          return true if m[0] == value && InternalHostLeak.version_header.matches?(name)
+          InternalHostLeak.product_header.matches?(name) && InternalHostLeak.product_before.matches?(m.pre_match)
+        end
+
+        # `BIGipServerweb=1677787402.20480.0000` is 10.1.1.100:80.
+        private def bigip_backend(name : String, value : String) : String?
+          return unless name.compare("Set-Cookie", case_insensitive: true) == 0
+          return unless m = InternalHostLeak.bigip.match(value)
+          if digits = m[1]?
+            number = digits.to_u32? || return
+            port = (m[2].to_u16? || return).byte_swap
+            octets = (0..3).map { |i| (number >> (8 * i)) & 0xff }
+          else
+            port = m[4].to_u16? || return
+            octets = (0..3).map { |i| m[3][2 * i, 2].to_u32(16) }
+          end
+          address = octets.join('.')
+          "#{address}:#{port} (BIG-IP cookie)" if InternalHostLeak.private_ip.matches?(address)
         end
 
         private def own_name?(token : String, host : String) : Bool

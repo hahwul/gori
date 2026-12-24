@@ -1093,7 +1093,7 @@ describe "Probe::Analyzer active queue admission" do
       inline = probe_capture_flow(store,
         "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
         target: "/static/js/a.js", content_type: "application/javascript",
-        body: "var a=1;\n//# sourceMappingURL=data:application/json,{}")
+        body: "var a=1;\n//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozfQ==")
       good = probe_capture_flow(store,
         "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
         target: "/static/js/c.js", content_type: "application/javascript",

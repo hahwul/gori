@@ -23,39 +23,59 @@ module Gori
         # by an inline function literal (`function (e) {`, `(e) => {`, or what a minifier makes of
         # it: `e=>{`, `e=>run(e.data)`, Terser's `(e=>{`). The groups are a function's first
         # parameter and an arrow's sole plain one. A handler
-        # passed by NAME (`addEventListener("message", onMsg)`) is deliberately not matched — its body is defined
-        # elsewhere, so no window around this call site can tell whether it checks the origin, and
-        # guessing would be a false positive.
+        # passed by NAME is `named_listener`'s.
         class_getter listener : Regex { Utf8.tolerant(/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/) }
+        # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
+        # stands just before, as it does in a component. Any other name stays unjudged, since nothing
+        # around the call can tell whether that function checks the origin.
+        class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
+        # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
+        # are the name (declared, then assigned) and the parameter (of a function, then of an arrow).
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s+([\w$]+)\s*|(?<![\w$.])([\w$]+)\s*=(?!=)\s*(?:(?:\(\s*0\s*,\s*)?[\w$.]*useCallback\s*\)?\s*\(\s*)?(?:async\b\s*)?(?:function\b\s*[\w$]*\s*)?)(?:\(\s*([\w$]+)\s*\)\s*(?:=>\s*)?(?=\{)|([\w$]+)\s*=>\s*(?=\{))/) }
+        DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
-        # only replies, and `e.data.source` is the sender's own claim), or either one destructured
-        # from the event in the body. Searched in a WINDOW after the handler opens, not across the
-        # whole fragment: `.origin` is ubiquitous in a bundled SPA, so a whole-fragment test meant
-        # one unrelated occurrence anywhere in a 256 KiB bundle suppressed every finding in it —
-        # the rule detected nothing at all on exactly the targets it matters most for. Scoping the
-        # test to the handler body restores that, and pairing it with the inline-function gate
-        # above keeps the conservative bias: we only judge handlers we can read.
-        class_getter sender_check : Regex { Utf8.tolerant(/\.origin\b|(?<!\bdata)\.source\s*(?:[!=]==?|[,)])|[!=]==?\s*[\w$]+\.source\b|\{[^{}]*\b(?:origin|source)\b[^{}]*\}\s*=(?!=)/) }
+        # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
+        # either one destructured from the event in the body, however deep the pattern. Searched in the
+        # handler's own body, not across the whole fragment: `.origin` is ubiquitous in a bundled SPA,
+        # so one unrelated occurrence would vouch for every handler in it.
+        # A window is never equal to a string: `d.source==="widget"` reads what the message says.
+        class_getter sender_check : Regex do
+          compared = /\s*+(?:[!=]==?+\s*+(?!["'`])|[,)])/
+          # Not what the message itself holds: `const {data:{source}}=e`, `{source}=e.data`.
+          pattern = /\{(?:\bdata\s*:\s*\{[^{}]*+\}|(?!\b(?:origin|source)\b)[^=;]){0,300}+\b(?:origin|source)\b/
+          event = /=(?!=)(?!\s*(?:[\w$.]+\.data\b|data\b|JSON\b))/
+          Utf8.tolerant(/(?<!\bdata)(?<!\blocation)\.origin\b|(?<!\bdata)\[\s*["'`](?:origin["'`]\s*\]|source["'`]\s*\]#{compared})|(?<!\bdata)\.source#{compared}|\b(?:const|let|var)\s*#{pattern}[^=;]{0,300}?\}\s*#{event}|[^"'`\s!=]\s*[!=]==?\s*[\w$]+\.source\b|\{[^{}]*\b(?:origin|source)\b[^{}]*\}\s*#{event}/)
+        end
+        # `t=e.source;if(t!==window)`: the source compared under a name of its own.
+        class_getter source_named : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*=\s*[\w$]+(?<!\bdata)\.source\b[\s\S]{0,600}?(?:(?<![\w$.])\1\s*[!=]==?+\s*+(?!["'`])|[^"'`\s!=]\s*[!=]==?\s*\1(?![\w$]))/) }
+        # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
+        # design: the caller finds its own by a call id.
+        class_getter consent_protocol : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)(?:Return|Call)\b/) }
         # …or in the handler's own parameter list: `({origin, data}) => {`.
-        class_getter destructured : Regex { Utf8.tolerant(/\(\s*\{[^)]*\b(?:origin|source)\b/) }
+        class_getter destructured : Regex { Utf8.tolerant(/\(\s*\{(?:\bdata\s*:\s*\{[^{}]*+\}|(?!\b(?:origin|source)\b)[^)]){0,500}+\b(?:origin|source)\b/) }
         # `self`, `globalThis` and a bare call are the window in a page and the worker's own scope in a worker
         # script, where the only sender is the page that started it. A worker gives itself away by
-        # answering with a bare `postMessage(…)`, loading with `importScripts(…)`, or its file name
-        # (`confetti-worker-Ckb58CUs.js`), which is all a worker that only draws has to show.
-        class_getter worker_script : Regex { Utf8.tolerant(/\bimportScripts\s*\(|(?<![\w$.])(?:(?:self|globalThis)\s*\.\s*)?postMessage\s*\(/) }
-        # How far past the handler's opening brace to look. Generous — a real message handler with
-        # its dispatch table still fits, and over-reaching only makes the rule quieter.
-        HANDLER_WINDOW = 2000
-        # Window handlers judged per script. Each costs up to HANDLER_WINDOW bytes, and no real
+        # answering with a bare `postMessage(…)`, loading with `importScripts(…)`, its file name
+        # (`confetti-worker-Ckb58CUs.js`), which is all a worker that only draws has to show, or how the
+        # browser asked for it. A service worker also claims its pages.
+        class_getter worker_script : Regex { Utf8.tolerant(/\bimportScripts\s*\(|(?<![\w$.])(?:(?:self|globalThis)\s*\.\s*)?postMessage\s*\(|(?<![\w$.])(?:(?:self|globalThis)\s*\.\s*)?skipWaiting\s*\(|\bclients\s*\.\s*(?:claim|matchAll|openWindow)\s*\(/) }
+        # A page's `var self=this` has a `registration` of its own.
+        class_getter worker_registration : Regex { Utf8.tolerant(/\bself\s*\.\s*registration\b(?!\s*=(?!=))/) }
+        class_getter self_assigned : Regex { Utf8.tolerant(/(?<![\w$.])self\s*=(?!=)/) }
+        class_getter worker_name : Regex { /worker|(?:^|[-_])sw(?:[-_.]|$)/i }
+        class_getter worker_request : Regex { /^(?:sec-fetch-dest:[ \t]*(?:shared|service)?worker|service-worker:[ \t]*script)[ \t]*\r?$/im }
+        # Window handlers judged per script. Each costs up to `JsScan::HANDLER_WINDOW` bytes, and no real
         # bundle has a fraction of this many.
         MAX_HANDLERS = 64
         # An argument that is one plain name, `(e)` / `(t, e)`: the handler hands the event on.
         class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?=\s*[,)])/) }
-        # The event itself given to a function that decides whether to go on:
-        # `if(!trusted(e))return`, `ours(e)&&run(e.data)`. That function is elsewhere, so the
-        # handler cannot be judged here. Looked for where such a check sits, at the start. A type
-        # check (`if(isString(e))return`) judges no sender.
-        class_getter event_judged : Regex { Utf8.tolerant(/\bif\s*\(\s*!?\s*(?!(?:[\w$]+\.)*(?:is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|Boolean|String)\s*\()[\w$.]+\s*\(\s*([\w$]+)\s*[,)]|[\w$]\s*\(\s*([\w$]+)\s*\)\s*(?:&&|\|\||\?(?!\.))/) }
+        # The event itself given to a function that decides whether to go on: `if(!trusted(e))return`,
+        # `ours(e)&&run(e.data)`, `if(!J(hosts,e))`. That function is elsewhere, so the handler cannot
+        # be judged here. Looked for where such a check sits, at the start. A type check
+        # (`if(isString(e))return`) judges no sender.
+        class_getter event_judged : Regex { Utf8.tolerant(/\bif\s*\(\s*!?\s*(?!(?:[\w$]+\.)*(?:is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|Boolean|String)\s*\()([\w$.]+)\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*[,)]|([\w$.]+)\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*\)\s*(?:&&|\|\||\?(?!\.))/) }
+        # `debug&&console.log("msg",e)||0` decides nothing.
+        class_getter logger : Regex { /(?:\A|\.)(?:log|debug|info|warn|error|trace)\z/i }
         CHECK_WINDOW = 300
         # postMessage(<data>, "*"): the wildcard target origin as the second argument (a transfer
         # list may follow), as the fallback of one (`o||"*"`), or as the `targetOrigin` of an options
@@ -64,6 +84,15 @@ module Gori
         class_getter post_call : Regex { Utf8.tolerant(/\.postMessage\s*(?:\?\.\s*)?\(/) }
         class_getter wildcard_target : Regex { Utf8.tolerant(/,(?:(?:[^,(){}]*(?:\|\||\?\?|:))?\s*["'`]\*["'`]|\s*\{[^{}]*\btargetOrigin["'`]?\s*:\s*["'`]\*["'`][^{}]*\})\s*(?:,\s*(?:\[[^\]]*\]|[\w$.]+)\s*)?,?\s*\)\z/) }
         CALL_WINDOW = 1000
+        # A payload the script spells out in full (`"ready"`, `{type:"ready"}`) tells nobody anything,
+        # unless a server wrote it into the page: the popup of a sign-in posts its token that way.
+        class_getter literal_payload : Regex do
+          value = /(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`$\\]*+`|-?[\d.]++|![01]|true|false|null|void 0)/
+          object = /\{\s*(?:(?:[\w$]++|"[^"\\\n]*+"|'[^'\\\n]*+')\s*:\s*#{value}\s*,?\s*)*+\}/
+          Utf8.tolerant(/\A\s*(?:#{value}|#{object}|JSON\.stringify\(\s*#{object}\s*\))\s*(?=,)/)
+        end
+        class_getter private_literal : Regex { Utf8.tolerant(/\b\w*(?:token|code|secret|session|sid|user|e?mail|auth|jwt|otp|key|state)\w*["']?\s*:\s*["'`]\w|["'`][^"'`]*\{|@|\d{5}|[\w\-]{24}/i) }
+        CONSENT_WINDOW = 300
         # A window that posts to itself (a scheduler, a `setImmediate` shim) hands the message to
         # nobody else. It is `window`, or a name that listens for messages close by.
         OWN_WINDOW  = {"window", "self", "globalThis"}
@@ -79,23 +108,28 @@ module Gori
           return if scripts.empty?
           emitted = Set(String).new
           scripts.each_with_index do |code, i|
-            if unchecked_handler?(code, ctx, ctx.client_code[i]) && emitted.add?("no_origin")
+            if !emitted.includes?("no_origin") && unchecked_handler?(code, ctx, ctx.client_code[i]) && emitted.add?("no_origin")
               acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
                 Store::Severity::Medium, "message listener, no .origin or .source check")
             end
-            if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i]) && emitted.add?("wildcard")
+            if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
             end
-            if PostMessage.domain_set.matches?(code) && emitted.add?("domain")
+            if PostMessage.domain_set.matches?(ctx.client_code[i]) && emitted.add?("domain")
               acc << pm(ctx, "document_domain_set", "document.domain assignment relaxes same-origin",
                 Store::Severity::Low, "document.domain =")
             end
           end
         end
 
+        # `stripped` when its offsets are `code`'s, for telling a match in a string from a live one.
+        private def live_bytes(code : String, stripped : String) : Bytes
+          (stripped.bytesize == code.bytesize ? stripped : code).to_slice
+        end
+
         # True when `code` registers an INLINE window message handler that does not check the sender
-        # in its parameters or within HANDLER_WINDOW bytes of its opening brace. Scans every handler in
+        # in its parameters or its body. Scans every handler in
         # the fragment: a bundle can register several, and one that checks its sender must not
         # vouch for one that does not.
         #
@@ -107,64 +141,124 @@ module Gori
         # is text, such as the source of a worker the page starts from a `Blob`.
         private def unchecked_handler?(code : String, ctx : Context, stripped : String) : Bool
           bytes = code.to_slice
-          live = stripped.bytesize == code.bytesize ? stripped.to_slice : bytes
-          worker = ctx.html? ? false : nil # read once per script, and only for a handler it can decide
+          live = live_bytes(code, stripped)
+          worker = nil # read once per script, and only for a handler it can decide
           judged = 0
           code.scan(PostMessage.listener) do |m|
             next if live[m.byte_begin(0)] == ' '.ord || PostMessage.destructured.matches?(m[0])
             receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
             next unless JsScan.window?(receiver)
-            if own_scope?(receiver)
-              worker = worker?(code, ctx) if worker.nil?
-              next if worker
-            end
+            next if PostMessage.own_scope?(receiver) && (worker = PostMessage.worker?(stripped, ctx) if worker.nil?; worker)
             return false if (judged += 1) > MAX_HANDLERS
-            return true if unchecked_body?(bytes, m.byte_end(0), m[1]?, m[2]? || m[3]?)
+            # A function's match ends past its `{`, an arrow's before its body.
+            open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
+            return true if unchecked_body?(Utf8.text(bytes[open, JsScan.handler_end(live, open) - open]), m[1]? || m[2]? || m[3]?)
+          end
+          unchecked_named?(code, ctx, stripped, live)
+        end
+
+        # The same for a handler given by name. Unlike one written in place it counts only when it
+        # reads the message, and up to its own end.
+        private def unchecked_named?(code : String, ctx : Context, stripped : String, live : Bytes) : Bool
+          bytes = code.to_slice
+          judged = 0
+          code.scan(PostMessage.named_listener) do |m|
+            at = m.byte_begin(0)
+            next if live[at] == ' '.ord
+            receiver = JsScan.receiver_before(bytes, at)
+            next unless JsScan.window?(receiver)
+            return false if (judged += 1) > MAX_NAMED
+            next unless found = definition(bytes, live, at, m[1])
+            body, param = found
+            next if !body.includes?("#{param}.data") || checks_sender?(body) || event_judged?(body, param)
+            return !(PostMessage.own_scope?(receiver) && PostMessage.worker?(stripped, ctx))
           end
           false
         end
 
+        MAX_NAMED = 16
+
+        # The body and the parameter of the function called `name` at `at`, or nil. A minifier gives
+        # every scope's first function the same name, so it must be in scope there: the last one before
+        # `at`, or the only one behind it.
+        private def definition(bytes : Bytes, live : Bytes, at : Int32, name : String) : {String, String}?
+          from = {at - DEFINITION_WINDOW, 0}.max
+          found = nil
+          Utf8.text(live[from, {at + DEFINITION_WINDOW, live.size}.min - from]).scan(PostMessage.named_function) do |m|
+            next unless (m[1]? || m[2]?) == name && (param = m[3]? || m[4]?)
+            start = from + m.byte_begin(0)
+            next unless JsScan.in_scope?(live, start, at)
+            return nil if found && start > at
+            found = {from + m.byte_end(0), param}
+          end
+          return nil unless found
+          open, param = found
+          {Utf8.text(bytes[open, JsScan.handler_end(live, open) - open]), param}
+        end
+
         # The names a worker has too: `window`, `parent` and the rest exist only in a page.
-        private def own_scope?(receiver : String?) : Bool
+        def self.own_scope?(receiver : String?) : Bool
           receiver.nil? || receiver.in?("self", "globalThis")
         end
 
-        private def unchecked_body?(bytes : Bytes, at : Int32, function_param : String?, arrow_param : String?) : Bool
-          body = Utf8.text(bytes[at, Math.min(HANDLER_WINDOW, bytes.size - at)])
-          !PostMessage.sender_check.matches?(body) && !hands_event_on?(body, arrow_param) &&
-            !event_judged?(body, function_param || arrow_param)
+        private def unchecked_body?(body : String, param : String?) : Bool
+          !checks_sender?(body) && !hands_event_on?(body, param) && !event_judged?(body, param)
+        end
+
+        private def checks_sender?(body : String) : Bool
+          PostMessage.sender_check.matches?(body) || PostMessage.source_named.matches?(body) ||
+            PostMessage.consent_protocol.matches?(body)
         end
 
         private def event_judged?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
           start = Utf8.text(body.to_slice[0, {CHECK_WINDOW, body.bytesize}.min])
-          start.scan(PostMessage.event_judged) { |m| return true if (m[1]? || m[2]?) == param }
+          start.scan(PostMessage.event_judged) do |m|
+            callee, given = m[1]? ? {m[1], m[2]} : {m[3], m[4]}
+            return true if given == param && !PostMessage.logger.matches?(callee)
+          end
           false
         end
 
-        private def worker?(code : String, ctx : Context) : Bool
+        # Is the script, given without its strings, a worker's? Never one inside a page.
+        def self.worker?(stripped : String, ctx : Context) : Bool
+          return false if ctx.html?
           file = ctx.detail.row.target.partition('?')[0].rpartition('/')[2]
-          file.downcase.includes?("worker") || PostMessage.worker_script.matches?(code)
+          worker_name.matches?(file.scrub) || worker_script.matches?(stripped) ||
+            (worker_registration.matches?(stripped) && !self_assigned.matches?(stripped)) ||
+            worker_request.matches?(String.new(ctx.detail.request_head).scrub)
         end
 
         # `e=>this.onMessage(e)`: an expression that only passes the event to a function elsewhere
         # is a handler given by name, and like one it cannot be judged here.
         private def hands_event_on?(body : String, param : String?) : Bool
           return false if param.nil? || body.lstrip.starts_with?('{') || body.includes?("#{param}.data")
-          body.scan(PostMessage.plain_argument) { |m| return true if m[1] == param }
-          false
+          body.scan(PostMessage.plain_argument).any? { |m| m[1] == param }
         end
 
-        private def wildcard_post?(code : String, stripped : String) : Bool
+        private def wildcard_post?(code : String, stripped : String, html : Bool) : Bool
           bytes = code.to_slice
-          live = stripped.bytesize == code.bytesize ? stripped.to_slice : bytes
+          live = live_bytes(code, stripped)
           posts = 0
           code.scan(PostMessage.post_call) do |m|
+            next if live[m.byte_begin(0)] == ' '.ord # an example in a string
             text = call_text(bytes, m.byte_end(0)) || next
-            next unless PostMessage.wildcard_target.matches?(text)
+            next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
+            next if consent?(bytes, m.byte_begin(0))
             return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
+        end
+
+        private def tells_nothing?(text : String, html : Bool) : Bool
+          return false unless m = PostMessage.literal_payload.match(text)
+          !(html && PostMessage.private_literal.matches?(m[0]))
+        end
+
+        # A consent request, on its way up to whichever frame holds the framework.
+        private def consent?(bytes : Bytes, pos : Int32) : Bool
+          from = {pos - CONSENT_WINDOW, 0}.max
+          PostMessage.consent_protocol.matches?(Utf8.text(bytes[from, {pos + CONSENT_WINDOW, bytes.size}.min - from]))
         end
 
         # Does the `.postMessage` at `pos` post to the window the script runs in?

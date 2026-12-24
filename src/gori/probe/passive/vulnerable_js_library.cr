@@ -27,16 +27,15 @@ module Gori
       # A version is digits and dots that end the token: `3.5.0-rc1` and `3.4.1+build` are
       # refused, since a suffix can mean a fix the number does not show.
       #
-      # Refused look-alikes: the text of a changelog or docs page (only script URLs are read
-      # from HTML), a sibling package (`jquery-ui`, `jquery.ui`, `jquery-migrate`,
-      # `jquery.validate`, `jquery.mobile-1.4.5`, `lodash.merge`, `angular-route`, Angular 2+'s
-      # `@angular/core`), a library name inside a longer one (`myjquery-1.2.3.js`,
-      # `jquery.1.2.3.plugin.js`), a number in the path that is not next to the name
-      # (`/static/1.2.3/jquery.min.js`), a `?v=` cache-buster, a `?ver=` anywhere but
-      # `/wp-includes/` (a plugin's defaults to WordPress's own version, and elsewhere it is an
-      # app's release), a banner naming a different product (`Datepicker for Bootstrap v1.9.0`)
-      # or a requirement (`jQuery v1.7.0 (or newer)`), builds without the vulnerable code
-      # (`lodash.core.js`), and the Bootstrap stylesheet.
+      # Refused look-alikes: the text of a changelog or docs page (only script URLs are read from HTML),
+      # a sibling package (`jquery.ui`, `jquery-migrate`, `jquery.validate`, `jquery.mobile-1.4.5`,
+      # `lodash.merge`, `angular-route`, Angular 2+'s `@angular/core`), a library name inside a longer
+      # one (`myjquery-1.2.3.js`, `jquery.1.2.3.plugin.js`), a number in the path that is not next to
+      # the name (`/static/1.2.3/jquery.min.js`), a `?v=` cache-buster, a `?ver=` anywhere but
+      # `/wp-includes/` (a plugin's defaults to WordPress's own version, and elsewhere it is an app's
+      # release), a banner naming a different product (`Datepicker for Bootstrap v1.9.0`) or a
+      # requirement (`jQuery v1.7.0 (or newer)`), builds without the vulnerable code (`lodash.core.js`),
+      # and the Bootstrap stylesheet.
       #
       # A JavaScript response is read only when the browser fetched it for the same site
       # (`Sec-Fetch-Site`, else a same-host `Referer`), so a CDN's own flow is not reported.
@@ -49,7 +48,7 @@ module Gori
       class VulnerableJsLibrary < Rule
         def info : RuleInfo
           RuleInfo.new("vulnerable_js_library", "Outdated JavaScript library",
-            "Flags a page that loads a jQuery, AngularJS, Bootstrap, lodash or DOMPurify version with a published advisory, read from its script URL or banner.",
+            "Flags a page that loads a jQuery, jQuery UI, AngularJS, Bootstrap, lodash, PDF.js or DOMPurify version with a published advisory, read from its script URL or banner.",
             Category::CLIENT)
         end
 
@@ -78,7 +77,7 @@ module Gori
 
         private def self.file(base : String, suffix : String? = nil) : Regex
           extra = suffix ? "(?:[.-]#{suffix})?" : ""
-          /\A#{base}(?:[-.]v?\d[\d.]*)?#{extra}(?:\.min)?(?:[.-][0-9a-f]{8,64})?\.js\z/
+          /\A#{base}(?:[-.]v?\d[\d.]*)?#{extra}(?:\.min)?(?:[.-][0-9a-f]{8,64})?\.m?js\z/
         end
 
         private def self.banner(lead : String, tail : String) : Regex
@@ -90,6 +89,10 @@ module Gori
             Library.new("jQuery", ["jquery"], file("jquery", "slim"),
               banner("jQuery(?: JavaScript Library)? v", JQUERY_END),
               [Advisory.new(ANY, {3, 5, 0}, "XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0")]),
+            # `/ui/1.12.1/jquery-ui.min.js` is where code.jquery.com keeps it.
+            Library.new("jQuery UI", ["jqueryui", "jquery-ui", "ui"], file("jquery-ui"),
+              banner("jQuery UI (?:- )?v?", "(?: - \\d{4}-|#{LINE_END})"),
+              [Advisory.new(ANY, {1, 13, 2}, "XSS in widget options and labels (CVE-2021-41184/CVE-2022-31160) fixed by 1.13.2")]),
             Library.new("AngularJS", ["angular.js", "angularjs", "angular"], file("angular"),
               banner("AngularJS v", LINE_END),
               [Advisory.new(ANY, {2, 0, 0}, "end of life since 2022 with known sandbox escapes and XSS")]),
@@ -100,6 +103,9 @@ module Gori
             Library.new("lodash", ["lodash.js", "lodash"], file("lodash"),
               banner("lodash v?", PAREN_END),
               [Advisory.new(ANY, {4, 17, 21}, "prototype pollution (CVE-2020-8203) and template command injection (CVE-2021-23337) fixed by 4.17.21")]),
+            Library.new("PDF.js", ["pdf.js", "pdfjs-dist"], file("pdf"),
+              banner("pdf\\.js v", LINE_END),
+              [Advisory.new(ANY, {4, 2, 67}, "script execution from a crafted PDF (CVE-2024-4367) fixed in 4.2.67")]),
             Library.new("DOMPurify", ["dompurify", "purify"], file("purify"),
               banner("DOMPurify ", PIPE_END),
               [Advisory.new(ANY, {2, 5, 4}, "mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 2.5.4"),
@@ -204,6 +210,8 @@ module Gori
             if m.nil? && query && path.includes?("/wp-includes/")
               m = VulnerableJsLibrary.query_version.match(query)
             end
+            # `/ui/1.0.3/` anywhere else is that site's own version.
+            return if m && m[0].starts_with?("/ui/") && !url.downcase.includes?("//code.jquery.com/")
             return unless m && (advisory = advisory_for(library, m[1]))
             return {library, m[1], advisory}
           end
@@ -214,7 +222,7 @@ module Gori
         # for the package name and version alone.
         private def package?(library : Library, name : String) : Bool
           package, at, _ = name.partition('@')
-          !at.empty? && library.aliases.includes?(package)
+          !at.empty? && package != "ui" && library.aliases.includes?(package)
         end
 
         # The lowercased path and query of an absolute, scheme-relative or relative URL.
