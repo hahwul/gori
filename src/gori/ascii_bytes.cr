@@ -41,7 +41,7 @@ module Gori
     # Yields the start positions `needle` could match at, from `offset` on, skipping every block
     # that holds none (see `contains_ci?`). `f0`/`f1` are OR-ed into the first two hay bytes
     # before the compare: a case fold, or 0 for an exact scan. The caller verifies each one.
-    private def self.each_start(hay : Bytes, needle : Bytes, offset : Int32, f0 : UInt8, f1 : UInt8, &) : Nil
+    def self.each_start(hay : Bytes, needle : Bytes, offset : Int32, f0 : UInt8, f1 : UInt8, &) : Nil
       ptr = hay.to_unsafe
       limit = hay.size - needle.size # the last start position
       i = offset
