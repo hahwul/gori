@@ -24,7 +24,7 @@ end
 
 describe Gori::Store do
   # #1680: a row feed says why a flow failed without a `show` per errored flow — filled by
-  # `with_errors`, never by `SELECT_ROW` (the list index does not carry `error`).
+  # `with_late_columns`, never by `SELECT_ROW` (the list index does not carry `error`).
   it "fills an errored flow's stored error on its row, and nil on any other" do
     with_store do |store|
       ok = seed_count_flow(store, "a.test", 200)
@@ -36,7 +36,7 @@ describe Gori::Store do
         flow_id: failed, status: 0, head: Bytes.empty, state: Gori::Store::FlowState::Error, error: "upstream connect failed: b.test:443"))
       rows = store.recent_flows(10)
       rows.find! { |r| r.id == failed }.error.should be_nil # the list read leaves it alone
-      filled = store.with_errors(rows)
+      filled = store.with_late_columns(rows)
       filled.map(&.id).should eq(rows.map(&.id))
       filled.find! { |r| r.id == failed }.error.should eq("upstream connect failed: b.test:443")
       filled.find! { |r| r.id == ok }.error.should be_nil
@@ -82,6 +82,24 @@ describe Gori::Store do
   end
 
   describe "#ranked" do
+    # The order is re-derived over the rows read back, so it has to be SQLite's own.
+    it "orders as the column does, NULL last and ties newest first" do
+      with_store do |store|
+        r = Random.new(2356)
+        60.times do
+          dur = r.rand(4) == 0 ? nil : r.rand(5).to_i64
+          seed_ranked_flow(store, "a.test", dur, r.rand(4), dur.try { |d| 4_i64 - d })
+        end
+        Gori::Store::Rank.values.each do |by|
+          expected = store.@db.query_all("SELECT id FROM flows ORDER BY #{by.column} DESC, id DESC", as: Int64)
+          {1, 25, 60, 200}.each do |limit|
+            store.ranked(nil, by, limit).map(&.id).should eq(expected.first(limit)), "#{by} #{limit}"
+          end
+        end
+        store.ranked(nil, Gori::Store::Rank::Ttfb, 1).first.ttfb_us.should eq(4_i64)
+      end
+    end
+
     it "returns the top flows by duration or total size, ties newest first, unanswered last by duration" do
       with_store do |store|
         fast = seed_ranked_flow(store, "a.test", 5_000_i64, 900, 4_000_i64)

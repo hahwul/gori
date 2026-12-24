@@ -2780,7 +2780,6 @@ module Gori
       resp_size = rs.read(Int64?)
       state = FlowState.new(rs.read(Int32))
       duration_us = rs.read(Int64?)
-      ttfb_us = rs.read(Int64?)
       content_type = rs.read(String?)
       short_circuited = rs.read(Int32) != 0
       advisory = rs.read(String?)
@@ -2799,7 +2798,7 @@ module Gori
         status, total_size(req_size, resp_size), state, resp_size, duration_us, content_type,
         short_circuited, advisory, request_content_type, connect_protocol,
         source, source_surface, source_ref, edited & 1 != 0, rewritten_by,
-        intercept_edited_response: edited & 2 != 0, client_tag: client_tag, ttfb_us: ttfb_us)
+        intercept_edited_response: edited & 2 != 0, client_tag: client_tag)
     end
 
     # A row's request + response size. Each column fits Int64 but a foreign or hand-edited row

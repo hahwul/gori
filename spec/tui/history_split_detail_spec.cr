@@ -142,4 +142,76 @@ describe "HistoryView split detail" do
       end
     end
   end
+
+  # The half without the focus never scrolls, and a minified body is one line: laying it out
+  # again each frame walked the whole body to draw thirty rows.
+  it "lays the other half out once, and again only when what it draws changes" do
+    with_split(true) do
+      with_store do |store|
+        id = split_flow(store)
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: ("한글 abc " * 4_000).to_slice, content_type: "text/plain"))
+        view = HistoryView.new
+        view.reload(store)
+        view.render_list(Screen.new(MemoryBackend.new(140, 30)), Rect.new(0, 0, 140, 30))
+        view.open_detail(store).should be_true
+        first = drawn(view, 140)
+        rows = view.@companion_rows.not_nil![1]
+        rows.size.should be <= 30
+        rows.count { |(vr, _)| vr.a > 0 }.should be > 10 # the body's one line, wrapped
+        again = drawn(view, 140)
+        view.@companion_rows.not_nil![1].should be(rows)
+        (0...30).each { |y| again.row(y).should eq(first.row(y)) }
+
+        drawn(view, 150) # a new width
+        view.@companion_rows.not_nil![1].should_not be(rows)
+        rows = view.@companion_rows.not_nil![1]
+        view.toggle_unicode_decoding # another rendering of the same text
+        drawn(view, 150)
+        view.@companion_rows.not_nil![1].should_not be(rows)
+
+        view.detail_pane_advance(1).should be_true # now REQUEST is the other half
+        b = drawn(view, 150)
+        b.contains?("X-Req-Marker: left-side").should be_true
+        view.@companion_rows.not_nil![0][0].should eq(:request)
+      end
+    end
+  end
+
+  # Frames logged while the split is off are not redrawn then, so they have to be there when
+  # it comes back.
+  it "shows the frames that arrived while the split was off" do
+    with_store do |store|
+      conn = store.insert_h2_connection("h.test", 443, "h2")
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+        method: "GET", target: "/", http_version: "HTTP/2", head: "GET / HTTP/2\r\n\r\n".to_slice, body: nil,
+        h2_conn_id: conn, h2_stream_id: 1_i64, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, head: "HTTP/2 200\r\n\r\n".to_slice))
+      frame = -> do
+        store.insert_h2_frame(conn, "out", 0x1_u8, 0x5_u8, 1_u32, "hdr".to_slice)
+        store.flush
+      end
+      shown = ->(view : HistoryView) { b = drawn(view, 140); (0...30).count { |y| b.row(y).includes?("Headers") } }
+      frame.call
+      view = HistoryView.new
+      view.reload(store)
+      with_split(true) do
+        view.render_list(Screen.new(MemoryBackend.new(140, 30)), Rect.new(0, 0, 140, 30))
+        view.open_detail(store).should be_true
+        view.set_detail_pane_public(:frames)
+        drawn(view, 140)
+        view.set_detail_pane_public(:request)
+        shown.call(view).should eq(1) # FRAMES is the other half
+      end
+      with_split(false) do
+        frame.call
+        view.refresh_detail(store).should be_true
+        shown.call(view).should eq(0)
+      end
+      with_split(true) { shown.call(view).should eq(2) }
+    end
+  end
 end
