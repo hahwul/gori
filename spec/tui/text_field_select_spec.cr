@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/text_field"
 require "../support/memory_backend"
 require "../support/overlay_harness"
 

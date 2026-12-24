@@ -44,6 +44,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       max_files = 176
       max_bytes = 3584 * 1024
       ui_weight = 2
+      controller_target = 32
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
@@ -55,16 +56,20 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     }
     # Spread a short tail across the remaining batches. A single leftover
     # file can cost another build of the entire application.
+    function batches(n, cap) { return int((n + cap - 1) / cap) }
     function take(remaining, cap, workers,   groups) {
-      groups = int((remaining + cap - 1) / cap)
+      groups = batches(remaining, cap)
       if (groups < workers) groups = workers
       return int((remaining + groups - 1) / groups)
+    }
+    function controller(path) {
+      return path ~ /^([.]\/)*spec\/tui\/controllers\// && !(path in light)
     }
     function add(path, weight) {
       files[++used] = path
       weight_bytes[path] = weight * sizes[path]
       group_bytes[b] += weight_bytes[path]
-      if (path ~ /^([.]\/)*spec\/tui\/controllers\// && !(path in light)) controllers[b] = 1
+      if (controller(path)) controllers[b] = 1
       count[b]++
     }
     # Keep related files in path order within each group. Charge TUI specs
@@ -81,14 +86,14 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       }
     }
     # A handful of regular specs over the file limit can force another
-    # application build. Move only that overflow into the light TUI batch,
-    # and only if the remaining full batches still fit their byte limit.
-    function fill_light(   need, room, i, path, move, packed, n, sum) {
+    # application build. Move at most one batch of isolated overflow if
+    # the remaining full batches still fit their byte limit.
+    function fill_light(groups, cap,   need, room, i, path, move, packed, n, sum) {
       need = other_count % max_files
-      if (!need || need + light_count > max_files / ui_weight ||
-          int(other_count / max_files) + ui_batches < total) return
+      if (!need || need > cap ||
+          int(other_count / max_files) + groups + batches(light_count + need, cap) < total) return
 
-      room = max_bytes / ui_weight - light_bytes
+      room = max_bytes / ui_weight
       for (i = other_count; i > 0 && need; i--) {
         path = regular[i]
         if (!(path in light) || sizes[path] > room) continue
@@ -110,20 +115,58 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       other_count = n
       for (path in move) isolated[path] = 1
     }
+    # Controller tests share a large import graph. When a UI group would
+    # split at the 44-file cap, reserve a small build for them instead.
+    # Fill the remaining slots with the smallest integration specs by
+    # source size. Keep the original order in both lists.
+    function reserve_controllers(target,   chosen, i, n, sum, path, best, kept) {
+      for (i = 0; i < heavy_count; i++) {
+        path = heavy[i]
+        if (!controller(path)) continue
+        chosen[path] = 1
+        sum += sizes[path]
+        n++
+      }
+      if (!n || n > target) return 0
+      while (n < target) {
+        best = ""
+        for (i = 0; i < heavy_count; i++) {
+          path = heavy[i]
+          if (!(path in chosen) && (best == "" || sizes[path] < sizes[best])) best = path
+        }
+        chosen[best] = 1
+        sum += sizes[best]
+        n++
+      }
+      if (sum * ui_weight > max_bytes) return 0
+      n = kept = 0
+      for (i = 0; i < heavy_count; i++) {
+        path = heavy[i]
+        if (path in chosen) reserved[++n] = path
+        else heavy[kept++] = path
+      }
+      heavy_count = kept
+      return n
+    }
     # Equal counts (within one file) starting at a different path each time.
     function ui_slot(i, start, groups) {
       return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
     }
-    # Keep the light TUI specs together only if this saves a full application
-    # compile without adding any batches. Try shifting the cuts around the
+    # Separate isolated specs when that saves a full application build.
+    # They may need several small builds. Try shifting the cuts around the
     # sorted paths to minimize the largest source footprint. Retain the
     # original require order inside each batch, including the one that wraps.
-    function split_ui(   cap, groups, start, best, low, high, i, j, slot, bytes) {
+    function split_ui(   cap, groups, start, best, low, high, i, j, slot, bytes, small, n, dedicated, builds) {
       cap = max_files / ui_weight
-      groups = int((heavy_count + cap - 1) / cap)
-      if (!light_count || !groups || light_count > cap || light_bytes * ui_weight > max_bytes ||
-          groups + 1 != ui_batches ||
-          int((other_count + max_files - 1) / max_files) + ui_batches < total) return 0
+      groups = batches(heavy_count, cap)
+      if (!groups || groups >= ui_batches) return 0
+
+      if (groups > 1) {
+        dedicated = reserve_controllers(controller_target)
+        groups = batches(heavy_count, cap)
+      }
+      builds = groups + (dedicated > 0)
+      if (batches(other_count, max_files) + builds + batches(light_count, cap) < total) return 0
 
       low = max_bytes + 1
       for (start = 0; start * groups < heavy_count; start++) {
@@ -138,8 +181,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       }
       if (low > max_bytes) return 0
 
-      fill_light()
-      pack(regular, other_count, 1, total - ui_batches)
+      # The worker checks above and in fill_light account for each group.
+      # Use the same batch boundaries in a local run and on every runner.
+      fill_light(builds, cap)
+      pack(regular, other_count, 1, 1)
 
       for (i = 0; i < heavy_count; i++)
         slot[i] = ui_slot(i, best, groups)
@@ -148,9 +193,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         for (i = 0; i < heavy_count; i++)
           if (slot[i] == j) add(heavy[i], ui_weight)
       }
-      b++
+      pack(reserved, dedicated, ui_weight, 1)
       for (i = 1; i <= NR; i++)
-        if (all[i] in isolated) add(all[i], ui_weight)
+        if (all[i] in isolated) small[++n] = all[i]
+      pack(small, n, ui_weight, 1)
       return 1
     }
     # Controller integration specs import much of the UI. Split those
@@ -171,9 +217,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             if (!(path in light)) full = 1
             cost[last] += seconds[path] + weight_bytes[path] / 65536
           }
-          # Cold full builds took about 180 s for 2 MiB of weighted
-          # source. Charge the shared application once per compilation.
-          if (full) cost[last] += 150
+          # Charge the application once per build. Allow extra time
+          # for the reserved batch with more frequent GC.
+          if (full) cost[last] += (controllers[g] && count[g] == controller_target ? 125 : 100)
         }
       }
     }
@@ -188,7 +234,6 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         if ($0 in light) {
           isolated[$0] = 1
           light_count++
-          light_bytes += size
         } else heavy[heavy_count++] = $0
       } else regular[++other_count] = $0
     }
@@ -200,7 +245,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         pack(all, NR, ui_weight, total)
       } else {
         # Reserve enough groups to populate every requested shard.
-        ui_batches = int((ui_count * ui_weight + max_files - 1) / max_files)
+        ui_batches = batches(ui_count, max_files / ui_weight)
         if (!split_ui()) {
           pack(regular, other_count, 1, total - ui_batches)
           pack(tui, ui_count, ui_weight, total - b - 1)

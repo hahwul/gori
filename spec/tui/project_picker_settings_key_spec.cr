@@ -1,4 +1,7 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/brand"
+require "../../src/gori/tui/mouse_drag"
+require "../../src/gori/tui/project_picker"
 require "../support/memory_backend"
 
 private alias Picker = Gori::Tui::ProjectPicker

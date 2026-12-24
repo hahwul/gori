@@ -99,6 +99,10 @@ limits still builds once.
 
 Batches with integration specs under `spec/tui/controllers/` use the smaller
 cap before shard assignment so CI can build the two halves in parallel.
+When separating isolated tests leaves multiple integration batches and up
+to 32 controllers, the planner can reserve one 32-file build for them.
+It fills spare slots with the smallest remaining UI integration specs by
+source size and checks the byte limit before reserving the build.
 Controller specs marked as isolated in
 `scripts/spec_weights.tsv` do not trigger the extra split. A single file over
 its byte limit builds alone. Imports and generated code also affect peak
@@ -120,29 +124,31 @@ Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
 The prepared compiler uses four GC markers. Its divisor is `8` below 32 files,
-`16` for 32–128 files and `22` above 128 files. An existing setting takes precedence.
+`26` at 32 files (the controller batch size), `16` for 33–128 files and `22`
+above 128 files. Existing environment settings take precedence.
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses four independent shards. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch.
 
-When the TUI specs that avoid the application entry point fit in a batch
-of their own, the planner groups them together if doing so avoids a full
-application compile without adding a batch. It shifts the boundaries between
-neighbouring paths to reduce the largest TUI batch and keeps the paths in each
-batch sorted. It falls back to the usual packing if either limit would be exceeded.
+When separating isolated TUI specs saves a full application compile, the
+planner gives them their own batches. They can span several builds under the
+same file and byte limits. The planner shifts the boundaries between
+neighbouring integration specs to reduce the largest TUI batch, keeping
+the paths in each batch sorted.
 
 If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
-into the light batch. It checks the combined batch against the stricter TUI
+into the isolated batches. It checks the combined batches against the stricter TUI
 limits, the remaining regular batches against their byte limit, and keeps
 enough batches for all requested runners.
 
-The planner assigns whole batches to runners. It estimates 150 seconds to
-compile the shared application in each batch unless all its specs are marked
-as isolated. It adds one second per 64 KiB of weighted source and the recorded
-example times. TUI and mixed batches count bytes twice. These estimates only
-affect runner assignment. The on-disk file list determines which specs run.
+The planner assigns whole batches to runners. It estimates 100 seconds to
+compile the shared application and 125 seconds for a 32-file controller
+batch. Isolated batches skip this charge. It adds one second per 64 KiB of
+weighted source and the recorded example times. TUI and mixed batches count
+bytes twice. These estimates only affect runner assignment. The on-disk file
+list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -210,18 +216,19 @@ shard manifests and file contents under `src`, `spec`, `lib`, `scripts`, `eval`
 Repeat the same command and batch size to reuse executables. On a cache miss
 the runner can ask `crystal tool dependencies` which files each batch imports.
 
-- In a multi-batch run of `just test`, `test-changed` or `test-shard`, editing
-  an existing `*_spec.cr` can leave other batches reusable if their file lists
-  stay the same. This includes batches that import programs under `scripts/`
-  or `eval/`. Edits to those programs or application sources still invalidate
-  all of these batches.
+- `just test-light` and multi-batch runs of `just test`, `test-changed` and
+  `test-shard` can reuse a binary after edits to unrelated `*_spec.cr` files.
+  When Crystal lists `spec/support/unit.cr` and omits `src/gori.cr`, edits
+  to unrelated `src/**/*.cr` files can also reuse the binary. This decision
+  uses the compiler's import list independently of the scheduling hints.
 - The isolated unit, store and settings groups in `test-batched` and
   `test-isolated` can reuse executables after edits to unrelated `src/**/*.cr`
   and `*_spec.cr` files.
 
 Both paths check the full tree when the query fails or a macro may read
 other sources. Adding or removing a file can change wildcard imports and
-invalidates all batches. So do changes to shared helpers, shards and embedded assets.
+invalidates all batches. So do changes to shared helpers, shards, embedded assets
+and programs under `scripts/` or `eval/`.
 
 CI bypasses this cache. To compare against a regular compile, run
 `GORI_SPEC_CACHE=0 just test-isolated tui 10`. After replacing system libraries or

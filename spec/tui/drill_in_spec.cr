@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/drill_in"
 require "../support/memory_backend"
 
 include Gori::Tui

@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/verb_registry"
+require "../../src/gori/tui/navigation_hints"
 require "../support/memory_backend"
 
 # `t` / `⇧T` on the sub-tab strip mark chips (#683). As with the find key beside them, there

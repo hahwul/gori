@@ -1,4 +1,8 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/tty_out"
+require "../../src/gori/tui/companion"
+require "../../src/gori/tui/chrome"
+require "../../src/gori/tui/layout"
 require "../support/memory_backend"
 
 include Gori::Tui

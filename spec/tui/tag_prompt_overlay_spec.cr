@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/tag_prompt_overlay"
 require "../support/memory_backend"
 
 describe Gori::Tui::TagPromptOverlay do

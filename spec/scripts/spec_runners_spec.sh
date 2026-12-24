@@ -187,6 +187,31 @@ isolated_pair
 [[ $(wc -l < builds) == 3 && $(wc -l < executions) == 4 ]]
 unset CRYSTAL_WORKERS
 
+# test-light and the batch runner can both reuse a closed set of unit
+# imports. Loading the application makes every source relevant again.
+(
+  export XDG_CACHE_HOME="$tmp/unit-cache" CRYSTAL_WORKERS=1
+  mkdir -p spec/support
+  touch spec/support/unit.cr src/gori.cr
+  printf '%s\n' spec/support/unit.cr src/shared.cr > extra-deps
+  : > builds
+  : > executions
+  scripts/spec_batches.sh files spec/order/b_spec.cr
+  echo change >> src/extra.cr
+  python3 scripts/spec_cache.py --batch spec/order/b_spec.cr
+  [[ $(wc -l < builds) == 1 && $(wc -l < executions) == 2 ]]
+  echo change >> src/shared.cr
+  scripts/spec_batches.sh files spec/order/b_spec.cr
+  [[ $(wc -l < builds) == 2 ]]
+  echo src/gori.cr >> extra-deps
+  echo change >> spec/order/b_spec.cr
+  scripts/spec_batches.sh files spec/order/b_spec.cr
+  echo change >> src/extra.cr
+  scripts/spec_batches.sh files spec/order/b_spec.cr
+  [[ $(wc -l < builds) == 4 && $(wc -l < executions) == 5 ]]
+  : > extra-deps
+)
+
 cat > bin/runner <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -499,7 +524,7 @@ grep -q 'Spec compiler changed' lookup-error
 [[ ! -s steps ]]
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
-for count in 31 32 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
+for count in 31 32 33 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
 printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
 scripts/run_specs.sh ci "${many[@]:0:20}"
@@ -513,7 +538,9 @@ run
 run
 driver 31 8
 run
-driver 32 16
+driver 32 26
+run
+driver 33 16
 run
 driver 128 16
 run
@@ -633,6 +660,62 @@ diff -u <(printf '4\t%s\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr') <(tail
 : > spec/regular/160_spec.cr
 for i in 001 151; do dd if=/dev/zero of="spec/regular/${i}_spec.cr" bs=1048576 count=0 seek=3 2>/dev/null; done
 diff -u separate <(scripts/spec_shard.sh --batches spec)
+
+# Crossing the light batch limit must not force the isolated specs back
+# into application builds. The two spare regular files also fit here.
+(
+  mkdir -p overflow/{scripts,spec/tui}
+  cp scripts/spec_shard.sh overflow/scripts/
+  cd overflow
+  touch spec/{000..177}_spec.cr spec/tui/{app,light}-{00..87}_spec.cr
+  printf '%s\t1\t0\n' spec/{176,177}_spec.cr spec/tui/light-* > scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk -F '\t' '
+    { if ($2 < previous[$1]) exit 1; previous[$1] = $2; n[$1]++ }
+    $1 == 0 && $2 !~ /^spec\/[01][0-9][0-9]_/ { exit 1 }
+    $1 == 1 && $2 !~ /\/app-/ { exit 1 }
+    END { if (n[0] != 176 || n[1] != 88 || n[2] != 45 || n[3] != 45) exit 1 }
+  ' plan
+  for i in 0 1 2 3; do
+    scripts/spec_shard.sh --plan "$i" 4 | groups
+  done > assigned
+  diff -u <(groups < plan | sort) <(sort assigned)
+
+  # A second full batch of isolated files still observes the byte cap.
+  touch spec/tui/light-88_spec.cr
+  printf 'spec/tui/light-88_spec.cr\t1\t0\n' >> scripts/spec_weights.tsv
+  for i in 00 01; do
+    dd if=/dev/zero of="spec/tui/light-${i}_spec.cr" bs=1048576 count=0 seek=1 2>/dev/null
+  done
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk -F '\t' '
+    /\/light-/ { if ($1 < 2 || ++sizes[$1] > 88) exit 1 }
+    /\/light-0[01]_/ { if (++big[$1] > 1) exit 1 }
+    /\/app-/ { if ($1 != 1) exit 1 }
+  ' plan
+)
+
+# Reserve one compact build for integration controllers. Only the
+# smallest other integration files should accompany them.
+(
+  mkdir -p compact/{scripts,spec/tui/controllers}
+  cp scripts/spec_shard.sh compact/scripts/
+  cd compact
+  touch spec/tui/controllers/{00..19}_spec.cr spec/tui/{a..l}_spec.cr
+  touch spec/tui/light-{00..87}_spec.cr
+  for i in {000..095}; do echo larger > "spec/tui/${i}_spec.cr"; done
+  printf '%s\t1\t0\n' spec/tui/light-* > scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  diff -u <(printf '%s\n' spec/tui/controllers/* spec/tui/{a..l}_spec.cr | sort) \
+    <(awk -F '\t' '$1 == 2 { print $2 }' plan)
+  for i in 0 1 2 3; do
+    scripts/spec_shard.sh --plan "$i" 4 | groups
+  done > assigned
+  diff -u <(groups < plan | sort) <(sort assigned)
+)
 
 # Integration controllers split at 44 files. Isolated controllers can
 # still share a single, larger batch without importing the application.

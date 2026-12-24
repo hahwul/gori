@@ -42,10 +42,12 @@ compile_specs() (
     exit 1
   fi
   if [[ -n $driver ]]; then
-    # Even a half-size controller batch retains much of the application.
+    # The planner reserves 32 files for controller-heavy builds.
     if (( count > 128 )); then
       divisor=22
-    elif (( count >= 32 )); then
+    elif (( count == 32 )); then
+      divisor=26
+    elif (( count > 32 )); then
       divisor=16
     fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}

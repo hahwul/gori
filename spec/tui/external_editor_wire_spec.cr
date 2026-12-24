@@ -107,10 +107,10 @@ describe "external editor (^E) wire-form round trip" do
 
       view.editor_text.should eq(wire)
       view.replace_editor(view.editor_text)
-      # An unchanged round trip must leave the forwarded bytes identical to the held ones —
-      # the head's CRLFs AND the body's, whose bare-LF projection used to come back 4 bytes
-      # shorter with Content-Length silently resynced to match.
-      String.new(view.pending_edit.not_nil![1]).should eq(wire)
+      # An unchanged editor round trip preserves the text byte for byte
+      # and leaves no pending edit (#2387).
+      view.editor_text.should eq(wire)
+      view.pending_edit.should be_nil
     end
   end
 end

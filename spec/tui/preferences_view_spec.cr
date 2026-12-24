@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/preferences_view"
 require "../support/memory_backend"
 require "file_utils"
 
