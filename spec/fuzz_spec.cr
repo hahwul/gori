@@ -275,6 +275,15 @@ describe F::Template do
     F::Template.marker_regions("a=§1§").should eq([{2, 4, 4}])
   end
 
+  it "marker_regions reads escapes, a second ¦ and an unclosed § the way parse does" do
+    F::Template.marker_regions("é§a¦¦b¦c¦d§§e§ z").should eq([{1, 6, 13}])
+    F::Template.marker_regions("¦§¦§§§").should eq([{1, 2, 5}])
+    F::Template.marker_regions("§a§ §b").should eq([{0, 2, 2}])
+    F::Template.marker_regions("no marker ¦ here").should be_empty
+    # A byte that is not UTF-8 counts as one char, as it does in the editor's offsets.
+    F::Template.marker_regions(String.new(Bytes[0xff, 0xc2, 0xa7, 0x61, 0xc2, 0xa7])).should eq([{1, 3, 3}])
+  end
+
   it "structural_marker_at flags the delimiters/separator of a closed marker" do
     text = "a=§1¦rot13§&b=§2§" # marker1 [2,11): §@2 ¦@4 §@10 ; marker2 [14,17): §@14 2@15 §@16
     span1 = {2, 11}

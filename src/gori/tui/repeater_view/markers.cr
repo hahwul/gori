@@ -153,7 +153,17 @@ class Gori::Tui::RepeaterView
   # only state the REQUEST border needs a chip for (a marker-free request renders exactly
   # as before).
   def literal_markers? : Bool
-    !@field_list_mode && !markers_live? && Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
+    !@field_list_mode && !markers_live? && marker_bytes?
+  end
+
+  # Whether the buffer holds a `§` at all, live or not. Every frame and every edit asks, so it
+  # is kept per editor revision and read line by line: `@editor.text` joins the whole request.
+  private def marker_bytes? : Bool
+    if @editor.edits != @marker_bytes_rev
+      @marker_bytes_rev = @editor.edits
+      @marker_bytes = @editor.each_line.any? { |line| Fuzz::Template.marker_bytes_in?(line.to_slice) }
+    end
+    @marker_bytes
   end
 
   # `before` is the text the declaring edit started from: an undo back to it un-declares
@@ -234,7 +244,7 @@ class Gori::Tui::RepeaterView
     return unless capture_head
     return if Fuzz::Template.marker_bytes_in?(capture_head)
     return if (b = capture_body) && Fuzz::Template.marker_bytes_in?(b)
-    return unless Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
+    return unless marker_bytes?
     declare_markers
     @undeclared_text = nil # no edit declared them, so there is none to undo back to
   end
@@ -282,13 +292,13 @@ class Gori::Tui::RepeaterView
   # span of that marker (fed to the strip-confirm) — else nil. Only in the plain-HTTP
   # request envelope, where §…§ markers render + conceal.
   def marker_break_on_backspace : {Int32, Int32}?
-    return nil unless req_marker_editable?
+    return nil if !req_marker_editable? || marker_spans.empty?
     Fuzz::Template.structural_marker_at(@editor.text, @editor.cursor_offset - 1, marker_spans)
   end
 
   # Same, for a forward-delete (the char UNDER the caret).
   def marker_break_on_delete : {Int32, Int32}?
-    return nil unless req_marker_editable?
+    return nil if !req_marker_editable? || marker_spans.empty?
     Fuzz::Template.structural_marker_at(@editor.text, @editor.cursor_offset, marker_spans)
   end
 
@@ -327,10 +337,11 @@ class Gori::Tui::RepeaterView
   end
 
   private def marker_spans : Array({Int32, Int32})
-    return NO_SPANS unless markers_live?
+    regions = marker_regions
+    return NO_SPANS if regions.empty?
     if @editor.edits != @marker_spans_rev
       @marker_spans_rev = @editor.edits
-      @marker_spans_cache = Fuzz::Template.marked_spans(@editor.text)
+      @marker_spans_cache = regions.map { |(open, _, close)| {open, close + 1} }
     end
     @marker_spans_cache
   end
@@ -339,12 +350,12 @@ class Gori::Tui::RepeaterView
   # no chain). Cached on {editor revision, cursor} so a stationary cursor doesn't re-join +
   # re-scan the whole buffer every render frame the CHAIN pane is visible.
   private def chain_under_cursor : String?
-    return nil unless markers_live? # a captured `¦` isn't a chain — no tooltip over evidence
+    return nil if marker_regions.empty? # nor over evidence: a captured `¦` isn't a chain
     cur = @editor.cursor_offset
     if @editor.edits != @chain_rev || cur != @chain_cursor
       @chain_rev = @editor.edits
       @chain_cursor = cur
-      @chain_cache = Fuzz::Template.chain_at(@editor.text, cur)
+      @chain_cache = Fuzz::Template.chain_at(@editor.text, cur, marker_spans)
     end
     @chain_cache
   end
@@ -373,8 +384,8 @@ class Gori::Tui::RepeaterView
   end
 
   # {open, sep, close} marker regions cached on the editor revision — update_request_marker_tint
-  # (and request_bytes / chain_split_visible?) read it every render; the cache skips
-  # marker_regions' 2× whole-buffer `text.chars` on an unchanged request buffer.
+  # (and request_bytes / chain_split_visible?) read it every render, and `marker_spans` is
+  # derived from it.
   #
   # Empty while the markers are INERT (see `markers_live?`), which is the one place that
   # decision has to live: every consumer — the send (`request_bytes`), the Content-Length
@@ -382,17 +393,10 @@ class Gori::Tui::RepeaterView
   # reads it, and they must not be able to disagree about whether a `§` in this buffer is
   # syntax or data.
   private def marker_regions : Array({Int32, Int32, Int32})
-    return NO_REGIONS unless markers_live?
+    return NO_REGIONS unless markers_live? && marker_bytes?
     if @editor.edits != @marker_regions_rev
       @marker_regions_rev = @editor.edits
-      # Pass the already-cached spans. The one-argument form defaults `spans` to
-      # `marked_spans(text)`, so it re-walked the WHOLE request buffer a second time per
-      # render (its own `text.chars` plus `marked_spans`' own) — on the busiest editor in
-      # the app, with `@marker_spans_cache` sitting right there holding the answer.
-      # `FuzzerView#marker_regions` has passed them since the cache was introduced; this
-      # copy drifted. Both call sites gate on the same `@editor.edits` revision, so the
-      # spans handed over are always the ones for this text.
-      @marker_regions_cache = Fuzz::Template.marker_regions(@editor.text, marker_spans)
+      @marker_regions_cache = Fuzz::Template.marker_regions(@editor.text)
     end
     @marker_regions_cache
   end

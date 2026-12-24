@@ -1091,7 +1091,7 @@ module Gori::Tui
     private def marker_spans : Array({Int32, Int32})
       if @editor.edits != @marker_text_rev
         @marker_text_rev = @editor.edits
-        @marker_spans = Fuzz::Template.marked_spans(@editor.text)
+        @marker_spans = marker_regions.map { |(open, _, close)| {open, close + 1} }
       end
       @marker_spans
     end
@@ -1125,18 +1125,17 @@ module Gori::Tui
       if @editor.edits != @chain_rev || cur != @chain_cursor
         @chain_rev = @editor.edits
         @chain_cursor = cur
-        @chain_cache = Fuzz::Template.chain_at(@editor.text, cur)
+        @chain_cache = marker_spans.empty? ? nil : Fuzz::Template.chain_at(@editor.text, cur, marker_spans)
       end
       @chain_cache
     end
 
-    # {open, sep, close} regions cached on the editor revision — the template tint runs it
-    # every render; without the cache marker_regions did 2× whole-buffer `text.chars` per
-    # frame (its own + marked_spans'). Reuses the already-cached `marker_spans`.
+    # {open, sep, close} regions cached on the editor revision — the template tint reads them
+    # every render, and `marker_spans` is derived from them.
     private def marker_regions : Array({Int32, Int32, Int32})
       if @editor.edits != @marker_regions_rev
         @marker_regions_rev = @editor.edits
-        @marker_regions_cache = Fuzz::Template.marker_regions(@editor.text, marker_spans)
+        @marker_regions_cache = Fuzz::Template.marker_regions(@editor.text)
       end
       @marker_regions_cache
     end
@@ -3051,7 +3050,7 @@ module Gori::Tui
     def template_insert(ch : Char) : Nil
       # Marker-in-marker guard: a §/¦ typed inside (or flush against) a closed marker is
       # auto-escaped to a §§/¦¦ literal so the structure survives (Template.insert_breaks_marker?).
-      if Fuzz::Template.insert_breaks_marker?(@editor.text, @editor.cursor_offset, ch, marker_spans)
+      if Fuzz::Template.delimiter?(ch) && Fuzz::Template.insert_breaks_marker?(@editor.text, @editor.cursor_offset, ch, marker_spans)
         @editor.insert_pair(ch)
       else
         @editor.insert(ch)
@@ -3064,11 +3063,13 @@ module Gori::Tui
     # When a backspace here would delete a §/¦ that structures a closed marker, the {a, b}
     # span of that marker (fed to the strip-confirm) — else nil.
     def marker_break_on_backspace : {Int32, Int32}?
+      return nil if marker_spans.empty?
       Fuzz::Template.structural_marker_at(@editor.text, @editor.cursor_offset - 1, marker_spans)
     end
 
     # Same, for a forward-delete (the char UNDER the caret).
     def marker_break_on_delete : {Int32, Int32}?
+      return nil if marker_spans.empty?
       Fuzz::Template.structural_marker_at(@editor.text, @editor.cursor_offset, marker_spans)
     end
 

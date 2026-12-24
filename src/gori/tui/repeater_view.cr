@@ -424,6 +424,8 @@ module Gori::Tui
       # grammar's question (see `adopt_evidence_env_seed`).
       @evidence_env_seed = ""
       @evidence_env_rev = Env.highlight_rev
+      @marker_bytes_rev = -1
+      @marker_bytes = false
       @marker_regions_rev = -1
       @marker_regions_cache = [] of {Int32, Int32, Int32}
       # §…§ spans + the chain under the cursor, cached on the editor revision (marked_spans)
