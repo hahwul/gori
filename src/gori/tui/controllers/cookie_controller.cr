@@ -3,7 +3,8 @@ require "./workbench_controller"
 require "../subtab_clone"
 require "../cookie_view"
 require "../../cookie"
-require "../../fuzz/payload"
+require "../../secret_crack"
+require "../../wordlist_catalog"
 
 module Gori::Tui
   # One Cookie workbench session (a sub-tab). On top of the shared DECODE side and FORGE
@@ -18,12 +19,13 @@ module Gori::Tui
     # False until the operator cycles the algorithm by hand. While false, a Django cookie's
     # algorithm is inferred from its signature length (sha1 = 20 bytes, sha256 = 32) — the
     # same "auto until you pin it" contract `format` has — so a real SHA-1 `sessionid` does
-    # not read as ✗ bad key under the SHA-256 default. Cycling the algo pins the choice.
+    # not read as NO MATCH under the SHA-256 default. Cycling the algo pins the choice.
     property? algorithm_pinned : Bool = false
     # Cached results (recomputed on edit, never on the render hot path).
-    property detected : String? = nil      # the auto-detected format, for the FORGE promotion
-    property verify_state : Symbol = :none # :none | :ok | :bad
-    property crack_note : String? = nil    # "cracked: …" set by a successful crack, cleared on edit
+    property detected : String? = nil # the auto-detected format, for the FORGE promotion
+    # What SECRET says about INPUT's signature, and why. An edit of either asks again.
+    property key_state : KeyState = KeyState::None
+    property key_note : String? = nil
 
     @token : String = ""
     @django_algorithm : String? = nil
@@ -54,8 +56,8 @@ module Gori::Tui
   # `WorkbenchController`'s, shared with the JWT tab (^N new · ^W close · ^T lens); `^A`
   # cycles the format.
   class CookieController < WorkbenchController(CookieSession)
-    # A wordlist crack of INPUT's secret, on a fiber of its own. The answer lands on
-    # `drain_events`, against the session that asked.
+    # A search for INPUT's secret, on a fiber of its own. The answer lands on `drain_events`,
+    # against the session that asked. It is the engine's candidate source too, to count them.
     private class Crack
       # What the answer depends on: the cookie, the candidates, the format, and the salt and the
       # algorithm where that format signs with them.
@@ -64,9 +66,18 @@ module Gori::Tui
       getter session : CookieSession
       getter inputs : Inputs
       getter answer = Channel(CrackDone).new(1)
+      getter tried : Int64 = 0_i64
       property? stopped : Bool = false
+      property drawn_at : Time::Instant = Time.instant
 
-      def initialize(@session : CookieSession, @inputs : Inputs)
+      def initialize(@session : CookieSession, @inputs : Inputs, @candidates : SecretCrack::Candidates)
+      end
+
+      def each(& : String ->) : Nil
+        @candidates.each do |candidate|
+          @tried += 1
+          yield candidate
+        end
       end
     end
 
@@ -152,19 +163,35 @@ module Gori::Tui
           input: s.input, input_mode: s.input_mode, input_read: s.input_read,
           decoded: shown_decoded(s), format: display_format(s), resolved_format: effective_format(s),
           algorithm: effective_algorithm(s), salt: s.salt, salt_cx: s.salt_cx, salt_pre: s.salt_pre,
-          salt_preset: salt_preset_label(s),
-          verify_state: s.verify_state, crack_note: s.crack_note,
-          secret: s.secret, secret_cx: s.secret_cx, secret_pre: s.secret_pre,
+          salt_preset: salt_preset_label(s), key: key_card(s, focused),
           pane: s.pane, focused: focused)
       else
         s.view.render_forge(screen, body,
           payload: s.payload, format: display_format(s), resolved_format: effective_format(s),
           algorithm: effective_algorithm(s), salt: s.salt, salt_cx: s.salt_cx, salt_pre: s.salt_pre,
-          salt_preset: salt_preset_label(s),
-          secret: s.secret, secret_cx: s.secret_cx, secret_pre: s.secret_pre,
+          salt_preset: salt_preset_label(s), key: key_card(s, focused),
           output: s.output, output_ok: s.output_ok?,
           pane: s.pane, focused: focused)
       end
+    end
+
+    # FORGE signs with SECRET and checks nothing, so there it says only that a crack is running.
+    private def key_card(s : CookieSession, focused : Bool) : KeyCard
+      run = cracking(s)
+      state = run ? KeyState::Searching : (s.mode == :decode ? s.key_state : KeyState::None)
+      KeyCard.new(s.secret, s.secret_cx, s.secret_pre, state, s.mode == :decode ? s.key_note : nil,
+        secret_hint(s), run.try(&.tried) || 0_i64, stop: run && focused ? stop_hint(s) : nil)
+    end
+
+    private def secret_hint(s : CookieSession) : String
+      return "type the secret to sign with" unless s.mode == :decode
+      s.token.empty? ? "a secret to check the cookie with" : "type the secret, or Enter to try a wordlist"
+    end
+
+    # The key that stops a crack from the focused pane, nil where the pane types it.
+    private def stop_hint(s : CookieSession) : String?
+      return "Esc stops" if s.pane == :secret
+      keys("{cookie.crack} stops") unless body_takes_text?
     end
 
     # --- key handling ---
@@ -182,7 +209,7 @@ module Gori::Tui
       when :input   then edit_input(ev, c)
       when :payload then edit_lens_editor(ev, c, cur.payload); true
       when :opts    then edit_salt(ev, c); true
-      when :secret  then edit_secret(ev, c); true
+      when :secret  then ev.key.enter? && picks_wordlist? ? find_secret : edit_secret(ev, c); true
       when :decoded then handle_readonly(ev, :decoded)
       when :output  then handle_readonly(ev, :output)
       else               true
@@ -206,11 +233,40 @@ module Gori::Tui
       end
     end
 
-    # Editing the SECRET clears a stale crack note (the field no longer holds what cracked) and
-    # re-runs the live verify + re-forge under the new key.
     private def on_secret_edit(s : CookieSession) : Nil
-      s.crack_note = nil
       recompute_signature(s)
+    end
+
+    # ↵ asks for a wordlist in DECODE's SECRET alone: FORGE signs with the field.
+    private def picks_wordlist? : Bool
+      cur.mode == :decode && cur.pane == :secret
+    end
+
+    # There SECRET takes a paste whole: key by key, a copied secret's trailing line break would
+    # be ↵.
+    def accepts_bulk_paste? : Bool
+      picks_wordlist? || super
+    end
+
+    def paste_text(text : String) : Bool
+      return super unless picks_wordlist?
+      s = cur
+      text = text.rstrip("\r\n")
+      s.secret = s.secret[0, s.secret_cx] + text + s.secret[s.secret_cx..]
+      s.secret_cx += text.size
+      s.secret_pre = ""
+      on_secret_edit(s)
+      true
+    end
+
+    # Esc stops a running crack before it leaves the card.
+    private def handle_escape : Nil
+      return super unless cur.pane == :secret && cracking(cur)
+      stop_crack
+    end
+
+    private def escape_target : String
+      cur.pane == :secret && cracking(cur) ? "Stop" : super
     end
 
     # --- focus ring ---
@@ -366,7 +422,7 @@ module Gori::Tui
     # Flip the Django salt field between the session-backend salt and the generic signing salt.
     # A Django `sessionid` cookie — the "crack the key, forge an admin session" target — signs
     # under SESSION_SALT, NOT the default `django.core.signing`, so a blank field silently
-    # verifies/forges under the wrong salt and the correct secret reads as ✗ bad key. This writes
+    # verifies/forges under the wrong salt and the correct secret reads as NO MATCH. This writes
     # the CONCRETE salt string into the field so decode/verify/crack/forge all sign under the
     # salt the badge names. Django only (Flask's salt is fixed; Rack has none).
     def cycle_salt_preset : Nil
@@ -393,53 +449,73 @@ module Gori::Tui
       end
     end
 
-    # Crack the signing secret over the SECRET field, read as a wordlist SOURCE: a path to an
-    # existing file is a wordlist, anything else is a comma-separated inline candidate list (a
-    # lone secret is a one-element list — the same verify, said as a crack). On success the
-    # field is replaced with the winning secret and the verify state flips to ✓.
+    # `c`: find the signing secret, or stop the crack that is looking for this session's.
     def crack : Nil
-      return if stop_crack
+      return stop_crack if cracking(cur)
+      find_secret
+    end
+
+    # ↵ in SECRET, and `c`. Tries what SECRET names, a wordlist or a comma list, and asks for a
+    # wordlist when it names neither. DECODE only: from FORGE it would crack an INPUT that is
+    # not on screen and swap out the secret OUTPUT is signed under.
+    private def find_secret : Nil
       s = cur
-      # Cracks the DECODE INPUT cookie, so it runs from the DECODE lens only — `c` reaches here
-      # from the FORGE OUTPUT pane too (both are read panes), where cracking the hidden input and
-      # swapping out the secret the OUTPUT is signed under would be an invisible side effect.
-      unless s.mode == :decode
-        @host.status("crack runs from the DECODE lens")
-        return
+      return if cracking(s)
+      return @host.status("crack runs from the DECODE lens") unless s.mode == :decode
+      return @host.status("INPUT is empty: paste a cookie first") if s.token.empty?
+      if s.format == "auto" && s.detected.nil?
+        return @host.status("INPUT is not a Flask, Rack or Django cookie")
       end
-      token = s.token
-      if token.empty?
-        @host.status("INPUT is empty — paste a cookie to crack")
-        return
+      if candidates = typed_candidates(s)
+        return start_crack(s, candidates)
       end
+      @host.open_wordlist("FIND THE SECRET", "Try every line as the signing secret. Nothing is sent.") do |list|
+        start_crack(s, SecretCrack::Candidates.new([] of String, list))
+      end
+    end
+
+    # The candidates SECRET names: a wordlist's path or saved name, or a comma-separated list.
+    # Anything else is a secret, which the live verify has already judged.
+    private def typed_candidates(s : CookieSession) : SecretCrack::Candidates?
       spec = s.secret.strip
-      if spec.empty?
-        @host.status("SECRET is empty — enter a wordlist path or a comma-separated candidate list")
-        return
+      list = WordlistCatalog.expand_home(spec)
+      if wordlist?(list)
+        SecretCrack::Candidates.new([] of String, list)
+      elsif spec.includes?(',')
+        SecretCrack::Candidates.new(spec.split(',').map(&.strip).reject(&.empty?))
       end
-      run = Crack.new(s, crack_inputs(s))
-      source = crack_source(spec)
-      fmt, salt, algo = decode_format(s), effective_salt(s), effective_algorithm(s)
-      # Off the render fiber: a rockyou-sized list held the whole TUI for tens of seconds with
-      # no way out. The answer lands on `drain_events`, against the session captured here.
+    end
+
+    private def wordlist?(spec : String) : Bool
+      !spec.empty? && File.file?(WordlistCatalog.resolve_path(spec))
+    rescue File::Error | ArgumentError # a secret need not be a path the system can spell
+      false
+    end
+
+    # Off the render fiber: a rockyou-sized list held the whole TUI for tens of seconds with no
+    # way out.
+    private def start_crack(s : CookieSession, candidates : SecretCrack::Candidates) : Nil
+      stop_all
+      recompute_verify(s) # an earlier list's miss says nothing about this one
+      run = Crack.new(s, crack_inputs(s), candidates)
+      token, fmt, salt, algo = s.token, decode_format(s), effective_salt(s), effective_algorithm(s)
       spawn(name: "gori-cookie-crack") do
-        found = Cookie.crack(token, source, fmt, salt: salt, algorithm: algo, stop: -> { run.stopped? })
+        found = Cookie.crack(token, run, fmt, salt: salt, algorithm: algo, stop: -> { run.stopped? })
         run.answer.send(CrackDone.new(found, nil))
       rescue ex
         run.answer.send(CrackDone.new(nil, ex.message || ex.class.name))
       end
       @cracking = run
-      @host.status(keys("cracking… {cookie.crack} again to stop"))
-    rescue ex : Gori::Error
-      @host.status("crack: #{ex.message}")
+      candidates.wordlist.try { |list| Settings.record_recent_wordlist(list) }
     end
 
-    # A crack still running, the second press stops it.
-    private def stop_crack : Bool
-      return false unless @cracking
+    private def cracking(s : CookieSession) : Crack?
+      @cracking.try { |run| run if run.session.same?(s) }
+    end
+
+    private def stop_crack : Nil
       stop_all
       @host.status("crack stopped")
-      true
     end
 
     private def crack_inputs(s : CookieSession) : Crack::Inputs
@@ -456,32 +532,46 @@ module Gori::Tui
       @host.status("crack stopped: its input changed")
     end
 
-    # Apply a finished crack to the session that started it.
+    # Each tick: land a finished crack, or count a running one up on screen.
     def drain_events : Bool
-      return false unless c = @cracking
-      s = c.session
-      unless @sessions.any?(&.same?(s)) # closed under the crack
+      return false unless run = @cracking
+      unless @sessions.any?(&.same?(run.session)) # closed under the crack
         stop_all
         return false
       end
-      return false unless done = poll(c.answer)
-      @cracking = nil
-      if err = done.error
-        @host.status("crack: #{err}")
-      elsif found = done.found
+      if done = poll(run.answer)
+        @cracking = nil
+        land_crack(run, done)
+        return true
+      end
+      return false unless @host.active_tab == :cookie && Time.instant - run.drawn_at >= 200.milliseconds
+      run.drawn_at = Time.instant
+      true
+    end
+
+    # The secret goes into SECRET and is then checked like a typed one. It is never put in a
+    # toast, which Activity would keep.
+    private def land_crack(run : Crack, done : CrackDone) : Nil
+      s = run.session
+      if found = done.found
         s.secret = found
         s.secret_cx = found.size
-        s.crack_note = "cracked: #{found.size > 24 ? found[0, 23] + "…" : found}"
-        recompute_verify(s)
-        recompute_output(s)
-        @host.status("cracked the signing secret")
-      else
-        # No `source.size` here: for a WordlistFile that re-reads the whole file just to print a
-        # count, doubling the I/O of the crack that already scanned it.
-        s.crack_note = nil
-        @host.status("no candidate verified")
+        s.secret_pre = ""
+        recompute_signature(s)
+        return @host.status("secret found: it is in SECRET") unless found.empty?
+        s.key_state, s.key_note = KeyState::Verified, "the secret is empty" # to the field, "none typed"
+        return @host.status("secret found: it is empty")
       end
-      true
+      state, note = (err = done.error) ? {KeyState::Unusable, err} : {KeyState::NoMatch, miss_note(run)}
+      # A list that lacks the key says nothing against the right one already in SECRET.
+      s.key_state, s.key_note = state, note unless s.key_state.verified?
+      @host.status(done.error || "secret not found")
+    end
+
+    # Under the wrong salt the right key does not verify either, so a miss says which it was.
+    private def miss_note(run : Crack) : String
+      note = "none of #{Gori.plural(run.tried, "candidate")} signed it"
+      run.inputs[2] == "rack" ? note : "#{note} under this salt"
     end
 
     # Project exit: a crack has nothing to save, it just must not keep burning the CPU.
@@ -492,14 +582,6 @@ module Gori::Tui
 
     # A crack's answer: the secret that verified, or the error that ended it.
     record CrackDone, found : String?, error : String?
-
-    # A file path → a lazily-read wordlist; anything else → the comma-split inline list. A path
-    # that does not exist is treated as a one/many-element inline candidate list, not an error:
-    # a bare secret typed into the field must still crack (as itself).
-    private def crack_source(spec : String) : Fuzz::PayloadSource
-      return Fuzz::WordlistFile.new(spec) if File.file?(spec)
-      Fuzz::InlineList.new(spec.split(',').map(&.strip).reject(&.empty?))
-    end
 
     # Seed the FORGE payload editor from the DECODE input's parsed payload + switch to FORGE.
     def load_decoded : Nil
@@ -554,7 +636,6 @@ module Gori::Tui
       s.secret_cx = 0
       s.salt = ""
       s.salt_cx = 0
-      s.crack_note = nil
       recompute_decode(s)
       recompute_output(s)
       @host.status("cleared")
@@ -605,21 +686,26 @@ module Gori::Tui
         row.verb("cookie.copy", "Copy")
         row.direction("down", "Options", :secondary) if s.pane == :decoded
       else
-        if s.pane == :opts
-          row.note("Type salt")
-          if effective_format(s) == "django"
-            row.add("Space", salt_preset_label(s), :secondary)
-            row.note("Algorithm #{effective_algorithm(s)}")
-          end
-        else
-          row.note(s.pane == :secret ? "Type secret" : "Type payload")
-          row.command("y", "Copy")
-        end
+        typing_hints(row, s)
         row.arrows("Move")
       end
-      row.verb("cookie.crack", "Crack", :secondary) if s.pane.in?(:input, :decoded) && !body_takes_text?
+      row.verb("cookie.crack", cracking(s) ? "Stop" : "Crack", :secondary) if s.pane.in?(:input, :decoded) && !body_takes_text?
       row.binding("cookie.cycle-format", "Format", :secondary) unless s.pane == :decoded
       workbench_exit(row, s.pane.in?(:payload, :output) ? "Decode" : "Forge")
+    end
+
+    private def typing_hints(row : HintRow, s : CookieSession) : Nil
+      if s.pane == :opts
+        row.note("Type salt")
+        if effective_format(s) == "django"
+          row.add("Space", salt_preset_label(s), :secondary)
+          row.note("Algorithm #{effective_algorithm(s)}")
+        end
+        return
+      end
+      row.note(s.pane == :secret ? "Type secret" : "Type payload")
+      row.enter("Wordlist") if picks_wordlist? && !cracking(s)
+      row.command("y", "Copy")
     end
 
     # --- recompute ---
@@ -651,7 +737,7 @@ module Gori::Tui
     # choice once they cycle it, otherwise inferred from the INPUT cookie's signature length
     # (sha1 = 20 raw bytes, sha256 = 32 — unambiguous). This closes the sibling of the salt trap
     # ([[cookie-tab-session-salt-trap]]): a genuine SHA-1 `sessionid` would otherwise read as
-    # ✗ bad key under the SHA-256 default even with the correct secret. Non-Django and a pinned
+    # NO MATCH under the SHA-256 default even with the correct secret. Non-Django and a pinned
     # choice both fall straight through to the stored value; an undetectable cookie keeps it too.
     private def effective_algorithm(s : CookieSession) : String
       return s.algorithm if s.algorithm_pinned? || effective_format(s) != "django"
@@ -674,11 +760,11 @@ module Gori::Tui
 
     # The engine's decode text ends "signature (not verified)": decoding takes no key. Once the
     # SECRET field verifies (typed, or found by the cracker) the pane kept saying so, beside a
-    # border reading `✓ verified` or `cracked: …`.
+    # border reading `VERIFIED`.
     #
     # Read by the pane and by both copy paths, so what is copied is what was shown.
     private def shown_decoded(s : CookieSession) : String
-      return s.decoded unless s.verify_state == :ok
+      return s.decoded unless s.key_state.verified?
       s.verified_decoded("not verified)", "verified with the secret below)")
     end
 
@@ -691,18 +777,15 @@ module Gori::Tui
 
     private def recompute_verify(s : CookieSession) : Nil
       stop_stale_crack(s)
-      token = s.token
-      if token.empty? || s.secret.empty?
-        s.verify_state = :none
-        s.crack_note = nil
-        return
-      end
-      ok = Cookie.verify(token, s.secret, decode_format(s), salt: effective_salt(s), algorithm: effective_algorithm(s))
-      s.verify_state = ok ? :ok : :bad
-      # A green "cracked" verdict cannot outlive a failing verify: changing the INPUT cookie, the
-      # salt, the format or the algorithm re-runs this, and if the cracked key no longer signs
-      # the cookie the card must say "✗ bad key", not keep showing the stale crack result.
-      s.crack_note = nil unless ok
+      s.key_note = nil
+      s.key_state =
+        if s.token.empty? || s.secret.empty?
+          KeyState::None
+        elsif Cookie.verify(s.token, s.secret, decode_format(s), salt: effective_salt(s), algorithm: effective_algorithm(s))
+          KeyState::Verified
+        else
+          KeyState::NoMatch
+        end
     end
 
     private def recompute_output(s : CookieSession) : Nil

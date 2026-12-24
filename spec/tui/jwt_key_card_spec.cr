@@ -71,6 +71,17 @@ private def write(root : String, name : String, text : String) : String
   File.join(root, name).tap { |path| File.write(path, text) }
 end
 
+# What `Path.home` reads: USERPROFILE on Windows, HOME elsewhere.
+private HOME_ENV = {{ flag?(:win32) ? "USERPROFILE" : "HOME" }}
+
+private def with_home(dir : String, &)
+  old = ENV[HOME_ENV]?
+  ENV[HOME_ENV] = dir
+  yield
+ensure
+  ENV[HOME_ENV] = old
+end
+
 describe "JWT tab: the KEY card" do
   it "says whether the typed secret signed the token" do
     with_jwt_tab do |ctl|
@@ -408,8 +419,11 @@ describe "JWT tab: finding the secret" do
       press(ctl, Key::Enter)
       finish_search(ctl)
       s.key_note.should eq("none of 2 candidates signed it")
+      press(ctl, Key::Enter)
+      press(ctl, Key::Escape)
+      s.key_note.should be_nil # stopped: the earlier list's miss does not come back
       host.wordlist = File.join(root, "absent.txt")
-      s.key_state = JwtKeyState::None
+      s.key_state = KeyState::None
       press(ctl, Key::Enter)
       finish_search(ctl)
       s.key_state.unusable?.should be_true
@@ -503,6 +517,23 @@ describe WordlistOverlay do
       ov.path.should eq(path)
     ensure
       File.delete(path)
+    end
+  end
+
+  # The list completes `~/`, and what it completed to was then "no such wordlist".
+  it "reads ~/ as the home folder" do
+    dir = File.tempname("gori-wl-home")
+    Dir.mkdir_p(dir)
+    File.write(File.join(dir, "keys.txt"), "a\n")
+    begin
+      with_home(dir) do
+        ov = WordlistOverlay.new("FIND THE SECRET", "blurb")
+        "~/ke".each_char { |c| ov.handle_key(Termisu::Event::Key.new(Key.from_char(c), char: c)) }
+        ov.handle_key(Termisu::Event::Key.new(Key::Enter)).should eq(:commit)
+        File.same?(ov.path, File.join(dir, "keys.txt")).should be_true
+      end
+    ensure
+      FileUtils.rm_rf(dir)
     end
   end
 end

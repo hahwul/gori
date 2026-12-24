@@ -159,6 +159,12 @@ module Gori
       Resolution.new(spec, Source::Missing)
     end
 
+    # `~/…` as a shell reads it, for a field no shell reads first. `~name` stays a name.
+    def expand_home(spec : String) : String
+      return spec unless spec.starts_with?('~') && spec[1]?.try(&.in?(Path::SEPARATORS))
+      Path[spec].expand(home: true).to_s
+    end
+
     # The path `resolve` picks — for a loader that has no use for where it came from.
     def resolve_path(spec : String) : String
       resolve(spec).path

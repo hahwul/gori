@@ -75,6 +75,48 @@ private def type(ctl : CookieController, text : String) : Nil
   text.each_char { |c| ctl.handle_body_key(key(Termisu::Input::Key::LowerA, char: c)) }
 end
 
+private def press(ctl : CookieController, k : Termisu::Input::Key) : Nil
+  ctl.handle_body_key(key(k))
+end
+
+# A sub-tab on `cookie` with an empty SECRET focused.
+private def open_secret(ctl : CookieController, cookie : String = FLASK) : Nil
+  ctl.session_from_text(cookie)
+  ctl.session_for_spec.pane = :secret
+end
+
+private def land(ctl : CookieController) : Nil
+  400.times do
+    ctl.drain_events
+    break unless ctl.cracking_for_spec?
+    sleep 5.milliseconds
+  end
+  ctl.cracking_for_spec?.should be_false
+end
+
+# What `Path.home` reads: USERPROFILE on Windows, HOME elsewhere.
+private HOME_ENV = {{ flag?(:win32) ? "USERPROFILE" : "HOME" }}
+
+private def with_home(dir : String, &)
+  old = ENV[HOME_ENV]?
+  ENV[HOME_ENV] = dir
+  yield
+ensure
+  ENV[HOME_ENV] = old
+end
+
+private def with_words(text : String, &)
+  with_cookie_controller do |ctl, host|
+    path = File.tempname("gori-cookie-words", ".txt")
+    File.write(path, text)
+    begin
+      yield ctl, host, path
+    ensure
+      File.delete?(path)
+    end
+  end
+end
+
 private def render(ctl : CookieController) : MemoryBackend
   b = MemoryBackend.new(W, H)
   ctl.render_body(Screen.new(b), Rect.new(0, 0, W, H), :body)
@@ -122,7 +164,7 @@ describe "Gori::Tui::CookieController" do
         ctl.session_from_text(FLASK)
         ctl.focus_last # DECODE panes end on :secret
         type(ctl, SECRET)
-        screen_has?(render(ctl), "✓ verified").should be_true
+        screen_has?(render(ctl), "VERIFIED").should be_true
       end
     end
 
@@ -131,7 +173,7 @@ describe "Gori::Tui::CookieController" do
         ctl.session_from_text(FLASK)
         ctl.focus_last
         type(ctl, "wrong-key")
-        screen_has?(render(ctl), "✗ bad key").should be_true
+        screen_has?(render(ctl), "NO MATCH").should be_true
       end
     end
   end
@@ -144,8 +186,7 @@ describe "Gori::Tui::CookieController" do
         type(ctl, "foo,#{SECRET},bar")
         crack_and_wait(ctl)
         b = render(ctl)
-        # On a hit the SECRET card announces the crack and the field holds the winning secret.
-        screen_has?(b, "cracked").should be_true
+        screen_has?(b, "VERIFIED").should be_true
         screen_has?(b, SECRET).should be_true
       end
     end
@@ -156,7 +197,7 @@ describe "Gori::Tui::CookieController" do
         ctl.focus_last
         type(ctl, "nope1,nope2")
         crack_and_wait(ctl)
-        (host.statuses.last? || "").should contain("no candidate")
+        (host.statuses.last? || "").should eq("secret not found")
       end
     end
 
@@ -171,11 +212,11 @@ describe "Gori::Tui::CookieController" do
           ctl.focus_last
           type(ctl, list)
           ctl.crack
-          (host.statuses.last? || "").should contain("cracking")
+          screen_has?(render(ctl), "FINDING 0").should be_true
           ctl.crack
           (host.statuses.last? || "").should contain("crack stopped")
           20.times { Fiber.yield; ctl.drain_events }
-          screen_has?(render(ctl), "cracked").should be_false
+          screen_has?(render(ctl), "FINDING").should be_false
           (host.statuses.last? || "").should contain("crack stopped")
         ensure
           File.delete(list) if File.exists?(list)
@@ -237,22 +278,224 @@ describe "Gori::Tui::CookieController" do
       end
     end
 
-    # The green "cracked" verdict must not outlive a failing verify: change the salt after a
-    # crack and the Flask signature no longer verifies, so the card flips to ✗ bad key.
-    it "drops the cracked verdict when a later salt change stops the key verifying" do
+    # The verdict must not outlive a failing verify: change the salt after a crack and the Flask
+    # signature no longer verifies.
+    it "drops the verdict when a later salt change stops the key verifying" do
       with_cookie_controller do |ctl|
         ctl.session_from_text(FLASK)
         ctl.focus_last # :secret
         type(ctl, "x,#{SECRET}")
         crack_and_wait(ctl)
-        screen_has?(render(ctl), "cracked").should be_true
+        screen_has?(render(ctl), "VERIFIED").should be_true
         ctl.focus_first     # :input
         ctl.pane_advance(1) # :decoded
         ctl.pane_advance(1) # :opts (salt field)
         type(ctl, "wrong-salt")
         b = render(ctl)
-        screen_has?(b, "cracked").should be_false
-        screen_has?(b, "bad key").should be_true
+        screen_has?(b, "VERIFIED").should be_false
+        screen_has?(b, "NO MATCH").should be_true
+      end
+    end
+  end
+
+  describe "finding the secret" do
+    it "asks for a wordlist, fills SECRET, and keeps the secret out of the toast" do
+      with_words("#{(1..9000).join('\n')}\n#{SECRET}\nlater\n") do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        screen_has?(render(ctl), "type the secret, or Enter to try a wordlist").should be_true
+        press(ctl, Termisu::Input::Key::Enter)
+        b = render(ctl)
+        screen_has?(b, "FINDING").should be_true
+        screen_has?(b, "Esc stops").should be_true
+        land(ctl)
+        ctl.session_for_spec.secret.should eq(SECRET)
+        screen_has?(render(ctl), "VERIFIED").should be_true
+        host.statuses.join.should_not contain(SECRET)
+        Gori::Settings.fuzz_recent_wordlists.should contain(list)
+      end
+    end
+
+    it "opens from a read pane too, and names the key that stops it there" do
+      with_words((1..200_000).join('\n')) do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        ctl.session_for_spec.pane = :decoded
+        ctl.footer_text(200).should contain("Crack")
+        ctl.crack
+        host.wordlist_opens.should eq(1)
+        screen_has?(render(ctl), "c stops").should be_true
+        ctl.footer_text(200).should contain("Stop")
+        ctl.session_for_spec.pane = :opts # `c` is a letter of the salt here
+        screen_has?(render(ctl), "stops").should be_false
+        ctl.stop_all
+      end
+    end
+
+    it "counts the candidates on the card while it runs" do
+      with_words((1..200_000).join('\n')) do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        press(ctl, Termisu::Input::Key::Enter)
+        drew = false
+        200.times do
+          break if drew = ctl.drain_events
+          sleep 5.milliseconds
+        end
+        drew.should be_true
+        if ctl.cracking_for_spec? # a fast machine may be through the list by the first tick
+          b = render(ctl)
+          (0...H).any? { |y| b.row(y).matches?(/FINDING [1-9]/) }.should be_true
+        end
+        ctl.stop_all
+      end
+    end
+
+    it "says how many it tried, and under which condition" do
+      with_words("a\nb\n") do |ctl, host, list|
+        host.wordlist = list
+        rack = Gori::Cookie::Rack.forge(Base64.strict_encode("x"), "not listed")
+        {FLASK => "none of 2 candidates signed it under this salt", rack => "none of 2 candidates signed it"}.each do |cookie, note|
+          open_secret(ctl, cookie)
+          press(ctl, Termisu::Input::Key::Enter)
+          land(ctl)
+          ctl.session_for_spec.key_note.should eq(note)
+          b = render(ctl)
+          screen_has?(b, "NO MATCH").should be_true
+          screen_has?(b, note).should be_true
+          type(ctl, "x")
+          ctl.session_for_spec.key_note.should be_nil
+        end
+      end
+    end
+
+    it "reports a list that cannot be read" do
+      with_words("") do |ctl, host, list|
+        host.wordlist = "#{list}.absent"
+        open_secret(ctl)
+        press(ctl, Termisu::Input::Key::Enter)
+        land(ctl)
+        ctl.session_for_spec.key_state.unusable?.should be_true
+        ctl.session_for_spec.key_note.to_s.should contain(".absent")
+      end
+    end
+
+    it "leaves a verified secret verified when a list lacks it" do
+      with_words("a\nb\n") do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        type(ctl, SECRET)
+        press(ctl, Termisu::Input::Key::Enter)
+        land(ctl)
+        host.statuses.last.should eq("secret not found")
+        ctl.session_for_spec.key_state.verified?.should be_true
+      end
+    end
+
+    it "tells an empty secret from an empty field" do
+      with_words("a\n\nb\n") do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl, Gori::Cookie::Flask.forge(%({"a":1}), "", 1_i64))
+        ctl.session_for_spec.key_state.none?.should be_true
+        press(ctl, Termisu::Input::Key::Enter)
+        land(ctl)
+        b = render(ctl)
+        screen_has?(b, "VERIFIED").should be_true
+        screen_has?(b, "the secret is empty").should be_true
+      end
+    end
+
+    # `~/list.txt` and a saved list's name were each tried as the secret itself, so a list that
+    # held the key answered "no candidate verified".
+    it "reads a home path and a saved name in SECRET as the wordlist they name" do
+      with_words("a\n#{SECRET}\n") do |ctl, host, list|
+        saved = File.join(Gori::Paths.wordlists_dir, "cookie-spec-keys")
+        begin
+          Dir.mkdir_p(File.dirname(saved))
+          File.copy(list, saved)
+          {"~/#{File.basename(list)}", "cookie-spec-keys"}.each do |spec|
+            open_secret(ctl)
+            type(ctl, spec)
+            with_home(File.dirname(list)) { press(ctl, Termisu::Input::Key::Enter) }
+            land(ctl)
+            ctl.session_for_spec.secret.should eq(SECRET)
+          end
+          host.wordlist_opens.should eq(0)
+        ensure
+          File.delete?(saved)
+        end
+      end
+    end
+
+    it "stops on Esc before it leaves the card" do
+      with_words((1..200_000).join('\n')) do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        press(ctl, Termisu::Input::Key::Enter)
+        ctl.footer_text(200).should match(/Esc:Stop$/)
+        press(ctl, Termisu::Input::Key::Escape)
+        ctl.cracking_for_spec?.should be_false
+        host.focus_requests.should_not contain(:subtabs)
+        press(ctl, Termisu::Input::Key::Escape)
+        host.focus_requests.should contain(:subtabs)
+      end
+    end
+
+    it "does not bring an earlier list's miss back when it is stopped" do
+      with_words("a\nb\n") do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        press(ctl, Termisu::Input::Key::Enter)
+        land(ctl)
+        screen_has?(render(ctl), "none of 2 candidates").should be_true
+        press(ctl, Termisu::Input::Key::Enter)
+        press(ctl, Termisu::Input::Key::Escape)
+        screen_has?(render(ctl), "none of 2 candidates").should be_false
+      end
+    end
+
+    # A crack in one sub-tab must not make `c` in another read as "stop".
+    it "starts for the sub-tab on screen while another one's crack runs" do
+      with_words((1..200_000).join('\n')) do |ctl, host, list|
+        host.wordlist = list
+        open_secret(ctl)
+        ctl.crack
+        open_secret(ctl)
+        screen_has?(render(ctl), "FINDING").should be_false
+        ctl.crack
+        host.wordlist_opens.should eq(2)
+        screen_has?(render(ctl), "FINDING").should be_true
+        ctl.stop_all
+      end
+    end
+
+    it "asks for no wordlist when INPUT holds no cookie, or in FORGE" do
+      with_words("a\n") do |ctl, host, list|
+        host.wordlist = list
+        ctl.session_for_spec.pane = :secret
+        press(ctl, Termisu::Input::Key::Enter)
+        host.statuses.last.should contain("INPUT is empty")
+        open_secret(ctl, "plain text")
+        press(ctl, Termisu::Input::Key::Enter)
+        host.statuses.last.should contain("not a Flask, Rack or Django cookie")
+        open_secret(ctl)
+        ctl.toggle_mode
+        ctl.session_for_spec.pane = :secret
+        screen_has?(render(ctl), "type the secret to sign with").should be_true
+        ctl.footer_text(200).should_not contain("Wordlist")
+        press(ctl, Termisu::Input::Key::Enter)
+        host.wordlist_opens.should eq(0)
+      end
+    end
+
+    # Key by key the paste's line break would be ↵, and open the picker.
+    it "takes a pasted secret whole, without its line break" do
+      with_words("a\n") do |ctl, host, _|
+        open_secret(ctl)
+        ctl.accepts_bulk_paste?.should be_true
+        ctl.paste_text("#{SECRET}\n")
+        ctl.session_for_spec.key_state.verified?.should be_true
+        host.wordlist_opens.should eq(0)
       end
     end
   end
@@ -354,11 +597,11 @@ describe "Gori::Tui::CookieController" do
         screen_has?(render(ctl), "salt signing").should be_true
         ctl.focus_last # :secret
         type(ctl, SECRET)
-        screen_has?(render(ctl), "bad key").should be_true # blank/default salt = wrong salt
-        ctl.cycle_salt_preset                              # → session salt
+        screen_has?(render(ctl), "NO MATCH").should be_true # blank/default salt = wrong salt
+        ctl.cycle_salt_preset                               # → session salt
         b = render(ctl)
         screen_has?(b, "salt session").should be_true
-        screen_has?(b, "verified").should be_true # the correct secret now verifies
+        screen_has?(b, "VERIFIED").should be_true # the correct secret now verifies
       end
     end
 
@@ -404,7 +647,7 @@ describe "Gori::Tui::CookieController" do
         type(ctl, SECRET)
         b = render(ctl)
         screen_has?(b, "algo sha1").should be_true # inferred from the 27-char signature
-        screen_has?(b, "verified").should be_true  # the correct secret verifies, no algo toggle
+        screen_has?(b, "VERIFIED").should be_true  # the correct secret verifies, no algo toggle
       end
     end
 
@@ -419,7 +662,7 @@ describe "Gori::Tui::CookieController" do
         ctl.cycle_algorithm # from the detected sha1 → pin sha256
         b = render(ctl)
         screen_has?(b, "algo sha256").should be_true
-        screen_has?(b, "bad key").should be_true # the pinned algo now mismatches the sha1 cookie
+        screen_has?(b, "NO MATCH").should be_true # the pinned algo now mismatches the sha1 cookie
       end
     end
 

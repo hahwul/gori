@@ -8,12 +8,34 @@ require "../hotkeys"
 require "./subtab_marks"
 
 module Gori::Tui
+  # What a key card says about the token or cookie in INPUT.
+  enum KeyState
+    None      # nothing to check with, or nothing to check
+    Unusable  # the key does not load, or no key could verify this token; the note says why
+    NoMatch   # the key did not sign it
+    Verified  # the key signed it
+    Searching # a wordlist search is running
+  end
+
+  # A key card's contents for one frame: the JWT tab's KEY, the Cookie tab's SECRET. `hint` is
+  # the empty field's placeholder. While a search runs, `stop` (the key that ends it) takes the
+  # place of `note`.
+  record KeyCard,
+    text : String = "",
+    cx : Int32 = 0,
+    pre : String = "",
+    state : KeyState = KeyState::None,
+    note : String? = nil,
+    hint : String = "",
+    tried : Int64 = 0_i64,
+    stop : String? = nil
+
   # What the JWT and Cookie renderers have in common: a two-lens workbench whose DECODE lens
   # opens with an INPUT editor (INS/READ) over a read-only DECODED card, and whose second lens
   # ends in a read-only OUTPUT card. This holds the sub-tab identity (`name`, the mark), the two
   # cards' scroll state, the INPUT card with its READ/INS badge and the lens chip, and the
-  # read-only text card both lenses draw from. The lens layouts, the second lens's editors and
-  # the SECRET/OPTIONS cards are each tool's own.
+  # read-only text card both lenses draw from, and the key card. The lens layouts, the second
+  # lens's editors and the OPTIONS card are each tool's own.
   abstract class WorkbenchView
     include SubtabRef # a sub-tab strip may hold a mark on this view (#683)
 
@@ -165,6 +187,43 @@ module Gori::Tui
     # inverting the row list the editor actually drew instead of assuming `li - scroll`.
     private def paint_read_chrome(screen : Screen, rect : Rect, ed : TextArea, read : TextReadState) : Nil
       read.paint_chrome(screen, rect, ed)
+    end
+
+    # ---- the key card: a single-line field, and what it says about INPUT's signature ----
+    # The verdict rides the border; the reason for it shares the row, on the right.
+    private def render_key(screen : Screen, card : Rect, title : String, key : KeyCard, active : Bool) : Nil
+      Frame.card(screen, card, title, bg: Theme.bg, border: Frame.pane_border(active))
+      badge, color = key_badge(key)
+      Frame.border_meta(screen, card, title, badge, fg: color) unless badge.empty?
+      c = card.inset(1, 1)
+      return if c.h <= 0
+      screen.text(c.x, c.y, "› ", Theme.accent, Theme.bg)
+      # A pasted PEM is many lines, and a wordlist entry may not be UTF-8.
+      text = key.text.scrub.gsub(/[[:cntrl:]]/, ' ')
+      vw = {c.w - 2, 1}.max
+      if note = key.state.searching? ? key.stop : key.note
+        room = {vw * 3 // 5, vw - Screen.draw_width(text) - 4}.max
+        nw = {Screen.draw_width(note), room}.min
+        screen.text(c.right - nw - 1, c.y, note, Theme.muted, Theme.bg, width: nw)
+        vw = {vw - nw - 3, 1}.max
+      end
+      fg = active ? Theme.text_bright : Theme.text
+      if active
+        screen.input_line(c.x + 2, c.y, text, key.cx, key.pre, fg, Theme.bg, width: vw)
+      else
+        screen.text(c.x + 2, c.y, text, fg, Theme.bg, width: vw)
+      end
+      return unless text.empty? && key.pre.empty? && note.nil?
+      screen.text(c.x + 3, c.y, key.hint, Theme.muted, Theme.bg, width: {vw - 1, 1}.max)
+    end
+
+    private def key_badge(key : KeyCard) : {String, Color}
+      case key.state
+      in .verified?         then {"VERIFIED", Theme.green}
+      in .no_match?         then {"NO MATCH", Theme.red}
+      in .searching?        then {"FINDING #{key.tried.format}", Theme.accent}
+      in .none?, .unusable? then {"", Theme.muted}
+      end
     end
 
     # ---- scroll mutators (called by the controller) ----

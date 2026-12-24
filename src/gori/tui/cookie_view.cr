@@ -6,13 +6,13 @@ module Gori::Tui
   # The Cookie tab's renderer — the JWT tab's sibling for framework signed SESSION cookies
   # (Flask/itsdangerous, Rack, Django). Two lenses over one session, toggled by the controller:
   #   DECODE — INPUT editor (raw cookie) → DECODED (parsed parts) → OPTIONS (format / algorithm
-  #            / salt) → SECRET (a candidate key + its live verify state; `c` cracks a wordlist).
+  #            / salt) → SECRET (a candidate key + its live verify state; ↵ tries a wordlist).
   #   FORGE  — PAYLOAD editor (session JSON, or the Rack base64 value) → OPTIONS → SECRET →
   #            OUTPUT (the live re-signed cookie).
   # A pure renderer + layout math + read-only scroll state; the controller owns the editable
   # buffers and the cached decode / verify / forge results (recomputed on edit, never on the
-  # render hot path). The INPUT card, the lens chip and the DECODED / OUTPUT text cards are
-  # `WorkbenchView`'s, column-for-column the JWT tab's.
+  # render hot path). The INPUT card, the lens chip, the SECRET card and the DECODED / OUTPUT
+  # text cards are `WorkbenchView`'s, column-for-column the JWT tab's.
   class CookieView < WorkbenchView
     OPTS_H   = 3 # OPTIONS: a fixed single-line salt field, framed top + bottom (badges on border).
     SECRET_H = 3 # SECRET: a fixed single-line key field (verify state on the border).
@@ -57,9 +57,8 @@ module Gori::Tui
     def render_decode(screen : Screen, rect : Rect, *, input : TextArea, input_mode : InputMode,
                       input_read : TextReadState, decoded : String, format : String,
                       resolved_format : String, algorithm : String, salt : String, salt_cx : Int32,
-                      salt_pre : String, salt_preset : String, verify_state : Symbol,
-                      crack_note : String?, secret : String, secret_cx : Int32,
-                      secret_pre : String, pane : Symbol, focused : Bool) : Nil
+                      salt_pre : String, salt_preset : String, key : KeyCard,
+                      pane : Symbol, focused : Bool) : Nil
       return if rect.empty?
       input_c, dec_c, opts_c, sec_c = decode_layout(rect)
 
@@ -70,15 +69,14 @@ module Gori::Tui
         @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded) { |top| @dec_scroll = top }
       end
       render_opts(screen, opts_c, format, resolved_format, algorithm, salt, salt_cx, salt_pre, salt_preset, focused && pane == :opts) unless opts_c.empty?
-      render_secret(screen, sec_c, secret, secret_cx, secret_pre, verify_state, crack_note, focused && pane == :secret) unless sec_c.empty?
+      render_key(screen, sec_c, "SECRET", key, focused && pane == :secret) unless sec_c.empty?
     end
 
     # ===================== FORGE lens =====================
     def render_forge(screen : Screen, rect : Rect, *, payload : TextArea, format : String,
                      resolved_format : String, algorithm : String, salt : String, salt_cx : Int32,
-                     salt_pre : String, salt_preset : String, secret : String, secret_cx : Int32,
-                     secret_pre : String, output : String, output_ok : Bool, pane : Symbol,
-                     focused : Bool) : Nil
+                     salt_pre : String, salt_preset : String, key : KeyCard, output : String,
+                     output_ok : Bool, pane : Symbol, focused : Bool) : Nil
       return if rect.empty?
       pay_c, opts_c, sec_c, out_c = forge_layout(rect)
 
@@ -88,7 +86,7 @@ module Gori::Tui
         draw_lens_chip(screen, pay_c, :forge)
       end
       render_opts(screen, opts_c, format, resolved_format, algorithm, salt, salt_cx, salt_pre, salt_preset, focused && pane == :opts) unless opts_c.empty?
-      render_secret(screen, sec_c, secret, secret_cx, secret_pre, :none, nil, focused && pane == :secret) unless sec_c.empty?
+      render_key(screen, sec_c, "SECRET", key, focused && pane == :secret) unless sec_c.empty?
       unless out_c.empty?
         out_lines = output_lines(output, output_ok)
         @out_lines = out_lines.size
@@ -180,35 +178,6 @@ module Gori::Tui
         badges << {:salt, "salt #{salt_preset}"}
       end
       Frame.right_badge_hit(mx, my, card.y, card.right - 1, card.x + OPTS_MIN_X, badges)
-    end
-
-    # ---- SECRET single-line field + verify state on the border ----
-    private def render_secret(screen : Screen, card : Rect, secret : String, cx : Int32,
-                              pre : String, verify_state : Symbol, crack_note : String?, active : Bool) : Nil
-      Frame.card(screen, card, "SECRET", bg: Theme.bg, border: Frame.pane_border(active))
-      # State on the border: the crack result if one is fresh, else the live verify verdict.
-      meta, mfg = secret_meta(verify_state, crack_note, secret)
-      Frame.border_meta(screen, card, "SECRET", meta, fg: mfg) unless meta.empty?
-      c = card.inset(1, 1)
-      return if c.h <= 0
-      screen.text(c.x, c.y, "› ", Theme.accent, Theme.bg)
-      fg = active ? Theme.text_bright : Theme.text
-      vw = {c.w - 2, 1}.max
-      if active
-        screen.input_line(c.x + 2, c.y, secret, cx, pre, fg, Theme.bg, width: vw)
-      else
-        screen.text(c.x + 2, c.y, secret.empty? ? "(candidate key — c cracks a wordlist)" : secret,
-          secret.empty? ? Theme.muted : fg, Theme.bg, width: vw)
-      end
-    end
-
-    private def secret_meta(verify_state : Symbol, crack_note : String?, secret : String) : {String, Color}
-      return {crack_note, Theme.green} if crack_note && !crack_note.empty?
-      case verify_state
-      when :ok  then {"✓ verified", Theme.green}
-      when :bad then {"✗ bad key", Theme.red}
-      else           {"", Theme.muted}
-      end
     end
   end
 end
