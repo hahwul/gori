@@ -131,20 +131,48 @@ Each identity's status and body are compared with the baseline's. Bodies are dec
 | Verdict | Means |
 |---------|-------|
 | `baseline` | This row *is* the baseline |
-| `different` | A different status **class** (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination |
-| `same` | Same status class, and the decoded body is identical, byte for byte. Or two redirects to the same place |
-| `review` | Same status class, another body. When the two are similar, the row says how many values differ. Or this identity got a 2xx the baseline did not (`403 → 200`, `304 → 200`); two redirects to the same path that differ only in query or fragment; a `HEAD` or `304` pair with no `ETag` or `Content-Length` to compare; or the baseline itself errored or was denied (4xx/5xx), so there was nothing to anchor against |
+| `different` | A different status **class** (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination, or a `200` whose short JSON body is itself a refusal, such as `{"code":403,"msg":"…"}` |
+| `same` | Same status class, and the decoded body is identical, byte for byte, or differs only in values that change on every request. Or two redirects to the same place |
+| `review` | Same status class, another body. When the two are similar, the row says how many values differ. Or this identity got a 2xx the baseline did not (`403 → 200`, `304 → 200`); or the answer [decides nothing](#answers-that-decide-nothing); or the baseline itself was not served, so there was nothing to anchor against |
 | `error` | This identity's send failed (TLS, DNS, timeout, refused); nothing was compared |
 
-Two redirects are judged on their `Location`, before the body. A redirect's body is empty, so on status and body alone an authenticated `302 → /dashboard` and an anonymous `302 → /login` would both read `same`. When both responses carry a `Location`, an exact match is `same`, the same scheme, host, port and path with only the query or fragment differing is `review` (both identities still reached the resource), and anything else is `different`. Paths are compared as written, so `/login` and `/login/` count as different.
+Two redirects are judged on their `Location`, before the body. A redirect's body is empty, so on status and body alone an authenticated `302 → /dashboard` and an anonymous `302 → /login` would both read `same`. When both responses carry a `Location`, an exact match is `same`, the same scheme, host, port and path with only the query or fragment differing is `review` (both identities still reached the resource), so are two paths that differ only in an id, and anything else is `different`. Paths are compared as written, so `/login` and `/login/` count as different.
 
 The per-request row aggregates them: **BYPASS** (the TUI row reads `⚠ N same`) when any non-baseline identity came back `same`, **enforced** when every one clearly differed, **error** when every one of their sends *failed*, **review** otherwise.
 
 A request nothing answered has neither a `same` nor a `different` verdict, so an aggregate built from those two alone would call it enforced. Every surface reports it as `error` instead: the tab paints the row `error`, `gori run authorize` prints `[x] error` for it, and the MCP verdict is `error` with an `unanswered_count` beside it. When nothing in the run was compared (every request either refused by the gate or unanswered), the CLI says so on its summary line and exits non-zero, so a script that gates on the exit code does not read a dead host as an endpoint that held.
 
-A body that is similar but not identical reads `review`, with a note such as `similar, not identical: 18 values differ from the baseline's`. Two users' own order lists look like that, and so does one leaked page that carries a fresh CSRF token or timestamp, so gori does not choose for you. One or two differing values usually mean a token. Many usually mean the identity's own data. Every summary counts these answers as `N to review`, next to the bypasses. An identity whose headers changed nothing in this request is not sent, and the row says so: `enforced · 1 not tested`. Similar means a SimHash distance of at most 3 and a size within 10%.
+A body that is similar but not identical may be one leaked page with a fresh CSRF token or timestamp in it, or another user's own page. To tell them apart, gori sends the baseline once more after the other identities, for a `GET` only. Values that also changed for the baseline do not count. When nothing else differs, the row reads `same`, with a note such as `the baseline's own page: only 1 value differs, and it changes on every request`. When something else does, it reads `review` and counts what is left: `similar, not identical: 18 values differ from the baseline's`. Two users' own order lists look like that.
 
-This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200, a per-user page and a leak with a fresh token in it end up.
+Every summary counts the `review` answers as `N to review`, next to the bypasses. An identity whose headers changed nothing in this request is not sent, and the row says so: `enforced · 1 not tested`. Similar means a SimHash distance of at most 3 and a size within 10%.
+
+A note also names a credential that a matching identity still sent, such as `this identity still sent the baseline's X-Api-Key`. That header may be what let it in, so add it to the identity's **remove** list and run again.
+
+### A baseline that was not served {#a-baseline-that-was-not-served}
+
+When the baseline did not get the page, nothing can be compared with it, and every identity on that request reads `review`. The baseline's row says why, and the summary counts it as `had a denied baseline`. That is a `4xx` or `5xx`, and also:
+
+- a redirect to a sign-in page
+- a redirect or a sign-in form, where the captured response was a page
+- a `200` whose short JSON body is a refusal, such as `{"code":401,"msg":"…"}`
+
+The usual cause is an expired session. [Refresh the slot](#refreshing-a-slot) or capture the request again.
+
+### Answers that decide nothing {#answers-that-decide-nothing}
+
+These read `review` with a note, because neither `same` nor `different` would be true:
+
+| Answer | Why |
+|--------|-----|
+| `429`, `503`, `502`, `504`, `408`, `425` for this identity | The server was busy. It refused nobody |
+| A `3xx` or `4xx` with the baseline's page in its body | The check ran after the page was written, so the page leaked |
+| A redirect back to the same URL | A cookie, language or HTTPS bounce |
+| Both only redirected to another form of the same URL | `http` to `https`, `www.` or a trailing slash. Test the URL it leads to |
+| An app shell | A single-page app answers every route with the same empty page. Test the API requests it makes |
+| `OPTIONS`, a WebSocket handshake, or the sign-in page itself | Everybody gets the same answer |
+| A `HEAD` or `304` pair with no `ETag` or `Content-Length` | There is nothing to compare |
+
+This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200 and a per-user page end up.
 
 ## Another User's Object
 
@@ -180,6 +208,8 @@ A selection can reach flows that cannot be replayed meaningfully. gori names eve
 |--------|-----|----------|
 | **no identity changes them** | No identity would alter this request's bytes, so every trial sends the same thing, the responses match by construction, and the row would read `same` | Add an identity that sets or drops the header this endpoint authenticates with |
 | **not a safe method to repeat** | Only `GET` / `HEAD` / `OPTIONS` are replayed by default. A replayed `POST` / `PUT` / `PATCH` / `DELETE` runs its side effect again, once per identity | `--unsafe-methods` (CLI), `unsafe_methods:true` (MCP). The TUI's manual queue takes any method, because there a human picked the request |
+| **signs the session out** | A replayed `/logout` ends each identity's session, the baseline's first, and every later request is judged without one | The same as for an unsafe method |
+| **a static file or preflight, the same for everybody** | Passive replay and `--query` only. A CORS preflight, `/favicon.ico` and the like, or a stylesheet, script, font or image that its own response headers declare shared. Everybody gets it, so the row would read `same` | Name the flow by id, or send it to the tab yourself |
 | **never completed** | The capture has no response to compare against | — |
 | **answered by gori** | gori short-circuited this request itself; there is no origin behind it | — |
 | **an identity it names no longer exists** | An object id row names an identity you have since deleted or renamed | Open the row with `Space` → `o` and set the ids again |
@@ -303,7 +333,7 @@ For an [object id test](#another-users-object), give `authorize_start` one flow 
 
 Six more manage the slots: `list_session_slots` (with the active one named, header values `[REDACTED]` unless you ask), `create_session_slot`, `update_session_slot`, `delete_session_slot`, `set_active_session_slot` (picks the identity every other tool's sends go out as, for the life of that server process), and `refresh_session_slot` (runs a slot's refresh steps now).
 
-A run is capped at 2,000 sends, and the cap counts `flows × identities`. A 500-row query under five identities (2,500 sends) is refused up front, naming both factors, instead of being truncated. Layer-1 scope is strict here. An out-of-scope target needs `allow_unscoped:true`.
+A run is capped at 2,000 sends, and the cap counts `flows × identities`, plus one per `GET`. A 500-row query under five identities (up to 3,000 sends) is refused up front, naming both factors, instead of being truncated. Layer-1 scope is strict here. An out-of-scope target needs `allow_unscoped:true`.
 
 ## A Run That Sent Nothing Is Not Evidence
 

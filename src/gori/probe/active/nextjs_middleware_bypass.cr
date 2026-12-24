@@ -3,6 +3,7 @@ require "./types"
 require "./evidence"
 require "../../proxy/codec/http1"
 require "../../discover/fingerprint"
+require "../../sign_in"
 
 module Gori
   module Probe
@@ -47,17 +48,7 @@ module Gori
 
         REDIRECTS = {301, 302, 303, 307, 308}
 
-        # A Location path segment (extension dropped) that names a sign-in step or a denial page.
-        SIGN_IN = Set{"login", "log-in", "log_in", "logon", "signin", "sign-in", "sign_in", "auth",
-                      "authenticate", "authorize", "sso", "session", "sessions", "oauth", "oauth2", "saml",
-                      "unauthorized", "unauthorised", "not-authorized", "forbidden", "denied",
-                      "access-denied", "access_denied", "accessdenied", "no-access", "401", "403"}
-
         SIMHASH_DISTANCE = 3
-
-        class_getter password_field : Regex do
-          Utf8.tolerant(/<input\b[^>]{0,512}\btype\s*=\s*["']?password\b/i)
-        end
 
         def info : RuleInfo
           RuleInfo.new("nextjs_middleware_bypass", "Next.js middleware bypass (CVE-2025-29927)",
@@ -117,7 +108,7 @@ module Gori
           return {status, nil.as(String?)} if status == 401 || status == 403
           return nil unless REDIRECTS.includes?(status) && location
           to = location_path(location)
-          return {status, to} if sign_in?(to) || carries_path?(location, path)
+          return {status, to} if SignIn.path?(to) || carries_path?(location, path)
           nil
         end
 
@@ -130,10 +121,6 @@ module Gori
           end
           cut = [v.index('?'), v.index('#')].compact.min?
           cut ? v[0, cut] : v
-        end
-
-        private def self.sign_in?(path : String) : Bool
-          path.downcase.split('/').any? { |seg| SIGN_IN.includes?(seg.partition('.')[0]) }
         end
 
         # A query value of the Location that, decoded, is the request's own path (or a URL to it).
@@ -177,7 +164,7 @@ module Gori
           return false unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
           body = decoded_body(probe.head, probe.body) || Bytes.empty
           !same_page?(body, decoded_body(base.head, base.body) || Bytes.empty) &&
-            !NextjsMiddlewareBypass.password_field.matches?(String.new(body).scrub)
+            !SignIn.password_field.matches?(String.new(body).scrub)
         end
 
         private def same_page?(a : Bytes, b : Bytes) : Bool

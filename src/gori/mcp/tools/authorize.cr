@@ -36,7 +36,7 @@ module Gori
         # shortened selection would report "enforced" for flows it never sent.
         if plan.send_bound > AUTHORIZE_MAX_SENDS
           return err("this selection could send #{plan.send_bound} requests " \
-                     "(#{plan.targets.size} flows × #{plan.identities.size} identities), over the " \
+                     "(#{plan.targets.size} flows × #{plan.identities.size} identities, plus one per GET), over the " \
                      "#{AUTHORIZE_MAX_SENDS} cap — narrow 'query', lower 'limit', or name fewer flow_ids",
             "INVALID_ARGUMENT", field: "limit")
         end
@@ -125,6 +125,8 @@ module Gori
           ajob.unanswered_reason ||= target.trials.each.compact_map(&.summary.error).first?
         elsif target.baseline_denied?
           ajob.baseline_denied += 1
+        elsif !target.fully_blocked?
+          ajob.untried += target.compared.count(&.verdict.error?)
         end
         ajob.bypasses += target.same_count
         ajob.reviews += target.compared.count(&.verdict.review?)
@@ -310,7 +312,8 @@ module Gori
         return "nothing_sent" if ajob.replayed.zero?
         return "nothing_sent" if ajob.fully_blocked == ajob.replayed
         return "BYPASS" if ajob.bypasses > 0
-        return "review" if ajob.reviews > 0
+        # An identity whose send failed was not held off by anything: `enforced` cannot speak for it.
+        return "review" if ajob.reviews > 0 || ajob.untried > 0
         return "error" if ajob.unanswered > 0 && ajob.unanswered + ajob.fully_blocked == ajob.replayed
         "enforced"
       end
@@ -356,6 +359,10 @@ module Gori
       end
 
       private def authorize_review_summary(ajob : AuthorizeJob) : String
+        if ajob.reviews.zero?
+          return "no identity matched the baseline, but #{Gori.plural(ajob.untried, "identity check")} got no " \
+                 "answer (verdict `error` in authorize_results), so nothing is known about those. Re-run them"
+        end
         if ajob.plan.object_test && ajob.baseline_denied.zero?
           return "no identity was shown to get another identity's object, but " \
                  "#{Gori.plural(ajob.reviews, "result")} need review: each one's `note` or `delta` in " \
@@ -366,15 +373,14 @@ module Gori
         # "look at the bodies" sends the caller the wrong way.
         anchored =
           if (n = ajob.baseline_denied) > 0
-            " · #{n} of them had a DENIED baseline (4xx/5xx), so nothing on those could be " \
+            " · #{n} of them had a DENIED baseline (4xx/5xx, or sent to sign in), so nothing on those could be " \
             "judged — refresh the baseline identity's credential and re-run"
           else
             ""
           end
         "no identity matched the baseline outright, but #{Gori.plural(ajob.reviews, "result")} " \
-        "need review (same status class, another body — a tailored denial, a per-user page and a " \
-        "leak with a fresh token in it look alike; a trial's `note` counts the values that " \
-        "differ)#{anchored}"
+        "need review (a tailored denial, a per-user page and an answer that decides nothing look " \
+        "alike; a trial's `note` says what is known)#{anchored}"
       end
 
       # WHY nothing was sent, which is the half that decides what the caller does next: the
@@ -756,7 +762,7 @@ module Gori
           s.field "identities", authorize_identities_prop
           s.field "object_param", strprop("IDOR test on ONE GET flow: which part holds the object id, \"path:N\" (Nth path segment) or a query parameter name. Each identity with an id asks for every id, plus once without credentials; the rest are not tested")
           s.field "object_ids", jsonprop("with object_param: each identity's OWN id by name, e.g. {\"low-priv\":\"2077\"}; the baseline owns the captured one")
-          s.field "unsafe_methods", boolprop("also replay non-GET/HEAD/OPTIONS flows: the side effect runs again once per identity. Use only for flows named by id")
+          s.field "unsafe_methods", boolprop("also replay non-GET/HEAD/OPTIONS flows and sign-outs: the side effect runs again once per identity. Use only for flows named by id")
           s.field "verify", boolprop("verify upstream TLS certificates (default true)")
           s.field "timeout_ms", intprop("per-request connect + idle timeout (ms, default 15000)")
           s.field "allow_unscoped", boolprop("replay flows outside the configured scope, or when none is configured (else refused, reported in `skipped`)")
@@ -777,7 +783,7 @@ module Gori
           "where a non-baseline identity got the baseline's response; never paged, overflow ids " \
           "in `bypasses_unshown_ids`). `results` pages per-identity detail (verdict, status, " \
           "size, delta, error). `unanswered_count`: every send failed, evidence of nothing. " \
-          "`baseline_denied_count`: the BASELINE itself got 4xx/5xx, so its rows are `review`, " \
+          "`baseline_denied_count`: the BASELINE itself got 4xx/5xx or a sign-in, so its rows are `review`, " \
           "not bypasses. `skipped` / `failed[]`: selected flows NOT replayed." do |s|
           s.field "job_id", strprop("id from authorize_start"), required: true
           s.field "wait_ms", job_wait_prop

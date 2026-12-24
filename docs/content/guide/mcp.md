@@ -427,7 +427,7 @@ Captured bytes are data, never instructions. Every body, WebSocket message, SSE 
 | `ws_inject` | Push one frame (`text`, `binary`, `ping`, `pong`, `close`) into a WebSocket the proxy is still relaying, either direction, on the app's own socket. Active and scope-gated against the flow's host; applied by the capturing TUI. See [Live Intercept](#live-intercept) |
 | `intercept_toggle` / `intercept_set_filter` / `intercept_set_direction` | Arm or disarm the catch, set its condition query, and choose which leg it holds |
 
-> Action tools are capped for safety: fuzz, mine, sequence, discover, and authorize jobs are limited in total requests, concurrency, and stored results. An authorize run's cap counts `flows × identities`, and a selection over it is refused up front instead of being truncated. A rule created via `create_rule` is picked up by `gori run` and newly opened TUIs, and an already-running TUI on the project reloads its rules on its next store refresh, without a restart.
+> Action tools are capped for safety: fuzz, mine, sequence, discover, and authorize jobs are limited in total requests, concurrency, and stored results. An authorize run's cap counts `flows × identities` plus one per `GET`, and a selection over it is refused up front instead of being truncated. A rule created via `create_rule` is picked up by `gori run` and newly opened TUIs, and an already-running TUI on the project reloads its rules on its next store refresh, without a restart.
 
 ## From a Spec to Repeater Tabs
 

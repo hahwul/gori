@@ -469,12 +469,13 @@ describe Gori::Tui::AuthorizeController do
     with_authorize_controller do |ctrl, host, session|
       server = TCPServer.new("127.0.0.1", 0)
       spawn(name: "authorize-numbers") do
-        n = 1000
         while client = server.accept?
           same = client.gets.to_s.includes?("/public")
+          own = 1002
           while (line = client.gets) && !line.empty?
+            own = 1001 if line.starts_with?("Cookie:")
           end
-          body = same ? "welcome" : %({"orders":[{"id":#{n += 1},"status":"paid"}]})
+          body = same ? "welcome" : %({"orders":[{"id":#{own},"status":"paid"}]})
           client << "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
           client.close
         end

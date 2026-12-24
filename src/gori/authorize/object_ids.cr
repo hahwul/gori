@@ -106,17 +106,10 @@ module Gori::Authorize
     # The position a form starts on: an id-looking query value under an id-looking name, else the
     # last id-looking path segment, else any id-looking value, else the last path segment.
     def self.likely(positions : Array(Position)) : Position?
-      positions.find { |p| p.kind.query? && p.name =~ /(id|uuid|guid)\z/i && id_like?(p.value) } ||
-        positions.reverse_each.find { |p| p.kind.path? && id_like?(p.value) } ||
-        positions.find { |p| id_like?(p.value) } ||
+      positions.find { |p| p.kind.query? && p.name =~ /(id|uuid|guid)\z/i && Authorize.id_like?(p.value) } ||
+        positions.reverse_each.find { |p| p.kind.path? && Authorize.id_like?(p.value) } ||
+        positions.find { |p| Authorize.id_like?(p.value) } ||
         positions.reverse_each.find(&.kind.path?) || positions.first?
-    end
-
-    # A number, a UUID, a long hex or an opaque token with a digit in it; not `v1`.
-    private def self.id_like?(value : String) : Bool
-      v = value.scrub
-      return true if v.matches?(/\A\d+\z/)
-      v.size >= 5 && v.matches?(/\d/) && v.matches?(/\A[A-Za-z0-9_.~%=-]+\z/)
     end
 
     # The one position `spec` names (`path:2`, `user_id`, `query:user_id`), or raises `Invalid`.
