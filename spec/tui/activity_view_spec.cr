@@ -474,6 +474,31 @@ describe "ActivityView Activity tab" do
     end
   end
 
+  # The draw reads only the head of a long message. What it shows must be what the whole one
+  # would have shown, the `…` included.
+  it "shows the same rows from a message's head as from all of it" do
+    pieces = ["word", "a", " ", "    ", "\n\n", "\t", "한글 문장", "\u{3000}", "e\u{301}", "\u{200b}", "👩‍💻", "\xff", "x" * 40]
+    rng = Random.new(864)
+    400.times do
+      message = String.build { |io| rng.rand(1..120).times { io << pieces.sample(rng) } }
+      whole = ActivityView.act_one_line(message)
+      {10, 24, 75}.each do |width|
+        {1, 3}.each do |rows|
+          shown = {whole, ActivityView.act_one_line(message, width, rows)}.map do |line|
+            lay = Wrap.layout(line, width)
+            { {lay.rows, rows + 1}.min, (0...{lay.rows, rows}.min).map { |i| line[lay.start_of(i)...lay.end_of(i)] } }
+          end
+          shown[1].should eq(shown[0]), "#{width}x#{rows} #{message.inspect}"
+        end
+      end
+    end
+  end
+
+  it "reads a bounded head of a long message, past leading blanks too" do
+    ActivityView.act_one_line("long message " * 20_000, 80, 3).bytesize.should be < 1_000
+    ActivityView.act_one_line(" " * 5_000 + "shown " * 20_000, 80, 1).should start_with("shown shown")
+  end
+
   # A short card keeps the list and loses the detail band.
   it "drops the detail band before it drops list rows on a short card" do
     tmp_store do |store|

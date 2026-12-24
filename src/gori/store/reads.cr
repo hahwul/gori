@@ -251,7 +251,8 @@ module Gori
       nil
     end
 
-    EVENT_COLS = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
+    EVENT_COLS            = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
+    EVENT_COLS_NO_PAYLOAD = EVENT_COLS.sub("payload", "NULL")
 
     # The Overview preview needs only a few rows at the head, without the
     # scan bounds and paging metadata of a filtered Activity page.
@@ -336,13 +337,16 @@ module Gori
     # never reused, so the page is otherwise the one a full scan returns. The Activity tab polls
     # with it: a narrowing that matches little read all 50k rows (27 ms) on every tick.
     #
+    # `payload: false` leaves every row's `payload` nil, for a caller that keeps many rows and
+    # shows none of it.
+    #
     # Does NOT rescue. `recent_agent_actions` degrades to `[]` because it garnishes a
     # notification that must go out either way; here the read IS the answer, so a swallowed
     # error would render as "no activity" — the operator's cue to stop looking.
     def events_recent(limit : Int32, before_id : Int64? = nil, *,
                       source : String? = nil, levels : Array(String)? = nil,
                       actor : String? = nil, query : String? = nil,
-                      seen : Int64? = nil) : EventPage
+                      seen : Int64? = nil, payload : Bool = true) : EventPage
       limit = limit.clamp(1, 500)
       # Both ends of the primary key, in one index-served round trip: `anchor` opens the page
       # and `min_id` is what decides whether `next_before` names a real place or the end. Two
@@ -360,7 +364,8 @@ module Gori
       if above < anchor - 1
         conds, args = event_narrowing(anchor, above, source, levels, actor, query)
         args << limit.to_i64
-        @db.query("SELECT #{EVENT_COLS} FROM events WHERE #{conds.join(" AND ")} " \
+        cols = payload ? EVENT_COLS : EVENT_COLS_NO_PAYLOAD
+        @db.query("SELECT #{cols} FROM events WHERE #{conds.join(" AND ")} " \
                   "ORDER BY id DESC LIMIT ?", args: args) do |rs|
           rs.each { rows << read_event(rs) }
         end
