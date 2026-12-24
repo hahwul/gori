@@ -1,0 +1,49 @@
+---
+name: Packaging
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/packaging.yml
+      - packaging/docker/**
+      - packaging/nix/**
+      - flake.nix
+      - flake.lock
+      - scripts/build-quic-deps.sh
+      - scripts/ci-http3-setup.sh
+permissions:
+  contents: read
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          load: true
+          tags: gori:packaging-check
+          cache-from: type=gha,scope=packaging-amd64
+          cache-to: type=gha,mode=max,scope=packaging-amd64
+      - name: Check image startup
+        run: docker run --rm gori:packaging-check --version
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate package and overlay
+        run: nix flake check --no-build
+      - name: Check source inputs
+        run: |
+          nix eval --impure --expr '
+            let
+              flake = builtins.getFlake (toString ./.);
+              lib = flake.inputs.nixpkgs.lib;
+            in import ./packaging/nix/source-filter-check.nix { inherit lib; root = ./.; }
+          '

@@ -7,6 +7,17 @@ name: GHCR Publish
 on:
   push:
     branches: [main]
+    # Match binary inputs and the image recipe. Documentation, tests and other
+    # packaging changes do not need two native release compilations.
+    paths:
+      - .github/workflows/publish-ghcr.yml
+      - packaging/docker/**
+      - scripts/build-quic-deps.sh
+      - scripts/ci-http3-setup.sh
+      - shard.yml
+      - shard.lock
+      - src/**
+      - docs/content/playbooks/**
   release:
     types: [published]
   workflow_dispatch:
