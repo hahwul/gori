@@ -515,6 +515,18 @@ module Gori
       rows
     end
 
+    # The state of each of `ids` that still exists, for a caller polling flows that may have
+    # finished: one statement for up to ID_CHUNK of them.
+    def flow_states(ids : Array(Int64)) : Hash(Int64, FlowState)
+      states = {} of Int64 => FlowState
+      return states if ids.empty?
+      @db.query("SELECT id, state FROM flows WHERE id IN (#{Array.new(ids.size, "?").join(',')})",
+        args: ids.map(&.as(DB::Any))) do |rs|
+        rs.each { states[rs.read(Int64)] = FlowState.new(rs.read(Int32)) }
+      end
+      states
+    end
+
     # A representative flow id for a (host, method, target) Sitemap node — prefers a
     # completed flow (one with a response), newest first. Used by the Sitemap "Open flow" /
     # "Send to Repeater" / "Send to Sequencer" / "Discover here" actions, whose node carries
