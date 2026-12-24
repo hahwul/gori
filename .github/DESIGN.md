@@ -7850,7 +7850,7 @@ Refines: the 2026-09-12 keyset entry and the R1 exemption for READ-mode edits (2
   hop's request and its TARGET together, so neither step can leave the credentials of one origin
   under the address of the other.
 
-### 2026-12-24 — A fuzz archive waits for the disk, and a queue is bounded by bytes (#2361)
+### 2026-12-24 — A fuzz archive waits for the disk, and a queue is bounded by bytes (#2363)
 
 Refines: P6. A result append used to refuse the row when four batches were waiting for SQLite, so
 that nothing on the way from the socket waited for a disk. The effect was that 100 answers of 2 MB

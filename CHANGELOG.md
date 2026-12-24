@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- A Fuzzer run with large responses can be saved again. Its archive gave up as soon as answers arrived faster than the disk took them, so `Shift-E`, `gori run fuzz save` and MCP `save_results` lost the run (#2361).
-- The Fuzzer's count and time left stay current on a fast run, where they used to stop near 256. A run also takes less CPU, and less than half the memory when responses are large (#2361).
-- A saved Fuzzer result shows the request sent on the wire only when it differs from the one the run built. In JSON, `wire` is null otherwise (#2361).
+- A Fuzzer run with large responses can be saved again. Its archive gave up as soon as answers arrived faster than the disk took them, so `Shift-E`, `gori run fuzz save` and MCP `save_results` lost the run (#2363).
+- The Fuzzer's count and time left stay current on a fast run, where they used to stop near 256. A run also takes less CPU, and less than half the memory when responses are large (#2363).
+- A saved Fuzzer result shows the request sent on the wire only when it differs from the one the run built. In JSON, `wire` is null otherwise (#2363).
 - Undone edits can be redone: `⇧U` in READ, or `Ctrl-⇧Z` where the terminal reports it. `Ctrl-Z` now also works in `TARGET` and `SNI`, the `/` filters, the find, rename and tag prompts, settings and form fields, and the byte editors, and takes back typing in one-line fields a word at a time (#2356).
 - **Reopen closed tab** in `^P` brings back a Repeater, Fuzzer, Miner or Sequencer tab you closed in this window, with its request, config and name, and a Repeater tab's last response (#2355).
 - `gori run` takes the name a sibling command uses for the same flag: `--request` or `--request-file`, `--insecure`, `--unsafe` or `--unsafe-methods`, `--include-sensitive` for `--show-values`, and `send --target`. `send --flow 1` now names the command that resends a captured flow (#2354).
