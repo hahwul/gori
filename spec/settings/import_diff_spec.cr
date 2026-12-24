@@ -18,6 +18,19 @@ describe Gori::Settings, ".import_diff" do
     Gori::Settings.path_override = previous
   end
 
+  it "shows both directions of the redaction default even when false is omitted" do
+    previous = Gori::Settings.redaction_default?
+    [true, false].each do |target|
+      Gori::Settings.redaction_default = !target
+      root = JSON.parse(%({"redaction":{"default":#{target}}}))
+      diff = Gori::Settings.import_diff(root).changes
+      diff["redaction"].should eq(["redaction.default  #{!target} → #{target}"])
+      Gori::Settings.redaction_default?.should eq(!target)
+    end
+  ensure
+    Gori::Settings.redaction_default = previous unless previous.nil?
+  end
+
   it "shows built-in theme names but hides custom names and command text" do
     old = Gori::Settings.theme
     Gori::Settings.theme = "goridark"
