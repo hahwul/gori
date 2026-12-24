@@ -806,6 +806,8 @@ Raising the cap takes effect on the next project open. Lowering it does not recl
 
 Before you confirm **Compress**, compare the free space on the project volume with the estimate for temporary files. The estimate allows for up to twice the database size. It is a warning, since temporary files may use another volume and the actual size varies. If free space is unknown, check it yourself before continuing.
 
+If gori detects that the project changed after the estimate, reopen **Compress** to review the new estimate before deleting data.
+
 Compression permanently deletes the selected data before SQLite reclaims disk space. If that last step fails, **Retry** runs only `VACUUM`. It never repeats the deletions. Cancelling the retry leaves any completed deletions in place.
 
 Surfaces that do not own capture never prune, regardless of the cap: `gori mcp`'s store, a project opened only to count its objects for a delete preview, and a freshly created project.

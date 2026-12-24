@@ -227,6 +227,45 @@ class Gori::Store
     conn.exec("DELETE FROM flow_live_chunks")
   end
 
+  # The picker holds no locks while the user considers the estimate. Check the
+  # measured file again under both locks, before even opening it for migration.
+  struct CompactSource
+    CHANGED = "project changed — review compression again"
+
+    def initialize(path : String, measured : File::Info? = nil)
+      @db = File.info(path)
+      raise Gori::Error.new(CHANGED) if measured && !measured.same_file?(@db)
+      @wal = File.info?("#{Paths.real_file(path)}-wal")
+    end
+
+    def check!(path : String, *, deleting : Bool) : Nil
+      current = File.info?(path)
+      raise Gori::Error.new("project no longer exists") unless current
+      # A failed VACUUM can follow a committed deletion. A retry may therefore
+      # see a new revision, but must still target the same database file.
+      return if !deleting && @db.same_file?(current)
+      return if same_revision?(@db, current) && same_revision?(@wal, File.info?("#{Paths.real_file(path)}-wal"))
+      raise Gori::Error.new(CHANGED)
+    end
+
+    private def same_revision?(before : File::Info?, after : File::Info?) : Bool
+      return after.nil? unless before
+      return false unless after
+      before.same_file?(after) && before.size == after.size && before.modification_time == after.modification_time
+    end
+  end
+
+  # Keep other project writers out across all the scans and the snapshot, but
+  # release both locks before asking the user to confirm.
+  def self.prepare_compact(path : String) : {CompactStats, CompactSource}?
+    original = File.info(path)
+    with_compact_locks(path) do
+      stats = measure(path)
+      # Closing the measurement connection can checkpoint the WAL.
+      {stats, CompactSource.new(path, original)}
+    end
+  end
+
   # Strip the selected data and VACUUM. Returns the before/after on-disk sizes, or
   # nil when another live instance holds the capture lock (the project is being
   # captured into — compaction would race its writer). The DELETE step is atomic:
@@ -235,29 +274,18 @@ class Gori::Store
   # commit (it is illegal inside a transaction) and CANNOT be rolled back, so its failure
   # is caught and reported via CompactResult#vacuumed=false rather than re-raised — the
   # data is already gone, only the disk reclaim was skipped.
-  def self.compact(path : String, plan : CompactPlan) : CompactResult?
-    return nil unless File.exists?(path)
+  def self.compact(path : String, plan : CompactPlan, *, source : CompactSource? = nil) : CompactResult?
+    unless File.exists?(path)
+      raise Gori::Error.new("project no longer exists") if source
+      return nil
+    end
     # Before the lock: there is no point serialising against a capturer for a file we are
     # about to refuse, and the refusal itself is what keeps the driver from leaking its
     # handle (see Store.refuse_non_database). Raised, not `nil` — `nil` means "another
     # instance is capturing", and the caller prints that as a different sentence.
     refuse_non_database(path)
-    # Probe the SAME capture lock a live session would hold: keyed on the DB file for an
-    # arbitrary `--db` database, or the legacy per-directory lock for the canonical registry
-    # db — so compaction of a `--db` file being captured into is still correctly refused.
-    lock = CaptureLock.try_at(Project.new("", path).capture_lock_path)
-    return nil unless lock # another live instance is capturing into this project
-    # And the other half of "in use", for the same reason `ProjectRegistry#delete` asks it: an MCP
-    # server takes no capture lock and still writes into this database. Compaction is the MORE
-    # destructive of the two — it runs `DELETE FROM fuzz_results/h2_frames/...` and rewrites the
-    # whole file — so a peer holding it open must stop it just as a peer capturing does. Held
-    # across the strip and the VACUUM, then released with the capture lock.
-    open_guard = OpenLock.try_exclusive(path)
-    unless open_guard
-      lock.close
-      return nil
-    end
-    begin
+    with_compact_locks(path) do
+      source.try &.check!(path, deleting: plan.removes_data?)
       before = File.info(path).size
       db = DB.open(compact_url(path))
       begin
@@ -297,8 +325,26 @@ class Gori::Store
       # VACUUM may recreate the -wal/-shm sidecars; re-tighten them to 0600.
       harden_permissions(path)
       CompactResult.new(before, File.info(path).size, failure)
+    end
+  end
+
+  private def self.with_compact_locks(path : String, &)
+    # Probe the SAME capture lock a live session would hold: keyed on the DB file for an
+    # arbitrary `--db` database, or the legacy per-directory lock for the canonical registry
+    # db — so compaction of a `--db` file being captured into is still correctly refused.
+    lock = CaptureLock.try_at(Project.new("", path).capture_lock_path)
+    return nil unless lock # another live instance is capturing into this project
+    # And the other half of "in use", for the same reason `ProjectRegistry#delete` asks it: an MCP
+    # server takes no capture lock and still writes into this database. Compaction is the MORE
+    # destructive of the two — it runs `DELETE FROM fuzz_results/h2_frames/...` and rewrites the
+    # whole file — so a peer holding it open must stop it just as a peer capturing does. Held
+    # across the strip and the VACUUM, then released with the capture lock.
+    begin
+      open_guard = OpenLock.try_exclusive(path)
+      return nil unless open_guard
+      yield
     ensure
-      open_guard.close
+      open_guard.try &.close
       lock.close
     end
   end
