@@ -31,12 +31,13 @@ module Gori
     # after the body BLOBs and outside `idx_flows_list`, so reading them walks each row's overflow
     # chain. A probe per listed row made a 1000-row page holding 500 MB of bodies 91 ms instead of
     # 1.2. So only what prints them asks: the machine row feeds (`gori run history`/`capture`,
-    # MCP), a TTFB ranking, and the History rows on screen while the TTFB column is.
-    def with_late_columns(rows : Array(FlowRow)) : Array(FlowRow)
+    # MCP), a TTFB ranking, and the History rows on screen while the TTFB column is. `control` as
+    # on `search`: a full page of them is worth yielding in.
+    def with_late_columns(rows : Array(FlowRow), control : QueryControl? = nil) : Array(FlowRow)
       late = {} of Int64 => {Int64?, String?}
       rows.each_slice(500) do |slice|
-        @db.query("SELECT id, ttfb_us, error FROM flows WHERE id IN (#{Array.new(slice.size, "?").join(',')})",
-          args: slice.map(&.id.as(DB::Any))) do |rs|
+        controlled_query("SELECT id, ttfb_us, error FROM flows WHERE id IN (#{Array.new(slice.size, "?").join(',')})",
+          slice.map(&.id.as(DB::Any)), control) do |rs|
           rs.each { late[rs.read(Int64)] = {rs.read(Int64?), rs.read(String?)} }
         end
       end
@@ -112,7 +113,7 @@ module Gori
       controlled_query(Store.ranked_sql(filter, by), args, control) do |rs|
         rs.each { rows << read_row(rs) }
       end
-      rows = with_late_columns(rows) if by.ttfb?
+      rows = with_late_columns(rows, control) if by.ttfb?
       rows.sort! { |a, b| by.compare(a, b) }
     end
 

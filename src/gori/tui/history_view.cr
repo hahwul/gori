@@ -2375,10 +2375,11 @@ module Gori::Tui
         detail.row.connect_protocol.nil? && @detail_ws.nil? && !@detail_updated
     end
 
-    # Bring the open flow's frame log up to date, and redraw only a pane that shows it.
+    # Bring the open flow's frame log up to date, and rebuild only a pane that shows it. The
+    # other half counts while the split is off or too narrow to draw: it comes back as it was.
     private def refresh_detail_frames(store : Store, detail : Store::FlowDetail) : Bool
       return false unless load_detail_frames(store, detail)
-      if @detail_pane == :frames || (split_enabled? && split_companion_pane == :frames)
+      if @detail_pane == :frames || @split_companion.try(&.[0]) == :frames
         drop_detail_cache
         @detail_scroll = @detail_scroll.clamp(0, detail_scroll_max)
       end
