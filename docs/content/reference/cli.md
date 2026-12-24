@@ -2337,6 +2337,7 @@ Stored as [`user_agents`](/reference/config/#user-agents) in `settings.json`, an
 ```bash
 gori settings export --sections network,scan_rules -o team-profile.json
 gori settings import team-profile.json --dry-run     # show what would be applied
+gori settings import team-profile.json --dry-run --diff
 gori settings import team-profile.json --sections network
 ```
 
@@ -2365,6 +2366,7 @@ A section marked *not set* is still a valid name for `--sections`. Exporting it 
 | `--sections a,b` | both | Comma-separated section names; at least one. Export defaults to everything except secret-bearing sections; import defaults to every section in the file |
 | `-o`, `--out FILE` | export | Write to a file instead of stdout |
 | `--dry-run` | import | Print which sections would be applied, then exit without writing |
+| `--diff` | import | Use with `--dry-run` to see changed fields and list sizes before and after replacement |
 | `--allow-commands` | import | Apply rules that run an external command, serve a local file, or send an environment variable to a proxy or a rewritten request. Required when the profile carries one; without it the import is refused and nothing is written |
 | `--json` | tls-fingerprint | Emit the report as JSON, always including the decomposed JA3 string and `ja4_r` |
 | `--preset NAME` | tls-fingerprint | Report what a per-send `--tls-preset NAME` override would send instead (see below) |
@@ -2375,6 +2377,10 @@ A section you do not select, or that the profile does not carry, is left as it w
 - **Object-of-scalars sections apply key by key**: `network`, `editor`, `probe`. A key the profile omits keeps its current value, so a team profile that pins `network.upstream_proxy` leaves everyone's `bind_port` alone.
 
 `export` omits a section sitting at its factory default, so exporting from a machine where a value is default does not reset that value on a machine where it is not. Pass `--dry-run` to see which sections an import would touch. It errs on the side of listing one, so a section it does not name is a no-op.
+
+`--dry-run --diff` applies the profile in memory and compares the result with the loaded settings. For example, `tabs  replace list (7 → 3)` means three entries will replace seven. A list still appears if its contents change while its length stays the same. A partial section that only sets fields to their current values reads `(unchanged)`.
+
+The diff hides command text, environment values, list entries and custom theme names. It summarizes command and network warnings on stderr. To review the actual commands before importing, run `--dry-run` without `--diff`.
 
 Import goes through the same writer the TUI uses, so it keeps the atomic write and cannot clobber a concurrently-running gori's edit to, or deletion of, a section it did not touch. Unrecognised sections in the file are reported and ignored.
 
@@ -2410,7 +2416,7 @@ Three more shapes run no command but are listed and gated the same way, as `env`
 note: 5 entries in this profile run a local command (2 rewriter pipe, 1 scan_rules exec, 1 statusline sh -c, 1 editor exec) — whoever imports it runs them with their own privileges
 ```
 
-`import` lists them one per line, argv included, and refuses to write until you acknowledge them. `--dry-run` prints the same list and writes nothing either way:
+`import` lists them one per line, argv included, and refuses to write until you acknowledge them. With `--dry-run` alone, you can review the same list without writing anything.
 
 ```
 $ gori settings import team-profile.json

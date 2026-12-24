@@ -2309,6 +2309,7 @@ gori settings user-agents --reset        # 내장 목록으로 되돌리기
 ```bash
 gori settings export --sections network,scan_rules -o team-profile.json
 gori settings import team-profile.json --dry-run     # 무엇이 적용될지 미리 보기
+gori settings import team-profile.json --dry-run --diff
 gori settings import team-profile.json --sections network
 ```
 
@@ -2337,6 +2338,7 @@ rewriter  (can carry commands)
 | `--sections a,b` | 공통 | 쉼표로 구분한 섹션 이름, 최소 하나. export 기본값은 비밀을 담은 섹션을 제외한 전부, import 기본값은 파일에 있는 전부 |
 | `-o`, `--out FILE` | export | stdout 대신 파일로 기록 |
 | `--dry-run` | import | 적용될 섹션만 출력하고 아무것도 쓰지 않고 종료 |
+| `--diff` | import | `--dry-run`과 함께 사용해 변경되는 필드와 목록 교체 전후의 항목 수를 확인합니다 |
 | `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시나 재작성한 요청으로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
 | `--json` | tls-fingerprint | 리포트를 JSON으로 출력. 분해된 JA3 문자열과 `ja4_r`가 항상 포함됩니다 |
 | `--preset NAME` | tls-fingerprint | 전송 단위 `--tls-preset NAME` 오버라이드가 대신 보낼 것을 보고 (아래 참고) |
@@ -2347,6 +2349,10 @@ rewriter  (can carry commands)
 - **스칼라 오브젝트 섹션은 키 단위로 적용됩니다**: `network`, `editor`, `probe`. 프로필이 생략한 키는 현재 값을 유지하므로, `network.upstream_proxy`만 지정한 팀 프로필은 `bind_port`를 건드리지 않습니다.
 
 `export`는 공장 기본값 상태인 섹션을 쓰지 않으므로, 어떤 값이 기본값인 머신에서 export해도 그 값이 기본값이 아닌 머신에서 되돌려지지 않습니다. import가 무엇을 건드릴지는 `--dry-run`으로 확인하세요. 목록에 넣는 쪽으로 넉넉하게 판단하므로, 거기 없는 섹션은 아무 변화도 없습니다.
+
+`--dry-run --diff`는 가져올 설정을 메모리에서 적용해 현재 설정과 비교합니다. 예를 들어 `tabs  replace list (7 → 3)`은 탭 설정 7개가 3개로 교체된다는 뜻입니다. 항목 수가 같아도 내용이 달라지면 표시됩니다. 현재 값과 같은 필드만 지정한 섹션에는 `(unchanged)`가 붙습니다.
+
+명령어, 환경 변수 값, 목록 내용, 사용자 지정 테마 이름은 숨깁니다. 명령 실행이나 네트워크 설정에 관한 경고는 stderr에 요약해 표시합니다. 적용 전에 명령어 원문을 검토하려면 `--diff`를 빼고 `--dry-run`만 사용하세요.
 
 import는 TUI와 동일한 저장 경로를 거치므로 원자적 쓰기가 유지되고, 동시에 실행 중인 gori가 건드리지 않은 섹션에 한 편집이나 삭제를 덮어쓰지 않습니다. 파일에 있는 알 수 없는 섹션은 보고하고 무시합니다.
 
@@ -2382,7 +2388,7 @@ export가 그런 섹션을 담게 되면 `-o FILE`은 `0600`으로 생성되고,
 note: 5 entries in this profile run a local command (2 rewriter pipe, 1 scan_rules exec, 1 statusline sh -c, 1 editor exec) — whoever imports it runs them with their own privileges
 ```
 
-`import`는 argv까지 한 줄씩 나열하고, 확인을 받기 전까지 쓰지 않습니다. `--dry-run`도 같은 목록을 출력하며 어느 쪽이든 아무것도 쓰지 않습니다:
+`import`는 argv까지 한 줄씩 나열하고, 확인을 받기 전까지 쓰지 않습니다. `--dry-run`만 사용하면 설정을 쓰지 않고 같은 목록을 검토할 수 있습니다.
 
 ```
 $ gori settings import team-profile.json

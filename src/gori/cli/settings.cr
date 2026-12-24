@@ -326,17 +326,20 @@ module Gori::CLI
   private def self.run_settings_import(args : Array(String)) : Nil
     sections = nil.as(Array(String)?)
     dry = false
+    diff = false
     allow_commands = false
     parser = option_parser("gori settings import") do |p|
-      p.banner = "Usage: gori settings import FILE [--sections a,b] [--dry-run] [--allow-commands]"
+      p.banner = "Usage: gori settings import FILE [--sections a,b] [--dry-run [--diff]] [--allow-commands]"
       p.on("--sections=LIST", "Comma-separated top-level sections to apply (default: every section in FILE)") { |v| sections = split_sections("import", v) }
       p.on("--dry-run", "Print which sections would be applied, then exit without writing") { dry = true }
+      p.on("--diff", "With --dry-run, show changed fields and list counts without exposing private values") { diff = true }
       p.on("--allow-commands", "Apply rules that run an external command, serve a local file or send a stored value to a host it names (required when the profile carries one)") { allow_commands = true }
     end
     # Same leftovers as every other verb, read as FILENAMES instead of refused — `--` carries
     # its POSIX meaning here. See `stray_args` for both halves of what dropping its run cost.
     rest = stray_args(parser, args)
 
+    abort "gori settings import: --diff requires --dry-run" if diff && !dry
     file = rest[0]?
     abort "gori settings import: needs a file\n#{parser}" unless file
     # One profile per run. Taking rest[0] and dropping the rest turned a typo — a missing
@@ -361,6 +364,7 @@ module Gori::CLI
     end
     abort "gori settings import: #{file} is not a settings document (expected a JSON object)" unless root.as_h?
 
+    return run_settings_diff(root, sections, allow_commands) if diff
     Settings.load
     # Settings gori could not load leave EVERY section at its factory default and the 3-way
     # merge without a base, so the `save` inside import_document writes those defaults over
@@ -423,6 +427,54 @@ module Gori::CLI
     # read "imported 0 section(s)" over a write that had just happened.
     applied = Settings.import_document(raw, sections)
     puts "imported #{applied.size} section(s) into #{Settings.path}#{applied.empty? ? "" : ": #{applied.join(", ")}"}"
+  end
+
+  # The regular dry run deliberately lists command lines and destinations. Keep the
+  # warnings here, but never echo arbitrary profile text, including rejected values.
+  private def self.run_settings_diff(root : JSON::Any, only : Array(String)?, allowed : Bool,
+                                     output : IO = STDOUT, warnings : IO = STDERR) : Nil
+    warning_io = Settings.warning_io
+    begin
+      Settings.warning_io = nil
+      Settings.load(read_only: true)
+      if Settings.load_degraded?
+        warnings.puts "note: the comparison below is against DEFAULTS, not your real settings"
+      elsif Settings.load_warning
+        warnings.puts "warning: some local settings could not be read. Run --dry-run without --diff for details."
+      end
+      diff = Settings.import_diff(root, only, Tui::Theme::BUILTIN_THEMES.keys)
+      changes = diff.changes
+      warnings.puts "warning: some profile values were ignored or reset" if diff.warning
+      report_diff_warnings(warnings, root, changes.keys, only, allowed)
+      return output.puts "nothing to apply — no selected sections in the profile" if changes.empty?
+      output.puts "would apply #{changes.size} section(s). Other fields keep their current values."
+      changes.each do |section, lines|
+        output.puts "  #{section}  (unchanged)" if lines.empty?
+        lines.each { |line| output.puts "  #{line}" }
+      end
+    ensure
+      Settings.warning_io = warning_io
+    end
+  rescue Error
+    abort "gori settings import: cannot apply the profile. Run --dry-run without --diff for details."
+  end
+
+  private def self.report_diff_warnings(warnings, root, applicable, only, allowed) : Nil
+    if only.nil? && root.as_h.size > applicable.size
+      warnings.puts "warning: #{root.as_h.size - applicable.size} unrecognised section(s) ignored"
+    end
+    if applicable.includes?("env") && (env = root["env"].as_h?)
+      if env.has_key?("syntax") || env.has_key?("prefix")
+        warnings.puts "note: this install keeps its token grammar and prefix"
+      end
+    end
+    unless Settings.import_exposures(root, applicable).empty?
+      warnings.puts "warning: this profile changes network exposure or trust. Review --dry-run without --diff."
+    end
+    commands = Settings.command_entries(root, applicable)
+    return if commands.empty?
+    warnings.puts "#{run_a_command(commands)} with your privileges. Review --dry-run without --diff."
+    warnings.puts command_report_footer(commands.size, dry: true, allowed: allowed)
   end
 
   # A profile carrying `env.syntax` is IGNORED on that one key (`Settings.import_document` strips
