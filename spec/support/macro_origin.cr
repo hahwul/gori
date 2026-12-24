@@ -22,6 +22,8 @@ class MacroTokenOrigin
   property max_uses = 1
   # How long a candidate (anything but /form) is held before it is answered.
   property submit_delay : Time::Span = Time::Span.zero
+  # How many candidates still get a 429 that asks for no wait.
+  property limited = 0
   # 1-based numbers of the /form requests that answer 500 whatever `form_status` says.
   property fail_forms = Set(Int32).new
 
@@ -82,6 +84,11 @@ class MacroTokenOrigin
     @peak = Math.max(@peak, @open)
     Fiber.yield # a candidate that overlaps another is seen overlapping, not serialised by luck
     sleep @submit_delay if @submit_delay > Time::Span.zero
+    if @limited > 0
+      @limited -= 1
+      @open -= 1
+      return response(429, "Retry-After: 0\r\n")
+    end
     tok = text.lines.find(&.downcase.starts_with?("x-token:")).try(&.split(':', 2).[1].strip) || ""
     ok = @minted.includes?(tok) && @uses[tok] < @max_uses
     @uses[tok] += 1 if ok

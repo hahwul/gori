@@ -151,7 +151,15 @@ module Gori
       # buffers the job already holds, except the two encoded variants.
       def self.needles(job : Job) : Array(Bytes)
         list = Array(Bytes).new(job.payloads.size + job.payload_spans.size)
-        # The bytes themselves first, so a many-position job that reaches `MAX_NEEDLES` drops an
+        # The position a sniper row varied goes first, in every spelling: the others hold the
+        # template's values, which every row of the run has. In position order, a request with
+        # more than `MAX_NEEDLES` of them left the one echo that differs per row unmasked.
+        if pos = job.position
+          job.payloads[pos]?.try { |payload| add_needle(list, payload.to_slice) }
+          job.payload_spans[pos]?.try { |span| add_span_needle(list, job.bytes, span) }
+          job.payloads[pos]?.try { |payload| add_escaped_needles(list, payload) }
+        end
+        # The bytes themselves next, so a many-position job that reaches `MAX_NEEDLES` drops an
         # escaped variant rather than what actually went on the wire.
         job.payloads.each { |payload| add_needle(list, payload.to_slice) }
         # A span is `{start, end}`, the shape `Template#render_spans` builds, not Crystal's
@@ -161,17 +169,20 @@ module Gori
         job.ws_frames.try &.each do |frame|
           frame.payload_spans.each { |span| add_span_needle(list, frame.payload, span) }
         end
-        job.payloads.each do |payload|
-          # Built only when they can differ: the common payload is plain text, and string
-          # allocations per response to learn that would be the fingerprint's whole garbage.
-          next unless payload.valid_encoding? && payload.bytesize >= MIN_NEEDLE
-          add_html_needles(list, payload)
-          add_needle(list, URI.encode_www_form(payload, space_to_plus: false).to_slice) unless payload.to_slice.all? { |b| URI.unreserved?(b) }
-          add_json_needles(list, payload)
-        end
+        job.payloads.each_with_index { |payload, k| add_escaped_needles(list, payload) unless k == pos }
         # Longest first, so a payload and the longer escaped form containing it mask as one span.
         list.sort! { |a, b| b.size <=> a.size }
         list
+      end
+
+      # Built only when they can differ and there is room for them: the common payload is plain
+      # text, and string allocations per response to learn that would be the fingerprint's whole
+      # garbage.
+      private def self.add_escaped_needles(list : Array(Bytes), payload : String) : Nil
+        return if list.size >= MAX_NEEDLES || payload.bytesize < MIN_NEEDLE || !payload.valid_encoding?
+        add_html_needles(list, payload)
+        add_needle(list, URI.encode_www_form(payload, space_to_plus: false).to_slice) unless payload.to_slice.all? { |b| URI.unreserved?(b) }
+        add_json_needles(list, payload)
       end
 
       # An HTML page echoes `<>&` one way and a quote several: `HTML.escape` writes `&#39;` and
@@ -217,7 +228,7 @@ module Gori
       # `Matcher.count_metrics` over `body` with every needle occurrence counted as ONE
       # non-space byte: {length, words, lines} of the response as it would read had it echoed a
       # one-byte payload. `words`/`lines` are the caller's `count_metrics` of the same body, so
-      # only the occurrences are walked. Needles are tried where `mix_text` tries them (wherever
+      # only the occurrences are walked. Needles are tried where `fold` tries them (wherever
       # a normalized unit can start, never inside a letter/digit token), so `--ac` and the shape
       # key agree on what counts as an echo. Whole body, no unit cap: these are compared.
       def self.masked_metrics(body : Bytes, needles : Array(Bytes), words : Int32,
@@ -253,7 +264,7 @@ module Gori
         {length, words - pending, lines}
       end
 
-      # The needle occurrence at `i`, tried where `mix_text` tries one: where a unit can start.
+      # The needle occurrence at `i`, tried where `fold` tries one: where a unit can start.
       private def self.echo_at(body : Bytes, i : Int32, needles : Array(Bytes)) : Int32?
         cls = CLASS.to_unsafe
         return nil unless i == 0 || cls[body.unsafe_fetch(i - 1)] < C_DIGIT || cls[body.unsafe_fetch(i)] < C_DIGIT
@@ -287,7 +298,8 @@ module Gori
       def self.compute(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
                        timed_out : Bool, head : Bytes, body : Bytes,
                        needles : Array(Bytes) = NO_NEEDLES, unit_cap : Int32 = BODY_UNITS) : Int64
-        digest(status, grpc_status, error, incomplete, timed_out, head, body, needles, unit_cap)[0]
+        key = status ? body_key(body, needles, unit_cap) : NO_BODY
+        digest(status, grpc_status, error, incomplete, timed_out, head, key, needles)[0]
       end
 
       # {masked, unmasked}: the fingerprint of one response, and the one it has with nothing
@@ -295,15 +307,55 @@ module Gori
       # pays the second pass. `Ids` turns the pair into the row's shape.
       def self.keys(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
                     timed_out : Bool, head : Bytes, body : Bytes, needles : Array(Bytes)) : {Int64, Int64}
-        masked, hit = digest(status, grpc_status, error, incomplete, timed_out, head, body, needles, BODY_UNITS)
-        return {masked, masked} unless hit
-        {masked, digest(status, grpc_status, error, incomplete, timed_out, head, body, NO_NEEDLES, BODY_UNITS)[0]}
+        keys(status, grpc_status, error, incomplete, timed_out, head,
+          status ? body_keys(body, needles) : {NO_BODY, NO_BODY}, needles)
       end
 
-      # The fingerprint, and whether a needle was masked anywhere in it.
+      # `keys` over a body that was already read (`ResponsePage#keys`).
+      def self.keys(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
+                    timed_out : Bool, head : Bytes, body : {BodyKey, BodyKey}, needles : Array(Bytes)) : {Int64, Int64}
+        masked, hit = digest(status, grpc_status, error, incomplete, timed_out, head, body[0], needles)
+        return {masked, masked} unless hit || body[0].hit
+        {masked, digest(status, grpc_status, error, incomplete, timed_out, head, body[1], NO_NEEDLES)[0]}
+      end
+
+      # The body's part of a fingerprint: its digest, whether the window reached the body's end,
+      # and whether a needle was masked in it.
+      record BodyKey, value : UInt64, whole : Bool, hit : Bool do
+        # Whether both read the same normalized text, to the end.
+        def same_text?(other : BodyKey) : Bool
+          whole && other.whole && value == other.value
+        end
+      end
+
+      # A failed send's: it has no body to read.
+      NO_BODY = BodyKey.new(0_u64, true, false)
+
+      def self.body_key(body : Bytes, needles : Array(Bytes) = NO_NEEDLES, unit_cap : Int32 = BODY_UNITS) : BodyKey
+        key = fold(window(body), needles, unit_cap) { }
+        body.size > BODY_RAW_MAX ? key.copy_with(whole: false) : key
+      end
+
+      # {masked, unmasked}, as `keys`.
+      def self.body_keys(body : Bytes, needles : Array(Bytes)) : {BodyKey, BodyKey}
+        masked = body_key(body, needles)
+        {masked, masked.hit ? body_key(body) : masked}
+      end
+
+      # What of `body` a key reads.
+      def self.window(body : Bytes) : Bytes
+        body.size > BODY_RAW_MAX ? body[0, BODY_RAW_MAX] : body
+      end
+
+      # The offset and size of each number and id-like token `body_key` folds, in order: the
+      # spans of a page that a response may fill with a value of its own.
+      def self.each_value(body : Bytes, needles : Array(Bytes), & : Int32, Int32 ->) : Nil
+        fold(window(body), needles, BODY_UNITS) { |at, size| yield at, size }
+      end
+
+      # The fingerprint, and whether a needle was masked in the head.
       private def self.digest(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
-                              timed_out : Bool, head : Bytes, body : Bytes, needles : Array(Bytes),
-                              unit_cap : Int32) : {Int64, Bool}
+                              timed_out : Bool, head : Bytes, body : BodyKey, needles : Array(Bytes)) : {Int64, Bool}
         hit = false
         h = FNV_OFFSET
         h = mix(h, VERSION)
@@ -314,12 +366,10 @@ module Gori
         h = mix_i32(h, grpc_status || -1)
         # A failed send has no response to describe; its class above is the whole shape.
         if status
-          h, head_hit = mix_head(h, head, needles)
+          h, hit = mix_head(h, head, needles)
           h = mix(h, 'B'.ord.to_u8)
-          raw = body.size > BODY_RAW_MAX ? body[0, BODY_RAW_MAX] : body
-          h, whole, body_hit = mix_text(h, raw, needles, unit_cap)
-          h = mix(h, whole && raw.size == body.size ? 1_u8 : 0_u8)
-          hit = head_hit || body_hit
+          h = mix_u64(h, body.value)
+          h = mix(h, body.whole ? 1_u8 : 0_u8)
         end
         {h.to_i64!, hit}
       end
@@ -463,18 +513,20 @@ module Gori
         names.sort!
         h = mix(h, 'H'.ord.to_u8)
         names.each { |v| h = mix_u64(h, v) }
-        h, _, in_location = mix_text(mix(h, 'L'.ord.to_u8), location, needles)
-        h, _, in_type = mix_text(mix(h, 'C'.ord.to_u8), content_type, needles)
-        {h, in_location | in_type}
+        in_location = fold(location, needles, Int32::MAX) { }
+        h = mix_u64(mix(h, 'L'.ord.to_u8), in_location.value)
+        in_type = fold(content_type, needles, Int32::MAX) { }
+        h = mix_u64(mix(h, 'C'.ord.to_u8), in_type.value)
+        {h, in_location.hit | in_type.hit}
       end
 
       # One pass over `bytes`: payload spans, digit runs, id-like tokens and
       # whitespace runs each fold to a marker; every other byte folds as itself. The normalized
       # stream goes through a `Sink`, which packs it eight bytes to a multiply — this runs over
-      # up to `BODY_UNITS` units of every response. Returns the hash, whether it read to the
-      # end of `bytes` (rather than stopping at `unit_cap`), and whether a needle was masked.
-      private def self.mix_text(h : UInt64, bytes : Bytes, needles : Array(Bytes),
-                                unit_cap : Int32 = Int32::MAX) : {UInt64, Bool, Bool}
+      # up to `BODY_UNITS` units of every response. The key says whether it read to the end of
+      # `bytes` (rather than stopping at `unit_cap`) and whether a needle was masked. Yields the
+      # offset and size of each number or token it folded.
+      private def self.fold(bytes : Bytes, needles : Array(Bytes), unit_cap : Int32, & : Int32, Int32 ->) : BodyKey
         limit = bytes.size
         units = 0
         hit = false
@@ -493,7 +545,12 @@ module Gori
             i += len
           elsif c >= C_DIGIT
             j, kind, word = scan_token(bytes, i, limit, cls)
-            kind == 0_u8 ? sink.word(word) : sink.mark(kind)
+            if kind == 0_u8
+              sink.word(word)
+            else
+              sink.mark(kind)
+              yield i, j - i
+            end
             i = j
           elsif c == C_SPACE
             sink.mark(MARK_SPACE)
@@ -505,7 +562,7 @@ module Gori
             i += 1
           end
         end
-        {mix_u64(h, sink.finish), i >= limit, hit}
+        BodyKey.new(sink.finish, i >= limit, hit)
       end
 
       private def self.needle_first_bytes(needles : Array(Bytes)) : {StaticArray(Bool, 256), Bool}
@@ -519,7 +576,7 @@ module Gori
         {first, any_needle}
       end
 
-      # Byte classes for `mix_text`, one load per byte. Ordered so `>= C_DIGIT` is "part of a
+      # Byte classes for `fold`, one load per byte. Ordered so `>= C_DIGIT` is "part of a
       # token".
       private C_OTHER  = 0_u8
       private C_SPACE  = 1_u8
@@ -527,7 +584,7 @@ module Gori
       private C_HEX    = 3_u8 # a-f / A-F
       private C_LETTER = 4_u8 # every other ASCII letter
 
-      # A heap `Bytes`, not a StaticArray: `mix_text` holds its pointer, and a StaticArray
+      # A heap `Bytes`, not a StaticArray: `fold` holds its pointer, and a StaticArray
       # constant is a value — its `to_unsafe` would point into a temporary copy.
       private CLASS = begin
         t = Bytes.new(256, C_OTHER)
@@ -627,6 +684,12 @@ module Gori
         {j, 0_u8, t ^ size.to_u64}
       end
 
+      # Whether `token` (one run of letters and digits) folds to a value: a number, an id, a hash.
+      def self.value?(token : Bytes) : Bool
+        stop, kind, _ = scan_token(token, 0, token.size, CLASS.to_unsafe)
+        kind == MARK_VALUE && stop == token.size
+      end
+
       # A needle matches as a whole word only: a payload edge that is a letter or digit must not
       # run on into one, or `admin` masks inside `administrator` and `100` inside `1000` — the
       # page's own text, which then hashes differently per payload.
@@ -653,6 +716,11 @@ module Gori
           e -= 1
         end
         bytes[s, e - s]
+      end
+
+      # Whether a header (by its `name_hash`) says nothing about which answer this was.
+      def self.volatile_header?(name : UInt64) : Bool
+        VOLATILE_HASHES.includes?(name)
       end
 
       # :nodoc:

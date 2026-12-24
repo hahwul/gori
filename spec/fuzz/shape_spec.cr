@@ -256,6 +256,47 @@ describe Gori::Fuzz::Shape do
   end
 end
 
+describe "Fuzz::Shape.needles" do
+  # A sniper row's other positions hold the template's values, the same in every row.
+  it "keeps the varied position's payload, in every spelling, past MAX_NEEDLES positions" do
+    count = F::Shape::MAX_NEEDLES + 8
+    payloads = Array.new(count) { |i| "value#{i}" }
+    varied = count - 1
+    payloads[varied] = "a<b"
+    needles = F::Shape.needles(F::Job.new(0_i64, payloads, varied, "GET / HTTP/1.1\r\n\r\n".to_slice))
+    needles.size.should eq(F::Shape::MAX_NEEDLES)
+    ["a<b", "a&lt;b", "a%3Cb"].each { |spelling| needles.should contain(spelling.to_slice) }
+  end
+end
+
+describe "Fuzz::Shape.body_keys" do
+  it "agrees with the fingerprint computed from the bytes" do
+    head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    ["", "plain", "<p>find me 12345 times</p>", "find me " * 40_000].each do |text|
+      body = text.to_slice
+      needles = ["find me".to_slice]
+      keys = F::Shape.keys(200, nil, nil, false, false, head, F::Shape.body_keys(body, needles), needles)
+      keys.should eq(F::Shape.keys(200, nil, nil, false, false, head, body, needles))
+      keys[0].should eq(F::Shape.compute(200, nil, nil, false, false, head, body, needles))
+    end
+  end
+
+  it "says two pages read the same only when both were read to the end" do
+    a, b = ["id 1001 ok", "id 98765 ok"].map { |t| F::Shape.body_key(t.to_slice) }
+    a.same_text?(b).should be_true
+    a.same_text?(F::Shape.body_key("id 1001 no".to_slice)).should be_false
+    long = F::Shape.body_key(("word " * F::Shape::BODY_UNITS).to_slice)
+    long.same_text?(long).should be_false
+  end
+
+  it "yields the numbers and ids it folds, and no echo of the payload" do
+    page = "user 1042, key 5f3a91c27be04d18, q=2024"
+    found = [] of String
+    F::Shape.each_value(page.to_slice, ["2024".to_slice]) { |at, size| found << page[at, size] }
+    found.should eq(["1042", "5f3a91c27be04d18"])
+  end
+end
+
 private def masked(body : Bytes, list : Array(String)) : {Int64, Int32, Int32}
   needles = list.map(&.to_slice).sort! { |a, b| b.size <=> a.size }
   words, lines = Gori::Fuzz::Matcher.count_metrics(body)

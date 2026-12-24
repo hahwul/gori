@@ -8038,3 +8038,32 @@ answer shows which values change on every request.
   a private upload looks like a logo from its URL.
 - The cache checks and object id tests pass `similar: Same` and check a match themselves. They get the
   summary rules, and not the second send.
+
+### 2026-12-25 — `--ac` compares what an answer says, not only its size (#2392)
+
+Refines: 2026-12-11 ("`--ac` is not ffuf's `-ac`"). Status, length and words were all a row was held
+against, so an answer that swapped one word for another of its length was noise, and so was anything
+a page that echoes the payload had to add, since such a page's length was not compared at all. Over
+generated targets with four odd answers each, 88% of those were dropped.
+
+- **A row of a sampled size is held against what the samples agree on** (`SampleAgreement`): the
+  words all of them have, header and cookie names, the media type, the fixed ends of a `Location`,
+  and `grpc-status`. Values never count, and neither do the payload's own words.
+- **What they do not agree on is not judged.** A word or header that all samples but one share turns
+  that check off: the next row may be the next to differ. A sniper run pools this over its positions,
+  whose three samples each agree by chance too often.
+- **One header keeps at most five rows.** Six samples miss what one server in ten adds, and a long
+  sweep then reports a tenth of its rows. Words and redirects have no such cap, because a hit list
+  cut short without a word is worse than a long one, and a new cookie is what a login sweep wants.
+- **An echo has to account for the length** (`Matcher#echo_accounts?`). The samples say how often
+  the page repeats the payload, and a row may be as long as that many copies of it, in any spelling.
+- **The band stays as wide as the jitter shown, except where the page says why it varies.** A row
+  that differs from a sample only in a value the samples varied is noise at any length of that value
+  (`Drift`), as is one within 16 bytes on a page that echoes and jitters. This closes most of the gap
+  2026-12-11 left open without widening the band for everyone.
+- **Samples go out in parallel and wait a rate limit out**, as the sweep does. A grouped race still
+  takes one at a time: it is timed against a target nothing else is talking to.
+
+On those targets missed answers fall from 88% to 13–17%, and false rows stay near 1% for one position
+and 2.4% for six. What is left: a page that rotates between texts of one length, all six samples on
+the same one, reports the other; and a target whose own words vary hides a word that is new.
