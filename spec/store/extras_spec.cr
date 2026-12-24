@@ -85,6 +85,43 @@ describe "Gori::Store h2 raw frame log (v5)" do
     end
   end
 
+  it "h2_frame_window brings a held window up to date, and answers nil when it still stands" do
+    with_store do |store|
+      conn = store.insert_h2_connection("acme.test", 443, "h2")
+      other = store.insert_h2_connection("other.test", 443, "h2")
+      add = ->(n : Int32) do
+        n.times do
+          store.insert_h2_frame(conn, "out", 0x1_u8, 0x0_u8, 1_u32, "x".to_slice)
+          store.insert_h2_frame(other, "out", 0x1_u8, 0x0_u8, 1_u32, "y".to_slice)
+        end
+        store.flush
+      end
+      same = ->(win : {Array(Gori::Store::H2Frame), Int32}) do
+        win[0].map(&.id).should eq(store.h2_frames(conn, 5).map(&.id))
+        win[1].should eq(store.count_h2_frames(conn))
+      end
+      add.call(3)
+      win = store.h2_frame_window(conn, 5).not_nil!
+      same.call(win)
+      store.h2_frame_window(conn, 5, held: win[0], held_total: win[1]).should be_nil
+      # Below the cap, over it, and by more than a whole window at once.
+      {1, 3, 9}.each do |n|
+        add.call(n)
+        win = store.h2_frame_window(conn, 5, held: win[0], held_total: win[1]).not_nil!
+        same.call(win)
+      end
+      # Old frames went away, alone and together with new ones: the window is read again.
+      store.@db.exec("DELETE FROM h2_frames WHERE id = ?", win[0].first.id)
+      win = store.h2_frame_window(conn, 5, held: win[0], held_total: win[1]).not_nil!
+      same.call(win)
+      store.@db.exec("DELETE FROM h2_frames WHERE id = ?", win[0].first.id)
+      add.call(2)
+      win = store.h2_frame_window(conn, 5, held: win[0], held_total: win[1]).not_nil!
+      same.call(win)
+      store.h2_frame_window(conn + 100, 5).should eq({[] of Gori::Store::H2Frame, 0})
+    end
+  end
+
   it "ws_messages(limit) returns the most recent n messages ascending; count is the full total" do
     with_store do |store|
       fid = 1_i64

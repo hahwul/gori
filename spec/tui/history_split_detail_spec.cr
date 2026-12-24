@@ -142,4 +142,40 @@ describe "HistoryView split detail" do
       end
     end
   end
+
+  # The half without the focus never scrolls, and a minified body is one line: laying it out
+  # again each frame walked the whole body to draw thirty rows.
+  it "lays the other half out once, and again only when what it draws changes" do
+    with_split(true) do
+      with_store do |store|
+        id = split_flow(store)
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: ("한글 abc " * 4_000).to_slice, content_type: "text/plain"))
+        view = HistoryView.new
+        view.reload(store)
+        view.render_list(Screen.new(MemoryBackend.new(140, 30)), Rect.new(0, 0, 140, 30))
+        view.open_detail(store).should be_true
+        first = drawn(view, 140)
+        rows = view.@companion_rows.not_nil![1]
+        rows.size.should be <= 30
+        rows.count { |(vr, _)| vr.a > 0 }.should be > 10 # the body's one line, wrapped
+        again = drawn(view, 140)
+        view.@companion_rows.not_nil![1].should be(rows)
+        (0...30).each { |y| again.row(y).should eq(first.row(y)) }
+
+        drawn(view, 150) # a new width
+        view.@companion_rows.not_nil![1].should_not be(rows)
+        rows = view.@companion_rows.not_nil![1]
+        view.toggle_unicode_decoding # another rendering of the same text
+        drawn(view, 150)
+        view.@companion_rows.not_nil![1].should_not be(rows)
+
+        view.detail_pane_advance(1).should be_true # now REQUEST is the other half
+        b = drawn(view, 150)
+        b.contains?("X-Req-Marker: left-side").should be_true
+        view.@companion_rows.not_nil![0][0].should eq(:request)
+      end
+    end
+  end
 end

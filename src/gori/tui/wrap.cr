@@ -104,8 +104,12 @@ module Gori::Tui
     # `…` — so a word that exactly fills a row moves down with the space after it, and with no
     # earlier space on the row that space opens the next one. A word longer than the row still
     # breaks by cluster. Wire bytes never take it.
+    #
+    # `limit` is for a reader that draws the line's first `limit` rows and asks nothing else of
+    # it: the walk stops there, so the head of a multi-MB minified line does not cost the whole
+    # line. Those rows are exact; the layout may end in one row more, which stands for the rest.
     def self.layout(line : String, width : Int32, conceal : Array({Int32, Int32})? = nil,
-                    *, reveal : Bool = false, words : Bool = false) : Layout
+                    *, reveal : Bool = false, words : Bool = false, limit : Int32? = nil) : Layout
       len = line.size
       # A degenerate width can't be divided into; one row, clipped by the drawer as before.
       return Layout.new(len, 1, [0]) if width <= 0
@@ -120,18 +124,19 @@ module Gori::Tui
       # narrower there than their default named badges, so wrap at what is actually drawn —
       # and printable ASCII has neither, so it wraps as it always does.
       reveal &&= !ascii
-      Layout.new(len, width, wrap_starts(line, width, conceal, reveal, words))
+      Layout.new(len, width, wrap_starts(line, width, conceal, reveal, words, limit))
     end
 
     # The char index each row of `line` starts at — `layout`'s cluster walk.
     private def self.wrap_starts(line : String, width : Int32, conceal : Array({Int32, Int32})?,
-                                 reveal : Bool, words : Bool) : Array(Int32)
+                                 reveal : Bool, words : Bool, limit : Int32? = nil) : Array(Int32)
       starts = [0]
       col = 0
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
       brk_col = 0 # …and the row's width up to that index
       each_wrap_glyph(line, reveal) do |chars, cols, space|
+        break if limit && starts.size > limit
         w = hidden?(conceal, i) ? 0 : cols
         if words && brk > starts.last && col > 0 && col + w > width
           starts << brk # carry the partial word down

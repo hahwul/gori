@@ -173,6 +173,8 @@ module Gori::Tui
     # pause an open event stream waits between re-reads (`refresh_detail`).
     @detail_read_at = Time.instant
     @detail_stale = false
+    # An `:updated` event named the open flow since it was read (`only_frames_grow?`).
+    @detail_updated = false
     @popup_requested = false
     # The detail body's read caret (mirrors RepeaterView#resp_cursor) — the pane's own
     # position, which the wrap walkers move in visual rows.
@@ -397,6 +399,7 @@ module Gori::Tui
       @split_right = :response
       @split_marks = {} of Symbol => {Int32, Int32}
       @split_companion = nil.as({Symbol, DetailView}?)
+      @companion_rows = nil.as({CompanionKey, Array({Wrap::Row, Highlight::Line})}?)
       @detail_pane = initial_detail_pane
       @detail_focus = :strip                 # :strip (chip row) | :body (caret/text) — two-level detail focus
       @search_hl = ""                        # active ^F query → highlight in the detail body
@@ -1406,6 +1409,7 @@ module Gori::Tui
       if event.kind == :updated
         @color_memo.delete(event.id)
         @colormarker.try(&.forget(event.id))
+        @detail_updated = true if @detail.try(&.row.id) == event.id
       end
       if filtering? || @searching
         @filter_dirty = true # coalesce: the Runner reloads once after draining
@@ -2033,6 +2037,7 @@ module Gori::Tui
       @detail_from = from
       @detail_read_at = Time.instant
       @detail_stale = false
+      @detail_updated = false
       @ws_narrow = nil # a narrow belongs to the flow it was made on, and so does its query
       @last_search = ""
       @detail_frozen = store.evidence_count_for(Store::LinkRefKind::Flow, id)
@@ -2110,9 +2115,8 @@ module Gori::Tui
     private def load_detail_logs(store : Store, *, refresh_ws : Bool = false) : Nil
       detail = @detail
       load_detail_ws(store, detail.row.id, refresh_ws) if detail
-      if detail && (cid = detail.h2_conn_id)
-        @detail_frames = store.h2_frames(cid, DETAIL_LOG_CAP, include_payload: false)
-        @detail_frames_total = store.count_h2_frames(cid)
+      if detail
+        load_detail_frames(store, detail, refresh: refresh_ws)
       else
         @detail_frames = nil
         @detail_frames_total = 0
@@ -2127,6 +2131,21 @@ module Gori::Tui
       # render time — no table), so here we only flag whether to offer the pane.
       @detail_sse = !!(detail && sse_response?(detail))
       decode_protocols(detail)
+    end
+
+    # The connection's newest frames and their full count. A refresh reads only the frames
+    # logged since; whether anything moved is the answer.
+    private def load_detail_frames(store : Store, detail : Store::FlowDetail, *, refresh : Bool = true) : Bool
+      unless cid = detail.h2_conn_id
+        @detail_frames = nil
+        @detail_frames_total = 0
+        return false
+      end
+      held = @detail_frames if refresh
+      window = store.h2_frame_window(cid, DETAIL_LOG_CAP, held: held, held_total: @detail_frames_total)
+      return false unless window
+      @detail_frames, @detail_frames_total = window
+      true
     end
 
     private def load_detail_ws(store : Store, flow_id : Int64, refresh : Bool) : Nil
@@ -2297,6 +2316,10 @@ module Gori::Tui
       # streaming flows — WebSocket (101) and HTTP/2, whose message/frame logs keep
       # growing — still refresh.
       return false if detail.row.state.complete? && detail.row.status != 101 && detail.h2_conn_id.nil?
+      # A settled HTTP/2 exchange is just as immutable: only its connection's frame log grows,
+      # with every other stream on it. Re-reading the flow for that decoded a compressed
+      # multi-MB body again on each poke of a busy capture.
+      return refresh_detail_frames(store, detail) if only_frames_grow?(detail)
       # An open event stream is re-read whole and re-parsed on every refresh, so it waits the
       # Repeater's size-stretched pause between them (P6); `live_detail_tick` catches up the one
       # a quiet stream would otherwise leave unshown.
@@ -2305,6 +2328,7 @@ module Gori::Tui
         return false
       end
       id = detail.row.id
+      @detail_updated = false # before the read: an update landing after it is asked again
       return false unless fresh = store.get_flow(id)
       @detail = fresh
       @detail_read_at = now
@@ -2313,6 +2337,24 @@ module Gori::Tui
       drop_detail_cache # content changed → rebuild (windowed) on next render
       @detail_hex_bytes = nil
       @detail_scroll = @detail_scroll.clamp(0, detail_scroll_max) # content may have shrunk
+      true
+    end
+
+    # Complete, on an HTTP/2 (or HTTP/3) connection, and not a socket: a WebSocket over an
+    # extended CONNECT keeps its transcript growing under a 200. An update announced since the
+    # detail was read (`on_event`) may have rewritten the row, so that one is read whole.
+    private def only_frames_grow?(detail : Store::FlowDetail) : Bool
+      detail.row.state.complete? && detail.row.status != 101 && !detail.h2_conn_id.nil? &&
+        detail.row.connect_protocol.nil? && @detail_ws.nil? && !@detail_updated
+    end
+
+    # Bring the open flow's frame log up to date, and redraw only a pane that shows it.
+    private def refresh_detail_frames(store : Store, detail : Store::FlowDetail) : Bool
+      return false unless load_detail_frames(store, detail)
+      if @detail_pane == :frames || (split_enabled? && split_companion_pane == :frames)
+        drop_detail_cache
+        @detail_scroll = @detail_scroll.clamp(0, detail_scroll_max)
+      end
       true
     end
 
@@ -3170,22 +3212,39 @@ module Gori::Tui
       return if cw <= 0 || total <= 0
       li = (@split_marks[pane]?.try(&.[0]) || 0).clamp(0, total - 1)
       marks = companion_marks(dv)
-      y = r.y
-      while y < r.bottom && li < total
+      companion_rows(dv, {pane, li, cw, r.h, detail_wrap?}).each_with_index do |(vr, row), i|
+        y = r.y + i
+        draw_detail_gutter(screen, r.x, y, gw, vr, false)
+        Highlight.draw(screen, r.x + gw, y, row, width: cw)
+        marks.try { |m| m.paint(screen, r.x + gw, y, row, vr.li, vr.a, vr.b, cw) { dv.line_text(vr.li) } }
+      end
+    end
+
+    # {pane, first line, content width, height, wrapped?}: what the other half's rows depend on
+    # besides its DetailView, whose rebuild drops them (`drop_detail_cache`).
+    alias CompanionKey = {Symbol, Int32, Int32, Int32, Bool}
+
+    # The other half's rows, styled and cut to what is drawn. Kept across frames: it never
+    # scrolls, and a minified body is ONE line, so wrapping it per frame walked the whole body
+    # each time (43% of a core for an idle 8 MB response, with the proxy on the same thread).
+    private def companion_rows(dv : DetailView, key : CompanionKey) : Array({Wrap::Row, Highlight::Line})
+      if (memo = @companion_rows) && memo[0] == key
+        return memo[1]
+      end
+      _, li, cw, h, wrap = key
+      rows = [] of {Wrap::Row, Highlight::Line}
+      while rows.size < h && li < dv.total
         text = dv.line_text(li)
-        lay = detail_wrap? ? Wrap.layout(text, cw) : nil
         styled = dv.line_at(li)
-        (lay ? lay.rows : 1).times do |sub|
-          break if y >= r.bottom
+        lay = Wrap.layout(text, cw, limit: h - rows.size) if wrap
+        (lay ? {lay.rows, h - rows.size}.min : 1).times do |sub|
           a, b = lay ? {lay.start_of(sub), lay.end_of(sub)} : {0, text.size}
-          draw_detail_gutter(screen, r.x, y, gw, Wrap::Row.new(li, sub, a, b), false)
-          row = Highlight.slice_chars(styled, a, b)
-          Highlight.draw(screen, r.x + gw, y, row, width: cw)
-          marks.try { |m| m.paint(screen, r.x + gw, y, row, li, a, b, cw) { text } }
-          y += 1
+          rows << {Wrap::Row.new(li, sub, a, b), Highlight.slice_chars(styled, a, b)}
         end
         li += 1
       end
+      @companion_rows = {key, rows}
+      rows
     end
 
     # The split's chrome: two cards, the focused one gold while the detail holds focus at
@@ -5039,6 +5098,7 @@ module Gori::Tui
       @detail_word_press = nil
       @detail_cache = nil
       @split_companion = nil
+      @companion_rows = nil
       @reflect_marks = @companion_marks = nil
       @detail_styled_cache.clear
       # …and the wrap memo, which is keyed by (line index, width) only: new content at the

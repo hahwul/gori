@@ -63,7 +63,7 @@ module Gori
     # note (see count_h2_frames). nil limit = all. A metadata-only read leaves payloads empty.
     def h2_frames(conn_id : Int64, limit : Int32? = nil, *, include_payload : Bool = true) : Array(H2Frame)
       list = [] of H2Frame
-      cols = "id, conn_id, created_at, direction, stream_id, type, flags, length, #{include_payload ? "payload" : "X''"}"
+      cols = h2_frame_cols(include_payload)
       q, args = if lim = limit
                   {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id DESC LIMIT ?",
                    [conn_id, lim.to_i64] of DB::Any}
@@ -71,14 +71,43 @@ module Gori
                   {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id", [conn_id] of DB::Any}
                 end
       @db.query(q, args: args) do |rs|
-        rs.each do
-          list << H2Frame.new(
-            rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
-            rs.read(Int64), rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
-        end
+        rs.each { list << read_h2_frame(rs) }
       end
       # The index supplies the newest rows directly. Reverse them without a SQLite sort.
       limit ? list.reverse! : list
+    end
+
+    # The newest `limit` frames and the connection's full count, or nil when `held`, a window
+    # read earlier with its `held_total`, is still the answer. Only frames past `held`'s last id
+    # are read when they account for the whole difference in count; anything else (a retention
+    # sweep took old ones) reads the window again.
+    def h2_frame_window(conn_id : Int64, limit : Int32, *, held : Array(H2Frame)? = nil,
+                        held_total : Int32 = 0) : {Array(H2Frame), Int32}?
+      if held && (last = held.last?)
+        added = [] of H2Frame
+        total, newest = @db.query_one("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM h2_frames WHERE conn_id = ?",
+          conn_id, as: {Int64, Int64})
+        grew = total - held_total
+        return nil if grew == 0 && newest == last.id
+        if 0 < grew < limit
+          @db.query("SELECT #{h2_frame_cols(false)} FROM h2_frames WHERE conn_id = ? AND id > ? AND id <= ? ORDER BY id",
+            conn_id, last.id, newest) { |rs| rs.each { added << read_h2_frame(rs) } }
+          if added.size == grew
+            return {held[{held.size + added.size - limit, 0}.max..] + added, total.to_i}
+          end
+        end
+      end
+      {h2_frames(conn_id, limit, include_payload: false), count_h2_frames(conn_id)}
+    end
+
+    private def h2_frame_cols(include_payload : Bool) : String
+      "id, conn_id, created_at, direction, stream_id, type, flags, length, #{include_payload ? "payload" : "X''"}"
+    end
+
+    private def read_h2_frame(rs : DB::ResultSet) : H2Frame
+      H2Frame.new(
+        rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
+        rs.read(Int64), rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
     end
 
     def count_h2_frames(conn_id : Int64) : Int32
