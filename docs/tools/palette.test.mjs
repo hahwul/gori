@@ -1,6 +1,7 @@
 // Run with node --test docs/tools/palette.test.mjs (Node 22.12+).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import samples from "../static/data/theme-samples.json" with { type: "json" };
 import themes from "../static/data/themes.json" with { type: "json" };
 import { generate, groups, isDark, readTheme, warnings, writeTheme } from "../static/js/palette.js";
 
@@ -9,6 +10,26 @@ test("the editor covers every built-in field and checks each palette", () => {
     assert.deepEqual(Object.values(groups).flat().sort(), Object.keys(colors).sort());
     assert.deepEqual(warnings(colors), []);
   }
+});
+
+test("sample frames fit the grid and exercise the whole palette", () => {
+  const roles = new Set();
+  for (const { cols, panes } of samples.screens) {
+    assert.deepEqual(Object.keys(panes), ["history", "detail", "settings"]);
+    for (const lines of Object.values(panes)) {
+      for (const line of lines) {
+        let width = 0;
+        for (const [id, text] of line) {
+          const [fg, bg] = samples.styles[id];
+          roles.add(fg).add(bg);
+          width += Array.from(text).length;
+        }
+        assert.equal(width, cols);
+      }
+    }
+  }
+  for (const key of Object.values(groups).flat()) assert.ok(roles.has(key), key);
+  for (const base of Object.keys(themes)) assert.ok(base.length <= samples.name.length, base);
 });
 
 test("files inherit the default or a named base and export only overrides", () => {

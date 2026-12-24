@@ -1,40 +1,10 @@
-<div id="terminal" lang="en">
+<p id="preview-error" role="status" hidden>{{ "playground.preview_failed" | t }}</p>
+<div id="terminal" hidden lang="en" data-src="{{ base_url }}/data/theme-samples.json">
   <div class="terminal-bar">
-    <strong>𝓰𝓸𝓻𝓲</strong>
     <button aria-pressed="true" data-pane="history">History</button>
     <button aria-pressed="false" data-pane="detail">Detail</button>
     <button aria-pressed="false" data-pane="settings">Settings</button>
+    <span id="sample-base"></span>
   </div>
-  <div class="terminal-body" data-view="history">
-    <div id="history">
-      <div class="term-label">History <small>6 flows</small></div>
-      <div class="term-row"><span>METHOD</span><span>PATH</span><span>STATUS</span><span>SIZE</span></div>
-      <div class="term-row"><b>GET</b><span>/</span><i>200</i><small>3.1 KB</small></div>
-      <div class="term-row selected"><b>GET</b><span>/api/themes</span><i>200</i><small>154 B</small></div>
-      <div class="term-row"><b class="warn">POST</b><span>/api/palette</span><i>201</i><small>310 B</small></div>
-      <div class="term-row"><b>GET</b><span>/favicon.ico</span><i class="warn">404</i><small>82 B</small></div>
-      <div class="term-row"><b>GET</b><span>/assets/site.css</span><i>200</i><small>12 KB</small></div>
-      <div class="term-row"><b>GET</b><span>/api/fonts</span><i class="err">503</i><small>120 B</small></div>
-    </div>
-    <div id="detail">
-      <div class="term-label">Response <small>Pretty</small></div>
-      <pre><span class="keyword">HTTP/2</span> <i>200 OK</i>
-<span class="key">Content-Type</span>: application/json
-
-<span class="comment">// Active palette</span>
-{
-  <span class="key">"theme"</span>: <span class="string" id="sample-name"></span>,
-  <span class="key">"colors"</span>: <span class="number">22</span>,
-  <span class="key">"custom"</span>: <span class="literal" id="custom"></span>
-}</pre>
-    </div>
-    <div id="settings">
-      <div class="term-label">Settings · Appearance</div>
-      <div class="selected">▸ Theme <span id="theme-name"></span></div>
-      <div>Tabs <small>›</small></div>
-      <div>Hotkeys <small>›</small></div>
-      <div class="note">↑↓ Select · ↵ Apply · Esc Close</div>
-    </div>
-  </div>
-  <div class="terminal-status"><span>●</span> gori <small>│</small> <span id="sample-base"></span><small>Ctrl-P Palette</small></div>
+  <div class="terminal-body"></div>
 </div>

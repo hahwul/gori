@@ -36,7 +36,71 @@ async function copy(text, message) {
   }
 }
 
+// Draw only the current terminal size. Colour edits reuse the frame via CSS
+// variables, including when two roles started with identical RGB values.
+function terminalPreview({ screens, styles, name }) {
+  const terminal = byId("terminal");
+  const body = terminal.querySelector(".terminal-body");
+  let screen, base, custom;
+  let pane = "history";
+
+  function draw() {
+    if (!screen) return;
+    const frame = document.createElement("div");
+    frame.id = pane;
+    for (const runs of screen.panes[pane]) {
+      const line = document.createElement("div");
+      line.className = "terminal-line";
+      let spare = 0;
+      for (const [id, text] of runs) {
+        const [fg, bg, bold] = styles[id];
+        const span = document.createElement("span");
+        span.style.color = "var(--t-" + fg + ")";
+        if (bg !== "bg") span.style.backgroundColor = "var(--t-" + bg + ")";
+        if (bold) span.style.fontWeight = "bold";
+        if (text === "false" && runs.some(([, token]) => token === '"custom"')) {
+          span.id = "custom";
+          span.textContent = String(custom);
+        } else {
+          span.textContent = text.replace(name, base);
+        }
+        // Give any spare cells to the next run so punctuation stays
+        // attached to a shorter value without shifting the pane border.
+        const saved = text.length - span.textContent.length;
+        span.style.width = (Array.from(text).length - saved + spare) + "ch";
+        spare = saved;
+        line.append(span);
+      }
+      frame.append(line);
+    }
+    body.style.setProperty("--cols", screen.cols);
+    body.replaceChildren(frame);
+  }
+
+  switcher("#terminal button", data => { pane = data.pane; draw(); });
+  new ResizeObserver(([entry]) => {
+    const next = screens.find(s => s.cols * 6 <= entry.contentRect.width) ?? screens.at(-1);
+    if (screen === next) return;
+    screen = next;
+    draw();
+  }).observe(terminal);
+
+  return (theme, edited) => {
+    paletteVars(terminal, theme.colors);
+    // Theme.ink_on uses Rec. 601 luma for the focused pane label.
+    const [r, g, b] = theme.colors.focus_gold.slice(1).match(/../g).map(v => parseInt(v, 16));
+    const light = .299 * r + .587 * g + .114 * b > .6 * 255;
+    terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
+    byId("sample-base").textContent = theme.base + (edited ? " *" : "");
+    if (base === theme.base && custom === edited) return;
+    base = theme.base;
+    custom = edited;
+    draw();
+  };
+}
+
 function playground(themes) {
+  let updateTerminal;
   let theme;
   let group = "surface";
   const locks = new Set();
@@ -63,11 +127,7 @@ function playground(themes) {
 
   function preview(fromLink = false) {
     const custom = Object.keys(serialize()).length > 1;
-    paletteVars(byId("terminal"), theme.colors);
-    byId("sample-base").textContent = theme.base + (custom ? " *" : "");
-    byId("sample-name").textContent = JSON.stringify(theme.base);
-    byId("theme-name").textContent = theme.base;
-    byId("custom").textContent = String(custom);
+    updateTerminal?.(theme, custom);
     const messages = warnings(theme.colors);
     const details = byId("contrast");
     const summary = details.querySelector("summary");
@@ -195,7 +255,6 @@ function playground(themes) {
     byId("count").textContent = count;
   });
   switcher("#groups button", data => { group = data.group; renderFields(); });
-  switcher("#terminal button", ({ pane }) => { document.querySelector(".terminal-body").dataset.view = pane; });
   base.onchange = () => builtIn(base.value);
   mode.onchange = syncLanguages;
   byId("reset").onclick = () => builtIn(theme.base);
@@ -247,13 +306,26 @@ function playground(themes) {
   if (location.hash.startsWith("#theme=")) loadLink();
   if (!theme) builtIn("goridark");
   byId("workspace").hidden = byId("actions").hidden = false;
+
+  // The editor and downloads must still work if a preview is slow or missing.
+  loadData("terminal").then(samples => {
+    updateTerminal = terminalPreview(samples);
+    updateTerminal(theme, Object.keys(serialize()).length > 1);
+    byId("terminal").hidden = false;
+  }).catch(() => {
+    byId("preview-error").hidden = false;
+  });
+}
+
+async function loadData(id) {
+  const response = await fetch(byId(id).dataset.src);
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
 }
 
 notify("loading", true);
 try {
-  const response = await fetch(byId("main").dataset.src);
-  if (!response.ok) throw new Error(response.status);
-  const themes = await response.json();
+  const themes = await loadData("main");
   notice.hidden = true;
   playground(themes);
 } catch (error) {

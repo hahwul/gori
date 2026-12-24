@@ -260,3 +260,8 @@ docs-serve:
 [arg('theme', pattern='all|dark|light')]
 docs-shots theme="all": build
     {{if theme == "dark" { "SHOTS=goridark:" } else if theme == "light" { "SHOTS=goriday:light" } else { "" }}} docs/tools/tui-capture/capture.sh
+
+[doc('Render the Theme Playground samples from offline TUI fixtures.')]
+[group('documents')]
+docs-samples:
+    TZ=UTC crystal run --no-debug -Dwithout_http3 scripts/export_theme_samples.cr

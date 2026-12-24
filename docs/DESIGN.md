@@ -23,6 +23,8 @@ General documentation uses a compact manual navigation:
 
 Themes opens a standalone playground from the header or compact menu. The English and Korean pages share one editor and one set of sample terminal views. The TUI remains the source of built-in colors. After changing a palette, run `crystal run scripts/export_themes.cr` from the repository root and commit `docs/static/data/themes.json`. The theme spec checks every field against Crystal. Hwaro can build the site from the checked-in JSON without installing gori.
 
+After a TUI layout change, run `just docs-samples` and commit `docs/static/data/theme-samples.json`. The exporter in `scripts/export_theme_samples.cr` draws History, Detail and Settings at three terminal widths using a temporary project with fixed local data. It needs Crystal and the project shards. It opens no proxy or terminal and uses no external traffic. To change the example, edit `seed` for the flows or `draw` for the selected view. Each line contains runs of text indexed into a table of foreground, background and bold styles. Palette field names let the editor recolor the result live.
+
 Playbooks has its own book context. The section index acts as a cover, shows all chapters grouped into four parts, and explains how to work through them. Chapter pages use a numbered table of contents, open the current part, and provide a route back to the general Guide.
 
 Existing public paths remain unchanged, including every `/guide/`, `/playbooks/`, `/reference/`, and `/ko/` URL. English and Korean remain first-class variants rather than one language falling back to the other.

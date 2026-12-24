@@ -154,6 +154,7 @@ page_nav = "Continue reading"
 reference_kicker = "Commands / Configuration / Queries"
 
 [playground]
+preview_failed = "Could not load the preview. You can still edit and download themes."
 hex_error = "Enter six hex digits, for example #1a2b3c."
 import = "Import JSON"
 copy = "Copy JSON"
