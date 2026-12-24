@@ -39,16 +39,34 @@ module Gori::Tui
       @detail_of = nil.as(Store::DomEvent?)
       @lines = [] of String
       @flows = {nil.as(Int64?), nil.as(Int64?)}
+      @read_at = UNREAD
+      # What the list draws of each row, by row id. Every frame draws them again.
+      @cells = {} of Int64 => Cells
     end
 
     # --- data ---------------------------------------------------------------
 
+    # No table's fingerprint.
+    private UNREAD = {-1_i64, -1_i64, -1_i64}
+
+    # Read the rows again only if the table moved since the last time. The shell asks on every
+    # commit of any kind, and captured traffic commits all the time.
+    def refresh(store : Store) : Nil
+      store.dom_events_fingerprint == @read_at ? sync_detail(store) : reload(store)
+    end
+
     def reload(store : Store) : Nil
+      # Taken before the rows, so a write between the two is read again and not missed. Kept only
+      # once they are read, so a failed read is tried again.
+      @read_at = UNREAD
+      read_at = store.dom_events_fingerprint
+      @cells.clear
       sourced = @kind.sink? && !@unmatched
       @all = store.dom_events(@kind, sourced: sourced, limit: LIMIT)
       @total = @all.size < LIMIT ? @all.size.to_i64 : store.dom_event_count(@kind, sourced: sourced)
       keep_selected(store, sourced) if @total > @all.size
-      @hidden = sourced ? store.dom_event_count(@kind) - store.dom_event_count(@kind, sourced: true) : 0_i64
+      @hidden = sourced ? store.dom_event_count(@kind) - @total : 0_i64
+      @read_at = read_at
       refilter
       sync_detail(store)
     end
@@ -120,14 +138,17 @@ module Gori::Tui
     end
 
     # Point the detail at the selected row. A row seen again keeps the caret; another one resets
-    # it. The flows are looked up here, once per row, and not in the draw.
+    # it. The flows are looked up here, once per row, and not in the draw. A page with none yet is
+    # looked up again: its capture may come after its report.
     def sync_detail(store : Store) : Nil
       e = selected
       @pane = :list if e.nil?
       was = @detail_of
       return if e == was && (e.nil? || @flows[0])
+      flows = e ? store.dom_event_flows(e) : {nil, nil}
+      return if e == was && flows == @flows
       @detail_of = e
-      @flows = e ? store.dom_event_flows(e) : {nil, nil}
+      @flows = flows
       @lines = e ? detail_lines(e) : [] of String
       @detail.source(@lines)
       @detail.reset unless e && was && e.id == was.id
@@ -268,10 +289,16 @@ module Gori::Tui
       bg = selected ? (focused ? Theme.accent_bg : Theme.selection_dim) : Theme.bg
       screen.fill(Rect.new(area.x, y, area.w, 1), bg)
       screen.cell(area.x, y, '▎', Theme.accent, bg) if selected
-      from = @kind.sink? ? e.source.presence || "—" : e.origin.presence || "—"
-      value = @kind.sink? ? e.value : e.message
-      draw_cells(screen, area.x, y, columns, {e.name, from, one_line(value), e.place, e.path, "×#{e.hits}"},
+      drawn = (@cells[e.id] ||= cells(e))
+      draw_cells(screen, area.x, y, columns, drawn,
         selected ? Theme.text_bright : Theme.text, bg, hue(e))
+    end
+
+    private alias Cells = {String, String, String, String, String, String}
+
+    private def cells(e : Store::DomEvent) : Cells
+      from = @kind.sink? ? e.source.presence || "—" : e.origin.presence || "—"
+      {e.name, from, one_line(@kind.sink? ? e.value : e.message), e.place, e.path, "×#{e.hits}"}
     end
 
     # A value from outside the page, and a handler that checks nothing, are what to look at.
@@ -281,8 +308,7 @@ module Gori::Tui
     end
 
     private def draw_cells(screen : Screen, x : Int32, y : Int32, columns : Columns,
-                           cells : Tuple(String, String, String, String, String, String), fg : Color, bg : Color,
-                           name_fg : Color = fg) : Nil
+                           cells : Cells, fg : Color, bg : Color, name_fg : Color = fg) : Nil
       cx = x + 2
       columns.to_a.each_with_index do |w, i|
         next if w <= 0

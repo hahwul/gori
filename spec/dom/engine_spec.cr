@@ -178,6 +178,8 @@ describe Gori::Dom::Report do
   it "keeps a value cut inside a surrogate pair" do
     parse(%({"e":[{"k":"innerHTML","v":"a\\ud83d"},{"k":"innerHTML","v":"\\ud83d\\ude00 \\\\ud83d"}]}))
       .map(&.value).should eq(["a\u{fffd}", "\u{1f600} \\ud83d"])
+    parse(%({"e":[{"k":"innerHTML","v":"\\n\\\\\\ude00\\"\\u0041\\ud83d\\n\\uD83D\\uDE00\\ud83d\\ud83d\\ude00"}]}))
+      .map(&.value).should eq(["\n\\\u{fffd}\"A\u{fffd}\n\u{1f600}\u{fffd}\u{1f600}"])
   end
 
   it "drops what is not a report and never raises" do

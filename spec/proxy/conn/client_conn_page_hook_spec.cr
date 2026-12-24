@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/dom_reports"
 require "socket"
 
 # The DOM hooks over HTTP/1.1: what the browser gets, what the origin is asked, and what
@@ -256,6 +257,7 @@ describe "proxy: DOM hooks over HTTP/1.1" do
       post = "POST %s HTTP/1.1\r\nHost: #{b.host}\r\nContent-Length: #{report.bytesize}\r\n\r\n#{report}"
       b.client << post % b.hooks.script.path
       b.answer[0].should start_with("HTTP/1.1 204 ")
+      await_reports(b.hooks, 1)
       b.store.dom_events(Gori::Dom::Kind::Sink).map(&.page).should eq(["http://#{b.host}/p"])
 
       # Off, and with a token of an older session: swallowed, not stored.

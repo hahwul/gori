@@ -72,9 +72,12 @@ module Gori::Tui
         EMPTY
       end
 
-      # Build from wire/display bytes without splitting into strings.
-      def self.from_bytes(bytes : Bytes, protected_linefeeds : Array(Int32) = [] of Int32) : BodyLines
-        return empty if bytes.empty?
+      # Build from wire/display bytes without splitting into strings. Empty bytes have no line.
+      # `verbatim` gives exactly what splitting them gives: one empty line for empty bytes, and
+      # bytes that are not UTF-8 as they are, for a pane whose copy must be the message's own (P7).
+      def self.from_bytes(bytes : Bytes, protected_linefeeds : Array(Int32) = [] of Int32, *,
+                          verbatim : Bool = false) : BodyLines
+        return empty if bytes.empty? && !verbatim
         starts = Array(Int32).new
         starts << 0
         # `Slice#index(byte, offset)` is memchr; the byte-at-a-time loop this replaces ran
@@ -90,7 +93,7 @@ module Gori::Tui
           end
           pos = nl + 1
         end
-        new(bytes, starts, nil)
+        new(bytes, starts, nil, verbatim)
       end
 
       # Wrap an already-split body (Intercept `from_lines_windowed` path).
@@ -107,7 +110,7 @@ module Gori::Tui
         property line = ""
       end
 
-      def initialize(@bytes : Bytes, @starts : Array(Int32), @lines : Array(String)?)
+      def initialize(@bytes : Bytes, @starts : Array(Int32), @lines : Array(String)?, @verbatim : Bool = false)
         @memo = Memo.new
       end
 
@@ -133,7 +136,7 @@ module Gori::Tui
         {@starts[i], (i + 1 < @starts.size) ? (@starts[i + 1] - 1) : @bytes.size}
       end
 
-      # Materialise line `i` (0-based). Same scrub/rstrip rules as `to_lines`.
+      # Materialise line `i` (0-based). Same scrub/rstrip rules as `to_lines`, unless verbatim.
       def [](i : Int32) : String
         if lines = @lines
           return lines[i]
@@ -143,7 +146,9 @@ module Gori::Tui
         len = finish - start
         return "" if len <= 0
         return @memo.line if @memo.i == i
-        line = String.new(@bytes[start, len]).scrub.rstrip('\r')
+        line = String.new(@bytes[start, len])
+        line = line.scrub unless @verbatim
+        line = line.rstrip('\r')
         @memo.i = i
         @memo.line = line
       end
@@ -429,18 +434,31 @@ module Gori::Tui
     # body doesn't freeze the UI on selection.
     def self.from_lines_windowed(all : Array(String), request : Bool,
                                  env_tokens : Bool = false, literal : Set(String)? = nil) : Windowed
-      sep = all.index("")
-      kind = body_kind(content_type_in(all))
-      if sep.nil?
-        head = all.map_with_index { |raw, i| i == 0 ? start_line(raw, request) : header_line(raw) }
-        return Windowed.new(head, BodyLines.empty, kind, env_tokens, literal)
+      sep = all.index("") || return Windowed.new(text_head(all, request), BodyLines.empty,
+        body_kind(content_type_in(all)), env_tokens, literal)
+      Windowed.new(text_head(all[0..sep], request), BodyLines.from_array(all[(sep + 1)..]),
+        body_kind(content_type_in(all)), env_tokens, literal)
+    end
+
+    # `from_lines_windowed` over the message's bytes. The body stays bytes, and a line of it is
+    # cut out when it is drawn. Nothing is scrubbed: the pane's copy is the held message's bytes.
+    def self.from_bytes_windowed(raw : Bytes, request : Bool) : Windowed
+      head = [] of String
+      pos = 0
+      nl = nil.as(Int32?)
+      loop do
+        nl = raw.index(0x0A_u8, pos)
+        head << String.new(raw[pos...(nl || raw.size)]).rstrip('\r')
+        break if nl.nil? || head.last.empty?
+        pos = nl + 1
       end
-      head = [] of Line
-      all.each_with_index do |raw, i|
-        break if i > sep
-        head << (i == 0 ? start_line(raw, request) : (i == sep ? blank : header_line(raw)))
-      end
-      Windowed.new(head, BodyLines.from_array(all[(sep + 1)..]), kind, env_tokens, literal)
+      body = nl ? BodyLines.from_bytes(raw[(nl + 1)..], verbatim: true) : BodyLines.empty
+      Windowed.new(text_head(head, request), body, body_kind(content_type_in(head)))
+    end
+
+    # The start line, the headers and the blank line that ends them, styled.
+    private def self.text_head(lines : Array(String), request : Bool) : Array(Line)
+      lines.map_with_index { |raw, i| i == 0 ? start_line(raw, request) : (raw.empty? ? blank : header_line(raw)) }
     end
 
     # --- Markdown (Notes / Project description) ------------------------------

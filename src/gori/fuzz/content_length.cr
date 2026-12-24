@@ -41,6 +41,17 @@ module Gori::Fuzz
       sync(bytes, add_when_missing: true)
     end
 
+    # The Content-Length line `sync_edit` would put in place of the one a message has, or nil
+    # when it would leave that alone or there is none. `head` runs through the blank line at
+    # least, and `rest` is how many bytes of body follow it, so an editor can ask on every
+    # keystroke without joining the body.
+    def self.edited_line(head : Bytes, rest : Int32) : String?
+      sep, sep_w = Env.head_body_separator(head) || return nil
+      cl = find_cl_line(head, sep) || return nil
+      return nil if find_cl_line(head, sep, cl[1])
+      head_edit(head, sep, sep_w, head.size - sep - sep_w + rest).try(&.[2])
+    end
+
     # `after` — `Env.expand_wire` of `before` — re-framed when the expansion changed the BODY's
     # byte length. The Miner and Sequencer plans' shared policy.
     #

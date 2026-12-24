@@ -47,10 +47,12 @@ module Gori
       # JSON parser refuses, and the whole report with it.
       private def self.whole(text : String) : String
         return text unless text.includes?("\\u")
-        text.gsub(/\\(?:u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|u[dD][89a-fA-F][[:xdigit:]]{2}|.)/) do |m|
-          m.bytesize == 6 ? "\\ufffd" : m
-        end
+        text.gsub(LONE_SURROGATE) { "\\ufffd" }
       end
+
+      # Every other escape is stepped over inside the pattern (`(*SKIP)(*FAIL)`), so a report full
+      # of `\n` costs no match each.
+      private LONE_SURROGATE = /\\(?:u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|[^u]|u(?![dD][89a-fA-F][[:xdigit:]]{2}))(*SKIP)(*FAIL)|\\u[dD][89a-fA-F][[:xdigit:]]{2}/
 
       private def self.each(root : Hash(String, JSON::Any), key : String, & : Hash(String, JSON::Any) ->) : Nil
         items = root[key]?.try(&.as_a?) || return
