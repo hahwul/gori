@@ -119,6 +119,7 @@
 - Project Overview shows up to three recent events. Click one or use `Recent activity` in the palette to open the exact record in Activity (#2262)
 - Activity has its own tab for project events and agent actions. Project shows its overview and description together, with Scope, Hosts, Env and Settings in separate cards.
 - `just build` downloads and builds missing HTTP/3 libraries once and reuses them on later builds. That build needs CMake, curl, and tar with xz support (#825)
+- `just build light` and `just dev light` omit debug info to save memory. On supported Linux systems, the first light build prepares a compiler that later builds and large test batches reuse (#2378)
 - Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory (#2242)
 - The README and Brand Kit feature Five Peaks in Gold, inspired by the Korean royal screen *Irworobongdo*. Choose it under Display → Picker wallpaper or keep the default starfield (#2237)
 - Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
