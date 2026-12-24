@@ -10,6 +10,8 @@ shot = "theme-dancheong"
 
 밝은 테마와 어두운 테마를 전환하거나 원하는 색으로 직접 설정할 수 있습니다.
 
+[테마 플레이그라운드](/ko/themes/)에서 내장 테마를 비교하고, 마음에 드는 색을 잠근 뒤 커스텀 팔레트를 내려받으세요.
+
 <details class="theme-list">
 <summary>내장 테마 34개 보기</summary>
 
@@ -21,7 +23,7 @@ gori는 내장 컬러 테마 34개를 제공합니다. `goridark`(기본값), `g
 
 `Ctrl-,` 또는 상단 바의 `⚙`로 Settings를 열고 **Appearance**로 이동하세요. **Theme** 행에 현재 테마의 이름과 색상 견본이 보입니다. 이 행에서 `↵`를 누르거나 커맨드 팔레트(`Ctrl-P`)에서 **Settings: Theme**를 선택하면 테마 목록이 열립니다.
 
-목록에서 다른 테마로 이동하면 화면 색상이 바로 바뀝니다. `Enter`를 누르면 선택한 테마를 저장하고, `Esc`를 누르면 원래 테마로 돌아갑니다.
+목록에서 다른 테마로 이동하면 화면 색상이 바로 바뀝니다. `r`을 누르면 목록에서 임의의 다른 테마를 미리 봅니다. `Enter`로 선택한 테마를 저장하세요. `Esc`를 누르고 변경 취소를 확인하면 원래 테마로 돌아갑니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/appearance-themes.svg" alt="각 테마 이름 오른쪽에 대표 색상이 나란히 표시된 테마 선택기" width="1206" height="466" loading="lazy" decoding="async">

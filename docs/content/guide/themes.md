@@ -10,6 +10,8 @@ shot = "theme-dancheong"
 
 Switch between light and dark themes or create your own colour palette.
 
+[Open the Theme Playground](/themes/) to compare built-ins, lock your favourite colours and download a custom palette.
+
 <details class="theme-list">
 <summary>Browse all 34 built-in themes</summary>
 
@@ -21,7 +23,7 @@ gori ships thirty-four built-in colour themes, including `goridark` (the default
 
 Open Settings with `Ctrl-,` (or the `⚙` chip in the top bar), go to **Appearance**, and press `↵` on the **Theme** row. The row previews the current theme inline, with its name and a small swatch of its palette. `Ctrl-P` → **Settings: Theme** opens the same picker in one step.
 
-The picker is a vertical, scrollable list. Each row shows a small swatch of the theme's palette, and selecting a row previews it live. `Enter` applies and saves the choice, and `Esc` reverts.
+The picker is a vertical, scrollable list. Each row shows a small swatch of the theme's palette, and selecting a row previews it live. Press `r` to preview a random theme from the list. `Enter` saves the choice. Press `Esc` and confirm to discard changes.
 
 <figure class="tui-shot">
   <img src="/images/tui/appearance-themes.svg" alt="Theme picker with a row of colour swatches beside each theme name" width="1206" height="466" loading="lazy" decoding="async">

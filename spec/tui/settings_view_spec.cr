@@ -1157,3 +1157,26 @@ describe "SettingsOverlay Tab" do
     ov.@view.@values.should eq(before)
   end
 end
+
+describe "SettingsOverlay theme selection" do
+  it "previews a different theme on r without saving or taking over Ctrl-R" do
+    overlay = SettingsOverlay.new(:theme)
+    saved = Gori::Settings.theme
+    previews = [] of String?
+    overlay.on_preview = -> { previews << overlay.theme_value; nil }
+    reset = false
+    overlay.on_reset = -> { reset = true; nil }
+
+    before = overlay.theme_value
+    overlay.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerR))
+    overlay.theme_value.should_not eq(before)
+    Theme.available.should contain(overlay.theme_value)
+    previews.should eq([overlay.theme_value])
+    Gori::Settings.theme.should eq(saved)
+    reset.should be_false
+
+    overlay.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerR, Termisu::Input::Modifier::Ctrl))
+    reset.should be_true
+    previews.size.should eq(1)
+  end
+end
