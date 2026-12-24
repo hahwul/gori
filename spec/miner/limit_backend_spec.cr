@@ -171,7 +171,7 @@ describe Gori::Miner::LimitBackend do
   end
 
   it "stops being patient after a run of back-offs with no answer, and starts over on one" do
-    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..M::LimitBackend::PATIENCE), M::Config.new)
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..M::LimitBackend::PATIENCE), M::Config.new(retry_pause: 1.millisecond))
     patient = (1..M::LimitBackend::PATIENCE).map do
       limiter.patient?(limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error, 0)
     end
@@ -213,6 +213,18 @@ describe Gori::Miner::LimitBackend do
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should_not be_nil
     slots.should eq(0)
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil
+    slots.should eq(1)
+  end
+
+  # A limiter counting in fractions of a second rounds its hint down to nothing.
+  it "waits, and takes a rate slot, when the answer asks for no wait at all" do
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..1), M::Config.new(retry_pause: 20.milliseconds))
+    slots = 0
+    limiter.pace = -> { slots += 1; true }
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice)
+    began = Time.instant
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil
+    (Time.instant - began).should be >= 15.milliseconds
     slots.should eq(1)
   end
 

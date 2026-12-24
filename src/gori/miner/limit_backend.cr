@@ -80,7 +80,10 @@ module Gori::Miner
       # Everything sent before the target closed is told so at about the same time: that is one
       # back-off, not one for each.
       close_window if window == @window
-      limited_wait(raw, fallback).try { |wait| back_off(wait) }
+      # A named wait is a floor, not the answer: a limiter counting in fractions of a second
+      # rounds its own down to 0, and sending again at once only spent the run's patience. Never
+      # nothing at all, so that what is sent next has been held and takes a rate slot.
+      limited_wait(raw, fallback).try { |wait| back_off({wait, fallback, 1.millisecond}.max) }
       Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64,
         "#{ERROR_PREFIX} (HTTP #{raw.response.try(&.status)})")
     end
@@ -127,7 +130,7 @@ module Gori::Miner
       @last_dispatch = now # the slots handed out so far are for a rate that did not hold
     end
 
-    # The wait when the answer names none, doubling while the target stays shut.
+    # The least the run waits, doubling while the target stays shut.
     private def fallback : Time::Span
       return @config.retry_pause if @dry > PATIENCE
       {@config.retry_pause * (1 << (@dry - 1).clamp(0, PATIENCE)), MAX_BACKOFF}.min
