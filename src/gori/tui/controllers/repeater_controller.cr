@@ -147,6 +147,10 @@ module Gori::Tui
       @repeaters.any?(&.view.inflight?)
     end
 
+    def answer_due? : Bool
+      @repeaters.any?(&.view.answer_due?)
+    end
+
     def current_idx : Int32
       @current_repeater_idx
     end
