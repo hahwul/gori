@@ -921,6 +921,9 @@ module Gori::Tui
             # Debounced QL filter: fire the deferred search once typing has paused.
             dirty = true if history_controller.flush_query_reload_if_due(now)
             dirty = true if sitemap_controller.flush_query_reload_if_due(now)
+            # Notes being typed, once typing has paused.
+            dirty = true if notes_controller.autosave(now)
+            dirty = true if issues_controller.autosave(now)
             dirty = true if sitemap_controller.drain_search
             dirty = true if sitemap_controller.drain_export
             dirty = true if sitemap_controller.drain_js_scan

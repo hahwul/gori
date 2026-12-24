@@ -101,6 +101,9 @@ module Gori::Tui
       @notes_checked = @notes.edits
       @notes_dirty = false
       @notes_stored = "" # Exact persisted bytes for the write precondition.
+      # `@notes.edits` when the autosave stored this text with a secret masked. The buffer still
+      # differs from the row, and writing it again would change nothing.
+      @notes_masked = -1
       # The peer text already announced, so the lost-update toast fires ONCE per divergence.
       # The tick runs on this session's OWN captures too (data_version cannot say whose commit
       # moved it), which during a live capture is ~1.3×/sec of the same warning.
@@ -993,10 +996,10 @@ module Gori::Tui
       if @notes_mode == InputMode::Read && !notes_dirty?
         # A peer edit can have arrived in INS before a switch back to READ.
         #
-        # Skipped over unsaved text. The READ/INS chip exits INS without saving, so re-entry is
-        # the ordinary way back into an edit in progress — and a re-seed there would hand the
-        # operator the STORED notes with their own paragraph gone and nothing said. (`^W` is
-        # the discard, and it re-seeds unconditionally.)
+        # Skipped over unsaved text. The READ/INS chip exits INS ahead of the autosave, so
+        # re-entry is the ordinary way back into an edit in progress — and a re-seed there would
+        # hand the operator the STORED notes with their own paragraph gone and nothing said.
+        # (`^W` is the discard, and it re-seeds unconditionally.)
         seed_notes(issue.notes)
       end
       @notes_mode = InputMode::Insert
@@ -1131,7 +1134,7 @@ module Gori::Tui
         result = store.save_issue_notes(issue.id, text, expected: @notes_stored, overwrite: overwrite)
         return result unless result.status.committed?
       end
-      exit_notes_insert!
+      exit_notes_insert! if notes_insert_mode?
       # The BASELINE has to move with the committed write, and only this method knows the
       # write landed. Without it the pane stayed `notes_dirty?` forever against a value only
       # IT had written: `refresh_detail` below then took the peer-REPORT branch instead of the
@@ -1151,6 +1154,37 @@ module Gori::Tui
       refresh_detail(store)
       saved
     end
+
+    # `save_notes` without the operator asking for it: nothing on screen moves. The buffer keeps
+    # a secret as typed until `esc`, though what is stored has it masked from the first write.
+    def autosave_notes(store : Store) : Store::IssueNotesStatus
+      saved = Store::IssueNotesStatus::Committed
+      return saved unless (issue = @detail) && notes_dirty?
+      typed = @notes.text
+      text = Env.mask_secrets(typed)
+      status = store.save_issue_notes(issue.id, text, expected: @notes_stored, wait: false).status
+      return status unless status.committed?
+      remember_notes(text, notes_key(text))
+      if typed != @notes_base
+        @notes_dirty = true
+        @notes_masked = @notes.edits
+      end
+      # The next READ → INS re-seeds from this row, ahead of the tick that would re-read it.
+      @detail = issue.with_notes(text)
+      saved
+    end
+
+    # Moves with every edit and is nil when the notes hold nothing to save. It may name an edit
+    # that was undone again: telling costs a comparison of the whole text, which `autosave_notes`
+    # does once instead of every tick.
+    def unsaved_notes_revision : Int32?
+      edits = @notes.edits
+      return nil if @detail.nil? || edits == @notes_masked
+      edits if @notes_dirty || edits != @notes_checked
+    end
+
+    # Draw `● unsaved` on the NOTES card.
+    property? notes_blocked = false
 
     # Leave the notes editor WITHOUT persisting (^W) — discards the in-buffer
     # edits; the next edit re-seeds from the stored notes (enter_notes_insert!).
@@ -1666,7 +1700,8 @@ module Gori::Tui
       # `elsif` was a third geometry on top of that — a 3-cell ` ↵ ` the hit-test never knew
       # about. `mode_badge` already draws its READ label muted on the canvas, which is the
       # same quiet ↵ cue that branch existed to provide.
-      Frame.mode_badge(screen, card.right - 1, card.y, card.x + 7, notes_insert_mode?)
+      left = Frame.mode_badge(screen, card.right - 1, card.y, card.x + 7, notes_insert_mode?)
+      Frame.unsaved_badge(screen, left - 1, card.y, Frame.after_title(card, "NOTES")) if notes_blocked?
       body = card.inset(1, 1)
       return if body.empty?
       @notes.render(screen, body, cursor: ins, gauge: true, gauge_focused: notes_active)

@@ -190,8 +190,10 @@ module Gori
       getter reply : Channel(Bool)
       getter? flows : Bool
       getter? background : Bool
+      # False for a write that would rather fail than wait for another process's lock.
+      getter? wait : Bool
 
-      def initialize(@run, @reply, @flows = false, @background = false)
+      def initialize(@run, @reply, @flows = false, @background = false, @wait = true)
       end
     end
 
@@ -1151,7 +1153,9 @@ module Gori
     #
     # `known` is the value the caller last saw. A row that still holds it is handed to the block
     # as that same object, so the block can tell by identity, and a large one is not copied out.
-    def mutate_setting(key : String, *, known : String? = nil, &block : String? -> String?) : Bool
+    #
+    # `wait` as in `exec_task_ok`.
+    def mutate_setting(key : String, *, known : String? = nil, wait : Bool = true, &block : String? -> String?) : Bool
       failure = nil.as(Exception?)
       committed = exec_task_ok ->(c : DB::Connection) {
         same = known && c.query_one?("SELECT value IS ? FROM settings WHERE key = ?", known, key, as: Int64) == 1
@@ -1168,7 +1172,7 @@ module Gori
             key, v, v)
         end
         nil
-      }
+      }, wait: wait
       if ex = failure
         # gori.log, not STDERR (#411). The batch itself committed (nothing was written for
         # this key), so the honest answer to the caller is "your mutation did not happen".
@@ -1523,6 +1527,12 @@ module Gori
       @writer_conn_suspect = true unless recover_writer_conn
     end
 
+    # Another connection holds the write lock (or a checkpoint's), as opposed to a write that
+    # cannot succeed. The low byte: SQLite reports the reason in the high ones.
+    def self.lock_taken?(ex : Exception) : Bool
+      ex.is_a?(SQLite3::Exception) && (ex.code & 0xff) == LibSQLite3::Code::BUSY.value
+    end
+
     # One write transaction on the writer's connection, opened with BEGIN IMMEDIATE.
     #
     # Deliberately NOT `DB::Connection#transaction`, which issues a plain — deferred — BEGIN.
@@ -1640,8 +1650,10 @@ module Gori
           # is the shape every `flush` produces, not a corner case.
           batched = ops.reject(IndexBatch)
           committed = batched.empty?
+          # A burst that carries anything else waits as it always did.
+          try_lock = batched.all? { |op| op.is_a?(ExecTaskChecked) && !op.wait? }
           begin
-            write_transaction(writer_conn) do |c|
+            write_transaction(writer_conn, try_lock: try_lock) do |c|
               batched.each do |op|
                 case op
                 when InsertFlow
@@ -1736,8 +1748,13 @@ module Gori
             # `batched`, not `ops`: the transaction only ever covered those, and an IndexBatch
             # riding in the same burst is answered below with its own real result. Counting it
             # here told the operator capture had stopped because a `flush` collided.
-            ::Log.error { "store write batch failed (#{batched.size} op(s), rolled back): #{ex.message}" }
-            @write_failures.add(batched.size) # surfaced in the TUI so the operator knows capture stopped
+            #
+            # A write that asked not to wait and found the lock taken is not a failure either: its
+            # caller is told and tries again.
+            unless try_lock && Store.lock_taken?(ex)
+              ::Log.error { "store write batch failed (#{batched.size} op(s), rolled back): #{ex.message}" }
+              @write_failures.add(batched.size) # surfaced in the TUI so the operator knows capture stopped
+            end
             # Reset + ROLLBACK first; only a connection that stays broken is retired.
             # A failed BEGIN IMMEDIATE has no open transaction, and the driver's next
             # exec of that statement resets it — throwing the handle away there leaked
@@ -2725,9 +2742,14 @@ module Gori
     # a caller must know the write actually persisted (last_insert_rowid can't tell a
     # committed non-INSERT from a rollback). A false is transient (cross-process SQLite
     # busy/lock) → the caller surfaces PROJECT_BUSY (retryable).
-    private def exec_task_ok(run : DB::Connection -> Nil, *, flows : Bool = false, background : Bool = false) : Bool
+    #
+    # `wait: false` fails at once when another process holds the write lock, where the default
+    # sits in SQLite's busy handler for up to five seconds with every fiber stopped, the
+    # proxy's included. For a write nobody asked for and that will be tried again.
+    private def exec_task_ok(run : DB::Connection -> Nil, *, flows : Bool = false, background : Bool = false,
+                             wait : Bool = true) : Bool
       reply = Channel(Bool).new(1) # buffered: the writer must never block sending a reply
-      @writes.send(ExecTaskChecked.new(run, reply, flows, background))
+      @writes.send(ExecTaskChecked.new(run, reply, flows, background, wait))
       reply.receive
     rescue Channel::ClosedError
       false # store closing — treat as a failed write

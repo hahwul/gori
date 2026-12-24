@@ -499,6 +499,17 @@ module Gori::Tui
       x
     end
 
+    UNSAVED_LABEL = " ● unsaved "
+
+    # An editor's text could not be stored, ending at `right_edge`. Returns the x it starts at,
+    # or `right_edge` when it does not fit. Says a state and takes no click.
+    def self.unsaved_badge(screen : Screen, right_edge : Int32, y : Int32, min_x : Int32) : Int32
+      x = right_edge - Screen.draw_width(UNSAVED_LABEL)
+      return right_edge if x < min_x
+      screen.text(x, y, UNSAVED_LABEL, Theme.yellow, Theme.bg)
+      x
+    end
+
     # Label drawn by `mode_badge` / measured by `mode_badge_hit`. Keep geometry in one place —
     # every caller derives its x, its hit rect and its chained neighbours from this string, so
     # the width is free to change here and nowhere else.
