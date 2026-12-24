@@ -46,7 +46,8 @@ end
 # An origin that answers a request carrying a Cookie and hangs up on one without, so the
 # baseline answers and every other identity's send fails. `hold: true` instead keeps every
 # connection open unanswered (returned so a spec can close them).
-private def start_half_answering_origin(hold = false) : {Int32, Array(TCPSocket)}
+# `refuse`: a request holding this text gets a 403.
+private def start_half_answering_origin(hold = false, refuse : String? = nil) : {Int32, Array(TCPSocket)}
   server = TCPServer.new("127.0.0.1", 0)
   held = [] of TCPSocket
   spawn do
@@ -56,7 +57,10 @@ private def start_half_answering_origin(hold = false) : {Int32, Array(TCPSocket)
         next
       end
       head = Gori::Proxy::Codec::Http1.read_head(conn) rescue nil
-      if head && String.new(head).downcase.includes?("cookie:")
+      if head && refuse && String.new(head).includes?(refuse)
+        conn << "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+        conn.flush
+      elsif head && String.new(head).downcase.includes?("cookie:")
         conn << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
         conn.flush
       end
@@ -207,6 +211,20 @@ describe "MCP authorize tools" do
         trials[1]["verdict"].as_s.should eq("different")
         trials[1]["status"].as_i.should eq(403)
         trials[1]["matches_baseline"].as_bool.should be_false
+      end
+    end
+
+    # One identity was refused and the other's send failed: nothing held that one off.
+    it "does not call a run enforced for an identity that got no answer" do
+      with_store do |store|
+        port, _ = start_half_answering_origin(refuse: "session=USER")
+        tools = tools_for(store)
+        ids = [{name: "user", set: [{name: "Cookie", value: "session=USER"}]}, {name: "anonymous", remove: ["Cookie"]}]
+        start = call_json(tools, "authorize_start",
+          {"flow_ids" => seed_authz_flow(store, port), "identities" => ids, "allow_unscoped" => true}.to_json)
+        status = drain_job(tools, start["job_id"].as_s)
+        status["access_control"].as_s.should eq("review")
+        status["summary"].as_s.should contain("1 identity check got no answer")
       end
     end
 

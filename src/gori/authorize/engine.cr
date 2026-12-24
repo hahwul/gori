@@ -5,8 +5,10 @@ require "../repeater/exchange_meta"
 require "../repeater/flow_request"
 require "../outbound"
 require "../session_refresh/hook"
+require "./body_diff"
 require "./identity"
 require "./passive"
+require "./round"
 require "./verdict"
 
 module Gori
@@ -109,15 +111,17 @@ module Gori
       # Which part of the request held the object id (`path 2`, `?user_id`), on an object id
       # test. nil for an ordinary run.
       getter object_position : String?
+      # Sends that are no identity's trial: the baseline asked once more (`Round#settle`).
+      getter repeats : Int32
 
       def initialize(@flow_id, @method, @url, @trials, @blocked = 0_i64, @blocked_reason = nil,
-                     @object_position : String? = nil)
+                     @object_position : String? = nil, *, @repeats : Int32 = 0)
       end
 
       # Every trial `without_bytes` — see there. Nothing a verdict or a count reads changes.
       def without_bytes : Target
         Target.new(@flow_id, @method, @url, @trials.map(&.without_bytes), @blocked, @blocked_reason,
-          @object_position)
+          @object_position, repeats: @repeats)
       end
 
       # Nothing in this request actually reached the origin.
@@ -167,7 +171,7 @@ module Gori
       # Requests that reached the wire: a `no_effect` trial is never sent, and a gate-refused one
       # never left gori.
       def sent_count : Int32
-        @trials.count { |t| !t.verdict.no_effect? } - @blocked.to_i
+        @trials.count { |t| !t.verdict.no_effect? } + @repeats - @blocked.to_i
       end
 
       # `uncompared?` for the reason a NETWORK gives — the socket-level twin of
@@ -193,19 +197,20 @@ module Gori
         @trials.find { |t| t.baseline? && t.object == trial.object }
       end
 
-      # The BASELINE was refused (4xx) or faulted (5xx), so this request anchors nothing:
+      # The BASELINE was refused (4xx), faulted (5xx) or sent to sign in, so this request anchors nothing:
       # `Judge.verdict` demotes every comparison against it to `Review` rather than letting a
       # matching denial read as a bypass. Surfaced so a surface can SAY that, because the
       # demotion is otherwise invisible — the row simply stops being red, and an operator
       # whose baseline credential expired needs to be told which fact to go fix.
       def baseline_denied? : Bool
-        !baseline_denied_status.nil?
+        !baseline_denied_reason.nil?
       end
 
-      # The status that made it one, for a surface writing the sentence — read off the SAME
-      # field the predicate tests, so the two can never disagree about which number to name.
-      def baseline_denied_status : Int32?
-        @trials.find { |t| t.baseline? && t.summary.denied? }.try(&.summary.status)
+      # What it answered, for a surface writing the sentence ("the baseline itself answered 403")
+      # — read off the SAME field the predicate tests, so the two can never disagree.
+      def baseline_denied_reason : String?
+        denied = @trials.find { |t| t.baseline? && t.summary.denied? }.try(&.summary) || return nil
+        denied.refusal || "answered #{denied.status}"
       end
 
       # Non-baseline identities whose response matched the baseline — the rows worth a look,
@@ -300,49 +305,53 @@ module Gori
         ordered = order_baseline_first(identities)
         origin = Fuzz::Origin.new(row.scheme, row.host, row.port)
         http2, http3 = Repeater::H3Engine.replay_transport(detail.http_version, row.scheme, row.host, row.port)
-        # The REPLAYABLE bytes, not `request_head` + `request_body` glued together: a flow
-        # captured through the proxy carries an ABSOLUTE-FORM request line
-        # ("GET http://h/p HTTP/1.1"), which an origin dialed directly reads as a path of its
-        # own — every identity then gets the origin's catch-all page and the verdicts describe
-        # a request nobody made. `FlowRequest.build` is the one home for that rewrite (plus the
-        # truncated-body re-frame and the h2 pseudo-header refusal).
-        built = Repeater::FlowRequest.build(detail)
-        base_bytes = if target = request_target
-                       Repeater::FlowRequest.replace_request_target(built.bytes, target) ||
-                         raise Gori::Error.new("the captured request has no replaceable request-target")
-                     else
-                       built.bytes
-                     end
-        base_bytes = drop_conditional_headers(base_bytes, row.method)
-        head_request = row.method.upcase == "HEAD"
+        base_bytes = shared_bytes(detail, request_target)
         # The captured SNI when it is not just the host (vhost routing, fronting): a replay without
         # it reaches a different virtual host and judges a request the capture never made.
         sni = Repeater::FlowRequest.captured_sni(detail)
         backend = (http3 ? @h3_backend_factory : nil).try(&.call(origin, sni)) ||
                   @backend_factory.call(origin, http2 || http3, sni)
-        baseline_trial = nil.as(Trial?)
-        trials = [] of Trial
+        url = (target = request_target) ? Store::FlowRow.url_of(row.scheme, row.host, row.port, target) : row.url
+        round = Round.new(base_bytes, backend, origin, row.method.upcase, url, similar,
+          request_target ? nil : detail)
         begin
-          ordered.each do |id|
-            break if stop.try(&.call)
-            # nil: the stop ended this identity's wait for the project budget, so it was never
-            # sent and the set is partial (an Error trial here completed it).
-            trial = send_one(base_bytes, id, backend, baseline_trial, head_request, origin, similar) || break
-            baseline_trial ||= trial if id.baseline?
-            trials << trial
-          end
+          return nil unless play(round, ordered, stop) # stopped part-way — see the note above
         ensure
           backend.close
         end
-        return nil if trials.size < ordered.size # stopped part-way — see the note above
-        Target.new(row.id > 0 ? row.id : nil, row.method, row.url, trials,
-          backend.blocked, backend.blocked_reason)
+        Target.new(row.id > 0 ? row.id : nil, row.method, row.url, round.trials,
+          backend.blocked, backend.blocked_reason, repeats: round.repeats)
       end
 
-      # Send one identity's overlaid request and build its Trial. `baseline_trial` is nil while
-      # sending the baseline itself (which gets `Verdict::Baseline`), set for the rest — its
-      # summary anchors the verdict and its meta anchors the delta (both wire-size, so they
-      # agree).
+      # Every identity's send, then what the answers still need. False when `stop` cut it short.
+      private def play(round : Round, ordered : Array(Identity), stop : Proc(Bool)?) : Bool
+        ordered.each do |id|
+          return false if stop.try(&.call)
+          # nil: the stop ended this identity's wait for the project budget, so it was never
+          # sent and the set is partial (an Error trial here completed it).
+          round.send(id) || return false
+        end
+        round.settle unless stop.try(&.call)
+        true
+      end
+
+      # What every identity's request is built from.
+      #
+      # The REPLAYABLE bytes, not `request_head` + `request_body` glued together: a flow
+      # captured through the proxy carries an ABSOLUTE-FORM request line
+      # ("GET http://h/p HTTP/1.1"), which an origin dialed directly reads as a path of its
+      # own — every identity then gets the origin's catch-all page and the verdicts describe
+      # a request nobody made. `FlowRequest.build` is the one home for that rewrite (plus the
+      # truncated-body re-frame and the h2 pseudo-header refusal).
+      private def shared_bytes(detail : Store::FlowDetail, request_target : String?) : Bytes
+        bytes = Repeater::FlowRequest.build(detail).bytes
+        if request_target
+          bytes = Repeater::FlowRequest.replace_request_target(bytes, request_target) ||
+                  raise Gori::Error.new("the captured request has no replaceable request-target")
+        end
+        drop_conditional_headers(bytes, detail.row.method)
+      end
+
       # The captured request minus its conditional headers, for a SAFE method.
       #
       # A browser capture almost always carries `If-None-Match` / `If-Modified-Since`, and
@@ -378,64 +387,6 @@ module Gori
       private def drop_conditional_headers(bytes : Bytes, method : String) : Bytes
         return bytes unless Passive::SAFE_METHODS.includes?(method.upcase)
         SessionSlot.overlay_wire(bytes, Identity.new("conditional-headers", remove_headers: CONDITIONAL_HEADERS))
-      end
-
-      private def send_one(base_bytes : Bytes, id : Identity,
-                           backend : Fuzz::Backend, baseline_trial : Trial?,
-                           head_request : Bool, origin : Fuzz::Origin, similar : Verdict) : Trial?
-        # RESOLVED first: a `$NAME` in this identity's own header value expands out of this
-        # identity's binding table. Nothing downstream will do it — `all_verbatim` below stops
-        # the message-level pass, and `Engine.live` turns the active-slot overlay off precisely
-        # so these bytes stay this identity's. See `Authorize.resolve`.
-        # The mint context names the dial, so a `$GEN.USER_AGENT` in the identity's headers
-        # agrees with the TLS preset the replay presents (#1153). Authorize has no per-send
-        # preset: the destination rule decides.
-        # The IDENTITY's before-send refresh (#1233), keyed on its own name: this sender wears no
-        # active slot (`live`), so every slot a trial goes out as is asked about in turn. An
-        # identity no slot registers (an `--identities` file, the built-in baseline) has no
-        # policy and is a no-op. It acts BEFORE the send and reads no response, so a 401 here is
-        # still the verdict — never a reason to log in again and retry.
-        SessionRefresh.before_send(id.name)
-        gen = Env::Generation.for_dial(origin.host, origin.scheme)
-        bytes = SessionSlot.overlay_wire(base_bytes, Authorize.resolve(id, gen))
-        # Per identity, not only per flow: `Passive.any_identity_changes?` skips a flow when NO
-        # identity changes it, and lets one through when ANY does — so the rest still reach here.
-        if !id.baseline? && (base = baseline_trial) && bytes == base.request
-          return Trial.new(id.name, false, Repeater::ExchangeMeta.of(nil, nil, nil, nil),
-            Verdict::NoEffect, nil, ResponseSummary.new(nil, nil, 0_u64), bytes, nil, nil)
-        end
-        # Whole-buffer verbatim: we supply the identity ourselves, so gori's own session-binding
-        # expansion must not ALSO rewrite these bytes (the same reason Probe active marks its
-        # probes evidence — see `Fuzz::Backend.all_verbatim`).
-        sent_at = Time.utc
-        blocked = backend.blocked
-        result = backend.send(bytes, Fuzz::Backend.all_verbatim(bytes))
-        return nil if result.error == Gori::Outbound::BUDGET_STOPPED_ERROR
-        summary = ResponseSummary.of(result, head_request)
-        status = result.response.try(&.status) || summary.status
-        # Wire size for the readout (raw body), not the decoded size the verdict uses.
-        meta = Repeater::ExchangeMeta.of(status, result.body.try(&.size.to_i64), result.duration_us, result.error)
-        note = nil
-        if id.baseline?
-          verdict = Verdict::Baseline
-          delta = nil
-        elsif base = baseline_trial
-          verdict = Judge.verdict(base.summary, summary, similar: similar)
-          delta = Repeater::ExchangeMeta.delta(base.meta, meta)
-          if verdict.review? && Judge.similar_only?(base.summary, summary)
-            note = Judge.similar_note(Authorize.body_values(base.response_head, base.response_body),
-              Authorize.body_values(result.head, result.body))
-          end
-        else
-          # No baseline was sent (shouldn't happen — order_baseline_first guarantees one), so
-          # nothing to compare against.
-          verdict = Verdict::Review
-          delta = nil
-        end
-        Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
-          result.head.empty? ? nil : result.head, result.body, note: note,
-          exchange: Trial::Exchange.new(sent_at, refused: backend.blocked > blocked,
-            incomplete: result.incomplete? && !result.bounded))
       end
 
       # Put the baseline first. Marks the first identity baseline when none is (a run always

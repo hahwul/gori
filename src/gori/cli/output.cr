@@ -1106,8 +1106,8 @@ module Gori
           # Said out loud because the demotion is otherwise invisible — the operator sees a
           # quiet run and cannot tell it from a clean one, and the usual cause is a fixable
           # one line away (a baseline slot whose session cookie has expired).
-          if (status = t.baseline_denied_status)
-            io << "\n      ⚠ the baseline itself answered " << status
+          if (why = t.baseline_denied_reason)
+            io << "\n      ⚠ the baseline itself " << why
             io << " — an identity matching it is not evidence of a bypass"
           end
           # Sends the scope gate refused before the socket. Named here rather than left to the
@@ -1139,8 +1139,9 @@ module Gori
           # have numbers to subtract. The baseline still has nothing to be a delta from, and a
           # successful send has no error, so neither of those cases moved.
           io << (tr.summary.error.try { |e| term_safe(e) } || tr.delta || "—")
-          # What made this verdict weaker than the numbers beside it look.
-          tr.note.try { |why| io << "  — " << term_safe(why) }
+          # What made this verdict weaker than the numbers beside it look. The baseline's own has
+          # a line to itself under the rows (`authorize_target_text`).
+          tr.note.try { |why| io << "  — " << term_safe(why) } unless tr.baseline?
         end
       end
 

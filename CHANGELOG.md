@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Authorize calls fewer requests a bypass that are not one, and misses fewer that are. An expired baseline session, a single-page app's empty shell and a static file no longer read `same`, and a page that only carries a fresh token no longer reads `review`. A busy server's `429` or a refusal with the page still in its body no longer counts as `enforced` (#2390).
+- Authorize passes over sign-out requests, which ended the sessions the rest of the run needed. `--unsafe-methods` replays them (#2390).
 - **Compress** warns about low disk space and stops if it detects a project change before deletion. If reclaiming space fails after deletion, **Retry** runs only VACUUM.
 
 - The OAST tab is faster and holds far less memory. A project with thousands of callbacks opens at once, a callback of several MB scrolls without lag, and a burst of callbacks or a large poll no longer freezes the screen (#2372).

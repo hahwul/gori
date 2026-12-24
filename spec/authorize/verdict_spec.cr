@@ -20,6 +20,12 @@ private def redirect(status : Int32, location : String, text : String = "") : Su
   Summary.new(status, body.size.to_i64, FP.simhash(body, skip_mixed_tokens: false), location: location)
 end
 
+# An answer read off the wire, with one more header line and the URL it answers.
+private def answer(status : Int32, header : String = "X-A: 1", *, body : String = "", url : String? = nil) : Summary
+  head = "HTTP/1.1 #{status} X\r\n#{header}\r\n\r\n".to_slice
+  Summary.of(Gori::Repeater::Result.new(head, body.to_slice, nil, 0_i64), url: url)
+end
+
 describe Gori::Authorize::Judge do
   # Discover's fingerprint skips a long token carrying a digit (a CSRF token in a soft-404
   # shell). Here that token IS the content: two identities handed different API keys were
@@ -163,10 +169,36 @@ describe Gori::Authorize::Judge do
         redirect(302, "http://api.acme.test:99999999999/b")).should eq(Verdict::Different)
     end
 
-    # No Location on one side and there is nothing to compare — fall back to the body, which
-    # is what every non-redirect pair uses.
-    it "falls back to the body when a Location is missing" do
-      Judge.verdict(redirect(302, "/dashboard"), summary(302, "")).should eq(Verdict::Same)
+    it "is Review when only one of them says where to, however empty both bodies are" do
+      Judge.verdict(redirect(302, "/dashboard"), summary(302, "")).should eq(Verdict::Review)
+      Judge.verdict(summary(302, ""), redirect(302, "/dashboard")).should eq(Verdict::Review)
+    end
+
+    it "falls back to the body when neither says" do
+      Judge.verdict(summary(302, "moved"), summary(302, "moved")).should eq(Verdict::Same)
+    end
+
+    it "reads a relative and an absolute Location as one place" do
+      Judge.verdict(answer(302, "Location: /home", url: "https://acme.test/x"),
+        answer(302, "Location: https://acme.test:443/home", url: "https://acme.test/x")).should eq(Verdict::Same)
+    end
+
+    it "is Review when they differ only in an id" do
+      verdict, note = Judge.compare(redirect(302, "/flow/8f3a11/step"), redirect(302, "/flow/c04e27/step"))
+      verdict.should eq(Verdict::Review)
+      note.should eq("the two redirects differ only in an id")
+      Judge.verdict(redirect(302, "/orders/125"), redirect(302, "/orders/126")).should eq(Verdict::Review)
+      Judge.verdict(redirect(302, "/orders/125"), redirect(302, "/orders/new")).should eq(Verdict::Different)
+    end
+
+    # http → https, a slash, a `www.`: everybody gets that redirect, before anything is checked.
+    it "is Review when both only lead to another form of the same URL" do
+      {"https://acme.test/x", "http://www.acme.test/x", "/x/"}.each do |to|
+        both = answer(301, "Location: #{to}", url: "http://acme.test/x")
+        Judge.compare(both, both).should eq({Verdict::Review, Judge::BOUNCE_NOTE})
+      end
+      elsewhere = answer(301, "Location: /x?action=view", url: "http://acme.test/x")
+      Judge.verdict(elsewhere, elsewhere).should eq(Verdict::Same)
     end
 
     # A 3xx that carries a body: the header still decides, because a "redirecting…" page is
@@ -266,11 +298,59 @@ describe Gori::Authorize::Judge do
     Judge.verdict(base, summary(500, "Internal Server Error")).should eq(Verdict::Review)
   end
 
-  it "leaves a 3xx baseline to the Location rule, which is the only thing that can tell a" \
-     " login redirect from a grant" do
-    login = redirect(302, "https://acme.test/login")
-    Judge.verdict(login, redirect(302, "https://acme.test/login")).should eq(Verdict::Same)
-    Judge.verdict(login, redirect(302, "https://acme.test/dashboard")).should eq(Verdict::Different)
+  # A session that expired answers with a redirect as often as with a 401. Two of those read as a
+  # bypass, and one beside a 401 read as enforced.
+  it "is Review when the baseline was sent to sign in, whatever the other answer is" do
+    {"https://acme.test/login", "/account/sign-in?next=%2Fx", "/auth/realms/main/protocol/openid-connect/auth", "/login.php"}.each do |to|
+      login = redirect(302, to)
+      login.denied?.should be_true
+      {login, redirect(302, "/dashboard"), summary(401, "no"), summary(200, "a page")}.each do |other|
+        Judge.verdict(login, other).should eq(Verdict::Review)
+      end
+    end
+  end
+
+  it "leaves any other redirect to the Location rule" do
+    {"/dashboard", "/auth/dashboard", "/sessions/42", "/blog/how-to-login"}.each do |to|
+      redirect(302, to).denied?.should be_false
+      Judge.verdict(redirect(302, to), redirect(302, to)).should eq(Verdict::Same)
+    end
+  end
+
+  it "is Review when the baseline's 200 says it was refused, and Different when only the other's does" do
+    refused = answer(200, body: %({"code":401,"msg":"login required"}))
+    served = answer(200, body: %({"code":0,"data":{"id":1}}))
+    refused.denied?.should be_true
+    Judge.verdict(refused, refused).should eq(Verdict::Review)
+    Judge.compare(served, refused).should eq({Verdict::Different, "answered 200 with error code 401 in its body"})
+  end
+
+  it "is Review when the other server answer is about load, not access" do
+    base = summary(200, "the full administrative control panel with billing and every user record")
+    {408, 425, 429, 502, 503, 504}.each do |status|
+      verdict, note = Judge.compare(base, summary(status, "later"))
+      verdict.should eq(Verdict::Review)
+      note.not_nil!.should start_with("answered #{status}")
+    end
+  end
+
+  it "is Review when a refusal carries the baseline's page" do
+    page = "the full administrative control panel with billing and every user record"
+    base = summary(200, page)
+    Judge.verdict(base, answer(302, "Location: /login", body: page)).should eq(Verdict::Review)
+    Judge.compare(base, summary(403, page)).should eq({Verdict::Review, "answered 403, with the baseline's own page in the body"})
+    Judge.verdict(summary(200, ""), summary(403, "")).should eq(Verdict::Different)
+  end
+
+  it "is Review when this identity was only sent back to the same URL" do
+    base = answer(200, body: "a page", url: "https://acme.test/x?a=1")
+    Judge.verdict(base, answer(302, "Location: /x?a=1", url: "https://acme.test/x?a=1")).should eq(Verdict::Review)
+    Judge.verdict(base, answer(302, "Location: /x?a=1&login", url: "https://acme.test/x?a=1")).should eq(Verdict::Different)
+  end
+
+  it "does not call two WebSocket handshakes the same" do
+    Judge.compare(summary(101, ""), summary(101, "")).should eq({Verdict::Review, Judge::HANDSHAKE_NOTE})
+    Judge.verdict(summary(101, ""), summary(403, "no")).should eq(Verdict::Different)
   end
 
   it "still finds the real bypass: a 2xx baseline served to a low-privilege identity" do

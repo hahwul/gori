@@ -1,5 +1,8 @@
+require "../proxy/codec/http1"
+require "../static_asset"
 require "../store/models"
 require "./identity"
+require "./redirect"
 
 module Gori
   module Authorize
@@ -32,8 +35,30 @@ module Gori
         return :incomplete unless row.state.complete?
         return :short_circuited if row.short_circuited? # gori answered it; no origin behind it
         return :unsafe_method unless SAFE_METHODS.includes?(row.method.upcase)
+        return :ends_session if ends_session?(row.target)
         return :no_effect unless any_identity_changes?(detail, identities)
         nil
+      end
+
+      SIGN_OUT = Set{"logout", "log-out", "log_out", "logoff", "log-off", "log_off",
+                     "signout", "sign-out", "sign_out", "signoff", "sign-off", "sign_off"}
+
+      # Query parameters that say what to do. A sign-out named by any other is only mentioned
+      # (`/audit?event=logout`).
+      ACTION_KEYS = Set{"a", "act", "action", "cmd", "command", "do", "func", "method", "mode", "op",
+                        "operation", "p", "page", "r", "route", "task"}
+
+      # Does this request sign its session out? A safe method by name only: each identity's own
+      # session ends, the baseline's first, and every later request of the run is judged without it.
+      def self.ends_session?(target : String) : Bool
+        path, _, query = target.partition('?')
+        last = path.rstrip('/').rpartition('/')[2].downcase
+        return true if SIGN_OUT.includes?(last) || SIGN_OUT.includes?(last.partition('.')[0])
+        query.partition('#')[0].downcase.split('&').any? do |pair|
+          key, _, value = pair.partition('=')
+          next !value.in?("0", "false") if SIGN_OUT.includes?(key)
+          ACTION_KEYS.includes?(key) && SIGN_OUT.includes?(value)
+        end
       end
 
       # `skip_reason` plus the one rung only an UNATTENDED replay adds: a request gori itself
@@ -47,7 +72,59 @@ module Gori
       def self.passive_skip_reason(detail : Store::FlowDetail,
                                    identities : Array(Identity)) : Symbol?
         return :gori_originated if gori_originated?(detail.row)
-        skip_reason(detail, identities)
+        skip_reason(detail, identities) || (:nothing_private if nothing_private?(detail))
+      end
+
+      # Files a browser or a crawler asks every site for, without a session.
+      PUBLIC_PATHS = Set{"/favicon.ico", "/robots.txt", "/sitemap.xml", "/manifest.json",
+                         "/site.webmanifest", "/browserconfig.xml", "/apple-touch-icon.png"}
+
+      # Is this a file or a preflight that the site answers everybody with, by its own word? A
+      # browsed page brings dozens, each matches for every identity, and each would read as a
+      # bypass. Asked of the flows nobody named: passive replay's and a query's rows.
+      #
+      # A private upload or a script with user data in it can look like one from its URL, so the
+      # response has to say it is shared: a picture or a video `Cache-Control: public` or
+      # `immutable`, a stylesheet, script or font at least a lifetime or a `Last-Modified`.
+      def self.nothing_private?(detail : Store::FlowDetail) : Bool
+        row = detail.row
+        return preflight?(detail) if row.method.upcase == "OPTIONS"
+        return true if Redirect.parse(row.url).try { |uri| PUBLIC_PATHS.includes?(uri.path) }
+        media = StaticAsset.static?(row.content_type, row.target, row.status)
+        return false unless media || code_asset?(row)
+        head = detail.response_head || return false
+        headers = Proxy::Codec::Http1.parse_response_head(head).headers
+        shared_by_all?(headers, media && !font?(row))
+      end
+
+      private def self.preflight?(detail : Store::FlowDetail) : Bool
+        !Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get?("access-control-request-method").nil?
+      end
+
+      private def self.font?(row : Store::FlowRow) : Bool
+        StaticAsset.extension(row.target).in?("woff", "woff2", "ttf", "otf", "eot")
+      end
+
+      # A stylesheet or script by name AND by type; a JSONP endpoint is neither.
+      private def self.code_asset?(row : Store::FlowRow) : Bool
+        return false unless row.status.try { |s| (200..299).includes?(s) || s == 304 }
+        return false if row.target.downcase.matches?(/[?&](?:callback|jsonp|cb)=/)
+        type = row.content_type.try(&.downcase)
+        case StaticAsset.extension(row.target)
+        when "css"       then type.nil? || type.includes?("css")
+        when "js", "mjs" then type.nil? || type.includes?("javascript") || type.includes?("ecmascript")
+        else                  false
+        end
+      end
+
+      private def self.shared_by_all?(headers : Proxy::Codec::HeaderList, said_outright : Bool) : Bool
+        return false if headers.get?("set-cookie")
+        return false if headers.get_all("vary").any?(&.matches?(/\b(?:cookie|authorization)\b/i))
+        cache = headers.get_all("cache-control").join(',').downcase
+        return false if cache.includes?("private") || cache.includes?("no-store")
+        return true if cache.includes?("public") || cache.includes?("immutable")
+        return false if said_outright
+        cache.matches?(/max-age\s*=\s*"?[1-9]/) || !headers.get?("last-modified").nil?
       end
 
       # Did gori itself put this request on the wire — a Repeater send, an agent's
@@ -76,7 +153,8 @@ module Gori
       # `skip_reason` for a request a HUMAN named — the TUI's manual queue, `gori run authorize
       # 42 --unsafe-methods`, MCP `unsafe_methods:true`. The only rung lifted is
       # `:unsafe_method`: there a person chose the request and accepted that the side effect
-      # runs again, which is not a decision an unattended replay ever gets to make.
+      # runs again, which is not a decision an unattended replay ever gets to make. So is
+      # `:ends_session`, for the same reason.
       #
       # Lifting that rung must NOT lift what comes after it. `skip_reason` is an ORDERED chain
       # and `:unsafe_method` is the third rung, so returning nil here would also skip the
@@ -87,7 +165,7 @@ module Gori
       def self.manual_skip_reason(detail : Store::FlowDetail,
                                   identities : Array(Identity)) : Symbol?
         reason = skip_reason(detail, identities)
-        return reason unless reason == :unsafe_method
+        return reason unless reason.in?(:unsafe_method, :ends_session)
         any_identity_changes?(detail, identities) ? nil : :no_effect
       end
 
@@ -138,6 +216,8 @@ module Gori
       REASON_LABELS = {
         no_effect:          "no identity changes them",
         unsafe_method:      "not a safe method to repeat",
+        ends_session:       "signs the session out",
+        nothing_private:    "a static file or preflight, the same for everybody",
         incomplete:         "never completed",
         short_circuited:    "answered by gori",
         gori_originated:    "sent by gori, not the browser",

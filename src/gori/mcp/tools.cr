@@ -1501,7 +1501,10 @@ module Gori
         property unanswered_reason : String? = nil
         # The `unanswered` requests whose baseline DID answer (`Target#baseline_only_answered?`).
         property baseline_only_answered = 0
-        # Requests whose BASELINE was itself refused (4xx/5xx). Nothing on such a request can
+        # Identity sends that failed on a request where another identity's did not, so no other
+        # count holds them.
+        property untried = 0
+        # Requests whose BASELINE was itself refused (4xx/5xx, or sent to sign in). Nothing on such a request can
         # be judged — `Judge.verdict` demotes every comparison against a denied baseline to
         # `review` — so these contribute to neither count below, and a job made only of them
         # reads `review` with no reason attached. Tracked for the same reason `unanswered` is:

@@ -13,6 +13,13 @@ private def detail(method = "GET", target = "/orders", headers = "Cookie: sessio
   Gori::Store::FlowDetail.new(row, "HTTP/1.1", head, nil, nil, nil)
 end
 
+private def asset(target : String, type : String, header : String) : Bool
+  row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "h.test", 443, target,
+    200, 100_i64, Gori::Store::FlowState::Complete, 50_i64, 1_i64, type)
+  head = "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n#{header}\r\n\r\n".to_slice
+  Passive.nothing_private?(Gori::Store::FlowDetail.new(row, "HTTP/1.1", "GET #{target} HTTP/1.1\r\n\r\n".to_slice, nil, head, nil))
+end
+
 # The shipped default set: as-captured plus an anonymous identity that strips the session.
 private def defaults : Array(Identity)
   [
@@ -84,9 +91,57 @@ describe Gori::Authorize::Passive do
     end
   end
 
+  # A GET that ends the session it is sent with, so every later request is judged without one.
+  it "skips a sign-out unless a person asked for it" do
+    %w[/logout /account/sign_out /Logoff.aspx /signOut/ /index.php?action=logout&x=1 /?logout].each do |target|
+      Passive.skip_reason(detail(target: target), defaults).should eq(:ends_session)
+      Passive.manual_skip_reason(detail(target: target), defaults).should be_nil
+    end
+    Passive.manual_skip_reason(detail(target: "/logout", headers: ""), defaults).should eq(:no_effect)
+    %w[/logout-events /logout/history /orders?q=how+to+logout /audit?event=logout /x?logout=0].each do |target|
+      Passive.skip_reason(detail(target: target), defaults).should be_nil
+    end
+  end
+
+  describe ".nothing_private?" do
+    it "is a file the response itself says is shared" do
+      asset("/app.css", "text/css", "Last-Modified: x").should be_true
+      asset("/app.js?v=2", "application/javascript; charset=utf-8", "Cache-Control: max-age=600").should be_true
+      asset("/a.woff2", "font/woff2", "Last-Modified: x").should be_true
+      asset("/logo.png", "image/png", "Cache-Control: public, max-age=600").should be_true
+      asset("/favicon.ico", "text/html", "X-A: 1").should be_true
+    end
+
+    # Any of these can hold one user's data, or be kept from another user.
+    it "is not one that could be somebody's" do
+      asset("/uploads/42.png", "image/png", "Last-Modified: x").should be_false
+      asset("/uploads/42.png", "image/png", "Cache-Control: private, max-age=600").should be_false
+      asset("/me.js", "application/javascript", "ETag: \"a\"").should be_false
+      asset("/me.js", "application/javascript", "Cache-Control: public\r\nVary: Accept, Cookie").should be_false
+      asset("/me.js", "application/javascript", "Last-Modified: x\r\nSet-Cookie: a=b").should be_false
+      asset("/me.js", "application/javascript", "Cache-Control: public\r\nVary: Accept\r\nVary: Cookie").should be_false
+      asset("/me.js?callback=f", "application/javascript", "Cache-Control: public").should be_false
+      asset("/me.js", "application/json", "Cache-Control: public").should be_false
+      asset("/users/favicon.ico", "text/html", "X-A: 1").should be_false
+      asset("/orders", "text/html", "Cache-Control: public").should be_false
+    end
+
+    it "is a preflight, and not another OPTIONS" do
+      Passive.nothing_private?(detail("OPTIONS", headers: "Access-Control-Request-Method: PUT\r\n")).should be_true
+      Passive.nothing_private?(detail("OPTIONS")).should be_false
+    end
+
+    it "is asked by passive replay, after what a flow cannot be replayed for" do
+      set = [Identity.as_captured, Identity.new("user", set_headers: [{"Cookie", "s=B"}])]
+      Passive.passive_skip_reason(detail(target: "/robots.txt"), set).should eq(:nothing_private)
+      Passive.passive_skip_reason(detail("POST", "/robots.txt"), set).should eq(:unsafe_method)
+      Passive.manual_skip_reason(detail(target: "/robots.txt"), set).should be_nil
+    end
+  end
+
   # Every refusal has to be sayable, or the tab can only show a number.
   it "labels every reason it can report" do
-    {:no_effect, :unsafe_method, :incomplete, :short_circuited, :out_of_scope, :duplicate}.each do |r|
+    {:no_effect, :unsafe_method, :ends_session, :nothing_private, :incomplete, :short_circuited, :out_of_scope, :duplicate}.each do |r|
       Passive.reason_label(r).should_not be_empty
       Passive.reason_label(r).should_not eq(r.to_s) # a real sentence, not the symbol
     end

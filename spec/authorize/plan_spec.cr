@@ -110,7 +110,8 @@ describe Gori::Authorize::Plan do
         plan.identities.size.should eq(3) # the as-captured baseline is prepended
         plan.total_sends.should eq(2)     # baseline + anonymous; `noop` is NoEffect
         # The cap is judged on the strict bound, not the prediction the engine re-decides per send.
-        plan.send_bound.should eq(3)
+        # A GET can take the baseline once more (`Round#settle`).
+        plan.send_bound.should eq(4)
 
         # …and the prediction is what the run puts on the wire, and what `sent_count` reports.
         backend = FakeBackend.new(Gori::Fuzz::Origin.new("https", "acme.test", 443))
@@ -434,6 +435,16 @@ describe Gori::Authorize::Plan do
     # wrong is not a spurious row: every trial sends identical bytes, every verdict comes
     # back `Same`, and the run reports a bypass it manufactured — after re-running a POST
     # once per identity to do it.
+    it "leaves out a public file a query brought in, and replays the one named by id" do
+      with_store do |store|
+        page, icon = seed(store, target: "/admin"), seed(store, target: "/favicon.ico")
+        plan = Plan.build(options(store, query: "host:acme.test"), ungated_outbound)
+        plan.targets.map(&.row.id).should eq([page])
+        plan.skipped.map { |s| {s.flow_id, s.reason} }.should eq([{icon, :nothing_private}])
+        Plan.build(options(store, flow_ids: [icon]), ungated_outbound).targets.map(&.row.id).should eq([icon])
+      end
+    end
+
     it "still declines an unsafe method no identity changes, even with the opt-in" do
       with_store do |store|
         # No Cookie on the wire, so the `anonymous` identity's `remove` is a no-op.

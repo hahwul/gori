@@ -8014,3 +8014,27 @@ the index tokenized it as it was, so a word on a chunk boundary matched neither 
   SQL over the BLOB, and `body~` is the way to search the framing itself.
 - **Flows indexed before keep their entries.** Re-indexing a large project on upgrade costs more
   than the few words it would recover.
+
+### 2026-12-25 — Authorize asks the baseline twice, and names an answer that decides nothing (#2390)
+
+Refines: 2026-12-23 (Similar is not the same), 2026-09-02 (a denied baseline). Two responses cannot
+tell a leaked page with a fresh token from a per-user one. A third can: the baseline's own second
+answer shows which values change on every request.
+
+- **One more send, for a `GET`, and only when an answer has the baseline's shape** (`BodyDiff`: the
+  same separators in the same places, most of it equal). It goes last, so a timestamp the others got
+  lies between the baseline's two. `Target#sent_count` holds it, and so does `Plan#send_bound`.
+- **`same` needs every difference to be such a value.** One that keeps a part which stands still
+  (`/u/5/x1`, `/u/5/x2`) covers only a value that shares it.
+- **A baseline can be denied at 2xx or 3xx.** A redirect to a sign-in page, a JSON refusal at 200, or
+  a redirect or sign-in form where the capture holds a page. 3xx used to be left to the Location rule,
+  which called two trips to `/login` a bypass.
+- **`different` means refused.** A busy server, the baseline's page under a 3xx or 4xx and a redirect
+  back to the same URL are another status class and no refusal, so they are `review` with the reason.
+  So are matches that hold for everybody: an app shell, `OPTIONS`, a slash or HTTPS redirect.
+- **A retained credential is a note, not a verdict.** gori cannot tell an app-wide `X-Api-Key` from
+  the one that let the identity in.
+- **Public files are passed over only when nobody named them**, and only on the response's own word:
+  a private upload looks like a logo from its URL.
+- The cache checks and object id tests pass `similar: Same` and check a match themselves. They get the
+  summary rules, and not the second send.

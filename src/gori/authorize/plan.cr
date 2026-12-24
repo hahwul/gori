@@ -224,17 +224,19 @@ module Gori::Authorize
 
     # How many requests this run will put on the wire if nothing stops it: each target's
     # baseline plus every identity that changes it. One that does not is recorded `NoEffect`
-    # and never sent, so `targets × identities` over-counted. Once, here: MCP reads it per poll.
+    # and never sent, so `targets × identities` over-counted. The baseline's second send, which
+    # depends on the answers, is not in it. Once, here: MCP reads it per poll.
     getter total_sends : Int32
 
-    # `targets × identities`: what the run could send if every identity changed every request.
+    # `targets × identities`, and the baseline once more per GET (`Round#settle`): what the run
+    # could send if every identity changed every request and every answer needed the second look.
     # A safety cap is judged on this, not on `total_sends`, which is a plan-time prediction the
     # engine re-decides per send (a slot refreshed before the send can change what it carries).
     def send_bound : Int32
       if test = @object_test
         return test.runs(@identities).sum { |(_, ids)| ids.size }
       end
-      @targets.size * @identities.size
+      @targets.size * @identities.size + @targets.count(&.row.method.compare("GET", case_insensitive: true).zero?)
     end
 
     def initialize(@engine : Engine, @identities : Array(Identity),
@@ -598,10 +600,18 @@ module Gori::Authorize
     # the flow and the identity set, and they hold whoever is asking. The lifted form lives in
     # `Passive.manual_skip_reason` — the TUI's manual queue asks the same question and has to
     # get the same answer, or one surface refuses a flow another one replays.
+    #
+    # A row only the QUERY brought in is also asked `Passive.nothing_private?`: nobody chose that
+    # stylesheet. One named by id is replayed.
     private def self.skip_reason(detail : Store::FlowDetail, identities : Array(Identity),
                                  options : PlanOptions) : Symbol?
-      return Passive.manual_skip_reason(detail, identities) if options.unsafe_methods?
-      Passive.skip_reason(detail, identities)
+      reason = if options.unsafe_methods?
+                 Passive.manual_skip_reason(detail, identities)
+               else
+                 Passive.skip_reason(detail, identities)
+               end
+      return reason if reason || options.flow_ids.includes?(detail.row.id)
+      :nothing_private if Passive.nothing_private?(detail)
     end
 
     # The per-reason tally: the `NothingToSend` detail AND the report of a partial run,
