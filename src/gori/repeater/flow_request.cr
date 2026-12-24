@@ -189,8 +189,8 @@ module Gori
       # offset the blank line starts at. nil when the message is to be left alone, which includes
       # a length that is already right.
       private def self.synced_head(bytes : Bytes, add_if_missing : Bool) : {Array(String), Int32, Int32}?
-        sep = AsciiBytes.index(bytes, HEAD_END) || return nil
-        body_size = bytes.size - sep - HEAD_END.size
+        sep = crlf_head_end(bytes) || return nil
+        body_size = bytes.size - sep - 4
         lines = String.new(bytes[0, sep]).split("\r\n")
         return nil if lines.any? { |l| Proxy::Codec::Http1.header_line_named?(l, "transfer-encoding") }
         cl_at = [] of Int32
@@ -244,7 +244,9 @@ module Gori
         {lines, idx, sep}
       end
 
-      private HEAD_END = "\r\n\r\n".to_slice
+      private def self.crlf_head_end(bytes : Bytes) : Int32?
+        AsciiBytes.index(bytes, "\r\n\r\n".to_slice)
+      end
 
       # The CAPTURED-FLOW replay policy, as opposed to the repeater's auto-CL toggle above.
       #
@@ -274,7 +276,7 @@ module Gori
       # Body length of a wire-form request, or nil when there is no CRLFCRLF terminator.
       # Splits exactly the way `resync_content_length` does so the two cannot disagree.
       private def self.body_bytesize(bytes : Bytes) : Int32?
-        AsciiBytes.index(bytes, HEAD_END).try { |sep| bytes.size - sep - HEAD_END.size }
+        crlf_head_end(bytes).try { |sep| bytes.size - sep - 4 }
       end
 
       # Is the STORED request body shorter than the framing its own head declares?
