@@ -190,7 +190,11 @@ module Gori
       # unlike a bare `scrub` it does NOT leave ESC/BEL intact. (scrub first: a captured value can
       # be invalid UTF-8, which would make the following per-char walk operate on U+FFFD safely.)
       def self.scrub_controls(s : String) : String
-        s.scrub.gsub { |ch| ch.control? && ch != '\n' && ch != '\t' ? "" : ch }
+        clean = s.scrub
+        clean.each_char do |ch|
+          return clean.gsub { |c| c.control? && c != '\n' && c != '\t' ? "" : c } if ch.control? && ch != '\n' && ch != '\t'
+        end
+        clean
       end
 
       NOTE_HEADING = /\A( {0,3})(\#{1,6})(?=[ \t\r\n]|\z)/
@@ -207,24 +211,41 @@ module Gori
       def self.demote_note_headings(notes : String) : String
         fence = nil.as(String?)
         opener_line = 0
-        String.build do |io|
-          notes.each_line(chomp: false).with_index do |line, line_number|
-            if m = line.match(NOTE_FENCE)
-              mark = m[1]
-              if fence.nil?
-                fence = m[0]
-                opener_line = line_number
-              elsif mark.starts_with?(fence.lstrip(' ')) && m.post_match.strip(" \t\r\n").empty?
-                # A closing fence carries no info string; "```python" inside a block is content.
-                fence = nil
+        line_number = -1
+        start = copied = 0
+        String.build(notes.bytesize + 64) do |io|
+          while start < notes.bytesize
+            stop = notes.byte_index('\n', start).try(&.+(1)) || notes.bytesize
+            line_number += 1
+            if note_marker_at?(notes, start)
+              line = notes.byte_slice(start, stop - start)
+              if m = line.match(NOTE_FENCE)
+                mark = m[1]
+                if fence.nil?
+                  fence = m[0]
+                  opener_line = line_number
+                elsif mark.starts_with?(fence.lstrip(' ')) && m.post_match.strip(" \t\r\n").empty?
+                  # A closing fence carries no info string; "```python" inside a block is content.
+                  fence = nil
+                end
+              elsif fence.nil? && (m = line.match(NOTE_HEADING))
+                io.write(notes.to_slice[copied, start - copied])
+                io << m[1] << "#" * Math.min(m[2].size + 3, 6) << m.post_match
+                copied = stop
               end
-            elsif fence.nil? && (m = line.match(NOTE_HEADING))
-              line = "#{m[1]}#{"#" * Math.min(m[2].size + 3, 6)}#{m.post_match}"
             end
-            io << line
+            start = stop
           end
+          io.write(notes.to_slice[copied..])
           close_note_fence(io, notes, fence, opener_line) if fence
         end
+      end
+
+      # Whether the line starting at `at` can be a fence or a heading at all: no other line of
+      # a long writeup needs a copy and two patterns run over it.
+      private def self.note_marker_at?(notes : String, at : Int32) : Bool
+        3.times { at += 1 if notes.byte_at?(at) == 0x20_u8 }
+        (b = notes.byte_at?(at)) ? b.in?(0x23_u8, 0x60_u8, 0x7e_u8) : false
       end
 
       private def self.close_note_fence(io : String::Builder, notes : String, fence : String, opener_line : Int32) : Nil

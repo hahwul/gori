@@ -1112,9 +1112,9 @@ module Gori
     record IssueEvidence, meta : IssueEvidenceMeta, request_head : Bytes, request_body : Bytes?,
       response_head : Bytes?, response_body : Bytes?
 
-    # A human-confirmed issue (DESIGN.md §6: the final output). Optionally linked
-    # to a captured flow. One per project DB.
-    struct Issue
+    # What an issue is apart from its notes: the columns every reader shares, whether it holds
+    # the whole issue or a row of a list.
+    abstract struct IssueBase
       getter id : Int64
       getter created_at : Int64
       getter updated_at : Int64
@@ -1122,7 +1122,6 @@ module Gori
       getter severity : Severity
       getter host : String?
       getter flow_id : Int64?
-      getter notes : String
       getter status : Status
       getter cvss : String?
 
@@ -1135,7 +1134,7 @@ module Gori
       getter cvss_score : Float64?
       @cvss_vector : Bool = false
 
-      def initialize(@id, @created_at, @updated_at, @title, @severity, @host, @flow_id, @notes,
+      def initialize(@id, @created_at, @updated_at, @title, @severity, @host, @flow_id,
                      @status = Status::Open, @cvss : String? = nil)
         if r = @cvss.try { |c| Cvss.read(c) }
           @cvss_score = r[0]
@@ -1148,6 +1147,22 @@ module Gori
       # whether there is a vector worth printing beside the number.
       def cvss_vector? : Bool
         @cvss_vector
+      end
+    end
+
+    # An issue as a list reads it (`Store#issue_rows`). Notes are a whole writeup each, so a
+    # reader that shows none of them must not be able to mistake "not loaded" for "empty".
+    struct IssueRow < IssueBase
+    end
+
+    # A human-confirmed issue (DESIGN.md §6: the final output). Optionally linked
+    # to a captured flow. One per project DB.
+    struct Issue < IssueBase
+      getter notes : String
+
+      def initialize(id, created_at, updated_at, title, severity, host, flow_id, @notes,
+                     status = Status::Open, cvss : String? = nil)
+        super(id, created_at, updated_at, title, severity, host, flow_id, status, cvss)
       end
     end
 

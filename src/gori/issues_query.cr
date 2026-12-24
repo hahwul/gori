@@ -99,12 +99,12 @@ module Gori
       end
 
       # Keep store order. An empty filter passes all.
-      def apply(issues : Array(Store::Issue)) : Array(Store::Issue)
+      def apply(issues : Array(T)) : Array(T) forall T
         return issues if @tree.nil?
         issues.select { |f| matches?(f) }
       end
 
-      def matches?(f : Store::Issue) : Bool
+      def matches?(f : Store::IssueBase) : Bool
         tree = @tree
         return true unless tree
         eval(tree, f)
@@ -201,7 +201,7 @@ module Gori
 
       # --- matching ------------------------------------------------------------
 
-      private def match_term(t : Term, f : Store::Issue) : Bool
+      private def match_term(t : Term, f : Store::IssueBase) : Bool
         # An empty value (mid-type "status:" / "sev:>=") matches all, so the list
         # doesn't blank out until a value is typed — uniform across every field
         # kind (host:/title: already do this via includes?("")). Negation is honoured:
@@ -230,7 +230,7 @@ module Gori
       # scorable (a legacy or imported value) from `cvss:3.1`, even though the substring path
       # would have matched it: the numeric branch bailed on the missing score before ever
       # trying the text.
-      private def match_cvss(t : Term, f : Store::Issue) : Bool
+      private def match_cvss(t : Term, f : Store::IssueBase) : Bool
         cvss_str = f.cvss
         return false unless cvss_str
         target = t.text.to_f?
@@ -256,7 +256,7 @@ module Gori
         end
       end
 
-      private def free_text(text : String, f : Store::Issue) : Bool
+      private def free_text(text : String, f : Store::IssueBase) : Bool
         return true if text.empty?
         f.title.downcase.includes?(text) || (f.host || "").downcase.includes?(text)
       end

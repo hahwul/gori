@@ -163,12 +163,16 @@ module Gori
     # EVENTS_TRIM_INTERVAL). The flag is on the op rather than on a counter Store bumps from the
     # caller's fiber so the count stays where every other one already is: on the writer fiber,
     # after the batch COMMITTED, needing no lock and crediting nothing that rolled back.
+    #
+    # `background?` marks a write that follows captured traffic rather than an edit, so it must
+    # not move `Store#edit_mark`.
     struct ExecTask < WriteOp
       getter run : DB::Connection -> Nil
       getter reply : Channel(Int64)
       getter? event : Bool
+      getter? background : Bool
 
-      def initialize(@run, @reply, @event = false)
+      def initialize(@run, @reply, @event = false, @background = false)
       end
     end
 
@@ -180,13 +184,14 @@ module Gori
     # caller (e.g. an MCP mutation tool) can surface PROJECT_BUSY on a dropped write.
     #
     # `flows?` marks a task that changes captured flows: it publishes no FlowEvent, so it has to
-    # move `Store#flow_changes` instead.
+    # move `Store#flow_changes` instead. `background?` as on `ExecTask`.
     struct ExecTaskChecked < WriteOp
       getter run : DB::Connection -> Nil
       getter reply : Channel(Bool)
       getter? flows : Bool
+      getter? background : Bool
 
-      def initialize(@run, @reply, @flows = false)
+      def initialize(@run, @reply, @flows = false, @background = false)
       end
     end
 
@@ -879,6 +884,8 @@ module Gori
       @writer_conn_epoch = 0
       @silent_flow_changes = 0_i64
       @flows_indexed = 0_i64
+      # What `edit_mark` reports besides that counter, under the same rule.
+      @edit_commits = 0_i64
       # A read-only store starts no writer fiber, so it does not contend for SQLite's one
       # writer slot. Closing @writes here, before anything can send, is what makes the rest
       # of the class need no read-only branches: every write API already treats a closed
@@ -1141,10 +1148,14 @@ module Gori
     # Returns whether the batch COMMITTED. A caller that also needs to know whether its own
     # edit applied (an id it minted, a "not found") captures that in a local from inside the
     # block and reads it after this returns — the reply is only sent after COMMIT.
-    def mutate_setting(key : String, &block : String? -> String?) : Bool
+    #
+    # `known` is the value the caller last saw. A row that still holds it is handed to the block
+    # as that same object, so the block can tell by identity, and a large one is not copied out.
+    def mutate_setting(key : String, *, known : String? = nil, &block : String? -> String?) : Bool
       failure = nil.as(Exception?)
       committed = exec_task_ok ->(c : DB::Connection) {
-        current = c.query_one?("SELECT value FROM settings WHERE key = ?", key, as: String)
+        same = known && c.query_one?("SELECT value IS ? FROM settings WHERE key = ?", known, key, as: Int64) == 1
+        current = same ? known : c.query_one?("SELECT value FROM settings WHERE key = ?", key, as: String)
         fresh =
           begin
             block.call(current)
@@ -1691,15 +1702,21 @@ module Gori
                   task_reply = op.reply
                   op.run.call(c)
                   rowid = c.scalar("SELECT last_insert_rowid()").as(Int64)
-                  deferred << -> { task_reply.send(rowid) }
+                  edit = !op.background?
+                  deferred << -> {
+                    @edit_commits += 1 if edit
+                    task_reply.send(rowid)
+                  }
                 when ExecTaskChecked
                   checked_reply = op.reply
                   silent = op.flows?
+                  edit = !op.background?
                   op.run.call(c)
                   # Deferred until the batch commits (below), so `true` truthfully means
                   # persisted; a rollback routes through fail_reply → `false`.
                   deferred << -> {
                     @silent_flow_changes += 1 if silent
+                    @edit_commits += 1 if edit
                     checked_reply.send(true)
                   }
                 when AbandonPending
@@ -1886,6 +1903,7 @@ module Gori
       # one line per PRUNE_INTERVAL inserts, and only when flow rows actually went.
       return unless dropped > 0
       @silent_flow_changes += 1
+      @edit_commits += 1 # the sweep detaches the issues and links of the flows it drops
       log_retention_drop(dropped)
     rescue ex
       ::Log.warn { "retention prune failed (will retry): #{ex.message}" } # gori.log, not STDERR (#411)
@@ -2373,7 +2391,7 @@ module Gori
     # rule per socket direction, the first time it changes a message, never per message.
     def record_rule_hits(flow_id : Int64, side : RuleTarget, hits : Array(RuleRef)) : Nil
       return if flow_id <= 0 || hits.empty?
-      exec_task_ok(->(c : DB::Connection) { write_rule_hits(c, flow_id, side, hits) }, flows: true)
+      exec_task_ok(->(c : DB::Connection) { write_rule_hits(c, flow_id, side, hits) }, flows: true, background: true)
     end
 
     # `insert_one`'s statement, once per `Store.blob_slot` answer for `request_head` — built at
@@ -2694,9 +2712,9 @@ module Gori
     #
     # `event: true` only from `insert_event` — it tells the writer loop this op appended to
     # `events`, which is what drives that table's own retention sweep (see EVENTS_TRIM_INTERVAL).
-    private def exec_task(run : DB::Connection -> Nil, *, event : Bool = false) : Int64
+    private def exec_task(run : DB::Connection -> Nil, *, event : Bool = false, background : Bool = false) : Int64
       reply = Channel(Int64).new(1) # buffered: the writer must never block sending a reply
-      @writes.send(ExecTask.new(run, reply, event))
+      @writes.send(ExecTask.new(run, reply, event, background))
       reply.receive
     rescue Channel::ClosedError
       0_i64 # store closing — caller (settings/issues/flush) degrades, doesn't raise
@@ -2707,9 +2725,9 @@ module Gori
     # a caller must know the write actually persisted (last_insert_rowid can't tell a
     # committed non-INSERT from a rollback). A false is transient (cross-process SQLite
     # busy/lock) → the caller surfaces PROJECT_BUSY (retryable).
-    private def exec_task_ok(run : DB::Connection -> Nil, *, flows : Bool = false) : Bool
+    private def exec_task_ok(run : DB::Connection -> Nil, *, flows : Bool = false, background : Bool = false) : Bool
       reply = Channel(Bool).new(1) # buffered: the writer must never block sending a reply
-      @writes.send(ExecTaskChecked.new(run, reply, flows))
+      @writes.send(ExecTaskChecked.new(run, reply, flows, background))
       reply.receive
     rescue Channel::ClosedError
       false # store closing — treat as a failed write

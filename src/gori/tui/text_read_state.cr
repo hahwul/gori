@@ -75,7 +75,7 @@ module Gori::Tui
     # concealed-run map and the column measure the base draw advanced by.
     def paint_chrome(screen : Screen, rect : Rect, editor : TextArea, active : Bool = true) : Nil
       return unless active
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       # Before painting, not after: a peer edit (a 2nd session, an MCP `update_note`, `^E`'s
       # external editor) can reload a shorter buffer, which re-clamps the EDITOR's caret and
@@ -129,14 +129,14 @@ module Gori::Tui
     # like `selection?`: an anchor made in another document is not a span in this one.
     def selection_span(editor : TextArea) : {Int32, Int32, Int32, Int32}?
       bind(editor)
-      @cursor.selection_span(editor.lines_snapshot)
+      @cursor.selection_span(editor.lines_view)
     end
 
     # `line_mode` is vim's `V`: an unshifted vertical step grows the selection rather than
     # leaving it. The keyset is the caller's to name, because the playground's practice pad answers
     # in the keyset it has highlighted, not the saved one.
     def select_line(editor : TextArea, line_mode : Bool = Verb::Keyset.active.vim?) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       sync_from(editor)
       @line_mode = line_mode
@@ -155,7 +155,7 @@ module Gori::Tui
     # logical step it always had. Horizontal moves are unaffected: a wrapped row has no
     # sideways.
     def move(editor : TextArea, dr : Int32, dc : Int32, selecting : Bool = false) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       bind(editor)
       @cursor.sync(editor.cy, editor.cx)
@@ -175,7 +175,7 @@ module Gori::Tui
     # INSERT agree about where a word ends. The read caret is put on the editor first, the
     # step runs there, and `sync_to` brings it back extending or collapsing the selection.
     def word_move(editor : TextArea, dir : Int32, selecting : Bool = false) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       apply(editor, lines)
       dir < 0 ? editor.word_left : editor.word_right
@@ -201,7 +201,7 @@ module Gori::Tui
 
     # Home / End on the READ caret (`dir` -1 / 1), through the editor's own line edges.
     def line_edge(editor : TextArea, dir : Int32) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       apply(editor, lines)
       dir < 0 ? editor.home : editor.end_of_line
@@ -217,7 +217,7 @@ module Gori::Tui
     # Is the READ selection in `editor` a line selection (`select_line`, grown by whole lines)?
     def linewise?(editor : TextArea) : Bool
       bind(editor)
-      @cursor.linewise? && @cursor.selection_span(editor.lines_snapshot) != nil
+      @cursor.linewise? && @cursor.selection_span(editor.lines_view) != nil
     end
 
     def sync_from(editor : TextArea) : Nil
@@ -232,7 +232,7 @@ module Gori::Tui
     # spelling for a motion the editors have, not a motion.
     # A line selection grows to the edge instead (vim's `V` then `G`), as a step grows it.
     def to_edge(editor : TextArea, dir : Int32) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       bind(editor)
       if @cursor.linewise?
@@ -274,7 +274,7 @@ module Gori::Tui
     def adopt_editor_selection(editor : TextArea) : Bool
       bind(editor) # INS typing moved `edits` — bind BEFORE adopting, or the next paint drops it
       span = editor.selection_span
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       if span.nil? || lines.empty?
         editor.clear_selection # retire a collapsed anchor so `i` cannot revive it
         @cursor.clear_selection
@@ -300,7 +300,7 @@ module Gori::Tui
     # click lands on); the SELECTION is the read cursor's, which is what this mode paints.
     # `selecting` is the drag half: the anchor stays where the press left it.
     def click(editor : TextArea, rect : Rect, mx : Int32, my : Int32, selecting : Bool = false) : Nil
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return if lines.empty?
       bind(editor)
       @cursor.sync(editor.cy, editor.cx) # the press position — the anchor a drag extends from
@@ -314,7 +314,7 @@ module Gori::Tui
     # boundaries. False when the pointer is on whitespace or past the end of the line (there
     # is no token to take), so the caller can leave the plain click's result standing.
     def select_word(editor : TextArea, rect : Rect, mx : Int32, my : Int32) : Bool
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return false if lines.empty?
       bind(editor)
       unless character = editor.word_character_at(rect, mx, my)
@@ -330,7 +330,7 @@ module Gori::Tui
     # resizes both of its cards when press 1 adopts the lower one, so a second hit-test would
     # invert the same screen row against a rect that has since shifted.
     def select_word_at_cursor(editor : TextArea, lines : Array(String)? = nil, *, character : Int32 = editor.cx) : Bool
-      lines ||= editor.lines_snapshot
+      lines ||= editor.lines_view
       return false if lines.empty?
       bind(editor)
       @cursor.sync(editor.cy, editor.cx)
@@ -340,7 +340,7 @@ module Gori::Tui
     end
 
     def apply(editor : TextArea, lines : Array(String)? = nil) : Nil
-      lines ||= editor.lines_snapshot
+      lines ||= editor.lines_view
       return if lines.empty?
       bind(editor)
       cx = @cursor.cx.clamp(0, lines[@cursor.cy].size)
@@ -348,14 +348,14 @@ module Gori::Tui
     end
 
     def copy_text(editor : TextArea) : String
-      lines = editor.lines_snapshot
+      lines = editor.lines_view
       return "" if lines.empty?
       sync_from(editor)
       @cursor.selection_text(lines) || lines[editor.cy]? || ""
     end
 
     def copy_all(editor : TextArea) : String
-      editor.lines_snapshot.join("\n")
+      editor.text
     end
   end
 end

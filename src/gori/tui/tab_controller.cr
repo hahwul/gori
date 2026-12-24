@@ -791,19 +791,23 @@ module Gori::Tui
     def subtab_hidden : Set(Int32)?
       return nil unless subtab_filter_enabled?
       return nil if @subtab_filter.blank?
-      f = Repeater::SubtabFilter.parse(@subtab_filter)
-      subjects = filter_subjects
       hidden = Set(Int32).new
-      subjects.each_with_index { |s, i| hidden << i unless f.matches?(s) }
+      subtab_filter_hits.each_with_index { |hit, i| hidden << i unless hit }
       hidden
+    end
+
+    # Whether each sub-tab passes the active filter, in chip order. Asked several times a
+    # frame, so a tab whose subjects are expensive to build keeps its own answers.
+    protected def subtab_filter_hits : Array(Bool)
+      f = Repeater::SubtabFilter.parse(@subtab_filter)
+      filter_subjects.map { |s| f.matches?(s) }
     end
 
     # Never treat the last visible editor as the result of an empty search.
     # Fast path for the common case avoids building labels on each key.
     def subtab_no_match? : Bool
       return false if @subtab_filter.blank? || !subtab_filter_enabled? || subtab_count.zero?
-      filter = Repeater::SubtabFilter.parse(@subtab_filter)
-      filter_subjects.none? { |subject| filter.matches?(subject) }
+      subtab_filter_hits.none?
     end
 
     # Absolute indices of the sub-tabs the filter keeps visible (all when unfiltered).

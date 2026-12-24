@@ -55,6 +55,62 @@ describe Gori::Tui::NotesView do
     end
   end
 
+  it "answers for a note it has not opened as it does for an open one" do
+    texts = ["", " \n\t\r\n", "# title\r\nbody\r\n", "가\n나\n", "x" * 40, "a\r\n\r\nb",
+             String.new(Bytes[0x68, 0x80, 0x0a, 0x62])]
+    texts.each do |text|
+      closed = NotesView::Note.new(1_i64, text)
+      open = NotesView::Note.new(1_i64, text)
+      open.area
+      closed.text.should eq(open.text)
+      closed.label(2).should eq(open.label(2))
+      closed.blank?.should eq(open.blank?)
+      (0..text.bytesize + 1).each { |limit| closed.fits?(limit).should eq(open.fits?(limit)) }
+      closed.@area.should be_nil
+    end
+  end
+
+  it "keeps an unopened note's caches and saved state through opening and a peer edit" do
+    note = NotesView::Note.new(1_i64, "# one")
+    note.label(0).should eq("one")
+    note.saved_edits = note.edits
+    note.text = "# two" # still unopened
+    note.label(0).should eq("two")
+    note.edits.should_not eq(note.saved_edits)
+    note.saved_edits = note.edits
+    note.area.text.should eq("# two")
+    note.edits.should eq(note.saved_edits) # opening is not an edit
+    note.area.insert('x')
+    note.edits.should_not eq(note.saved_edits)
+    note.label(0).should eq("x# two")
+  end
+
+  it "opens only the notes it shows, and saves only the ones it changed" do
+    with_store do |store|
+      entries = (1..4).map { |i| Gori::Notes::NoteEntry.new(i.to_i64, "note #{i}\r\nbody") }
+      store.set_setting(Gori::Notes::DOCS_KEY, Gori::Notes.serialize(0, entries, 5_i64))
+      view = NotesView.new
+      view.reload(store)
+      render_text(view)
+      view.subtab_labels
+      view.filter_hits("body").should eq([true] * 4)
+      view.@notes.count(&.@area).should eq(1)
+      view.switch_note(2)
+      view.enter_insert!
+      view.insert('x')
+      view.save(store).should be_true
+      view.@notes.count(&.@area).should eq(2)
+      Gori::Notes.load(store).notes.map(&.text)
+        .should eq(["note 1\r\nbody", "note 2\r\nbody", "xnote 3\nbody", "note 4\r\nbody"])
+      Gori::Notes.update(store, 4_i64, "peer")
+      view.reload(store)
+      view.subtab_labels[3].should eq("4:peer")
+      view.@notes[3].@area.should be_nil
+      view.switch_note(3)
+      view.current_text.should eq("peer")
+    end
+  end
+
   it "shares clean LF text between the baseline and filter without hiding later edits" do
     with_store do |store|
       id = Gori::Notes.create(store, "# 제목\n본문").not_nil!
@@ -292,6 +348,85 @@ describe Gori::Tui::NotesView do
       view.reload(store)
       view.current_text.should eq("one")
       view.current_note_id.should eq(id)
+    end
+  end
+
+  # A save over the document the list came from leaves nothing to merge back, so the poll after
+  # it (every save moves data_version) must not parse the whole set again.
+  it "remembers what it committed, and still merges a peer's part of a rebased save" do
+    with_store do |store|
+      view = NotesView.new
+      view.reload(store)
+      type(view, "one")
+      view.save(store).should be_true
+      view.reload(store)
+
+      type(view, " two")
+      view.save(store).should be_true
+      committed = store.setting("notes.docs").not_nil!
+      view.@merged_raw.not_nil!.raw.should eq(committed)
+      view.@known.not_nil!.should eq({committed, Gori::Notes.parse(committed).not_nil!})
+      view.reload(store)
+      view.@merged_raw.not_nil!.raw.should eq(committed)
+
+      peer = Gori::Notes.create(store, "from a peer").not_nil!
+      type(view, " three")
+      view.save(store).should be_true
+      view.count.should eq(1) # not on screen until the next poll
+      # A second save before it, over the document the first one committed.
+      type(view, " four")
+      view.save(store).should be_true
+      view.reload(store)
+      view.count.should eq(2)
+      view.note_at(1).not_nil!.id.should eq(peer)
+      view.current_text.should eq("one two three four")
+      saved_notes(store).should eq(["one two three four", "from a peer"])
+    end
+  end
+
+  it "does not look at the row again for captured traffic, and does for a peer" do
+    with_store do |store|
+      view = NotesView.new
+      Gori::Notes.create(store, "mine")
+      view.reload(store)
+      view.@merged_mark.should eq(store.edit_mark)
+      store.insert_event("agent", "agent_action", "info", "x")
+      store.edit_mark.should eq(view.@merged_mark)
+      Gori::Notes.create(store, "another")
+      view.reload(store)
+      view.count.should eq(2)
+      peer = Gori::Store.open(store.@db.query_one("SELECT file FROM pragma_database_list WHERE name = 'main'", as: String))
+      begin
+        Gori::Notes.create(peer, "a peer's")
+      ensure
+        peer.close
+      end
+      view.reload(store)
+      view.count.should eq(3)
+    end
+  end
+
+  it "answers the strip filter from memory until the filter or the note changes" do
+    with_store do |store|
+      Gori::Notes.create(store, "# Alpha\nabout idor")
+      Gori::Notes.create(store, "# Beta\nsecond")
+      view = NotesView.new
+      view.reload(store)
+      view.filter_hits("idor").should eq([true, false])
+      view.filter_hits("name:beta").should eq([false, true])
+      view.filter_hits("idor").should eq([true, false])
+      note = view.note_at(0).not_nil!
+      note.passes?(view.@filter) { raise "asked again" }.should be_true
+
+      view.switch_note(1)
+      type(view, "IDOR ")
+      view.filter_hits("idor").should eq([true, true])
+      view.undo
+      view.filter_hits("idor").should eq([true, false])
+      view.save(store).should be_true
+      Gori::Notes.update(store, view.note_at(0).not_nil!.id, "gone")
+      view.reload(store)
+      view.filter_hits("idor").should eq([false, false])
     end
   end
 

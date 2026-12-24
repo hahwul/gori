@@ -85,7 +85,7 @@ module Gori
         c.exec("INSERT INTO events (created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
           now_us, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label)
         nil
-      }, event: true
+      }, event: true, background: true
     end
 
     # Append one row UNLESS `skip`, run on the writer's connection inside the same write

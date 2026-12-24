@@ -42,7 +42,7 @@ module Gori::Tui
       keep = selected.try(&.id)
       before = @all.size
       @all = store.evidence
-      @issue_statuses = store.issues.to_h { |issue| {issue.id, issue.status} }
+      @issue_statuses = store.issue_rows.to_h { |issue| {issue.id, issue.status} }
       apply_filter(keep)
       before != @all.size
     end
