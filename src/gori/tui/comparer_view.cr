@@ -121,8 +121,7 @@ module Gori::Tui
 
     # The ⌕ picker's searchable content: the REQUEST lines of both slots. Request-side only
     # — those are the memorable half (the header/param the operator chose to compare), and
-    # `lines(:request)` is the cheap projection (no body decode/scrub), memoized so this
-    # warms the very cache render is about to read.
+    # `lines(:request)` is the cheap projection (no body decode).
     def search_text : String
       [@slot_a, @slot_b].compact.flat_map(&.lines(:request)).join('\n')
     end
