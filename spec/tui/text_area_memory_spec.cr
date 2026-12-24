@@ -20,6 +20,9 @@ describe Gori::Tui::TextArea do
       expected = parts.map_with_index { |part, i| i == parts.size - 1 ? part : part.rstrip('\r') }.join('\n')
       area = TextArea.new(input)
       area.wire_text.should eq(input)
+      area.wire_is?(input.to_slice).should be_true
+      area.wire_is?("#{input}x".to_slice).should be_false
+      area.wire_is?(input.to_slice[0...-1]).should be_false unless input.empty?
       area.text.should eq(expected)
       TextArea.normalize_lf(input).should eq(expected)
     end

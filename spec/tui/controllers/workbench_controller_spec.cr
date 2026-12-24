@@ -355,6 +355,64 @@ describe "the JWT and Cookie workbench controllers" do
       end
     end
 
+    it "takes ^Z, ^⇧Z, ^U and the word keys in every one-line field" do
+      ctrl = Termisu::Input::Modifier::Ctrl
+      undo = wkey(Termisu::Input::Key::LowerZ, ctrl)
+      redo_key = wkey(Termisu::Input::Key::LowerZ, ctrl | Termisu::Input::Modifier::Shift)
+      each_tool do |ctl, _host, t|
+        to_second_lens(ctl)
+        t.editors.each do |pane|
+          focus_pane(ctl, pane)
+          wtype(ctl, "{}")
+        end
+        focus_pane(ctl, :secret)
+        wtype(ctl, "one two")
+        signed = cur_of(ctl).output
+        ctl.handle_body_key(undo).should be_true
+        cur_of(ctl).secret.should eq("one ")
+        cur_of(ctl).output.should_not eq(signed) # an undo re-signs like any edit
+        ctl.handle_body_key(redo_key)
+        cur_of(ctl).secret.should eq("one two")
+        cur_of(ctl).output.should eq(signed)
+        ctl.handle_body_key(wkey(Termisu::Input::Key::Left, ctrl))
+        cur_of(ctl).secret_cx.should eq(4)
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerU, ctrl)).should be_true
+        cur_of(ctl).secret.should eq("two")
+        ctl.handle_body_key(undo)
+        cur_of(ctl).secret.should eq("one two")
+
+        # Outside a one-line field ^U is still the keymap's.
+        focus_pane(ctl, t.second_panes.first)
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerU, ctrl)).should be_false
+      end
+    end
+
+    it "takes the same keys in the Cookie SALT" do
+      with_wb_session do |session|
+        ctl = CookieController.new(FakeHost.new(session))
+        ctl.session_from_text(FLASK_COOKIE)
+        focus_pane(ctl, :opts)
+        wtype(ctl, "my-salt")
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerU, Termisu::Input::Modifier::Ctrl)).should be_true
+        cur_of(ctl).salt.should eq("")
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl))
+        cur_of(ctl).salt.should eq("my-salt")
+      end
+    end
+
+    it "keeps no undo of a secret the session was cleared of" do
+      each_tool do |ctl, _host, _t|
+        to_second_lens(ctl)
+        focus_pane(ctl, :secret)
+        wtype(ctl, "hunter2")
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl))
+        cur_of(ctl).secret.should eq("") # the text the redo step belongs to, and what a clear leaves
+        ctl.clear_all
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl | Termisu::Input::Modifier::Shift))
+        cur_of(ctl).secret.should eq("")
+      end
+    end
+
     it "runs a focus ring that stops at both ends and leaves upward to the sub-tab strip" do
       each_tool do |ctl, host, t|
         {t.decode_panes, t.second_panes}.each_with_index do |panes, i|

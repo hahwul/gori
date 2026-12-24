@@ -4,6 +4,7 @@ abstract class Gori::Verb::ExecContext
   abstract def sitemap_discover : Nil      # spider + brute-force the selected host/path
   abstract def history_discover : Nil      # spider + brute-force the selected flow's host
   abstract def discover_run : Nil          # start / re-run the current Discover run
+  abstract def discover_new : Nil          # start a run on a typed URL, beside the listed ones
   abstract def discover_stop : Nil         # stop the running Discover run
   abstract def discover_toggle_pause : Nil # pause / resume the running Discover run
   abstract def discover_prev_run : Nil     # select the run above, from either pane

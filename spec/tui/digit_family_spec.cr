@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/tui_contract"
+require "../support/tui_probes"
 require "../support/fake_context"
 
 include Gori::Tui
@@ -111,6 +112,27 @@ describe "the digit family — the second press" do
     body = runner_code.join('\n')[/def focus_visible_tab.*?\n    end/m]
     body.should contain("Runner.digit_enters?(@focus, @menu_more, @active_tab, t[0])\n        focus_pane(:body)")
     body.should contain("focus_tab(t[0], focus: :menu)")
+  end
+
+  # `5 5` standing on tab 5's own chip: the first press enters, so the second must not climb
+  # back to the bar, where the next key is the app's (`i` holds all traffic).
+  it "takes two quick presses of one digit as one gesture" do
+    at = Time.instant
+    first = Runner::DigitPress.new('5', at, entered: true)
+    first.doubled_by?('5', at + 120.milliseconds).should be_true
+    first.doubled_by?('6', at + 120.milliseconds).should be_false
+    first.doubled_by?('5', at + 2.seconds).should be_false # a later `5` still climbs
+  end
+
+  it "spends the second press before the text gate, and any key between parts the two" do
+    code = runner_code
+    spend = code.index!(&.includes?("return if doubled_digit?(ev, first_digit)"))
+    code[spend + 1].should contain("tab_digit_family?(ev) && !text_input_active?")
+    taken = code.index!(&.includes?("first_digit = @digit_press"))
+    code[taken + 1].should contain("@digit_press = nil")
+    code.index!(&.includes?("private def handle_key(")).should be < taken
+    # Only the press that ENTERED arms it: `5 5` from another tab leaves a third `5` alone.
+    code.join('\n').should contain("focus_pane(:body)\n        @digit_press = @digit_press.try(&.copy_with(entered: true))")
   end
 
   it "is named on the tab bar's footer, beside the key that stops on the strip" do

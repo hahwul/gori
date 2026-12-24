@@ -57,7 +57,8 @@ describe "InterceptView Content-Length sync toggle" do
       # With the sync on, the pane must not go on displaying a value that will not go out.
       view.editor_text.lines.should contain("Content-Length: #{body.bytesize}")
       view.editor_text.should_not contain("Content-Length: 5\r")
-      String.new(view.pending_edit.not_nil![1]).should eq(wire)
+      view.editor_text.should eq(wire)
+      view.pending_edit.should be_nil # the sync put the held bytes back: nothing to forward but them
     end
   end
 
@@ -138,9 +139,9 @@ describe "InterceptView Content-Length sync toggle" do
   describe "⌃Z under the sync (#1417)" do
     held = "POST /u HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc"
 
-    open_held = ->(ic : Gori::Interceptor) do
+    open_held = ->(ic : Gori::Interceptor, message : String) do
       spawn do
-        ic.hold_request(held.to_slice, method: "POST", target: "/u",
+        ic.hold_request(message.to_slice, method: "POST", target: "/u",
           host: "127.0.0.1", port: 19501, scheme: "http")
       end
       Fiber.yield
@@ -154,7 +155,7 @@ describe "InterceptView Content-Length sync toggle" do
 
     it "walks a body edit back one step at a time, the pane agreeing with the wire" do
       icl_interceptor do |ic|
-        view = open_held.call(ic)
+        view = open_held.call(ic, held)
         pristine = view.editor_text
         4.times { view.edit_move(1, 0) } # the body line
         view.edit_end
@@ -171,13 +172,47 @@ describe "InterceptView Content-Length sync toggle" do
 
         view.edit_undo
         view.editor_text.should eq(pristine)
-        String.new(view.pending_edit.not_nil![1]).should eq(held)
+        view.pending_edit.should be_nil # back on the held bytes: no edit to forward
+      end
+    end
+
+    # The message a smuggling probe is held as: its Content-Length disagrees with the body on
+    # purpose, and an edit taken back used to leave it corrected, and marked edited.
+    it "gives back a mismatched Content-Length when the edit is undone" do
+      icl_interceptor do |ic|
+        view = open_held.call(ic, held.sub("Length: 3", "Length: 9"))
+        4.times { view.edit_move(1, 0) }
+        view.edit_end
+        view.edit_insert('X')
+        shown_cl.call(view).should eq("4")
+        view.held_edit_id.should_not be_nil
+
+        view.edit_undo
+        shown_cl.call(view).should eq("9")
+        view.held_edit_id.should be_nil
+        view.pending_edit.should be_nil
+
+        view.edit_undo(redo: true)
+        sent_cl.call(view).should eq("4")
+      end
+    end
+
+    it "is no edit once a typed character is deleted again" do
+      icl_interceptor do |ic|
+        view = open_held.call(ic, held)
+        4.times { view.edit_move(1, 0) }
+        view.edit_end
+        view.edit_insert('X')
+        view.edit_backspace
+        view.held_edit_id.should be_nil
+        view.edit_backspace # `c`, a held byte
+        view.held_edit_id.should_not be_nil
       end
     end
 
     it "takes back a typing run in one step, as with the sync off" do
       icl_interceptor do |ic|
-        view = open_held.call(ic)
+        view = open_held.call(ic, held)
         pristine = view.editor_text
         4.times { view.edit_move(1, 0) }
         view.edit_end

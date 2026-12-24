@@ -7983,3 +7983,21 @@ listed only the active session's own. The operator could not open what the agent
   answers would stand under a template that never sent them.
 - **The run stays unowned.** A tab that claimed it would delete it on closing, as a tab does with its
   own runs. So reopening the project does not restore it: only a session's own latest run is.
+
+### 2026-12-24 — `5 5` ends in the body wherever it starts (#2387)
+
+Refines: 2026-12-24 (#2350). Pressed on that tab's own chip, the first `5` already went in and the
+second climbed back to the bar, where the next key is the app's: `i` holds all traffic.
+
+- **A second press within 500 ms of the one that entered is spent** (`Runner::DigitPress`), ahead
+  of the text gate, since the body may resume in a field. Any key in between parts the two.
+- **A later digit still climbs to the bar.** Without the time limit it would do nothing once.
+
+### 2026-12-24 — A held message edited back to its own bytes is not edited (#2387)
+
+Refines: [P7](#p7). The intercept editor remembered that a key had changed something, so a message
+undone to its start was still guarded as edited, and went out with its Content-Length recomputed.
+
+- **The buffer is compared with the held bytes** after every edit, and before the Content-Length is
+  brought in line: on a message held with a wrong length, the reflection would undo the undo.
+- **Equal bytes mean the untouched forward**, the one an unopened message gets.

@@ -467,6 +467,19 @@ module Gori::Tui
       wire_text.to_slice
     end
 
+    # `wire_text == wire`, without building it: a held message asks after every keystroke.
+    def wire_is?(wire : Bytes) : Bool
+      return @lines[0].to_slice == wire if @lines.size == 1
+      at = 0
+      @lines.each_with_index do |line, i|
+        {line, eol_at(i)}.each do |part|
+          return false if at + part.bytesize > wire.size || part.to_slice != wire[at, part.bytesize]
+          at += part.bytesize
+        end
+      end
+      at == wire.size
+    end
+
     # `wire_text` through the blank line that ends a message's head, terminator included, and the
     # whole of it when no line is blank. For a caller that reads the head on every keystroke and
     # must not copy the body to get it; `wire_body_size` answers for the rest.

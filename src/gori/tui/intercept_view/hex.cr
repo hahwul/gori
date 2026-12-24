@@ -16,6 +16,7 @@ class Gori::Tui::InterceptView
   private def load_hex(it : Interceptor::Item) : Nil
     return if @loaded_id == it.id && @hex
     @hex = HexEdit.new(it.raw)
+    @held_bytes = it.raw
     @hex_scroll = 0
     @editor_dirty = false
   end
@@ -35,8 +36,8 @@ class Gori::Tui::InterceptView
   # --- hex edit (a held WebSocket BINARY message) ---
   # Delegates from the controller's hex key handler, named exactly as `RepeaterView`'s `^X`
   # ones are: the two panes take the same gestures (`HexEdit#handle_key`). Navigation never
-  # dirties; every edit marks the hold edited, which is what makes `pending_edit` send the
-  # edited buffer instead of the pristine `raw`.
+  # dirties; an edit marks the hold edited while the bytes differ from the held ones, which is
+  # what makes `pending_edit` send the edited buffer instead of the pristine `raw`.
   def hex_key(ev : Termisu::Event::Key) : Nil
     mark_hex_edit if @hex.try(&.handle_key(ev))
   end
@@ -57,7 +58,7 @@ class Gori::Tui::InterceptView
   # no head to resync (the `@loaded_ws` bail there says the same thing), and a binary one has
   # no line structure for `replace_line` to address in the first place.
   private def mark_hex_edit : Nil
-    @editor_dirty = true
+    @editor_dirty = @hex.try(&.holds?(@held_bytes)) == false
   end
 
   # A binary message has no line to show, and rendering one would be a wall of U+FFFD:

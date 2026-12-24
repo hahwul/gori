@@ -107,7 +107,8 @@ module Gori::Tui
       # The `↓` completion dropdown. Closed until asked for — see `SuggestPopup`.
       @popup = SuggestPopup.new
       @loaded_id = nil.as(Int64?)     # which item the editor currently holds
-      @editor_dirty = false           # whether the held bytes were actually edited (vs just viewed)
+      @held_bytes = Bytes.empty       # that item's bytes as they were held
+      @editor_dirty = false           # whether the buffer differs from them (vs just viewed)
       @discard_armed = nil.as(Int64?) # the item a refused open will, on a second press, discard the edit for
       @edit_notice = nil.as(String?)
       # Whether the LOADED item is a WebSocket message. Captured when the editor takes the
@@ -199,6 +200,7 @@ module Gori::Tui
       if (id = @loaded_id) && @items.none? { |it| it.id == id }
         @editing = false
         @loaded_id = nil
+        @held_bytes = Bytes.empty
         @editor_dirty = false
         @hex = nil # its bytes belonged to a hold that has left the queue
         @editor.set_text("")
@@ -551,6 +553,7 @@ module Gori::Tui
         # BYTES and re-derives the set when the grammar flips mid-hold, and `edited_wire` reads
         # that same set — so the pane paints as literal exactly what a forward sends literally.
         @editor.env_literal_source = seed
+        @held_bytes = it.raw
         @editor_dirty = false # freshly loaded — not yet modified
         # Named by the held item's destination: the proxy's upstream dial applies the
         # destination's TLS rule, and a `$GEN.USER_AGENT` typed here should agree with it (#1153).
@@ -739,6 +742,7 @@ module Gori::Tui
     def toggle_content_length_sync : Bool
       @sync_content_length = !@sync_content_length
       reflect_content_length_in_editor
+      settle_edited if @editor_dirty && @hex.nil?
       @sync_content_length
     end
 
@@ -858,9 +862,18 @@ module Gori::Tui
     # Content-Length is brought in line with what a forward would send (see
     # `reflect_content_length_in_editor`). Every edit path funnels through here so the pane
     # and the wire cannot drift.
+    #
+    # An edit that lands back on the held bytes (⌃Z to the start, a typed character deleted) is
+    # no edit, and the forward sends them untouched. Asked BEFORE the reflection too: over a
+    # Content-Length held wrong on purpose, it would turn the undone message into a new edit.
     private def mark_editor_edit : Nil
-      @editor_dirty = true
+      return unless settle_edited
       reflect_content_length_in_editor
+      settle_edited
+    end
+
+    private def settle_edited : Bool
+      @editor_dirty = !@editor.wire_is?(@held_bytes)
     end
 
     # `selecting` is the ⇧ half, forwarded to `TextArea#move` exactly as `edit_motion_key` does —

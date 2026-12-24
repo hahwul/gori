@@ -16,7 +16,7 @@ module Gori::Tui
     choices : Array({String, String}), # [{display path, full URL}]; index 0 is the default
     base_label : String do
     # No captured host to start from: the popup's first row is a URL the operator types
-    # (`discover.run` with no run selected). The seed then goes through `Discover::Plan.build`
+    # (`discover.new`, or `discover.run` with no run selected). The seed then goes through `Discover::Plan.build`
     # like a CLI or MCP target, bare hosts and `$ENV` tokens included.
     def self.typed : DiscoverSeed
       new([] of {String, String}, "type a URL to discover")

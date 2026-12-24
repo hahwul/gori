@@ -54,6 +54,10 @@ module Gori::Tui
       Bytes.new(@bytes.size) { |i| @bytes[i] }
     end
 
+    def holds?(raw : Bytes) : Bool
+      @bytes.equals?(raw) { |a, b| a == b }
+    end
+
     def at_top? : Bool
       @nib < @cols * 2 # cursor is in the first row
     end
