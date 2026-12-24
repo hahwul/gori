@@ -349,6 +349,10 @@ module Gori
         ::Log.warn { "session refresh skipped for #{slot}: #{ex.message}" }
       end
 
+      def automatic?(slot : String) : Bool
+        !!@bindings.slots.try(&.find(slot)).try(&.auto_refresh?)
+      end
+
       # Whether an AUTOMATIC refresh of `slot` should run now: not switched off, not cooling
       # down, and due.
       #

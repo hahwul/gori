@@ -21,9 +21,10 @@ module Gori
         getter body : Bytes?
         property summary : ResponseSummary
 
-        def initialize(@result, head_request : Bool, url : String)
+        def initialize(@result, head_request : Bool, url : String, first : Answer?)
           @body = ResponseSummary.decoded_body(@result)
-          @summary = ResponseSummary.of(@result, head_request, url: url, body: @body)
+          alike = first.summary if first && @body && first.body == @body
+          @summary = ResponseSummary.of(@result, head_request, url: url, body: @body, alike: alike)
         end
 
         getter values : Set(Bytes) { @body.try { |b| Authorize.values(b) } || Set(Bytes).new }
@@ -34,11 +35,15 @@ module Gori
       getter trials = [] of Trial
       # The baseline asked again (`settle`).
       getter repeats = 0
+      # Sends the scope gate refused, and why the first one was.
+      getter blocked = 0_i64
+      getter blocked_reason : String?
 
       @baseline : {Trial, Answer}?
+      @baseline_id : Identity?
 
       # `capture`: the flow, when the request sent is the one it holds.
-      def initialize(@request : Bytes, @backend : Fuzz::Backend, @origin : Fuzz::Origin,
+      def initialize(@request : Bytes, @backend_for : Proc(Identity, Bytes, Fuzz::Backend), @origin : Fuzz::Origin,
                      @method : String, @url : String, @similar : Verdict,
                      @capture : Store::FlowDetail?)
         # Trials that a second answer from the baseline can settle, by their place in `trials`.
@@ -71,8 +76,8 @@ module Gori
             Verdict::NoEffect, nil, ResponseSummary.new(nil, nil, 0_u64), bytes, nil, nil))
         end
         sent_at = Time.utc
-        blocked = @backend.blocked
-        answer = ask(bytes) || return nil
+        blocked = @blocked
+        answer = ask(id, bytes) || return nil
         read_baseline(answer) if id.baseline?
         verdict, note = judge(id, answer, bytes)
         result, summary = answer.result, answer.summary
@@ -81,10 +86,13 @@ module Gori
           result.body.try(&.size.to_i64), result.duration_us, result.error)
         delta = @baseline.try { |(base, _)| Repeater::ExchangeMeta.delta(base.meta, meta) } unless id.baseline?
         trial = Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
-          result.head.empty? ? nil : result.head, result.body, note: note,
-          exchange: Trial::Exchange.new(sent_at, refused: @backend.blocked > blocked,
+          result.head.empty? ? nil : result.head, shared(result.body), note: note,
+          exchange: Trial::Exchange.new(sent_at, refused: @blocked > blocked,
             incomplete: result.incomplete? && !result.bounded))
-        @baseline ||= {trial, answer} if id.baseline?
+        if id.baseline?
+          @baseline ||= {trial, answer}
+          @baseline_id ||= id
+        end
         add(trial)
       end
 
@@ -97,7 +105,7 @@ module Gori
       def settle : Nil
         base, first = @baseline || return
         return if @open.empty?
-        again = ask(base.request) || return
+        again = @baseline_id.try { |id| ask(id, base.request) } || return
         @repeats += 1
         second = again.body if again.summary.status == first.summary.status
         @open.each do |(index, answer)|
@@ -121,6 +129,13 @@ module Gori
                           "#{report.fixed == 1 ? "differs" : "differ"} from the baseline's, beyond what changes on every request"}
       end
 
+      # The baseline's copy of a body that is the same: a run keeps every trial, and the identical
+      # ones are what it is looking for.
+      private def shared(body : Bytes?) : Bytes?
+        first = @baseline.try(&.[1].result.body)
+        first && first == body ? first : body
+      end
+
       private def add(trial : Trial) : Trial
         @trials << trial
         trial
@@ -129,10 +144,14 @@ module Gori
       # Whole-buffer verbatim: the identity is already in these bytes, so gori's own session-binding
       # expansion must not ALSO rewrite them (the same reason Probe active marks its probes
       # evidence — see `Fuzz::Backend.all_verbatim`).
-      private def ask(bytes : Bytes) : Answer?
-        result = @backend.send(bytes, Fuzz::Backend.all_verbatim(bytes))
+      private def ask(id : Identity, bytes : Bytes) : Answer?
+        backend = @backend_for.call(id, bytes)
+        before = backend.blocked
+        result = backend.send(bytes, Fuzz::Backend.all_verbatim(bytes))
+        @blocked += backend.blocked - before
+        @blocked_reason ||= backend.blocked_reason if backend.blocked > before
         return nil if result.error == Gori::Outbound::BUDGET_STOPPED_ERROR
-        Answer.new(result, @method == "HEAD", @url)
+        Answer.new(result, @method == "HEAD", @url, @baseline.try(&.[1]))
       end
 
       # What the capture shows about the baseline's answer and the answer alone cannot: the
@@ -150,12 +169,30 @@ module Gori
         end
       end
 
-      # False for a body that was cut or not stored: the form may be in what is missing.
       private def captured_without_form?(capture : Store::FlowDetail) : Bool
+        Round.captured_form(capture) == false
+      end
+
+      # Was the captured answer a sign-in form? nil for a body that was cut or not stored: the
+      # form may be in what is missing.
+      def self.captured_form(capture : Store::FlowDetail) : Bool?
+        known = capture.sign_in_form?
+        return known unless known.nil?
         body = capture.response_body
-        return false if body.nil? || body.empty? || capture.response_body_truncated?
+        return nil if body.nil? || body.empty? || capture.response_body_truncated?
         decoded, _ = Proxy::Codec::ContentDecode.decode(capture.response_head, body)
-        !Refusal.sign_in_form?(decoded || body)
+        Refusal.sign_in_form?(decoded || body)
+      end
+
+      # A run and the tab hold every flow they replay, and that form is all a round reads the
+      # captured body for. A larger one is looked at now and not kept.
+      CAPTURE_KEPT = 256 * 1024
+
+      def self.lean(detail : Store::FlowDetail) : Store::FlowDetail
+        return detail if (detail.response_body.try(&.size) || 0) <= CAPTURE_KEPT
+        slim = detail.without_response_body
+        slim.sign_in_form = captured_form(detail)
+        slim
       end
 
       private def judge(id : Identity, answer : Answer, bytes : Bytes) : {Verdict, String?}

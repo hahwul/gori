@@ -525,19 +525,20 @@ describe Gori::Authorize::Plan do
     # partial set of trials must not become a Target (see `Engine#run`).
     it "stops between requests and never yields a half-run one" do
       with_store do |store|
-        a = seed(store, target: "/admin")
-        b = seed(store, target: "/orders")
-        built = Plan.build(options(store, flow_ids: [a, b]), ungated_outbound)
+        ids = (1..20).map { |n| seed(store, target: "/admin/#{n}") }
+        built = Plan.build(options(store, flow_ids: ids), ungated_outbound)
         backend = FakeBackend.new(Gori::Fuzz::Origin.new("https", "acme.test", 443))
         plan = Plan.new(engine: fake_engine(backend), identities: built.identities,
           targets: built.targets, skipped: built.skipped)
 
-        seen = 0
+        # The flows in flight when the stop lands are the only ones that may still finish.
+        seen = [] of Int32
         stop = false
-        sent = plan.run(-> { stop }) { |_d, _t| seen += 1; stop = true }
-        sent.should eq(1)
-        seen.should eq(1)
-        backend.sent.size.should eq(2) # only the first request's two identities
+        sent = plan.run(-> { stop }) { |_d, t| seen << t.trials.size; stop = true }
+        sent.should eq(seen.size)
+        seen.uniq.should eq([2])
+        sent.should be <= Gori::Authorize::Sweep::WINDOW + 1
+        backend.sent.size.should be <= sent * 2 + Gori::Authorize::Sweep::CONCURRENCY
       end
     end
 

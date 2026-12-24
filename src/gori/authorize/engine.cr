@@ -7,6 +7,7 @@ require "../outbound"
 require "../session_refresh/hook"
 require "./body_diff"
 require "./identity"
+require "./lane"
 require "./passive"
 require "./round"
 require "./verdict"
@@ -233,7 +234,14 @@ module Gori
 
       # The live engine's Outbound, so a run's `stop` also ends a wait for the project budget.
       def initialize(@backend_factory : BackendFactory, @outbound : Gori::Outbound? = nil,
-                     @h3_backend_factory : H3BackendFactory? = nil)
+                     @h3_backend_factory : H3BackendFactory? = nil,
+                     @lane_factory : BackendFactory? = nil)
+      end
+
+      # Connections for one worker of a run over many flows, which closes it. Without a factory
+      # for them (a spec's fake) each is made the way a single run makes its own.
+      def lane : Lane
+        Lane.new(@lane_factory || @backend_factory)
       end
 
       # The live engine: sends through `Fuzz::Sender`, scope-gated by `outbound`.
@@ -255,7 +263,8 @@ module Gori
       def self.live(outbound : Gori::Outbound, verify_upstream : Bool,
                     timeout : Time::Span = ACTIVE_TIMEOUT,
                     *, overrides : Gori::HostOverrides?) : Engine
-        # keep_alive: FALSE, unlike every other sweep in gori. The whole point of the second
+        # keep_alive: FALSE for one flow on its own, unlike every other sweep in gori. A run over
+        # many keeps connections in a `Lane`, one set per identity. The whole point of the second
         # request is that it carries different credentials, and connection-oriented auth
         # (NTLM, Negotiate — ordinary on internal engagements) authenticates the CONNECTION,
         # not the message: reusing the socket would serve an identity that DROPS Cookie /
@@ -276,11 +285,14 @@ module Gori
         }, outbound, ->(origin : Fuzz::Origin, sni : String?) {
           Fuzz::Sender.new(origin, outbound, false, verify_upstream, sni, timeout: timeout,
             slot_overlay: false, overrides: overrides, http3: true).as(Fuzz::Backend)
+        }, ->(origin : Fuzz::Origin, http2 : Bool, sni : String?) {
+          Fuzz::Sender.new(origin, outbound, http2, verify_upstream, sni, timeout: timeout,
+            slot_overlay: false, overrides: overrides, keep_alive: true, idle_conns: 1).as(Fuzz::Backend)
         })
       end
 
       # Replay `detail` under every identity — baseline first, so the others can be judged
-      # against it — each on its OWN connection (see `live`). Identities beyond the baseline
+      # against it — each on a connection no other identity uses (see `live`). Identities beyond the baseline
       # are sent in the given order.
       #
       # `stop` is polled BEFORE each identity's send, so an operator's stop takes effect between
@@ -299,7 +311,7 @@ module Gori
       # (`Judge.verdict`).
       def run(detail : Store::FlowDetail, identities : Array(Identity),
               stop : Proc(Bool)? = nil, *, request_target : String? = nil,
-              similar : Verdict = Verdict::Review) : Target?
+              similar : Verdict = Verdict::Review, lane : Lane? = nil) : Target?
         @outbound.try(&.halt=(stop)) if stop
         row = detail.row
         ordered = order_baseline_first(identities)
@@ -312,7 +324,15 @@ module Gori
         backend = (http3 ? @h3_backend_factory : nil).try(&.call(origin, sni)) ||
                   @backend_factory.call(origin, http2 || http3, sni)
         url = (target = request_target) ? Store::FlowRow.url_of(row.scheme, row.host, row.port, target) : row.url
-        round = Round.new(base_bytes, backend, origin, row.method.upcase, url, similar,
+        lane = nil if http3
+        backend_for = ->(id : Identity, bytes : Bytes) {
+          if lane && Lane.reusable?(row.method.upcase, bytes)
+            lane.backend(origin, http2, sni, id.name)
+          else
+            backend
+          end
+        }
+        round = Round.new(base_bytes, backend_for, origin, row.method.upcase, url, similar,
           request_target ? nil : detail)
         begin
           return nil unless play(round, ordered, stop) # stopped part-way — see the note above
@@ -320,7 +340,7 @@ module Gori
           backend.close
         end
         Target.new(row.id > 0 ? row.id : nil, row.method, row.url, round.trials,
-          backend.blocked, backend.blocked_reason, repeats: round.repeats)
+          round.blocked, round.blocked_reason, repeats: round.repeats)
       end
 
       # Every identity's send, then what the answers still need. False when `stop` cut it short.

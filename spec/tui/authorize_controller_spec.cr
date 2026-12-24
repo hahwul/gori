@@ -19,6 +19,17 @@ private class AuthorizeFakeHost < FakeHost
   property overlay : Symbol = :none
 end
 
+# The two steps the passive watcher and the render tick take, without their fibers.
+private class PassiveController < Gori::Tui::AuthorizeController
+  def offer(detail : Gori::Store::FlowDetail) : Bool
+    accept_seed(detail)
+  end
+
+  def readout : String
+    passive_readout
+  end
+end
+
 # The CA is the slow part of standing a Session up and no example asserts anything about it.
 private AUTHORIZE_CTRL_CA_ROOT = File.tempname("gori-authorize-ctrl-ca")
 Spec.after_suite { FileUtils.rm_rf(AUTHORIZE_CTRL_CA_ROOT) }
@@ -462,6 +473,23 @@ describe Gori::Tui::AuthorizeController do
       ctrl.view.stop_requested?.should be_true
       ctrl.toggle_passive # on
       ctrl.view.stop_requested?.should be_false
+    end
+  end
+
+  # The catch-up sweep offers the same recent flows every 30 seconds.
+  it "counts a flow once, however often passive replay is offered it" do
+    with_authorize_controller do |_ctrl, host, session|
+      session.scope.add("include", "host", "other.test")
+      ctrl = PassiveController.new(host)
+      page = session.store.get_flow(seed_capture(session.store, "/a", "s=1")).not_nil!
+      gone = session.store.get_flow(seed_capture(session.store, "/logout", "s=1")).not_nil!
+      3.times { ctrl.offer(page).should be_false; ctrl.offer(gone).should be_false }
+      ctrl.readout.should contain("2 seen · 0 queued · 1 skipped")
+      # In scope now: the flow the scope turned away is taken, the sign-out still is not.
+      session.scope.add("include", "host", "acme.test")
+      ctrl.offer(page).should be_true
+      ctrl.offer(gone).should be_false
+      ctrl.readout.should contain("2 seen · 1 queued")
     end
   end
 

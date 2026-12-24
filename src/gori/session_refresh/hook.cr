@@ -18,6 +18,12 @@ module Gori
       # blocks a send on a failure — the send continues with the value it has.
       abstract def before_send(slot : String) : Nil
 
+      # Can a send as `slot` set off a refresh? Its login may end the session the slot had, so a
+      # caller that sends side by side asks first (`Authorize::Sweep.alone?`).
+      def automatic?(slot : String) : Bool
+        false
+      end
+
       # The binding table this hook refreshes. `SessionRefresh.before_send` compares it to
       # `Env.layer`, so a hook left behind by a closed project is inert.
       abstract def layer : Env::Layer
@@ -38,6 +44,11 @@ module Gori
       return unless h = @@hook
       return unless h.layer.same?(Env.layer)
       h.before_send(slot)
+    end
+
+    def self.automatic?(slot : String) : Bool
+      return false unless h = @@hook
+      h.layer.same?(Env.layer) && h.automatic?(slot)
     end
   end
 end

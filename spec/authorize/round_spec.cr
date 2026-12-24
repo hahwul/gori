@@ -165,4 +165,47 @@ describe Gori::Authorize::Round do
     trial.note.should eq("this identity still sent the baseline's X-Api-Key")
     replay(Origin.new { |_, _| reply("the page") }).trials[1].note.should be_nil
   end
+
+  it "holds an identical body once, and works its hashes out once" do
+    trials = replay(Origin.new { |_, _| reply("the page".dup) }).trials
+    trials[1].response_body.not_nil!.to_unsafe.should eq(trials[0].response_body.not_nil!.to_unsafe)
+    trials[1].summary.digest.should eq(trials[0].summary.digest)
+    trials[1].summary.simhash.should eq(trials[0].summary.simhash)
+  end
+
+  # A run keeps no captured body over CAPTURE_KEPT, and what it needs of one is read first.
+  it "reads a large capture for a sign-in form before letting it go" do
+    login = %(<html><body><form><input name="u"><input type="password" name="p"></form></body></html>)
+    rows = "<p>order row</p>" * (Gori::Authorize::Round::CAPTURE_KEPT // 16 + 1)
+    {"<html><body>#{rows}</body></html>" => Verdict::Review, "#{login}#{rows}" => Verdict::Same}.each do |body, verdict|
+      full = capture(target: "/dash", body: body)
+      lean = Gori::Authorize::Round.lean(full)
+      lean.response_body.should be_nil
+      lean.body_truncated?(:response).should be_true
+      [full, lean].each do |detail|
+        replay(Origin.new { |_, _| reply(login) }, detail).trials[2].verdict.should eq(verdict)
+      end
+    end
+    small = capture
+    Gori::Authorize::Round.lean(small).response_body.should eq(small.response_body)
+  end
+
+  describe "with a lane" do
+    it "keeps each identity on a connection of its own from flow to flow" do
+      made = [] of Origin
+      engine = Gori::Authorize::Engine.new(->(_o : Gori::Fuzz::Origin, _h : Bool, _s : String?) {
+        Origin.new { |_, _| reply("the page") }.tap { |o| made << o }.as(Gori::Fuzz::Backend)
+      })
+      lane = engine.lane
+      2.times { engine.run(capture, IDENTITIES, lane: lane).not_nil!.sent_count.should eq(3) }
+      made.map(&.sent).reject(&.empty?).should eq([%w[ADMIN ADMIN], %w[USER USER], %w[nobody nobody]])
+
+      # A request that signs its connection in, and an unsafe method, ride none of them.
+      made.clear
+      engine.run(capture(headers: "Authorization: NTLM TlRM\r\n"), IDENTITIES, lane: lane)
+      engine.run(capture("POST"), IDENTITIES, lane: lane)
+      made.map(&.sent.size).should eq([3, 3])
+      lane.close
+    end
+  end
 end
