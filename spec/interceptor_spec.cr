@@ -1213,3 +1213,26 @@ describe "Gori::Interceptor::Item#http3?" do
     end
   end
 end
+
+describe "Gori::Interceptor#client_gone" do
+  it "marks the hold once and leaves it in the queue to be decided" do
+    with_store do |store|
+      ic = Gori::Interceptor.new(Gori::Scope.load(store))
+      ic.toggle
+      item = ic.enqueue_request("GET / HTTP/1.1\r\n\r\n".to_slice, method: "GET", target: "/",
+        host: "acme.test", port: 80, scheme: "http").not_nil!
+      item.client_gone?.should be_false
+      before = ic.revision
+
+      ic.client_gone(item.id)
+      item.client_gone?.should be_true
+      ic.revision.should eq(before + 1) # the queue redraws, and the bridge republishes
+      ic.client_gone(item.id)
+      ic.client_gone(item.id + 1) # not held
+      ic.revision.should eq(before + 1)
+
+      ic.pending.should eq([item])
+      ic.forward(item.id).should be_true
+    end
+  end
+end

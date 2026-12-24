@@ -1425,20 +1425,36 @@ module Gori::Tui
         marked = @marks.marked?(it.id)
         bg = row_band(screen, inner, y, selected: selected, marked: marked, focused: focused)
         badge, bcolor = kind_badge(it.kind)
-        screen.text(inner.x + 1, y, badge, bcolor, bg, Attribute::Bold)
+        gone = it.client_gone?
+        screen.text(inner.x + 1, y, badge, gone ? Theme.muted : bcolor, bg, Attribute::Bold)
         width = {inner.w - 6, 1}.max
+        width = render_client_gone(screen, inner, y, bg, width) if gone
         label = row_label(it, width)
         # `selected || marked`, the SAME test the label uses one line down: a marked row paints
         # its host+target bright, and keying the clock on `selected` alone left it muted beside
         # a bright label, reading as a different row.
         lit = selected || marked
-        render_held_age(screen, inner, y, it, now, bg, lit, Screen.draw_width(label), width)
-        screen.text(inner.x + 5, y, label, lit ? Theme.text_bright : Theme.text, bg, width: width)
+        render_held_age(screen, inner, y, it, now, bg, lit, Screen.draw_width(label), width) unless gone
+        color = lit ? Theme.text_bright : (gone ? Theme.muted : Theme.text)
+        screen.text(inner.x + 5, y, label, color, bg, width: width)
       end
       Frame.scroll_gauge(screen, inner, @items.size, @scroll, focused, native_click: true) do |pos|
         select_index(pos.row)
         @scroll = pos.top
       end
+    end
+
+    CLIENT_GONE = "gone"
+
+    # `gone` where the waiting age goes, once the client has left (`Item#client_gone?`): the age
+    # says how long a client has been blocked, and nobody is now. Unlike the age it takes its
+    # cells from the label, since a row that dropped it would read as one still waiting. Returns
+    # the width left for the label; a queue too narrow for both keeps the label.
+    private def render_client_gone(screen : Screen, inner : Rect, y : Int32, bg : Color, width : Int32) : Int32
+      left = width - CLIENT_GONE.size - 1
+      return width if left < MIN_HOST_CELLS
+      screen.text(inner.right - 1 - CLIENT_GONE.size, y, CLIENT_GONE, Theme.orange, bg)
+      left
     end
 
     # The row's right-aligned WAITING AGE — drawn in the row's own SLACK, never out of the

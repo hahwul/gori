@@ -96,7 +96,7 @@ class Gori::Tui::InterceptView
     # not have existed.
     if it.binary?
       x = Frame.toggle_badge(screen, rect.right - 1, rect.y, min_x, "HEX", @editing)
-      render_edit_caveat(screen, rect, it, x, min_x)
+      render_hold_note(screen, rect, it, x, min_x)
       return
     end
     # The open text editor shows its REAL mode, as the Repeater's request pane does; closed, the
@@ -108,20 +108,30 @@ class Gori::Tui::InterceptView
         end
     # `@loaded_ws`: a WS payload has no head — the sync never runs on it.
     x = Frame.toggle_badge(screen, x, rect.y, min_x, "CL", @sync_content_length) if @editing && !@loaded_ws
-    render_edit_caveat(screen, rect, it, x, min_x)
+    render_hold_note(screen, rect, it, x, min_x)
   end
 
-  # `NO-EDIT` / `HEAD-ONLY`, chained left of the edit badges — see `InterceptView#edit_caveat`
-  # for what the two mean and why they are two. Drawn whether or not the editor is open,
+  # `NO-EDIT` / `HEAD-ONLY` (`InterceptView#edit_caveat` says what the two mean and why they are
+  # two) and `CLIENT GONE`, chained left of the edit badges. Drawn whether or not the editor is open,
   # because the point of it is to be read BEFORE `e`: a filled pill rather than a muted chip,
   # since this is a property of the message and not a toggle with an off state.
-  private def render_edit_caveat(screen : Screen, rect : Rect, it : Interceptor::Item,
-                                 right_edge : Int32, min_x : Int32) : Nil
-    caveat = edit_caveat(it) || return
-    label = " #{caveat.badge} "
+  private def render_hold_note(screen : Screen, rect : Rect, it : Interceptor::Item,
+                               right_edge : Int32, min_x : Int32) : Nil
+    if caveat = edit_caveat(it)
+      right_edge = hold_chip(screen, rect.y, right_edge, min_x, caveat.badge, caveat.color)
+    end
+    hold_chip(screen, rect.y, right_edge, min_x, "CLIENT GONE", Theme.orange) if it.client_gone?
+  end
+
+  # One filled chip ending at `right_edge`; returns where the next one to its left ends. Not
+  # drawn when it would reach into the title.
+  private def hold_chip(screen : Screen, y : Int32, right_edge : Int32, min_x : Int32,
+                        badge : String, color : Color) : Int32
+    label = " #{badge} "
     x = right_edge - Screen.draw_width(label)
-    return if x < min_x
-    Frame.tag_chip(screen, x, rect.y, label, caveat.color)
+    return right_edge if x < min_x
+    Frame.tag_chip(screen, x, y, label, color)
+    x
   end
 
   # A WebSocket message is ALL body: no start line, no headers, no head/body separator to

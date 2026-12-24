@@ -41,6 +41,50 @@ private def hold_ws(ic, payload : String | Bytes, to_server = true, binary = fal
 end
 
 describe Gori::Tui::InterceptView do
+  # The client that hung up takes its waiting age with it: `gone` stands in the age's place, on
+  # a queue too narrow for the age as well, and the open message says so on its border.
+  it "marks a hold whose client has left, in the queue and on the open message" do
+    tmp_interceptor do |ic|
+      hold_req(ic, "acme.test", "/api/v1/users/41", "GET /api/v1/users/41 HTTP/1.1\r\nHost: acme.test\r\n\r\n")
+      hold_req(ic, "acme.test", "/api/v1/users/42", "GET /api/v1/users/42 HTTP/1.1\r\nHost: acme.test\r\n\r\n")
+      view = InterceptView.new
+      view.reload(ic)
+      draw = ->(w : Int32) {
+        backend = MemoryBackend.new(w, 12)
+        view.render(Screen.new(backend), Rect.new(0, 0, w, 12))
+        backend
+      }
+      draw.call(80).contains?("gone").should be_false
+
+      ic.client_gone(ic.pending.first.id)
+      view.reload(ic)
+      {80, 160}.each do |w|
+        backend = draw.call(w)
+        rows = (0...12).map { |y| backend.row(y) }
+        rows.find!(&.includes?("users/41")).should contain("gone")
+        rows.find!(&.includes?("users/42")).should_not contain("gone")
+        backend.contains?("CLIENT GONE").should be_true
+      end
+      view.move(1)
+      draw.call(160).contains?("CLIENT GONE").should be_false
+    end
+  end
+
+  # An HTTP/3 hold can be both: held by its head alone, and cancelled by its client.
+  it "shows CLIENT GONE beside the edit caveat of the same hold" do
+    tmp_interceptor do |ic|
+      item = ic.enqueue_request("POST /up HTTP/1.1\r\nHost: a\r\n\r\n".to_slice, method: "POST",
+        target: "/up", host: "a", port: 443, scheme: "https", head_only: true, http3: true).not_nil!
+      ic.client_gone(item.id)
+      view = InterceptView.new
+      view.reload(ic)
+      backend = MemoryBackend.new(110, 10)
+      view.render(Screen.new(backend), Rect.new(0, 0, 110, 10))
+      border = (0...10).map { |y| backend.row(y) }.find!(&.includes?("REQUEST (held)"))
+      border.should match(/CLIENT GONE\s+HEAD-ONLY\s+EDIT/)
+    end
+  end
+
   it "renders the held queue with a REQ badge and host+target" do
     tmp_interceptor do |ic|
       hold_req(ic, "acme.test", "/login", "GET /login HTTP/1.1\r\nHost: acme.test\r\n\r\n")

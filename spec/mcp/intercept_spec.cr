@@ -243,3 +243,24 @@ describe "MCP intercept write verbs" do
     end
   end
 end
+
+describe "a held item whose client has left" do
+  it "says so, with what a forward still does, and says nothing while the client waits" do
+    with_store do |store|
+      publish_bridge(store)
+      rows = {"request" => "/x", "response" => "200 OK"}.map_with_index(1) do |(kind, target), id|
+        Gori::Store::HeldRow.new("sess-1", id.to_i64, kind, "GET", "a.test", 80, "http", target,
+          "GET /x HTTP/1.1\r\n\r\n".to_slice, 0_i64, client_gone: true)
+      end
+      rows << Gori::Store::HeldRow.new("sess-1", 3_i64, "request", "GET", "a.test", 80, "http", "/y",
+        "GET /y HTTP/1.1\r\n\r\n".to_slice, 0_i64)
+      store.publish_intercept_held("sess-1", rows)
+      items = JSON.parse(tools_for(store).call("intercept_list", JSON.parse("{}")).text)["items"].as_a
+      items.map { |i| i["client_gone"]?.try(&.as_bool) }.should eq([true, true, nil])
+      items[0]["client_gone_note"].as_s.should contain("still sends this request to the origin")
+      items[1]["client_gone_note"].as_s.should contain("nobody is there to read this response")
+      one = JSON.parse(tools_for(store).call("intercept_get", JSON.parse(%({"item_id":1}))).text)
+      one["client_gone"].as_bool.should be_true
+    end
+  end
+end

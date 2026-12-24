@@ -165,7 +165,24 @@ describe Gori::Store do
     end
   end
 
-  # `edited` is the operator's UNSAVED edit on a hold — the one column a republish has to be
+  it "republishes a hold whose client has left, without touching the rest of the row" do
+    with_store do |store|
+      row = ->(gone : Bool) {
+        Gori::Store::HeldRow.new("s", 1_i64, "request", "GET", "x.test", 80, "http", "/a",
+          "GET /a HTTP/1.1\r\n\r\n".to_slice, 1_000_i64, client_gone: gone)
+      }
+      store.publish_intercept_held("s", [row.call(false)])
+      store.intercept_held("s")[0].client_gone?.should be_false
+      store.touch_intercept_held("s", [1_i64], 5_000_i64)
+      store.publish_intercept_held("s", [row.call(true)])
+      held = store.intercept_held("s")[0]
+      held.client_gone?.should be_true
+      held.viewed_ms.should eq(5_000_i64)
+      String.new(held.raw).should eq("GET /a HTTP/1.1\r\n\r\n")
+    end
+  end
+
+  # `edited` is the operator's UNSAVED edit on a hold — one of the two columns a republish has to be
   # able to change, because it flips long after the row was first mirrored. Under the old
   # `INSERT OR IGNORE` it was frozen at whatever the first publish said, which for every hold
   # was `false`; the publish side hardcoded it false as well, so `intercept_list` answered

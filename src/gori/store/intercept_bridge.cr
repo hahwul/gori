@@ -13,9 +13,10 @@ module Gori
     # (dead-session) token — all in one writer transaction, so a rapid hold/forward cycle
     # doesn't re-write large bodies every publish.
     #
-    # `edited` is the one column a republish must be able to CHANGE — it tracks whether the
-    # operator has unsaved edits on that hold, which flips long after the row was first
-    # written — so the upsert updates it and leaves everything else, `raw` above all, alone.
+    # `edited` and `client_gone` are the two columns a republish must be able to CHANGE — whether
+    # the operator has unsaved edits on that hold, and whether its client has left, both flip long
+    # after the row was first written — so the upsert updates them and leaves everything else,
+    # `raw` above all, alone.
     # As a plain `INSERT OR IGNORE` the flag was frozen at whatever it was when the item was
     # first mirrored, which for every hold is `false`.
     #
@@ -46,11 +47,11 @@ module Gori
             # the normal one visible.
             args = [token, r.item_id, r.kind, r.method, r.host, r.port, r.scheme, r.target, r.flow_id] of DB::Any
             slot = Store.blob_slot(args, r.raw)
-            args << r.held_at_ms << (r.edited ? 1 : 0) << r.edit_refusal << (r.head_only? ? 1 : 0) << (r.binary? ? 1 : 0)
-            c.exec("INSERT INTO intercept_held (session_token, item_id, kind, method, host, port, scheme, target, flow_id, raw, held_at_ms, edited, edit_refusal, head_only, binary) " \
-                   "VALUES (?,?,?,?,?,?,?,?,?,#{slot},?,?,?,?,?) " \
-                   "ON CONFLICT(session_token, item_id) DO UPDATE SET edited = excluded.edited " \
-                   "WHERE intercept_held.edited IS NOT excluded.edited", args: args)
+            args << r.held_at_ms << (r.edited ? 1 : 0) << r.edit_refusal << (r.head_only? ? 1 : 0) << (r.binary? ? 1 : 0) << (r.client_gone? ? 1 : 0)
+            c.exec("INSERT INTO intercept_held (session_token, item_id, kind, method, host, port, scheme, target, flow_id, raw, held_at_ms, edited, edit_refusal, head_only, binary, client_gone) " \
+                   "VALUES (?,?,?,?,?,?,?,?,?,#{slot},?,?,?,?,?,?) " \
+                   "ON CONFLICT(session_token, item_id) DO UPDATE SET edited = excluded.edited, client_gone = excluded.client_gone " \
+                   "WHERE intercept_held.edited IS NOT excluded.edited OR intercept_held.client_gone IS NOT excluded.client_gone", args: args)
           end
         end
         nil
@@ -59,7 +60,7 @@ module Gori
 
     def intercept_held(token : String) : Array(HeldRow)
       rows = [] of HeldRow
-      @db.query("SELECT session_token, item_id, kind, method, host, port, scheme, target, flow_id, raw, held_at_ms, edited, viewed_ms, edit_refusal, head_only, binary FROM intercept_held WHERE session_token = ? ORDER BY item_id", token) do |rs|
+      @db.query("SELECT session_token, item_id, kind, method, host, port, scheme, target, flow_id, raw, held_at_ms, edited, viewed_ms, edit_refusal, head_only, binary, client_gone FROM intercept_held WHERE session_token = ? ORDER BY item_id", token) do |rs|
         rs.each { rows << read_held(rs) }
       end
       rows
@@ -102,8 +103,9 @@ module Gori
       viewed_ms = rs.read(Int64)
       edit_refusal = rs.read(String?); head_only = rs.read(Int32) != 0
       binary = rs.read(Int32) != 0
+      client_gone = rs.read(Int32) != 0
       HeldRow.new(token, item_id, kind, method, host, port, scheme, target, raw, held_at_ms, flow_id, edited, viewed_ms,
-        edit_refusal, head_only, binary)
+        edit_refusal, head_only, binary, client_gone)
     end
 
     # Append one MCP->TUI intercept command. Returns last_insert_rowid (0 on a dropped write —

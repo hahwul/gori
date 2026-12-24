@@ -182,6 +182,7 @@ module Gori
               # json` names it `operator_editing`, for the reason `Serialize` gives there.)
               chip = r.edited ? "  [editing]" : ""
               chip += "  [no-edit]" if r.edit_refusal
+              chip += "  [client gone]" if r.client_gone?
               # How long the client on the other end has been blocked. `--format json` has
               # carried `age_seconds` since #123 (`Serialize.intercept_item_row`) and the TUI
               # queue draws it per row; the text listing — the one a human reads while
@@ -298,6 +299,7 @@ module Gori
             # the row this command printed an ordinary editable message and let the operator
             # find out from `intercept edit`'s exit code.
             emit_edit_warning(row)
+            row.client_gone_note.try { |n| STDERR.puts "! #{n}" }
             # A WebSocket message is ALL body, so `redacted` is empty for one and its PAYLOAD
             # is what there is to print. A BINARY frame prints nothing (opcode 2 is
             # protobuf/msgpack/CBOR — a wall of U+FFFD; the TUI answers the same case with a
