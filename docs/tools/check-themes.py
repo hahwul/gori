@@ -1,0 +1,92 @@
+"""Check both Theme Playground locales against hwaro serve with Playwright."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(page, prefix, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(prefix + "guide/")
+    nav = ".top-nav"
+    if width < 860:
+        page.locator(".nav-compact-trigger").click()
+        nav = ".nav-compact"
+    page.locator(nav + ' a[href$="/themes/"]').click()
+    expect(page.locator("#workspace")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("h1").bounding_box()["y"] >= page.locator(".docs-header").bounding_box()["height"]
+
+    cards = page.locator(".pg-card")
+    expect(cards).to_have_count(len(themes))
+    page.locator('[data-filter="light"]').click()
+    expect(cards.filter(has_text="najeon")).not_to_be_visible()
+    cards.filter(has_text="hanji").click()
+    expect(page.locator("#base")).to_have_value("hanji")
+    page.locator('[data-pane="settings"]').click()
+    expect(page.locator("#settings")).to_be_visible()
+    page.locator('[data-pane="detail"]').click()
+    expect(page.locator("#detail")).to_be_visible()
+
+    page.locator('#fields button').first.click()
+    page.locator("#random").click()
+    expect(page.locator("#color-bg")).to_have_value(themes["hanji"]["bg"])
+    expect(page.locator("#custom")).to_have_text("true")
+    page.locator("#reset").click()
+    expect(page.locator("#mode")).to_be_enabled()
+    expect(page.locator("#custom")).to_have_text("false")
+
+    page.locator('[data-group="text"]').click()
+    page.locator('input[aria-label="text hex"]').fill(themes["hanji"]["bg"])
+    expect(page.locator("#contrast")).to_be_visible()
+    page.locator("#contrast summary").click()
+    expect(page.locator("#contrast li").first).to_contain_text("text / bg")
+
+    def upload(data):
+        page.locator("#file").set_input_files({
+            "name": "custom.json", "mimeType": "application/json", "buffer": data
+        })
+
+    upload(b'{"base":"najeon","accent":"#123456"}')
+    expect(page.locator("#color-accent")).to_have_value("#123456")
+    expect(page.locator("#base")).to_have_value("najeon")
+    upload(b'{"base":"missing"}')
+    expect(page.locator("#notice")).to_be_visible()
+    expect(page.locator("#base")).to_have_value("najeon")
+
+    page.locator("#copy").click()
+    expect(page.locator("#notice")).to_have_text(page.locator("#notice").get_attribute("data-copied"))
+    copied = json.loads(page.evaluate("navigator.clipboard.readText()"))
+    assert copied == {"base": "najeon", "accent": "#123456"}
+    with page.expect_download() as saved:
+        page.locator("#download").click()
+    assert json.loads(saved.value.path().read_text()) == copied
+    assert saved.value.suggested_filename == "najeon-custom.json"
+    page.locator("#share").click()
+    expect(page.locator("#notice")).to_have_text(page.locator("#notice").get_attribute("data-shared"))
+    url = page.evaluate("navigator.clipboard.readText()")
+    assert "#theme=" in url
+    page.goto("about:blank")
+    page.goto(url)
+    page.locator('[data-group="text"]').click()
+    expect(page.locator("#color-accent")).to_have_value("#123456")
+    page.locator("#themeToggle").click()
+    expect(page.locator("#color-accent")).to_have_value("#123456")
+
+
+if __name__ == "__main__":
+    themes = json.loads((Path(__file__).parents[1] / "static/data/themes.json").read_text())
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+        base = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000/"
+        page = browser.new_page(base_url=base, permissions=["clipboard-read", "clipboard-write"])
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        for prefix in ("/", "/ko/"):
+            for width in (1440, 390):
+                check(page, prefix, width)
+        assert not errors, errors
+        browser.close()

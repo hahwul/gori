@@ -40,6 +40,7 @@
   {{ pagination_seo_links }}
   <link rel="stylesheet" href="{{ base_url }}/css/style.css">
   {% if page.section != "" %}<link rel="stylesheet" href="{{ base_url }}/css/docs.css">{% endif %}
+  {% if page.section == "themes" %}<link rel="stylesheet" href="{{ base_url }}/css/themes.css">{% endif %}
   {# The syntax theme is inlined in css/style.css, so no highlight theme
      stylesheet link is emitted here (sub-path safe). Highlight.js itself
      still loads from the footer. #}

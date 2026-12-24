@@ -1,0 +1,73 @@
+{% include "header.html" %}
+{% include "partials/nav.html" %}
+{% include "partials/search.html" %}
+<main class="playground" id="main" data-src="{{ base_url }}/data/themes.json">
+  <header class="pg-heading">
+    <h1>{{ page.title | e }}</h1>
+    <div class="pg-controls" id="actions" hidden>
+      <input type="file" hidden id="file" accept=".json,application/json">
+      <button id="import">{{ "playground.import" | t }}</button>
+      <button id="copy">{{ "playground.copy" | t }}</button>
+      <button id="share">{{ "playground.share" | t }}</button>
+      <button class="pg-primary" id="download">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        {{ "playground.download" | t }}
+      </button>
+    </div>
+  </header>
+  <noscript>{{ "playground.noscript" | t }}{{ content }}</noscript>
+  <output id="notice" role="status" hidden
+    data-loading="{{ "playground.loading" | t | e }}" data-failed="{{ "playground.failed" | t | e }}"
+    data-invalid="{{ "playground.invalid" | t | e }}" data-copied="{{ "playground.copied" | t | e }}"
+    data-shared="{{ "playground.shared" | t | e }}" data-manual="{{ "playground.manual" | t | e }}"></output>
+  <div id="workspace" hidden>
+    <div class="pg-grid">
+      <section class="pg-left" aria-label="{{ "playground.preview" | t }}">
+        <div class="pg-controls pg-tools">
+          <select id="base" aria-label="{{ "playground.base" | t }}"></select>
+          <div class="pg-controls">
+            <select id="mode" aria-label="{{ "playground.mode" | t }}">
+              <option value="dark">{{ "playground.dark" | t }}</option>
+              <option value="light">{{ "playground.light" | t }}</option>
+            </select>
+            <button id="random">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-1 4-3m4-6c1-2 2-3 4-3h3m-3-3 3 3-3 3"/></svg>
+              {{ "playground.random" | t }}
+            </button>
+            <button id="reset" title="{{ "playground.reset" | t }}" aria-label="{{ "playground.reset" | t }}">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+            </button>
+          </div>
+        </div>
+        {% include "partials/theme-preview.html" %}
+        <div id="contrast-ok">✓ {{ "playground.ok" | t }}</div>
+        <details id="contrast" hidden>
+          <summary data-warn="{{ "playground.warn" | t }}"></summary>
+          <ul></ul>
+        </details>
+      </section>
+      <section class="pg-editor">
+        <h2>{{ "playground.palette" | t }}</h2>
+        <div class="pg-tabs" id="groups">
+          <button data-group="surface" aria-pressed="true">{{ "playground.surface" | t }}</button>
+          <button data-group="text" aria-pressed="false">{{ "playground.text" | t }}</button>
+          <button data-group="syntax" aria-pressed="false">{{ "playground.syntax" | t }}</button>
+        </div>
+        <div id="fields" data-lock="{{ "playground.lock" | t | e }}"></div>
+        <p>{{ "playground.hint" | t }}</p>
+      </section>
+    </div>
+    <div class="pg-guide">{{ content }}</div>
+    <div class="pg-heading">
+      <h2>{{ "playground.gallery" | t }} <span id="count"></span></h2>
+      <div class="pg-tabs" id="filters">
+        <button data-filter="all" aria-pressed="true">{{ "playground.all" | t }}</button>
+        <button data-filter="dark" aria-pressed="false">{{ "playground.dark" | t }}</button>
+        <button data-filter="light" aria-pressed="false">{{ "playground.light" | t }}</button>
+      </div>
+    </div>
+    <div id="gallery"></div>
+  </div>
+</main>
+<script type="module" src="{{ base_url }}/js/themes.js"></script>
+{% include "footer.html" %}

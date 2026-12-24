@@ -1,0 +1,232 @@
+import { generate, groups, isDark, readTheme, warnings, writeTheme } from "./palette.js";
+
+const byId = id => document.getElementById(id);
+const notice = byId("notice");
+let timeout;
+
+function notify(key, persistent = false) {
+  clearTimeout(timeout);
+  notice.textContent = notice.dataset[key];
+  notice.hidden = false;
+  if (!persistent) timeout = setTimeout(() => { notice.hidden = true; }, 3500);
+}
+
+function paletteVars(element, colors) {
+  for (const [key, value] of Object.entries(colors)) {
+    element.style.setProperty("--t-" + key, value);
+  }
+}
+
+function switcher(selector, action) {
+  const buttons = document.querySelectorAll(selector);
+  for (const button of buttons) {
+    button.onclick = () => {
+      for (const b of buttons) b.setAttribute("aria-pressed", b === button);
+      action(button.dataset);
+    };
+  }
+}
+
+async function copy(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify(message);
+  } catch {
+    window.prompt(notice.dataset.manual, text);
+  }
+}
+
+function playground(themes) {
+  let theme;
+  let group = "surface";
+  const locks = new Set();
+  const base = byId("base");
+  const mode = byId("mode");
+  const fields = byId("fields");
+  const cards = new Map();
+  const serialize = () => writeTheme(theme, themes);
+
+  function preview(fromLink = false) {
+    const custom = Object.keys(serialize()).length > 1;
+    paletteVars(byId("terminal"), theme.colors);
+    byId("sample-base").textContent = theme.base + (custom ? " *" : "");
+    byId("sample-name").textContent = JSON.stringify(theme.base);
+    byId("theme-name").textContent = theme.base;
+    byId("custom").textContent = String(custom);
+    const messages = warnings(theme.colors);
+    const details = byId("contrast");
+    const summary = details.querySelector("summary");
+    byId("contrast-ok").hidden = messages.length > 0;
+    details.hidden = messages.length === 0;
+    summary.textContent = "⚠ " + summary.dataset.warn + " (" + messages.length + ")";
+    details.querySelector("ul").replaceChildren(...messages.map(message => {
+      const item = document.createElement("li");
+      item.textContent = message;
+      return item;
+    }));
+    if (!messages.length) details.open = false;
+    if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+    if (!fromLink && location.hash.startsWith("#theme=")) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  }
+
+  function renderFields() {
+    fields.replaceChildren();
+    for (const key of groups[group]) {
+      const row = document.createElement("div");
+      row.className = "pg-field";
+      const picker = document.createElement("input");
+      picker.type = "color";
+      picker.id = "color-" + key;
+      const label = document.createElement("label");
+      label.htmlFor = picker.id;
+      label.textContent = key;
+      const value = document.createElement("input");
+      value.type = "text";
+      value.setAttribute("aria-label", key + " hex");
+      value.spellcheck = false;
+      value.maxLength = 7;
+      value.pattern = "#?[0-9a-fA-F]{6}";
+      value.required = true;
+      picker.value = value.value = theme.colors[key];
+      picker.oninput = () => {
+        theme.colors[key] = value.value = picker.value;
+        preview();
+      };
+      value.oninput = () => {
+        if (!value.validity.valid) return;
+        theme.colors[key] = picker.value = "#" + value.value.slice(-6).toLowerCase();
+        preview();
+      };
+      value.onblur = () => { value.value = theme.colors[key]; };
+      const lock = document.createElement("button");
+      lock.title = fields.dataset.lock;
+      lock.setAttribute("aria-label", lock.title + " · " + key);
+      lock.setAttribute("aria-pressed", locks.has(key));
+      lock.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>';
+      lock.onclick = () => {
+        if (!locks.delete(key)) locks.add(key);
+        lock.setAttribute("aria-pressed", locks.has(key));
+        mode.disabled = locks.has("bg");
+        if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+      };
+      row.append(picker, label, value, lock);
+      fields.append(row);
+    }
+  }
+
+  function select(next, fromLink = false) {
+    theme = next;
+    locks.clear();
+    mode.disabled = false;
+    mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+    base.value = theme.base;
+    for (const [name, card] of cards) card.setAttribute("aria-pressed", name === theme.base);
+    renderFields();
+    preview(fromLink);
+  }
+
+  function builtIn(name) {
+    select({ base: name, colors: { ...themes[name] } });
+  }
+
+  for (const [name, colors] of Object.entries(themes)) {
+    base.add(new Option(name, name));
+    const card = document.createElement("button");
+    card.className = "pg-card";
+    card.dataset.mode = isDark(colors.bg) ? "dark" : "light";
+    paletteVars(card, colors);
+    const sample = document.createElement("span");
+    sample.className = "pg-sample";
+    sample.setAttribute("aria-hidden", "true");
+    sample.innerHTML = '<b>GET</b> /themes <i>200</i><br><span class="key">"name"</span>: <span class="string">"gori"</span>';
+    const swatches = document.createElement("span");
+    swatches.className = "pg-swatches";
+    for (const key of ["focus_gold", "green", "syn_header", "syn_literal", "red"]) {
+      const swatch = document.createElement("span");
+      swatch.style.background = colors[key];
+      swatches.append(swatch);
+    }
+    card.append(sample, name, swatches);
+    card.onclick = () => {
+      builtIn(name);
+      base.focus({ preventScroll: true });
+      byId("main").scrollIntoView();
+    };
+    cards.set(name, card);
+    byId("gallery").append(card);
+  }
+  byId("count").textContent = cards.size;
+  switcher("#filters button", ({ filter }) => {
+    let count = 0;
+    for (const card of cards.values()) {
+      card.hidden = filter !== "all" && filter !== card.dataset.mode;
+      if (!card.hidden) count++;
+    }
+    byId("count").textContent = count;
+  });
+  switcher("#groups button", data => { group = data.group; renderFields(); });
+  switcher("#terminal button", ({ pane }) => { document.querySelector(".terminal-body").dataset.view = pane; });
+  base.onchange = () => builtIn(base.value);
+  byId("reset").onclick = () => builtIn(theme.base);
+  byId("random").onclick = () => {
+    const locked = Object.fromEntries([...locks].map(key => [key, theme.colors[key]]));
+    theme.colors = generate(mode.value === "dark", locked);
+    renderFields();
+    preview();
+  };
+
+  const file = byId("file");
+  byId("import").onclick = () => file.click();
+  file.onchange = async () => {
+    const input = file.files[0];
+    if (!input) return;
+    file.value = "";
+    try {
+      if (input.size > 65536) throw new Error("File too large");
+      select(readTheme(await input.text(), themes));
+    } catch {
+      notify("invalid");
+    }
+  };
+  const json = () => JSON.stringify(serialize(), null, 2) + "\n";
+  byId("copy").onclick = () => copy(json(), "copied");
+  byId("download").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([json()], { type: "application/json" }));
+    link.download = theme.base + "-custom.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  byId("share").onclick = () => {
+    const url = new URL(location.pathname, location.origin);
+    url.hash = "theme=" + encodeURIComponent(JSON.stringify(serialize()));
+    copy(url.href, "shared");
+  };
+
+  function loadLink() {
+    if (!location.hash.startsWith("#theme=")) return;
+    try {
+      select(readTheme(decodeURIComponent(location.hash.slice(7)), themes), true);
+    } catch {
+      notify("invalid");
+    }
+  }
+  window.addEventListener("hashchange", loadLink);
+  if (location.hash.startsWith("#theme=")) loadLink();
+  if (!theme) builtIn("goridark");
+  byId("workspace").hidden = byId("actions").hidden = false;
+}
+
+notify("loading", true);
+try {
+  const response = await fetch(byId("main").dataset.src);
+  if (!response.ok) throw new Error(response.status);
+  const themes = await response.json();
+  notice.hidden = true;
+  playground(themes);
+} catch (error) {
+  console.error(error);
+  notify("failed", true);
+}
