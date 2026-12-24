@@ -80,9 +80,17 @@ describe "Highlight.markdown_windowed" do
     spans.first.text.should eq("12. ")
   end
 
+  it "draws a line past the highlight limit plain, fences and neighbours as ever" do
+    long = "**a** " * (Highlight::MAX_HL_LINE // 6 + 1)
+    spans = md("a **b**\n#{long}\n```\n#{long}\n```")
+    spans[0].size.should eq(2)
+    spans[1].should eq([Highlight::Span.new(long, Theme.text)])
+    spans[3].should eq([Highlight::Span.new(long, Theme.syn_string)])
+  end
+
   # A note is one agent call, or one paste of a minified body, and it is styled on the UI fiber.
   it "styles a very long line in one pass" do
-    n = 240_000
+    n = 60_000 # under `MAX_HL_LINE`
     ["한" + "a" * n, "**a" * (n // 3), "한" + "[" * n + "]", "[](" * (n // 3), "한" + "*x " * (n // 3), "1" * n + "한"].each do |line|
       Time.measure { md(line) }.should be < 1.second
     end

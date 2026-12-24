@@ -499,6 +499,7 @@ module Gori::Tui
     # One non-fence markdown line → styled spans (block-level dispatch, then inline).
     private def self.md_line(raw : String) : Line
       return Line.new if raw.empty?
+      return plain(raw) if raw.bytesize > MAX_HL_LINE
       t = raw.lstrip
       indent = raw.bytesize - t.bytesize
       return [Span.new(raw, Theme.text_bright, Attribute::Bold)] if md_heading?(t)  # # .. ######
