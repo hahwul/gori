@@ -302,7 +302,7 @@ describe "Gori::Probe::Active::InsertionPoints" do
       with_store do |store|
         d = flow.call(store, form)
         plan = Gori::Probe::Active::NosqlOperatorInjection.new.plan(d, unsafe).not_nil!
-        json_body(plan.followups[1]).should eq(form.sub("name=\"title\"", "name=\"title[$ne]\""))
+        json_body(plan.followups[0]).should eq(form.sub("name=\"title\"", "name=\"title[$ne]\""))
       end
     end
   end
@@ -333,10 +333,9 @@ describe "insertion-point coverage (body params)" do
       rule = Gori::Probe::Active::ErrorBasedSqli.new
       plan = rule.plan(detail, unsafe).not_nil!
       plan.params.map { |p| {p.location, p.name} }.should eq([{"json", "id"}])
-      String.new(plan.followups[1]).should contain(%("id":"42'\\"")) # value + '"  (JSON-escaped)
+      String.new(plan.followups[0]).should contain(%("id":"42'\\"")) # value + '"  (JSON-escaped)
       dets = rule.detections_all(plan,
-        [resp(%({"ok":true})), resp(%({"ok":true})),
-         resp("You have an error in your SQL syntax; check the manual")], detail)
+        [%({"ok":true}), "You have an error in your SQL syntax; check the manual"].map { |body| resp(body) } * 2, detail)
       dets.size.should eq(1)
       dets.first.code.should eq("sqli_error_based")
       dets.first.severity.should eq(Gori::Store::Severity::High)
@@ -350,9 +349,9 @@ describe "insertion-point coverage (body params)" do
       rule = Gori::Probe::Active::ErrorBasedSqli.new
       plan = rule.plan(detail, unsafe).not_nil!
       plan.params.map { |p| {p.location, p.name} }.should eq([{"form", "user"}])
-      String.new(plan.followups[1]).should contain("user=bob%27%22")
+      String.new(plan.followups[0]).should contain("user=bob%27%22")
       dets = rule.detections_all(plan,
-        [resp("ok"), resp("ok"), resp("Unclosed quotation mark after the character string")], detail)
+        ["ok", "Unclosed quotation mark after the character string"].map { |body| resp(body) } * 2, detail)
       dets.size.should eq(1)
     end
   end
@@ -378,10 +377,10 @@ describe "insertion-point coverage (body params)" do
       detail = json_flow(store, %({"note":"x","id":3,"f":{"n":9}}))
       plan = Gori::Probe::Active::ErrorBasedSqli.new.plan(detail, unsafe).not_nil!
       plan.params.map(&.name).should eq(["note", "id", "f.n"])
-      plan.followups[2..].map { |r| json_body(r) }
+      plan.followups[1..2].map { |r| json_body(r) }
         .should eq([%({"note":"x","id":"3'\\"","f":{"n":9}}), %({"note":"x","id":3,"f":{"n":"9'\\""}})])
       nosql = Gori::Probe::Active::NosqlOperatorInjection.new.plan(json_flow(store, %({"f":{"n":9}})), unsafe).not_nil!
-      json_body(nosql.followups[1]).should eq(%({"f":{"n":{"\\u0024ne":9}}}))
+      json_body(nosql.followups[0]).should eq(%({"f":{"n":{"\\u0024ne":9}}}))
     end
   end
 

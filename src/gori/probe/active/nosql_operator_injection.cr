@@ -1,6 +1,7 @@
 require "./types"
 require "./insertion_points"
 require "./paired_rule"
+require "../../utf8"
 
 module Gori
   module Probe
@@ -13,7 +14,7 @@ module Gori
       # Per parameter it renames the value into an operator pair whose ONLY difference is the
       # operator: `user[$eq]=alice` (the same query as `user=alice`) and `user[$ne]=alice` (every
       # document but that one). It flags when the `$eq` leg matches the baseline and the `$ne` leg
-      # does not, behind a stable double baseline (the `sqli_boolean_based` discipline).
+      # does not, with the guards of `PairedRule` (the `sqli_boolean_based` discipline).
       #
       # The `$eq` leg is the control. What else could move the page when a key gains `[$ne]`: a
       # server that treats the bracketed name as an unknown or missing parameter, one that
@@ -47,10 +48,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a ($ne, $eq) pair per param (≤3 params by default); three controls and
-        # the pairs once more when one is a candidate (`PairedRule`).
+        # One request for the captured page and one per param that reaches no query (≤3 params by
+        # default); `PairedRule` has what a candidate adds.
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + CONTROLS + 4 * MAX_PROBE_PARAMS)
+          2..PairedRule.most(MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -64,13 +65,14 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          first, again = {"%5B%24", "%5b%24"}.map do |opening|
-            slots.flat_map { |slot| {"ne", "eq"}.map { |op| with_operator(detail, s.path, slot, op, opening) }.to_a }
+          pair = ->(slot : InsertionPoints::Slot, brackets : {String, String}) do
+            {"ne", "eq"}.map { |op| with_operator(detail, s.path, slot, op, brackets) }
           end
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots),
-            paired_followups(detail, first, again))
+            paired_followups(detail, slots.map { |slot| pair.call(slot, BRACKETS[0]) },
+              slots.flat_map { |slot| BRACKETS[1..].map { |brackets| pair.call(slot, brackets) } }))
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -88,23 +90,30 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        private def leg_page(result : Repeater::Result, index : Int32, unlike : Bool) : Differential::Page?
-          status = probe_status(result)
-          return nil if unlike && (NOT_A_RESULT.includes?(status) || status >= 500)
-          Differential.answer(status, result.head, decoded_text(result))
+        private def no_answer?(status : Int32) : Bool
+          NOT_A_RESULT.includes?(status) || status >= 500
         end
 
+        private def page(plan : Plan, result : Repeater::Result) : Differential::Page
+          Differential.answer(probe_status(result), result.head, decoded_text(result).gsub(ECHO, ""))
+        end
+
+        # The operator in a link that repeats the query string (`?user[$ne]=x&page=2`).
+        ECHO = Utf8.tolerant(/(?:\[|%5B|&#91;)(?:\$|%24|&#36;)(?:ne|eq)(?:\]|%5D|&#93;)/i)
+
+        # The brackets around the operator as each round spells them, so that no cache answers a repeat.
+        BRACKETS = [{"%5B%24", "%5D"}, {"%5b%24", "%5D"}, {"%5B%24", "%5d"}]
+
         # The request with `slot` turned into `name[$op]=value` (query/form) or
-        # `"name":{"$op":value}` (JSON), every other byte the captured one. `opening` spells the `[$`:
-        # in another case for the repeated pairs, so that no cache answers them.
+        # `"name":{"$op":value}` (JSON), every other byte the captured one.
         private def with_operator(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
-                                  op : String, opening : String) : Bytes
+                                  op : String, brackets : {String, String}) : Bytes
           if slot.loc.json?
             before = %({"\\u0024#{op}":)
             change = InsertionPoints::Change.new(wrap: {before, "}"})
             return Fuzz::ContentLength.sync(InsertionPoints.build(detail, [{slot, change}]), true)
           end
-          reshaped(detail, path, [slot], "#{opening}#{op}%5D", "", "") { false }
+          reshaped(detail, path, [slot], "#{brackets[0]}#{op}#{brackets[1]}", "", "") { false }
         end
       end
     end

@@ -54,16 +54,26 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..2 # product-49 probe, then the product-56 probe once 49 came back
+          1..6 # as many as `ReflectedParam` for product 49, and again for product 56 where 49 came back
         end
 
         # No parameter evaluated the first product, so the second has nothing to confirm. The first
         # half of a plan asks for the first product, one request per group of parameters.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           groups = (plan.followups.size + 1) // 2
-          return false if results.size < groups
-          bodies = answers(results.first(groups))
-          plan.params.none? { |p| bodies.any? { |body| evaluated?(p.canary, body, PRODUCT_A) } }
+          results.size == groups && results.none? { |r| first_product?(plan, r) }
+        end
+
+        # Nor has the second product anything to confirm in a group that did not show the first.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          group = results.size - (plan.followups.size + 1) // 2
+          group >= 0 && !first_product?(plan, results[group])
+        end
+
+        private def first_product?(plan : Plan, result : Repeater::Result) : Bool
+          return false unless result.ok?
+          body = decoded_text(result)
+          plan.params.any? { |p| evaluated?(p.canary, body, PRODUCT_A) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -78,15 +88,14 @@ module Gori
           return nil unless diff_method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts) || return nil
 
-          canaries = groups.map(&.map { Miner::Canary.fresh })
-          params = groups.flatten.zip(canaries.flatten).map { |slot, canary| Param.new(slot.loc.label, slot.name, canary, minted: true) }
+          batch = marked(groups, payload: 130)
           requests = {EXPR_A, EXPR_B}.to_a.flat_map do |expr|
-            groups.zip(canaries).map do |slots, marks|
-              InsertionPoints.build(detail, slots.zip(marks).map { |slot, canary| {slot, InsertionPoints::Change.new(replace: polyglot(canary, expr))} })
+            batch.groups.map do |slots|
+              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, InsertionPoints::Change.new(replace: polyglot(canary, expr))} })
             end
           end
           key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)
-          Plan.new(requests[0], params, key, requests[1..])
+          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby(rounds: 2))
         end
 
         # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B).

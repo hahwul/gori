@@ -226,12 +226,12 @@ describe A::CmdInjection do
       end
     end
 
-    it "covers every parameter in at most two requests, GET by default" do
+    it "covers every parameter in one request per product, GET by default" do
       with_store do |store|
         plan = rule.plan(page_flow(store, "/diag?a=1&b=2&q=3")).not_nil!
         plan.followups.size.should eq(1)
         plan.params.count(&.location.!=(A::CmdInjection::PRODUCTS)).should eq(3)
-        rule.requests_per_flow.should eq(1..2)
+        rule.requests_per_flow.should eq(1..6)
         post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/diag?q=1", method: "POST")
         rule.plan(post).should be_nil
         rule.plan(post, A::Options.new(allow_unsafe: true)).should_not be_nil

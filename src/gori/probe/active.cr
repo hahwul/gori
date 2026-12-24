@@ -221,12 +221,18 @@ module Gori
       end
 
       # The followups, in order, until the rule says the results so far settle it
-      # (`Rule#stop_after?`). One home for both send loops: `analyze` below and
+      # (`Rule#stop_after?`). One that cannot change the verdict is not sent, and `Evidence::UNSENT`
+      # keeps its place in `results`. One home for both send loops: `analyze` below and
       # `Analyzer#execute_active`.
-      def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result)) : Nil
-        plan.followups.each do |req|
+      def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result),
+                              detail : Store::FlowDetail) : Nil
+        plan.followups.each_with_index do |req, i|
           break if rule.stop_after?(plan, results)
-          results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+          if (plan.standby.includes?(i) && !Evidence.refused?(results[0], detail.row.status)) || rule.needless?(plan, results, detail)
+            results << Evidence::UNSENT
+          else
+            results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+          end
         end
       end
 
@@ -392,7 +398,7 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            send_followups(rule, plan, sender, results)
+            send_followups(rule, plan, sender, results, detail)
             answered = results.dup
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees

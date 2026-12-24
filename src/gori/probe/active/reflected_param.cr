@@ -56,6 +56,12 @@ module Gori
             Category::ACTIVE)
         end
 
+        # One, another for JSON values below the root, and another without the typed values when the
+        # server refused the first (`marked`).
+        def requests_per_flow : Range(Int32, Int32)
+          1..3
+        end
+
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
         # same `InsertionPoints.enumerate` gate `plan` uses (same skip rules, same cap), so it is
         # byte-identical to `plan(detail).dedup_key` and nil in exactly the same cases.
@@ -72,16 +78,14 @@ module Gori
           return nil unless method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts) || return nil
 
-          params = [] of Param
-          requests = groups.map do |slots|
-            InsertionPoints.build(detail, slots.map do |slot|
-              canary = Miner::Canary.fresh
-              params << Param.new(slot.loc.label, slot.name, canary, minted: true)
+          batch = marked(groups, payload: 24)
+          requests = batch.groups.map do |slots|
+            InsertionPoints.build(detail, slots.map do |(slot, canary)|
               {slot, InsertionPoints::Change.new(replace: ReflectedParam.probe_value(canary))}
             end)
           end
           key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, groups.flatten)
-          Plan.new(requests[0], params, key, requests[1..])
+          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -91,7 +95,10 @@ module Gori
         # Interpret the probe's response: at most ONE Detection, graded by the strongest echo seen
         # (one grouped row per host).
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
-          hits = reflections(result, plan.params)
+          # JSON escapes the quote and nothing else of the marker, so an API that answers in JSON and
+          # did so has escaped the value for where it stands.
+          json = response_content_type(result).try { |type| Gori::MediaType.json?(type) }
+          hits = reflections(result, plan.params).map { |(p, s, page)| json && !s.includes?('"') ? {p, "", ""} : {p, s, page} }
           return [] of Detection if hits.empty?
           # A raw `<` is a tag only in a page the browser shows: not in a header, nor in the "click
           # here" body behind a redirect.

@@ -29,13 +29,21 @@ module Gori
         SIMHASH_DISTANCE = 3
 
         # `names_buster`: the page prints the cache buster's own name (an API that echoes its query).
-        record Page, status : Int32, simhash : UInt64, shape : Int64, size : Int32, names_buster : Bool = false do
+        # `error`: the kind of error message it shows, for a rule that reads one.
+        record Page, status : Int32, simhash : UInt64, shape : Int64, size : Int32, names_buster : Bool = false,
+          error : String? = nil do
           def near?(other : Page) : Bool
-            status == other.status && Discover::Fingerprint.hamming(simhash, other.simhash) <= SIMHASH_DISTANCE
+            status == other.status && error == other.error &&
+              Discover::Fingerprint.hamming(simhash, other.simhash) <= SIMHASH_DISTANCE
           end
 
           def same_shape?(other : Page) : Bool
-            status == other.status && shape == other.shape
+            status == other.status && error == other.error && shape == other.shape
+          end
+
+          # What is left to compare on a page that words itself anew every time.
+          def same_outcome?(other : Page) : Bool
+            status == other.status && error == other.error
           end
 
           # Either measure. On a short page one new token moves the SimHash past the radius while
@@ -51,17 +59,27 @@ module Gori
           end
         end
 
-        # `exact`: both baselines had this shape.
-        record Baseline, page : Page, exact : Bool do
+        # `exact`: both baselines had this shape. `coarse`: not even near each other, so only the
+        # status and the error message tell one answer from another. Between the two, a page that varies
+        # a little, those tell as well when they differ (`by_outcome?`): a few words drawn anew put one
+        # render in five outside the radius, and a 500 needs no look at the words.
+        record Baseline, page : Page, exact : Bool, coarse : Bool = false do
+          # Can `unlike` be the odd leg of a pair, whatever the baselines and the other leg say?
+          def self.moved?(page : Page, unlike : Page) : Bool
+            !unlike.near?(page) || !unlike.same_shape?(page)
+          end
+
           def oracle?(like : Page, unlike : Page) : Bool
+            return like.same_outcome?(page) && !unlike.same_outcome?(page) if by_outcome?(unlike)
             return true if like.near?(page) && !unlike.near?(page)
             exact && like.same_shape?(page) && !unlike.same_shape?(page)
           end
 
-          # Whether the `unlike` legs of a candidate's two pairs are one page, by the measure that
+          # Whether the `unlike` legs of two of a candidate's pairs are one page, by the measure that
           # told them from this one. A query that finds nothing finds it twice; two draws from a
           # page's own random block differ.
           def one_answer?(unlike : Page, again : Page) : Bool
+            return unlike.same_outcome?(again) if by_outcome?(unlike)
             return unlike.same?(again) unless exact && (unlike.near?(page) || again.near?(page))
             unlike.same_shape?(again)
           end
@@ -70,14 +88,21 @@ module Gori
           # in front of a page that varies by itself hands both baselines one stored copy, so they
           # agree, while every probe, whose URL is new, gets a render of its own. A server that
           # answers the added parameter itself (`Page#refused?`), or prints it, says nothing about
-          # that as long as all the answers are the same.
-          def held?(controls : Array(Page)) : Bool
+          # that as long as all the answers are the same. Asked by the measure that told `unlike` from
+          # this page.
+          def held?(controls : Array(Page), unlike : Page) : Bool
             first = controls.first? || return false
-            return false unless controls.all? { |other| alike?(first, other) }
-            alike?(first, page) || first.names_buster || first.refused?(page)
+            outcome = by_outcome?(unlike)
+            return false unless controls.all? { |other| alike?(first, other, outcome) }
+            alike?(first, page, outcome) || first.names_buster || first.refused?(page)
           end
 
-          private def alike?(a : Page, b : Page) : Bool
+          private def by_outcome?(unlike : Page) : Bool
+            coarse || (!exact && !unlike.same_outcome?(page))
+          end
+
+          private def alike?(a : Page, b : Page, outcome : Bool) : Bool
+            return a.same_outcome?(b) if outcome
             exact ? a.same_shape?(b) : a.near?(b)
           end
         end
@@ -108,8 +133,9 @@ module Gori
         def self.answer(status : Int32, head : Bytes, text : String) : Page
           text = "#{destination(head)}\n#{text}" if (300..399).includes?(status)
           ANSWERS.fetch({status, text}) do
-            next page(status, text.to_slice) unless BUSTER_NAME.matches?(text)
-            shown = text.gsub(BUSTER, "")
+            shown = without_tokens(text)
+            next page(status, shown.to_slice) unless BUSTER_NAME.matches?(shown)
+            shown = shown.gsub(BUSTER, "")
             page(status, shown.to_slice).copy_with(names_buster: BUSTER_NAME.matches?(shown))
           end
         end
@@ -174,21 +200,32 @@ module Gori
           ""
         end
 
-        # A quoted value that is one generated token: a CSP nonce, a CSRF token, a request id. In
-        # base64url a `-` or `_` splits the token at another place every time, so neither measure
-        # folds it, and on a short page it outweighs the text.
-        GENERATED = /(["'])(?=[A-Za-z0-9+\/_=-]*[0-9A-Z])[A-Za-z0-9+\/_=-]{16,}\1/
-
-        # `body` without those values, for a comparison that asks whether two requests got one page
-        # rather than which rows it holds.
-        def self.steady(body : Bytes) : Bytes
-          String.new(body).scrub.gsub(GENERATED, "''").to_slice
+        # Words and numbers with a separator between any two. No run of capitals as long as a token.
+        private WORDS = begin
+          word = "(?:[A-Z]{2,15}|[A-Z]?[a-z]{2,20}(?:[A-Z][a-z]{2,20}){0,8})[0-9]{0,6}|[A-Za-z]?[0-9]{1,10}"
+          "\\/?(?:#{word})(?:[\\/_-]+(?:#{word})){0,20}\\/?"
         end
 
-        # nil when the endpoint does not answer the same request the same way twice: a page that
-        # varies by itself cannot support a difference test.
+        # A quoted value that is one generated token: a CSP nonce, a CSRF token, a request id. In
+        # base64url a `-` or `_` splits the token at another place every time, so neither measure
+        # folds it, and on a short page it outweighs the text. The signed kind (itsdangerous, a JWT)
+        # has two more parts, each behind a dot. Not a value made of words (`SUBSCRIPTION_NOT_FOUND`,
+        # `/account/overview-v2`, `paymentDeclined`), which may be all that tells two answers apart.
+        GENERATED = Utf8.tolerant(/(["'])(?=[A-Za-z0-9+\/_=-]*[0-9A-Z])(?!#{WORDS}\1)[A-Za-z0-9+\/_=-]{16,}(?:\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,})?\1/)
+
+        # `body` without those values, as text a regex can read.
+        def self.steady(body : Bytes) : Bytes
+          without_tokens(String.new(body).scrub).to_slice
+        end
+
+        def self.without_tokens(text : String) : String
+          text.gsub(GENERATED, "''")
+        end
+
+        # nil when the endpoint answers the same request with another status or error the second time.
+        # One whose page alone varies keeps the comparison of those two.
         def self.baseline(a : Page, b : Page) : Baseline?
-          Baseline.new(a, a.same_shape?(b)) if a.near?(b)
+          Baseline.new(a, a.same_shape?(b), coarse: !a.near?(b)) if a.same_outcome?(b)
         end
       end
     end

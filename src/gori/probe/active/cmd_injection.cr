@@ -61,19 +61,29 @@ module Gori
             Category::ACTIVE)
         end
 
-        # The second product is asked for only once the first came back.
+        # As many as `ReflectedParam` for the first product, and again for the second where the first
+        # came back.
         def requests_per_flow : Range(Int32, Int32)
-          1..2
+          1..6
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           groups = (plan.followups.size + 1) // 2
-          return false if results.size < groups
-          products = plan.params.find(&.location.==(PRODUCTS)) || return true
-          bodies = answers(results.first(groups))
-          plan.params.none? do |p|
+          results.size == groups && results.none? { |r| first_product?(plan, r) }
+        end
+
+        # Nor has the second product anything to confirm in a group that did not show the first.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          group = results.size - (plan.followups.size + 1) // 2
+          group >= 0 && !first_product?(plan, results[group])
+        end
+
+        private def first_product?(plan : Plan, result : Repeater::Result) : Bool
+          products = plan.params.find(&.location.==(PRODUCTS)) || return false
+          bodies = answers([result])
+          plan.params.any? do |p|
             p.location != PRODUCTS && printed?(p, bodies) &&
-              FORMS.any? { |f| bodies.any? { |body| evaluated?("#{p.canary}#{f}", body, products.name) } }
+              FORMS.any? { |f| evaluated?("#{p.canary}#{f}", bodies[0], products.name) }
           end
         end
 
@@ -89,16 +99,15 @@ module Gori
           while b[0] * b[1] == a[0] * a[1]
             b = operands
           end
-          canaries = groups.map(&.map { Miner::Canary.fresh })
-          params = groups.flatten.zip(canaries.flatten).map { |slot, canary| Param.new(slot.loc.label, slot.name, canary, minted: true) }
+          batch = marked(groups, payload: 440)
           requests = [a, b].flat_map do |pair|
-            groups.zip(canaries).map do |slots, marks|
-              InsertionPoints.build(detail, slots.zip(marks).map { |slot, canary| {slot, suffix(CmdInjection.payload(canary, *pair))} })
+            batch.groups.map do |slots|
+              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, suffix(CmdInjection.payload(canary, *pair))} })
             end
           end
           key = InsertionPoints.dedup_key("cmd_injection", detail, s.method, s.path, groups.flatten)
-          params << Param.new(PRODUCTS, (a[0] * a[1]).to_s, (b[0] * b[1]).to_s)
-          Plan.new(requests[0], params, key, requests[1..])
+          params = batch.params << Param.new(PRODUCTS, (a[0] * a[1]).to_s, (b[0] * b[1]).to_s)
+          Plan.new(requests[0], params, key, requests[1..], standby: batch.standby(rounds: 2))
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)

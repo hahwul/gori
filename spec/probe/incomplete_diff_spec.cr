@@ -71,8 +71,9 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       plan = probe.plan(detail).not_nil!
       # Both baselines truncated BEFORE the always-present DB error; the probe (complete)
       # carries it. Without an incomplete guard this reads as an induced error.
-      results = [result(200, "prefix", incomplete: true), result(200, "prefix", incomplete: true),
-                 result(200, "prefix You have an error in your SQL syntax near ...")]
+      error = "prefix You have an error in your SQL syntax near ..."
+      results = [result(200, "prefix", incomplete: true), result(200, error),
+                 result(200, "prefix", incomplete: true), result(200, error)]
       probe.detections_all(plan, results, detail).should be_empty
     end
   end
@@ -82,8 +83,9 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::ErrorBasedSqli.new
       detail = capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=1")
       plan = probe.plan(detail).not_nil!
-      results = [result(200, "welcome home", timed_out: true), result(200, "welcome home"),
-                 result(200, "You have an error in your SQL syntax near '\"'")]
+      error = "You have an error in your SQL syntax near '\"'"
+      results = [result(200, "welcome home", timed_out: true), result(200, error),
+                 result(200, "welcome home"), result(200, error)]
       probe.detections_all(plan, results, detail).should be_empty
     end
   end
@@ -95,9 +97,8 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::BackslashPowered.new
       detail = capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      results = [result(200, "welcome"), result(200, "welcome"),
-                 result(500, ""), result(200, "welcome"),
-                 result(200, "welcome"), result(200, "welcome"), result(200, "welcome"), result(500, "")]
+      pages = [200, 500, 200, 200, 200, 200, 200, 500, 200, 500, 200]
+      results = pages.map { |status| result(status, status == 200 ? "welcome" : "") }
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end
@@ -118,8 +119,8 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::ErrorBasedSqli.new
       detail = capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=1")
       plan = probe.plan(detail).not_nil!
-      results = [result(200, "welcome home"), result(200, "welcome home"),
-                 result(200, "You have an error in your SQL syntax near '\"'")]
+      error = "You have an error in your SQL syntax near '\"'"
+      results = [result(200, "welcome home"), result(200, error), result(200, "welcome home"), result(200, error)]
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end

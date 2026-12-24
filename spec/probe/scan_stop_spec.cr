@@ -107,6 +107,7 @@ describe "Gori::Probe::Scan cooperative stop" do
 
   it "stops sending after the flow that was in flight, instead of probing the rest" do
     control = CountingOrigin.new
+    single = CountingOrigin.new
     stopped = CountingOrigin.new
     begin
       full = 0
@@ -119,18 +120,22 @@ describe "Gori::Probe::Scan cooperative stop" do
       # measuring nothing.
       full.should be > 9
 
+      # What the first flow alone costs: the most of the three, since it also brings the checks
+      # that ask a host once.
+      with_store { |store| scan(store, three_flows(store, single.port).first(1), nil) }
+
       with_store do |store|
         ids = three_flows(store, stopped.port)
         # Armed by the ORIGIN's own counter, so the cancel lands mid-scan at a point the
         # example does not have to time: the first probe to arrive stops the run.
         scan(store, ids, -> { stopped.hits >= 1 })
-        # One flow's probes, not three. The bound is "at most one more flow" — a probe already
-        # on the socket owns its own timeout — so this is the difference the stop buys.
-        stopped.hits.should be > 0          # it really did start sending…
-        (stopped.hits * 2).should be < full # …and it stopped long before the end
+        stopped.hits.should be > 0            # it really did start sending…
+        stopped.hits.should be <= single.hits # …and it stopped after that flow
+        single.hits.should be < full
       end
     ensure
       control.close
+      single.close
       stopped.close
     end
   end

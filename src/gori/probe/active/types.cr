@@ -91,11 +91,15 @@ module Gori
       # analyzer is about to read. The analyzer records them AFTER a successful primary send
       # (a payload that never left is not outstanding) and never interprets them; promotion is
       # `Probe::OutOfBand.sweep`'s job. Empty for every in-band rule.
+      #
+      # `standby` holds the indexes of follow-ups that are sent only when the server refused `request`
+      # (`Evidence.refused?`), see `Rule#batch_groups`.
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
         probe_timeout : Time::Span? = nil,
-        oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate
+        oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
+        standby : Array(Int32) = [] of Int32
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority
@@ -245,10 +249,19 @@ module Gori
         # out reads no parameter, and a page load brings dozens of them. AGGRESSIVE probes those too.
         protected def probe_slots(slots : Array(InsertionPoints::Slot), detail : Store::FlowDetail,
                                   opts : Options) : Array(InsertionPoints::Slot)
-          slots = slots.reject { |slot| SecretParams.anti_csrf?(slot.name) || SecretParams.anti_csrf?(slot.key) }
+          slots = slots.reject do |slot|
+            SecretParams.anti_csrf?(slot.name) || SecretParams.anti_csrf?(slot.key) || PAGE_STATE.includes?(slot.key.downcase)
+          end
+          slots = slots.reject { |slot| slot.key.downcase == "user_token" } if slots.size > 1
           return slots if opts.aggressive || slots.none? { |slot| inert_name?(slot.name) } || !static_file?(detail)
           slots.reject { |slot| slot.loc.query? && inert_name?(slot.name) }
         end
+
+        # Fields ASP.NET Web Forms writes into every form itself (they come first, and it refuses the
+        # whole request when one of them was changed). `user_token` is an anti-CSRF token too, where it
+        # comes with the fields of a form.
+        PAGE_STATE = Set{"__eventtarget", "__eventargument", "__lastfocus", "__previouspage", "__viewstateencrypted",
+                         "__scrollpositionx", "__scrollpositiony"}
 
         # Script and stylesheet extensions with what their Content-Type must contain. `StaticAsset`
         # leaves these out on purpose (their CONTENT is worth reading); here the question is only
@@ -278,6 +291,36 @@ module Gori
           return nil if slots.empty? || flat.size > opts.max_params
           [flat, nested.first(opts.max_params)].reject(&.empty?)
         end
+
+        # `groups` of a batch rule with a canary for each slot, and what its plan needs of them.
+        # `spare` tells that the last group repeats some of the first (`marked`).
+        record Marked, params : Array(Param), groups : Array(Array({InsertionPoints::Slot, String})), spare : Bool do
+          # `Plan#standby` of a rule that sends every group once per round.
+          def standby(rounds : Int32 = 1) : Array(Int32)
+            spare ? (1..rounds).map { |round| round * groups.size - 2 }.to_a : [] of Int32
+          end
+        end
+
+        # The same validator refuses a query or form value that has to be a number, and a server that
+        # reads no line that long refuses them all. So a batch rule asks once more when its first
+        # group was refused, with those of its slots alone that take any text, and no more of them
+        # than ROOM holds `payload` bytes each.
+        protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32) : Marked
+          marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
+          params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
+          free = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 && !TYPED_VALUE.matches?(slot.value.scrub) }
+          # An empty field may be of any type (`min=&max=`).
+          filled = free.reject { |(slot, _)| slot.value.empty? }
+          free = (filled.empty? ? free : filled).first({ROOM // payload, 1}.max)
+          spare = !free.empty? && free.size < marks.first.size
+          Marked.new(params, spare ? marks << free : marks, spare)
+        end
+
+        # What a query string may be long behind IIS, less the captured one.
+        ROOM = 1600
+
+        # A number, a list of them, a boolean, a date or a UUID.
+        TYPED_VALUE = /\A(?:-?\d+(?:[.:,-]\d+)*(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?|true|false|\h{8}(?:-\h{4}){3}-\h{12})\z/i
 
         # The finding of a one-probe rule whose plan carries a second group (`batch_groups`): each
         # answer is read on its own, and the strongest one is reported with the request behind it.
@@ -596,6 +639,13 @@ module Gori
         # A rule whose later legs matter only when the earlier ones were negative overrides it, so
         # a hit or a definite answer costs no further request. Every other rule sends them all.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          false
+        end
+
+        # Asked before each followup that `stop_after?` lets through: true leaves this one out
+        # (`Evidence::UNSENT` takes its place) and goes on with the next. For a leg whose answer
+        # could not change the verdict any more.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           false
         end
 

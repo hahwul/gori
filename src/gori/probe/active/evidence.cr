@@ -21,6 +21,24 @@ module Gori
           status = (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status
           !TRANSIENT.includes?(status)
         end
+
+        private NOT_SENT = "not sent"
+
+        # Holds the place of a follow-up that was not sent, so that an index still names its request.
+        # Every rule reads it as a request that failed.
+        UNSENT = Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, NOT_SENT)
+
+        def self.unsent?(result : Repeater::Result) : Bool
+          result.error == NOT_SENT
+        end
+
+        # Whether the server turned the request itself down (a parameter that does not parse, a
+        # line that is too long) where it had answered the captured one with `captured`.
+        def self.refused?(result : Repeater::Result, captured : Int32?) : Bool
+          return false unless result.ok?
+          status = (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status
+          status != captured && (status >= 500 || {400, 404, 414, 422, 431}.includes?(status))
+        end
       end
     end
   end

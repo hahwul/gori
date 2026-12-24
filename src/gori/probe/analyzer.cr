@@ -1307,7 +1307,7 @@ module Gori
         results = [result]
         # Verbatim here too — a differential whose baseline resolved `$id` and whose followup
         # did not would be measuring the substitution rather than the target.
-        Active.send_followups(rule, plan, sender, results)
+        Active.send_followups(rule, plan, sender, results, detail)
         answered = results.dup
         # THEN the pipeline group (if any): the request-smuggling / desync rule's same-connection
         # probe sequence, sent on ONE dedicated socket via `send_pipeline`, results appended in
