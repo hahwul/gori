@@ -383,6 +383,7 @@ module Gori::Tui
       @running = true
       @stop_requested = false
       @stopped = false
+      @failed = false
       @collected = 0
       @sent = 0
       @requests = 0_i64
@@ -404,13 +405,17 @@ module Gori::Tui
 
     # `stopped` is `Sequencer::DoneEvent#stopped`: the operator halted the collection, so
     # what it holds is a prefix of the goal and not a budget's verdict.
-    def finish_run(stopped : Bool = false) : Nil
+    #
+    # `failed` is an `ErrorEvent`'s. It outlives the `DoneEvent` the engine sends after one.
+    def finish_run(stopped : Bool = false, failed : Bool = false) : Nil
       @running = false
       @stopped = stopped
+      @failed ||= failed
       @engine = nil
     end
 
     getter? stopped : Bool = false
+    @failed = false
 
     # The follow decision lives HERE, at the append, not in render's `ensure_visible`: there
     # `@samples.size` has already grown, so a cursor on what was the tail reads as one row
@@ -448,7 +453,7 @@ module Gori::Tui
     # A FINISHED collection that fell short of its goal because the request cap ran out.
     # Guarded on `max_requests` so a hand-stopped (^X) or error-ended run is not relabelled.
     def budget_exhausted? : Bool
-      return false if @running || @stopped
+      return false if @running || @stopped || @failed
       return false unless @config.max_requests
       @goal_display > 0 && @collected < @goal_display
     end

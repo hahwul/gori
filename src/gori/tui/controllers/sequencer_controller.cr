@@ -645,7 +645,7 @@ module Gori::Tui
         v.finish_run(stopped: ev.stopped)
         finish_job(v, ev)
       when Sequencer::ErrorEvent
-        v.finish_run
+        v.finish_run(failed: true)
         @host.jobs.finish(v.job_id, :error, ev.message)
         msg = "Sequencer: #{ev.message} on #{v.summary}"
         log_event(v, :error, msg)

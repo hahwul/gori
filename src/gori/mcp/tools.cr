@@ -1448,8 +1448,8 @@ module Gori
           super(id, audit, db_path)
         end
 
-        # Kept until another token arrives: a client pages the samples through
-        # `sequence_results`, and each page carries the report over all of them.
+        # Kept until another token arrives: every `sequence_results` poll carries the report, and
+        # a finished job's never changes.
         def report : Sequencer::Stats::Report
           held = @report
           return held if held && @report_tokens == @tokens.size

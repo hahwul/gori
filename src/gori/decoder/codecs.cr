@@ -718,6 +718,12 @@ module Gori::Decoder
     end
 
     # ---- byte-oriented number bases (space-separated, matches CyberChef To/From) ----
+    # The buffer to open with for `per_byte` characters a byte. Past `MAX_OUT` the step fails on
+    # its size anyway, and the product may not fit an Int32.
+    private def room_for(size : Int32, per_byte : Int32) : Int32
+      {size.to_i64 * per_byte, Gori::Decoder::MAX_OUT.to_i64}.min.to_i
+    end
+
     def decimal_encode(data : Bytes) : String
       String.build do |io|
         data.each_with_index do |b, i|
@@ -728,7 +734,7 @@ module Gori::Decoder
     end
 
     def binary_encode(data : Bytes) : String
-      String.build(data.size * 9) do |io|
+      String.build(room_for(data.size, 9)) do |io|
         data.each_with_index do |b, i|
           io.write_byte(0x20_u8) if i > 0
           7.downto(0) { |k| io.write_byte(0x30_u8 + ((b >> k) & 1)) }
@@ -737,7 +743,7 @@ module Gori::Decoder
     end
 
     def octal_encode(data : Bytes) : String
-      String.build(data.size * 4) do |io|
+      String.build(room_for(data.size, 4)) do |io|
         data.each_with_index do |b, i|
           io.write_byte(0x20_u8) if i > 0
           io.write_byte(0x30_u8 + (b >> 6)) if b >= 0o100

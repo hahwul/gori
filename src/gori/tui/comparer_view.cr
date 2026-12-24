@@ -432,7 +432,7 @@ module Gori::Tui
       @xscroll
     end
 
-    # --- diff (memoized; rebuilt only on a slot/pane change) ----------------
+    # --- diff (one per half, rebuilt only on a slot change) -------------------
     # The rows hold plain text (theme-independent — colours are applied at draw
     # time), so the cache survives theme switches.
 

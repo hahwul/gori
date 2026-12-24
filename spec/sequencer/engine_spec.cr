@@ -250,9 +250,25 @@ describe Gori::Sequencer::Engine do
     events = [] of Q::Event
     Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: backend,
       config: config).run { |ev| events << ev }
-    events.count(Q::SampleEvent).should be < 10
+    events.count(&.is_a?(Q::SampleEvent)).should be_close(3, 2)
     events.select(Q::ErrorEvent).map(&.message).join.should contain "token location"
     events.last.should be_a(Q::DoneEvent)
+  end
+
+  it "ends a stopped run as stopped, though its last tokens passed the byte ceiling" do
+    backend = CounterCookieBackend.new(F::Origin.new("http", "h", 80))
+    config = Q::Config.new(mode: Q::Mode::LiveReplay, token_loc: Q::TokenLoc.cookie("SID"),
+      goal: 100, concurrency: 1, retries: 0)
+    config.token_bytes_max = 10_i64
+    engine = Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: backend,
+      config: config)
+    events = [] of Q::Event
+    engine.run do |ev|
+      events << ev
+      engine.stop if ev.is_a?(Q::SampleEvent) && events.count(&.is_a?(Q::SampleEvent)) == 3
+    end
+    events.none?(Q::ErrorEvent).should be_true
+    events.last.as(Q::DoneEvent).stopped.should be_true
   end
 
   it "says nothing of the byte ceiling when the goal was reached with it" do
@@ -263,7 +279,7 @@ describe Gori::Sequencer::Engine do
     events = [] of Q::Event
     Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: backend,
       config: config).run { |ev| events << ev }
-    events.count(Q::SampleEvent).should eq 3
+    events.count(&.is_a?(Q::SampleEvent)).should eq 3
     events.none?(Q::ErrorEvent).should be_true
   end
 

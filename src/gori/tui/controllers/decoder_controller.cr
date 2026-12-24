@@ -32,7 +32,8 @@ module Gori::Tui
     getter result : Decoder::ChainResult
     @result_edits : Int32 # `input.edits` when `result` was derived
 
-    # Bytes of step outputs an open conversion keeps, on top of its input and its final output.
+    # Bytes of step outputs an open conversion keeps, on top of its input, its final output and
+    # what its commands printed.
     # A decompressing chain can produce 32 MiB a step, and every sub-tab holds its result.
     STEPS_HELD = 8 * 1024 * 1024
 
@@ -1155,9 +1156,9 @@ module Gori::Tui
     end
 
     # Mark the session set dirty and re-run the current chain (the single recompute path).
-    private def touch : Nil
+    private def touch(*, fresh : Bool = false) : Nil
       @dirty = true
-      recompute
+      recompute(fresh: fresh)
     end
 
     # Typing in the CHAIN keeps the steps before the edit; `fresh` runs them all, which is how
@@ -1327,7 +1328,7 @@ module Gori::Tui
       s.chain_cx = s.chain.size
       @popup.close
       @chain_pre = ""
-      touch
+      touch(fresh: true)
       @host.status("loaded chain \"#{name}\"")
     end
   end

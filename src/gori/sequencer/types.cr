@@ -150,7 +150,7 @@ module Gori
 
       # Upper bound on collection to avoid runaway (a wrong descriptor extracts
       # nothing, so a goal counted by hits would never terminate). Any of goal,
-      # max_sends, or max_requests reaching its ceiling ends the run.
+      # max_sends, max_requests or token_bytes_max reaching its ceiling ends the run.
       GOAL_CEILING = 50_000
 
       # What a live run may collect in token BYTES. The goal counts tokens, so a location that

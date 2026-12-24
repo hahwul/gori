@@ -411,13 +411,17 @@ describe "DecoderView previews of a trimmed result" do
     subjects = (0..4).map { |i| ("a" * (DecoderView::PREVIEW_BYTES - i) + "한글\u{1F600}" * 40).to_slice }
     subjects << Bytes.new(9000) { |i| (i % 251).to_u8 }
     subjects.each do |bytes|
-      result = Gori::Decoder.run(REG, bytes, "reverse > reverse > hex-encode")
+      steps = {bytes, "end".to_slice}.map do |held|
+        Gori::Decoder::StepResult.new("upper", REG["upper"], Gori::Decoder::StepState::Ok, held)
+      end
+      result = Gori::Decoder::ChainResult.new(Bytes.empty, steps.to_a)
+      result.trim(0, keep).steps[0].output.not_nil!.size.should eq keep
       previews = {result, result.trim(0, keep)}.map do |r|
         view = DecoderView.new
         render_view(view, r, pane: :input)
         view.@step_previews.dup
       end
-      previews[0].size.should eq 3
+      previews[0].size.should eq 2
       previews[1].should eq previews[0]
     end
   end

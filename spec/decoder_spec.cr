@@ -114,6 +114,14 @@ describe Gori::Decoder do
       again.output.should eq Gori::Decoder.run(REG, input, "hex-encode > base64-encode > upper").output
       again.steps.all?(&.whole?).should be_true
     end
+
+    it "keeps a cut step in front of a whole one, which no longer needs it" do
+      input = Bytes.new(1000) { |i| (i % 251).to_u8 }
+      first = Gori::Decoder.run(REG, input, "hex-encode > base64-encode").trim(100, 16)
+      again = Gori::Decoder.run(REG, input, "hex-encode > base64-encode > upper", reuse: first)
+      again.steps[0].whole?.should be_false
+      again.output.should eq Gori::Decoder.run(REG, input, "hex-encode > base64-encode > upper").output
+    end
   end
 
   describe "converter fast paths" do

@@ -295,8 +295,8 @@ module Gori::Sequencer
       # encoding — a hex token's ASCII bytes are structurally non-uniform (0x30-0x66) and
       # would fail every bit test even when the underlying value is perfectly random.
       # Byte → alphabet index as a flat 256-entry LUT rather than a Hash. This is probed once
-      # per sample byte by three separate loops below (the bit-bias scan, symbol_bits and
-      # serial_test), and the sample reaches millions of bytes, so a direct index beats hashing
+      # per sample byte by each loop below that reads symbols (the bit-bias scan, scan_bits,
+      # serial_test and spectral_test), and the sample reaches millions of bytes, so a direct index beats hashing
       # every one of them. -1 marks a byte absent from the alphabet (never hit: the table is
       # built from the bytes actually present).
       idx_of = Array(Int32).new(256, -1)
@@ -784,7 +784,7 @@ module Gori::Sequencer
       return insufficient("Compression", "#{bytes} bytes") if bytes < 64
       # Cap the deflate input. The ratio is a stable statistic long before the whole sample is
       # consumed, but a full 50k-token sample is multiple megabytes to deflate — on a path the
-      # TUI re-runs on a throttle and every MCP poll re-runs from scratch. A prefix of the
+      # TUI re-runs on a throttle and an MCP poll re-runs for new tokens. A prefix of the
       # region buffer, so the constant columns a structural prefix contributes (which deflate to
       # nothing and would drag the ratio under any floor) are already out of it.
       raw = region[0, {region.size, COMPRESS_SCAN_CAP}.min]

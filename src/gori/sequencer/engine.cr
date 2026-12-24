@@ -11,8 +11,9 @@ module Gori::Sequencer
   # repeatedly through the reused Fuzz send seam (wrapped in a CappedBackend hard
   # ceiling) and extracts a token per response; MANUAL emits the pasted tokens without
   # touching the network. The live loop terminates when the goal (counted by successful
-  # extractions), the max-sends safety cap, or the request cap is reached — so a wrong
-  # descriptor that extracts nothing still ends instead of spinning forever. Analysis
+  # extractions), the max-sends safety cap, the request cap or the token byte ceiling is
+  # reached — so a wrong descriptor, whether it extracts nothing or whole pages, still ends
+  # instead of spinning forever or filling memory. Analysis
   # is NOT done here: the engine only collects; the consumer runs Stats.analyze over the
   # accumulated tokens.
   #
@@ -216,7 +217,7 @@ module Gori::Sequencer
       end
 
       finished.wait
-      return unless token_bytes_spent? && @collected < @config.goal
+      return if @stopped || !token_bytes_spent? || @collected >= @config.goal
       @events.send(ErrorEvent.new("stopped at #{Gori.plural(@collected, "token")}: they add up to over " \
                                   "#{@config.token_bytes_max // (1024 * 1024)} MiB, so the token location probably takes in too much"))
     end

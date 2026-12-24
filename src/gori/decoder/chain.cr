@@ -21,6 +21,12 @@ module Gori::Decoder
     def initialize(@token, @converter, @state, @output = nil, @error = nil, @whole = true)
     end
 
+    # Whether running this step ran an external command: an `exec:` step, or a saved chain
+    # holding one.
+    def ran_command? : Bool
+      (conv = @converter) ? conv.runs_commands? : Decoder.exec_step?(@token)
+    end
+
     # This step holding no more than the first `keep` bytes of its output.
     def cut(keep : Int32) : StepResult
       bytes = @output
@@ -58,13 +64,14 @@ module Gori::Decoder
 
     # For a result that is kept, not read once: every step's output is held, `MAX_OUT` each at
     # worst. Past `budget` bytes of them, the steps before the last keep only their first `keep`
-    # bytes. The input and the final output stay whole.
+    # bytes. The input and the final output stay whole, and so does what a command printed:
+    # `run(reuse:)` can work any other step out again, but not without forking for this one.
     def trim(budget : Int32, keep : Int32) : ChainResult
       last = @steps.size - 1
       held = 0_i64
       @steps.each_with_index { |s, i| held += s.output.try(&.size) || 0 if i < last }
       return self if held <= budget
-      ChainResult.new(@input, @steps.map_with_index { |s, i| i < last ? s.cut(keep) : s })
+      ChainResult.new(@input, @steps.map_with_index { |s, i| i < last && !s.ran_command? ? s.cut(keep) : s })
     end
 
     # The first non-Ok step (for the UI to highlight), or nil.
@@ -185,13 +192,17 @@ module Gori::Decoder
 
   # The leading steps of `reuse` that `tokens` would run again unchanged: the same token, still
   # resolving to the same converter (a library edit can give a saved name another meaning), and
-  # finished with its output still held. One that failed, was withheld or was trimmed runs again.
+  # finished. One that failed or was withheld is run again. They end on a step whose output is
+  # still held whole, which is what the next one reads.
   private def self.kept_steps(registry : Registry, tokens : Array(String), reuse : ChainResult) : Array(StepResult)
     steps = Array(StepResult).new(tokens.size)
     reuse.steps.each_with_index do |step, i|
-      break unless step.ok? && step.whole? && step.token == tokens[i]?
+      break unless step.ok? && step.token == tokens[i]?
       break unless step.converter == (Decoder.exec_step?(step.token) ? nil : registry[step.token]?)
       steps << step
+    end
+    while (last = steps.last?) && !last.whole?
+      steps.pop
     end
     steps
   end
