@@ -1176,10 +1176,17 @@ module Gori
       # The whole note set as a JSON array. `with_text` adds each note's full body
       # (the `--all` view); without it the array is a summary (the listing view).
       def self.notes_array_json(doc : Notes::Doc, with_text : Bool, project_id : String? = nil) : String
-        JSON.build do |j|
-          j.array do
-            doc.notes.each_with_index do |entry, i|
-              note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
+        # Estimate 128 bytes of fields per row and allow for escapes as in Notes.serialize.
+        # Only full exports need the body bytes. The 32 MiB cap limits the initial allocation.
+        size = doc.notes.size.to_i64 * 128
+        size += doc.notes.sum(0_i64, &.text.bytesize.to_i64) if with_text
+        capacity = (size + size // 16 + 64).clamp(64, 32 * 1024 * 1024).to_i
+        String.build(capacity) do |io|
+          JSON.build(io) do |j|
+            j.array do
+              doc.notes.each_with_index do |entry, i|
+                note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
+              end
             end
           end
         end

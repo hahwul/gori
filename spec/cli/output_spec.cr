@@ -134,6 +134,34 @@ describe "CLI::Output.human_us" do
 end
 
 describe Gori::CLI::Output do
+  describe ".notes_array_json" do
+    it "reserves space for large bodies only when exporting them" do
+      text = "# Weekly plan\n" + "x" * (64 * 1024)
+      notes = Array.new(8) { |i| Gori::Notes::NoteEntry.new(i.to_i64 + 1, text) }
+      doc = Gori::Notes::Doc.new(0, notes, 9_i64)
+      body_bytes = text.bytesize * notes.size
+
+      GC.collect
+      before = GC.stats.total_bytes
+      summary = Gori::CLI::Output.notes_array_json(doc, with_text: false)
+      (GC.stats.total_bytes - before).should be < body_bytes // 2
+      JSON.parse(summary)[0]["text"]?.should be_nil
+
+      # Growing by doubling used to allocate nearly four times the body size.
+      before = GC.stats.total_bytes
+      full = Gori::CLI::Output.notes_array_json(doc, with_text: true)
+      (GC.stats.total_bytes - before).should be < body_bytes * 3
+      JSON.parse(full).as_a.map(&.["text"].as_s).should eq(notes.map(&.text))
+    end
+
+    it "grows past the estimate when JSON escaping expands the body" do
+      text = "계획\n" + "\u{0}\"\\\t" * 1024
+      doc = Gori::Notes::Doc.new(0, [Gori::Notes::NoteEntry.new(1_i64, text)], 2_i64)
+      full = Gori::CLI::Output.notes_array_json(doc, with_text: true)
+      JSON.parse(full)[0]["text"].as_s.should eq(text)
+    end
+  end
+
   describe ".write_value" do
     it "does not add a line feed to a piped string value" do
       output = IO::Memory.new
