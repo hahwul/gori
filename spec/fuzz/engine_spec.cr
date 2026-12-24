@@ -74,7 +74,7 @@ describe "Fuzz::Engine#run progress" do
     results.should eq(1200)
     seen.count { |rows, _| 600 < rows < 1100 }.should be >= 2
     seen.each { |rows, sent| sent.should be >= rows }
-    seen.map(&.[1]).should eq(seen.map(&.[1]).sort)
+    seen.map(&.[1]).should eq(seen.map(&.[1]).sort!)
     last.should be_a(F::DoneEvent)
   end
 end

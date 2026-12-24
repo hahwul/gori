@@ -296,7 +296,7 @@ describe Gori::Probe::Analyzer do
     found = [] of Array({String, String, Int32 | Int64, Array(String), String?, Int64?})
     [false, true].each do |batched|
       with_store do |store|
-        details = %w(/a /b /c).map { |t| probe_capture_flow(store, resp, target: t, body: "<p>hi</p>") }
+        details = %w[/a /b /c].map { |t| probe_capture_flow(store, resp, target: t, body: "<p>hi</p>") }
         a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
           Channel(Gori::Store::FlowEvent).new(8), Gori::Probe::Mode::Passive, true)
         a.suppress("tech_server", details.first.row.host)

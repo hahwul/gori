@@ -46,7 +46,7 @@ describe Gori::Fuzz::Spool do
   it "tells a killed session's leftover from a live one by its lock" do
     with_spool_root do |root|
       Gori::Paths.ensure_dir(root)
-      dead, live = %w(dead live).map { |n| File.join(root, "#{Gori::Fuzz::Spool::DIR_PREFIX}#{n}") }
+      dead, live = %w[dead live].map { |n| File.join(root, "#{Gori::Fuzz::Spool::DIR_PREFIX}#{n}") }
       {dead, live}.each do |dir|
         Dir.mkdir(dir, Gori::Paths::DIR_MODE)
         File.write(File.join(dir, Gori::Fuzz::Spool::DB_NAME), "")
