@@ -71,6 +71,17 @@ private def write(root : String, name : String, text : String) : String
   File.join(root, name).tap { |path| File.write(path, text) }
 end
 
+# What `Path.home` reads: USERPROFILE on Windows, HOME elsewhere.
+private HOME_ENV = {{ flag?(:win32) ? "USERPROFILE" : "HOME" }}
+
+private def with_home(dir : String, &)
+  old = ENV[HOME_ENV]?
+  ENV[HOME_ENV] = dir
+  yield
+ensure
+  ENV[HOME_ENV] = old
+end
+
 describe "JWT tab: the KEY card" do
   it "says whether the typed secret signed the token" do
     with_jwt_tab do |ctl|
@@ -511,18 +522,17 @@ describe WordlistOverlay do
 
   # The list completes `~/`, and what it completed to was then "no such wordlist".
   it "reads ~/ as the home folder" do
-    home = ENV["HOME"]?
     dir = File.tempname("gori-wl-home")
     Dir.mkdir_p(dir)
     File.write(File.join(dir, "keys.txt"), "a\n")
     begin
-      ENV["HOME"] = dir
-      ov = WordlistOverlay.new("FIND THE SECRET", "blurb")
-      "~/ke".each_char { |c| ov.handle_key(Termisu::Event::Key.new(Key.from_char(c), char: c)) }
-      ov.handle_key(Termisu::Event::Key.new(Key::Enter)).should eq(:commit)
-      ov.path.should eq(File.join(dir, "keys.txt"))
+      with_home(dir) do
+        ov = WordlistOverlay.new("FIND THE SECRET", "blurb")
+        "~/ke".each_char { |c| ov.handle_key(Termisu::Event::Key.new(Key.from_char(c), char: c)) }
+        ov.handle_key(Termisu::Event::Key.new(Key::Enter)).should eq(:commit)
+        File.same?(ov.path, File.join(dir, "keys.txt")).should be_true
+      end
     ensure
-      home ? (ENV["HOME"] = home) : ENV.delete("HOME")
       FileUtils.rm_rf(dir)
     end
   end

@@ -209,7 +209,7 @@ module Gori::Tui
       when :input   then edit_input(ev, c)
       when :payload then edit_lens_editor(ev, c, cur.payload); true
       when :opts    then edit_salt(ev, c); true
-      when :secret  then ev.key.enter? ? find_secret : edit_secret(ev, c); true
+      when :secret  then ev.key.enter? && picks_wordlist? ? find_secret : edit_secret(ev, c); true
       when :decoded then handle_readonly(ev, :decoded)
       when :output  then handle_readonly(ev, :output)
       else               true
@@ -237,14 +237,20 @@ module Gori::Tui
       recompute_signature(s)
     end
 
-    # SECRET takes a paste whole: key by key, a copied secret's trailing line break would be ↵.
+    # ↵ asks for a wordlist in DECODE's SECRET alone: FORGE signs with the field.
+    private def picks_wordlist? : Bool
+      cur.mode == :decode && cur.pane == :secret
+    end
+
+    # There SECRET takes a paste whole: key by key, a copied secret's trailing line break would
+    # be ↵.
     def accepts_bulk_paste? : Bool
-      cur.pane == :secret || super
+      picks_wordlist? || super
     end
 
     def paste_text(text : String) : Bool
+      return super unless picks_wordlist?
       s = cur
-      return super unless s.pane == :secret
       text = text.rstrip("\r\n")
       s.secret = s.secret[0, s.secret_cx] + text + s.secret[s.secret_cx..]
       s.secret_cx += text.size
@@ -698,7 +704,7 @@ module Gori::Tui
         return
       end
       row.note(s.pane == :secret ? "Type secret" : "Type payload")
-      row.enter("Wordlist") if s.pane == :secret && s.mode == :decode && !cracking(s)
+      row.enter("Wordlist") if picks_wordlist? && !cracking(s)
       row.command("y", "Copy")
     end
 

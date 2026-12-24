@@ -94,6 +94,17 @@ private def land(ctl : CookieController) : Nil
   ctl.cracking_for_spec?.should be_false
 end
 
+# What `Path.home` reads: USERPROFILE on Windows, HOME elsewhere.
+private HOME_ENV = {{ flag?(:win32) ? "USERPROFILE" : "HOME" }}
+
+private def with_home(dir : String, &)
+  old = ENV[HOME_ENV]?
+  ENV[HOME_ENV] = dir
+  yield
+ensure
+  ENV[HOME_ENV] = old
+end
+
 private def with_words(text : String, &)
   with_cookie_controller do |ctl, host|
     path = File.tempname("gori-cookie-words", ".txt")
@@ -398,22 +409,19 @@ describe "Gori::Tui::CookieController" do
     # held the key answered "no candidate verified".
     it "reads a home path and a saved name in SECRET as the wordlist they name" do
       with_words("a\n#{SECRET}\n") do |ctl, host, list|
-        home = ENV["HOME"]?
         saved = File.join(Gori::Paths.wordlists_dir, "cookie-spec-keys")
         begin
-          ENV["HOME"] = File.dirname(list)
           Dir.mkdir_p(File.dirname(saved))
           File.copy(list, saved)
           {"~/#{File.basename(list)}", "cookie-spec-keys"}.each do |spec|
             open_secret(ctl)
             type(ctl, spec)
-            press(ctl, Termisu::Input::Key::Enter)
+            with_home(File.dirname(list)) { press(ctl, Termisu::Input::Key::Enter) }
             land(ctl)
             ctl.session_for_spec.secret.should eq(SECRET)
           end
           host.wordlist_opens.should eq(0)
         ensure
-          home ? (ENV["HOME"] = home) : ENV.delete("HOME")
           File.delete?(saved)
         end
       end
@@ -474,6 +482,7 @@ describe "Gori::Tui::CookieController" do
         ctl.toggle_mode
         ctl.session_for_spec.pane = :secret
         screen_has?(render(ctl), "type the secret to sign with").should be_true
+        ctl.footer_text(200).should_not contain("Wordlist")
         press(ctl, Termisu::Input::Key::Enter)
         host.wordlist_opens.should eq(0)
       end
