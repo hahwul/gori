@@ -253,6 +253,46 @@ describe Gori::Notes do
   # document that removes the note had been written — so a refused save left the note alive
   # with its evidence links already destroyed. Both engine entry points do it after the commit
   # now, which also covers `gori run notes delete` and MCP `delete_note`.
+  describe ".save_edits(background:)" do
+    it "writes nothing over a note another session changed, and raises" do
+      with_store do |store|
+        id = Gori::Notes.create(store, "base").not_nil!
+        Gori::Notes.update(store, id, "theirs")
+        mine = [Gori::Notes::NoteEntry.new(id, "mine")]
+        before = store.setting(Gori::Notes::DOCS_KEY)
+        expect_raises(Gori::Notes::RevisionConflict) do
+          Gori::Notes.save_edits(store, mine, Set(Int64).new, id, 9_i64, baseline: {id => "base"}, background: true)
+        end
+        store.setting(Gori::Notes::DOCS_KEY).should eq(before)
+      end
+    end
+
+    it "does not close a note another session changed, nor drop its links" do
+      with_store do |store|
+        id = Gori::Notes.create(store, "base").not_nil!
+        flow = store.insert_issue("i", Gori::Store::Severity::Low, nil, nil)
+        store.add_link(Gori::Store::LinkOwnerKind::Note, id, Gori::Store::LinkRefKind::Flow, flow)
+        Gori::Notes.update(store, id, "theirs")
+        expect_raises(Gori::Notes::RevisionConflict) do
+          Gori::Notes.save_edits(store, [] of Gori::Notes::NoteEntry, Set{id}, nil, 9_i64, baseline: {id => "base"}, background: true)
+        end
+        Gori::Notes.load(store).notes.map(&.text).should eq(["theirs"])
+        store.list_links(Gori::Store::LinkOwnerKind::Note, id).size.should eq(1)
+      end
+    end
+
+    it "keeps a note another session added beside the one it writes" do
+      with_store do |store|
+        id = Gori::Notes.create(store, "base").not_nil!
+        Gori::Notes.create(store, "added elsewhere")
+        mine = [Gori::Notes::NoteEntry.new(id, "mine")]
+        result = Gori::Notes.save_edits(store, mine, Set(Int64).new, id, 9_i64, baseline: {id => "base"}, background: true)
+        result.not_nil!.copies.should be_empty
+        Gori::Notes.load(store).notes.map(&.text).should eq(["mine", "added elsewhere"])
+      end
+    end
+  end
+
   describe "link cleanup" do
     it "drops a deleted note's links once the write has committed" do
       with_store do |store|

@@ -7887,6 +7887,31 @@ Refines: 2026-12-24 (#2359), where one silent host still cost every other host i
 - **The live queue has a share per host**, so one busy or silent host cannot fill it. The manual
   run keeps its own fiber and only shares the pipeline's lock.
 
+### 2026-12-24 — Notes are saved while they are typed (#2375)
+
+Refines: P6, and the rule that an issue's notes left through the READ/INS chip were not stored
+until the operator came back and pressed `esc`. A note used to reach the project only on leaving
+its editor, and in the Notes tab the first `esc` was not leaving, so a closed terminal or a
+dropped SSH session took everything since. Now a pause of two seconds saves, and typing without a
+pause saves every fifteen (`Tui::Autosave`). `esc` in Notes saves on the first press, as it does on
+an issue.
+
+- **It never decides a conflict.** Where another session changed the same text, an explicit save
+  adds a copy of the note or asks which version of an issue's notes to keep. Neither may happen to
+  somebody in the middle of a word, so the autosave writes nothing, stops, and shows `● unsaved`
+  until the operator saves.
+- **It never waits for a lock.** SQLite's busy handler stops the one scheduler thread for up to
+  five seconds, the proxy included (`exec_task_ok(wait: false)`). A refusal is tried again, a second
+  later and then less often, and is not counted as lost capture.
+- **Nothing on screen moves**: not the mode, the caret, the undo history or a note's id. An issue's
+  notes are stored with secrets masked, as before, and the editor takes the masked text at `esc`.
+- **A READ draft is stored too**, by the autosave and on every way out. Which of the two came first
+  must not decide whether text is kept.
+- **Not on a signal.** `SignalGuard` still makes no store call, for the reason written there, so
+  the seconds since the last save are what a closed terminal costs.
+- **The cost, accepted:** agents and other sessions read half-written text, and text typed and
+  deleted again may have reached the database file.
+
 ### 2026-12-24 — A peer's answer follows the request it answers (#2376)
 
 Refines: 2026-12-23, "An open Repeater tab takes a peer's answer once", where a tab that had an

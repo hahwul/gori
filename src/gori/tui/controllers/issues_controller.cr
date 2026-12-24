@@ -1,5 +1,6 @@
 require "../tab_controller"
 require "../issues_view"
+require "../autosave"
 require "../clipboard"
 require "../../store"
 require "../../issues_export"
@@ -24,6 +25,7 @@ module Gori::Tui
     # Project description's (`ProjectController::DESC_*`).
     NOTES_ISSUE_DELETED = "issue was deleted — draft kept · ^W discards it"
     NOTES_PEER_CHANGED  = "notes changed elsewhere — esc checks first"
+    NOTES_PEER_DELETED  = "issue was deleted elsewhere — esc checks first"
     NOTES_REFUSED       = "notes NOT saved — changed elsewhere (esc in it)"
     NOTES_CONFLICT      = "NOT saved — changed elsewhere · esc overwrites, ^W theirs"
     NOTES_BUSY          = "notes NOT saved — project busy · esc retries"
@@ -33,6 +35,7 @@ module Gori::Tui
       @issues = IssuesView.new
       @issues.menu_registry = host.session.registry
       @notes_refusal = nil.as(NotesRefusal?)
+      @autosave = Autosave.new
     end
 
     # Would `commit` REFUSE the open Issues writeup right now? Asked by the quit and
@@ -547,10 +550,9 @@ module Gori::Tui
       end
       card = @issues.notes_card_rect(inner)
       # READ/INS chip on the NOTES card border toggles insert. `↵` on the way IN, and on the way
-      # out the `^W`-less half of `esc`: it drops to READ without saving, which is what makes
-      # re-entry the ordinary way back into an edit in progress (see `enter_notes_insert!`,
-      # which skips its re-seed over unsaved text for exactly this). Deliberately NOT
-      # `leave_notes_editor`, which persists the draft before moving focus.
+      # out the `^W`-less half of `esc`: it drops to READ and leaves the draft to the autosave,
+      # so re-entry is the ordinary way back into an edit in progress (see
+      # `enter_notes_insert!`, which skips its re-seed over unsaved text for exactly this).
       if !card.empty? && Frame.mode_badge_hit(mx, my, card.y, card.right - 1, card.x + 7,
            @issues.notes_insert_mode?)
         if @issues.notes_insert_mode?
@@ -590,17 +592,11 @@ module Gori::Tui
       commit_notes(allow_pending_conflict: false)
     end
 
-    # Replacing the detail would discard a READ draft. Return to the editor so the
-    # operator can save it with the usual keys (esc saves; ^W only answers a refused save).
+    # Replacing the detail would discard a draft that could not be saved. Return to the editor,
+    # where the keys that answer the refusal are (esc saves; ^W only answers a refused save).
     def prepare_detail_departure : Bool
-      return leave_notes_editor if @issues.notes_insert_mode?
-      return true unless read_draft?
-      if @host.active_tab == :issues
-        @issues.enter_notes_insert!
-        @host.status("unsaved issue notes — esc saves them")
-      else
-        @host.status("unsaved issue notes — return to Issues to save them")
-      end
+      return true if leave_notes_editor
+      @issues.enter_notes_insert! if @host.active_tab == :issues && !@issues.notes_insert_mode?
       false
     end
 
@@ -877,17 +873,34 @@ module Gori::Tui
     end
 
     def commit_on_exit : Bool
-      !read_draft? && commit_notes(allow_pending_conflict: false)
+      commit_notes(allow_pending_conflict: false)
+    end
+
+    # Every tick, whichever tab is up. Returns whether to redraw.
+    def autosave(now : Time::Instant) : Bool
+      changed = @autosave.tick(now, @issues.unsaved_notes_revision) { autosave_notes }
+      @issues.notes_blocked = @autosave.blocked?
+      changed
+    end
+
+    private def autosave_notes : Autosave::Result
+      case @issues.autosave_notes(@host.session.store)
+      in .committed? then Autosave::Result::Saved
+      in .busy?      then Autosave::Result::Busy
+        # No toast: the tick that re-reads a peer's edit announces it (`refresh`).
+      in .conflict? then Autosave::Result::Conflict
+      in .missing?
+        # Said, but not armed: `^W` discards only after an `esc` has asked.
+        @host.status(NOTES_PEER_DELETED) if @host.active_tab == :issues
+        Autosave::Result::Conflict
+      end
     end
 
     private def commit_notes(*, allow_pending_conflict : Bool) : Bool
-      # Still INS-gated, deliberately, now that `IssuesView#notes_dirty?` can be true in READ
-      # (the READ/INS chip leaves the editor without saving). `esc` is this pane's save key and
-      # the chip is not — flushing a buffer the operator stepped out of would persist an edit
-      # they never committed, on a tab switch they may not connect to it. What that buffer
-      # needed was to stop being silently ERASED, and it no longer is: the tick and a re-entry
-      # both leave it alone, so `i` picks the text back up exactly where it was.
-      return true unless @issues.notes_insert_mode?
+      # A READ draft too (the chip left INS, or a READ undo changed the text). It used to be
+      # kept out, as an edit the operator had not committed; the autosave commits it a moment
+      # later anyway, and which of the two came first must not decide whether it is stored.
+      return true unless @issues.notes_insert_mode? || read_draft?
       # The lost-update refusal belongs here as much as on `esc`: a tab switch and a quit both
       # route through this, and either one would have written this window's buffer over a peer's
       # writeup without the operator ever seeing the two versions.
@@ -908,6 +921,7 @@ module Gori::Tui
         # A refused focus change must neither grant nor consume the next
         # Escape. Keep a prompt only while both versions still match.
         @notes_refusal = nil unless pending_refusal.try(&.peer) == result.current
+        @autosave.hold
         @host.status(NOTES_REFUSED)
         allow_pending_conflict
       in .missing?
@@ -932,6 +946,7 @@ module Gori::Tui
     private def report_deleted_draft : Nil
       return unless issue = @issues.detail_issue
       @notes_refusal = NotesRefusal.new(issue.id, @issues.notes_revision, nil)
+      @autosave.hold
       @host.status(NOTES_ISSUE_DELETED)
     end
 
@@ -945,6 +960,7 @@ module Gori::Tui
         nil
       in .conflict?
         @notes_refusal = NotesRefusal.new(issue.id, @issues.notes_revision, result.current)
+        @autosave.hold
         @host.status(NOTES_CONFLICT)
       in .missing?
         report_deleted_draft

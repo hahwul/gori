@@ -1,10 +1,15 @@
 require "../../spec_helper"
 require "../../support/memory_backend"
 
-class Gori::Tui::NotesController
-  def attach_preedit_note_for_spec(view : Gori::Tui::NotesView) : Nil
+private class PreeditNotes < Gori::Tui::NotesController
+  def attach(view : Gori::Tui::NotesView) : Nil
     @notes = view
     clear_subtab_filter
+  end
+
+  # Escape saves, and there is no project here to save into.
+  def save_notes(refused : String = "") : Bool
+    true
   end
 end
 
@@ -12,8 +17,8 @@ end
 # key/mouse dispatch with the mode/focus transitions being exercised.
 private class PreeditRunner < Gori::Tui::Runner
   def prepare(view : Gori::Tui::NotesView) : Nil
-    controller = Gori::Tui::NotesController.allocate
-    controller.attach_preedit_note_for_spec(view)
+    controller = PreeditNotes.allocate
+    controller.attach(view)
     @tabs = {:notes => controller.as(Gori::Tui::TabController)}
     @tab_history = Gori::Tui::TabHistory.new
     @active_tab = :notes

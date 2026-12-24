@@ -11,9 +11,9 @@ require "../support/store"
 # locks per CONNECTION, so one pool holding a write transaction is the same contention a second
 # gori would produce. `busy_timeout=1` is what makes them fast — the real 5 s is exactly the wait
 # these examples want to skip, not something they are testing.
-private def contended_store(&)
+private def contended_store(busy_timeout : Int32 = 1, &)
   path = File.tempname("gori-contended", ".db")
-  url = "sqlite3:#{path}?journal_mode=wal&busy_timeout=1"
+  url = "sqlite3:#{path}?journal_mode=wal&busy_timeout=#{busy_timeout}"
   db = DB.open(url)
   Gori::Store::Schema.migrate!(db)
   store = Gori::Store.new(db, nil)
@@ -128,6 +128,27 @@ describe "Gori::Store writer against a second writer on the same database" do
       store.insert_flow(capture(2)).should be > 0
       store.flush
       store.count.should eq(1)
+      close_within(store, 20.seconds).should be_true
+    end
+  end
+
+  # What the TUI's autosave asks for: SQLite's busy handler blocks the thread, so a write nobody
+  # is waiting for must not be the one that stops the proxy.
+  it "refuses a write that asked not to wait at once, and does not count it as lost capture" do
+    contended_store(busy_timeout: 5_000) do |store, peer|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil)
+      while_peer_writes(peer) do
+        started = Time.instant
+        store.save_issue_notes(id, "typed", expected: "", wait: false).status.busy?.should be_true
+        store.mutate_setting("k", wait: false) { "v" }.should be_false
+        (Time.instant - started).should be < 2.seconds
+      end
+      store.write_failures.should eq(0)
+
+      # The refusal left the connection usable, with its ordinary wait back in place.
+      store.save_issue_notes(id, "typed", expected: "", wait: false).status.committed?.should be_true
+      store.get_issue(id).not_nil!.notes.should eq("typed")
+      store.@writer_conn.not_nil!.scalar("PRAGMA busy_timeout").should eq(5_000)
       close_within(store, 20.seconds).should be_true
     end
   end

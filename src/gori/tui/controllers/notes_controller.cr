@@ -26,6 +26,7 @@ module Gori::Tui
     def initialize(host : Host)
       super(host)
       @notes = NotesView.new
+      @autosave = Autosave.new
     end
 
     def view : NotesView
@@ -109,7 +110,7 @@ module Gori::Tui
         jump_subtab(c.to_i - 1)
       elsif key.escape?
         if @notes.insert_mode?
-          @notes.exit_insert!
+          leave_insert
         else
           save_notes
           @host.request_focus(:subtabs)
@@ -170,8 +171,15 @@ module Gori::Tui
     end
 
     def editor_exit_insert : Bool
-      @notes.exit_insert!
+      leave_insert
       true
+    end
+
+    # Out of INS every way there is: `esc`, the menu's row for it, the mode chip and the end of
+    # a READ-mode edit. READ is where a note looks finished, so that is where it is stored.
+    private def leave_insert : Nil
+      @notes.exit_insert!
+      save_notes
     end
 
     def editor_undo(redo : Bool = false) : Bool
@@ -216,7 +224,7 @@ module Gori::Tui
       # READ/INS chip on the editor top border toggles insert (same as ↵ / esc).
       if Frame.mode_badge_hit(mx, my, body.y, body.right - 1, body.x + 1, @notes.insert_mode?)
         if @notes.insert_mode?
-          @notes.exit_insert!
+          leave_insert
         else
           @notes.enter_insert!
         end
@@ -475,6 +483,22 @@ module Gori::Tui
         @host.status(notice)
       end
       true
+    end
+
+    # Every tick, whichever tab is up: a refused save left behind on another tab is retried too.
+    # Returns whether to redraw.
+    def autosave(now : Time::Instant) : Bool
+      @autosave.tick(now, @notes.unsaved_revision) do
+        result = @notes.autosave(@host.session.store)
+        @host.status(HELD_NOTICE) if result.conflict? && @host.active_tab == :notes
+        result
+      end
+    end
+
+    HELD_NOTICE = "notes changed elsewhere — esc saves and keeps both"
+
+    protected def unsaved_mark? : Bool
+      @autosave.blocked?
     end
 
     # A close's own save: the note is already gone from the strip, so "your text is still

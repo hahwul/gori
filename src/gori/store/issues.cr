@@ -83,8 +83,10 @@ module Gori
     # Check the exact stored notes under the same writer transaction as the update. The
     # overwrite confirmation covers one observed peer value, and a deleted row cannot commit
     # a draft. The batch's commit is authoritative even when the UPDATE executed successfully.
+    #
+    # `wait` as in `exec_task_ok`: false answers `busy` at once.
     def save_issue_notes(id : Int64, text : String, *, expected : String,
-                         overwrite : String? = nil) : IssueNotesWrite
+                         overwrite : String? = nil, wait : Bool = true) : IssueNotesWrite
       result = IssueNotesWrite.new(:missing)
       committed = exec_task_ok ->(c : DB::Connection) {
         if bytes = c.query_one?("SELECT #{ISSUE_NOTES_COL} FROM issues WHERE id = ?", id, as: Bytes)
@@ -97,7 +99,7 @@ module Gori
           end
         end
         nil
-      }
+      }, wait: wait
       committed ? result : IssueNotesWrite.new(:busy)
     end
 
