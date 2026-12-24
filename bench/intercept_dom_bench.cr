@@ -113,6 +113,7 @@ with_bench_store do |store|
   view.reload(store)
   rect = Rect.new(0, 0, W, H)
   measure("dom: reload the list", 20) { view.reload(store) }
+  measure("dom: a commit that was not the table's", 50) { view.refresh(store) }
   measure("dom: move the cursor and draw", 50) do |i|
     view.move(i.even? ? 1 : -1)
     view.sync_detail(store)

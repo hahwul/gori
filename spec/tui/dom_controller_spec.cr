@@ -51,6 +51,26 @@ describe Gori::Tui::DomController do
     end
   end
 
+  it "reads the rows again only when they moved, and finds a page captured after its report" do
+    with_dom do |ctl, session, _|
+      session.store.record_dom_events("a.test", [write("innerHTML", "hash:name")])
+      ctl.on_enter
+      rows = ctl.view.rows
+      ctl.view.flows.should eq({nil, nil})
+      flow = session.store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "a.test",
+        port: 443, method: "GET", target: "/p?q=1", http_version: "HTTP/1.1", head: "GET /p?q=1 HTTP/1.1\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      ctl.on_external_change
+      ctl.view.rows.should be(rows)
+      ctl.view.flows[0].should eq(flow)
+      frame(ctl).should contain("page     https://a.test/p?q=1  ##{flow}")
+      session.store.record_dom_events("a.test", [write("innerHTML", "hash:name", "again")])
+      ctl.on_external_change
+      ctl.view.rows.map(&.hits).should eq([2])
+      frame(ctl).should contain("again")
+    end
+  end
+
   it "keeps its columns inside a narrow list" do
     {Gori::Dom::Kind::Sink, Gori::Dom::Kind::Listener}.each do |kind|
       (21..140).each do |w|
