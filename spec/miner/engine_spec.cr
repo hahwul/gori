@@ -786,6 +786,21 @@ describe Gori::Miner::Engine do
       engine.successful_sends.should eq(0)
     end
 
+    it "counts its refused calibration as errors, and not as requests" do
+      backend = BlockedBackend.new(F::Origin.new("http", "h", 80), Gori::Outbound::EXCLUDE_SWEEP_ERROR)
+      c = cfg
+      c.max_requests = 50_i64
+      base = "GET /api?a=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+      done = nil.as(M::Progress?)
+      M::Engine.new(base, http2: false, names: ["alpha"], backend: backend, config: c).run do |ev|
+        done = ev.progress if ev.is_a?(M::DoneEvent)
+      end
+      progress = done.not_nil!
+      progress.sent.should eq(0)
+      progress.errors.should eq(backend.sent)
+      backend.sent.should be > 0
+    end
+
     it "counts successes, so a run that got answers is not mistaken for a refused one" do
       backend = HiddenParamBackend.new(F::Origin.new("http", "h", 80), reflect: ["secret"])
       base = "GET /api?a=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice

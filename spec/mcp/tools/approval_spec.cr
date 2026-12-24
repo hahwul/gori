@@ -534,6 +534,8 @@ describe "MCP approval card for a send" do
       edited.should contain("Request: PUT /orders/2 (flow ##{id})")
       edited.should contain("This call sets: headers Authorization · drops Cookie · body 5 bytes")
       edited.should_not contain("s3cret")
+      detail.call(store, call(tools, "send_request", %({"flow_id":#{id},"body":""})))
+        .should contain("This call sets: body 0 bytes")
       own = detail.call(store, call(tools, "send_request", %({"url":"http://127.0.0.1:9/a?b=1","method":"PATCH"})))
       own.should start_with("Request: PATCH /a?b=1\n")
       raw = detail.call(store, call(tools, "send_request",

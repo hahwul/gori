@@ -511,6 +511,22 @@ module Gori
         fjob.result_flow_source_refs << flow_ref
       end
 
+      private def emit_blocked(j : JSON::Builder, fjob : FuzzJob) : Nil
+        # A refused send never reached the network, but it does produce an errored
+        # Result — so a fully-refused run used to report `sent:N, matched:0, errors:N,
+        # error:null` with an empty result list, which an agent reads as "the payloads
+        # were tried and nothing matched". `blocked` + the verbatim reason are what
+        # separate "no findings" from "no requests"; `all_blocked` says it outright so
+        # a caller cannot miss it by only reading `matched`.
+        j.field "blocked", fjob.blocked
+        j.field "blocked_reason", fjob.blocked_reason
+        j.field "all_blocked", (fjob.sent > 0 && fjob.blocked >= fjob.sent)
+        if fjob.blocked > 0
+          j.field "blocked_note", "refused before the socket: counted in `sent` (payloads tried), " \
+                                  "not in `requests` or against max_requests"
+        end
+      end
+
       @[Tool("fuzz_status", gated: true, read_only: true, permission: "send", feature: "fuzzer")]
       private def fuzz_status(h) : Result
         fjob = lookup_job(h, @jobs, "fuzz", "status")
@@ -534,15 +550,7 @@ module Gori
             emit_run_facts(j, fjob)
             j.field "errors", fjob.errors
             emit_limited_note(j, fjob)
-            # A refused send never reached the network, but it does produce an errored
-            # Result — so a fully-refused run used to report `sent:N, matched:0, errors:N,
-            # error:null` with an empty result list, which an agent reads as "the payloads
-            # were tried and nothing matched". `blocked` + the verbatim reason are what
-            # separate "no findings" from "no requests"; `all_blocked` says it outright so
-            # a caller cannot miss it by only reading `matched`.
-            j.field "blocked", fjob.blocked
-            j.field "blocked_reason", fjob.blocked_reason
-            j.field "all_blocked", fjob.sent > 0 && fjob.blocked >= fjob.sent
+            emit_blocked(j, fjob)
             emit_sent_as_text(j, fjob.engine.unresolved_bind)
             # The template was a cleanly-framed gRPC request and a payload of a different
             # length left its 5-byte length prefix declaring the OLD one — bytes a real gRPC

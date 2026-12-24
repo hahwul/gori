@@ -29,17 +29,19 @@ end
 
 private class BlockedBackend < F::Backend
   getter origin : F::Origin
+  getter calls : Int32 = 0
 
   def initialize(@origin : F::Origin, @reason : String)
   end
 
   # The shape Outbound-gated senders return: no head, no response, the reason in `error`.
   def send(bytes : Bytes) : Gori::Repeater::Result
+    @calls += 1
     Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, @reason)
   end
 end
 
-private def run_blocked(reason : String) : Q::DoneEvent
+private def run_blocked(reason : String) : {Q::DoneEvent, Int32}
   backend = BlockedBackend.new(F::Origin.new("http", "h", 80), reason)
   config = Q::Config.new(token_loc: Q::TokenLoc.cookie("SID"), goal: 2, concurrency: 1,
     retries: 2, retry_pause: 1.millisecond)
@@ -48,7 +50,7 @@ private def run_blocked(reason : String) : Q::DoneEvent
   Q::Engine.new(req, http2: false, backend: backend, config: config).run do |ev|
     done = ev if ev.is_a?(Q::DoneEvent)
   end
-  done.not_nil!
+  {done.not_nil!, backend.calls}
 end
 
 # Extracts a token on some sends and MISSES on the rest — the shape neither
@@ -347,15 +349,17 @@ describe Gori::Sequencer::Engine do
   # come out differently — they only triple the load gori aims at a target the operator has
   # already put off limits. Both refusals used to be retried like any other error string.
   it "does not retry a sandbox refusal" do
-    d = run_blocked(Gori::Outbound::SANDBOX_SWEEP_ERROR)
-    d.sent.should be > 0 # guard: without this, `requests == sent` passes vacuously as 0 == 0
-    d.requests.should eq(d.sent.to_i64)
+    d, calls = run_blocked(Gori::Outbound::SANDBOX_SWEEP_ERROR)
+    d.sent.should be > 0 # guard: without this, `calls == sent` passes vacuously as 0 == 0
+    calls.should eq(d.sent)
+    d.requests.should eq(0) # …and none of them left gori
   end
 
   it "does not retry a scope-exclude refusal" do
-    d = run_blocked(Gori::Outbound::EXCLUDE_SWEEP_ERROR)
+    d, calls = run_blocked(Gori::Outbound::EXCLUDE_SWEEP_ERROR)
     d.sent.should be > 0
-    d.requests.should eq(d.sent.to_i64)
+    calls.should eq(d.sent)
+    d.requests.should eq(0)
   end
 
   # `requests` is "what the run put on the wire", and `CappedBackend#sent` counts CALLS — a

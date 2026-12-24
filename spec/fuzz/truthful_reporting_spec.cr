@@ -213,3 +213,65 @@ describe "Fuzz engine — B3 blocked counts payloads, not attempts/hops" do
     (p.sent > 0 && p.blocked >= p.sent).should be_true # fully blocked, and it SAYS so
   end
 end
+
+# ─────────── a refused payload never left gori, so `max_requests` does not pay for it ───────────
+
+# Refuses every payload that starts with `b`, after a pause in which the others are in flight too.
+private def gated_run(payloads : Array(String), cap : Int64, concurrency : Int32,
+                      pause : Time::Span = 0.seconds) : {Int32, F::DoneEvent}
+  wire = 0
+  backend = ScriptBackend.new(F::Origin.new("http", "h", 80)) do |bytes, _n|
+    sleep pause if pause > 0.seconds
+    if String.new(bytes).includes?("p=b")
+      Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, Gori::Outbound::EXCLUDE_SWEEP_ERROR)
+    else
+      wire += 1
+      ok_reply(200, "ok")
+    end
+  end
+  cfg = F::Config.new(mode: F::Mode::Sniper, concurrency: concurrency, retries: 0, max_requests: cap)
+  _, done = drain(F::Engine.new(one_position_gen(payloads, cfg), F::Matcher.new, backend, cfg))
+  {wire, done.not_nil!}
+end
+
+describe "Fuzz engine — max_requests counts what left gori" do
+  # Two refused payloads used up `max_requests: 2`: the run ended budget_exhausted at two
+  # requests, with nothing on the wire and the third payload untried.
+  it "sends the payloads after the refused ones" do
+    wire, done = gated_run(["b1", "b2", "ok"], 2_i64, 1)
+    wire.should eq(1)
+    done.progress.requests.should eq(1)
+    done.progress.sent.should eq(3)
+    done.progress.blocked.should eq(2)
+    F.terminal_verdict(done.progress, done.stopped, 2_i64).should eq(F::Terminal::Done)
+  end
+
+  it "waits for the payloads in flight before it calls the budget spent" do
+    payloads = (1..40).map { |i| i % 4 == 0 ? "ok#{i}" : "b#{i}" }
+    wire, done = gated_run(payloads, 6_i64, 8, 1.millisecond)
+    wire.should eq(6)
+    done.progress.requests.should eq(6)
+    F.terminal_verdict(done.progress, done.stopped, 6_i64).should eq(F::Terminal::BudgetExhausted)
+  end
+
+  it "ends a capped run whose every payload is refused" do
+    count = F::REFUSED_FLOOR.to_i + 500
+    wire, done = gated_run((1..count).map { |i| "b#{i}" }, 5_i64, 4)
+    wire.should eq(0)
+    done.progress.requests.should eq(0)
+    (F::REFUSED_FLOOR..F::REFUSED_FLOOR + 10).should contain(done.progress.blocked)
+    F.terminal_verdict(done.progress, done.stopped, 5_i64).should eq(F::Terminal::BudgetExhausted)
+  end
+
+  it "charges no refused calibration sample either" do
+    cfg = F::Config.new(mode: F::Mode::Sniper, concurrency: 1, auto_calibrate: true, max_requests: 2_i64)
+    backend = ScriptBackend.new(F::Origin.new("http", "h", 80)) do |_bytes, _n|
+      Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, Gori::Outbound::SANDBOX_SWEEP_ERROR)
+    end
+    engine = F::Engine.new(one_position_gen(["a", "b", "c"], cfg), F::Matcher.new(auto_calibrate: true), backend, cfg)
+    engine.calibrate_baseline
+    _, done = drain(engine)
+    done.not_nil!.progress.requests.should eq(0)
+    done.not_nil!.progress.blocked.should eq(3)
+  end
+end

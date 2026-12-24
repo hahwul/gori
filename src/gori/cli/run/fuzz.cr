@@ -1265,8 +1265,12 @@ module Gori
       # enforced against), and only claimed when payloads really were left: a sweep that
       # happened to land exactly on its budget with nothing remaining is complete.
       private def self.warn_fuzz_budget(p : Fuzz::Progress, max_requests : Int64?) : Nil
-        return unless (cap = max_requests) && p.requests >= cap
-        return unless (total = p.total) && p.sent < total
+        return unless (cap = max_requests) && (total = p.total) && p.sent < total
+        if p.requests < cap
+          return unless Fuzz.refused_out?(p.blocked, cap)
+          STDERR.puts "stopped after #{p.blocked} refused payloads with #{total - p.sent} of #{total} payloads untried"
+          return
+        end
         STDERR.puts "budget exhausted · stopped at --max-requests #{cap} with " \
                     "#{total - p.sent} of #{total} payloads untried"
       end

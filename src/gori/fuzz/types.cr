@@ -392,7 +392,8 @@ module Gori
       blocked : Int64 = 0_i64,
       blocked_reason : String? = nil,
       # REQUESTS actually put on the wire — `CappedBackend#sent`, the counter `max_requests`
-      # is enforced against. Retries and redirect hops each cost one here and NONE in `sent`,
+      # is enforced against, so a payload the gate refused is in `sent` and not here. Retries and
+      # redirect hops each cost one here and NONE in `sent`,
       # so the two diverge by up to `(retries + 1) * (max_redirects + 1)`: a 3-payload sweep
       # with `--follow-redirects` against a redirect chain reported "3 sent" for 18 real
       # requests. For a tester working inside an agreed request budget on a client's
@@ -516,6 +517,16 @@ module Gori
       cap ? {wire, cap}.min : wire
     end
 
+    # How many payloads the scope gate may refuse in a run under `max_requests`, which a refusal
+    # costs nothing of. The huge-run gates admit any candidate count under a cap
+    # (`request_bound`), so a run whose every payload is refused needs an end of its own.
+    REFUSED_FLOOR = 10_000_i64
+
+    def self.refused_out?(blocked : Int64, max_requests : Int64?) : Bool
+      return false unless (cap = max_requests) && cap > 0
+      blocked >= {cap, REFUSED_FLOOR}.max
+    end
+
     # How a finished run ended. An ENUM so a consumer can `case … in` it and a new verdict is
     # a compile error at every one of them, rather than the string it used to be — MCP mapped
     # any status it did not know to `:error`, so adding one would have read as a failed run.
@@ -554,10 +565,12 @@ module Gori
                    else
                      true
                    end
-      if (cap = max_requests) && progress.requests >= cap && incomplete
-        return Terminal::BudgetExhausted
-      end
-      Terminal::Done
+      incomplete && cap_ended?(progress, max_requests) ? Terminal::BudgetExhausted : Terminal::Done
+    end
+
+    private def self.cap_ended?(progress : Progress, max_requests : Int64?) : Bool
+      return false unless cap = max_requests
+      progress.requests >= cap || refused_out?(progress.blocked, cap)
     end
 
     # Every send failed and none matched: a dead port, a wrong scheme or a down host, not a

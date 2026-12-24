@@ -594,10 +594,9 @@ module Gori::Fuzz
       # carry — with or without the slot overlay, since an Authorize identity is still sent
       # over the same handshake. Not under `verbatim` (`expand_bindings?`).
       bytes = Gori::Env.client_hints(bytes, gen) if @expand_bindings
-      # Sandbox mode / an explicit EXCLUDE rule hard-blocks BEFORE the socket, so a
-      # blocked attempt never reaches the network. It still costs a request from the
-      # engine's budget, exactly as CappedBackend already charges retries and redirect
-      # hops — one accounting path, not two.
+      # Sandbox mode / an explicit EXCLUDE rule hard-blocks BEFORE the socket, so a blocked
+      # attempt never reaches the network, and neither budget pays for it: the project's slot
+      # goes back here, the run's own in `CappedBackend#settle`.
       if err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(bytes), @origin.port)
         @outbound.refund(1)
         return refused(err)
@@ -1068,13 +1067,21 @@ module Gori::Fuzz
       settle(@inner.send(bytes, verbatim))
     end
 
-    # A send the project budget refused never left gori: hand back its charge (`sent` is the
-    # wire count) and latch the refusal.
+    # Sends handed back by `settle`: `sent + refused` is every call the inner backend took.
+    getter refused : Int64 = 0_i64
+
+    # A send the scope gate or the project budget refused never left gori: hand back its charge
+    # (`sent` is the wire count, and what `max_requests` is spent on). Charged, two refused
+    # payloads ended a `max_requests: 2` run that had sent nothing. A budget's refusal latches,
+    # since it holds for every later send; the gate's is about one request.
     private def settle(r : Repeater::Result) : Repeater::Result
-      if (e = r.error) && Gori::Outbound.budget_refusal?(e)
-        @sent -= 1
-        # A stop ending the wait is the operator's stop, not the budget's refusal.
-        @budget_refusal ||= e unless e == Gori::Outbound::BUDGET_STOPPED_ERROR
+      e = r.error
+      return r unless Gori::Outbound.permanent_refusal?(e)
+      @sent -= 1
+      @refused += 1
+      # A stop ending the wait is the operator's stop, not the budget's refusal.
+      if e && Gori::Outbound.budget_refusal?(e) && e != Gori::Outbound::BUDGET_STOPPED_ERROR
+        @budget_refusal ||= e
       end
       r
     end
@@ -1241,6 +1248,10 @@ module Gori::Fuzz
     # else, so the two are nil together — see `DoneEvent#stop_index`.
     @stop_index : Int64?
     @dispatched : Int64
+    # Jobs a worker is through with, whatever became of them, and the nudge that says one more
+    # is (`budget_left?`).
+    @jobs_done : Int64 = 0_i64
+    @job_done : Channel(Nil) = Channel(Nil).new(1)
     @last_dispatch : Time::Instant
     @total : Int64?
     @total_computed : Bool
@@ -1553,11 +1564,7 @@ module Gori::Fuzz
       # the budget that is really left.
       spent = @backend.sent
       @generator.each do |job|
-        raise Halt.new if @stopped
-        # Soft job-count check (cheap) plus the hard real-send ceiling: retries/redirects
-        # can exhaust CappedBackend mid-run while @dispatched is still under cap.
-        raise Halt.new if (cap = @config.max_requests) && cap > 0 && spent + @dispatched >= cap
-        raise Halt.new if @backend.cap_reached?
+        raise Halt.new unless budget_left?(spent)
         raise Halt.new unless pace(interval)
         @jobs.send(job)
         @dispatched += 1
@@ -1570,38 +1577,64 @@ module Gori::Fuzz
       @jobs.close
     end
 
+    # Whether the run may take one more payload: the job count (cheap) and the hard real-send
+    # ceiling, since retries and redirects can exhaust `CappedBackend` while `@dispatched` is
+    # still under the cap.
+    #
+    # A payload the gate refuses costs nothing of `max_requests`, so a budget that payloads in
+    # flight have all taken is not spent yet: the answer waits for one of them to come back.
+    # That adds no time to the run, which ends when the same payloads do (`coordinate`).
+    private def budget_left?(spent : Int64) : Bool
+      cap = @config.max_requests.try { |c| c > 0 ? c : nil }
+      until @stopped
+        taken = @backend.cap_reached? || (cap && spent + @dispatched - @blocked >= cap)
+        return !Fuzz.refused_out?(@blocked, cap) unless taken
+        return false if @jobs_done >= @dispatched
+        @job_done.receive
+      end
+      false
+    end
+
     private def worker_loop : Nil
       while job = @jobs.receive?
-        # On stop, drain the jobs still buffered in the channel WITHOUT sending them.
-        # The channel is buffered to `conc` on top of `conc` busy workers, so without
-        # this the operator's stop still fired ~2x concurrency of extra requests; now
-        # only the requests already in-flight (inside run_one) finish, matching the
-        # documented "in-flight requests finish".
-        next if @stopped
-        result =
-          begin
-            # nil: the run was stopped while this candidate waited at the macro's gate — nothing
-            # was sent, so there is no row to report (the drain above does the same for a job
-            # that never left the queue).
-            run_one(job)
-          rescue ex
-            # A raise here used to kill the worker outright. `@finished.done` still fires from the
-            # ensure below, so `coordinate` completes and the sweep reports Done with a
-            # plausible count — while that payload's row is gone and concurrency is silently
-            # down one for the rest of the run. Worse, if EVERY worker dies this way,
-            # `dispatch_loop` is left parked on `@jobs.send` with no receiver and never reaches
-            # its own `ensure @jobs.close`, leaking a fiber that holds the generator and its
-            # open wordlist fds. Turn it into an ordinary errored row instead: `run_one` already
-            # reports network failures that way, and this is the same thing one level out.
-            @errors += 1
-            @events.send(ErrorEvent.new(ex.message || "fuzz worker error"))
-            next
-          end
-        next unless result
-        record_result(result)
+        begin
+          # On stop, drain the jobs still buffered in the channel WITHOUT sending them.
+          # The channel is buffered to `conc` on top of `conc` busy workers, so without
+          # this the operator's stop still fired ~2x concurrency of extra requests; now
+          # only the requests already in-flight (inside run_one) finish, matching the
+          # documented "in-flight requests finish".
+          run_job(job) unless @stopped
+        ensure
+          # On every road out, or the dispatcher waits in `budget_left?` for a job that is over.
+          @jobs_done += 1
+          offer(@job_done, nil)
+        end
       end
     ensure
       @finished.done
+    end
+
+    private def run_job(job : Job) : Nil
+      result =
+        begin
+          # nil: the run was stopped while this candidate waited at the macro's gate — nothing
+          # was sent, so there is no row to report (the drain above does the same for a job
+          # that never left the queue).
+          run_one(job)
+        rescue ex
+          # A raise here used to kill the worker outright. `@finished.done` still fires from
+          # `worker_loop`'s ensure, so `coordinate` completes and the sweep reports Done with a
+          # plausible count — while that payload's row is gone and concurrency is silently
+          # down one for the rest of the run. Worse, if EVERY worker dies this way,
+          # `dispatch_loop` is left parked on `@jobs.send` with no receiver and never reaches
+          # its own `ensure @jobs.close`, leaking a fiber that holds the generator and its
+          # open wordlist fds. Turn it into an ordinary errored row instead: `run_one` already
+          # reports network failures that way, and this is the same thing one level out.
+          @errors += 1
+          @events.send(ErrorEvent.new(ex.message || "fuzz worker error"))
+          nil
+        end
+      record_result(result) if result
     end
 
     # A race: groups of requests assembled and released together by `Backend#send_race`, then
@@ -1639,7 +1672,7 @@ module Gori::Fuzz
       group = [] of Job
       limit = size
       @generator.each do |job|
-        raise Halt.new if @stopped || @backend.cap_reached?
+        raise Halt.new if @stopped || @backend.cap_reached? || Fuzz.refused_out?(@blocked, @config.max_requests)
         if group.empty?
           limit = group_limit(size)
           raise Halt.new if limit == 0

@@ -448,6 +448,35 @@ describe Gori::InterceptFilter do
       Gori::InterceptFilter.refusal("scope:in path~(echo").not_nil!.should contain("scope rules")
       Gori::InterceptFilter.refusal("host:acme path~^/api").should be_nil
     end
+
+    # `status:>=foo` never matched a message and `-status:>=foo` matched every one, saved as a
+    # working rule either way. Colour rules and views refused both.
+    it "refuses a term whose value its field cannot have" do
+      {
+        "status:>=foo"          => "`status:>=foo` cannot be used — status expects a number or class",
+        "host:a -status:>=foo"  => "`-status:>=foo` cannot be used — status expects",
+        "port:http"             => "`port:http` cannot be used — port expects a number",
+        "port:8xx"              => "port expects a number",
+        "proto:grpc"            => "`proto:grpc` cannot be used — proto is ws or http here",
+        "proto:zzz"             => "proto is ws or http here",
+        "host: path:/login"     => "`host:` cannot be used — `host:` requires a value",
+        "status~5.."            => "regex matching (`~`) not supported for `status`",
+        "path:/a OR (status:x)" => "`status:x` cannot be used",
+      }.each { |q, why| Gori::InterceptFilter.refusal(q).to_s.should contain(why) }
+    end
+
+    it "refuses a field nobody implements, and names the one that was meant" do
+      Gori::InterceptFilter.refusal("hsot:acme").should eq("unknown field `hsot:` — did you mean `host:`?")
+      Gori::InterceptFilter.refusal("-tag:abc").not_nil!.should start_with("unknown field `tag:` — a live-message condition knows host: port:")
+    end
+
+    it "keeps every condition that works, free text and an address included" do
+      ["", "  ", "login", "status:200", "status:5XX", "status:>=4xx", "resp.status:<500", "port:>=8000", "PROTO:WebSocket",
+       "proto:ws body:subscribe", "-method:GET", "host:a OR host:b", "NOT (status:404)", "localhost:8080",
+       "http://acme.test/x", "url~https?://x", "body:\"a b\"", "body:a\tb", "header:x-id:"].each do |q|
+        Gori::InterceptFilter.refusal(q).should be_nil, q
+      end
+    end
   end
 
   describe "completion" do

@@ -351,8 +351,7 @@ module Gori::Sequencer
     # cap was exempt here, so a sandboxed or excluded target burned `retries` attempts and the
     # collection slept its way to `max_sends` with nothing collected. The Layer-2 half of the
     # rule lives once, on `Outbound.permanent_refusal?` (read its comment for why the cap is
-    # not folded in there); the cap is asked here because `CappedBackend#send` charges it
-    # BEFORE the gate refuses, so a re-ask costs a second request for a fixed answer.
+    # not folded in there).
     private def permanent_refusal?(err : String?) : Bool
       err == Fuzz::CappedBackend::CAP_ERROR || Gori::Outbound.permanent_refusal?(err)
     end

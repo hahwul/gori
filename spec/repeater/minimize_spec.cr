@@ -311,7 +311,33 @@ describe Gori::Repeater::Minimize do
     report.aborted.should be_false
     report.minimized_text.should contain("keep=1")
     report.minimized_text.should_not contain("drop=2")
+    report.minimized_text.should contain("\nContent-Length: 6\n") # the length its probes went out under
     report.removed.map(&.label).should contain("drop")
+  end
+
+  # The probes were re-lengthed and the reported text was not: sent as it stood, `Content-Length:
+  # 12` over an empty body, it hung until the timeout.
+  it "reports the length of the body that is left, also when none is" do
+    text = "POST /s HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+           "content-length: 12\r\nX-Keep: yes\r\n\r\nq=abc&page=2"
+    report = minimize(StaticOrigin.new, text, auto_cl: true)
+    report.minimized_text.should eq("POST /s HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+                                    "Content-Length: 0\r\nX-Keep: yes\r\n\r\n")
+  end
+
+  it "counts a $NAME in the body as the value it is sent as" do
+    text = "POST /s HTTP/1.1\nHost: h\nX-Keep: yes\nCookie: sid=abc123\n" \
+           "Content-Type: application/x-www-form-urlencoded\nContent-Length: 22\n\nkeep=$ENV.TOKEN&drop=2"
+    resolve = ->(t : String) { RESOLVE.call(t.gsub("$ENV.TOKEN", "0123456789")) }
+    report = Min.run(text, auto_cl: true, resolve: resolve, backend: FakeOrigin.new) { |_| }
+    report.minimized_text.should end_with("Content-Length: 15\n\nkeep=$ENV.TOKEN")
+  end
+
+  it "adds no length to a request that had none, and leaves one alone when the body stays" do
+    bare = "POST /s HTTP/1.1\nHost: h\nContent-Type: application/x-www-form-urlencoded\n\nq=1"
+    minimize(StaticOrigin.new, bare, auto_cl: true).minimized_text.should_not contain("Content-Length")
+    wrong = "POST /s HTTP/1.1\nHost: h\nAccept: */*\nContent-Type: text/plain\nContent-Length: 99\n\nhello"
+    minimize(StaticOrigin.new, wrong, auto_cl: true).minimized_text.should contain("Content-Length: 99\n")
   end
 
   it "removes an unused top-level JSON key, keeping a load-bearing one" do

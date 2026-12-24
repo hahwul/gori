@@ -31,6 +31,9 @@
 - When an agent or `gori run` rewrites and sends a request you have open in the Repeater, the new response arrives with it. The tab used to show the new request beside the old response (#2376).
 - Quitting or leaving a project names the edited Repeater tabs it cannot save, such as `Repeater (SAML): 1`. Those edits used to be lost without a word (#2376).
 - gori says how many bytes follow the last chunk of a chunked body, and a comparison no longer calls two messages identical when only those bytes differ (#2376).
+- A request the scope refuses no longer uses up `--max-requests`. A fuzz run whose first payloads were refused used to stop with its budget spent and nothing sent (#2379).
+- A minimized request whose body was removed says `Content-Length: 0`. It kept the old length, so sending it waited for a body that never came (#2379).
+- An extract rule's condition and an agent's or `gori run`'s intercept filter refuse an unknown field or a value that can never match, such as `status:>=foo`, and say why (#2379).
 - An object id test in Authorize names the identities it left out because no id was given for them. MCP `authorize_start` and its results used to list them as tested (#2376).
 - The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).
 - Finding a JWT or cookie signing secret is two to five times faster in the tabs, `gori run` and MCP. The JWT and Cookie tabs redraw large tokens and many sub-tabs faster, and a cookie crack stops when you change its input or close its sub-tab (#2357).
@@ -89,7 +92,7 @@
 - Param Miner warns that mining a `POST`, `PUT`, `PATCH` or `DELETE` writes to the target. After the run it reads the URL back, reports a field that was stored without being echoed with `stored` evidence, and names the fields to restore (#2315).
 - Authorize compares with the request as captured unless you mark a baseline. The first saved session slot used to become the baseline by itself, which could show a real access-control hole as `enforced`. If you captured as `admin` and saved an `admin` slot, mark that slot as the baseline (#2315).
 - `--save-as-repeater` and MCP `save_as_repeater` under a session slot save the request that slot sent. They used to save the original identity's headers beside the slot's response (#2315).
-- MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. It used to refuse them (#2318).
+- MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. `body: ""` sends no body. It used to refuse them (#2318, #2379).
 - Comparing one-line JSON bodies puts each member on its own line first, so one changed field is one changed line. This covers the Comparer, the Repeater diff, `gori run compare`, `gori run repeater … --diff` and MCP `compare_flows`. Duplicate keys, key order and `1` against `1.0` still show, and `--raw-lines` (MCP `raw_lines`) compares the lines as they are (#2318).
 - Encode part of a request in place: select text in the Repeater or the Fuzzer template, then `Ctrl-P` → Encode selection… to replace it with its URL, Base64, HTML or URL-decoded form (#2318).
 - Insert marker wraps the selection in `§…§` in the Repeater and the Fuzzer. With nothing selected it still drops a single `§` (#2318).
