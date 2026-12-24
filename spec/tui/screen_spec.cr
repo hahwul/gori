@@ -1,4 +1,5 @@
-require "../support/unit"
+require "../support/settings"
+require "../../src/gori/tui/highlight"
 require "../support/memory_backend"
 
 include Gori::Tui
@@ -315,6 +316,29 @@ describe Gori::Tui::Screen do
     end
     Screen.fit("abc", 3).should eq("abc")
     Screen.fit("abc", Int32::MAX).should eq("abc")
+  end
+
+  it "checks every byte value in unaligned ASCII words and their trailing bytes" do
+    # Two words and a seven-byte tail, with controls outside the slice.
+    bytes = Bytes.new(25, 0_u8)[1, 23]
+    bytes.fill(0x20_u8)
+    (0..bytes.size).each { |size| Screen.printable_ascii?(bytes[0, size]).should be_true }
+    bytes.size.times do |i|
+      256.times do |value|
+        bytes[i] = value.to_u8
+        Screen.printable_ascii?(bytes).should eq(0x20 <= value <= 0x7e)
+      end
+      bytes[i] = 0x7e_u8
+    end
+  end
+
+  it "keeps the lookahead byte on either side of an eight-byte boundary" do
+    [7, 8, 15, 16].each do |width|
+      line = "x" * (width - 1) + "e\u{301}"
+      Screen.printable_prefix?(line, width - 1).should be_true
+      Screen.printable_prefix?(line, width).should be_false
+      Screen.fit(line, width).should eq(line)
+    end
   end
 
   it "checks for a grapheme extension just past the last printable byte" do

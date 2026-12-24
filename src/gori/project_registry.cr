@@ -329,7 +329,7 @@ module Gori
       return [] of String unless info
       info = File.info(path) if info.symlink?
       raise Gori::Error.new("could not read project tags at #{path}: not a regular file") unless info.file?
-      ProjectRegistry.salvage_tags(File.read(path).lines)
+      ProjectRegistry.salvage_tags(read_sidecar(path, info.size).lines)
     end
 
     # `normalize_tags` for tags gori did not just take from the operator (a sidecar on disk, an
@@ -467,7 +467,7 @@ module Gori
       return nil unless info
       info = File.info(path) if info.symlink?
       raise CreateWriteError.new("could not read project display name at #{path}: not a regular file") unless info.file?
-      File.read(path).strip.presence
+      read_sidecar(path, info.size).strip.presence
     rescue ex : IO::Error
       raise CreateWriteError.new("could not read project display name at #{path}: #{ex.message}", cause: ex)
     end
@@ -801,9 +801,23 @@ module Gori
       (stored_display_name(dir) || slug).downcase != display.downcase
     end
 
+    # Reuse the size already checked for small sidecars. A replacement can
+    # make that hint stale, so read to EOF and let File.read size the opened
+    # file when the hint exceeds 4 KiB, before narrowing it to Int32.
+    private def read_sidecar(path : String, size_hint : Int64) : String
+      return File.read(path) if size_hint > 4096
+      File.open(path) do |file|
+        String.build(size_hint.to_i) { |io| IO.copy(file, io) }
+      end
+    end
+
     # The sidecar holds the canonical path verbatim, including any trailing whitespace.
     private def workspace_in(dir : String) : String?
-      File.read(File.join(dir, WORKSPACE_FILE)).presence
+      # Unbound projects are common. Avoid raising for each one during a listing.
+      path = File.join(dir, WORKSPACE_FILE)
+      if info = File.info?(path)
+        read_sidecar(path, info.size).presence
+      end
     rescue
       nil
     end

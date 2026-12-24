@@ -39,6 +39,16 @@ private class PausedImportRegistry < Gori::ProjectRegistry
   end
 end
 
+# Model a file replaced between the directory lookup and the open, without
+# creating a multi-gigabyte file or depending on the timing of another process.
+private class ResizedSidecarRegistry < Gori::ProjectRegistry
+  property old_size = 0_i64
+
+  private def read_sidecar(path : String, size_hint : Int64) : String
+    super(path, old_size)
+  end
+end
+
 describe Gori::ProjectRegistry do
   it "orders subsecond activity across the database and WAL, breaking ties by directory" do
     with_root do |root|
@@ -70,6 +80,40 @@ describe Gori::ProjectRegistry do
       p.db_path.should eq(File.join(root, "acme-red-team", "gori.db"))
       Dir.exists?(p.dir).should be_true
       p.ephemeral?.should be_false
+    end
+  end
+
+  it "reads the current workspace on each listing and preserves trailing spaces" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      project = reg.create("Planner")
+      path = File.join(project.dir, Gori::ProjectRegistry::WORKSPACE_FILE)
+      reg.entries.first.workspace.should be_nil
+      File.exists?(path).should be_false
+
+      workspace = File.join(root, "notes  ")
+      File.write(path, workspace)
+      reg.entries.first.workspace.should eq(workspace)
+      File.write(path, "")
+      reg.entries.first.workspace.should be_nil
+      File.delete(path)
+      Dir.mkdir(path) # An existing but unreadable sidecar.
+      reg.entries.first.workspace.should be_nil
+    end
+  end
+
+  it "reads the current sidecar contents when the earlier size is stale" do
+    with_root do |root|
+      project = Gori::ProjectRegistry.new(root).create("Planner", tags: ["notes"])
+      File.write(File.join(project.dir, Gori::ProjectRegistry::WORKSPACE_FILE), root)
+      reg = ResizedSidecarRegistry.new(root)
+      [0_i64, Int32::MAX.to_i64 + 1].each do |size|
+        reg.old_size = size
+        entry = reg.entries.first
+        entry.project.name.should eq("Planner")
+        entry.tags.should eq(["notes"])
+        entry.workspace.should eq(root)
+      end
     end
   end
 
