@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Cache vcpkg libraries
         uses: actions/cache@v4
         with:
@@ -247,7 +247,7 @@ jobs:
           fetch-depth: ${{ needs.scope.outputs.mode == 'changed' && 2 || 1 }}
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Cache vcpkg libraries
         uses: actions/cache@v4
         with:

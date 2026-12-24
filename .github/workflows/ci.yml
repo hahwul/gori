@@ -96,7 +96,7 @@ jobs:
         run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Check packaging/nix/shards.nix against shard.lock
         # The Nix flake builds from `packaging/nix/shards.nix`, which crystal2nix generates
         # from shard.lock (`just nix-shards`). Nothing forced the regeneration, and skipping
@@ -168,7 +168,7 @@ jobs:
           # runs it, not of this repo — gating on two versions would ask the tree to be
           # a fixed point of two different formatters at once. Pin the one development
           # happens on; bump this line when that moves.
-          crystal: 1.22.0
+          crystal: 1.22.3
       # No `shards install`, and the paths are explicit rather than a bare `--check`:
       # the bare form walks the whole working directory, which after an install means
       # gating on `lib/` — third-party code this repo cannot fix, breaking the build on
@@ -200,7 +200,7 @@ jobs:
           # One version, for the same reason `format` pins one: the harnesses
           # compile against the same `src` that `build-crystal` already builds, so
           # an extra version here would re-test the compiler rather than this repo.
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
@@ -255,7 +255,7 @@ jobs:
         run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Install dependencies (with ameba)
         run: shards install
       - name: No changed file may gain ameba findings
@@ -302,7 +302,7 @@ jobs:
         run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
@@ -345,7 +345,7 @@ jobs:
       - uses: crystal-lang/install-crystal@v1
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Build and verify spec compiler
         if: steps.compiler.outputs.cache-hit != 'true'
         run: |
@@ -397,7 +397,7 @@ jobs:
         run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.0
+          crystal: 1.22.3
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
