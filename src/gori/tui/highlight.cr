@@ -813,10 +813,17 @@ module Gori::Tui
         break if off >= b # span entirely after it — spans are ordered, so we're done
         la = {a - off, 0}.max
         lb = {b - off, len}.min
-        sliced << Span.new(la == 0 && lb == len ? t : t[la...lb], span.fg, span.attr) if la < lb
+        sliced << Span.new(la == 0 && lb == len ? t : cut(t, la, lb), span.fg, span.attr) if la < lb
         off += len
       end
       sliced
+    end
+
+    # `text[a...b]`, which counts from the first character however far in `a` is.
+    private def self.cut(text : String, a : Int32, b : Int32) : String
+      return text[a...b] if text.bytesize < CharSeek::MIN_BYTES || text.single_byte_optimizable?
+      from = Screen.byte_offset(text, a)
+      text.byte_slice(from, Screen.byte_offset(text, b) - from)
     end
 
     # The styled line's own characters, colour dropped. The bridge for a pane whose ONLY source
