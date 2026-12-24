@@ -222,6 +222,32 @@ describe Gori::Links do
       end
     end
 
+    it "reads past the first bytes only for a line that does not end in them" do
+      with_store do |store|
+        max = Gori::Links::SESSION_TEXT_MAX
+        long = "GET /#{"a" * max * 2} HTTP/1.1"
+        edge = "GET /#{"b" * (max - 15)} HTTP/1.1" # the LF is byte `max`
+        nbsp = "\u{a0}\r\n" * max
+        {
+          "GET /x HTTP/1.1\r\n\r\n#{"z" * max * 3}" => "GET /x HTTP/1.1",
+          "#{long}\r\n\r\n"                         => long,
+          long                                      => long,
+          "#{edge}\n\n"                             => edge,
+          "#{edge}y\n\n"                            => "#{edge}y",
+          "#{nbsp}GET /late HTTP/1.1\r\n"           => "GET /late HTTP/1.1",
+        }.each_with_index do |(request, label), i|
+          ids = {
+            Gori::Store::LinkRefKind::Repeater => store.insert_repeater("https://t.test", request.to_slice, false, false, nil, i),
+            Gori::Store::LinkRefKind::Fuzz     => store.insert_fuzz_session("https://t.test", request, false, nil, "{}", nil, i),
+            Gori::Store::LinkRefKind::Miner    => store.insert_miner_session("https://t.test", request.to_slice, false, nil, "{}", nil, i),
+          }
+          ids.each do |kind, id|
+            Gori::Links.resolve(store, link_for(kind, id)).label.should eq(label), "#{kind} ##{i}"
+          end
+        end
+      end
+    end
+
     it "does not raise on a miner request with invalid UTF-8 bytes" do
       with_store do |store|
         # 0xFF is never valid UTF-8; String.new lossily replaces it. Must not crash.

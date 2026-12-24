@@ -21,12 +21,7 @@ module Gori
     end
 
     def self.resolve(store : Store, link : Store::EntityLink) : Resolved
-      case link.ref_kind
-      when .flow?     then resolve_flow(store, link)
-      when .repeater? then resolve_repeater(store, link)
-      when .fuzz?     then resolve_fuzz(store, link)
-      else                 resolve_miner(store, link)
-      end
+      link.ref_kind.flow? ? resolve_flow(store, link) : resolve_session(store, link)
     end
 
     def self.resolve_all(store : Store, links : Array(Store::EntityLink)) : Array(Resolved)
@@ -116,34 +111,33 @@ module Gori
       end
     end
 
-    private def self.resolve_repeater(store : Store, link : Store::EntityLink) : Resolved
-      if rec = store.get_repeater(link.ref_id)
-        label = rec.name || first_line(String.new(rec.request).scrub) || "repeater ##{rec.id}"
-        Resolved.new(link, link.ref_kind.tag, label, rec.target)
+    private def self.resolve_session(store : Store, link : Store::EntityLink) : Resolved
+      ref = "#{link.ref_kind.label} ##{link.ref_id}"
+      if row = store.link_session(link.ref_kind, link.ref_id, SESSION_TEXT_MAX)
+        name, target, text = row
+        label = name || session_line(store, link, text) || ref
+        Resolved.new(link, link.ref_kind.tag, label, target)
       else
-        Resolved.new(link, link.ref_kind.tag, "repeater ##{link.ref_id} (gone)", "repeater ##{link.ref_id}", stale: true)
+        Resolved.new(link, link.ref_kind.tag, "#{ref} (gone)", ref, stale: true)
       end
     end
 
-    private def self.resolve_fuzz(store : Store, link : Store::EntityLink) : Resolved
-      if rec = store.get_fuzz_session(link.ref_id)
-        label = rec.name || first_line(rec.template) || "fuzz ##{rec.id}"
-        Resolved.new(link, link.ref_kind.tag, label, rec.target)
-      else
-        Resolved.new(link, link.ref_kind.tag, "fuzz ##{link.ref_id} (gone)", "fuzz ##{link.ref_id}", stale: true)
-      end
-    end
+    # An open issue resolves every link it draws, and a session's request can be megabytes.
+    SESSION_TEXT_MAX = 4096
 
-    private def self.resolve_miner(store : Store, link : Store::EntityLink) : Resolved
-      if rec = store.get_miner_session(link.ref_id)
-        # `.scrub` for parity with `resolve_repeater` above: this label is DISPLAY text built
-        # from captured wire bytes, and the TUI funnels display text through
-        # `Hotkeys.retag`, whose regex raises on a non-UTF-8 subject.
-        label = rec.name || first_line(String.new(rec.request).scrub) || "miner ##{rec.id}"
-        Resolved.new(link, link.ref_kind.tag, label, rec.target)
-      else
-        Resolved.new(link, link.ref_kind.tag, "miner ##{link.ref_id} (gone)", "miner ##{link.ref_id}", stale: true)
+    # The first line with text on it. `text` is the start of the request; the rest is read only
+    # when that line does not end inside it.
+    #
+    # `.scrub`: this label is DISPLAY text built from captured wire bytes, and the TUI funnels
+    # display text through `Hotkeys.retag`, whose regex raises on a non-UTF-8 subject.
+    private def self.session_line(store : Store, link : Store::EntityLink, text : Bytes) : String?
+      if text.size >= SESSION_TEXT_MAX
+        whole_lines = text.rindex(0x0a_u8).try { |lf| text[0, lf] }
+        line = whole_lines.try { |lines| first_line(String.new(lines).scrub) }
+        return line if line
+        text = store.link_session(link.ref_kind, link.ref_id).try(&.[2]) || return nil
       end
+      first_line(String.new(text).scrub)
     end
 
     # `Gori::Url.location`, not the `target.starts_with?("http")` this used to spell out: that

@@ -55,7 +55,7 @@ module Gori
           end
         end
         nil
-      }
+      }, background: true
     end
 
     def intercept_held(token : String) : Array(HeldRow)
@@ -166,7 +166,7 @@ module Gori
     # The bridge blob (enabled/direction/filter/session_token/pending_count/heartbeat_ms) — a
     # single settings row the lock holder republishes; the config mirror + liveness heartbeat.
     def set_intercept_bridge(json : String) : Nil
-      set_setting(INTERCEPT_BRIDGE_KEY, json)
+      set_setting(INTERCEPT_BRIDGE_KEY, json, background: true)
     end
 
     def intercept_bridge : String?

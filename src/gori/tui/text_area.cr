@@ -500,6 +500,12 @@ module Gori::Tui
       @lines.dup
     end
 
+    # The live buffer, for a reader that is done with it before the next edit: READ mode asks
+    # on every frame, and a copy is a pointer per line of the document. Never change it.
+    def lines_view : Array(String)
+      @lines
+    end
+
     # The buffer's lines, lazily and without a copy — for a caller that reads a PREFIX of the
     # document (a title, a label) and must not pay `text`'s whole-buffer join to get it.
     def each_line : Iterator(String)
@@ -2462,9 +2468,8 @@ module Gori::Tui
     # i.e. linear in buffer size on the path an operator holds a key down in (Repeater,
     # Fuzzer, Intercept, Rewriter, JWT). Windowed, it is linear in the ~40 rows on screen.
     #
-    # Markdown stays eager and is wrapped: its syntax spans lines (a fenced block opened
-    # above the viewport changes how the visible ones read), so styling a window of it in
-    # isolation would be wrong rather than merely slower.
+    # Markdown's fenced blocks span lines, so its window carries the position of every fence
+    # (`Highlight.markdown_windowed`): a block opened above the viewport still colours it.
     private def highlighted(kind : Symbol) : Highlight::Windowed
       # Read the literal set FIRST: it re-derives itself when the grammar moved (and drops the
       # styled cache when the answer changed), and doing that inside the assignment below would
@@ -2480,7 +2485,7 @@ module Gori::Tui
       @styled_line = nil
       @styled =
         if kind == :markdown
-          Highlight.eager_window(Highlight.markdown(@lines))
+          Highlight.markdown_windowed(@lines)
         elsif kind == :json
           Highlight::Windowed.new([] of Highlight::Line, Highlight::BodyLines.from_array(@lines), kind)
         else

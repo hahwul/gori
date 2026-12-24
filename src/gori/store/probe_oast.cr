@@ -60,7 +60,7 @@ module Gori
                "(SELECT id FROM probe_oast_probes WHERE matched_at IS NULL ORDER BY id DESC LIMIT ?)",
           PROBE_OAST_PENDING_CAP)
         nil
-      }
+      }, background: true
     end
 
     # Probes still waiting for a callback, newest first (see PROBE_OAST_PENDING_CAP).

@@ -82,6 +82,14 @@ describe Gori::Repeater::SubtabFilter do
     filtered("orders", list).size.should eq(1)                        # name + summary + target
   end
 
+  it "folds case in the summary as downcase does, past ASCII too" do
+    hay = ["Straße ÉCOLE", "300 \u212A", "İstanbul", "plain ASCII text", "한글 Note"]
+    ["école", "ÉCOLE", "k", "istanbul", "ascii", "한글 n", "missing", "\u212A"].each do |word|
+      got = filtered(word, hay.map { |text| subj(nil, text, "", "", [] of String) }).map(&.summary)
+      got.should eq(hay.select(&.downcase.includes?(word.downcase)))
+    end
+  end
+
   it "AND-joins multiple terms" do
     filtered("tag:auth method:get", list).map(&.summary).should eq(["GET /orders"])
     filtered("tag:auth method:patch", list).should be_empty

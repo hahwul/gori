@@ -458,7 +458,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   def evidence_link_issue : Nil
     meta = evidence_controller.view.selected || return
-    ids = @session.store.issues.map(&.id).reject { |id| meta.issue_ids.includes?(id) }
+    ids = @session.store.issue_rows.map(&.id).reject { |id| meta.issue_ids.includes?(id) }
     return (@toast = "this evidence is already linked to every Issue") if ids.empty?
     open_evidence_issue_picker("LINK EVIDENCE ##{meta.id}", ids) do |issue_id|
       if @session.store.link_evidence(meta.id, issue_id)

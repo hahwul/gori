@@ -68,10 +68,11 @@ module Gori
       # spreading now_us across them would only add microseconds of skew to first/last_seen.
       ts = now_us
       wrote = false
-      ok = exec_task_ok ->(c : DB::Connection) {
+      run = ->(c : DB::Connection) {
         ds.each { |d| wrote = true if upsert_probe_issue_in(c, d, ts) }
         nil
       }
+      ok = exec_task_ok(run, background: true)
       bump_probe_generation if wrote && ok # after commit (exec_task_ok blocks until the writer replies)
       ok
     end

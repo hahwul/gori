@@ -73,6 +73,11 @@ module Gori::Tui
         line = Links.resolve(@host.session.store, links.first).line
         @notes.set_link_preview(links.size > 1 ? "#{line} (+#{links.size - 1})" : line, id)
       end
+    rescue ex : DB::Error | SQLite3::Exception
+      # Drawing asks for this row, and a frame that raises shows none of the tab: the note
+      # being typed goes with it, over a line that only names a link.
+      ::Log.warn(exception: ex) { "tui: could not read the links of note #{id}" }
+      @notes.set_link_preview("", id) if id
     end
 
     # Whether the link preview gets its own row. It is carved off the BOTTOM of the editor, so
@@ -365,6 +370,11 @@ module Gori::Tui
       end
     end
 
+    # A subject here is a whole note, so each answer is kept until its note is edited.
+    protected def subtab_filter_hits : Array(Bool)
+      @notes.filter_hits(@subtab_filter)
+    end
+
     # The ⌕ picker searches the WHOLE note body (capped), not just the 200-column detail
     # the drawn projection stops at: a note exists to be found by any word it holds, and
     # the words worth remembering are as often in paragraph three as the first line.
@@ -576,9 +586,9 @@ module Gori::Tui
     # the prompt is open. The old confirmation only covers the old text.
     private def confirm_notes(refs : Array(SubtabRef), title : String, message : String,
                               label : String, &action : -> Nil) : Nil
-      versions = refs.map { |ref| ref.as(NotesView::Note).area.edits }
+      versions = refs.map { |ref| ref.as(NotesView::Note).edits }
       @host.confirm(title, message, confirm_label: label, danger: true) do
-        if refs.each_with_index.any? { |ref, i| ref.as(NotesView::Note).area.edits != versions[i] }
+        if refs.each_with_index.any? { |ref, i| ref.as(NotesView::Note).edits != versions[i] }
           @host.status("Notes changed while confirming. Review them and try again.")
         else
           action.call

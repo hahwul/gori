@@ -130,6 +130,24 @@ module Gori
       end
     end
 
+    # What names a linked Repeater, Fuzzer or Miner session: its name, its target and, for one
+    # with no name, the first `text_max` bytes of its request or template (nil: all of it).
+    # nil when the row is gone.
+    def link_session(kind : LinkRefKind, id : Int64, text_max : Int32? = nil) : {String?, String, Bytes}?
+      table, column = case kind
+                      in .repeater? then {"repeaters", "request"}
+                      in .fuzz?     then {"fuzz_sessions", "template"}
+                      in .miner?    then {"miner_sessions", "request"}
+                      in .flow?     then return nil
+                      end
+      text = "CAST(#{column} AS BLOB)"
+      text = "substr(#{text}, 1, #{text_max})" if text_max
+      @db.query("SELECT name, target, CASE WHEN name IS NULL THEN #{text} END FROM #{table} WHERE id = ?", id) do |rs|
+        return {rs.read(String?), rs.read(String), rs.read(Bytes?) || Bytes.empty} if rs.move_next
+      end
+      nil
+    end
+
     # `exec_task_ok`: the store answers whether the write COMMITTED, and dropping that made
     # every caller report the change for a rolled-back batch. Same conversion as `delete_flows`
     # (`reads.cr`), whose comment states the reasoning once.

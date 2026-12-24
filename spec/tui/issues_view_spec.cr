@@ -17,6 +17,54 @@ private def marks_view(store, &)
 end
 
 describe Gori::Tui::IssuesView do
+  it "re-reads on a tick only when something was edited, and always on entry" do
+    with_store do |store|
+      store.insert_issue("first", Gori::Store::Severity::High, "a.test", nil)
+      view = IssuesView.new
+      view.refresh_from_peers(store, force: true)
+      rows = view.@all
+
+      store.insert_event("agent", "agent_action", "info", "x")
+      view.refresh_from_peers(store)
+      view.@all.should be(rows)
+      view.refresh_from_peers(store, force: true)
+      view.@all.should_not be(rows)
+
+      id = store.insert_issue("second", Gori::Store::Severity::Low, "a.test", nil)
+      view.refresh_from_peers(store)
+      view.@all.map(&.title).should eq(["first", "second"])
+      view.open_by_id(store, id)
+      store.update_issue(id, title: "renamed")
+      view.refresh_from_peers(store)
+      view.@detail.not_nil!.title.should eq("renamed")
+    end
+  end
+
+  it "lands a peer edit or delete the editor held back, once it no longer does" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil, notes: "mine")
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      view.enter_notes_insert!
+      store.update_issue(id, notes: "peer")
+      view.refresh_from_peers(store).should be_true
+      view.refresh_from_peers(store).should be_false # said once
+      view.notes_copy_all.should eq("mine")
+      view.exit_notes_insert!
+      view.refresh_from_peers(store) # nothing was committed since
+      view.notes_copy_all.should eq("peer")
+
+      view.enter_notes_insert!
+      view.notes_insert('x')
+      store.delete_issue(id)
+      view.refresh_from_peers(store)
+      view.detail_open?.should be_true
+      view.cancel_notes_edit
+      view.refresh_from_peers(store)
+      view.detail_open?.should be_false
+    end
+  end
+
   # Export writes what the list is pointing at: the marks, else the filtered rows, else all.
   it "names the export's issues: the marks, else the filter's rows, else every issue" do
     with_store do |store|
@@ -988,6 +1036,7 @@ describe Gori::Tui::IssuesView do
         id = store.insert_issue("doc", Gori::Store::Severity::Low, nil, nil, notes: notes)
         view = IssuesView.new
         view.reload(store)
+        view.refresh_preview(store)
         b = MemoryBackend.new(80, 44)
         rect = Rect.new(0, 0, 80, 44)
         view.render(Screen.new(b), rect)
@@ -997,6 +1046,7 @@ describe Gori::Tui::IssuesView do
         b.contains?("+1000 more lines").should be_true
         store.update_issue(id, notes: "changed")
         view.reload(store)
+        view.refresh_preview(store)
         view.render(Screen.new(b), rect)
         b.contains?("changed").should be_true
       end
@@ -1075,6 +1125,36 @@ describe Gori::Tui::IssuesView do
     end
   end
 
+  it "previews the row under the cursor, and survives notes it cannot read" do
+    previous = Gori::Settings.issues_preview
+    begin
+      Gori::Settings.issues_preview = true
+      with_store do |store|
+        store.insert_issue("first", Gori::Store::Severity::High, nil, nil, notes: "alpha body")
+        store.insert_issue("second", Gori::Store::Severity::Low, nil, nil, notes: "")
+        view = IssuesView.new
+        view.reload(store)
+        shown = -> do
+          MemoryBackend.new(80, 44).tap { |b| view.render(Screen.new(b), Rect.new(0, 0, 80, 44)) }
+        end
+        shown.call.contains?("notes  (empty)").should be_false # not read is not empty
+        view.refresh_preview(store)
+        shown.call.contains?("alpha body").should be_true
+        view.move(1)
+        view.refresh_preview(store)
+        shown.call.contains?("alpha body").should be_false
+        shown.call.contains?("notes  (empty)").should be_true
+        view.move(-1)
+        store.@db.exec("ALTER TABLE issues RENAME TO issues_gone")
+        view.refresh_preview(store)
+        shown.call.contains?("first").should be_true
+        shown.call.contains?("notes  (empty)").should be_false
+      end
+    ensure
+      Gori::Settings.issues_preview = previous
+    end
+  end
+
   it "counts internal empty lines at the preview cutoff without counting trailing whitespace" do
     previous = Gori::Settings.issues_preview
     begin
@@ -1085,12 +1165,14 @@ describe Gori::Tui::IssuesView do
         view = IssuesView.new
         rect = Rect.new(0, 0, 80, 44)
         view.reload(store)
+        view.refresh_preview(store)
         b = MemoryBackend.new(80, 44)
         view.render(Screen.new(b), rect)
         b.contains?("last").should be_true
         b.contains?("more lines").should be_false
         store.update_issue(id, notes: notes + "\r\nnext")
         view.reload(store)
+        view.refresh_preview(store)
         view.render(Screen.new(b), rect)
         b.contains?("next").should be_false
         b.contains?("+1 more line").should be_true

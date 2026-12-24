@@ -33,6 +33,20 @@ describe "Store#insert_issue" do
     end
   end
 
+  it "lists rows as `issues` does, apart from the notes" do
+    with_store do |store|
+      [Gori::Store::Severity::Low, Gori::Store::Severity::Critical, Gori::Store::Severity::Low].each_with_index do |sev, i|
+        store.insert_issue("issue #{i}", sev, i == 1 ? nil : "h#{i}.test", nil, i == 0 ? "7.5" : nil, notes: "body #{i}")
+      end
+      store.update_issue(store.issues.first.id, status: Gori::Store::Status::Confirmed)
+      shape = ->(f : Gori::Store::IssueBase) do
+        {f.id, f.created_at, f.updated_at, f.title, f.severity, f.host, f.flow_id, f.status, f.cvss, f.cvss_score}
+      end
+      store.issue_rows.map { |f| shape.call(f) }.should eq(store.issues.map { |f| shape.call(f) })
+      store.issue_rows.size.should eq(3)
+    end
+  end
+
   it "links the primary flow in the same write" do
     with_store do |store|
       fid = flow(store)

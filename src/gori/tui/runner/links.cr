@@ -419,7 +419,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # then the open notes. `detail` is scan context AND filter fodder — an issue's host and
   # status, a note's first line — so `issue pending h.test` narrows without leaving the card.
   private def link_picker_rows : Array(LinkPicker::Row)
-    rows = @session.store.issues.map do |f|
+    rows = @session.store.issue_rows.map do |f|
       # Joined from the parts that are actually there: an issue filed from a Repeater/Fuzz
       # session carries no host, and "#{nil} · open" renders as a dangling "· open".
       detail = [f.host, f.status.label].compact.reject(&.empty?).join(" · ")

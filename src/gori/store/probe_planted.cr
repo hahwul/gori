@@ -45,7 +45,7 @@ module Gori
                "OR id <= (SELECT MAX(id) FROM probe_planted_tokens) - ?",
           ts - PROBE_PLANTED_MAX_AGE.total_microseconds.to_i64, cap)
         nil
-      }
+      }, background: true
     end
 
     # The live ledger rows among `tokens`, oldest plant first, in ONE keyed read: a response

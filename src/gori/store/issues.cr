@@ -272,6 +272,22 @@ module Gori
       list
     end
 
+    # `issues`, in the same order, without reading any notes out of the database.
+    def issue_rows : Array(IssueRow)
+      list = [] of IssueRow
+      @db.query(<<-SQL) do |rs|
+        SELECT id, created_at, updated_at, title, severity, host, flow_id, status, cvss
+        FROM issues ORDER BY severity DESC, created_at DESC
+        SQL
+        rs.each do
+          list << IssueRow.new(rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
+            Severity.stored(rs.read(Int32)), rs.read(String?), rs.read(Int64?),
+            Status.stored(rs.read(Int32)), rs.read(String?))
+        end
+      end
+      list
+    end
+
     def get_issue(id : Int64) : Issue?
       @db.query("SELECT id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss FROM issues WHERE id = ?", id) do |rs|
         return read_issue(rs) if rs.move_next
