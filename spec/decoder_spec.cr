@@ -63,6 +63,53 @@ private def with_library(entries : Array({String, String}), &)
 end
 
 describe Gori::Decoder do
+  describe ".run reuse" do
+    it "keeps the finished steps both chains open with and runs the rest" do
+      input = "gori".to_slice
+      first = Gori::Decoder.run(REG, input, "upper > base64-encode > nope")
+      again = Gori::Decoder.run(REG, input, "upper > base64-encode > reverse > hex-encode", reuse: first)
+      fresh = Gori::Decoder.run(REG, input, "upper > base64-encode > reverse > hex-encode")
+      again.steps.map(&.token).should eq fresh.steps.map(&.token)
+      again.output.should eq fresh.output
+      # The same bytes, not equal ones: the first two were not run again.
+      2.times { |i| again.steps[i].output.not_nil!.to_unsafe.should eq first.steps[i].output.not_nil!.to_unsafe }
+    end
+
+    it "runs again from the first step that differs, however the chain goes on" do
+      input = "gori".to_slice
+      first = Gori::Decoder.run(REG, input, "upper > reverse > hex-encode")
+      {"", "upper", "reverse > upper", "upper > hex-encode > reverse", "nope > reverse"}.each do |spec|
+        again = Gori::Decoder.run(REG, input, spec, reuse: first)
+        fresh = Gori::Decoder.run(REG, input, spec)
+        again.output.should eq fresh.output
+        again.steps.map { |s| {s.token, s.state, s.error} }.should eq fresh.steps.map { |s| {s.token, s.state, s.error} }
+      end
+    end
+
+    it "does not keep a saved chain's step once the name means something else" do
+      input = "gori".to_slice
+      first = with_library([{"mine", "upper"}]) { |reg| Gori::Decoder.run(reg, input, "mine") }
+      with_library([{"mine", "reverse"}]) do |reg|
+        String.new(Gori::Decoder.run(reg, input, "mine", reuse: first).output.not_nil!).should eq "irog"
+      end
+    end
+  end
+
+  describe "converter fast paths" do
+    it "reads numbers the same alone, mixed with other separators, or refused" do
+      conv("decimal-decode", "72 105").should eq "Hi"
+      conv("decimal-decode", " 72,\t105\n").should eq "Hi"
+      conv("binary-decode", "01001000 01101001").should eq "Hi"
+      conv("octal-decode", "110 151").should eq "Hi"
+      expect_raises(Gori::Decoder::DecoderError) { conv("decimal-decode", "72 256") }
+      expect_raises(Gori::Decoder::DecoderError) { conv("binary-decode", "01002000") }
+    end
+
+    it "decodes HTML references beside text that only looks like one" do
+      conv("html-unescape", "&lt;b&gt; &amp;amp; &#x41;&#66; &nope; & &#; &").should eq "<b> &amp; AB &nope; & &#; &"
+    end
+  end
+
   describe "registry" do
     it "resolves canonical names, aliases, and is case/separator insensitive" do
       REG["base64-encode"].should_not be_nil

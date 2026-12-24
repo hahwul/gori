@@ -29,10 +29,23 @@ module Gori::Tui
     property chain_cx : Int32
     getter chain_undo = LineUndo.new
     property pane : Symbol # internal focus ring: :input <-> :chain
-    property result : Decoder::ChainResult
+    getter result : Decoder::ChainResult
+    @result_edits : Int32 # `input.edits` when `result` was derived
 
     def initialize(@view, @input, @chain, @chain_cx, @pane, @result,
                    @input_mode = InputMode::Read, @input_read = TextReadState.new)
+      @result_edits = @input.edits
+    end
+
+    def result=(@result : Decoder::ChainResult) : Decoder::ChainResult
+      @result_edits = @input.edits
+      @result
+    end
+
+    # `result`, while it still answers for the text in INPUT: what an edit to the CHAIN alone
+    # can keep its unchanged steps from.
+    def current_result : Decoder::ChainResult?
+      @result if @result_edits == @input.edits
     end
   end
 
@@ -1007,7 +1020,7 @@ module Gori::Tui
           @popup.close
         end
       when key.enter?
-        recompute # the pipeline is already live; just re-derive
+        recompute(fresh: true) # already live, so ↵ is asking for every step again
       else
         edit_chain_caret(ev, s) # ←/→/Home/End/Delete/Backspace + literal insert
       end
@@ -1142,8 +1155,12 @@ module Gori::Tui
       recompute
     end
 
-    private def recompute(s : DecoderSession = cur) : Nil
-      s.result = Decoder.run(registry, s.input.text.to_slice, s.chain)
+    # Typing in the CHAIN keeps the steps before the edit; `fresh` runs them all, which is how
+    # an `exec:` command is run again over the same input.
+    private def recompute(s : DecoderSession = cur, *, fresh : Bool = false) : Nil
+      kept = fresh ? nil : s.current_result
+      input = kept ? kept.input : s.input.text.to_slice
+      s.result = Decoder.run(registry, input, s.chain, reuse: kept)
       s.view.reset_output_scroll
     end
 

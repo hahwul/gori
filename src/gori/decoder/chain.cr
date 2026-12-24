@@ -93,14 +93,19 @@ module Gori::Decoder
   # withheld instead and the pane says so. The default is TRUE: every other caller — the
   # Decoder tab's keystroke recompute, `gori run decoder`, a Repeater/Fuzzer send — is an
   # operator asking for the chain to actually run.
+  #
+  # `reuse` is an earlier result over the SAME `input`, for a caller re-running a chain as it is
+  # typed: the steps both chains open with are taken from it, so only what the edit changed
+  # runs. That goes for an `exec:` step too. Its command is not forked again for every letter of
+  # the step typed after it; a caller that wants it run afresh passes no `reuse`.
   def self.run(registry : Registry, input : Bytes, spec : String, max_out : Int32 = MAX_OUT,
-               run_hooks : Bool = true) : ChainResult
+               run_hooks : Bool = true, reuse : ChainResult? = nil) : ChainResult
     tokens = parse_spec(spec)
-    steps = Array(StepResult).new(tokens.size)
-    current = input
+    steps = reuse ? kept_steps(registry, tokens, reuse) : Array(StepResult).new(tokens.size)
+    current = steps.last?.try(&.output) || input
     stopped = false
 
-    tokens.each do |tok|
+    tokens.each(within: steps.size..) do |tok|
       if stopped
         steps << StepResult.new(tok, registry[tok]?, StepState::Skipped)
         next
@@ -156,6 +161,19 @@ module Gori::Decoder
     end
 
     ChainResult.new(input, steps)
+  end
+
+  # The leading steps of `reuse` that `tokens` would run again unchanged: the same token, still
+  # resolving to the same converter (a library edit can give a saved name another meaning), and
+  # finished. A step that failed or was withheld is run again.
+  private def self.kept_steps(registry : Registry, tokens : Array(String), reuse : ChainResult) : Array(StepResult)
+    steps = Array(StepResult).new(tokens.size)
+    reuse.steps.each_with_index do |step, i|
+      break unless step.ok? && step.token == tokens[i]?
+      break unless step.converter == (Decoder.exec_step?(step.token) ? nil : registry[step.token]?)
+      steps << step
+    end
+    steps
   end
 
   # The row a withheld hook leaves: `Skipped`, and STOPPING the chain rather than carrying the

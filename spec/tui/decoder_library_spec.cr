@@ -172,6 +172,44 @@ describe Gori::Tui::DecoderController do
     end
   end
 
+  # The CHAIN runs as it is typed, and an `exec:` step's command used to be forked again for
+  # every letter typed after it.
+  describe "an exec: step while the CHAIN is typed" do
+    it "runs once for the keystrokes after it, and again on ↵ or a new INPUT" do
+      posix_only!("a #!/bin/sh hook script")
+      with_decoder_host do |host|
+        dir = File.tempname("gori-decoder-tally")
+        Dir.mkdir_p(dir)
+        tally = File.join(dir, "tally")
+        hook = File.join(dir, "h.sh")
+        File.write(hook, "#!/bin/sh\necho ran >> '#{tally}'\ncat\n")
+        File.chmod(hook, 0o755)
+        runs = -> { File.exists?(tally) ? File.read_lines(tally).size : 0 }
+
+        dc = DecoderController.new(host)
+        dc.input_area.set_text("hi")
+        dc.load_chain("hook", "exec:#{hook} >")
+        runs.call.should eq 1
+        dc.handle_body_key(key(Termisu::Input::Key::Down)) # INPUT -> CHAIN
+        " upper".each_char { |c| dc.handle_body_key(key(Termisu::Input::Key.from_char(c), char: c)) }
+        dc.chain_spec.should end_with "> upper"
+        dc.output_search_lines("HI").should eq [0]
+        runs.call.should eq 1
+
+        dc.handle_body_key(key(Termisu::Input::Key::Escape)) # shut the completion popup first
+        dc.handle_body_key(key(Termisu::Input::Key::Enter))
+        runs.call.should eq 2
+
+        dc.input_area.set_text("yo")
+        dc.load_chain("hook", "exec:#{hook}")
+        dc.output_search_lines("yo").should eq [0]
+        runs.call.should eq 3
+      ensure
+        dir.try { |d| FileUtils.rm_rf(d) }
+      end
+    end
+  end
+
   describe "INPUT ⇧↑ / ⇧↓" do
     it "select in INS instead of moving, and never leave the pane" do
       with_decoder_host do |host|

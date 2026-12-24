@@ -106,4 +106,26 @@ describe "Decoder exec: step" do
     Gori::Decoder.chain_runs_commands?(reg, "exec:./tool").should be_true
     Gori::Decoder.chain_runs_commands?(reg, "base64-decode > myrun").should be_true
   end
+
+  it "does not run a kept command again for an edit after it" do
+    dir = File.tempname("gori-chain-tally")
+    Dir.mkdir_p(dir)
+    begin
+      tally = File.join(dir, "tally")
+      with_hook("echo ran >> '#{tally}'\ncat") do |hook|
+        reg = Gori::Decoder.shared_registry
+        input = "hi".to_slice
+        result = Gori::Decoder.run(reg, input, "exec:#{hook}")
+        {" > u", " > upp", " > upper"}.each do |typed|
+          result = Gori::Decoder.run(reg, input, "exec:#{hook}#{typed}", reuse: result)
+        end
+        String.new(result.output.not_nil!).should eq "HI"
+        File.read_lines(tally).size.should eq 1
+        Gori::Decoder.run(reg, input, "exec:#{hook} > upper")
+        File.read_lines(tally).size.should eq 2
+      end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
 end
