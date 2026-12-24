@@ -620,7 +620,7 @@ module Gori::Tui
       last_spin = Time.instant            # advances the background-job spinner frame
       last_clock = clock_minute           # status-row wall clock; re-render only when the minute rolls over
       last_hold_tick = Time.instant       # advances the Intercept queue's waiting-age column
-      fed = false                         # a job's events arrived last tick: poll BUSY_POLL_MS
+      fed = false                         # a job's events arrived last tick, or a send's answer is due: poll BUSY_POLL_MS
       last_ui_ident = nil.as(UiIdentity?) # last-written ui-state identity (see UI_STATE_THROTTLE)
       last_ui_write = Time.instant
       last_pub_rev = -1                                                     # #123: last interceptor revision mirrored to the store (-1 = publish on first tick)
@@ -724,6 +724,7 @@ module Gori::Tui
             fed = true if cookie_controller.drain_events
             fed = true if jwt_controller.drain_events
             dirty ||= fed
+            fed ||= repeater_controller.answer_due? # nothing to draw yet, but do not sit out the idle wait
             dirty = true if drain_retest_run
             # A finished gRPC reflection fetch (#827): applied on THIS fiber because
             # `Schemas.adopt` writes to the store, which the send fiber must never wait on.
@@ -1062,6 +1063,8 @@ module Gori::Tui
     # idle wait capped a TUI Fuzzer at ~2.3k results/s against a target the CLI swept at ~48k
     # (~12k at 5 ms; 2 ms bought ~10% more for more wakeups). Only after a tick that drained a
     # job event: a live but quiet job (an OAST listener, a slow origin) keeps the idle wait.
+    # A Repeater send counts as one for its first seconds (`RepeaterView#answer_due?`): against a
+    # near origin the idle wait was most of the time between `^R` and the response on screen.
     IDLE_POLL_MS = 50
     BUSY_POLL_MS =  5
 

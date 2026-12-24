@@ -453,7 +453,9 @@ module Gori::Tui
     # express before.
     def wire_text : String
       return @lines[0] if @lines.size == 1
-      String.build do |io|
+      size = 0
+      @lines.each_with_index { |l, i| size += l.bytesize + eol_at(i).bytesize }
+      String.build(size) do |io|
         @lines.each_with_index do |l, i|
           io << l
           io << eol_at(i)

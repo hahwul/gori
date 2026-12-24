@@ -116,6 +116,14 @@ describe Gori::Env do
     Gori::Settings.env_prefix = "$"
   end
 
+  it "expand copies the text between sigils whole, and stops at a verbatim span" do
+    vars = {"A" => "1"}
+    text = "x$A \xff$ y $NOPE z$A."
+    Gori::Env.expand(text, vars, "$").should eq("x1 \xff$ y $NOPE z1.")
+    # "ab[$A]cd$A": the bracketed bytes are a payload, the last token is not.
+    Gori::Env.expand("ab$Acd,$A", vars, "$", [{2, 4}]).should eq("ab$Acd,1")
+  end
+
   it "expand does not let a $NAME read INTO a verbatim span (a fuzz payload stays untouched)" do
     vars = {"ADMIN" => "SECRET"}
     # "x=$ADMIN": the `$` at index 2 is OUTSIDE the payload span; the name reaches into it.

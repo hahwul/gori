@@ -17,6 +17,16 @@ private def changes(cmp : MD::Comparison) : Array({Symbol, String})
 end
 
 describe Gori::Repeater::MessageDiff do
+  it "decodes a kept baseline when a diff first asks, once" do
+    gzip = IO::Memory.new
+    Compress::Gzip::Writer.open(gzip, &.print("hello"))
+    head = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_slice
+    kept = MD::Baseline.new(head, gzip.to_slice)
+    kept.side.body.should eq("hello".to_slice)
+    kept.side.body.should eq("hello".to_slice) # the raw body is gone by now
+    MD::Baseline.new(nil, nil).side.body.should be_nil
+  end
+
   it "gives a small diff for one changed field in a one-line object" do
     cmp = compare(%({"id":7,"user":{"name":"a","role":"user"},"ok":true}),
       %({"id":7,"user":{"name":"a","role":"admin"},"ok":true}))

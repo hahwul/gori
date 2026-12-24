@@ -53,11 +53,7 @@ class Gori::Tui::RepeaterView
     # reflect THAT value so the visible header matches request_bytes.
     text = @editor.wire_text
     source = marker_regions.empty? ? expanded_text_to_bytes(text) : render_marked(expanded_text_to_bytes(text, marked: true))
-    synced = sync_content_length(source)
-    return if synced == source
-
-    synced_head = String.new(synced).split("\r\n\r\n", limit: 2).first
-    synced_head.split("\r\n").find { |l| l.lstrip.downcase.starts_with?("content-length:") }
+    Repeater::FlowRequest.synced_length_line(source)
   end
 
   # Whether any `§value¦chain§` in this buffer would run an EXTERNAL COMMAND (#818) — the one

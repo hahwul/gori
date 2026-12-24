@@ -1,4 +1,5 @@
 require "uri"
+require "../ascii_bytes"
 require "../env"
 require "../store"
 require "../url"
@@ -169,13 +170,29 @@ module Gori
       # so `repeater create` + `send` under the default auto-CL rewrote exactly the requests
       # it exists to replay.
       def self.resync_content_length(bytes : Bytes, add_if_missing : Bool = true) : Bytes
-        text = String.new(bytes)
-        sep = text.index("\r\n\r\n")
-        return bytes unless sep
-        head = text[0, sep]
-        body = text[(sep + 4)..]
-        lines = head.split("\r\n")
-        return bytes if lines.any? { |l| Proxy::Codec::Http1.header_line_named?(l, "transfer-encoding") }
+        lines, _, sep = synced_head(bytes, add_if_missing) || return bytes
+        io = IO::Memory.new(bytes.size + 32)
+        lines.join(io, "\r\n")
+        io.write(bytes[sep..])
+        io.to_slice
+      end
+
+      # The `Content-Length` line `resync_content_length` would write, or nil when it leaves the
+      # message as it is. For an editor that mirrors the header on every keystroke: it reads the
+      # head and counts the body, and copies neither.
+      def self.synced_length_line(bytes : Bytes) : String?
+        lines, at, _ = synced_head(bytes, true) || return nil
+        lines[at]
+      end
+
+      # The head's lines with their `Content-Length` corrected, the index of that line, and the
+      # offset the blank line starts at. nil when the message is to be left alone, which includes
+      # a length that is already right.
+      private def self.synced_head(bytes : Bytes, add_if_missing : Bool) : {Array(String), Int32, Int32}?
+        sep = AsciiBytes.index(bytes, HEAD_END) || return nil
+        body_size = bytes.size - sep - HEAD_END.size
+        lines = String.new(bytes[0, sep]).split("\r\n")
+        return nil if lines.any? { |l| Proxy::Codec::Http1.header_line_named?(l, "transfer-encoding") }
         cl_at = [] of Int32
         lines.each_with_index { |l, i| cl_at << i if Proxy::Codec::Http1.header_line_named?(l, "content-length") }
         if idx = cl_at.first?
@@ -183,7 +200,7 @@ module Gori
           # is for the CL+TE pair guarded above. Rewriting only the first (the sole one this
           # rewrite can reach) turns `5`/`7` into `2`/`7` — the operator's probe replaced by a
           # different one, silently. Refuse the whole message instead.
-          return bytes if cl_at.size > 1
+          return nil if cl_at.size > 1
           # …and one of them only when it is REWRITABLE: a `Content-Length: 0abc`, a `+5`, an
           # empty one, a mid-edit line with the next header glued to its tail, or a line whose
           # field name is indented (an obs-fold continuation, itself a smuggling primitive —
@@ -198,9 +215,11 @@ module Gori
           # on showing `Content-Length: 0abc` while the socket got `Content-Length: 2`. Measured
           # through `gori run repeater create` + `repeater send` against a raw-socket origin.
           # One predicate now, read by both.
-          return bytes unless Proxy::Codec::Http1.rewritable_length_header?(lines[idx])
-          lines[idx] = "Content-Length: #{body.bytesize}"
-        elsif add_if_missing && body.bytesize > 0
+          return nil unless Proxy::Codec::Http1.rewritable_length_header?(lines[idx])
+          line = "Content-Length: #{body_size}"
+          return nil if lines[idx] == line
+          lines[idx] = line
+        elsif add_if_missing && body_size > 0
           # ADD only into a head this function actually parsed. `split("\r\n")` collapses a
           # bare-LF-terminated line into the one before it, and both consequences are the exact
           # corruption this function exists to avoid:
@@ -212,17 +231,20 @@ module Gori
           # A leftover `\n` in any line means exactly that, so leave the bytes as written (P7).
           # Rewriting an EXISTING Content-Length keeps its pre-existing behaviour: this guard is
           # only about ADDING framing to bytes we could not parse.
-          return bytes if lines.any?(&.includes?('\n'))
+          return nil if lines.any?(&.includes?('\n'))
           # …and only into a head that HAS a start line. Leading blank lines (RFC 9112 §2.2:
           # a recipient ignores them) put the separator at offset 0, so the real request reads
           # as "body" and a Content-Length over it would turn it into one.
-          return bytes if lines.all?(&.empty?)
-          lines << "Content-Length: #{body.bytesize}"
+          return nil if lines.all?(&.empty?)
+          idx = lines.size
+          lines << "Content-Length: #{body_size}"
         else
-          return bytes
+          return nil
         end
-        "#{lines.join("\r\n")}\r\n\r\n#{body}".to_slice
+        {lines, idx, sep}
       end
+
+      private HEAD_END = "\r\n\r\n".to_slice
 
       # The CAPTURED-FLOW replay policy, as opposed to the repeater's auto-CL toggle above.
       #
@@ -252,10 +274,7 @@ module Gori
       # Body length of a wire-form request, or nil when there is no CRLFCRLF terminator.
       # Splits exactly the way `resync_content_length` does so the two cannot disagree.
       private def self.body_bytesize(bytes : Bytes) : Int32?
-        text = String.new(bytes)
-        sep = text.index("\r\n\r\n")
-        return nil unless sep
-        text[(sep + 4)..].bytesize
+        AsciiBytes.index(bytes, HEAD_END).try { |sep| bytes.size - sep - HEAD_END.size }
       end
 
       # Is the STORED request body shorter than the framing its own head declares?

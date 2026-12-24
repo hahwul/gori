@@ -92,7 +92,7 @@ class Gori::Tui::RepeaterView
     return unless @focus == :request
     # Marker-in-marker guard: a §/¦ typed inside (or flush against) a closed marker is
     # auto-escaped to a §§/¦¦ literal so the structure survives (Template.insert_breaks_marker?).
-    if req_marker_editable? &&
+    if Fuzz::Template.delimiter?(ch) && req_marker_editable? &&
        Fuzz::Template.insert_breaks_marker?(@editor.text, @editor.cursor_offset, ch, marker_spans)
       @editor.insert_pair(ch)
     else

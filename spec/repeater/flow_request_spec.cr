@@ -123,6 +123,15 @@ describe Gori::Repeater::FlowRequest do
     end
 
     # Leading blank lines put the separator at offset 0: the real request is not a body.
+    it "names the line it would write without rebuilding the message" do
+      wire = "POST / HTTP/1.1\r\nContent-Length: 1\r\nA: b\r\n\r\nh\xff\r\n\r\n".to_slice
+      line = Gori::Repeater::FlowRequest.synced_length_line(wire)
+      line.should eq("Content-Length: 6")
+      synced = Gori::Repeater::FlowRequest.resync_content_length(wire)
+      synced.should eq("POST / HTTP/1.1\r\nContent-Length: 6\r\nA: b\r\n\r\nh\xff\r\n\r\n".to_slice)
+      Gori::Repeater::FlowRequest.synced_length_line(synced).should be_nil # already right
+    end
+
     it "adds nothing when no start line precedes the separator" do
       wire = "\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
       Gori::Repeater::FlowRequest.resync_content_length(wire).should eq(wire)

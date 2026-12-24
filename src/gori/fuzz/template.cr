@@ -65,8 +65,9 @@ module Gori::Fuzz
       i = 0
       while i < n
         if !marker_at?(bytes, i)
-          lit.write_byte(bytes[i])
-          i += 1
+          stop = next_lead(bytes, i + 1)
+          lit.write(bytes[i, stop - i])
+          i = stop
         elsif marker_at?(bytes, i + 2) # escaped literal §
           lit.write(MARKER_BYTES)
           i += 4
@@ -99,6 +100,12 @@ module Gori::Fuzz
       i >= 0 && i + 1 < bytes.size && bytes[i] == 0xC2_u8 && bytes[i + 1] == 0xA7_u8
     end
 
+    # Where the next `§` or `¦` can start at or after `from`: both open with 0xC2. The scans here
+    # run over a whole request, so they hop between those bytes (memchr) instead of stepping.
+    private def self.next_lead(bytes : Bytes, from : Int32) : Int32
+      from < bytes.size ? bytes.index(0xC2_u8, from) || bytes.size : bytes.size
+    end
+
     private def self.chain_sep_at?(bytes : Bytes, i : Int32) : Bool
       i >= 0 && i + 1 < bytes.size && bytes[i] == 0xC2_u8 && bytes[i + 1] == 0xA6_u8
     end
@@ -129,8 +136,9 @@ module Gori::Fuzz
           j += 2
           next
         end
-        (in_chain ? chn : val).write_byte(bytes[j])
-        j += 1
+        stop = next_lead(bytes, j + 1)
+        (in_chain ? chn : val).write(bytes[j, stop - j])
+        j = stop
       end
       InteriorScan.new(String.new(val.to_slice), String.new(chn.to_slice), in_chain, false, n)
     end
@@ -155,7 +163,7 @@ module Gori::Fuzz
       i = 0
       while i < n
         if !marker_at?(bytes, i)
-          i += 1
+          i = next_lead(bytes, i + 1)
         elsif marker_at?(bytes, i + 2) # escaped literal § — not an opener
           i += 4
         else
@@ -260,41 +268,7 @@ module Gori::Fuzz
     # scan is branch-for-branch identical to `parse` above, minus the literal building,
     # so `render`'s byte-exact path stays untouched.)
     def self.marked_spans(text : String) : Array({Int32, Int32})
-      spans = [] of {Int32, Int32}
-      chars = text.chars
-      n = chars.size
-      i = 0
-      while i < n
-        if chars[i] == MARKER
-          if chars[i + 1]? == MARKER # escaped literal § — not an opener
-            i += 2
-            next
-          end
-          open = i
-          j = i + 1
-          closed = false
-          while j < n
-            if chars[j] == MARKER
-              if chars[j + 1]? == MARKER # §§ inside a marker → literal §
-                j += 2
-                next
-              end
-              closed = true
-              break
-            end
-            j += 1
-          end
-          if closed
-            spans << {open, j + 1} # [§ … §] inclusive of both delimiters
-            i = j + 1
-          else
-            break # unbalanced trailing § opens no position (matches parse's tail-fold)
-          end
-        else
-          i += 1
-        end
-      end
-      spans
+      marker_regions(text).map { |(open, _, close)| {open, close + 1} }
     end
 
     def default_payloads : Array(String)
@@ -593,7 +567,7 @@ module Gori::Fuzz
       i = 0
       while i < n
         if !marker_at?(bytes, i)
-          i += 1
+          i = next_lead(bytes, i + 1)
         elsif marker_at?(bytes, i + 2)
           i += 4
         else
@@ -611,9 +585,9 @@ module Gori::Fuzz
     # self-synchronizing and 0xC2 is a lead byte, never a continuation.
     def self.marker_bytes_in?(raw : Bytes) : Bool
       i = 0
-      while i < raw.size - 1
-        return true if raw[i] == MARKER_BYTES[0] && raw[i + 1] == MARKER_BYTES[1]
-        i += 1
+      while at = raw.index(MARKER_BYTES[0], i) # memchr
+        i = at + 1
+        return true if raw[i]? == MARKER_BYTES[1]
       end
       false
     end
@@ -768,8 +742,9 @@ module Gori::Fuzz
 
     # The Decoder-chain string of the `§…§` marker enclosing char index `cursor`, or
     # nil when the cursor isn't inside a closed marker. Seeds the chain-edit overlay.
-    def self.chain_at(text : String, cursor : Int32) : String?
-      idx = marked_spans(text).index { |(a, b)| a <= cursor && cursor <= b }
+    def self.chain_at(text : String, cursor : Int32,
+                      spans : Array({Int32, Int32}) = marked_spans(text)) : String?
+      idx = spans.index { |(a, b)| a <= cursor && cursor <= b }
       return nil unless idx
       parse(text).positions[idx]?.try(&.chain)
     end
@@ -822,7 +797,7 @@ module Gori::Fuzz
                                   spans : Array({Int32, Int32}) = marked_spans(text)) : {Int32, Int32}?
       return nil if idx < 0
       c = text[idx]?
-      return nil unless c == MARKER || c == CHAIN_SEP
+      return nil unless c && delimiter?(c)
       spans.find { |(a, b)| a <= idx && idx < b } # b == close + 1, so this covers [a, close]
     end
 
@@ -835,8 +810,14 @@ module Gori::Fuzz
     # defaults to a fresh scan; pass the cached one to skip it.
     def self.insert_breaks_marker?(text : String, cursor : Int32, ch : Char,
                                    spans : Array({Int32, Int32}) = marked_spans(text)) : Bool
-      return false unless ch == MARKER || ch == CHAIN_SEP
+      return false unless delimiter?(ch)
       spans.any? { |(a, b)| a <= cursor && cursor <= b }
+    end
+
+    # Whether `ch` can be a delimiter at all, so an editor asks the two questions above of a
+    # typed `§`/`¦` only and joins no buffer for any other key.
+    def self.delimiter?(ch : Char) : Bool
+      ch == MARKER || ch == CHAIN_SEP
     end
 
     # Remove the closed marker at `span` (`{a, b}`: a = opening §, b-1 = closing §),
@@ -857,16 +838,41 @@ module Gori::Fuzz
     # `§`, and `sep` is the value|chain boundary `¦` (== `close` when there's no chain).
     # Lets the views tint the value and the (dimmer) chain separately; 1:1 with
     # `positions` / `marked_spans`.
-    # `spans` defaults to a fresh `marked_spans(text)`; pass a cached one (views memoize it on
-    # the editor revision) so a cache-miss here does ONE `text.chars` instead of two.
-    def self.marker_regions(text : String, spans : Array({Int32, Int32}) = marked_spans(text)) : Array({Int32, Int32, Int32})
-      chars = text.chars
-      spans.map do |(a, b)|
-        close = b - 1
-        value, chain = split_raw_interior(chars[(a + 1)...close])
-        sep = chain.nil? ? close : (a + 1 + value.size)
-        {a, sep, close}
+    #
+    # One walk with no `text.chars`: a view asks on every edit, of a buffer that can be a
+    # megabyte and usually holds no `§` at all, which the byte gate settles first.
+    def self.marker_regions(text : String) : Array({Int32, Int32, Int32})
+      regions = [] of {Int32, Int32, Int32}
+      return regions unless marker_bytes_in?(text.to_slice)
+      open = sep = nil
+      each_delimiter(text) do |c, at|
+        if c == CHAIN_SEP
+          sep ||= at if open
+        elsif from = open
+          regions << {from, sep || at, at}
+          open = sep = nil
+        else
+          open = at
+        end
       end
+      regions
+    end
+
+    # Every `§`/`¦` that is not half of an escape, with its char index. `held` is one whose
+    # meaning waits on the next char: doubled, both are literal text.
+    private def self.each_delimiter(text : String, & : Char, Int32 ->) : Nil
+      held = nil
+      at = 0
+      text.each_char do |c|
+        if held && c == held
+          held = nil
+        else
+          yield held, at - 1 if held
+          held = delimiter?(c) ? c : nil
+        end
+        at += 1
+      end
+      yield held, at - 1 if held
     end
 
     # Split a marker's RAW interior chars at the first UNESCAPED `¦` into

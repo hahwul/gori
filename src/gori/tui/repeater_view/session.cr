@@ -178,6 +178,10 @@ class Gori::Tui::RepeaterView
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
     tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false,
     wire : Bytes? = nil do
+    def bytesize : Int64
+      request.bytesize.to_i64 + (wire.try(&.size) || 0) + result.head.size + (result.body.try(&.size) || 0)
+    end
+
     # ` · Cookie, body changed`: what this send tried that the one before it did not.
     def changed_since(before : SendEntry) : String
       parts = [] of String
@@ -202,7 +206,11 @@ class Gori::Tui::RepeaterView
     end
   end
 
-  SEND_HISTORY_CAP = 50
+  # The newest sends kept: this many, and no more than this many bytes of requests and responses.
+  # One response may be 8 MiB, so a count alone let a tab resent against a large answer hold
+  # hundreds of megabytes. The last send is kept whatever its size: the pane is showing it.
+  SEND_HISTORY_CAP   = 50
+  SEND_HISTORY_BYTES = 64 * 1024 * 1024
   getter send_history = [] of SendEntry
 
   # The tab kinds whose request side `restore_send` can put back: a WebSocket tab (even one
@@ -218,6 +226,10 @@ class Gori::Tui::RepeaterView
     @send_history << SendEntry.new(target, text, http2, auto_cl, sni, @tls_preset, result, Time.local, @result_stopped,
       http3, @answered_request)
     @send_history.shift if @send_history.size > SEND_HISTORY_CAP
+    held = @send_history.sum(0_i64, &.bytesize)
+    while held > SEND_HISTORY_BYTES && @send_history.size > 1
+      held -= @send_history.shift.bytesize
+    end
   end
 
   # Put past send `entry` back: its request side in the editor and its response in the pane, the
@@ -255,7 +267,7 @@ class Gori::Tui::RepeaterView
     @result_stopped = entry.stopped
     @result_times = nil
     reset_result_caches
-    @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline
+    @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline?
     @scroll = 0
     resp_wrap_reset
     nil
@@ -307,7 +319,7 @@ class Gori::Tui::RepeaterView
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
     adopt_evidence_env_seed
-    @original = Repeater::MessageDiff::Side.decoded(detail.response_head, detail.response_body)
+    @original = Repeater::MessageDiff::Baseline.new(detail.response_head, detail.response_body)
 
     fresh_panes(:request, diffable: true)
     reflect_content_length_in_editor if @auto_content_length
@@ -521,7 +533,8 @@ class Gori::Tui::RepeaterView
   # this row, reflected — and stops matching the moment the operator edits.
   private def reflect_row_content_length(request : String) : Nil
     reflect_content_length_in_editor if @auto_content_length
-    @row_reflection = {request, request_text}
+    text = request_text
+    @row_reflection = text == request ? nil : {request, text} # equal needs no exception, and no copy kept
   end
 
   # Shared request/target/flag write used by restore (full) and apply_peer_request (soft).
@@ -590,7 +603,7 @@ class Gori::Tui::RepeaterView
   # source flow captured no response (nothing to diff against).
   def seed_original(head : Bytes?, body : Bytes?) : Nil
     return unless head
-    @original = Repeater::MessageDiff::Side.decoded(head, body)
+    @original = Repeater::MessageDiff::Baseline.new(head, body)
     @diffable = true
     @diff_lines_cache = nil # the baseline changed → drop any memoized diff
   end

@@ -172,7 +172,7 @@ module Gori::Tui
       @reveal = false             # 'w' shows whitespace/CR/LF as glyphs (response from raw bytes, request via @editor)
       @reveal_lines = nil.as(Array(String)?)
       @reveal_lines_src = Pointer(UInt8).null
-      @original = nil.as(Repeater::MessageDiff::Side?) # the captured response, the first diff's baseline
+      @original = nil.as(Repeater::MessageDiff::Baseline?) # the captured response, the first diff's baseline
       @result = nil.as(Repeater::Result?)
       @prev_result = nil.as(Repeater::Result?) # the previous send's result — the diff baseline
       # Per-result render caches (rebuilt only when @result/@prev_result change, not
@@ -424,6 +424,8 @@ module Gori::Tui
       # grammar's question (see `adopt_evidence_env_seed`).
       @evidence_env_seed = ""
       @evidence_env_rev = Env.highlight_rev
+      @marker_bytes_rev = -1
+      @marker_bytes = false
       @marker_regions_rev = -1
       @marker_regions_cache = [] of {Int32, Int32, Int32}
       # §…§ spans + the chain under the cursor, cached on the editor revision (marked_spans)

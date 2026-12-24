@@ -321,6 +321,14 @@ class Gori::Tui::RepeaterView
     @inflight = value
   end
 
+  ANSWER_DUE = 2.seconds
+
+  # A send young enough that the run loop's idle wait would be a real part of the time its
+  # response takes to appear. An older one is waiting on the origin, not on gori.
+  def answer_due? : Bool
+    @inflight && Time.instant - @inflight_since < ANSWER_DUE
+  end
+
   # This tab went out with the last marked send: the strip shows its answer beside its name for
   # as long as it stays marked (`RepeaterController#strip_answer`).
   property? sent_marked = false
@@ -666,7 +674,7 @@ class Gori::Tui::RepeaterView
     # shown: an errored send (its error lives in the response view) or no
     # baseline to compare against yet. Focus (target/request/response) is also
     # left untouched, keeping the user where they were.
-    @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline
+    @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline?
     resp_wrap_reset
     kept = nil unless @resp_mode == mode
     @scroll, @scroll_sub = kept || {0, 0}
