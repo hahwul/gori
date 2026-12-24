@@ -150,8 +150,14 @@ module Gori
 
       # Upper bound on collection to avoid runaway (a wrong descriptor extracts
       # nothing, so a goal counted by hits would never terminate). Any of goal,
-      # max_sends, or max_requests reaching its ceiling ends the run.
+      # max_sends, max_requests or token_bytes_max reaching its ceiling ends the run.
       GOAL_CEILING = 50_000
+
+      # What a live run may collect in token BYTES. The goal counts tokens, so a location that
+      # takes in a whole page (a `.*` regex, a wide position range) had no bound at all: every
+      # sample is held until the run is analyzed. 50,000 tokens of 5 KB fit.
+      TOKEN_BYTES_CEILING = 256_i64 * 1024 * 1024
+      property token_bytes_max : Int64 = TOKEN_BYTES_CEILING
 
       def initialize(@mode = Mode::LiveReplay,
                      @token_loc = TokenLoc.new(ExtractKind::Cookie),

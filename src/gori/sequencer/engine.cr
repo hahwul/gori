@@ -3,6 +3,7 @@ require "./extract"
 require "../fuzz/engine"
 require "../fuzz/matcher"
 require "../pacing"
+require "../plural"
 require "wait_group"
 
 module Gori::Sequencer
@@ -10,8 +11,9 @@ module Gori::Sequencer
   # repeatedly through the reused Fuzz send seam (wrapped in a CappedBackend hard
   # ceiling) and extracts a token per response; MANUAL emits the pasted tokens without
   # touching the network. The live loop terminates when the goal (counted by successful
-  # extractions), the max-sends safety cap, or the request cap is reached — so a wrong
-  # descriptor that extracts nothing still ends instead of spinning forever. Analysis
+  # extractions), the max-sends safety cap, the request cap or the token byte ceiling is
+  # reached — so a wrong descriptor, whether it extracts nothing or whole pages, still ends
+  # instead of spinning forever or filling memory. Analysis
   # is NOT done here: the engine only collects; the consumer runs Stats.analyze over the
   # accumulated tokens.
   #
@@ -43,6 +45,9 @@ module Gori::Sequencer
     # Nudged whenever one settles, so the dispatcher can re-decide without polling.
     @settled : Channel(Nil)
     @last_dispatch : Time::Instant
+    @token_bytes = 0_i64
+    @manual_size = -1 # `manual_tokens.size` when `@manual_total` was counted
+    @manual_total = 0
     @token_re : Regex? = nil # Regex token descriptor compiled ONCE per run (see run_live)
 
     # Final per-run counters, read by a consumer AFTER `run` returns (the block form is
@@ -75,8 +80,18 @@ module Gori::Sequencer
     end
 
     # The progress denominator: the goal in live mode, the pasted-token count in manual.
+    #
+    # Asked once per progress event, so the pasted count is kept: recounting made a run of n
+    # tokens n² (1.4 s at 50,000). The list only ever grows (a paste into an open session), so
+    # its size says when to count again.
     def total : Int32
-      @config.mode.manual? ? @config.manual_tokens.count { |t| !t.empty? } : @config.goal
+      return @config.goal unless @config.mode.manual?
+      tokens = @config.manual_tokens
+      if tokens.size != @manual_size
+        @manual_size = tokens.size
+        @manual_total = tokens.count { |t| !t.empty? }
+      end
+      @manual_total
     end
 
     def start : Nil
@@ -175,9 +190,7 @@ module Gori::Sequencer
           # goal; see `await_outstanding` for what the old break cost.
           await_outstanding
           break if @stopped
-          break if @collected >= @config.goal
-          break if @dispatched >= @config.max_sends
-          break if backend.cap_reached?
+          break if limit_reached?(backend)
           break unless pace(interval)
           # BEFORE the send: `jobs.send` yields when the buffer is full, and during that
           # yield a worker can take this very job and settle it — decrementing a slot the
@@ -201,6 +214,22 @@ module Gori::Sequencer
       end
 
       finished.wait
+      report_byte_ceiling
+    end
+
+    private def limit_reached?(backend : Fuzz::CappedBackend) : Bool
+      @collected >= @config.goal || @dispatched >= @config.max_sends ||
+        token_bytes_spent? || backend.cap_reached?
+    end
+
+    private def report_byte_ceiling : Nil
+      return if @stopped || !token_bytes_spent? || @collected >= @config.goal
+      @events.send(ErrorEvent.new("stopped at #{Gori.plural(@collected, "token")}: they add up to over " \
+                                  "#{@config.token_bytes_max // (1024 * 1024)} MiB, so the token location probably takes in too much"))
+    end
+
+    private def token_bytes_spent? : Bool
+      @token_bytes >= @config.token_bytes_max
     end
 
     # Hold the dispatch loop while enough samples are already IN FLIGHT to reach the goal.
@@ -274,6 +303,7 @@ module Gori::Sequencer
         @first_error ||= e unless e == Fuzz::CappedBackend::CAP_ERROR
       end
       @collected += 1 if token
+      @token_bytes += len
       # The gRPC CALL's real outcome — `status` above is 200 for every gRPC response, so
       # without this a live-replay collection against a target rejecting every call (an
       # expired session cookie, say) read as healthy on every sample. nil/nil (and free, past

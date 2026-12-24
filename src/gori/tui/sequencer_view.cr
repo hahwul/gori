@@ -383,6 +383,7 @@ module Gori::Tui
       @running = true
       @stop_requested = false
       @stopped = false
+      @failed = false
       @collected = 0
       @sent = 0
       @requests = 0_i64
@@ -404,13 +405,17 @@ module Gori::Tui
 
     # `stopped` is `Sequencer::DoneEvent#stopped`: the operator halted the collection, so
     # what it holds is a prefix of the goal and not a budget's verdict.
-    def finish_run(stopped : Bool = false) : Nil
+    #
+    # `failed` is an `ErrorEvent`'s. It outlives the `DoneEvent` the engine sends after one.
+    def finish_run(stopped : Bool = false, failed : Bool = false) : Nil
       @running = false
       @stopped = stopped
+      @failed ||= failed
       @engine = nil
     end
 
     getter? stopped : Bool = false
+    @failed = false
 
     # The follow decision lives HERE, at the append, not in render's `ensure_visible`: there
     # `@samples.size` has already grown, so a cursor on what was the tail reads as one row
@@ -448,7 +453,7 @@ module Gori::Tui
     # A FINISHED collection that fell short of its goal because the request cap ran out.
     # Guarded on `max_requests` so a hand-stopped (^X) or error-ended run is not relabelled.
     def budget_exhausted? : Bool
-      return false if @running || @stopped
+      return false if @running || @stopped || @failed
       return false unless @config.max_requests
       @goal_display > 0 && @collected < @goal_display
     end
@@ -468,19 +473,27 @@ module Gori::Tui
     def report : Sequencer::Stats::Report
       cached = @report
       return cached if cached && @report_rev == @samples_rev
-      # Analyze is O(n) with large transient allocations (a full symbol bitstream), so scale
-      # the mid-run recompute cadence with corpus size: a several-thousand-token paste rebuilds
-      # only a handful of times instead of every 25 samples. The post-run path (!@running) below
-      # still recomputes an exact final report.
+      # Analyze is O(n), so scale the mid-run recompute cadence with corpus size: a
+      # several-thousand-token paste rebuilds only a handful of times instead of every 25
+      # samples. And with what the last one took (`@report_due`): long tokens make a report over
+      # 100 samples cost what one over 50,000 session ids does. The post-run path (!@running)
+      # below still recomputes an exact final report.
       throttle = {REPORT_THROTTLE, @samples.size // 20}.max
-      return cached if cached && @running && (@samples_rev - @report_rev) < throttle
+      return cached if cached && @running &&
+                       ((@samples_rev - @report_rev) < throttle || Time.instant < @report_due)
+      started = Time.instant
       fresh = Sequencer::Stats.analyze(@samples.compact_map(&.token))
+      done = Time.instant
+      @report_due = done + (done - started) * REPORT_REST
       @report = fresh
       @report_rev = @samples_rev
       @report_samples = @samples.size
       fresh
     end
 
+    # How many times its own length a report is left alone for while the run goes on.
+    REPORT_REST = 20
+    @report_due : Time::Instant = Time.instant
     @report_samples = 0
     @body_focused = true # whether the tab's body holds focus, for the empty card's key routes
 
@@ -728,14 +741,11 @@ module Gori::Tui
       end
     end
 
-    # Escape non-printables so a binary token can't corrupt the row, then truncate.
+    # Escape non-printables so a binary token can't corrupt the row, then truncate. Reads no
+    # further than the row: a token can be a whole response body, and this runs per row per frame.
     private def preview(tok : String, w : Int32) : String
-      clean = String.build do |io|
-        tok.each_char do |c|
-          io << (c.ascii_control? || c.ord > 0x7e ? '·' : c)
-        end
-      end
-      clean.size > w ? "#{clean[0, w - 1]}…" : clean
+      head = tok.each_char.first(w + 1).map { |c| c.ascii_control? || c.ord > 0x7e ? '·' : c }.to_a
+      head.size > w ? "#{head[0, w - 1].join}…" : head.join
     end
 
     # `cap` is the rows region — `inner.h - 1`, the column header above it is not scrolled —
@@ -777,7 +787,19 @@ module Gori::Tui
     # A flat display line for the analysis pane. `kind` ∈ :banner :kv :divider :test :spark.
     private record ALine, kind : Symbol, a : String, b : String, verdict : Sequencer::Stats::Verdict? = nil
 
+    # The rows of `rep` at this width, kept until either changes: a report over long tokens
+    # charts an entropy per position, and every frame and row gesture asks for these.
     private def analysis_lines(rep : Sequencer::Stats::Report, w : Int32) : Array(ALine)
+      key = {@report_rev, w}
+      return @analysis_rows if @analysis_key == key
+      @analysis_key = key
+      @analysis_rows = build_analysis_lines(rep, w)
+    end
+
+    @analysis_rows = [] of ALine
+    @analysis_key : {Int32, Int32}?
+
+    private def build_analysis_lines(rep : Sequencer::Stats::Report, w : Int32) : Array(ALine)
       lines = [] of ALine
       lines << ALine.new(:banner, rep.rating.label, rep.rationale)
       lines << ALine.new(:kv, "effective", "#{Fmt.bits(rep.effective_entropy)}")

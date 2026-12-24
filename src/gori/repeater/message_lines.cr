@@ -1,6 +1,7 @@
 require "digest/sha256"
 require "../proxy/codec/content_decode"
 require "../env"
+require "../utf8"
 
 module Gori
   module Repeater
@@ -40,13 +41,18 @@ module Gori
       #
       # `body_text` is the body laid out another way (`MessageDiff` re-indents JSON). It replaces
       # the body's own lines only: the notes below still describe the body itself.
+      #
+      # `limit` stops after that many lines, for a caller that reads no further
+      # (`Diff::LINES_READ`): a multi-MB body is otherwise split into 100,000 Strings of which
+      # a diff compares 1,500. A list cut there is a plain prefix, so it carries no notes: they
+      # follow the last line.
       def of(head : Bytes?, body : Bytes?, *, decode : Bool, error : String? = nil,
-             body_text : String? = nil) : Array(String)
+             body_text : String? = nil, limit : Int32 = Int32::MAX) : Array(String)
         b = decode ? display_body(head, body) : body
         lines = error ? ["error: #{error}"] : [] of String
-        lines.concat(head_lines(head))
+        return lines unless append_head_lines(lines, head, limit)
         if b && !b.empty?
-          # Only when the head did not already end in one — see `head_lines`. A source that
+          # Only when the head did not already end in one — see `append_head_lines`. A source that
           # hands the WHOLE message over as `head` (a Repeater send, a fuzz row: one wire blob,
           # `body` nil) carries its own separator, and a source that splits the two does now
           # as well, so both shapes of the SAME message produce the same lines. They did not:
@@ -56,26 +62,25 @@ module Gori
           if binary?(b)
             lines << "— binary body (#{b.size} bytes, sha256 #{short_digest(b)}) — not shown as text —"
           else
-            text = String.new(b)
-            lines.concat(text_lines(body_text || text))
-            # `.scrub` maps every invalid byte to the same U+FFFD, so two bodies differing only
-            # in those bytes would split to identical lines. The digest line is what tells them
-            # apart; a valid-UTF-8 body never gets one.
-            unless text.valid_encoding?
-              lines << "— body is not valid UTF-8 (shown with �), sha256 #{short_digest(b)} —"
-            end
-            eol_note("body", b, crlf_expected: false).try { |n| lines << n }
+            return lines unless append_lines(lines, body_text.try(&.to_slice) || b, limit)
+            append_notes(lines, "body", b, crlf_expected: false)
           end
         end
-        # The same identity line for the head: `X-Name: caf\xE9` and `caf\xE8` scrub alike.
-        if head && !Unicode.valid?(head)
-          lines << "— head is not valid UTF-8 (shown with �), sha256 #{short_digest(head)} —"
-        end
-        head.try { |h| eol_note("head", h, crlf_expected: true).try { |n| lines << n } }
+        append_notes(lines, "head", head, crlf_expected: true) if head
         lines
       end
 
-      # `text_lines` drops the CRs ending a line, so CRLF vs LF, or a CR moved from one line to
+      # A scrub maps every invalid byte to the same U+FFFD, so two bodies differing only in those
+      # bytes, or two heads (`X-Name: caf\xE9` and `caf\xE8`), would split to identical lines. The
+      # digest line is what tells them apart; valid UTF-8 never gets one.
+      private def append_notes(lines : Array(String), name : String, bytes : Bytes, *, crlf_expected : Bool) : Nil
+        unless Utf8.valid?(bytes)
+          lines << "— #{name} is not valid UTF-8 (shown with �), sha256 #{short_digest(bytes)} —"
+        end
+        eol_note(name, bytes, crlf_expected: crlf_expected).try { |n| lines << n }
+      end
+
+      # `append_lines` drops the CRs ending a line, so CRLF vs LF, or a CR moved from one line to
       # the next, would split to identical lines and compare as "no differences" — the very
       # bytes a smuggling or CRLF-injection test is about (#1674). This is the identity line for
       # them. Nothing is said for the section's ordinary convention (CRLF for a head, LF for a
@@ -102,14 +107,15 @@ module Gori
       private def eol_counts(bytes : Bytes) : {Int32, Int32, Bool}
         crlf = lf = 0
         odd = bytes.size > 0 && bytes[bytes.size - 1] == 0x0Du8
-        bytes.each_with_index do |byte, i|
-          next unless byte == 0x0Au8
+        from = 0
+        while i = bytes.index(0x0Au8, from)
           if i > 0 && bytes[i - 1] == 0x0Du8
             crlf += 1
             odd = true if i > 1 && bytes[i - 2] == 0x0Du8
           else
             lf += 1
           end
+          from = i + 1
         end
         {crlf, lf, odd}
       end
@@ -128,10 +134,11 @@ module Gori
       # leaves the head's own terminating BLANK LINE as the last entry, which is exactly the
       # head/body separator — so it is stated once instead of three times (blank line, split
       # artifact, appended separator).
-      private def head_lines(head : Bytes?) : Array(String)
-        hl = bytes_to_lines(head)
-        hl.pop if head && !head.empty? && head[head.size - 1] == 0x0Au8 && !hl.empty?
-        hl
+      private def append_head_lines(lines : Array(String), head : Bytes?, limit : Int32) : Bool
+        return true unless head
+        return false unless append_lines(lines, head, limit)
+        lines.pop if head.size > 0 && head[head.size - 1] == 0x0Au8
+        true
       end
 
       private def binary?(bytes : Bytes) : Bool
@@ -148,15 +155,31 @@ module Gori
       end
 
       def bytes_to_lines(bytes : Bytes?) : Array(String)
-        return [] of String unless bytes
-        text_lines(String.new(bytes))
+        lines = [] of String
+        append_lines(lines, bytes) if bytes
+        lines
       end
 
-      # `.scrub` maps invalid UTF-8 to U+FFFD (width 1) so a stray non-UTF-8 byte in
-      # an otherwise-text body can't smuggle a wide/emoji grapheme that desyncs the
-      # terminal cursor (the same guard the History detail view applies).
-      private def text_lines(text : String) : Array(String)
-        text.scrub.split('\n').map(&.rstrip('\r'))
+      # Append `bytes` split at each LF, every line without the CRs that end it. False when
+      # `limit` stopped it with bytes still unread.
+      #
+      # Invalid UTF-8 is scrubbed to U+FFFD (width 1) so a stray non-UTF-8 byte in an
+      # otherwise-text body can't smuggle a wide/emoji grapheme that desyncs the terminal cursor
+      # (the same guard the History detail view applies). Line by line, since no character
+      # spans an LF, and through `Utf8`, which charges a valid line only the check.
+      private def append_lines(lines : Array(String), bytes : Bytes, limit : Int32 = Int32::MAX) : Bool
+        from = 0
+        while lines.size < limit
+          stop = bytes.index(0x0Au8, from) || bytes.size
+          last = stop
+          while last > from && bytes.unsafe_fetch(last - 1) == 0x0Du8
+            last -= 1
+          end
+          lines << (last == from ? "" : Utf8.text(bytes[from, last - from]))
+          return true if stop == bytes.size
+          from = stop + 1
+        end
+        false
       end
     end
   end

@@ -771,4 +771,44 @@ describe Gori::Sequencer::Stats do
     report.charset_label.should eq("binary")
     report.usable_count.should eq(30)
   end
+
+  # The bit tests walk a table of per-symbol facts instead of a bitstream. Alphabets that are
+  # exactly 2, 4 … 64 symbols wide, over lengths that do not line up with a 4-bit group.
+  it "reads the bit tests' figures as a walk over the plain bits does" do
+    rng = Random.new(5)
+    {2, 4, 8, 16, 32, 64}.each do |width|
+      alphabet = Array.new(width) { |i| (48 + i).chr }
+      len = 7 + rng.rand(6)
+      tokens = Array.new(120) { String.build { |io| len.times { io << alphabet.sample(rng) } } }
+      used = tokens.join.chars.uniq!.sort!
+      next unless used.size == width
+      bps = Math.log2(width).to_i
+      bits = tokens.join.chars.flat_map { |c| v = used.index!(c); Array.new(bps) { |k| (v >> (bps - 1 - k)) & 1 } }
+
+      walk = high = 0
+      bits.each { |b| high = {high, (walk += b == 1 ? 1 : -1).abs}.max }
+      groups = Array.new(16, 0)
+      bits.each_slice(4) { |g| groups[g.reduce(0) { |v, b| v * 2 + b }] += 1 if g.size == 4 }
+      total = groups.sum
+      poker = 16.0 / total * groups.sum { |c| c.to_f * c } - total
+
+      rows = S.analyze(tokens).tests.to_h { |t| {t.name, t.value} }
+      rows["Long run"].should eq bits.chunk_while { |x, y| x == y }.max_of(&.size).to_s
+      rows["Runs"].should eq (1 + bits.each_cons_pair.count { |x, y| x != y }).to_s
+      rows["Cusum"].should eq "z=#{high}"
+      rows["Poker"].lchop("X=").to_f.should be_close(poker, 0.06)
+    end
+  end
+
+  # A large analysis lets other fibers run between its passes, and one of them may be the
+  # collector that owns the list.
+  it "reports the tokens it was handed when the list grows meanwhile" do
+    rng = Random.new(9)
+    tokens = Array.new(400) { rng.hex(512) }
+    ran = false
+    spawn { ran = true; tokens << "late" }
+    report = S.analyze(tokens)
+    ran.should be_true
+    {report.sample_count, report.usable_count}.should eq({400, 400})
+  end
 end

@@ -27,6 +27,15 @@ module Gori::Decoder
       b == 0x20_u8 || (0x09_u8 <= b <= 0x0d_u8)
     end
 
+    HEX_LOWER = "0123456789abcdef".to_slice
+    HEX_UPPER = "0123456789ABCDEF".to_slice
+
+    # Two hex digits, without the String (and the format parse) `"%02X" % b` costs per byte.
+    private def write_hex2(io : IO, b : UInt8, digits : Bytes = HEX_UPPER) : Nil
+      io.write_byte(digits.unsafe_fetch(b >> 4))
+      io.write_byte(digits.unsafe_fetch(b & 0x0f))
+    end
+
     # ---- base64 / hex: stdlib + raise-wrapping ----
 
     # Tolerant decode: strips whitespace; Base64.decode accepts BOTH the standard
@@ -367,14 +376,20 @@ module Gori::Decoder
           elsif cp < 0x80
             io << c
           elsif cp <= 0xFFFF
-            io << "\\u" << cp.to_s(16).rjust(4, '0')
+            write_u16_escape(io, cp)
           else
             v = cp - 0x10000
-            io << "\\u" << (0xD800 + (v >> 10)).to_s(16).rjust(4, '0')
-            io << "\\u" << (0xDC00 + (v & 0x3FF)).to_s(16).rjust(4, '0')
+            write_u16_escape(io, 0xD800 + (v >> 10))
+            write_u16_escape(io, 0xDC00 + (v & 0x3FF))
           end
         end
       end
+    end
+
+    private def write_u16_escape(io : IO, unit : Int32) : Nil
+      io << "\\u"
+      write_hex2(io, (unit >> 8).to_u8, HEX_LOWER)
+      write_hex2(io, (unit & 0xff).to_u8, HEX_LOWER)
     end
 
     # Parse EXACTLY 4 hex digits at byte offset `at`, or nil. A short run near
@@ -703,6 +718,12 @@ module Gori::Decoder
     end
 
     # ---- byte-oriented number bases (space-separated, matches CyberChef To/From) ----
+    # The buffer to open with for `per_byte` characters a byte. Past `MAX_OUT` the step fails on
+    # its size anyway, and the product may not fit an Int32.
+    private def room_for(size : Int32, per_byte : Int32) : Int32
+      {size.to_i64 * per_byte, Gori::Decoder::MAX_OUT.to_i64}.min.to_i
+    end
+
     def decimal_encode(data : Bytes) : String
       String.build do |io|
         data.each_with_index do |b, i|
@@ -713,25 +734,30 @@ module Gori::Decoder
     end
 
     def binary_encode(data : Bytes) : String
-      String.build do |io|
+      String.build(room_for(data.size, 9)) do |io|
         data.each_with_index do |b, i|
-          io << ' ' if i > 0
-          io << b.to_s(2).rjust(8, '0')
+          io.write_byte(0x20_u8) if i > 0
+          7.downto(0) { |k| io.write_byte(0x30_u8 + ((b >> k) & 1)) }
         end
       end
     end
 
     def octal_encode(data : Bytes) : String
-      String.build do |io|
+      String.build(room_for(data.size, 4)) do |io|
         data.each_with_index do |b, i|
-          io << ' ' if i > 0
-          io << b.to_s(8)
+          io.write_byte(0x20_u8) if i > 0
+          io.write_byte(0x30_u8 + (b >> 6)) if b >= 0o100
+          io.write_byte(0x30_u8 + ((b >> 3) & 7)) if b >= 0o10
+          io.write_byte(0x30_u8 + (b & 7))
         end
       end
     end
 
     # Split on whitespace/commas; every token must parse in `base` and fit a byte.
     def parse_numbers(s : String, base : Int32) : Bytes
+      if plain = parse_plain_numbers(s.to_slice, base)
+        return plain
+      end
       toks = s.split(/[\s,]+/).reject(&.empty?)
       out = Bytes.new(toks.size)
       toks.each_with_index do |t, i|
@@ -742,11 +768,45 @@ module Gori::Decoder
       out
     end
 
+    # `parse_numbers` over a list of bare digits, the only thing the encoders above write: no
+    # String per number. nil for anything else — a sign, a value past 255, Unicode whitespace,
+    # a stray character — which the general path reads or names in its error.
+    private def parse_plain_numbers(bytes : Bytes, base : Int32) : Bytes?
+      count = 0
+      inside = false
+      bytes.each do |b|
+        separator = ascii_ws?(b) || b == 0x2c_u8 # ','
+        count += 1 if !separator && !inside
+        inside = !separator
+      end
+      out = Bytes.new(count)
+      at = 0
+      value = -1 # no digit of the current number read yet
+      bytes.each do |b|
+        if ascii_ws?(b) || b == 0x2c_u8
+          next if value < 0
+          out[at] = value.to_u8
+          at += 1
+          value = -1
+          next
+        end
+        digit = b.to_i - 0x30
+        return nil unless 0 <= digit < base
+        value = {value, 0}.max * base + digit
+        return nil if value > 255
+      end
+      out[at] = value.to_u8 if value >= 0
+      out
+    end
+
     # Percent-encode EVERY byte (%XX, uppercase) — WAF-bypass style. Contrast with the
     # url-encode converter (URI.encode_www_form), which only escapes reserved chars.
     def url_encode_all(data : Bytes) : String
       String.build(data.size * 3) do |io|
-        data.each { |b| io << ("%%%02X" % b) }
+        data.each do |b|
+          io.write_byte(0x25_u8) # '%'
+          write_hex2(io, b)
+        end
       end
     end
 
@@ -775,45 +835,45 @@ module Gori::Decoder
     # adds the trailing '=', so 73 is the largest width that still fits the RFC's 76.
     QP_SOFT_LIMIT = 73
 
-    def quoted_printable_encode(data : Bytes) : String
-      String.build(data.size) do |io|
-        line = [] of String
-        width = 0
-        data.each do |b|
-          tok = qp_token(b)
-          if width + tok.size > QP_SOFT_LIMIT
-            qp_flush(io, line, soft: true)
-            width = 0
-          end
-          line << tok
-          width += tok.size
-        end
-        qp_flush(io, line, soft: false)
-      end
-    end
-
     # CR and LF are encoded rather than emitted literally, which is what makes the encoder
     # byte-exact: a hard line break in the data survives as =0D=0A and can never be mistaken
     # for one of the soft breaks the encoder itself inserts.
-    private def qp_token(b : UInt8) : String
-      case b
-      when 0x20_u8       then " "
-      when 0x09_u8       then "\t"
-      when 0x3d_u8       then "=3D"
-      when 33_u8..126_u8 then b.unsafe_chr.to_s
-      else                    "=%02X" % b
+    def quoted_printable_encode(data : Bytes) : String
+      String.build(data.size) do |io|
+        width = 0
+        blank = nil.as(UInt8?) # a space or tab read last: how it is written depends on what follows
+        data.each do |b|
+          literal = b == 0x20_u8 || b == 0x09_u8 || (33_u8 <= b <= 126_u8 && b != 0x3d_u8)
+          size = literal ? 1 : 3
+          if width + size > QP_SOFT_LIMIT
+            blank = qp_line_end(io, blank)
+            io << "=\r\n"
+            width = 0
+          end
+          width += size
+          if held = blank
+            io.write_byte(held)
+            blank = nil
+          end
+          if b == 0x20_u8 || b == 0x09_u8
+            blank = b
+          elsif literal
+            io.write_byte(b)
+          else
+            io.write_byte(0x3d_u8)
+            write_hex2(io, b)
+          end
+        end
+        qp_line_end(io, blank)
       end
     end
 
     # Trailing whitespace does not survive transport (MTAs strip it), so a line-final space
     # or tab is promoted to its =XX form — before a soft break and at the very end alike.
-    private def qp_flush(io : IO, line : Array(String), soft : Bool) : Nil
-      if (last = line.last?) && (last == " " || last == "\t")
-        line[-1] = last == " " ? "=20" : "=09"
-      end
-      line.each { |t| io << t }
-      io << "=\r\n" if soft
-      line.clear
+    private def qp_line_end(io : IO, blank : UInt8?) : Nil
+      return unless blank
+      io.write_byte(0x3d_u8)
+      write_hex2(io, blank)
     end
 
     # Tolerant: a '=' that starts neither a soft break nor a valid =XX pair is kept verbatim
@@ -854,38 +914,32 @@ module Gori::Decoder
     def rfc2047_q_encode(s : String) : String
       return "" if s.empty?
       chunks = [] of String
-      chunk = IO::Memory.new
-      width = 0
+      chunk = IO::Memory.new(RFC2047_Q_MAX)
       s.each_char do |char|
-        token = rfc2047_q_token(char.to_s.to_slice)
-        if width + token.bytesize > RFC2047_Q_MAX && width > 0
+        width = 0
+        char.each_byte { |b| width += b == 0x20_u8 || rfc2047_q_literal?(b) ? 1 : 3 }
+        if chunk.bytesize + width > RFC2047_Q_MAX && chunk.bytesize > 0
           chunks << chunk.to_s
-          chunk = IO::Memory.new
-          width = 0
+          chunk.clear
         end
-        chunk.write(token.to_slice)
-        width += token.bytesize
+        char.each_byte { |b| rfc2047_write_q(chunk, b) }
       end
-      chunks << chunk.to_s if width > 0
+      chunks << chunk.to_s if chunk.bytesize > 0
       rfc2047_words(chunks, 'Q')
     end
 
     def rfc2047_b_encode(s : String) : String
       return "" if s.empty?
       chunks = [] of String
-      chunk = IO::Memory.new
-      width = 0
+      chunk = IO::Memory.new(RFC2047_B_MAX)
       s.each_char do |char|
-        bytes = char.to_s.to_slice
-        if width + bytes.size > RFC2047_B_MAX && width > 0
+        if chunk.bytesize + char.bytesize > RFC2047_B_MAX && chunk.bytesize > 0
           chunks << Base64.strict_encode(chunk.to_slice)
-          chunk = IO::Memory.new
-          width = 0
+          chunk.clear
         end
-        chunk.write(bytes)
-        width += bytes.size
+        chunk << char
       end
-      chunks << Base64.strict_encode(chunk.to_slice) if width > 0
+      chunks << Base64.strict_encode(chunk.to_slice) if chunk.bytesize > 0
       rfc2047_words(chunks, 'B')
     end
 
@@ -898,17 +952,18 @@ module Gori::Decoder
       end
     end
 
-    private def rfc2047_q_token(bytes : Bytes) : String
-      String.build(bytes.size * 3) do |io|
-        bytes.each do |b|
-          if b == 0x20_u8
-            io << '_'
-          elsif 33_u8 <= b <= 126_u8 && b != 0x3d_u8 && b != 0x3f_u8 && b != 0x5f_u8
-            io.write_byte(b)
-          else
-            io << "=%02X" % b
-          end
-        end
+    private def rfc2047_q_literal?(b : UInt8) : Bool
+      33_u8 <= b <= 126_u8 && b != 0x3d_u8 && b != 0x3f_u8 && b != 0x5f_u8
+    end
+
+    private def rfc2047_write_q(io : IO, b : UInt8) : Nil
+      if b == 0x20_u8
+        io << '_'
+      elsif rfc2047_q_literal?(b)
+        io.write_byte(b)
+      else
+        io.write_byte(0x3d_u8)
+        write_hex2(io, b)
       end
     end
 
@@ -1321,24 +1376,71 @@ module Gori::Decoder
     HTML_ENTITY_MAX = {HTML::SINGLE_CHAR_ENTITIES.max_of { |k, _| k.size },
                        HTML::DOUBLE_CHAR_ENTITIES.max_of { |k, _| k.size }}.max
 
+    # The same names as the byte keys the entity tables use, so a lookup builds no String.
+    private HTML_LEGACY_KEYS = HTML_LEGACY_ENTITIES.map(&.to_slice).to_set
+
     # `HTML.unescape` longest-prefix-matches ANY name with or without its ';', so
     # `&lang=en` became `⟨=en`. Numeric references keep the stdlib decoding. A named one is
     # decoded whole when ';'-terminated, else through its longest legacy prefix (`&notin` →
     # `¬in`, as `html.unescape` and a browser's text rule give), else left as written.
+    #
+    # Scanned a byte at a time, since references are ASCII and everything between them is copied
+    # whole: a `gsub` built five Strings per reference, and an escaped page is mostly references.
     def html_unescape(s : String) : String
-      return s unless s.includes?('&')
-      s.gsub(/&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]*;?)/) do |ref|
-        next HTML.unescape(ref) if ref[1] == '#'
-        name = ref[1..].rchop(';')
-        next HTML.unescape(ref) if ref.ends_with?(';') && name.size <= HTML_ENTITY_MAX && html_entity?(name)
-        n = {name.size, HTML_LEGACY_MAX}.min.downto(2).find { |i| HTML_LEGACY_ENTITIES.includes?(name[0, i]) }
-        n ? HTML.unescape("&#{name[0, n]}") + ref[n + 1..] : ref
+      bytes = s.to_slice
+      return s unless amp = bytes.index(0x26_u8) # '&'
+      String.build(bytes.size) do |io|
+        from = 0
+        while amp
+          io.write(bytes[from, amp - from])
+          from = html_write_reference(io, bytes, amp)
+          amp = bytes.index(0x26_u8, from)
+        end
+        io.write(bytes[from, bytes.size - from])
       end
     end
 
-    private def html_entity?(name : String) : Bool
-      key = name.to_slice
-      HTML::SINGLE_CHAR_ENTITIES.has_key?(key) || HTML::DOUBLE_CHAR_ENTITIES.has_key?(key)
+    # Write what the reference opening at `amp` decodes to, or its own text when it is none, and
+    # answer where the text after it starts.
+    private def html_write_reference(io : IO, bytes : Bytes, amp : Int32) : Int32
+      at = amp + 1
+      if bytes[at]? == 0x23_u8 # '#'
+        hex = bytes[at + 1]? == 0x78_u8 || bytes[at + 1]? == 0x58_u8
+        digits = hex ? at + 2 : at + 1
+        stop = html_run_end(bytes, digits) { |c| c.ascii_number?(hex ? 16 : 10) }
+        if stop > digits
+          stop += 1 if bytes[stop]? == 0x3b_u8 # ';'
+          io << HTML.unescape(String.new(bytes[amp, stop - amp]))
+          return stop
+        end
+      elsif bytes[at]?.try(&.unsafe_chr.ascii_letter?)
+        stop = html_run_end(bytes, at, &.ascii_alphanumeric?)
+        name = bytes[at, stop - at]
+        return stop + 1 if bytes[stop]? == 0x3b_u8 && html_write_entity(io, name)
+        # The rest of the run is copied with the text after it: no '&' is in it.
+        {name.size, HTML_LEGACY_MAX}.min.downto(2) do |n|
+          return at + n if HTML_LEGACY_KEYS.includes?(name[0, n]) && html_write_entity(io, name[0, n])
+        end
+      end
+      io.write_byte(0x26_u8)
+      at
+    end
+
+    private def html_run_end(bytes : Bytes, from : Int32, & : Char -> Bool) : Int32
+      i = from
+      while i < bytes.size && yield bytes.unsafe_fetch(i).unsafe_chr
+        i += 1
+      end
+      i
+    end
+
+    private def html_write_entity(io : IO, name : Bytes) : Bool
+      return false if name.size > HTML_ENTITY_MAX
+      if text = HTML::SINGLE_CHAR_ENTITIES[name]? || HTML::DOUBLE_CHAR_ENTITIES[name]?
+        io << text
+        return true
+      end
+      false
     end
 
     # ---- XML (the five predefined entities) ----
@@ -1442,9 +1544,11 @@ module Gori::Decoder
             # \xNN is GREEDY in C — it swallows every hex digit that follows, so "\x01" then
             # 'A' would compile as the single byte 0x1A. When the next byte would extend it,
             # emit the fixed-width 3-digit octal form instead, which cannot run on.
-            io << "\\" << b.to_s(8).rjust(3, '0')
+            io.write_byte(0x5c_u8)
+            {6, 3, 0}.each { |k| io.write_byte(0x30_u8 + ((b >> k) & 7)) }
           else
-            io << "\\x" << b.to_s(16).rjust(2, '0')
+            io << "\\x"
+            write_hex2(io, b, HEX_LOWER)
           end
         end
       end

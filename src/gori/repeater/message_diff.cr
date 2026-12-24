@@ -39,9 +39,11 @@ module Gori
         end
 
         # The display lines under `layout`: what `compare` diffed, for a caller that pairs rows
-        # with a second copy of the message.
+        # with a second copy of the message. As many as `Diff` can read: only a re-indented
+        # document is walked past the cap (`Diff.lines_past_cap`).
         def lines(layout : Layout = Layout::Raw) : Array(String)
-          lines_with(layout.reindented? ? MessageDiff.reindent(body) : nil)
+          return lines_with(MessageDiff.reindent(body)) if layout.reindented?
+          MessageLines.of(head, body, decode: false, error: error, limit: Diff::LINES_READ)
         end
 
         # :nodoc:
@@ -50,6 +52,8 @@ module Gori
         end
       end
 
+      # `a` and `b` are the lines `rows` were read from, not always the whole of a message: past
+      # the cap a side stops at `Diff::LINES_READ`.
       record Comparison,
         a : Array(String),
         b : Array(String),

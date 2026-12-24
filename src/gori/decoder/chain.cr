@@ -15,8 +15,23 @@ module Gori::Decoder
     getter state : StepState
     getter output : Bytes?
     getter error : String?
+    # Whether `output` is all the step produced, not the start `ChainResult#trim` left of it.
+    getter? whole : Bool
 
-    def initialize(@token, @converter, @state, @output = nil, @error = nil)
+    def initialize(@token, @converter, @state, @output = nil, @error = nil, @whole = true)
+    end
+
+    # Whether running this step ran an external command: an `exec:` step, or a saved chain
+    # holding one.
+    def ran_command? : Bool
+      (conv = @converter) ? conv.runs_commands? : Decoder.exec_step?(@token)
+    end
+
+    # This step holding no more than the first `keep` bytes of its output.
+    def cut(keep : Int32) : StepResult
+      bytes = @output
+      return self unless bytes && bytes.size > keep
+      StepResult.new(@token, @converter, @state, bytes[0, keep].dup, @error, whole: false)
     end
 
     def ok? : Bool
@@ -45,6 +60,18 @@ module Gori::Decoder
 
     def ok? : Bool
       @steps.all?(&.ok?)
+    end
+
+    # For a result that is kept, not read once: every step's output is held, `MAX_OUT` each at
+    # worst. Past `budget` bytes of them, the steps before the last keep only their first `keep`
+    # bytes. The input and the final output stay whole, and so does what a command printed:
+    # `run(reuse:)` can work any other step out again, but not without forking for this one.
+    def trim(budget : Int32, keep : Int32) : ChainResult
+      last = @steps.size - 1
+      held = 0_i64
+      @steps.each_with_index { |s, i| held += s.output.try(&.size) || 0 if i < last }
+      return self if held <= budget
+      ChainResult.new(@input, @steps.map_with_index { |s, i| i < last && !s.ran_command? ? s.cut(keep) : s })
     end
 
     # The first non-Ok step (for the UI to highlight), or nil.
@@ -93,14 +120,19 @@ module Gori::Decoder
   # withheld instead and the pane says so. The default is TRUE: every other caller — the
   # Decoder tab's keystroke recompute, `gori run decoder`, a Repeater/Fuzzer send — is an
   # operator asking for the chain to actually run.
+  #
+  # `reuse` is an earlier result over the SAME `input`, for a caller re-running a chain as it is
+  # typed: the steps both chains open with are taken from it, so only what the edit changed
+  # runs. That goes for an `exec:` step too. Its command is not forked again for every letter of
+  # the step typed after it; a caller that wants it run afresh passes no `reuse`.
   def self.run(registry : Registry, input : Bytes, spec : String, max_out : Int32 = MAX_OUT,
-               run_hooks : Bool = true) : ChainResult
+               run_hooks : Bool = true, reuse : ChainResult? = nil) : ChainResult
     tokens = parse_spec(spec)
-    steps = Array(StepResult).new(tokens.size)
-    current = input
+    steps = reuse ? kept_steps(registry, tokens, reuse) : Array(StepResult).new(tokens.size)
+    current = steps.last?.try(&.output) || input
     stopped = false
 
-    tokens.each do |tok|
+    tokens.each(within: steps.size..) do |tok|
       if stopped
         steps << StepResult.new(tok, registry[tok]?, StepState::Skipped)
         next
@@ -156,6 +188,23 @@ module Gori::Decoder
     end
 
     ChainResult.new(input, steps)
+  end
+
+  # The leading steps of `reuse` that `tokens` would run again unchanged: the same token, still
+  # resolving to the same converter (a library edit can give a saved name another meaning), and
+  # finished. One that failed or was withheld is run again. They end on a step whose output is
+  # still held whole, which is what the next one reads.
+  private def self.kept_steps(registry : Registry, tokens : Array(String), reuse : ChainResult) : Array(StepResult)
+    steps = Array(StepResult).new(tokens.size)
+    reuse.steps.each_with_index do |step, i|
+      break unless step.ok? && step.token == tokens[i]?
+      break unless step.converter == (Decoder.exec_step?(step.token) ? nil : registry[step.token]?)
+      steps << step
+    end
+    while (last = steps.last?) && !last.whole?
+      steps.pop
+    end
+    steps
   end
 
   # The row a withheld hook leaves: `Skipped`, and STOPPING the chain rather than carrying the

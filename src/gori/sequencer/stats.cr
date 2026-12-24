@@ -65,6 +65,9 @@ module Gori::Sequencer
     # max excursion that small over that many bits is not a near-miss — see `cusum_p`.
     CUSUM_MAX_TERMS = 10_000
 
+    # Window columns `positional` tallies per pass over the tokens: a 64 KB table.
+    POSITION_BLOCK = 64
+
     # Int32 entries (1 MiB) the per-symbol-bit bias pass may use as scratch before it stops
     # tallying per column and asks each token directly instead. The band this bounds is the
     # one that shape is FOR — many short tokens, where the table is a few kilobytes — and a
@@ -212,10 +215,20 @@ module Gori::Sequencer
       end
     end
 
+    # Region bytes from which `analyze` lets other fibers run between its passes (P6). Under it
+    # the whole report takes a few ms; 60 MB of tokens take a second.
+    YIELD_BYTES = 256 * 1024
+
+    private def self.breathe(bytes : Int) : Nil
+      Fiber.yield if bytes >= YIELD_BYTES
+    end
+
     def self.analyze(tokens : Array(String)) : Report
+      # Read once: a caller's live list may grow while `breathe` lets its collector run.
+      sample_count = tokens.size
       usable = tokens.reject(&.empty?)
       n = usable.size
-      return empty_report(tokens.size) if n == 0
+      return empty_report(sample_count) if n == 0
       small = n < SMALL_SAMPLE
 
       lengths = usable.map(&.bytesize)
@@ -254,6 +267,7 @@ module Gori::Sequencer
         end
       end
       total_bytes = region_bytes.size.to_i64
+      breathe(total_bytes)
 
       present = [] of UInt8
       gcounts.each_with_index { |c, i| present << i.to_u8 if c > 0 }
@@ -281,8 +295,8 @@ module Gori::Sequencer
       # encoding — a hex token's ASCII bytes are structurally non-uniform (0x30-0x66) and
       # would fail every bit test even when the underlying value is perfectly random.
       # Byte → alphabet index as a flat 256-entry LUT rather than a Hash. This is probed once
-      # per sample byte by three separate loops below (the bit-bias scan, symbol_bits and
-      # serial_test), and the sample reaches millions of bytes, so a direct index beats hashing
+      # per sample byte by each loop below that reads symbols (the bit-bias scan, scan_bits,
+      # serial_test and spectral_test), and the sample reaches millions of bytes, so a direct index beats hashing
       # every one of them. -1 marks a byte absent from the alphabet (never hit: the table is
       # built from the bytes actually present).
       idx_of = Array(Int32).new(256, -1)
@@ -299,10 +313,11 @@ module Gori::Sequencer
       # start would score every column's bias against bytes from different logical fields.
       ones_at = symbol_bit_ones(usable, min_len, bps, idx_of, charset_size, aligned_from_end)
       bit_bias = ones_at.map { |ones| (ones.to_f / n - 0.5).abs }
+      breathe(total_bytes)
 
-      bits = symbol_bits(region_bytes, idx_of, bps)
-      # Monobit / Runs / Long run / Cusum all read this ONE walk of the bitstream — see `BitScan`.
-      bit_scan = scan_bits(bits)
+      # Every bit test but Spectral reads this ONE walk of the bitstream — see `BitScan`.
+      bit_scan = scan_bits(region_bytes, idx_of, bps)
+      breathe(total_bytes)
       # Over the WHOLE tokens, not the region: whether one value follows another is a property
       # of the value an operator was issued, and a counter hidden behind a constant prefix is
       # exactly what `detect_sequential` already goes out of its way to find.
@@ -314,11 +329,12 @@ module Gori::Sequencer
         seq ? Verdict::Fail : Verdict::Pass)
       tests << structure_test(constant_positions, partial_positions, min_len, aligned_from_end)
       tests << gate_bits(monobit_test(bit_scan, small), pow2)
-      tests << gate_bits(poker_test(bits, small), pow2)
+      tests << gate_bits(poker_test(bit_scan, small), pow2)
       tests << gate_bits(runs_test(bit_scan, small), pow2)
       tests << gate_bits(longrun_test(bit_scan, small), pow2)
       tests << chi_square_test(gcounts, present, total_bytes, small)
-      tests << serial_test(region_bytes, idx_of, small)
+      tests << serial_test(region_bytes, gcounts, idx_of, small)
+      breathe(total_bytes)
       tests << compression_test(region_bytes, total_bytes, charset_size, small)
       tests << gate_bits(bit_bias_test(ones_at, n, small, structural, bps), pow2)
       # The three NIST-style additions. Each reads the SAME symbol bitstream the four classic
@@ -328,13 +344,13 @@ module Gori::Sequencer
       # structure (frequencies stay uniform), Spectral a periodicity — the signature of an LCG
       # or a time-seeded counter, which passes every frequency-and-runs test there is.
       tests << gate_bits(cusum_test(bit_scan, small), pow2)
-      tests << gate_bits(approx_entropy_test(bits, small), pow2)
-      tests << gate_bits(spectral_test(bits, small), pow2)
+      tests << gate_bits(approx_entropy_test(bit_scan, small), pow2)
+      tests << gate_bits(spectral_test(region_bytes, idx_of, bps, bit_scan.size, small), pow2)
 
       rating = rate(effective, duplicate_count, seq, tests, small)
 
       Report.new(
-        sample_count: tokens.size, usable_count: n,
+        sample_count: sample_count, usable_count: n,
         min_len: min_len, max_len: len_max, variable_length: len_min != len_max,
         charset_size: charset_size, charset_label: charset_label,
         bits_per_char: bits_per_char, shannon_total: shannon_total,
@@ -396,26 +412,40 @@ module Gori::Sequencer
     # arrays are in token order (left to right within the window), so a caller charting them
     # never has to know which anchor won.
     #
-    # One 256-entry column table, refilled per position rather than reallocated: this runs
-    # twice for a variable-length corpus and min_len reaches the hundreds.
+    # Tallied `POSITION_BLOCK` columns at a time. One column at a time touches every token once
+    # per POSITION, a cache miss each on a corpus of long tokens (55% of the report over 2,000
+    # tokens of 4 KB); a block reads that many consecutive bytes of a token per visit, and its
+    # table stays small however long the tokens are.
     private def self.positional(usable : Array(String), min_len : Int32, n : Int32,
                                 from_end : Bool) : {Array(Float64), Float64, Array(Bool), Array(Int32)}
       per_pos = Array(Float64).new(min_len, 0.0)
       constant = Array(Bool).new(min_len, false)
       distinct_at = Array(Int32).new(min_len, 0)
       effective = 0.0
-      col = Array(Int32).new(256, 0)
-      (0...min_len).each do |p|
-        col.fill(0)
+      cols = Slice(Int32).new({min_len, POSITION_BLOCK}.min * 256, 0)
+      start = 0
+      while start < min_len
+        width = {POSITION_BLOCK, min_len - start}.min
+        cols.fill(0)
+        cp = cols.to_unsafe
         usable.each do |t|
-          sl = t.to_slice
-          col[sl.unsafe_fetch(from_end ? sl.size - min_len + p : p)] += 1
+          tp = t.to_unsafe + (from_end ? t.bytesize - min_len + start : start)
+          k = 0
+          while k < width
+            cp[(k << 8) + tp[k]] += 1
+            k += 1
+          end
         end
-        distinct = col.count(&.positive?)
-        per_pos[p] = shannon(col, n.to_i64)
-        effective += Math.log2(distinct.to_f) if distinct > 0
-        constant[p] = distinct == 1
-        distinct_at[p] = distinct
+        width.times do |i|
+          col = cols[i * 256, 256]
+          p = start + i
+          distinct = col.count(&.positive?)
+          per_pos[p] = shannon(col, n.to_i64)
+          effective += Math.log2(distinct.to_f) if distinct > 0
+          constant[p] = distinct == 1
+          distinct_at[p] = distinct
+        end
+        start += width
       end
       {per_pos, effective, constant, distinct_at}
     end
@@ -528,59 +558,114 @@ module Gori::Sequencer
         dups > 0 ? Verdict::Fail : Verdict::Pass)
     end
 
-    # Everything four of the bit tests read off the symbol bitstream, collected in ONE pass.
+    # Everything the bit tests read off the symbol bitstream, collected in ONE pass.
     #
-    # Monobit, Runs, Long run and Cusum are each a single linear walk of the same
-    # multi-megabit array, and they were four of them: Monobit and Runs BOTH called
-    # `bits.count(1_u8)` (the same count, twice), Long run walked it again for the longest
-    # identical stretch and Cusum a fourth time for the random walk's largest excursion. On a
-    # 50,000-token sample that is 6.4M elements traversed four times — 82 ms of the report's
-    # 153, re-paid on every TUI throttle tick and every MCP `sequence_results` poll (P6).
-    # None of the four needs anything the others compute, so the scan is hoisted here and each
-    # test keeps its own guards, thresholds and wording over the numbers it already used
-    # (measured, `bench/sequencer_stats_bench.cr`).
+    # Monobit, Runs, Long run and Cusum are each a single linear walk of the same bits, and they
+    # were four of them; Poker and the two block lengths of Approx entropy were three more, all
+    # over an array holding the stream at one BYTE per bit — 6.4 MB for 50,000 hex tokens, 240 MB
+    # for 300 tokens of 200 KB. On a report re-run on every TUI throttle tick and MCP poll (P6)
+    # that array and its walks were most of the cost, and no test needs it: the bits come straight
+    # off the region's bytes, and each test keeps its own guards, thresholds and wording over the
+    # numbers it already used (`bench/sequencer_stats_bench.cr`).
     record BitScan,
-      size : Int32,
+      size : Int64,
       ones : Int64,
       runs : Int64,
-      longest : Int32,
-      excursion : Int32
+      longest : Int64,
+      excursion : Int64,
+      # Occurrences of each 4-bit value over the stream cut into non-overlapping groups.
+      nibbles : Array(Int64),
+      # Occurrences of each (`apen_m` + 1)-bit pattern over the circularly extended stream.
+      windows : Array(Int64),
+      apen_m : Int32
 
-    # `prev = 2_u8` (never a bit value) is `longrun_test`'s own opener, kept so the first
-    # element starts a run of 1; `runs` counts TRANSITIONS + 1, which is what
-    # `(1...size).each { runs += 1 if bits[i] != bits[i - 1] }` computed.
-    private def self.scan_bits(bits : Array(UInt8)) : BitScan
-      n = bits.size
-      ones = 0_i64
-      runs = n > 0 ? 1_i64 : 0_i64
-      longest = 0
-      cur = 0
-      prev = 2_u8
-      walk = 0
-      excursion = 0
-      ptr = bits.to_unsafe
-      i = 0
-      while i < n
-        b = ptr[i]
-        if b == 1_u8
-          ones += 1
-          walk += 1
-        else
-          walk -= 1
+    # Each region byte is its alphabet index written MSB-first in `bps` bits; `bps` 0 (an
+    # alphabet of one symbol) is an empty stream. `runs` counts TRANSITIONS + 1.
+    #
+    # A whole symbol at a time: what its bits do to each figure is worked out once per symbol
+    # value (`SymbolBits`), so the walk costs one step per token byte instead of one per bit.
+    private def self.scan_bits(region : Bytes, idx_of : Array(Int32), bps : Int32) : BitScan
+      n = region.size.to_i64 * bps
+      m = n > 0 ? (Math.log2(n.to_f).floor.to_i - 6).clamp(APEN_M_MIN, APEN_M_MAX) : APEN_M_MIN
+      nibbles = Array(Int64).new(16, 0_i64)
+      windows = Array(Int64).new(1 << (m + 1), 0_i64)
+      return BitScan.new(n, 0_i64, 0_i64, 0_i64, 0_i64, nibbles, windows, m) if n == 0
+
+      table = Array(SymbolBits).new(1 << bps) { |v| SymbolBits.of(v, bps) }
+      # The stream's `m + bps`-bit patterns ending on each symbol: between them they hold every
+      # (m+1)-bit window, `bps` to a pattern.
+      patterns = Array(Int64).new(1 << (m + bps), 0_i64)
+      tp = table.to_unsafe
+      np = nibbles.to_unsafe
+      pp = patterns.to_unsafe
+      ix = idx_of.to_unsafe
+      mask = (1 << (m + bps)) - 1
+      # The last bits read, newest lowest. It starts out holding the END of the stream, which is
+      # the circular extension the windows are counted over.
+      acc = 0
+      region[{region.size - 16, 0}.max..].each { |byte| acc = ((acc << bps) | ix[byte]) & 0xffff }
+      walk = excursion = runs = longest = cur = 0_i64
+      prev = -1 # never a bit value: the first bit opens a run
+      loose = 0 # bits read past the last whole 4-bit group
+      region.each do |byte|
+        v = ix[byte]
+        bits = tp + v
+        acc = ((acc << bps) | v) & 0xffff
+        pp[acc & mask] &+= 1
+        loose &+= bps
+        while loose >= 4
+          loose &-= 4
+          np[(acc >> loose) & 15] &+= 1
         end
-        if b == prev
-          cur += 1
-        else
-          runs += 1 unless i == 0
-          cur = 1
+
+        high = walk &+ bits.value.highest
+        low = 0_i64 &- (walk &+ bits.value.lowest)
+        excursion = high if high > excursion
+        excursion = low if low > excursion
+        walk &+= bits.value.sum
+
+        same = prev == bits.value.first
+        cur = (same ? cur : 0_i64) &+ bits.value.leading
+        runs &+= bits.value.changes &+ (same ? 0 : 1)
+        longest = cur if cur > longest
+        longest = bits.value.longest.to_i64 if bits.value.longest > longest
+        cur = bits.value.trailing.to_i64 if bits.value.changes > 0
+        prev = v & 1
+      end
+      patterns.each_with_index do |count, pattern|
+        next if count == 0
+        bps.times { |k| windows[(pattern >> k) & ((1 << (m + 1)) - 1)] += count }
+      end
+      BitScan.new(n, (n + walk) // 2, runs, longest, excursion, nibbles, windows, m)
+    end
+
+    # What one symbol's bits, read MSB-first, add to `BitScan`. The walk steps +1 on a 1 and -1
+    # on a 0: `sum` is where it ends, `highest`/`lowest` the extremes on the way. The rest is
+    # about runs of equal bits: `first` bit, `changes` between neighbours, and the lengths of the
+    # `leading`, `trailing` and `longest` run.
+    private record SymbolBits, sum : Int32, highest : Int32, lowest : Int32,
+      first : Int32, changes : Int32, leading : Int32, trailing : Int32, longest : Int32 do
+      def self.of(v : Int32, bps : Int32) : self
+        sum = changes = leading = longest = run = 0
+        highest = Int32::MIN
+        lowest = Int32::MAX
+        prev = -1
+        (bps - 1).downto(0) do |k|
+          b = (v >> k) & 1
+          sum += b == 1 ? 1 : -1
+          highest = {highest, sum}.max
+          lowest = {lowest, sum}.min
+          if prev >= 0 && b != prev
+            changes += 1
+            run = 0
+          end
+          run += 1
+          leading = run if changes == 0
+          longest = {longest, run}.max
           prev = b
         end
-        longest = cur if cur > longest
-        a = walk.abs
-        excursion = a if a > excursion
-        i += 1
+        new(sum, highest, lowest, (v >> (bps - 1)) & 1, changes, leading, run, longest)
       end
-      BitScan.new(n, ones, runs, longest, excursion)
     end
 
     private def self.monobit_test(scan : BitScan, small : Bool) : TestRow
@@ -592,15 +677,10 @@ module Gori::Sequencer
       TestRow.new("Monobit", "z=#{fmt(z)}", "ones #{pct(ones.to_f / n)}", grade(p, small))
     end
 
-    private def self.poker_test(bits : Array(UInt8), small : Bool) : TestRow
-      m = bits.size // 4
+    private def self.poker_test(scan : BitScan, small : Bool) : TestRow
+      m = scan.size // 4
       return insufficient("Poker", "#{m} groups") if m < 80
-      freq = Array(Int32).new(16, 0)
-      m.times do |i|
-        v = (bits[i * 4] << 3) | (bits[i * 4 + 1] << 2) | (bits[i * 4 + 2] << 1) | bits[i * 4 + 3]
-        freq[v] += 1
-      end
-      sumsq = freq.sum { |f| f.to_f * f.to_f }
+      sumsq = scan.nibbles.sum { |f| f.to_f * f.to_f }
       x = (16.0 / m) * sumsq - m
       p = chi2_sf(x, 15)
       TestRow.new("Poker", "X=#{fmt(x)}", "df 15", grade(p, small))
@@ -655,20 +735,35 @@ module Gori::Sequencer
     # transitions a uniform frequency table would miss), using the alphabet indices so a
     # hex/base64 encoding doesn't inject spurious correlation.
     #
-    # The indices are read straight off the region's bytes through `idx_of` rather than from a materialized index array: that array was one Int32 per region
-    # byte (6.4 MB on a 50k×32 hex sample) on a path the TUI re-runs on a throttle and every MCP
-    # poll re-runs from scratch. Same sums in the same order, so `r` is bit-identical.
-    private def self.serial_test(region : Bytes, idx_of : Array(Int32), small : Bool) : TestRow
+    # Only the lag-1 products need a walk of the region: the plain sums come from the byte
+    # counts, less the one symbol each side of the pairing lacks. Whole numbers far below 2^53,
+    # so the figures are exact.
+    private def self.serial_test(region : Bytes, gcounts : Array(Int32), idx_of : Array(Int32), small : Bool) : TestRow
       m = region.size
       return insufficient("Serial corr", "#{m} symbols") if m < 100
-      sx = 0.0; sy = 0.0; sxy = 0.0; sx2 = 0.0; sy2 = 0.0
       pairs = m - 1
-      x = idx_of.unsafe_fetch(region.unsafe_fetch(0)).to_f
-      (1..pairs).each do |i|
-        y = idx_of.unsafe_fetch(region.unsafe_fetch(i)).to_f
-        sx += x; sy += y; sxy += x * y; sx2 += x * x; sy2 += y * y
-        x = y
+      sum = sum2 = 0_i64
+      gcounts.each_with_index do |c, b|
+        next if c == 0
+        v = idx_of.unsafe_fetch(b).to_i64
+        sum += v * c
+        sum2 += v * v * c
       end
+      ix = idx_of.to_unsafe
+      first = x = ix[region.unsafe_fetch(0)]
+      products = 0_i64
+      i = 1
+      while i < m
+        y = ix[region.unsafe_fetch(i)]
+        products &+= x &* y
+        x = y
+        i += 1
+      end
+      sx = (sum - x).to_f
+      sy = (sum - first).to_f
+      sx2 = (sum2 - x * x).to_f
+      sy2 = (sum2 - first * first).to_f
+      sxy = products.to_f
       den = Math.sqrt((pairs * sx2 - sx * sx) * (pairs * sy2 - sy * sy))
       r = den == 0 ? 0.0 : (pairs * sxy - sx * sy) / den
       verdict = if r.abs > 0.1
@@ -689,7 +784,7 @@ module Gori::Sequencer
       return insufficient("Compression", "#{bytes} bytes") if bytes < 64
       # Cap the deflate input. The ratio is a stable statistic long before the whole sample is
       # consumed, but a full 50k-token sample is multiple megabytes to deflate — on a path the
-      # TUI re-runs on a throttle and every MCP poll re-runs from scratch. A prefix of the
+      # TUI re-runs on a throttle and an MCP poll re-runs for new tokens. A prefix of the
       # region buffer, so the constant columns a structural prefix contributes (which deflate to
       # nothing and would drag the ratio under any floor) are already out of it.
       raw = region[0, {region.size, COMPRESS_SCAN_CAP}.min]
@@ -747,7 +842,7 @@ module Gori::Sequencer
     # that budget (n/z past CUSUM_MAX_TERMS·4) means an excursion orders of magnitude under the
     # random expectation, which is itself decisive: report 0 rather than spend the series
     # confirming it.
-    private def self.cusum_p(z : Int32, n : Int32) : Float64
+    private def self.cusum_p(z : Int64, n : Int64) : Float64
       return 0.0 if n.to_f / z > 4.0 * CUSUM_MAX_TERMS
       sq = Math.sqrt(n.to_f)
       zf = z.to_f
@@ -772,44 +867,23 @@ module Gori::Sequencer
     # built from a repeating block — a nonce reused across a chunk of the token, a PRNG with a
     # short cycle — keeps every SINGLE-bit frequency uniform (so Monobit/Poker pass) while the
     # transition structure gives it away here.
-    private def self.approx_entropy_test(bits : Array(UInt8), small : Bool) : TestRow
-      n = bits.size
+    private def self.approx_entropy_test(scan : BitScan, small : Bool) : TestRow
+      n = scan.size
       return insufficient("Approx entropy", "#{n} bits") if n < APEN_MIN_BITS
-      m = (Math.log2(n.to_f).floor.to_i - 6).clamp(APEN_M_MIN, APEN_M_MAX)
-      apen = block_phi(bits, m) - block_phi(bits, m + 1)
+      m = scan.apen_m
+      # Every (m+1)-bit window opens with the m-bit window that starts on the same bit, so the
+      # shorter counts are the longer ones summed in pairs.
+      wide = scan.windows
+      narrow = Array(Int64).new(1 << m) { |v| wide[2 * v] + wide[2 * v + 1] }
+      apen = block_phi(narrow, n) - block_phi(wide, n)
       chi = 2.0 * n * (Math.log(2.0) - apen)
       p = chi2_sf(chi, 1 << m)
       TestRow.new("Approx entropy", "ApEn=#{fmt(apen)}", "m=#{m} · ideal #{fmt(Math.log(2.0))}", grade(p, small))
     end
 
-    # φ^(m): Σ π ln π over the 2^m block patterns of the CIRCULARLY extended bitstream (the
-    # last m-1 bits wrap onto the first), so all n windows exist and the two φ values are
-    # comparable. A flat 2^m counter array, rolled with a shift-and-mask.
-    #
-    # The wrap is split out of the loop rather than expressed as `(i + m - 1) % n`. `m` is at
-    # most APEN_M_MAX+1 and `n` at least APEN_MIN_BITS, so only the LAST m-1 windows wrap at
-    # all — the modulo was an integer division per bit, twice per report, over a stream that
-    # reaches 6.4M bits. Identical indices, and so identical counts.
-    private def self.block_phi(bits : Array(UInt8), m : Int32) : Float64
-      n = bits.size
-      counts = Array(Int32).new(1 << m, 0)
-      cp = counts.to_unsafe
-      bp = bits.to_unsafe
-      mask = (1 << m) - 1
-      v = 0
-      (0...(m - 1)).each { |i| v = ((v << 1) | bp[i]) & mask }
-      straight = n - (m - 1)
-      i = 0
-      while i < straight
-        v = ((v << 1) | bp[i + m - 1]) & mask
-        cp[v] += 1
-        i += 1
-      end
-      while i < n
-        v = ((v << 1) | bp[i + m - 1 - n]) & mask
-        cp[v] += 1
-        i += 1
-      end
+    # φ^(m): Σ π ln π over the block patterns of the CIRCULARLY extended bitstream (the last
+    # bits wrap onto the first), so all n windows exist and the two φ values are comparable.
+    private def self.block_phi(counts : Array(Int64), n : Int64) : Float64
       total = n.to_f
       s = 0.0
       counts.each do |c|
@@ -825,11 +899,15 @@ module Gori::Sequencer
     # test that catches a linear-congruential or time-seeded generator — such a stream has
     # uniform bit frequencies, well-behaved runs and near-ideal compression, and every other
     # row in this table passes it.
-    private def self.spectral_test(bits : Array(UInt8), small : Bool) : TestRow
-      avail = {bits.size, DFT_MAX_BITS}.min
-      return insufficient("Spectral", "#{bits.size} bits") if avail < DFT_MIN_BITS
+    private def self.spectral_test(region : Bytes, idx_of : Array(Int32), bps : Int32,
+                                   size : Int64, small : Bool) : TestRow
+      avail = {size, DFT_MAX_BITS}.min
+      return insufficient("Spectral", "#{size} bits") if avail < DFT_MIN_BITS
       n = 1 << Math.log2(avail.to_f).floor.to_i # radix-2 FFT wants a power-of-two length
-      re = Array(Float64).new(n) { |i| bits.unsafe_fetch(i) == 1_u8 ? 1.0 : -1.0 }
+      re = Array(Float64).new(n) do |i|
+        v = idx_of.unsafe_fetch(region.unsafe_fetch(i // bps))
+        (v >> (bps - 1 - i % bps)) & 1 == 1 ? 1.0 : -1.0
+      end
       im = Array(Float64).new(n, 0.0)
       fft(re, im)
       threshold = Math.sqrt(Math.log(1.0 / 0.05) * n)
@@ -840,7 +918,7 @@ module Gori::Sequencer
       d = (below - expected) / Math.sqrt(n * 0.95 * 0.05 / 4.0)
       # Say so when the spectrum came from a prefix, so the number is never silently a different
       # measurement from the one the sample size implies (same rule as the compression row).
-      scope = n < bits.size ? " · first #{n} bits" : ""
+      scope = n < size ? " · first #{n} bits" : ""
       TestRow.new("Spectral", "d=#{fmt(d)}", "#{below}/#{half} peaks under T#{scope}", grade(two_sided(d), small))
     end
 
@@ -1033,12 +1111,19 @@ module Gori::Sequencer
     private def self.common_prefix_len(tokens : Array(String)) : Int32
       return 0 if tokens.size < 2
       first = tokens[0].to_slice
-      limit = tokens.min_of(&.bytesize)
-      i = 0
-      while i < limit && tokens.all? { |t| t.to_slice[i] == first[i] }
-        i += 1
+      len = first.size
+      # A token at a time, not a byte position at a time: see `positional`.
+      tokens.each do |t|
+        sl = t.to_slice
+        len = sl.size if sl.size < len
+        i = 0
+        while i < len && sl.unsafe_fetch(i) == first.unsafe_fetch(i)
+          i += 1
+        end
+        len = i
+        break if len == 0
       end
-      i
+      len
     end
 
     # The constant gap between every consecutive pair in `values`, or nil if the gaps
@@ -1232,7 +1317,7 @@ module Gori::Sequencer
     end
 
     # Add `count` to each of the `bps` bit slots of one column whose symbol index is `v`,
-    # MSB-first — the same bit order `symbol_bits` writes the bitstream in.
+    # MSB-first — the same bit order `scan_bits` reads the bitstream in.
     private def self.expand_bit_ones(oa : Pointer(Int32), at : Int32, v : Int32,
                                      bps : Int32, count : Int32) : Nil
       k = 0
@@ -1242,23 +1327,7 @@ module Gori::Sequencer
       end
     end
 
-    # The symbol bitstream over the variable region: each byte → its alphabet index → `bps` bits
-    # (MSB-first). Empty when the alphabet has ≤ 1 symbol (no bits to test).
-    #
-    # Presized: the final length is known exactly (region bytes × bps), and growing from
-    # capacity 0 to the millions of elements a full sample produces means ~20 doubling reallocs,
-    # each copying everything written so far.
-    private def self.symbol_bits(region : Bytes, idx_of : Array(Int32), bps : Int32) : Array(UInt8)
-      return [] of UInt8 if bps <= 0
-      bits = Array(UInt8).new(region.size * bps)
-      region.each do |b|
-        v = idx_of.unsafe_fetch(b)
-        (bps - 1).downto(0) { |k| bits << ((v >> k) & 1).to_u8 }
-      end
-      bits
-    end
-
-    private def self.shannon(counts : Array(Int32), n : Int64) : Float64
+    private def self.shannon(counts : Indexable(Int32), n : Int64) : Float64
       return 0.0 if n <= 0
       h = 0.0
       counts.each do |c|
