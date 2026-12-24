@@ -244,6 +244,17 @@ module Gori::Tui
       end
     end
 
+    # ` ▾ ` at the right end of the bottom border: rows continue below the last one drawn. The
+    # gauge counts logical lines, so it reads "at the end" over one wrapped line that still has
+    # pages to go. `content` is the card's `inset(1, 1)`, as for the gauge.
+    MORE_BELOW = " ▾ "
+
+    def self.more_below(screen : Screen, content : Rect, focused : Bool, bg : Color = Theme.bg) : Nil
+      return if content.w < MORE_BELOW.size
+      screen.text(content.right - MORE_BELOW.size, content.bottom, MORE_BELOW,
+        focused ? Theme.focus_gold : Theme.muted, bg)
+    end
+
     def self.scroll_gauge_top(content : Rect, total : Int32, mx : Int32, my : Int32) : Int32?
       track = Scrollbars::Track.for(content, total) || return nil
       track.click(my).top if track.hit?(mx, my)

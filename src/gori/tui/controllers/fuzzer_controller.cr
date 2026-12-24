@@ -234,6 +234,7 @@ module Gori::Tui
       row.direction("left", "Template", :secondary) if kind.in?(:mode, :together)
       row.arrows("Row")
       row.add("Del", "Remove", :secondary) if kind == :set
+      row.alternatives("fuzz.set-up", "fuzz.set-down", "Reorder", :extra) if kind == :set && set_movable?
       row.tab("Pane", :secondary)
       row.menu_exit("Strip")
     end
@@ -691,6 +692,19 @@ module Gori::Tui
       when :together then @host.open_fuzz_together_prompt
       when :advanced then @host.open_fuzz_advanced_editor
       end
+    end
+
+    # The CONFIG cursor is on a payload set — what the reorder keys act on.
+    def set_selected? : Bool
+      current_view.try { |v| v.focus == :config && !v.current_set_index.nil? } || false
+    end
+
+    private def set_movable? : Bool
+      set_selected? && (current_view.try(&.set_specs.size) || 0) > 1
+    end
+
+    def fuzz_move_set(dir : Int32) : Nil
+      current_view.try(&.move_set(dir))
     end
 
     private def config_up(v : FuzzerView) : Nil

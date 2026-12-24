@@ -652,7 +652,7 @@ module Gori::Tui
       parts = line.split(' ')
       s = "#{parts[0]?} #{parts[1]?}".strip
       s = "new" if s.empty?
-      s.size > max ? "#{s[0, max - 1]}…" : s
+      Chrome.clip_name(s, max)
     end
 
     # HTTP method from the template's request line — feeds the sub-tab filter's `method:`.
@@ -1602,6 +1602,19 @@ module Gori::Tui
       if i = current_set_index
         remove_set(i)
       end
+    end
+
+    # ⇧K/⇧J on a set row — swap it with its neighbour and follow it. A set's number is the `§`
+    # position it feeds (Pitchfork, Cluster bomb), so this re-pairs the two. False, with
+    # nothing changed, off a set row and at either end of the list.
+    def move_set(d : Int32) : Bool
+      i = current_set_index || return false
+      j = i + d
+      return false unless 0 <= j < @sets.size
+      @session_unread.delete("sets")
+      @sets.swap(i, j)
+      @cfg_row = j
+      @dirty = true
     end
 
     # The payload sets, for the Set overlay to seed an edit and the engine to build.

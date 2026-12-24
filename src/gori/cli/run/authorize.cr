@@ -52,8 +52,6 @@ module Gori
           p.on("--identities=FILE", "Identity set as JSON ('-' = stdin, which needs a pipe or a redirect — a terminal is refused); default: the project's saved set") { |v| identities_file = v }
           project_options(p, proj, "read")
           p.on("--unsafe-methods", "Also replay POST/PUT/PATCH/DELETE — each identity re-runs the side effect") { unsafe_methods = true }
-          # `probe --active`'s spelling of the same permission (#1389).
-          p.on("--unsafe", "Alias for --unsafe-methods") { unsafe_methods = true }
           p.on("--param=WHERE", "Test object ids: where the id is, path:N (the Nth path segment) or a query parameter's name") { |v| object_param = once(object_param, v, "--param") }
           p.on("--owns NAME=ID", "Test object ids: identity NAME's own id (repeatable; the baseline owns the captured one)") { |v| object_owners << parse_object_owner(v) }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (Sandbox/exclude still apply)") { allow_unscoped = true }

@@ -193,7 +193,7 @@ The Fuzzer is an Intruder-style engine: mark positions in a request, attach payl
 | `pitchfork` | Parallel sets: payload *n* from each set together |
 | `clusterbomb` | Every combination across all sets |
 
-The first two take one payload set. The last two take one per marked position. Pass more sets than the mode consumes and gori says how many it will not draw from, and how to use them, before the run starts. Two wordlists under the default `sniper` sweep the first one into every position.
+The first two take one payload set. The last two take one per marked position: the first set in CONFIG goes to the first position, and so on. `⇧K` and `⇧J` on a set move it up or down, which changes the position it feeds. Pass more sets than the mode consumes and gori says how many it will not draw from, and how to use them, before the run starts. Two wordlists under the default `sniper` sweep the first one into every position.
 
 ### Positions and Payloads
 

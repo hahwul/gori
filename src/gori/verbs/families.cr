@@ -50,6 +50,7 @@ module Gori
       {:fold_ids, 'g'},
       {:fold_queries, 'q'},
       {:js_refs, 'J'},
+      {:untested, 'U'}, # Sitemap: endpoints no active tool has tested
       {:matched_only, 'm'},
       {:distribution, 'v'},
       {:shape_groups, 'G'},

@@ -2593,6 +2593,16 @@ module Gori
         p.on("-y", "--yes", "Accepted and ignored (this delete asks no confirmation)") { }
       end
 
+      # A flag that belongs to a sibling command: refused like any unknown one, but naming the
+      # command that takes it instead of the nearest spelling here. It has no row in `--help`.
+      private def self.sibling_flag(p : OptionParser, prefix : String, flag : String, &hint : String -> String) : Nil
+        p.on("#{flag}=VALUE", "") do |v|
+          usage_abort "#{prefix}: unknown option: #{flag} — #{hint.call(Output.term_safe(v))}\n" \
+                      "Run '#{prefix} --help' for its options."
+        end
+        p.@flags.pop
+      end
+
       # `--project=NAME` / `--db=PATH`, the two ways a command names its project. A class and
       # not a record because OptionParser fills it in from callbacks.
       class ProjectFlags
@@ -2642,11 +2652,26 @@ module Gori
         positional
       end
 
+      # One thing, two names across sibling commands: a parser that has the first also takes the
+      # second. Both names mean the same wherever either exists, so neither can be missing from
+      # a new command. A flag whose MEANING differs per command (`--header`, `-n`) stays out.
+      FLAG_ALIASES = {
+        {"--insecure-upstream", "--insecure"},
+        {"--request-file", "--request"},
+        {"--request", "--request-file"},
+        {"--unsafe-methods", "--unsafe"},
+        {"--unsafe", "--unsafe-methods"},
+        {"--show-values", "--include-sensitive"},
+      }
+
       # `parse_args`'s parser, unparsed, for a command that keeps it whole (to print as its
       # usage, or to sink `unknown_args` its own way). `CLI.option_parser`, with the prefix
       # on the missing-value refusal as every `gori run` message carries it.
       private def self.option_parser(prefix : String, & : OptionParser ->) : OptionParser
-        CLI.option_parser(prefix, "#{prefix}: ", on_error: ->(message : String) { usage_abort(message) }) { |p| yield p }
+        CLI.option_parser(prefix, "#{prefix}: ", on_error: ->(message : String) { usage_abort(message) }) do |p|
+          yield p
+          FLAG_ALIASES.each { |(flag, name)| CLI.alias_flag(p, name, flag) }
+        end
       end
 
       # A sender's way to the exact response bytes, which only `show` prints (`--format raw`).

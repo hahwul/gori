@@ -155,6 +155,14 @@ For example, `/ status:5xx` → `⇧T` marks every path the filter shows (or mar
 
 **`t` marks, `⇧T` marks all and `Space` → `m` tags**: `t` / `⇧T` mean mark / mark all in every list tab, so tagging is the menu entry here. `⇧T` marks every **captured path** the tree currently shows (the `/` filter and the open folds decide the set), and host and folder rows are skipped. A synthetic `{uuid}` / `[1, 2, 3 …]` fold is not a real path, so it can't be marked or tagged. A range passes over it, and `t` on one says so.
 
+### Untested endpoints {#untested}
+
+`Space` `Z` `U` (**Display…** → **Untested only**) keeps the endpoints you have not tested yet, and the filter row shows `untested` while it is on. Click that word, or press the same keys, to see the whole tree again. An endpoint counts as tested, one method at a time, once a request to it went out from the Repeater, the Fuzzer, the Miner, the Sequencer, Authorize, Probe, a retest, Steps or an agent and is in History, or once a saved Fuzzer run covers it. While it is on, a host row exports, and opens in Params, only the paths it still shows. A run that was neither recorded nor saved leaves its endpoint untested, and so does a Discover crawl. `gori run sitemap --untested` and MCP `list_sitemap` with `untested:true` give the same list.
+
+### Requests behind a row {#show-in-history}
+
+`o` opens one captured request of the selected endpoint. To see them all, press `Space` → `f` (**Show in History**). History opens with a filter for that host and path, such as `host:shop.test path:/api/orders`, which you can go on editing. The History view and lenses still apply, so switch the view to **All** (`v`) to see Fuzzer rows too. On a folder row or an id fold it lists everything below that path. It replaces the filter History had, and the status line shows the old one.
+
 ### Parameters {#params}
 
 Press `p` on a Sitemap row to open the **Params** sub-tab (`Sitemap · Discover · Diff · Params`) narrowed to that host or subtree. It lists every input name the captured requests carry, one row per endpoint, location and name. Locations are `query`, `form`, `multipart`, `json`, `headers` and `cookies`. Each row shows how many flows carried the name, a few sample values, and a `↩` when a value of four or more bytes came back verbatim in the first 256 KiB of the decoded response body. `↩` marks a place to look for XSS or injection, not a finding. JSON names are paths such as `user.email` and `items[].id`. The `[]` only collapses array indices and is not JsonPath syntax. Headers every browser sends (`User-Agent`, `Accept*`, `Sec-*`, …) are left out until you press `a`.

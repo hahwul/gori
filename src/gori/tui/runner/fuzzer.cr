@@ -61,6 +61,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     fuzz_save_results : Nil,
     to: fuzzer_controller
 
+  def fuzzer_set_selected? : Bool
+    fuzzer_controller.set_selected?
+  end
+
+  def fuzz_move_set(dir : Int32) : Nil
+    fuzzer_controller.fuzz_move_set(dir)
+  end
+
   def fuzzer_results_saveable? : Bool
     fuzzer_controller.results_saveable?
   end

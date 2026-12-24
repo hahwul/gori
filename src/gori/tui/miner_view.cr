@@ -95,7 +95,7 @@ module Gori::Tui
     end
 
     def summary(max : Int32 = 32) : String
-      SeededSession.clip(SeededSession.request_summary(@request), max)
+      Chrome.clip_name(SeededSession.request_summary(@request), max)
     end
 
     def target_origin : String

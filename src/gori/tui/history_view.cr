@@ -1925,10 +1925,10 @@ module Gori::Tui
 
     # --- QL bar editing ------------------------------------------------------
 
-    # Replace the bar's contents wholesale, caret at the end. The one caller is `^E` in the view
-    # picker (runner/views.cr), which loads a saved view's query back into the bar to be edited —
-    # the ONLY place a view writes to @query, since picking one is a lens and deliberately leaves
-    # what the operator typed alone.
+    # Replace the bar's contents wholesale, caret at the end. Two callers: `^E` in the view picker
+    # (runner/views.cr), which loads a saved view's query back into the bar to be edited — the ONLY
+    # place a view writes to @query, since picking one is a lens and deliberately leaves what the
+    # operator typed alone — and the Sitemap's "Show in History".
     def set_query(text : String) : Nil
       @query = text
       @qcx = @query.size

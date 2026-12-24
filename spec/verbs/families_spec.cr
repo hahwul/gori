@@ -276,7 +276,7 @@ describe "Display… and Protocol… (#1274 WP9)" do
       detail.toggle-reflected detail.toggle-split detail.toggle-unicode detail.toggle-ws dom.show-all fuzz.dist fuzz.extractors fuzz.group fuzz.matched history.columns
       history.toggle-follow history.toggle-static params.all-headers probe.toggle-closed probe.toggle-group repeater.toggle-diff repeater.toggle-envelope
       repeater.toggle-hex repeater.toggle-pretty repeater.toggle-reflected repeater.toggle-resp-hex repeater.toggle-unicode
-      sitemap.toggle-grouping sitemap.toggle-js-refs sitemap.toggle-query-fold sitemap.toggle-static
+      sitemap.toggle-grouping sitemap.toggle-js-refs sitemap.toggle-query-fold sitemap.toggle-static sitemap.toggle-untested
     ])
     reg = Gori::Verbs.registry
     %w[repeater.pretty-request fuzz.pretty-template repeater.toggle-decoded].each do |id|

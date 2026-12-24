@@ -58,6 +58,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   forward sitemap_toggle_grouping : Nil,
     sitemap_toggle_query_fold : Nil,
     sitemap_toggle_js_refs : Nil,
+    sitemap_toggle_untested : Nil,
     to: sitemap_controller
 
   # `sitemap.js-scan` (#1243) — read the captured JS responses and HTML pages behind the tree's
@@ -167,6 +168,21 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # lands here — say so rather than repeating "no captured request", which would read
     # as "this path was never captured".
     @toast = "that request was pruned since the tree was built" unless show_flow_detail(id)
+  end
+
+  # Every captured request under the cursor row, as a History filter the operator can go on
+  # editing. It takes the place of the filter that was there, so the toast says which one.
+  def sitemap_show_history : Nil
+    unless query = sitemap_controller.view.selected_history_query
+      @toast = "no captured request for this path — capture it, or use Discover"
+      return
+    end
+    history = history_controller.view
+    replaced = history.query
+    history.set_query(query)
+    focus_tab(:history)
+    return if replaced.blank? || replaced == query
+    @toast = "replaced the History filter: #{DisplayColumns.display_safe(replaced)}"
   end
 
   # The sighting a JavaScript-only row stands for: the newest one read in CODE, else the newest

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gori run` takes the name a sibling command uses for the same flag: `--request` or `--request-file`, `--insecure`, `--unsafe` or `--unsafe-methods`, `--include-sensitive` for `--show-values`, and `send --target`. `send --flow 1` now names the command that resends a captured flow (#2354).
+- The Sitemap can show only the endpoints you have not tested yet (`Space` `Z` `U`), and `Space` `f` lists every captured request of the selected host or path in History (#2353).
+- The Repeater puts `▾` on the border of a request or response that goes on below the pane, and a sub-tab gori named keeps the end of its path, as in `GET /api…/members` (#2353).
+- `⇧K` and `⇧J` move a payload set up or down in the Fuzzer's CONFIG card, which changes the position it feeds (#2353).
+- Project settings show `● unsaved` until an edit is applied. Clearing Bind Port, Bind IP, a timeout or the capture limit goes back to the global value, where it used to be refused as invalid (#2353).
 - Press a tab's number twice to go straight into it: `5 5` reaches the Repeater's panes, where it used to take `5` and `Enter` twice. The tab bar names the key. A saved Repeater session now opens on REQUEST instead of TARGET, and a new one still starts on TARGET (#2350).
 - Probe can group its findings by site. `Space` `Z` `C` goes from by check to by site to one row per finding. A site's row counts its findings by severity, the worst site comes first, and `c` on it dismisses the findings it shows (#2347).
 - `Space` `Z` `r` marks where a response repeats what its request sent, in the History detail and the Repeater. Orange means a quote or an angle bracket came back unescaped, and the border says which one and where, such as `q · script · raw " >`. `Ctrl-F` with nothing typed steps through the marks. `gori run show --reflected` and MCP `get_flow` with `reflected:true` list the same (#2344).

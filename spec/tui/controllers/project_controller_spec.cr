@@ -119,6 +119,23 @@ describe ProjectController do
     end
   end
 
+  # The card's border says of a pinned row that removing it restores global, so blanking one does.
+  it "takes a blanked field as a return to the global value" do
+    TuiContract.with_session("project-settings-blank") do |session|
+      host = ApplySpyHost.new(session)
+      host.tab = :project
+      ctl = ProjectController.new(host)
+      ctl.on_enter
+      ctl.view.focus_pane(:settings)
+      ctl.view.select_setting(ProjectView::SETTINGS_FIELD_BASE + ProjectView::SETTINGS_BIND_PORT_INDEX)
+      6.times { settings_key(ctl, Termisu::Input::Key::Backspace) }
+      settings_key(ctl, Termisu::Input::Key::Enter)
+      host.applied.size.should eq(1)
+      host.applied.last.bind_port.should eq(Gori::Settings.bind_port)
+      host.applied.last.inherit.should eq([Gori::Settings::PROJECT_BIND_PORT_KEY])
+    end
+  end
+
   # ↵ is not a leave: the refused value stays on screen to be fixed, and so does the other edit.
   it "keeps every pending edit when ↵ is refused" do
     TuiContract.with_session("project-settings-enter-invalid") do |session|

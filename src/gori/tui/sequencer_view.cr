@@ -96,7 +96,7 @@ module Gori::Tui
 
     def summary(max : Int32 = 32) : String
       s = @config.mode.manual? ? "manual (#{@config.manual_tokens.size} tokens)" : SeededSession.request_summary(@request)
-      SeededSession.clip(s, max)
+      Chrome.clip_name(s, max)
     end
 
     def target_origin : String

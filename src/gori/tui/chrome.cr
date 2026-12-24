@@ -1179,7 +1179,51 @@ module Gori::Tui
       num_end, tag_start = chip_zones(label)
       name = label[num_end...tag_start]
       return label if Screen.display_width(name) <= budget
-      "#{label[0, num_end]}#{name[0, Screen.column_for(name, budget - 1)]}…#{label[tag_start..]}"
+      "#{label[0, num_end]}#{clip_name(name, budget)}#{label[tag_start..]}"
+    end
+
+    # A request target can be a payload of any length, and a label is built every frame.
+    CLIP_KEEP = 256
+
+    # `name` in at most `cols` columns, ending in `…` when it was cut. A name shaped like a
+    # request line (`GET /api/v1/orgs/acme/members`, what a tab is called until it is renamed)
+    # is cut in the MIDDLE: the tabs open on one API share their head and differ at the end.
+    def self.clip_name(name : String, cols : Int32) : String
+      name = "#{name[0, CLIP_KEEP]}…#{name[-CLIP_KEEP..]}" if name.size > CLIP_KEEP * 2 + 1
+      total = Screen.draw_width(name)
+      return name if total <= cols
+      room = {cols - 1, 0}.max
+      tail = request_tail(name, total, room)
+      # A label builder's cut is cut again by the strip: one `…` stands for both.
+      head = name[0, Screen.column_for(name, room - Screen.draw_width(tail))].rchop('…')
+      "#{head}…#{tail}"
+    end
+
+    # The end a clipped request-line name keeps: its last path segment with any query, or half
+    # the room when that is too long. The method and a column of the path always stay ahead of
+    # it; "" when there is no room for that, or when `name` is no request line.
+    private def self.request_tail(name : String, total : Int32, room : Int32) : String
+      path = request_path_start(name) || return ""
+      most = room - path - 1
+      path_end = name.index('?', path) || name.size
+      slash = name.rindex('/', {path_end - 2, 0}.max) # -2: past a trailing slash
+      if slash && slash > path
+        tail = name[slash..]
+        return tail if Screen.draw_width(tail) <= most
+      end
+      keep = room // 2
+      return "" if keep > most
+      start = Screen.column_for(name, total - keep)
+      start = Screen.cluster_end(name, start + 1) if Screen.draw_width(name[start..]) > keep
+      name[start..]
+    end
+
+    # Where the target starts in a `METHOD target` name, or nil for any other. By characters,
+    # not a Regex: the bytes are the operator's and need not be UTF-8.
+    private def self.request_path_start(name : String) : Int32?
+      space = name.index(' ') || return nil
+      return nil if space == 0 || name.index(' ', space + 1) || !name.index('/', space + 1)
+      space + 1 if name[0, space].each_char.all? { |c| c.ascii_uppercase? || c == '-' }
     end
 
     # The header hairline (row 1) under the logo row, above the tab menu.

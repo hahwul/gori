@@ -77,6 +77,33 @@ module Gori
         @counts.has_key?({scheme, host, port, method, Coverage.path_of(target)})
       end
 
+      # A path on its origin, whatever the method: how a JavaScript reference is matched.
+      alias PathKey = {String, String, Int32, String} # scheme, host, port, path
+
+      def self.path_key(scheme : String, host : String, port : Int32, target : String) : PathKey
+        {scheme.downcase, host.downcase, port, path_of(target)}
+      end
+
+      # Drop the entries an active tool already tested, before the tree is built, so a node
+      # keeps only its untested methods. Answers the paths that lost every method: attached
+      # afterwards, a JavaScript reference would regrow one and call it never requested
+      # (`untested_refs`). The `untested` filter of the Sitemap tab and `gori run sitemap`.
+      def reject_tested!(entries : Array(Store::SitemapOriginEntry)) : Set(PathKey)
+        gone = Set(PathKey).new
+        entries.reject! do |e|
+          touched?(e.scheme, e.host, e.port, e.method, e.target).tap do |hit|
+            gone << Coverage.path_key(e.scheme, e.host, e.port, e.target) if hit
+          end
+        end
+        entries.each { |e| gone.delete(Coverage.path_key(e.scheme, e.host, e.port, e.target)) }
+        gone
+      end
+
+      def self.untested_refs(refs : Array(Store::JsRefNode), gone : Set(PathKey)) : Array(Store::JsRefNode)
+        return refs if gone.empty?
+        refs.reject { |r| gone.includes?(path_key(r.scheme, r.host, r.port, r.path)) }
+      end
+
       # Stamp `Node#touched_by` across an origin tree, summed over each endpoint node's
       # methods. A query fold answers for its path with its variants' verbs; an id or numeric
       # fold is synthetic and stays bare, as it stays untagged.
