@@ -33,7 +33,13 @@ module Gori
       ACTIVE_BACKFILL  = 300        # recent History rows to re-arm when Active is enabled
       WS_MSG_CAP       = 200        # max WS messages loaded per flow for passive scan
       CATCHUP_INTERVAL = 30.seconds # how often the passive catch-up sweep runs
-      CATCHUP_SCAN     = 500        # recent flows the catch-up sweep re-checks each tick
+      CATCHUP_SCAN     = 500        # flows the catch-up sweep reads at a time
+      # The seen-flow sets may outgrow ANALYZED_CAP up to this while the sweep has yet to pass
+      # what they hold (see `trim_swept`).
+      UNSWEPT_CAP = 100_000
+      # Key text kept per waiting flow (`Owed`). A flow with hundreds of parameters names each of
+      # them in every key.
+      OWED_KEYS_MAX = 2048
       # How often outstanding OAST probes are matched against arriving callbacks. Shorter than
       # the passive sweep because this one is cheap (a rowid-ranged read that returns nothing
       # once drained) and because a callback is the moment an operator wants to see.
@@ -67,12 +73,22 @@ module Gori
       # active scan" confirm can show a per-rule breakdown + total before any request goes out.
       record ActiveEstimate, info : RuleInfo, requests : Range(Int32, Int32)
 
+      # What a flow that found no room, or found its surface queued for another flow, still wants:
+      # the dedup keys, or nil when they are not known and only the flow itself can tell.
+      private record Owed, keys : Array(String)?
+
+      private enum OwedState
+        Settled # every key was probed through another flow
+        Blocked # the rest are queued for another flow, whose plan is not decided yet
+        Ready   # at least one key is free
+      end
+
       # One queued flow expands into its enabled rules on the worker. Keeping a flow together
       # avoids retaining the same FlowDetail once per rule and, more importantly, gives a full
       # surface one queue admission instead of allowing the later rules to disappear behind a
       # burst. `keys` are the cheap dedup keys reserved at admission; the seen-set keeps the old
       # "queued means claimed" behavior while the worker drains the task.
-      private record ActiveTask, detail : Store::FlowDetail, opts : Active::Options, keys : Array(String)
+      record ActiveTask, detail : Store::FlowDetail, opts : Active::Options, keys : Array(String)
 
       # The project's HOST OVERRIDES table, dialed through by every active probe this analyzer
       # sends (`execute_active`). Held as the SESSION'S LIVE INSTANCE — the same mutex-guarded
@@ -100,9 +116,11 @@ module Gori
         @outbound = Outbound.allowlist(@scope)
         @analyzed = Set(Int64).new
         @retry_flows = Set(Int64).new # passive scans that failed or were incomplete
+        @scanning = Set(Int64).new    # flows a passive pass is on right now, see `exclusively`
         @flow_cursor = 0_i64
         @catchup_seeded = false
-        @ws_hwm = {} of Int64 => Int64 # per-socket high-water-mark: max ws_message id already scanned
+        @started_after = nil.as(Int64?) # the newest flow when `start` ran, until the first sweep
+        @ws_hwm = {} of Int64 => Int64  # per-socket high-water-mark: max ws_message id already scanned
         # Cache each socket's handshake FlowDetail — it NEVER changes frame-to-frame, but
         # InsertWs republishes :updated per frame, so rescan_ws re-read it from SQLite (heads +
         # bodies) on every frame of a chatty socket. Evicted in lock-step with @ws_hwm.
@@ -113,7 +131,8 @@ module Gori
         # queued did not snapshot the key; if that plan then sends nothing, the sibling
         # has to be retried or the surface is never probed.
         @active_key_owner = {} of String => Int64
-        @active_retry = Set(Int64).new
+        @active_retry = {} of Int64 => Owed
+        @active_waiting = 0 # tasks in @active_jobs: a Channel does not tell its own size
         # Flows whose rules have already been asked for active work, so the catch-up sweep need
         # not load them again. What came of asking lives in @active_seen and @active_retry.
         @active_considered = Set(Int64).new
@@ -228,6 +247,7 @@ module Gori
       private def rescan_recent : Nil
         @analyzed.clear
         @active_considered.clear
+        @active_retry.transform_values! { Owed.new(nil) }
         @retry_flows.clear
         @catchup_seeded = false
         @flow_cursor = 0_i64
@@ -376,6 +396,7 @@ module Gori
         @running = true
         # Re-arm durable hard-deletes before any passive/active fiber can upsert.
         load_suppressions
+        @started_after = newest_flow_id
         spawn(name: "gori-probe") { supervise("passive analysis") { passive_loop } }
         spawn(name: "gori-probe-active") { supervise("active scan") { active_loop } }
         spawn(name: "gori-probe-catchup") { supervise("catch-up scan") { catch_up_loop } }
@@ -383,6 +404,12 @@ module Gori
         # Project already in an actively-probing mode (persisted) — probe recent in-scope History
         # now, not only traffic that arrives after this open.
         arm_active_backfill if @mode.probes_actively?
+      end
+
+      private def newest_flow_id : Int64?
+        @store.recent_flows(1).first?.try(&.id) || 0_i64
+      rescue DB::Error | SQLite3::Exception
+        nil
       end
 
       # Winds the analyzer down BEFORE the store/channels close: stop accepting active work,
@@ -530,6 +557,10 @@ module Gori
           next unless @mode.scanning?
           next unless ev.kind == :updated # analyze when the response side exists
           process_passive_event(ev)
+          # A backlogged feed is received without ever waiting, and a flow with nothing to report
+          # writes nothing, so without this the whole channel (256 flows, a bundle is 1.5 ms) was
+          # one stretch on the thread the proxy runs on.
+          Fiber.yield
         end
       rescue Channel::ClosedError
         # input closed during shutdown — exit quietly
@@ -542,39 +573,47 @@ module Gori
       end
 
       private def process_passive_event(ev : Store::FlowEvent) : Nil
-        if @analyzed.includes?(ev.id)
-          # Already did the full pass — only re-scan WebSocket payloads if this is a 101
-          # flow that may have new frames (InsertWs republishes :updated).
-          remember_retry(@retry_flows, ev.id) unless rescan_ws(ev.id)
-          return
-        end
-        detail = load_flow(ev.id)
-        return unless detail
-        unless detail.row.state.complete?
-          remember_retry(@retry_flows, ev.id)
-          return
-        end
-        return unless passive_feed?(detail.row)
-        # HTTP/non-WS rules run once here; WS payloads are ALWAYS handled by the hwm-gated,
-        # gap-free rescan_ws so a socket evicted from @analyzed and re-scanned (or one with a
-        # backlog > WS_MSG_CAP) never re-detects already-scanned frames or skips a band of them.
-        if scan_detail_result(detail, ws_messages: [] of Store::WsMessage, repeater_id: nil)
-          mark_analyzed(ev.id)
-        else
-          remember_retry(@retry_flows, ev.id)
-        end
-        # Active admission is independent of passive persistence. A transient passive error
-        # must not hide an otherwise eligible active surface, and a full queue is retried by
-        # the cursor/recovery sweep rather than acknowledged here.
-        maybe_enqueue_active(detail)
-        if Probe.ws_transcript_possible?(detail) && !rescan_ws(ev.id, detail)
-          remember_retry(@retry_flows, ev.id)
-        end
+        remember_retry(ev.id) unless exclusively(ev.id) { scan_event(ev.id) }
       rescue DB::Error | SQLite3::Exception
         # A transient store error (e.g. SQLITE_BUSY) must NOT kill the scanner for the rest
         # of the session — skip this flow and keep draining. On real shutdown the input
         # channel is closed, so the next receive? returns nil and the loop exits cleanly.
-        remember_retry(@retry_flows, ev.id)
+        remember_retry(ev.id)
+      end
+
+      # One flow's passive pass at a time. The write that ends a pass waits for the writer, and
+      # the feed and the sweep both reach a new flow: the second one in found it not analyzed yet
+      # and counted every finding again. False when the other fiber is on it, so the caller asks
+      # again later instead of losing a frame that arrived meanwhile.
+      private def exclusively(id : Int64, & : -> Bool) : Bool
+        return false unless @scanning.add?(id)
+        begin
+          yield
+        ensure
+          @scanning.delete(id)
+        end
+      end
+
+      # False while this flow is still owed a passive pass.
+      private def scan_event(id : Int64) : Bool
+        # Already did the full pass — only re-scan WebSocket payloads if this is a 101
+        # flow that may have new frames (InsertWs republishes :updated).
+        return rescan_ws(id) if @analyzed.includes?(id)
+        detail = load_flow(id)
+        return true unless detail
+        return !detail.row.state.pending? unless detail.row.state.complete?
+        return true unless passive_feed?(detail.row)
+        # HTTP/non-WS rules run once here; WS payloads are ALWAYS handled by the hwm-gated,
+        # gap-free rescan_ws so a socket evicted from @analyzed and re-scanned (or one with a
+        # backlog > WS_MSG_CAP) never re-detects already-scanned frames or skips a band of them.
+        scanned = scan_detail_result(detail, ws_messages: [] of Store::WsMessage, repeater_id: nil)
+        mark_analyzed(id) if scanned
+        # Active admission is independent of passive persistence. A transient passive error
+        # must not hide an otherwise eligible active surface, and a full queue is retried by
+        # the cursor/recovery sweep rather than acknowledged here.
+        maybe_enqueue_active(detail)
+        ws_ok = !Probe.ws_transcript_possible?(detail) || rescan_ws(id, detail)
+        scanned && ws_ok
       end
 
       # Periodic catch-up for the LOSSY passive feed. Store#publish sends each flow's :updated to
@@ -594,66 +633,91 @@ module Gori
       private def catch_up : Nil
         return if @stopped
         return unless @mode.scanning?
-        # The first sweep preserves the old bounded startup backfill. Once seeded, the forward
-        # cursor consumes every newer flow, so a burst larger than CATCHUP_SCAN cannot permanently
-        # hide rows below the newest window. Incomplete/failed rows live in @retry_flows and are
-        # revisited on every tick until they complete.
-        rows = if @catchup_seeded
-                 @store.recent_flows(CATCHUP_SCAN, since_id: @flow_cursor)
-               else
-                 @catchup_seeded = true
-                 @store.recent_flows(CATCHUP_SCAN).sort_by(&.id)
-               end
-        rows.each do |row|
-          break if @stopped || !@mode.scanning?
-          @flow_cursor = row.id if row.id > @flow_cursor
-          process_catch_up_row(row)
-        end
-        retry_active
-        @retry_flows.to_a.each do |id|
-          break if @stopped || !@mode.scanning?
-          row = @store.recent_flows(1, since_id: id - 1).find(&.id.==(id))
-          if row
+        # Once seeded, the forward cursor consumes every newer flow, a page at a time until none is
+        # left: one page per tick fell behind at 17 flows/s, and a flow the sweep reached after
+        # `@analyzed` had forgotten it was scanned, and its findings counted, a second time.
+        # Incomplete/failed rows live in @retry_flows and are revisited until they complete.
+        loop do
+          rows = next_catch_up_rows
+          rows.each do |row|
+            break if @stopped || !@mode.scanning?
+            @flow_cursor = row.id if row.id > @flow_cursor
             process_catch_up_row(row)
-          else
-            @retry_flows.delete(id)
           end
+          break if rows.size < CATCHUP_SCAN || @stopped || !@mode.scanning?
+          Fiber.yield
         end
+        trim_swept(@analyzed)
+        trim_swept(@active_considered)
+        retry_active
+        retry_passive
       rescue DB::Error | SQLite3::Exception
       rescue Channel::ClosedError
       end
 
+      # The first sweep is a bounded backfill of the newest rows, and of everything captured since
+      # `start` when that reaches further back: a burst in the first CATCHUP_INTERVAL has dropped
+      # its events like any other.
+      private def next_catch_up_rows : Array(Store::FlowRow)
+        return @store.recent_flows(CATCHUP_SCAN, since_id: @flow_cursor) if @catchup_seeded
+        rows = @store.recent_flows(CATCHUP_SCAN).sort_by!(&.id)
+        @catchup_seeded = true
+        since, @started_after = @started_after, nil
+        return rows unless since && (oldest = rows.first?) && oldest.id > since + 1
+        @store.recent_flows(CATCHUP_SCAN, since_id: since)
+      end
+
+      # The flows still owed a passive pass. Most of them wait for a response, or are imported
+      # requests nobody sent, so their states are read by the page: a query each, for as many as
+      # ANALYZED_CAP of them, was 25 µs × the set on every tick.
+      private def retry_passive : Nil
+        @retry_flows.to_a.each_slice(Store::ID_CHUNK) do |ids|
+          break if @stopped || !@mode.scanning?
+          states = @store.flow_states(ids)
+          ids.each do |id|
+            break if @stopped || !@mode.scanning?
+            state = states[id]?
+            next if state.try(&.pending?)
+            row = state.try(&.complete?) ? @store.flow_row(id) : nil
+            row ? process_catch_up_row(row) : @retry_flows.delete(id)
+          end
+          Fiber.yield
+        end
+      end
+
       private def process_catch_up_row(row : Store::FlowRow) : Nil
         unless row.state.complete?
-          remember_retry(@retry_flows, row.id)
+          # An error or an abort is final. A straggler that completes after a shutdown marked it
+          # publishes its own update.
+          row.state.pending? ? remember_retry(row.id) : @retry_flows.delete(row.id)
           return
         end
         if !passive_feed?(row) || settled?(row)
           @retry_flows.delete(row.id)
           return
         end
-        detail = load_flow(row.id)
-        unless detail
-          remember_retry(@retry_flows, row.id)
-          return
+        if exclusively(row.id) { scan_row(row) }
+          @retry_flows.delete(row.id)
+        else
+          remember_retry(row.id)
         end
+        Fiber.yield # this row cost a load and a scan; the settled ones above cost a set lookup
+      rescue DB::Error | SQLite3::Exception
+        remember_retry(row.id)
+      end
 
+      # False while this row is still owed a passive pass.
+      private def scan_row(row : Store::FlowRow) : Bool
+        detail = load_flow(row.id) || return false
         unless @analyzed.includes?(row.id)
-          if scan_detail_result(detail, ws_messages: [] of Store::WsMessage, repeater_id: nil)
-            mark_analyzed(row.id)
-          else
-            remember_retry(@retry_flows, row.id)
-          end
+          mark_analyzed(row.id) if scan_detail_result(detail, ws_messages: [] of Store::WsMessage, repeater_id: nil)
         end
         # Re-check active coverage even when passive already acknowledged the row. The two
         # pipelines have different dedup sets, and this recovers an active task dropped by a full
         # queue without re-counting passive findings.
         maybe_enqueue_active(detail)
         ws_ok = !Probe.ws_transcript_possible?(detail) || rescan_ws(row.id, detail)
-        remember_retry(@retry_flows, row.id) unless ws_ok
-        @retry_flows.delete(row.id) if @analyzed.includes?(row.id) && ws_ok
-      rescue DB::Error | SQLite3::Exception
-        remember_retry(@retry_flows, row.id)
+        @analyzed.includes?(row.id) && ws_ok
       end
 
       # Has the live path done everything this sweep would do for `row`? Read off the row, before
@@ -664,25 +728,51 @@ module Gori
         @active_considered.includes?(row.id) || !active_eligible?(row)
       end
 
+      # Offer the flows that found no room, or found their surface queued for another flow, to the
+      # queue again. Only a flow with a free key is loaded, and none while the queue is full: every
+      # tick used to read each of them whole to be told "still full" (1 s and 860 MB for a thousand
+      # 200 KiB pages, on the proxy's thread).
       private def retry_active : Nil
-        @active_retry.to_a.each do |id|
-          break if @stopped || !@mode.probes_actively?
-          row = @store.recent_flows(1, since_id: id - 1).find(&.id.==(id))
-          unless row && row.state.complete?
-            @active_retry.delete(id) unless row
-            next
+        return if active_degraded?
+        @active_retry.keys.each_slice(CATCHUP_SCAN) do |ids|
+          ids.each do |id|
+            return if @stopped || !@mode.probes_actively? || active_queue_full?
+            next unless owed = @active_retry[id]?
+            case owed_state(owed)
+            in .settled? then @active_retry.delete(id)
+            in .blocked? then next
+            in .ready?   then offer_again(id)
+            end
           end
-          detail = load_flow(id)
-          unless detail
-            next
-          end
-          # Read this BEFORE enqueue. Afterwards the flow's own keys are queued, and
-          # treating that as "still blocked" would re-admit a nil plan forever.
-          blocked = blocked_by_other_task?(detail, active_opts)
-          maybe_enqueue_active(detail)
-          @active_retry.delete(id) unless active_work_pending?(detail) || blocked
+          Fiber.yield
         end
       rescue DB::Error | SQLite3::Exception
+      end
+
+      private def owed_state(owed : Owed) : OwedState
+        keys = owed.keys || return OwedState::Ready
+        blocked = false
+        keys.each do |key|
+          if @active_queued_keys.includes?(key)
+            blocked = true
+          elsif !@active_seen.includes?(key)
+            return OwedState::Ready
+          end
+        end
+        blocked ? OwedState::Blocked : OwedState::Settled
+      end
+
+      private def offer_again(id : Int64) : Nil
+        if detail = load_flow(id)
+          maybe_enqueue_active(detail) if detail.row.state.complete?
+        else
+          @active_retry.delete(id)
+        end
+        Fiber.yield
+      end
+
+      private def active_queue_full? : Bool
+        @active_waiting >= ACTIVE_QUEUE
       end
 
       # Does this flow belong on the PASSIVE feed — is it traffic gori observed, rather than
@@ -730,12 +820,27 @@ module Gori
       private def mark_analyzed(id : Int64) : Nil
         @retry_flows.delete(id)
         @analyzed << id
-        trim(@analyzed, ANALYZED_CAP)
+        trim_swept(@analyzed)
       end
 
-      private def remember_retry(set : Set(Int64), id : Int64) : Nil
-        set << id
-        trim(set, ANALYZED_CAP)
+      # `trim`, except that an id the sweep has yet to pass stays: with it forgotten, the sweep
+      # reads the flow as one the live path missed.
+      private def trim_swept(set : Set(Int64)) : Nil
+        while set.size > ANALYZED_CAP && (oldest = set.first?)
+          break unless oldest <= @flow_cursor || set.size > UNSWEPT_CAP
+          set.delete(oldest)
+        end
+      end
+
+      private def remember_retry(id : Int64) : Nil
+        @retry_flows << id
+        trim(@retry_flows, ANALYZED_CAP)
+      end
+
+      private def remember_owed(id : Int64, keys : Array(String)?) : Nil
+        keys = nil if keys && keys.sum(&.bytesize) > OWED_KEYS_MAX
+        @active_retry[id] = Owed.new(keys)
+        @active_retry.shift if @active_retry.size > ANALYZED_CAP
       end
 
       # Scan the WS frames a socket has accumulated since the last scan — each frame exactly
@@ -778,6 +883,7 @@ module Gori
           # indistinguishable from a successful scan and permanently lost the payloads.
           note_ws_scanned(flow_id, msgs)  # ordered asc → advance after the page was persisted
           break if msgs.size < WS_MSG_CAP # fewer than a full page ⇒ backlog drained
+          Fiber.yield                     # a clean page writes nothing, so nothing above waited
         end
         true
       rescue DB::Error | SQLite3::Exception
@@ -845,33 +951,36 @@ module Gori
       end
 
       private def maybe_enqueue_active(detail : Store::FlowDetail) : Bool
-        return false if @stopped || !active_eligible?(detail.row)
-        @active_considered << detail.row.id
-        trim(@active_considered, ANALYZED_CAP)
+        id = detail.row.id
+        if @stopped || !active_eligible?(detail.row)
+          @active_retry.delete(id)
+          return false
+        end
+        @active_considered << id
+        trim_swept(@active_considered)
         opts = active_opts
-        keys, waiting = active_admission(detail, opts)
-        # The key belongs to a task already in the queue. Remember this flow so a plan
-        # that sends nothing (and therefore releases the key) can still be picked up.
-        remember_retry(@active_retry, detail.row.id) if waiting
-        return false if keys.empty?
-
-        enqueue_active(detail, opts, keys)
+        keys, blocked = active_admission(detail, opts)
+        admitted = !keys.empty? && enqueue_active(detail, opts, keys)
+        # A blocked key belongs to a task already in the queue. Remember this flow so a plan that
+        # sends nothing (and therefore releases the key) can still be picked up.
+        owed = admitted ? blocked : keys + blocked
+        owed.empty? ? @active_retry.delete(id) : remember_owed(id, owed)
+        admitted
       rescue Channel::ClosedError
         false
       end
 
-      # Fresh keys this flow may claim, and whether another queued task already holds
-      # a key this flow would have used. The second flag is what retries a sibling after
-      # a nil plan releases that key.
-      private def active_admission(detail : Store::FlowDetail, opts : Active::Options) : {Array(String), Bool}
+      # Fresh keys this flow may claim, and the keys it would have used that another queued task
+      # holds. The second list is what retries a sibling after a nil plan releases one of them.
+      private def active_admission(detail : Store::FlowDetail, opts : Active::Options) : {Array(String), Array(String)}
         keys = [] of String
-        waiting = false
+        blocked = [] of String
         Active::RULES.each do |rule|
           next if Probe.rule_disabled?(rule.info.id, @disabled)
           key = active_dedup_key(rule, detail, opts)
           next unless key
           if @active_queued_keys.includes?(key)
-            waiting = true if @active_key_owner[key]? != detail.row.id
+            blocked << key if @active_key_owner[key]? != detail.row.id
           elsif @active_seen.delete(key)
             # Back in at the end, so `trim` drops the surfaces nobody visits any more rather than
             # the ones probed first: those are the busiest, and were probed again every
@@ -881,22 +990,14 @@ module Gori
             keys << key
           end
         end
-        {keys, waiting}
-      end
-
-      # A key this flow wants is queued for a different flow, so its plan is not decided yet.
-      private def blocked_by_other_task?(detail : Store::FlowDetail, opts : Active::Options) : Bool
-        Active::RULES.any? do |rule|
-          next false if Probe.rule_disabled?(rule.info.id, @disabled)
-          key = active_dedup_key(rule, detail, opts)
-          !key.nil? && @active_queued_keys.includes?(key) && @active_key_owner[key]? != detail.row.id
-        end
+        {keys, blocked}
       end
 
       private def enqueue_active(detail : Store::FlowDetail, opts : Active::Options,
                                  keys : Array(String)) : Bool
         select
         when @active_jobs.send(ActiveTask.new(detail, opts, keys))
+          @active_waiting += 1
           keys.each do |key|
             @active_queued_keys << key
             @active_key_owner[key] = detail.row.id
@@ -909,9 +1010,8 @@ module Gori
           trim(@active_seen, ACTIVE_SEEN_CAP)
           true
         else
-          # The producer never waits behind outbound I/O. Keep the flow eligible so the forward
-          # cursor/recovery window can admit it once the worker drains the bounded queue.
-          remember_retry(@active_retry, detail.row.id)
+          # The producer never waits behind outbound I/O. The caller remembers the flow, so the
+          # retry can admit it once the worker drains the bounded queue.
           false
         end
       end
@@ -929,17 +1029,23 @@ module Gori
         return if @stopped
         return unless @mode.probes_actively?
         @active_considered.clear
-        return unless @running # queue consumer must be up (start) or about to be (set_mode mid-session)
+        @active_retry.transform_values! { Owed.new(nil) } # keys of the options before this
+        return unless @running                            # queue consumer must be up (start) or about to be (set_mode mid-session)
         spawn(name: "gori-probe-active-backfill") { supervise("active backfill") { active_backfill } }
       end
 
       private def active_backfill : Nil
         @store.recent_flows(ACTIVE_BACKFILL).each do |row|
           break if @stopped || !@mode.probes_actively?
-          next unless row.state.complete?
+          next unless row.state.complete? && active_eligible?(row)
+          if active_queue_full? # the retry loads it when there is room
+            remember_owed(row.id, nil)
+            next
+          end
           detail = load_flow(row.id)
           next unless detail
           maybe_enqueue_active(detail)
+          Fiber.yield
         end
       rescue DB::Error | SQLite3::Exception
       rescue Channel::ClosedError
@@ -951,16 +1057,6 @@ module Gori
       rescue ex
         ::Log.debug(exception: ex) { "probe: #{rule.info.id} active gate raised" }
         nil
-      end
-
-      private def active_work_pending?(detail : Store::FlowDetail) : Bool
-        return false unless active_eligible?(detail.row)
-        opts = active_opts
-        Active::RULES.any? do |rule|
-          next false if Probe.rule_disabled?(rule.info.id, @disabled)
-          key = active_dedup_key(rule, detail, opts)
-          !key.nil? && !@active_seen.includes?(key) && !@active_queued_keys.includes?(key)
-        end
       end
 
       # --- active fiber -----------------------------------------------------------------
@@ -979,6 +1075,7 @@ module Gori
                    @active_jobs.receive?
                  end
           break if task.nil?
+          @active_waiting -= 1
           run_active(task)
         end
       rescue Channel::ClosedError

@@ -766,8 +766,8 @@ module Gori::Probe
       settled?(row)
     end
 
-    def spec_active_retry : Set(Int64)
-      @active_retry
+    def spec_active_retry : Array(Int64)
+      @active_retry.keys
     end
 
     def spec_active_seen?(key : String) : Bool
@@ -782,6 +782,7 @@ module Gori::Probe
     def spec_release_unplanned : Bool
       task = @active_jobs.receive?
       return false unless task
+      @active_waiting -= 1
       release_active_task(task, Set(String).new)
       true
     end
@@ -796,6 +797,7 @@ module Gori::Probe
       count.times do
         select
         when @active_jobs.send(ActiveTask.new(detail, opts, [] of String))
+          @active_waiting += 1
           sent += 1
         else
           break
