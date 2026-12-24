@@ -68,11 +68,37 @@ def last_even(items)
   items.each { |item| value = item if item.even? }
   ->{ value }
 end
+
+# Revisit nested calls and their observers as a captured variable gains
+# more types. Single-target calls must still dispatch to the right overload.
+def label(value : Int32)
+  value.to_s
+end
+
+def label(value : String)
+  value.upcase
+end
+
+def label(value : Bool)
+  value ? "yes" : "no"
+end
+
+def labels
+  value = 1
+  read = ->{ value }
+  result = [label(read.call)]
+  value = "two"
+  result << label(read.call)
+  value = true
+  result << label(read.call)
+  result
+end
 EOF
 cat > "$tmp/main.cr" <<'EOF'
 require "./helper"
 abort unless pointerof(FixtureLib.optind).value == FixtureLib.optind
 abort unless last_even([1, 3]).call.nil?
+abort unless labels == ["1", "TWO", "yes"]
 puts last_even([2, 4, 5]).call
 EOF
 export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"

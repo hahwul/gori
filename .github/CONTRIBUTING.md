@@ -62,13 +62,15 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 
 ### Build memory
 
-On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
-`libjemalloc2` for the low-memory compiler. Use `just build light` to build
+On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19`,
+`libjemalloc2` and `patch` for the low-memory compiler. Use `just build light` to build
 `bin/gori` or `just dev light` to build and launch it. Both keep the same
 HTTP/3 libraries as `just build` and omit debug info.
 
-The first light build spends a few minutes preparing a compiler from the
-installed Crystal sources. It is cached under `bin/spec-compiler` for later
+The first light build spends a few minutes preparing a compiler from a
+temporary copy of the installed Crystal sources. It patches that copy to
+store empty and single-entry type inference lists more compactly. The
+installed toolchain stays unchanged. The compiler is cached under `bin/spec-compiler` for later
 builds and large test batches. Run `just spec-compiler` to do only this setup.
 The compiler writes up to four bitcode files, then releases the typed program
 before LLVM compiles them in parallel. The temporary files are removed after
