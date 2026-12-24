@@ -152,6 +152,24 @@ describe Gori::Fuzz::Persistence do
     end
   end
 
+  # The spool of a closing tab: its rows are deleted next, and the Runner is waiting.
+  it "drops the queued batches on close(discard: true), and writes them otherwise" do
+    written = [true, false].map do |discard|
+      rows = -1_i64
+      with_persistence_store do |store|
+        saved = Gori::Fuzz::Persistence.new(store,
+          Gori::Fuzz::SavedRunMeta.new(nil, "http://closing.test", "sniper", 4_i64),
+          batch_size: 1)
+        4.times { |i| saved.append(persistence_result(i.to_i64)).should be_true }
+        saved.close(discard: discard).should be_true
+        rows = store.fuzz_result_count(saved.run_id)
+      end
+      rows
+    end
+    written[0].should be < 4
+    written[1].should eq(4)
+  end
+
   it "does not wait on a locked SQLite writer from live append" do
     with_contended_persistence_store do |store, peer|
       saved = Gori::Fuzz::Persistence.new(store,

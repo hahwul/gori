@@ -88,6 +88,7 @@ module Gori
         @worker_done = Channel(Nil).new(1)
         @worker_started = false
         @worker_stopped = true
+        @discard = false
         @terminal_requested = false
         @terminal_committed = nil.as(Bool?)
 
@@ -125,7 +126,11 @@ module Gori
       # Returns whether the worker actually left. False means it is STILL RUNNING against the
       # Store, so the owner must not close that Store — it has to outlive the fiber or be
       # abandoned with the files it holds.
-      def close(within : Time::Span = CLOSE_TIMEOUT) : Bool
+      #
+      # `discard` is for rows about to be deleted: the batches still queued are dropped rather
+      # than written, so the caller waits for the commit under way and not for four more.
+      def close(within : Time::Span = CLOSE_TIMEOUT, *, discard : Bool = false) : Bool
+        @discard ||= discard
         abort unless terminal?
         return true unless @worker_started && !@worker_stopped
         select
@@ -431,6 +436,7 @@ module Gori
       private def process(command : Command) : Bool
         case command
         when Batch
+          return false if @discard
           if @store.insert_fuzz_results(@run_id, command.rows)
             @written += command.rows.size
           else
