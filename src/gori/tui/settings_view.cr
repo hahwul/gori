@@ -733,6 +733,11 @@ module Gori::Tui
         toggle if ch == ' '
         return
       end
+      if @section == :theme && ch == 'r'
+        # A nonzero offset samples every other entry, including custom themes.
+        cycle(rand(1...Theme.available.size))
+        return
+      end
       if choice_field? # a choice field swallows typing; space cycles to the next option
         cycle(1) if ch == ' '
         return
@@ -1461,12 +1466,15 @@ module Gori::Tui
         screen.text(box.x + 3, note_y, "• #{status}", color, Theme.panel, width: iw)
       elsif @section == :theme
         names = Theme.available
-        screen.text(box.x + 3, note_y, "theme #{(names.index(@values[0]) || 0) + 1}/#{names.size}", Theme.muted, Theme.panel, width: iw)
+        note = "theme #{(names.index(@values[0]) || 0) + 1}/#{names.size}"
+        link = " · https://gori.hahwul.com/themes/"
+        note += link if note.size + link.size <= iw
+        screen.text(box.x + 3, note_y, note, Theme.muted, Theme.panel, width: iw)
       else
         screen.text(box.x + 3, note_y, Hotkeys.retag(fields[@focused].hint), Theme.muted, Theme.panel, width: iw)
       end
       return unless standalone # The shell renders the shortcuts for SettingsOverlay.
-      hint = @section == :theme ? "↑/↓ select · ↵ apply · ^R reset · esc close" : "↑/↓ field · ↵ save · ^R reset · esc close"
+      hint = @section == :theme ? "↑/↓ select · r random · ↵ apply · ^R reset · esc close" : "↑/↓ field · ↵ save · ^R reset · esc close"
       hx = {box.right - hint.size - 2, box.x + 1}.max # never start left of the box interior
       screen.text(hx, hint_y, hint, Theme.muted, Theme.panel, width: {box.right - hx - 1, 0}.max)
     end
@@ -1530,6 +1538,7 @@ module Gori::Tui
       row = HintRow.new
       if section == :theme
         row.arrows("Select", :primary)
+        row.add("r", "Random")
         row.enter("Apply", :essential)
       else
         row.arrows("Field", :primary)

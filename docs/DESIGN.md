@@ -12,7 +12,7 @@ The implementation stays native to Hwaro: Crinja templates, the existing Markdow
 
 ## Information architecture
 
-The current build contains 94 pages across English and Korean. Each language has 16 Guide articles and 14 Playbook chapters, plus their section covers. Both languages must expose the same page set and ordering.
+The current build contains 98 pages across English and Korean. Each language has 17 Guide articles and 14 Playbook chapters, plus their section covers. Both languages must expose the same page set and ordering.
 
 General documentation uses a compact manual navigation:
 
@@ -20,6 +20,8 @@ General documentation uses a compact manual navigation:
 - Guide exposes its overview and four topic groups. Only the group containing the current page expands.
 - Reference contains eight ordered pages and expands when active.
 - Playbooks appears as a prominent link to a separate field guide, without placing its 14 chapters in the general sidebar.
+
+Themes opens a standalone playground from the header or compact menu. The English and Korean pages share one editor and one set of sample terminal views. The TUI remains the source of built-in colors. After changing a palette, run `crystal run scripts/export_themes.cr` from the repository root and commit `docs/static/data/themes.json`. The theme spec checks every field against Crystal. Hwaro can build the site from the checked-in JSON without installing gori.
 
 Playbooks has its own book context. The section index acts as a cover, shows all chapters grouped into four parts, and explains how to work through them. Chapter pages use a numbered table of contents, open the current part, and provide a route back to the general Guide.
 
@@ -57,7 +59,7 @@ Run `python3 docs/tools/check-reading.py` against a running `hwaro serve -i docs
 
 Before merging documentation design changes:
 
-1. Run `hwaro build -i docs` and confirm all 94 content pages render without template or front-matter errors.
+1. Run `hwaro build -i docs` and confirm all 98 content pages render without template or front-matter errors.
 2. Run `hwaro serve -i docs` and inspect the generated site in a browser at narrow mobile, tablet, laptop, and wide desktop viewports.
 3. Check light and dark themes, English and Korean, long titles, code blocks, tables, and pages with deep heading trees. At 320px, check that the English Reference title fits. At 390px, check that the Statusline field names and descriptions fit together without horizontal scrolling.
 4. Verify the compact manual navigation, active Guide group, Playbook cover, chapter numbering, current Playbook part, mobile navigation toggle, previous/next paths, and the return to Guide. Confirm the four Guide groups appear in the page contents and that the active entry stays visible near the end of Hotkeys.
@@ -65,5 +67,7 @@ Before merging documentation design changes:
 6. Confirm search finds pages in both languages and opens the correct localized URL. Check the empty state and retry after an index load failure.
 7. Navigate header, search, sidebar, theme control, language control, and page contents using only the keyboard; verify visible focus and current-page state. Tab and Shift+Tab stay in search until it closes, then focus returns to the opener.
 8. Test with JavaScript disabled and with reduced motion enabled. Core content and navigation must remain usable.
+
+For changes to Themes, run `node --test docs/tools/palette.test.mjs` with Node 22.12 or newer. With Hwaro running, use `python3 docs/tools/check-themes.py` with Playwright and Chromium to check navigation, editing, files and shared links in both languages.
 
 If page counts or the Guide and Playbook chapter counts change, update this document and verify that both languages changed together.

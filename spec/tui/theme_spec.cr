@@ -410,3 +410,20 @@ describe "Theme.load_custom active reconciliation" do
     end
   end
 end
+
+private def check_playground_palette(fields : Hash(String, JSON::Any), palette : Theme::Palette)
+  fields.size.should eq({{ Gori::Tui::Theme::Palette.instance_vars.size }})
+  {% for field in Gori::Tui::Theme::Palette.instance_vars %}
+    Gori::Tui::Color.from_hex(fields[{{ field.name.stringify }}].as_s).should eq(palette.{{ field.name }})
+  {% end %}
+end
+
+describe "Theme playground data" do
+  it "matches every built-in colour (refresh with crystal run scripts/export_themes.cr)" do
+    data = JSON.parse(File.read(File.join(__DIR__, "../../docs/static/data/themes.json"))).as_h
+    data.keys.should eq(Theme::BUILTIN_THEMES.keys)
+    Theme::BUILTIN_THEMES.each do |name, palette|
+      check_playground_palette(data[name].as_h, palette)
+    end
+  end
+end
