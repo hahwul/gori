@@ -144,7 +144,7 @@ module Gori
         def judged(rule : Rule, detail : Store::FlowDetail, results : Array(Repeater::Result), found : Bool) : Nil
           @answered ||= results.any?(&.ok?)
           return if found
-          lost = results.reject { |r| Evidence.complete?(r) }
+          lost = results.reject { |r| Evidence.complete?(r) || Evidence.unsent?(r) }
           return if lost.empty?
           reason = Coverage.reason(lost.first)
           entry = @unjudged[reason]?

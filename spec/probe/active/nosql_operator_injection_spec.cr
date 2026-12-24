@@ -59,11 +59,12 @@ describe A::NosqlOperatorInjection do
       dets.first.code.should eq(ID)
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
-      origin.wire.size.should eq(11) # 2 baselines, 2 pairs, 3 controls, `name` confirmed; `lang` is not
-      origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
-      origin.wire[3].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
-      # The confirming pair asks the same under URLs of its own.
-      origin.wire[9].should start_with("GET /users?name%5b%24ne%5D=alice&lang=en ")
+      origin.wire.size.should eq(12) # 2 baselines, 2 $ne legs, `name`'s $eq, 3 controls, `name` twice more
+      origin.wire[1].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
+      origin.wire[4].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+      # The confirming pairs ask the same under URLs of their own.
+      origin.wire[8..].map(&.lines.first).uniq!.size.should eq(4)
+      origin.wire[8].should start_with("GET /users?name%5b%24ne%5D=alice&lang=en ")
     end
   end
 
@@ -77,7 +78,7 @@ describe A::NosqlOperatorInjection do
       })
       probe_run_only(ID, flow, mongo).size.should eq(1)
       n = 0
-      once = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", page.call([(n += 1) == 3 ? "offer" : "alice"])} })
+      once = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", page.call([(n += 1) == 2 ? "offer" : "alice"])} })
       probe_run_only(ID, flow, once).should be_empty
     end
   end
@@ -93,6 +94,18 @@ describe A::NosqlOperatorInjection do
         })
         probe_run_only(ID, lookup_flow(store), strict).size.should eq(1), status
       end
+    end
+  end
+
+  # A page that prints the query string in its links changes with every probe.
+  it "flags an operator on a page that repeats the parameter's name" do
+    with_store do |store|
+      mongo = mongo_origin
+      paged = ProbeSimOrigin.new(->(req : String) {
+        query = req.lines.first.split(' ')[1].partition('?')[2]
+        {"200 OK", "", %(#{String.new(mongo.send(req.to_slice).body.not_nil!)}<a href="/users?#{query}&page=2">next</a>)}
+      })
+      probe_run_only(ID, lookup_flow(store), paged).map(&.evidence).should eq(["query param `name`"])
     end
   end
 
@@ -136,13 +149,13 @@ describe A::NosqlOperatorInjection do
   it "declines an endpoint whose two baselines disagree" do
     with_store do |store|
       n = 0
-      # The two baselines send identical bytes, but the endpoint answers the 2nd call differently.
+      # The two baselines send identical bytes, but the endpoint answers the second of them differently.
       # The eq/ne legs behave like the mongo origin, so WITHOUT the stability check the eq leg would
       # match the first baseline and the ne leg would not: the two-baseline guard is what declines.
       jitter = ProbeSimOrigin.new(->(req : String) {
         n += 1
         q = query_of(req)
-        names = if n == 2
+        names = if n == 4
                   USERS.keys # the unstable 2nd baseline
                 elsif v = q["name[$ne]"]?
                   USERS.keys.reject { |nm| nm == v }
@@ -181,7 +194,7 @@ describe A::NosqlOperatorInjection do
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/find",
         req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 18\r\n", req_body: "a=1&user=alice&b=2")
       plan = rule.plan(flow, A::Options.new(allow_unsafe: true)).not_nil!
-      wire = String.new(plan.followups[3]) # [base2, a:ne, a:eq, user:ne, …]
+      wire = String.new(plan.followups[1]) # [a:ne, user:ne, …]
       wire.should end_with("\r\n\r\na=1&user%5B%24ne%5D=alice&b=2")
       wire.should contain("Content-Length: 29")
     end

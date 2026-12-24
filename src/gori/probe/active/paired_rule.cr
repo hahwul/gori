@@ -8,99 +8,156 @@ module Gori
     module Active
       # A rule that asks each question as a pair: a probe whose answer must be UNLIKE the captured
       # page when the server evaluates it, and one whose answer must be LIKE it. This is the request
-      # order and the judgement `sqli_boolean_based` and `nosql_operator_injection` share:
+      # order and the judgement `sqli_boolean_based`, `nosql_operator_injection` and
+      # `backslash_powered` share:
       #
-      #   [captured, captured, (unlike, like) per pair, captured + cache buster ×3, (unlike, like) per pair]
+      #   [captured, unlike per pair, captured, like per pair, captured + cache buster ×3,
+      #    (unlike, like, unlike, like) per pair]
       #
-      # What follows the first pairs is sent only when one of them is a candidate (`stop_after?`).
-      # A page that varies by itself can hand one leg the odd render, so a candidate must hold
-      # three more times: the captured request still gets its page under a URL no cache has seen
-      # (`Differential::Baseline#held?`), the pair shows the same difference again, and both unlike
-      # legs got one answer.
+      # Most parameters reach no interpreter, and their unlike leg is the captured page. So the
+      # unlike legs go first, and what cannot change the verdict is not sent: nothing after them when
+      # none differs, no like leg for one that does not, and no repeat for a pair that is not a
+      # candidate or whose first repeat failed.
       #
-      # The unlike leg goes first: a rate limiter or WAF that trips mid-sequence can then only spoil
-      # the LATER leg, which declines, instead of forging the difference.
+      # On a page that words itself anew every time the status and the error message still tell
+      # (`Differential.baseline`).
+      #
+      # A page that varies by itself can hand one leg the odd render, so a candidate must hold: the
+      # captured request still gets its page under a URL no cache has seen
+      # (`Differential::Baseline#held?`), the pair shows the same difference twice more, and all
+      # three unlike legs got one answer. Two pairs were not enough: a page with a second variant on
+      # one render in five (a promotion, an error) passed one parameter in a hundred.
+      #
+      # An unlike leg always goes before its like leg: a rate limiter or WAF that trips mid-sequence
+      # can then only spoil the LATER leg, which declines, instead of forging the difference.
       abstract class PairedRule < Rule
         CONTROLS = 3
+        REPEATS  = 2
 
-        # Leg `result` of pair `index` as a page without the probe's own echo; nil when its status
-        # says that it is no answer to the question.
-        private abstract def leg_page(result : Repeater::Result, index : Int32, unlike : Bool) : Differential::Page?
+        # Statuses a limiter or an overloaded gateway answers with. On an unlike leg they are no
+        # answer to its question.
+        TRANSIENT_STATUSES = {408, 429, 503, 504}
 
-        # `first` and `again` are the (unlike, like) requests of every pair, in one order.
-        protected def paired_followups(detail : Store::FlowDetail, first : Array(Bytes), again : Array(Bytes)) : Array(Bytes)
+        # An answer as a page, without the probe's own echo.
+        private abstract def page(plan : Plan, result : Repeater::Result) : Differential::Page
+
+        # Whether an unlike leg's status says that nothing was evaluated.
+        private def no_answer?(status : Int32) : Bool
+          TRANSIENT_STATUSES.includes?(status)
+        end
+
+        # `pairs` are the (unlike, like) requests of every pair; `repeats` the same questions, spelled
+        # so that no cache answers them, REPEATS pairs in a row for each.
+        protected def paired_followups(detail : Store::FlowDetail, pairs : Array({Bytes, Bytes}),
+                                       repeats : Array({Bytes, Bytes})) : Array(Bytes)
           captured = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          [captured] + first + Array.new(CONTROLS) { uncached(captured) } + again
+          pairs.map(&.[0]) + [captured] + pairs.map(&.[1]) + Array.new(CONTROLS) { uncached(captured) } +
+            repeats.flat_map(&.to_a)
+        end
+
+        # The most requests `pairs` pairs cost, for `requests_per_flow`.
+        protected def self.most(pairs : Int32) : Int32
+          2 + CONTROLS + (2 + 2 * REPEATS) * pairs
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           pairs = pair_count(plan) || return true
-          controls = 2 + 2 * pairs
-          again = results.size - controls - CONTROLS
           # Asked after every request, and a page costs milliseconds to read, so first whether this
           # is a point to decide at.
-          return false unless results.size.in?(2, controls) || (again >= 0 && again.even?)
-          base = baseline(results) || return true
-          return false if results.size == 2
-          return !candidate?(results, 0...pairs, base) if results.size == controls
-          return !held?(results, controls, base) if again == 0
-          !candidate?(results, again // 2...pairs, base)
+          case results.size
+          when 1             then !Evidence.complete?(results[0])
+          when 1 + pairs     then (0...pairs).none? { |i| moved?(plan, results, 1 + i) }
+          when 2 + pairs     then baseline(plan, results).nil?
+          when 2 + 2 * pairs then (0...pairs).none? { |i| difference(plan, results, i) }
+          when 2 + 2 * pairs + CONTROLS
+            (0...pairs).none? { |i| held?(plan, results, i) }
+          else
+            false
+          end
         end
 
-        # The pairs that showed the difference both times, with everything around them steady.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          pairs = pair_count(plan) || return true
+          like = results.size - 2 - pairs
+          return false if like < 0
+          return !moved?(plan, results, 1 + like) if like < pairs
+          repeat = results.size - 2 - 2 * pairs - CONTROLS
+          return false if repeat < 0
+          pair, leg = repeat.divmod(2 * REPEATS)
+          # The like leg of a repeat follows its unlike leg.
+          return !moved?(plan, results, results.size - 1) if leg.odd?
+          !held?(plan, results, pair) || (1..leg // 2).any? { |round| difference(plan, results, pair, round).nil? }
+        end
+
+        # The pairs that showed the difference every time, with everything around them steady.
         protected def confirmed(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
-          none = [] of Int32
-          base = baseline(results) || return none
-          pairs = pair_count(plan) || return none
-          return none unless held?(results, 2 + 2 * pairs, base)
+          pairs = pair_count(plan) || return [] of Int32
+          base = baseline(plan, results)
+          return [] of Int32 unless base
           (0...pairs).select do |i|
-            first = difference(results, 2 + 2 * i, i, base) || next false
-            again = difference(results, 2 + 2 * pairs + CONTROLS + 2 * i, i, base) || next false
-            base.one_answer?(first, again)
+            next false unless held?(plan, results, i)
+            first = difference(plan, results, i) || next false
+            (1..REPEATS).all? do |round|
+              again = difference(plan, results, i, round) || next false
+              base.one_answer?(first, again)
+            end
           end
         end
 
         # Where the unlike leg of pair `index` sits.
         protected def unlike_leg(index : Int32) : Int32
-          2 + 2 * index
+          1 + index
         end
 
         private def pair_count(plan : Plan) : Int32?
           legs = plan.followups.size - 1 - CONTROLS
-          legs > 0 && legs.divisible_by?(4) ? legs // 4 : nil
+          each = 2 + 2 * REPEATS
+          legs > 0 && legs.divisible_by?(each) ? legs // each : nil
         end
 
-        private def candidate?(results : Array(Repeater::Result), pairs : Range(Int32, Int32), base : Differential::Baseline) : Bool
-          pairs.any? { |i| !difference(results, 2 + 2 * i, i, base).nil? }
+        # {unlike, like} of pair `index`: the first time in round 0, then its repeats.
+        private def legs(plan : Plan, index : Int32, round : Int32) : {Int32, Int32}
+          pairs = pair_count(plan) || 0
+          return {1 + index, 2 + pairs + index} if round == 0
+          at = 2 + 2 * pairs + CONTROLS + 2 * REPEATS * index + 2 * (round - 1)
+          {at, at + 1}
         end
 
-        # The unlike leg's page when the pair at `at` shows the difference. A failed or truncated
-        # leg makes the comparison unreliable, so it shows none.
-        private def difference(results : Array(Repeater::Result), at : Int32, index : Int32,
-                               base : Differential::Baseline) : Differential::Page?
-          unlike, like = results[at]?, results[at + 1]?
-          return nil unless unlike && like && Evidence.complete?(unlike) && Evidence.complete?(like)
-          other = leg_page(unlike, index, true) || return nil
-          same = leg_page(like, index, false) || return nil
-          other if base.oracle?(same, other)
+        # Did the unlike leg at `at` get another page?
+        private def moved?(plan : Plan, results : Array(Repeater::Result), at : Int32) : Bool
+          other = unlike_page(plan, results[at]?) || return false
+          Differential::Baseline.moved?(page(plan, results[0]), other)
         end
 
-        private def held?(results : Array(Repeater::Result), at : Int32, base : Differential::Baseline) : Bool
-          controls = results[at, CONTROLS]? || return false
+        private def unlike_page(plan : Plan, result : Repeater::Result?) : Differential::Page?
+          return nil unless result && Evidence.complete?(result) && !no_answer?(probe_status(result))
+          page(plan, result)
+        end
+
+        # The unlike page of pair `index`, when its two legs answered as an evaluated pair does.
+        private def difference(plan : Plan, results : Array(Repeater::Result), index : Int32, round : Int32 = 0) : Differential::Page?
+          unlike, like = legs(plan, index, round)
+          other = unlike_page(plan, results[unlike]?) || return nil
+          same = results[like]?
+          return nil unless same && Evidence.complete?(same)
+          base = baseline(plan, results) || return nil
+          other if base.oracle?(page(plan, same), other)
+        end
+
+        # Whether pair `index` is a candidate that the controls speak for.
+        private def held?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
+          pairs = pair_count(plan) || return false
+          unlike = difference(plan, results, index) || return false
+          controls = results[2 + 2 * pairs, CONTROLS]? || return false
           return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
-          base.held?(controls.map { |r| captured_page(r) })
+          base = baseline(plan, results) || return false
+          base.held?(controls.map { |r| page(plan, r) }, unlike)
         end
 
-        # nil to DECLINE the whole flow: a missing/failed/truncated baseline, or two baselines that
-        # disagree, where every comparison would be a coin flip.
-        private def baseline(results : Array(Repeater::Result)) : Differential::Baseline?
-          a, b = results[0]?, results[1]?
+        private def baseline(plan : Plan, results : Array(Repeater::Result)) : Differential::Baseline?
+          a, b = results[0]?, results[1 + (pair_count(plan) || return nil)]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
-          Differential.baseline(captured_page(a), captured_page(b))
-        end
-
-        private def captured_page(result : Repeater::Result) : Differential::Page
-          Differential.answer(probe_status(result), result.head, decoded_text(result))
+          Differential.baseline(page(plan, a), page(plan, b))
         end
       end
     end

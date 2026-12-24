@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./evidence"
 require "./differential"
 require "./insertion_points"
 require "../../utf8"
@@ -17,13 +18,13 @@ module Gori
       # string…") straight into the response. That leaked, database-specific error message is the
       # tell this rule confirms.
       #
-      # For each injectable parameter it sends a baseline (the ORIGINAL request, unchanged) plus one
-      # probe per param whose value is the param's ORIGINAL value with a syntax-breaking suffix
-      # appended (URL-encoded `'"`), every other param left alone. A param is flagged ONLY when a
-      # specific DB-error signature appears in the PROBE body and is ABSENT from the baseline body.
+      # It sends a baseline (the ORIGINAL request, unchanged) plus one probe per param whose value is
+      # the param's ORIGINAL value with a syntax-breaking suffix appended (URL-encoded `'"`), every
+      # other param left alone. A param is flagged ONLY when a specific DB-error signature appears in
+      # the PROBE body and is ABSENT from the baseline body.
       #
-      # Two FP guards stack — the same shape the SSTI rule uses to prove EVALUATION rather than
-      # reflection:
+      # Three FP guards stack — the first two in the shape the SSTI rule uses to prove EVALUATION
+      # rather than reflection:
       #   * the DIFFERENTIAL — the signature must be present after the break and absent before it.
       #     An endpoint that is PERMANENTLY broken (always renders a DB error, e.g. a misconfigured
       #     page) carries the signature in the baseline too, so the difference is empty and nothing
@@ -31,6 +32,9 @@ module Gori
       #   * a SPECIFIC signature we NEVER send ourselves — the payload is only `'"`, never any of the
       #     signature strings, so a matched signature is the database talking, not our input echoed
       #     back. (Ordinary reflection of the `'"` payload — with no DB error — matches nothing.)
+      #   * the REPEAT — a parameter that showed one is asked again with the quotes the other way
+      #     round, after a second baseline, and must show one again. A database error that comes and
+      #     goes (a lock, a lost connection) lands on one probe, not on both and neither baseline.
       # The signature set is deliberately narrow (curated DB diagnostics, no bare "error"/"sql"/
       # "syntax"), matched case-insensitively against the DECODED, scrubbed, capped body text so an
       # invalid-UTF-8 byte can never make the PCRE `ORA-\d{5}` scan raise.
@@ -60,6 +64,8 @@ module Gori
         # the value sits in, and the unmatched quote errors most numeric contexts too. We only ever
         # send this; we never send any signature string, so a matched signature proves a real DB error.
         PAYLOAD = "%27%22" # → '"
+        # The same break for the repeat, under a URL no cache has seen.
+        PAYLOAD_AGAIN = "%22%27" # → "'
 
         # Curated, DB-specific parser diagnostics, matched case-insensitively as substrings against
         # the decoded body. Kept narrow ON PURPOSE — no bare "error"/"sql"/"syntax", which would
@@ -91,6 +97,15 @@ module Gori
           # Hibernate's HQL parser
           "org.hibernate.query.syntaxexception",
           "org.hibernate.hql.internal.ast.querysyntaxexception",
+          # node-postgres and what wraps it, sent as JSON without the message
+          "scanner_yyerror",
+          # node drivers for MySQL, CockroachDB, Snowflake, BigQuery, Firebird
+          "er_parse_error",
+          "\": syntax error",
+          "sql compilation error: syntax error",
+          "syntax error: unclosed string literal",
+          "dynamic sql error",
+          "syntax error (missing operator) in query expression",
         ]
 
         # Driver and wrapper names, printed with ANY database error. The quote can also have been
@@ -112,6 +127,12 @@ module Gori
           "sqlite3.operationalerror",
           "sqlite_error",
           "db2 sql error: sqlcode",
+          # PHP on the `false` a refused query returns, which is all that is left of the error when
+          # nobody asks for it
+          "to a member function fetch",
+          "to a member function num_rows",
+          "property \"num_rows\" on bool",
+          "mysql_num_rows()",
           # Generic drivers — kept specific: bare "jdbc" was dropped (it matches any page
           # documenting a JDBC connection string or a Java stack trace, and the differential
           # cannot suppress it when the surrounding content varies between baseline and probe).
@@ -121,17 +142,21 @@ module Gori
         SIGNATURES = SYNTAX_SIGNATURES + DRIVER_SIGNATURES
 
         # What a database says about a value it could not convert or store, or a connection it could
-        # not make: SQLSTATE classes 08, 22 and 23 and the same errors in each server's own words.
-        # The statement itself parsed.
+        # not make: SQLSTATE classes 08, 22 and 23 and the same errors in each server's own words. Nor
+        # is a lock that somebody else held (class 40), a column that does not exist (a sort key in
+        # quotes of its own), or a full-text query that does not parse. The statement itself parsed.
         DATA_ERROR = Utf8.tolerant(Regex.new([
-          "SQLSTATE(?:\\[|[:=\\s]{1,2})(?:08|22|23)[0-9A-Z]{3}",
+          "SQLSTATE(?:\\[|[:=\\s]{1,2})(?:08|22|23|40)[0-9A-Z]{3}",
           "\\[(?:1040|1044|1045|1049|1203|2002|2003|2005|2006|2013)\\]|\\(HY000/(?:1040|1203|2002|2003|2006)\\)",
-          "General error: (?:1264|1265|1292|1366|1406|1525|2006)\\b",
-          "invalid input (?:syntax|value) for |value too long for type |out of range for type ",
+          "General error: (?:1264|1265|1292|1366|1406|1525|2006|1267|314[0-3]|3685|3692)\\b",
+          "Invalid JSON (?:path expression|text)|invalid input (?:syntax|value) for |value too long for type |out of range for type ",
           "Conversion failed when converting|Error converting data type|would be truncated",
           "Incorrect (?:integer|decimal|double|string|date|datetime|time|timestamp) value",
           "Truncated incorrect|Data too long for column|SQLITE_MISMATCH|datatype mismatch",
           "Too many connections|too many clients|server has gone away|connection (?:refused|timed out)",
+          "database is locked|Deadlock found|deadlock detected|Lock wait timeout",
+          "no such column|Unknown column|Invalid column name|\\b(?:42S22|42703)\\b|column .{1,80} does not exist",
+          "\\bfts5: |malformed MATCH|syntax error in tsquery|syntax error, unexpected",
         ].join('|'), Regex::Options::IGNORE_CASE))
 
         # XPath engines' own diagnostics: exception classes and API names that appear in a stack
@@ -161,9 +186,9 @@ module Gori
         # Run ONLY on the decoded+scrubbed String, so the regex can never see an invalid-UTF-8 byte.
         # Not the numbers about a value or a connection: an invalid number (01722), a date that does
         # not parse (018xx), a value too large (12899), a PL/SQL value error with the line it names
-        # (06502, 06512), no row (01403), no session or a bad login (00018, 00020, 01017), and the
-        # listener's 12xxx.
-        ORA_SIGNATURE = /\bORA-(?!01722|018\d\d|12\d{3}|065[01]2|01403|00018|00020|01017)\d{5}\b/i
+        # (06502, 06512), no row (01403), no session or a bad login (00018, 00020, 01017), a deadlock
+        # (00060), a column that does not exist (00904), and the listener's 12xxx.
+        ORA_SIGNATURE = /\bORA-(?!00060|00904|01722|018\d\d|12\d{3}|065[01]2|01403|00018|00020|01017)\d{5}\b/i
 
         # Whether a page holds any of the signatures above, in one pass: looking for each in turn
         # walks a page of 256 KiB some forty times.
@@ -180,12 +205,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines (the second proves the endpoint answers the same request the same way twice,
-        # so a self-varying error page is not mistaken for an induced one) + up to MAX_PROBE_PARAMS
-        # probes. Static annotation for the Rules sub-tab + the manual-run estimate (the analyzer
-        # sends the exact count for the flow at hand; AGGRESSIVE can send more).
+        # The captured request and up to MAX_PROBE_PARAMS probes; on a signature the captured request
+        # once more and the probe that showed it. Static annotation for the Rules sub-tab + the
+        # manual-run estimate (the analyzer sends the exact count for the flow at hand; AGGRESSIVE can
+        # send more).
         def requests_per_flow : Range(Int32, Int32)
-          3..(2 + MAX_PROBE_PARAMS)
+          2..(2 + 2 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -199,93 +224,100 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
-          # Baseline: the ORIGINAL request, unchanged (results[0]).
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          # A SECOND identical baseline, sent first among the follow-ups (results[1]) — the
-          # stability guard BackslashPowered uses. This rule is a difference test against the
-          # baseline; on a self-varying endpoint (an intermittent 5xx that renders a verbose
-          # DB-error page under load, a rate limiter, a rotating backend) an error page landing on
-          # a probe leg but not a SINGLE baseline reproduces the exact differential we report, once
-          # per param. Requiring the signature to be absent from BOTH baselines turns "we cannot
-          # tell" into a decline instead of a High false positive.
-          followups = [InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)]
-          params = [] of Param
-          slots.each do |slot|
-            # One followup per param: that param's value = original + PAYLOAD, all others verbatim.
-            # Appended after the two baselines, so slots[i]'s probe is results[2 + i].
-            followups << InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: PAYLOAD)}])
-            params << Param.new(slot.loc.label, slot.name, slot.raw_value)
+          # One probe per param: that param's value = original + PAYLOAD, all others verbatim.
+          first, again = {PAYLOAD, PAYLOAD_AGAIN}.map do |payload|
+            slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: payload)}]) }
           end
+          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = InsertionPoints.dedup_key("sqli_error_based", detail, s.method, s.path, slots)
-          Plan.new(baseline, params, key, followups)
+          Plan.new(baseline, params, key, first + [baseline] + again)
         end
 
-        # A baseline that was not read in full declines the flow (`baseline_text`).
+        # results = [baseline, probe per param, baseline, second probe per param]. The second half is
+        # for a parameter whose first probe leaked something.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 2 && !results.all? { |r| Evidence.complete?(r) }
+          params = plan.params.size
+          case results.size
+          when 1          then !Evidence.complete?(results[0])
+          when 1 + params then (0...params).none? { |i| signature?(results, 1 + i) }
+          when 2 + params then !Evidence.complete?(results.last)
+          else                 false
+          end
         end
 
-        # results[0] and results[1] are the two baselines; results[2 + i] is the probe for
-        # params[i]. Fire a param when a DB-error signature is present in its probe body and ABSENT
-        # from BOTH baselines. One grouped Detection per host, listing the affected params + the
-        # signature each leaked.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          again = results.size - 2 - plan.params.size
+          again >= 0 && leak(plan, results, 1 + again).nil?
+        end
+
+        # Fire a param when both of its probes leaked an error of one kind that NEITHER baseline
+        # shows. One grouped Detection per kind, listing the affected params + the signature each
+        # leaked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base_body = baseline_text(results) || return [] of Detection
-          first = decoded_text(results[0]).to_slice
-          base_low = nil.as(String?)
-          sql = [] of String
-          xpath = [] of String
-          sql_leg = xpath_leg = nil.as(Int32?)
-          plan.params.each_with_index do |param, i|
-            probe = results[2 + i]?
-            next unless probe && Evidence.complete?(probe)
-            probe_body = decoded_text(probe)
-            next unless ANY_SIGNATURE.matches?(Utf8.text(Differential.changed(probe_body.to_slice, first, LONGEST)))
-            base_low ||= base_body.downcase
-            if sig = new_db_error(probe_body, base_body, base_low)
-              sql << "param `#{param.name}`: #{sig.inspect}"
-              sql_leg ||= 2 + i
-            elsif sig = new_signature(XPATH_SIGNATURES, probe_body.downcase, base_low)
-              xpath << "param `#{param.name}`: #{sig.inspect}"
-              xpath_leg ||= 2 + i
-            end
+          params = plan.params.size
+          found = (0...params).compact_map do |i|
+            first = leak(plan, results, 1 + i) || next
+            again = leak(plan, results, 2 + params + i) || next
+            {i, first} if first.xpath == again.xpath
           end
-          out = [] of Detection
-          unless sql.empty?
-            out << Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
-              "Error-based SQL injection (database error induced)", Store::Severity::High,
-              sql.join(", ")[0, 120], detail.row.id, leg: sql_leg || 0)
-          end
-          unless xpath.empty?
-            out << Detection.new("xpath_injection_error", Category::ACTIVE, detail.row.host, detail.row.url,
-              "Error-based XPath injection (XPath engine error induced)", Store::Severity::High,
-              xpath.join(", ")[0, 120], detail.row.id, leg: xpath_leg || 0)
-          end
-          out
+          sql, xpath = found.partition { |(_, leak)| !leak.xpath }
+          [
+            finding(sql, plan, detail, "sqli_error_based", "Error-based SQL injection (database error induced)"),
+            finding(xpath, plan, detail, "xpath_injection_error", "Error-based XPath injection (XPath engine error induced)"),
+          ].compact
         rescue
           [] of Detection
         end
 
+        private def finding(found : Array({Int32, Leak}), plan : Plan, detail : Store::FlowDetail,
+                            code : String, title : String) : Detection?
+          return nil if found.empty?
+          evidence = found.join(", ") { |(i, leak)| "param `#{plan.params[i].name}`: #{leak.signature.inspect}" }
+          Detection.new(code, Category::ACTIVE, detail.row.host, detail.row.url, title,
+            Store::Severity::High, evidence[0, 120], detail.row.id, leg: 1 + found.first[0])
+        end
+
         # Single-response fallback (module facade / a one-shot caller): the differential needs two
-        # baselines + a probe, so one response alone yields nothing (results[1] is absent → decline).
+        # baselines + two probes, so one response alone yields nothing.
         # The analyzer always calls detections_all with the full set.
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
         end
 
+        record Leak, signature : String, xpath : Bool
+
+        # Does answer `leg` hold a signature where it is not the captured page?
+        private def signature?(results : Array(Repeater::Result), leg : Int32) : Bool
+          probe = results[leg]?
+          return false unless probe && Evidence.complete?(probe)
+          ANY_SIGNATURE.matches?(Utf8.text(Differential.changed(decoded_text(probe).to_slice, decoded_text(results[0]).to_slice, LONGEST)))
+        end
+
+        # The error answer `leg` shows and neither baseline does.
+        private def leak(plan : Plan, results : Array(Repeater::Result), leg : Int32) : Leak?
+          return nil unless signature?(results, leg)
+          base_body = baseline_text(plan, results) || return nil
+          base_low = base_body.downcase
+          probe_body = decoded_text(results[leg])
+          if sig = new_db_error(probe_body, base_body, base_low)
+            Leak.new(sig, xpath: false)
+          elsif sig = new_signature(XPATH_SIGNATURES, probe_body.downcase, base_low)
+            Leak.new(sig, xpath: true)
+          end
+        end
+
         # The combined baseline body text (`base1\nbase2`), or nil to DECLINE the whole flow.
-        # Both baselines must have come back ok — without a stable reference we would risk a false
-        # positive (mirrors BackslashPowered#stable_baseline) — AND both must be COMPLETE: a
-        # truncated baseline (ok? but cut short by an early close or the capture ceiling) may end
-        # BEFORE a DB-error signature that is in fact always present on this endpoint, so `base_low`
-        # would lack it and every probe carrying that same permanent error would read as an INDUCED
-        # one. The differential only means something against a baseline gori read in full. The
-        # combined text also means a signature present in EITHER baseline suppresses the finding.
-        private def baseline_text(results : Array(Repeater::Result)) : String?
-          base1 = results[0]?
-          base2 = results[1]?
-          return nil unless base1 && base2 && Evidence.complete?(base1) && Evidence.complete?(base2)
-          "#{decoded_text(base1)}\n#{decoded_text(base2)}"
+        # Both baselines must have come back COMPLETE: a truncated baseline (ok? but cut short by an
+        # early close or the capture ceiling) may end BEFORE a DB-error signature that is in fact
+        # always present on this endpoint, so `base_low` would lack it and every probe carrying that
+        # same permanent error would read as an INDUCED one. The differential only means something
+        # against a baseline gori read in full. The combined text also means a signature present in
+        # EITHER baseline suppresses the finding.
+        private def baseline_text(plan : Plan, results : Array(Repeater::Result)) : String?
+          first, second = results[0]?, results[1 + plan.params.size]?
+          return nil unless first && second && Evidence.complete?(first) && Evidence.complete?(second)
+          "#{decoded_text(first)}\n#{decoded_text(second)}"
         end
 
         # The first DB-error signature present in `probe_body` but ABSENT from the baseline

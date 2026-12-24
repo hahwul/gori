@@ -1,5 +1,6 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
+require "../../support/probe_sim_origin"
 
 private alias Lfi = Gori::Probe::Active::LfiParamTraversal
 private alias Options = Gori::Probe::Active::Options
@@ -25,6 +26,8 @@ describe Lfi do
     with_store do |store|
       rule = Lfi.new
       sent = lines(rule.plan(flow(store, "/f?file=docs/a.pdf")).not_nil!)
+      # Last, a climb past any document root: a server that drops what climbs out answers it too.
+      sent.pop.should eq("/f?file=docs/#{Array.new(8, "%2e%2e").join('/')}/docs/a.pdf")
       sent.pop.should start_with("/f?file=docs/a.pdf&__gori_cache_bust=")
       sent.should eq(
         ["/f?file=docs/../docs/a.pdf", "/f?file=docs/%2e%2e/docs/a.pdf", "/f?file=docs/zzznope/docs/a.pdf",
@@ -101,8 +104,9 @@ describe Lfi do
       rule = Lfi.new
       miss = reply(404, "no such file")
       { {Options::DEFAULT, 2}, {Options.new(allow_unsafe: true, aggressive: true), 5} }.each do |opts, sent|
-        plan = rule.plan(detail, opts).not_nil!
-        (1..plan.followups.size).find { |n| rule.stop_after?(plan, [miss] * n) }.should eq(sent)
+        origin = ProbeSimOrigin.new(->(_req : String) { {"404 Not Found", "", "no such file"} })
+        probe_run_only("lfi_param_traversal", detail, origin, opts).should be_empty
+        origin.wire.size.should eq(sent)
       end
       # The passwd reads belong to AGGRESSIVE: a control that prints the file is not one.
       plan = rule.plan(detail).not_nil!
@@ -118,6 +122,32 @@ describe Lfi do
       plan = rule.plan(detail).not_nil!
       results = lines(plan).map { |line| page.call(URI.decode_www_form(line.partition("file=")[2])) }
       rule.detections_all(plan, results, detail).should be_empty
+    end
+  end
+
+  # The kernel stops at `/` too, so a climb says nothing about an absolute value.
+  it "tells a read of any absolute path from a page tree by /proc/self/root" do
+    with_store do |store|
+      serve = ->(root : String, linux : Bool) do
+        ProbeSimOrigin.new(->(req : String) {
+          file = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["file"]
+          path = Path.posix("/#{file}").normalize.to_s
+          path = path.lchop("/proc/self/root") if linux && root.empty?
+          found = !file.includes?("zzz") && "#{root}#{path}" == "/srv/app/docs/a.pdf"
+          found ? {"200 OK", "Content-Type: text/plain\r\n", "the manual"} : {"404 Not Found", "", "no such file"}
+        })
+      end
+      system, page = flow(store, "/f?file=/srv/app/docs/a.pdf"), flow(store, "/f?file=%2Fdocs%2Fa.pdf")
+      lines(Lfi.new.plan(page).not_nil!).last.should eq("/f?file=/proc/self/root%2Fdocs%2Fa.pdf")
+      any = probe_run_only("lfi_param_traversal", system, serve.call("", true))
+      any.map { |d| {d.severity, d.leg} }.should eq([{Gori::Store::Severity::High, 6}])
+      probe_run_only("lfi_param_traversal", system, serve.call("", false)).map(&.severity).should eq([Gori::Store::Severity::Medium])
+      # The same page tree under a root of its own answers every fold, and is no finding.
+      probe_run_only("lfi_param_traversal", page, serve.call("/srv/app", true)).should be_empty
+      Lfi.new.limits(system, Options::DEFAULT).should be_nil
+      Lfi.new.limits(page, Options::DEFAULT).not_nil!.should contain("Linux")
+      ["/srv/a.pdf", "%2Fvar%2Fa.pdf", "/home/bob/a.txt", "\\/opt\\/a"].each { |v| Lfi::SYSTEM_DIR.matches?(v).should be_true, v }
+      ["/home/news.html", "/docs/a.pdf", "srv/app/a.pdf", "/variant/a"].each { |v| Lfi::SYSTEM_DIR.matches?(v).should be_false, v }
     end
   end
 

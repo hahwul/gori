@@ -461,6 +461,19 @@ describe "MCP cancellation stops the work" do
     end
     full.should be > 9
 
+    # What one flow costs alone: more than the next one does, since it brings the checks that ask a
+    # host once.
+    single = CountingOrigin.new
+    begin
+      with_store do |store|
+        cancel_flow(store, single.port, "/a?q=hello")
+        drive_closed(store, scan_call(7))
+      end
+    ensure
+      single.close
+    end
+    single.hits.should be < full
+
     reader, writer = IO.pipe
     # The cancellation is written by the ORIGIN, on the first probe it receives: the reader
     # fiber is parked on this pipe exactly then, which is the whole reason the server splits
@@ -496,7 +509,7 @@ describe "MCP cancellation stops the work" do
     # The SHOULD, and the only assertion that could have caught the bug: the probes stopped.
     # One flow's worth went out (a probe already on the socket owns its own timeout), not three.
     origin.hits.should be > 0
-    (origin.hits * 2).should be < full
+    origin.hits.should be <= single.hits
   end
 
   # The tools layer's half of the seam, driven directly: `Tools#call` takes the predicate and

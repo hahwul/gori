@@ -21,10 +21,12 @@ module Gori
       # redirects to OUR probe host. Only when that answer is negative does it send a SECOND, the
       # same host scheme-relative (`//gori-redir-probe.example`): the common return-URL guard
       # refuses a value with a scheme and follows anything starting with `/`, and a browser
-      # resolves `Location: //host` off-site. A THIRD follows two negatives, for the guard the
+      # resolves `Location: //host` off-site. More follow two negatives, for the guard the
       # captured value suggests: `/\host` where a path was allowed and `//` was not (a browser reads
-      # the backslash as a slash), and `https://<allowed host>.gori-redir-probe.example` where a host
-      # was compared by its first characters. 1..3 requests per flow.
+      # the backslash as a slash), `@host` where the application wrote its own origin in front of the
+      # value, and `https://<allowed host>.gori-redir-probe.example` where a host was compared by its
+      # first characters. A parameter that holds a bare host name (`to=example.com`) gets the probe
+      # host bare, behind the allowed one, and after its `@`. 1..4 requests per flow.
       #
       # Low-FP by construction:
       #   * gated to a parameter whose value already accounts for the captured redirect target — a
@@ -48,8 +50,14 @@ module Gori
         # And behind a slash and a backslash, for the third leg of a parameter that held a path.
         BACKSLASH_LITERAL = "/\\gori-redir-probe.example"
         BACKSLASH_VALUE   = "%2F%5Cgori-redir-probe.example"
-        # How the evidence names each leg.
-        LEGS = {"", " (scheme-relative)", " (look-alike)"}
+        # And as what follows the application's own origin (`https://acme.test` + value).
+        USERINFO_LITERAL = "@gori-redir-probe.example"
+        USERINFO_VALUE   = "%40gori-redir-probe.example"
+        # How the evidence names each leg, and the same for a parameter that holds a bare host.
+        LEGS      = {"", " (scheme-relative)", " (look-alike)", " (userinfo)"}
+        HOST_LEGS = {"", " (look-alike)", " (userinfo)"}
+        # What `Param#location` says of such a parameter.
+        BARE_HOST = "query host"
 
         REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
@@ -65,21 +73,35 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..3 # absolute probe, then scheme-relative and look-alike, each only after a negative
+          1..4 # absolute probe, then scheme-relative, look-alike and userinfo, each only after a negative
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
-          method_up, path, pairs, idx, name = g
-          literal = literal?(pairs[idx])
-          request = rebuild_query(detail.request_head, detail.request_body, path,
-            with_replaced(pairs, idx, literal ? PROBE_LITERAL : PROBE_VALUE))
-          relative = rebuild_query(detail.request_head, detail.request_body, path,
-            with_replaced(pairs, idx, literal ? RELATIVE_LITERAL : RELATIVE_VALUE))
-          lookalike = rebuild_query(detail.request_head, detail.request_body, path,
-            with_replaced(pairs, idx, lookalike(pairs[idx].partition('=')[2], literal)))
-          Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name), [relative, lookalike])
+          method_up, path, pairs, idx, name, to = g
+          raw = pairs[idx].partition('=')[2]
+          # `url=home.php` is spelled like a host as well: only where the redirect went tells.
+          bare = bare_host(decode(raw).scrub).try { |host| host if host == to }
+          values = bare ? [PROBE_HOST, "#{bare}.#{PROBE_HOST}", "#{bare}%40#{PROBE_HOST}"] : url_values(raw, own_origin: to == detail.row.host.downcase)
+          requests = values.map { |value| rebuild_query(detail.request_head, detail.request_body, path, with_replaced(pairs, idx, value)) }
+          Plan.new(requests[0], [Param.new(bare ? BARE_HOST : "query", name, "")], key_string(detail, method_up, path, name), requests[1..])
         end
+
+        # An absolute `Location` on the own host is the origin with the path glued to it, where only `@`
+        # leaves the host, or what resolved the path against it (`new URL(next, origin)`).
+        private def url_values(raw : String, own_origin : Bool) : Array(String)
+          literal = literal?(raw)
+          values = [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, literal)]
+          values << (literal ? USERINFO_LITERAL : USERINFO_VALUE) if own_origin && decode(raw).starts_with?('/')
+          values
+        end
+
+        # `example.com`, when that is all the value holds.
+        private def bare_host(value : String) : String?
+          value.downcase if BARE_HOST_NAME.matches?(value)
+        end
+
+        BARE_HOST_NAME = /\A(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\z/i
 
         # The third leg's value: the captured absolute URL's own host with ours behind it, else ours
         # behind `/\`.
@@ -111,9 +133,7 @@ module Gori
         # and would have been sent percent-encoded to an app that just proved it does not decode:
         # the probe would land in `Location` as a literal `https%3A%2F%2F…`, which parses to no
         # authority at all, and the rule would report clean on an endpoint it never really asked.
-        private def literal?(pair : String) : Bool
-          eq = pair.index('=')
-          raw = eq ? pair[(eq + 1)..] : ""
+        private def literal?(raw : String) : Bool
           raw.includes?('/')
         end
 
@@ -121,10 +141,12 @@ module Gori
         # one before it already redirected to the probe host (`stop_after?`).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           leg = results.first(LEGS.size).index { |r| redirects_to_probe?(r, detail.row.scheme) } || return [] of Detection
-          name = plan.params.first?.try(&.name) || "?"
+          param = plan.params.first? || return [] of Detection
+          name = param.name
+          label = (param.location == BARE_HOST ? HOST_LEGS : LEGS)[leg]
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
             "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{PROBE_HOST}#{LEGS[leg]}"[0, 120], detail.row.id, leg: leg)]
+            "param `#{name}` redirected to #{PROBE_HOST}#{label}"[0, 120], detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
@@ -144,9 +166,10 @@ module Gori
         end
 
         # Shared gate for plan + dedup_key. Returns {METHOD, path, query pairs, index of the param
-        # whose value's authority == the captured Location's authority, that param's DECODED name},
-        # or nil. Both paths funnel here so they cannot drift.
-        private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, Array(String), Int32, String}?
+        # whose value's authority == the captured Location's authority, that param's DECODED name,
+        # the host of that Location when it names one}, or nil. Both paths funnel here so they cannot
+        # drift.
+        private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, Array(String), Int32, String, String?}?
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
           method_up = method.upcase
@@ -158,13 +181,13 @@ module Gori
           return nil if query.empty?
           pairs = query.split('&')
           found = first_driving_param(pairs, loc, detail.row.host) || return nil
-          {method_up, path, pairs, found[0], found[1]}
+          {method_up, path, pairs, found[0], found[1], Active.url_authority(loc).try(&.[0])}
         end
 
         # {index, decoded name} of the first query param that demonstrably DROVE the captured
         # redirect, or nil. Two shapes, because a redirect target is written both ways:
         #
-        #   * `Location` is ABSOLUTE — the param whose value carries the same authority host.
+        #   * `Location` is ABSOLUTE — the param whose value carries the same authority host, or is it.
         #   * `Location` is RELATIVE — the param whose value IS that path. This is the shape the
         #     rule used to skip entirely (the gate demanded `url_authority(loc)`), and it is the
         #     COMMON one: `/login?next=/dashboard` → `Location: /dashboard` is how nearly every
@@ -183,22 +206,25 @@ module Gori
         private def first_driving_param(pairs : Array(String), loc : String, own_host : String) : {Int32, String}?
           loc_auth = Active.url_authority(loc)
           local = loc_auth.nil? ? loc.strip : own_path(loc.strip, loc_auth[0], own_host)
+          weak = nil
           pairs.each_with_index do |pair, i|
-            next if pair.empty?
-            eq = pair.index('=')
-            next unless eq
-            raw_name = pair[0...eq]
-            next if raw_name.empty?
-            raw_value = pair[(eq + 1)..]
-            next if raw_value.empty?
+            raw_name, _, raw_value = pair.partition('=')
+            next if raw_name.empty? || raw_value.empty?
             value = decode(raw_value)
-            drives = loc_auth ? Active.url_authority(value).try(&.[0]) == loc_auth[0] : false
             # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
-            drives ||= {value, raw_value}.any? { |v| relative_driver?(local, v) } if local
-            return {i, decode(raw_name)} if drives
+            path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
+            if (loc_auth && Active.url_authority(value).try(&.[0]) == loc_auth[0]) || (path && PATH_LIKE.matches?(value))
+              return {i, decode(raw_name)}
+            end
+            weak ||= {i, decode(raw_name)} if path || (loc_auth && bare_host(value) == loc_auth[0])
           end
-          nil
+          weak
         end
+
+        # What tells a path from a word that happens to name one: `tab=home&next=/home` is driven by
+        # `next`, and `client=acme.test&next=https://acme.test/cb` likewise. A word or a bare host
+        # counts when no other parameter does.
+        PATH_LIKE = /[.\/]/
 
         # The path and query of an absolute `Location` on the request's own host, else nil.
         private def own_path(loc : String, host : String, own_host : String) : String?
@@ -215,17 +241,17 @@ module Gori
         # The `size >= 2` floor keeps a bare `/` — which prefixes every relative Location there is
         # — from nominating whichever parameter happens to come first.
         #
-        # A value without the leading `/` (`url=home.php`, `next=app/home`) counts only as the whole
-        # target, and only when a `.` or a `/` in it says it is a file or a path.
+        #   `next=/a?b=1`     → `Location: /a?b=1&ok=1`       (the same, behind a query of its own)
+        #
+        # A value without the leading `/` (`url=home.php`, `next=dashboard`) counts only as the whole
+        # target. Either may have gained a trailing slash.
         private def relative_driver?(target : String, value : String) : Bool
           return false unless value.size >= 2
-          unless value.starts_with?('/')
-            return (value.includes?('.') || value.includes?('/')) && target.lchop('/') == value
-          end
-          return true if target == value
+          return true if target == value || target == "#{value}/"
+          return value.size >= 3 && target.lchop('/').rchop('/') == value.rchop('/') unless value.starts_with?('/')
           return false unless target.starts_with?(value)
           nxt = target[value.size]?
-          nxt == '?' || nxt == '#'
+          nxt == '#' || nxt == (value.includes?('?') ? '&' : '?')
         end
 
         private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, name : String) : String

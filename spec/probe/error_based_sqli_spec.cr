@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/probe_harness"
+require "../support/probe_sim_origin"
 # The rule is not wired into Active::RULES / active.cr yet (the orchestrator does registration
 # separately), so require the file directly to load the class for these unit tests.
 require "../../src/gori/probe/active/error_based_sqli"
@@ -15,6 +16,13 @@ private def resp(body : String, status : Int32 = 200) : Gori::Repeater::Result
   Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
 end
 
+# The answers of a one-parameter plan in the order it asks: the captured page, the probe, the captured
+# page again and the second probe, which answers like the first unless told otherwise.
+private def asked(first : Gori::Repeater::Result, second : Gori::Repeater::Result, probe : Gori::Repeater::Result,
+                  again : Gori::Repeater::Result = probe) : Array(Gori::Repeater::Result)
+  [first, probe, second, again]
+end
+
 describe "Gori::Probe::Active::ErrorBasedSqli" do
   rule = Gori::Probe::Active::ErrorBasedSqli.new
 
@@ -23,10 +31,12 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
-      plan.followups.size.should eq(2)                             # 2nd baseline + one probe
+      plan.followups.size.should eq(3)
       String.new(plan.request).should contain("/s?id=42 ")         # baseline: value unchanged
-      String.new(plan.followups[0]).should contain("/s?id=42 ")    # 2nd baseline: value unchanged
-      String.new(plan.followups[1]).should contain("id=42%27%22 ") # probe: id=42'"
+      String.new(plan.followups[0]).should contain("id=42%27%22 ") # probe: id=42'"
+      # Only when the probe leaked something: the baseline again, and the quotes the other way round.
+      String.new(plan.followups[1]).should contain("/s?id=42 ")
+      String.new(plan.followups[2]).should contain("id=42%22%27 ")
     end
   end
 
@@ -44,8 +54,8 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
-      results = [resp("<p>ok</p>"), resp("<p>ok</p>"),
-                 resp("You have an error in your SQL syntax; check the manual")]
+      results = asked(resp("<p>ok</p>"), resp("<p>ok</p>"),
+        resp("You have an error in your SQL syntax; check the manual"))
       dets = rule.detections_all(plan, results, detail)
       dets.size.should eq(1)
       dets.first.code.should eq("sqli_error_based")
@@ -61,7 +71,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       err = "You have an error in your SQL syntax; check the manual"
-      rule.detections_all(plan, [resp(err), resp(err), resp(err)], detail).should be_empty
+      rule.detections_all(plan, asked(resp(err), resp(err), resp(err)), detail).should be_empty
     end
   end
 
@@ -72,7 +82,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       err = "You have an error in your SQL syntax; check the manual"
       # baseline1 clean, baseline2 already shows the error (endpoint jitter), probe shows it too:
       # absent-from-BOTH-baselines is not satisfied, so we decline rather than false-fire.
-      rule.detections_all(plan, [resp("<p>ok</p>"), resp(err), resp(err)], detail).should be_empty
+      rule.detections_all(plan, asked(resp("<p>ok</p>"), resp(err), resp(err)), detail).should be_empty
     end
   end
 
@@ -90,7 +100,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       # The probe echoes the '" payload but shows no database diagnostic.
-      rule.detections_all(plan, [resp("<p>searched for 42</p>"), resp("<p>searched for 42</p>"), resp("<p>searched for 42'\"</p>")], detail).should be_empty
+      rule.detections_all(plan, asked(resp("<p>searched for 42</p>"), resp("<p>searched for 42</p>"), resp("<p>searched for 42'\"</p>")), detail).should be_empty
     end
   end
 
@@ -98,7 +108,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
-      dets = rule.detections_all(plan, [resp("<p>ok</p>"), resp("<p>ok</p>"), resp("ORA-00933: SQL command not properly ended")], detail)
+      dets = rule.detections_all(plan, asked(resp("<p>ok</p>"), resp("<p>ok</p>"), resp("ORA-00933: SQL command not properly ended")), detail)
       dets.size.should eq(1)
       dets.first.evidence.not_nil!.should contain("id")
     end
@@ -134,8 +144,23 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
     end
   end
 
-  it "requests_per_flow begins at >= 3 (two baselines + at least one probe)" do
-    (rule.requests_per_flow.begin >= 3).should be_true
+  # What reaches no query costs the captured request and one probe per parameter.
+  it "asks again only when a probe leaked an error" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42&name=ab")
+      inert = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
+      probe_run_only("sqli_error_based", detail, inert).should be_empty
+      inert.wire.size.should eq(3)
+      broken = ProbeSimOrigin.new(->(req : String) {
+        req.lines.first.includes?("name=ab%2") ? {"500 X", "", "Unclosed quotation mark after the character string"} : {"200 OK", "", "ok"}
+      })
+      probe_run_only("sqli_error_based", detail, broken).map(&.evidence.not_nil!.partition(':')[0]).should eq(["param `name`"])
+      broken.wire.size.should eq(5) # 2 captured, 2 probes, and `name` once more
+      # One failure that the second probe does not repeat.
+      n = 0
+      stray = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", (n += 1) == 2 ? "Unclosed quotation mark after the character string" : "ok"} })
+      probe_run_only("sqli_error_based", detail, stray).should be_empty
+    end
   end
 
   it "adds an ORA word boundary so a larger token does not false-match" do
@@ -143,7 +168,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       # 'aurora-12345' contains 'ora-12345' but is not an Oracle diagnostic — must NOT fire.
-      rule.detections_all(plan, [resp("<p>ok</p>"), resp("<p>ok</p>"), resp("region aurora-12345 ready")], detail).should be_empty
+      rule.detections_all(plan, asked(resp("<p>ok</p>"), resp("<p>ok</p>"), resp("region aurora-12345 ready")), detail).should be_empty
     end
   end
 end
@@ -169,7 +194,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
       with_store do |store|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login?user=alice")
         plan = rule.plan(detail).not_nil!
-        dets = rule.detections_all(plan, [resp("<p>ok</p>"), resp("<p>ok</p>"), resp("<pre>#{message}</pre>", 500)], detail)
+        dets = rule.detections_all(plan, asked(resp("<p>ok</p>"), resp("<p>ok</p>"), resp("<pre>#{message}</pre>", 500)), detail)
         dets.map(&.code).should eq(["xpath_injection_error"])
         dets.first.severity.should eq(Gori::Store::Severity::High)
         dets.first.evidence.not_nil!.should start_with("param `user`: ")
@@ -177,11 +202,11 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     end
   end
 
-  it "adds no request" do
+  it "adds no request to the SQL rule's" do
     with_store do |store|
       plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2")).not_nil!
-      plan.followups.size.should eq(3)
-      rule.requests_per_flow.should eq(3..5)
+      plan.followups.size.should eq(5)
+      rule.requests_per_flow.should eq(2..8)
     end
   end
 
@@ -190,7 +215,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/docs?q=xpath")
       plan = rule.plan(detail).not_nil!
       doc = "<p>evaluate() throws javax.xml.xpath.XPathExpressionException and DOMXPath::query() warns.</p>"
-      rule.detections_all(plan, [resp(doc), resp(doc), resp(doc + "<p>q=xpath'\"</p>")], detail).should be_empty
+      rule.detections_all(plan, asked(resp(doc), resp(doc), resp(doc + "<p>q=xpath'\"</p>")), detail).should be_empty
     end
   end
 
@@ -198,11 +223,11 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
-      results = [resp("ok"), resp("ok"), resp("Unclosed quotation mark after the character string ''\"'.")]
+      results = asked(resp("ok"), resp("ok"), resp("Unclosed quotation mark after the character string ''\"'."))
       rule.detections_all(plan, results, detail).map(&.code).should eq(["sqli_error_based"])
       # One probe leaking both is one injection, read as the SQL one.
       both = resp("System.Data.SqlClient.SqlException: Incorrect syntax near '\"'.\n   at MS.Internal.Xml.XPath.XPathParser.Parse()")
-      rule.detections_all(plan, [resp("ok"), resp("ok"), both], detail).map(&.code).should eq(["sqli_error_based"])
+      rule.detections_all(plan, asked(resp("ok"), resp("ok"), both), detail).map(&.code).should eq(["sqli_error_based"])
     end
   end
 
@@ -211,8 +236,8 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
       plan = rule.plan(detail).not_nil!
       err = "XPath error : Invalid predicate"
-      rule.detections_all(plan, [resp(err), resp("ok"), resp(err)], detail).should be_empty
-      rule.detections_all(plan, [resp("ok"), resp(err), resp(err)], detail).should be_empty
+      rule.detections_all(plan, asked(resp(err), resp("ok"), resp(err)), detail).should be_empty
+      rule.detections_all(plan, asked(resp("ok"), resp(err), resp(err)), detail).should be_empty
     end
   end
 
@@ -221,7 +246,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
       plan = rule.plan(detail).not_nil!
       prose = "<p>XPath error: invalid expression, unterminated string literal near user=a'\"</p>"
-      rule.detections_all(plan, [resp("ok"), resp("ok"), resp(prose)], detail).should be_empty
+      rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(prose)), detail).should be_empty
     end
   end
 end
@@ -240,7 +265,13 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
         "Syntax error in string in query expression 'name = ''\"'.",
         "Code: 62. DB::Exception: Syntax error: failed at position 38",
         "org.hibernate.query.SyntaxException: At 1:40",
-      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).size.should eq(1), err }
+        %q({"length":108,"name":"error","severity":"ERROR","code":"42601","routine":"scanner_yyerror"}),
+        "Uncaught Error: Call to a member function fetch_assoc() on bool in /var/www/item.php:12",
+        "Warning: mysql_num_rows() expects parameter 1 to be resource, boolean given",
+        "ER_PARSE_ERROR",
+        "Dynamic SQL Error SQL error code = -104",
+        "Syntax error (missing operator) in query expression 'id = 42'",
+      }.each { |err| rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(err)), detail).size.should eq(1), err }
     end
   end
 
@@ -261,7 +292,11 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
         "ORA-01858: a non-numeric character was found where a numeric was expected",
         "ORA-06502: PL/SQL: numeric or value error: character to number conversion error\nORA-06512: at \"SHOP.GET_ITEM\", line 12",
         "ORA-12541: TNS:no listener",
-      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).should be_empty, err }
+        # The statement parsed: a full-text query, a JSON path, a pattern or a column that is not one.
+        "SQLSTATE[42601]: Syntax error: 7 ERROR: syntax error in tsquery: \"lamp'\"\"",
+        "SQLSTATE[42S22]: Column not found: 1054 Unknown column 'name'\"' in 'order clause'",
+        "SQLSTATE[42000]: Syntax error or access violation: 3143 Invalid JSON path expression. The error is around character position 4.",
+      }.each { |err| rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(err)), detail).should be_empty, err }
     end
   end
 
@@ -271,7 +306,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       noise = "Notice: Data too long for column 'note'"
-      results = [resp(noise), resp(noise), resp("#{noise} Warning: mysqli_query(): (1064)")]
+      results = asked(resp(noise), resp(noise), resp("#{noise} Warning: mysqli_query(): (1064)"))
       rule.detections_all(plan, results, detail).size.should eq(1)
     end
   end
@@ -285,7 +320,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
         "SQLSTATE[42601]: 7 ERROR: unterminated quoted string at or near",
         "SQLSTATE[22P02] in an earlier query, then: Incorrect syntax near '\"'.",
         "org.springframework.jdbc.BadSqlGrammarException: StatementCallback; bad SQL grammar [SELECT * FROM t WHERE id = 42'\"]",
-      }.each { |err| rule.detections_all(plan, [resp("ok"), resp("ok"), resp(err)], detail).size.should eq(1), err }
+      }.each { |err| rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(err)), detail).size.should eq(1), err }
     end
   end
 end

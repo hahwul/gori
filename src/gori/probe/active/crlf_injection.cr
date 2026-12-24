@@ -1,5 +1,6 @@
 require "./types"
 require "./insertion_points"
+require "./open_redirect"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 
@@ -24,12 +25,18 @@ module Gori
       #     literal `Gori-Probe:` text never counts.
       # A server that percent-decodes but header-sanitizes (the correct behavior) reflects nothing.
       # Gated to safe methods (GET/HEAD) unless allow_unsafe, so an automatic probe never mutates state.
+      #
+      # A redirect that repeats the request's own path without a parameter in it (nginx's
+      # `return 301 https://$host$uri;`, where `$uri` is decoded) is asked the same through the path,
+      # once per top-level directory and redirect host: nginx decides per `location` block.
       class CrlfInjection < Rule
         # The URL-encoded CR LF + header appended to each value. `%0d%0a` decodes to CRLF
         # server-side; `%20` is the space after the colon. `Gori-Probe` is a benign, unique header
         # name — its mere presence in the response proves a split.
         INJECT      = "%0d%0aGori-Probe:%20"
         HEADER_NAME = "Gori-Probe"
+        # What `Param#location` says of the request's own path.
+        PATH = "path"
 
         def info : RuleInfo
           RuleInfo.new("crlf_injection", "CRLF header injection",
@@ -38,26 +45,60 @@ module Gori
             Category::ACTIVE)
         end
 
+        # One, another for JSON values below the root, and another without the typed values when the
+        # server refused the first (`marked`).
+        def requests_per_flow : Range(Int32, Int32)
+          1..3
+        end
+
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
         # same `InsertionPoints.enumerate` gate `plan` uses (same skip rules, same cap), so it is
         # byte-identical to `plan(detail).dedup_key` and nil in exactly the same cases.
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
+          if target = repeated_path(detail)
+            return path_key(detail, target)
+          end
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts) || return nil
           InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, groups.flatten)
         end
 
+        # {path, `Location`} of a GET with no query that was sent on to the same path elsewhere.
+        private def repeated_path(detail : Store::FlowDetail) : {String, String}?
+          return nil unless OpenRedirect::REDIRECT_STATUSES.includes?(detail.row.status)
+          method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          path = Active.origin_form(target)
+          return nil if malformed || method != "GET" || !path.starts_with?('/') || path.includes?('?') || path.includes?('#')
+          head = detail.response_head || return nil
+          location = Proxy::Codec::Http1.parse_response_head(head).headers.get?("Location") || return nil
+          rest = location.strip.lchop("https:").lchop("http:")
+          return nil unless rest.starts_with?("//") && rest[2..].index('/') == rest.size - 2 - path.size && rest.ends_with?(path)
+          {path, rest[2, rest.size - 2 - path.size].downcase}
+        end
+
+        private def path_key(detail : Store::FlowDetail, target : {String, String}) : String
+          dir, slash, _ = target[0].lchop('/').partition('/')
+          endpoint_key(detail, "GET", slash.empty? ? "/*" : "/#{dir}/*", tag: "path:#{target[1]}")
+        end
+
+        private def path_plan(detail : Store::FlowDetail, target : {String, String}) : Plan
+          canary = Miner::Canary.fresh
+          request = rebuild_target(detail.request_head, detail.request_body, "#{target[0]}#{INJECT}#{canary}")
+          Plan.new(request, [Param.new(PATH, "URL path", canary, minted: true)], path_key(detail, target))
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
+          if target = repeated_path(detail)
+            return path_plan(detail, target)
+          end
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts) || return nil
 
-          params = [] of Param
-          requests = groups.map do |slots|
-            InsertionPoints.build(detail, slots.map do |slot|
-              canary = Miner::Canary.fresh
-              params << Param.new(slot.loc.label, slot.name, canary, minted: true)
+          batch = marked(groups, payload: 36)
+          requests = batch.groups.map do |slots|
+            InsertionPoints.build(detail, slots.map do |(slot, canary)|
               # RAW suffix: wire-ready, single-encoded — the encoded CRLF stays `%0d%0a` on the query/
               # form wire (server percent-decodes it), and the JSON path URL-decodes it into the string
               # value; either way the server sees a real CRLF only if it fails to sanitize.
@@ -65,7 +106,7 @@ module Gori
             end)
           end
           key = InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, groups.flatten)
-          Plan.new(requests[0], params, key, requests[1..])
+          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -82,8 +123,9 @@ module Gori
           hits = plan.params.select { |p| injected.any?(&.includes?(p.canary)) }.map(&.name)
           return [] of Detection if hits.empty?
           hits.uniq!
+          place = plan.params[0].location == PATH ? "URL path" : "parameter"
           [Detection.new("crlf_injection", Category::ACTIVE, detail.row.host, detail.row.url,
-            "CRLF header injection (response split via parameter)", Store::Severity::High,
+            "CRLF header injection (response split via #{place})", Store::Severity::High,
             hits.join(", ")[0, 120], detail.row.id)]
         rescue
           [] of Detection

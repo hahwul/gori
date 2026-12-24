@@ -29,6 +29,22 @@ describe D do
     end
   end
 
+  describe ".without_tokens" do
+    it "takes out a generated value and leaves one made of words" do
+      ["Zm9vYmFyMTIzNDU2Nzg5", "aB3-x_9kQpLm2ZtR4vWy", "550e8400-e29b-41d4-a716-446655440000", "3f2a9c1b7d8e4f60a1b2",
+       "eyJ1c2VyIjoiYm9iIn0.Zm9v.c2lnbmF0dXJlLXZhbHVl", "/9j4AAQSkZJRgABAQAAAQ", "JBSWY3DPEHPK3PXPJBSWY3DP"].each do |token|
+        D.without_tokens(%(<i a="#{token}">)).should eq("<i a=''>"), token
+      end
+      ["SUBSCRIPTION_NOT_FOUND", "/account/overview-v2", "/register/start-v2/", "transactionDeclined", "ERR_PAYMENT_REFUSED_402",
+       "Order-Confirmation-2026-12", "all lower case words"].each do |words|
+        D.without_tokens(%(<i a="#{words}">)).should eq(%(<i a="#{words}">)), words
+      end
+      # A page of quotes and near misses stays cheap.
+      hostile = %("Aa#{"bC" * 60_000}" ) + "\"AB_" * 40_000
+      Time.measure { D.without_tokens(hostile) }.should be < 1.second
+    end
+  end
+
   describe ".without_path" do
     it "takes the path out in every spelling a page prints it in" do
       page = ->(path : String) {
