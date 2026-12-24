@@ -494,10 +494,10 @@ module Gori
 
       # The model's arguments, pretty when they are JSON: numbers as it wrote them and a
       # duplicated key kept, since `{"a":1,"a":2}` is exactly what a parser-differential
-      # payload looks like. `reformat` (not `reindent`) decodes escapes, so the non-ASCII
+      # payload looks like. `display` (not `reindent`) decodes escapes, so the non-ASCII
       # arguments OpenAI escapes stay readable.
       private def pretty(args : String) : String
-        RawJson.reformat(RawJson.tolerant(args), "  ")
+        RawJson.display(RawJson.tolerant(args))
       rescue JSON::ParseException
         args
       end

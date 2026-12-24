@@ -83,7 +83,9 @@ module Gori
 
       def crack(cookie : String, secrets, *, stop : Proc(Bool)? = nil) : String?
         p = parse(cookie)
-        Cookie.first_signing(secrets, p.signature, stop) { |s| compute_sig(p.data, s) }
+        SecretCrack::Hmac.open(DIGEST) do |hmac|
+          Cookie.first_signing(secrets, p.signature.hexbytes, stop) { |s| hmac.digest(s.to_slice, p.data.to_slice) }
+        end
       end
 
       # Mint a cookie from an opaque base64 `data` value + secret. `data` is the marshalled

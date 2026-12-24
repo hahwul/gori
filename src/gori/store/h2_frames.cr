@@ -161,11 +161,22 @@ module Gori
     # rescan page forward from its per-flow high-water-mark and cover every frame exactly once,
     # even when more than a full window accumulated unscanned (a dropped-event burst) or the flow
     # was evicted from the analyzed-set and re-scanned.
+    # `payload_max` cuts each payload in SQL for a reader that only wants its start: a frame is
+    # up to 16 MiB, so a page of them read whole is not bounded by `limit`.
     def ws_messages_after(flow_id : Int64, after_id : Int64, limit : Int32,
-                          match : QL::SqlTerm? = nil) : Array(WsMessage)
+                          match : QL::SqlTerm? = nil, *, payload_max : Int32? = nil) : Array(WsMessage)
       where, args = ws_where(flow_id, match)
       args << after_id << limit.to_i64
-      read_ws_messages("SELECT #{WS_MESSAGE_COLS} FROM ws_messages WHERE #{where} AND id > ? ORDER BY id LIMIT ?", args)
+      cols = ws_message_cols(args, payload_max)
+      read_ws_messages("SELECT #{cols} FROM ws_messages WHERE #{where} AND id > ? ORDER BY id LIMIT ?", args)
+    end
+
+    # `WS_MESSAGE_COLS` with the payload cut to `payload_max`, whose arguments go in FRONT of
+    # `args`. Not a bare `substr`, which answers NULL for an empty blob.
+    private def ws_message_cols(args : Array(DB::Any), payload_max : Int32?) : String
+      return WS_MESSAGE_COLS unless payload_max
+      args.unshift(payload_max, payload_max)
+      WS_MESSAGE_COLS.sub("payload", "CASE WHEN length(payload) > ? THEN substr(payload, 1, ?) ELSE payload END")
     end
 
     # Frames on a REPEATER tab with id AFTER `after_id`, OLDEST-first, up to `limit` — the
@@ -181,10 +192,11 @@ module Gori
     # surfaces and never persisted. So this fixes a send script longer than 200 messages, and
     # the server frames of a Repeater-driven socket remain outside the headless scan's reach
     # entirely. Closing that needs a writer for the inbound side, not a different read.
-    def ws_messages_for_repeater_after(repeater_id : Int64, after_id : Int64, limit : Int32) : Array(WsMessage)
-      read_ws_messages(
-        "SELECT #{WS_MESSAGE_COLS} FROM ws_messages WHERE repeater_id = ? AND id > ? ORDER BY id LIMIT ?",
-        [repeater_id, after_id, limit.to_i64] of DB::Any)
+    def ws_messages_for_repeater_after(repeater_id : Int64, after_id : Int64, limit : Int32,
+                                       *, payload_max : Int32? = nil) : Array(WsMessage)
+      args = [repeater_id, after_id, limit.to_i64] of DB::Any
+      cols = ws_message_cols(args, payload_max)
+      read_ws_messages("SELECT #{cols} FROM ws_messages WHERE repeater_id = ? AND id > ? ORDER BY id LIMIT ?", args)
     end
 
     def ws_messages_for_repeater(repeater_id : Int64, limit : Int32? = nil) : Array(WsMessage)

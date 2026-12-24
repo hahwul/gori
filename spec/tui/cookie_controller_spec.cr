@@ -6,6 +6,23 @@ require "file_utils"
 
 include Gori::Tui
 
+module Gori::Tui
+  class CookieController
+    def session_for_spec : CookieSession
+      cur
+    end
+
+    def cracking_for_spec? : Bool
+      !@cracking.nil?
+    end
+
+    # The sub-tab gone under the crack, without the close confirm.
+    def drop_session_for_spec : Nil
+      @sessions[@idx] = make_session("", nil)
+    end
+  end
+end
+
 # The Cookie tab is the JWT tab's sibling for framework signed session cookies. These exercise
 # the controller end to end — decode, live verify, crack over the SECRET field, the FORGE lens,
 # and the session lifecycle — driving it through key events and reading the result back off a
@@ -82,6 +99,23 @@ describe "Gori::Tui::CookieController" do
     end
   end
 
+  # SALT and the algorithm sign; they do not decode. Typing a salt used to decode the whole
+  # cookie again per key and send DECODED back to its top.
+  it "keeps DECODED and its scroll through a salt edit" do
+    with_cookie_controller do |ctl|
+      claims = "{#{(0...80).join(',') { |i| %("k#{i}":#{i}) }}}"
+      ctl.session_from_text(Gori::Cookie::Flask.forge(claims, SECRET, 1_700_000_000_i64))
+      s = ctl.session_for_spec
+      render(ctl)
+      s.view.scroll_decoded(20)
+      before = s.decoded
+      s.pane = :opts
+      type(ctl, "x")
+      s.decoded.should be(before)
+      s.view.decoded_at_top?.should be_false
+    end
+  end
+
   describe "verify" do
     it "reports the live verdict for the SECRET candidate against the cookie" do
       with_cookie_controller do |ctl|
@@ -145,6 +179,49 @@ describe "Gori::Tui::CookieController" do
           (host.statuses.last? || "").should contain("crack stopped")
         ensure
           File.delete(list) if File.exists?(list)
+        end
+      end
+    end
+
+    # A crack started from a cookie, a salt or a wordlist that is gone would land its answer over
+    # whatever SECRET holds by then, and until then it kept the CPU.
+    it "stops when what it was started from changes, or its sub-tab closes" do
+      with_cookie_controller do |ctl, host|
+        path = File.tempname("gori-wl", ".txt")
+        File.write(path, (0...200_000).join('\n') { |i| "nope#{i}" } + "\n#{SECRET}\n")
+        begin
+          edits = {
+            "SALT"      => -> { ctl.session_for_spec.pane = :opts; type(ctl, "x") },
+            "SECRET"    => -> { ctl.session_for_spec.pane = :secret; type(ctl, "x") },
+            "INPUT"     => -> { ctl.session_for_spec.pane = :input; ctl.editor_enter_insert; type(ctl, "x") },
+            "format"    => -> { 2.times { ctl.cycle_format } }, # auto → flask → rack
+            "algorithm" => -> { ctl.cycle_algorithm },
+          }
+          django = Gori::Cookie::Django.forge(%({"a":1}), "not listed", 1_i64)
+          edits.each do |name, edit|
+            ctl.session_from_text(name == "algorithm" ? django : FLASK)
+            ctl.session_for_spec.secret = path
+            ctl.crack
+            ctl.cracking_for_spec?.should be_true
+            edit.call
+            ctl.cracking_for_spec?.should(be_false, name)
+            host.statuses.last.should contain("crack stopped")
+          end
+          ctl.session_from_text(FLASK)
+          ctl.session_for_spec.secret = path
+          ctl.crack
+          # None of these changes what is being cracked: an undo of nothing, the format it was
+          # detected as, and an algorithm Flask does not sign with.
+          ctl.session_for_spec.pane = :input
+          ctl.editor_undo
+          ctl.cycle_format
+          ctl.cycle_algorithm
+          ctl.cracking_for_spec?.should be_true
+          ctl.drop_session_for_spec
+          ctl.drain_events.should be_false
+          ctl.cracking_for_spec?.should be_false
+        ensure
+          File.delete?(path)
         end
       end
     end

@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./assist"
 require "./inject"
 require "./fingerprint"
 require "./baseline"
@@ -68,7 +69,8 @@ module Gori::Miner
     # One unit of work: test these names at this location (a bucket, or a bisection half).
     # `requeued`: a piece that answered while a failed bucket was being isolated, back on the
     # queue to be judged. It gets no second isolation — see `isolable?`.
-    record Task, location : Location, names : Array(String), requeued : Bool = false
+    # `bet`: the piece went out before its bucket's control was in — see `Bet`.
+    record Task, location : Location, names : Array(String), requeued : Bool = false, bet : Bet? = nil
 
     # What `confirm` learned: the finding if there is one, and how its rounds went.
     record Confirmation, finding : Finding?, answered : Int32, failed : Int32
@@ -94,14 +96,17 @@ module Gori::Miner
     # answer — see `drain` / `wait_for_worker`.
     @inflight : Int32
     @idle : Channel(Nil)
+    # The run's one work queue. An ivar because a worker adds to it in the middle of a job
+    # (`together`, `bet_on`), not only when it hands its children back.
+    @work = Deque(Task | Assist).new
+    # The page has been seen moving by itself, so evidence is gathered one step at a time from
+    # here on: each control may teach the next judgement something, and a bet is likely lost.
+    @wary = false
     # Per-location cache of the names the base request already carries — see `present_at`.
     @present : Hash(Location, Set(String))
     # Per-location caches of the name filtering, which is pure over `@names` + `@base`.
     @carriable : Hash(Location, Array(String))
     @valid : Hash(Location, Array(String))
-    # Form-encoded byte size per candidate name — see `encoded_name_bytes`. Keyed by name
-    # alone: query and form encode identically, and no other location encodes at all.
-    @encoded : Hash(String, Int32)
 
     # The first per-send failure reason of the run. `@errors` counts refusals and drops the
     # string, which is how a scope-blocked run could report "0 found" and exit 0 with the
@@ -172,8 +177,9 @@ module Gori::Miner
       # Wrap the backend so max_requests is enforced at every real send (baseline,
       # bucket, and confirm), not just as a racy pre-dispatch check.
       # …and inside the cap, a rate-limited answer becomes a retried error (`LimitBackend`).
-      limiter = LimitBackend.new(backend, @config)
-      @backend = Fuzz::CappedBackend.new(limiter, @config.max_requests)
+      @limiter = LimitBackend.new(backend, @config)
+      @backend = Fuzz::CappedBackend.new(@limiter, @config.max_requests)
+      @seed = Inject::Seed.new(@base)
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
       @report = nil
@@ -189,11 +195,11 @@ module Gori::Miner
       @present = Hash(Location, Set(String)).new
       @carriable = Hash(Location, Array(String)).new
       @valid = Hash(Location, Array(String)).new
-      @encoded = Hash(String, Int32).new
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
-      limiter.stopped = -> { @stopped }
+      @limiter.stopped = -> { @stopped }
+      @limiter.pace = -> { pace(pace_interval) }
       # A gRPC method answers nothing to a GET, so there is no read-back to make there.
       @read_back = ReadBack.new if Miner.write_method(@base) &&
                                    !Proxy::H2::Grpc.grpc?(Inject.header_value(@base, "content-type"))
@@ -255,7 +261,8 @@ module Gori::Miner
       widths = Hash(Location, Int32).new
       @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
       report = Baseline.new(@backend, @base, @config, -> { @stopped },
-        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) }).calibrate(@config.locations, widths)
+        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) },
+        seed: @seed, limiter: @limiter).calibrate(@config.locations, widths)
       # A stop that landed DURING calibration, which the check above cannot catch: the predicate
       # handed to `Baseline` kept the remaining probes off the wire, so `report` describes a wave
       # that never finished. Publishing it would claim a baseline was established.
@@ -297,9 +304,8 @@ module Gori::Miner
         return
       end
 
-      work = Deque(Task).new
-      @config.locations.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |t| work << t } }
-      drain(work)
+      @config.locations.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |t| @work << t } }
+      drain
       read_back
       @events.send(DoneEvent.new(snapshot, @stopped))
     rescue ex
@@ -341,8 +347,8 @@ module Gori::Miner
     # Concurrency: single-threaded fiber scheduler (no `-Dpreview_mt`). `Deque#push`/`#shift?`
     # never yield mid-op, so workers and this fiber can share the queue with no lock, the same
     # reasoning the counters already rely on.
-    private def drain(work : Deque(Task)) : Nil
-      return if work.empty?
+    private def drain : Nil
+      return if @work.empty?
       # The pool is spawned ONCE for the run, so an idle worker is a fiber parked on a receive
       # rather than the per-round spawn/exit churn the old code capped against — and the cap
       # it used (`min(concurrency, frontier.size)`) cannot be computed here anyway: the queue
@@ -351,18 +357,20 @@ module Gori::Miner
       workers = @concurrency
       # UNBUFFERED on purpose: a send parks until a worker actually TAKES the task, which is
       # what keeps `@inflight` bounded by the pool size instead of by the queue's length.
-      jobs = Channel(Task).new
+      jobs = Channel(Task | Assist).new
       finished = WaitGroup.new(workers)
-      interval = pace_interval
       @inflight = 0
 
       workers.times do |i|
         spawn(name: "miner-worker-#{i}") do
-          while task = jobs.receive?
+          while job = jobs.receive?
             begin
               # Children are queued BEFORE the task is counted out, so the "queue empty and
               # nothing in flight" test below is a true end-of-work and never races a child in.
-              process_bucket(task).each { |child| work << child } unless @stopped
+              case job
+              in Assist then job.run
+              in Task   then process_bucket(job).each { |child| @work << child } unless @stopped
+              end
             rescue ex
               # Every received task MUST count itself out, or the mine hangs — the same
               # invariant `Discover::Engine#worker_loop` states for its Outcome. Without this
@@ -385,22 +393,30 @@ module Gori::Miner
         end
       end
 
+      dispatch(jobs)
+      jobs.close
+      finished.wait
+    end
+
+    # Hand the queue to the workers until it is empty with nothing outstanding, or the run ends.
+    private def dispatch(jobs : Channel(Task | Assist)) : Nil
+      interval = pace_interval
       until @stopped
-        if task = work.shift?
+        if job = @work.shift?
+          next if moot?(job)
           # Early-out once the hard cap is hit — the CappedBackend also refuses any
           # send that slips past this racy check, so the network count never exceeds it.
           break if @backend.cap_reached?
-          break unless pace(interval)
+          # An `Assist` takes a slot for each request it makes, as its owner would have.
+          break unless job.is_a?(Assist) || pace(interval)
           @inflight += 1
-          jobs.send(task)
+          jobs.send(job)
         elsif @inflight > 0
           wait_for_worker # a bucket is still out; its children may refill the queue
         else
           break # queue drained and nothing outstanding — the mine is complete
         end
       end
-      jobs.close
-      finished.wait
     end
 
     # Park until a worker reports a finished bucket.
@@ -415,6 +431,49 @@ module Gori::Miner
     # counter after every wake, so a wake means "look again", never "one task finished".
     private def wait_for_worker : Nil
       @idle.receive
+    end
+
+    # Queued work nobody needs any more: a piece its owner took back, or one of a lost bet.
+    private def moot?(job : Task | Assist) : Bool
+      case job
+      in Assist then job.taken?
+      in Task   then job.bet.try(&.lost?) || false
+      end
+    end
+
+    # A run with idle workers to use and requests to spare. A paced run gains nothing from
+    # sending things side by side, and one near its cap spends what it has left in order: a
+    # name fully confirmed is worth more than several half confirmed.
+    EAGER_ROOM = 8
+
+    private def eager? : Bool
+      return false if pace_interval
+      (room = @backend.room).nil? || room > EAGER_ROOM * @concurrency
+    end
+
+    # Call the block for `0...count`, side by side as far as idle workers allow, and return once
+    # every call has. The pieces go to the FRONT of the queue: they finish a job that is already
+    # under way, and a run that ends early should end with that one done.
+    private def together(count : Int32, &job : Int32 ->) : Nil
+      return count.times { |i| job.call(i) } if count <= 1 || !eager?
+      pieces = Array(Assist).new(count) { |i| Assist.new { job.call(i) } }
+      (count - 1).downto(1) { |i| @work.unshift(pieces[i]) }
+      offer(@idle, nil) # the dispatcher may be parked on an empty queue
+      # Every one is finished before any failure is raised: a piece left behind would still
+      # run, on behalf of a job that had already been given up.
+      pieces.each(&.finish)
+      pieces.each { |piece| piece.failure.try { |ex| raise ex } }
+    end
+
+    # Queue the pieces of a bucket whose signal its control has yet to confirm. nil when there is
+    # no control to wait for, nothing to split, or no reason to expect the control to agree.
+    private def bet_on(task : Task, decision : Decision, remaining : Array(String)) : Bet?
+      return nil if @wary || remaining.size < 2 || !(metric?(decision.kind) || decision.kind.headers?)
+      return nil unless eager?
+      bet = Bet.new
+      split(remaining).each { |slice| @work << Task.new(task.location, slice, bet: bet) }
+      offer(@idle, nil)
+      bet
     end
 
     # ── the bucketing + bisection core ──────────────────────────────────────────────
@@ -455,40 +514,70 @@ module Gori::Miner
         return [] of Task
       end
       raw = send_with_retries(bytes, spans)
+      # Its bucket's control comes first, whatever this answer is: a lost bet means these names
+      # were already accounted for with the bucket.
+      return [] of Task if task.bet.try { |bet| !bet.stands? }
       return failed_bucket(task, raw) if raw.error
 
-      decision = judge(raw, pairs, task.location, ref)
+      probe = Fingerprint.probe(raw)
+      first = redecide(probe, pairs, task.location, ref)
+      remaining = task.names - first.reflected.values
+      bet = bet_on(task, first, remaining)
+      decision = judge(probe, first, pairs, task.location, ref)
+      # Settled here and not after the reflections below: workers are holding its pieces.
+      bet.try(&.settle(decision.unjudged.nil? && !decision.kind.none?))
 
       # Reflection is self-identifying — resolve those names with no bisection. `reflected`
       # maps canary → name, so the confirming canary is in hand without a name→canary lookup.
-      decision.reflected.each do |canary, name|
+      # The names are independent of each other, so they are confirmed side by side: one after
+      # another, a page that reflects 40 of them cost 80 round trips on one worker.
+      reflected = decision.reflected.to_a
+      together(reflected.size) do |i|
         # The widest amplifier in the miner: one bucket can carry `bucket_size` reflected names
         # and each one calls `confirm`, which is itself up to `confirm_rounds × (1 + retries)`
         # requests. Entry to `process_bucket` is gated on the stop flag but nothing below it
         # was, so a stop landed while ten workers were inside this loop still let hundreds of
         # requests out per worker. The progress bar is left short on purpose — a stopped run
         # did not finish these names, and saying it did would be a lie.
-        break if @stopped
+        next if @stopped
+        canary, name = reflected[i]
         settle(name, task.location, Evidence::Reflection, canary)
       end
-      resolve_rest(task.location, decision, task.names - decision.reflected.values)
+      resolve_rest(task, decision, remaining, bet)
+    ensure
+      bet.try(&.settle(false)) # a raise on the way here: the bucket is written off, pieces and all
     end
 
     # What is left of a bucket once its reflected names are settled: clean, one candidate to
-    # confirm, pieces to bisect — or, when the bucket could not be judged, untested.
-    private def resolve_rest(location : Location, decision : Decision, remaining : Array(String)) : Array(Task)
-      children = [] of Task
+    # confirm, or pieces to bisect.
+    private def resolve_rest(task : Task, decision : Decision, remaining : Array(String),
+                             bet : Bet? = nil) : Array(Task)
       if err = decision.unjudged
-        # Counted even when every name reflected: the failed control is still a failed send.
-        remaining.empty? ? count_confirm_error(err) : (lost(remaining.size, err) unless uncounted?(err))
-      elsif decision.kind.none? || remaining.empty?
+        return unjudged_rest(task, remaining, err)
+      end
+      children = [] of Task
+      location = task.location
+      if decision.kind.none? || remaining.empty?
         mark_done(remaining.size) # no residual signal → these names are clean
       elsif remaining.size == 1
         settle(remaining[0], location, evidence_of(decision.kind), nil)
-      else
+      elsif bet.nil? # the pieces of a bet are already out
         split(remaining).each { |slice| children << Task.new(location, slice) }
       end
       children
+    end
+
+    # The bucket's probe was answered but its control was not, so its names go back on the queue:
+    # one bad request is no reason to write a whole bucket off. Once — the second time it is.
+    private def unjudged_rest(task : Task, names : Array(String), err : String) : Array(Task)
+      if names.empty?
+        count_confirm_error(err) # every name reflected, and the control is still a failed send
+      elsif !task.requeued && !@stopped && network_failure?(err)
+        return [Task.new(task.location, names, requeued: true)]
+      elsif !uncounted?(err)
+        lost(names.size, err)
+      end
+      [] of Task
     end
 
     # A bucket's probe got no answer. Usually that is the target (down, slow) and the names are
@@ -774,15 +863,10 @@ module Gori::Miner
       # rate limiter's own code as its evidence. Two rounds have to agree now, at a cost of one
       # request per finding.
       majority = rounds // 2 + 1
-      hits = 0
-      last_status = nil.as(Int32?)
-      last_delta = 0_i64
-      last_canary = canary
-      last_grpc_status = nil.as(Int32?)
-      last_grpc_message = nil.as(String?)
-      interval = pace_interval
-      failed = 0
-      answered = 0
+      hits = failed = answered = 0
+      # The last round that reproduced the signal, and the only one a finding quotes: a
+      # Confirmed finding's evidence can't come from a non-matching (flaky) round.
+      hit = nil.as(Round?)
       ref = r.reference_for(location)
       # The delta a finding REPORTS is measured from whatever it was compared against. Off a
       # width-matched control that is the control's own length: the confirm round carried
@@ -790,7 +874,8 @@ module Gori::Miner
       # CLI row and MCP all print as "observed length delta" would be the padding's bulk —
       # kilobytes on a page that answers a row per parameter — and not what the parameter did.
       anchor = ref ? ref.probe.metrics.length : r.base_length
-      rounds.times do
+      early = first_rounds(majority) { confirm_round(name, location, ref, evidence) }
+      rounds.times do |i|
         # A confirm round is a REQUEST, so the stop flag has to be read here and not only at
         # the top of the bucket: `process_bucket` checks it once on entry, and everything below
         # that check keeps sending. `Discover::Engine#process_calibrate` re-checks inside its
@@ -799,18 +884,14 @@ module Gori::Miner
         # `hits == 0` returns nil — no finding — which is the honest answer for a candidate
         # whose confirmation never ran.
         #
-        # `pace` is that read: false once stopped, during its wait or before it. A confirm round
-        # is also a REQUEST for the rate — only the bucket send that produced this candidate was
-        # paced by the dispatch loop, so these ran on top of the operator's rate, up to
-        # `confirm_rounds` extra unpaced requests for every candidate that shows signal.
-        break unless pace(interval)
-        c = Canary.fresh
-        round = confirm_round(name, c, location, ref, evidence)
+        # The round reads it itself (`pace`) and answers nil once stopped.
+        round = i < early.size ? early[i] : confirm_round(name, location, ref, evidence)
+        break unless round
         if round.is_a?(String)
           failed += count_confirm_error(round)
           next
         end
-        raw, probe, decision = round
+        decision = round.decision
         # Alone, and with the bands as they now stand, the name differs only in its headers.
         # That evidence has its own confirmation, but only while no metric round has hit:
         # a later header-only round must not throw away a hit already in hand.
@@ -822,33 +903,33 @@ module Gori::Miner
           # bucket's kind was decided with up to `bucket_size` other names in the request, and
           # a name whose effect is a status change can easily read as Length inside one. Report
           # what the name did alone.
-          evidence = evidence_of(decision.kind) unless evidence.reflection? || decision.kind.none?
-          # Only record status/delta from a round that actually reproduced the signal, so a
-          # Confirmed finding's reported evidence can't come from a non-matching (flaky) round.
-          last_status = probe.metrics.status
-          last_delta = probe.metrics.length - anchor
-          last_canary = c if evidence.reflection?
-          # Same projection the Fuzzer uses (`Fuzz::GrpcVerdict.response`): the h2 `:status`
-          # above is 200 for every gRPC call, so for a gRPC target this — not `last_status` —
-          # is the isolated candidate's real outcome. nil/nil for a non-gRPC response, at the
-          # cost of one allocation-free byte scan.
-          last_grpc_status, last_grpc_message = Fuzz::GrpcVerdict.response_wire(raw.head, raw.body)
+          evidence = evidence_of(decision.kind) unless evidence.reflection?
+          hit = round
           break if hits >= majority
         end
       end
-      return Confirmation.new(nil, answered, failed) if hits == 0
+      return Confirmation.new(nil, answered, failed) unless hit
+      metrics = hit.probe.metrics
       finding = Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
-        last_canary, last_status, last_delta, last_grpc_status, last_grpc_message)
+        evidence.reflection? ? hit.canary : canary, metrics.status, metrics.length - anchor, *hit.grpc)
       Confirmation.new(finding, answered, failed)
+    end
+
+    # The rounds a confirmation always needs, side by side; none when evidence is gathered one
+    # step at a time. Each still sends its control after its own probe: that order is what shows
+    # the control any lasting change the probe saw.
+    private def first_rounds(count : Int32, &round : -> Round | String?) : Array(Round | String?)
+      early = Array(Round | String?).new(@wary || !eager? ? 0 : count, nil)
+      together(early.size) { |i| early[i] = round.call }
+      early
     end
 
     # A bucket's verdict. A header-only one is checked against a fresh
     # control BEFORE the bucket bisects (`header_signal`): drift found only at the last name had already cost
     # the whole tree — measured, 355 requests for a 300-name list with nothing hidden.
-    private def judge(raw : Repeater::Result, pairs : Array({String, String}),
+    # `decision` is what `probe` looked like before any control was asked.
+    private def judge(probe : Probe, decision : Decision, pairs : Array({String, String}),
                       location : Location, ref : Baseline::Reference?) : Decision
-      probe = Fingerprint.probe(raw)
-      decision = redecide(probe, pairs, location, ref)
       if metric?(decision.kind)
         # A control first: what it shows of the page's own movement is learned, and the probe
         # is then judged AGAIN — it may be calm now, or differ only in its headers.
@@ -902,6 +983,7 @@ module Gori::Miner
       kind = redecide(control, bogus, location, ref).kind
       return "the control answered HTTP #{control.metrics.status}" if kind.status?
       return nil unless metric?(kind)
+      @wary = true
       more = Miner.excess(report, control, ref, @jitter)
       first = @jitter == {0_i64, 0, 0}
       # Assigned BEFORE the announcement, whose send can park: a second worker's control must
@@ -925,14 +1007,31 @@ module Gori::Miner
     private def header_signal(location : Location, probe : Probe) : Bool | String
       # Two controls, not one: a header on every other response is in the probe and absent
       # from the control sent right after it, and only the next one shows it. The second is
-      # sent only while the first left the signal standing.
+      # sent only while the first left the signal standing — or beside it while the page has
+      # shown nothing that comes and goes by itself, when both are needed almost every time.
+      return header_signal_at_once(location, probe) if !@wary && eager?
       2.times do
         if err = learn_from_control(location)
           return err
         end
-        return false unless Miner.headers_moved?(report, probe, location)
+        unless Miner.headers_moved?(report, probe, location)
+          @wary = true # headers that come and go by themselves
+          return false
+        end
       end
       true
+    end
+
+    # Both controls side by side. What either of them explains is explained, so an error counts
+    # only against a signal that still stands.
+    private def header_signal_at_once(location : Location, probe : Probe) : Bool | String
+      errors = Array(String?).new(2, nil)
+      together(2) { |i| errors[i] = learn_from_control(location) }
+      unless Miner.headers_moved?(report, probe, location)
+        @wary = true
+        return false
+      end
+      errors.find(&.itself) || true
     end
 
     # Widen the run's header expectations by what moved in a control at `location`: names it
@@ -968,6 +1067,16 @@ module Gori::Miner
       @run_notes << sentence
       @events.send(BaselineEvent.new(r.stable, r.warning, ([r.note] + @run_notes).compact.join("; ")))
     end
+
+    # Say once that the target is limiting the run: from here on it is as slow as the target
+    # allows, and nothing else on screen says why.
+    private def announce_limit : Nil
+      return if @limit_announced || @report.nil?
+      @limit_announced = true
+      announce("the target rate-limits this run, so it waits and sends again")
+    end
+
+    @limit_announced = false
 
     # Stop reading header names at `location`, and say so: every surface shows the baseline's
     # note, and a signal that was switched off mid-run is not something to learn from a count.
@@ -1134,17 +1243,28 @@ module Gori::Miner
       probe.headers.reject { |n| seen.includes?(n) || own.try(&.includes?(n)) }
     end
 
+    # What one confirm round showed. `grpc` is the projection the Fuzzer uses
+    # (`Fuzz::GrpcVerdict`): the h2 `:status` is 200 for every gRPC call, so for a gRPC target
+    # this is the isolated candidate's real outcome; nil/nil for any other response.
+    record Round, canary : String, probe : Probe, decision : Decision, grpc : {Int32?, String?}
+
     # One confirm round: the name alone with a fresh canary, judged as a bucket is — a metric
-    # difference has to survive its control here too. The error when the round has no verdict:
+    # difference has to survive its control here too. nil when the run was stopped before it;
+    # the error when the round has no verdict:
+    #
+    # It takes its own rate slot: only the bucket send that produced this candidate was paced by
+    # the dispatch loop, so these ran on top of the operator's rate, up to `confirm_rounds`
+    # extra unpaced requests for every candidate that shows signal.
     #
     # A confirm round is a REQUEST like any other, and this was the one send path that swallowed
     # its failure whole: a candidate whose confirmation never reached the origin was dropped
     # with no finding, no error counted and no reason retained, so a target that died right
     # after the bucket probes ended "0 found · 0 errors". A round whose CONTROL could not be had
     # is the same: no verdict, never "clean".
-    private def confirm_round(name : String, canary : String, location : Location,
-                              ref : Baseline::Reference?,
-                              evidence : Evidence) : {Repeater::Result, Probe, Decision} | String
+    private def confirm_round(name : String, location : Location, ref : Baseline::Reference?,
+                              evidence : Evidence) : Round | String?
+      return nil unless pace(pace_interval)
+      canary = Canary.fresh
       pair = [{name, canary}]
       # Same span-protection as the main loop — the confirm re-send injects the same name.
       bytes, spans = inject(location, pair, ref)
@@ -1155,9 +1275,11 @@ module Gori::Miner
       probe = Fingerprint.probe(raw)
       # A reflection is judged by its canary alone: no control is sent for it, so none can
       # fail and take the round — and the canary that came back — with it.
-      return {raw, probe, redecide(probe, pair, location, ref)} if evidence.reflection?
-      decision = judge(raw, pair, location, ref)
-      decision.unjudged || {raw, probe, decision}
+      grpc = Fuzz::GrpcVerdict.response_wire(raw.head, raw.body)
+      decision = redecide(probe, pair, location, ref)
+      return Round.new(canary, probe, decision, grpc) if evidence.reflection?
+      decision = judge(probe, decision, pair, location, ref)
+      decision.unjudged || Round.new(canary, probe, decision, grpc)
     end
 
     private def header_takeover?(decision : Decision, evidence : Evidence, hits : Int32) : Bool
@@ -1232,11 +1354,9 @@ module Gori::Miner
     end
 
     # Object nodes in the BASE body — fixed for the run (the node set never varies with bucket
-    # size, so bisection and confirmation stay valid), so derived once.
-    @json_nodes : Int32? = nil
-
+    # size, so bisection and confirmation stay valid).
     private def json_nodes : Int32
-      @json_nodes ||= {Inject.json_object_node_count(Inject.split(@base)[1], Inject::MAX_JSON_NODES), 1}.max
+      {@seed.json_slots.size, 1}.max
     end
 
     # Extend a probe's candidate list with bogus names to the location's calibrated width, so
@@ -1273,7 +1393,7 @@ module Gori::Miner
         control ? ledger.record_control(pairs) : ledger.record(location, pairs)
         ledger.record_control(padded[pairs.size..])
       end
-      Inject.apply_with_spans(@base, location, padded)
+      Inject.apply_with_spans(@seed, location, padded)
     end
 
     # What this run left in the target, asked once after the last probe — see `ReadBack`. A
@@ -1344,14 +1464,9 @@ module Gori::Miner
       (mine + pad - ref.name_bytes) * (loc.json? ? json_nodes : 1)
     end
 
-    # Memoized per location: the encoded size is pure over {name, location} and fixed for the
-    # run, and this is on the hot path — `byte_delta` asks it for every candidate of every
-    # send, which without the memo re-ran `URI.encode_www_form` (and allocated a throwaway
-    # String) 128 times per probe to recompute a number the bucketing had already computed.
     # Only query/form encode at all; everywhere else the name's own `bytesize` is the answer.
     private def encoded_name_bytes(n : String, loc : Location) : Int32
-      return n.bytesize unless loc.query? || loc.form?
-      (@encoded[n] ||= URI.encode_www_form(n).bytesize)
+      loc.query? || loc.form? ? Inject.encoded_size(n) : n.bytesize
     end
 
     private def initial_buckets(loc : Location, names : Array(String)) : Array(Task)
@@ -1527,7 +1642,7 @@ module Gori::Miner
     end
 
     private def send_with_retries(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Repeater::Result
-      attempts = 0
+      attempts = limited = 0
       failed = nil.as(Repeater::Result?)
       loop do
         raw = @backend.send(bytes, verbatim)
@@ -1539,6 +1654,12 @@ module Gori::Miner
           return raw
         end
         note_macro_abort if Gori::RequestMacro.failed?(raw.error)
+        if @limiter.patient?(raw.error, limited) && !@stopped
+          limited += 1
+          failed = raw
+          announce_limit
+          next # the send itself waits the back-off out
+        end
         # A PERMANENT refusal is not worth a retry. All three siblings exempt the cap
         # explicitly (`Fuzz::Engine#run_one`, `Discover`'s `send_with_retries`,
         # `Sequencer`'s), and miner had no exemption at all — so once `--max-requests` tripped,
@@ -1558,8 +1679,9 @@ module Gori::Miner
         # same reason, as `Sequencer::Engine#send_with_retries` and `Fuzz::Engine#run_one`.
         return raw if @stopped
         attempts += 1
-        sleep @config.retry_pause
-        return raw if @stopped
+        nap(@config.retry_pause)
+        # A retry is a request like any other, so it takes a rate slot like any other.
+        return raw unless pace(pace_interval)
       end
     end
 

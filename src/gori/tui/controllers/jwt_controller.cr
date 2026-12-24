@@ -25,7 +25,10 @@ module Gori::Tui
     property alg_note : String? = nil
     # OUTPUT's line saying the token was signed with an empty HMAC key, or nil.
     property key_warning : String? = nil
+    # The generated payloads, and what they were generated from: a key typed into KEY changes
+    # neither for an HMAC token, and only the one that completes a PEM for the others.
     property attacks : Array(Jwt::Attack) = [] of Jwt::Attack
+    property attacks_from : {String, String?}? = nil
     # The KEY card: what INPUT is checked against. Not `secret`, which ENCODE signs under and
     # `set_alg` clears.
     property key_text : String = ""
@@ -45,6 +48,30 @@ module Gori::Tui
     property key_read_for : String? = nil
     property key_pem : String? = nil
     property key_about : String? = nil
+
+    @token : String = ""
+    @token_alg : String? = nil
+    @token_edits : Int32? = nil
+
+    # INPUT's token (`Jwt.locate`, as `gori run jwt` and the MCP tools read theirs: a pasted
+    # `Authorization: Bearer …` or cookie value gives up its token) and its alg. Read once per
+    # edit of INPUT: the strip asks for every chip's alg on every frame.
+    def token : String
+      read_token
+      @token
+    end
+
+    def token_alg : String?
+      read_token
+      @token_alg
+    end
+
+    private def read_token : Nil
+      return if @token_edits == @input.edits
+      @token_edits = @input.edits
+      @token = Jwt.locate(@input.text)
+      @token_alg = Jwt.token_alg(@token)
+    end
 
     def set_key(text : String, cx : Int32 = text.size) : Nil
       @key_text = text
@@ -124,8 +151,8 @@ module Gori::Tui
 
     # The chip label's fallback: the token's alg (or "empty").
     private def session_summary(s : JwtSession) : String
-      return "empty" if s.input.text.strip.empty?
-      (a = Jwt.token_alg(s.input.text)) ? "jwt #{a}" : "jwt"
+      return "empty" if s.token.empty?
+      (a = s.token_alg) ? "jwt #{a}" : "jwt"
     end
 
     private def duplicate_at(idx : Int32) : Nil
@@ -267,7 +294,7 @@ module Gori::Tui
     end
 
     private def ask_wordlist(s : JwtSession) : Nil
-      token = Jwt.locate(s.input.text)
+      token = s.token
       return @host.status("INPUT is empty: paste a token first") if token.empty?
       unless s.key_hmac?
         return @host.status("a wordlist finds an HMAC secret, and this token is not HS256, HS384 or HS512")
@@ -523,7 +550,7 @@ module Gori::Tui
       if s.key_state.verified?
         return if s.carried_key == s.key_text
         key = s.carried_key = s.key_text
-      elsif s.secret.empty? || !Jwt.verify(Jwt.locate(s.input.text), s.secret).code.try(&.signature_mismatch?)
+      elsif s.secret.empty? || !Jwt.verify(s.token, s.secret).code.try(&.signature_mismatch?)
         return
       else
         key = ""
@@ -566,7 +593,7 @@ module Gori::Tui
     # Seed the ENCODE editors from the INPUT token's decoded claims + switch to ENCODE.
     def load_decoded : Nil
       s = cur
-      token = Jwt.locate(s.input.text)
+      token = s.token
       if token.empty?
         @host.status("INPUT is empty — nothing to load")
         return
@@ -583,7 +610,7 @@ module Gori::Tui
       # operator did not even press a key for it, so a carried-over key would be reinterpreted
       # by a token they merely loaded.
       @alg_cleared_key = false
-      if (a = Jwt.token_alg(token)) && Jwt::ALGS.includes?(a)
+      if (a = s.token_alg) && Jwt::ALGS.includes?(a)
         set_alg(s, a)
       end
       s.mode = :encode
@@ -717,40 +744,42 @@ module Gori::Tui
     end
 
     # --- recompute ---
-    # `Jwt.locate`, as `gori run jwt` and the MCP tools read theirs: a pasted
-    # `Authorization: Bearer …` or cookie value gives up its token.
     private def recompute_decode(s : JwtSession) : Nil
-      token = Jwt.locate(s.input.text)
-      s.decoded = decode_text(token)
-      s.input_jwe = Jwt::Jwe.jwe?(token)
-      recompute_key(s, token)
+      s.decoded = decode_text(s.token)
+      s.input_jwe = Jwt::Jwe.jwe?(s.token)
+      recompute_key(s)
       s.view.reset_decoded_scroll
     end
 
     # KEY's verdict on INPUT, and the ATTACKS its public key unlocks. Any edit of either ends a
     # running search: its answer would be about the token or the key that was there before.
-    private def recompute_key(s : JwtSession, token : String = Jwt.locate(s.input.text)) : Nil
+    private def recompute_key(s : JwtSession) : Nil
       stop_search if searching(s)
-      alg = Jwt.token_alg(token) || ""
+      token = s.token
+      alg = s.token_alg || ""
       asym = Jwt::Asym.alg?(alg)
       read_public_key(s) if asym
       s.key_hmac = Jwt::HMAC_DIGEST.has_key?(alg)
       s.key_hint = key_hint(token, s.key_hmac?, asym)
       s.key_state, s.key_note = judge_key(s, token, asym)
-      confusion, others = Jwt.attacks(token, asym ? s.key_pem : nil).partition { |a| a.category == "alg-confusion" }
+      recompute_attacks(s, token, asym ? s.key_pem : nil)
+    end
+
+    private def recompute_attacks(s : JwtSession, token : String, pem : String?) : Nil
+      return if s.attacks_from == {token, pem}
+      s.attacks_from = {token, pem}
+      confusion, others = Jwt.attacks(token, pem).partition { |a| a.category == "alg-confusion" }
       # The rows the key unlocked lead, and the selection starts on them.
       s.view.select_attack_row(0, 1) if confusion.empty? != s.attacks.none? { |a| a.category == "alg-confusion" }
       s.attacks = confusion + others
     end
 
     # The decode text says "(not verified)": decoding takes no key. Beside a VERIFIED badge it
-    # would contradict KEY. The last occurrence, since a claim may hold the same words.
+    # would contradict KEY.
     private def shown_decoded(s : JwtSession) : String
-      return s.decoded unless s.key_state.verified? && (i = s.decoded.rindex(NOT_VERIFIED))
-      "#{s.decoded[0, i]}(verified with the key below)#{s.decoded[i + NOT_VERIFIED.size..]}"
+      return s.decoded unless s.key_state.verified?
+      s.verified_decoded("(not verified)", "(verified with the key below)")
     end
-
-    NOT_VERIFIED = "(not verified)"
 
     private def read_public_key(s : JwtSession) : Nil
       return if s.key_read_for == s.key_text
