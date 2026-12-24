@@ -170,21 +170,39 @@ module Gori
       # never upserts it again. A rolled-back promotion returns nothing and keeps `since_id`, so
       # the next sweep re-reads the same callbacks against probes that are still pending.
       def self.sweep(store : Store, since_id : Int64) : {Array(Detection), Int64}
-        callbacks = store.oast_callbacks_since(since_id)
-        return {[] of Detection, since_id} if callbacks.empty?
-        watermark = since_id
-        callbacks.each { |cb| watermark = cb.id if cb.id > watermark }
+        # Read before the probes: a callback filed after them may answer one they do not list,
+        # so it is left for the next sweep.
+        newest = store.newest_oast_callback_id
+        return {[] of Detection, since_id} if newest <= since_id
         pending = store.probe_oast_pending
-        return {[] of Detection, watermark} if pending.empty?
+        return {[] of Detection, newest} if pending.empty?
         matches = [] of {Int64, String, Detection}
         tokens = TokenIndex.new(pending)
-        callbacks.each do |cb|
+        each_callback(store, since_id, newest) do |cb|
           {cb.full_id.to_slice, cb.raw_request}.each do |bytes|
             tokens.take(bytes) { |p| matches << {p.id, p.token, detection_for(p, cb)} }
           end
         end
         promoted = store.promote_probe_oast(matches)
-        promoted ? {promoted, watermark} : {[] of Detection, since_id}
+        promoted ? {promoted, newest} : {[] of Detection, since_id}
+      end
+
+      # Callbacks read at a time. A cold sweep faces every one the project ever caught, each up
+      # to a poll's 16 MiB a side.
+      SWEEP_PAGE = 16
+
+      private def self.each_callback(store : Store, since_id : Int64, upto_id : Int64,
+                                     & : Store::OastCallbackRecord ->) : Nil
+        while since_id < upto_id
+          page = store.oast_callbacks_since(since_id, SWEEP_PAGE)
+          return if page.empty?
+          page.each do |cb|
+            return if cb.id > upto_id
+            yield cb
+            since_id = cb.id
+          end
+          TimeSlice.tick(1, after: 0)
+        end
       end
 
       # The outstanding tokens, found in one pass over a callback however many are pending. The

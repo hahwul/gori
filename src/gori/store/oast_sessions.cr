@@ -126,6 +126,11 @@ module Gori
       list
     end
 
+    # The id of the newest callback of any session, 0 with none on file.
+    def newest_oast_callback_id : Int64
+      @db.query_one("SELECT COALESCE(MAX(id), 0) FROM oast_callbacks", as: Int64)
+    end
+
     # The NEWEST `limit` callbacks past `since_id`, oldest first, without their raw sides. Those
     # come after every column read here, so SQLite never walks a large callback's overflow pages:
     # the cost is the rows shown, not the bytes the far side sent.
@@ -174,17 +179,17 @@ module Gori
         session_id, limit.to_i64, as: String)
     end
 
-    # INSERT OR IGNORE on the UNIQUE(session_id, provider_uid) dedup key. The return
-    # (last_insert_rowid) is NOT a reliable new-vs-ignored signal; `insert_oast_callbacks` is.
+    # `insert_oast_callbacks` for one: the row it is filed under, 0 when the write was refused.
     def insert_oast_callback(session_id : Int64, provider_uid : String, protocol : String,
                              method : String?, source_ip : String?, full_id : String,
                              raw_request : Bytes, raw_response : Bytes?, created_at : Int64) : Int64
       cb = OastCallbackRecord.new(0_i64, session_id, created_at, provider_uid, protocol, method,
         source_ip, full_id, raw_request, raw_response)
-      exec_task ->(c : DB::Connection) { insert_oast_callback_in(c, cb); nil }
+      insert_oast_callbacks([cb]).try(&.first) || 0_i64
     end
 
-    # File a batch (their `id`s are ignored) in ONE commit and answer the row each callback is
+    # File a batch (their `id`s are ignored) in ONE commit, `INSERT OR IGNORE` on the
+    # UNIQUE(session_id, provider_uid) dedup key, and answer the row each callback is
     # filed under: the one just written, or the one that already held its dedup key. nil when the
     # batch rolled back, which files none of them.
     def insert_oast_callbacks(batch : Array(OastCallbackRecord)) : Array(Int64)?
