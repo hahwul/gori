@@ -126,7 +126,7 @@ Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
 The prepared compiler uses four GC markers. Its divisor is `8` below 32 files,
-`16` for 33–128 files and `22` for the 32-file controller batch and batches
+`26` at 32 files (the controller batch size), `16` for 33–128 files and `22`
 above 128 files. Existing environment settings take precedence.
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses four independent shards. Windows

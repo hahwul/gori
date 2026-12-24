@@ -43,8 +43,10 @@ compile_specs() (
   fi
   if [[ -n $driver ]]; then
     # The planner reserves 32 files for controller-heavy builds.
-    if (( count > 128 || count == 32 )); then
+    if (( count > 128 )); then
       divisor=22
+    elif (( count == 32 )); then
+      divisor=26
     elif (( count > 32 )); then
       divisor=16
     fi
