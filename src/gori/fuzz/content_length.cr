@@ -97,20 +97,40 @@ module Gori::Fuzz
                      payloads : Array({Int32, Int32}) = [] of {Int32, Int32}) : {Bytes, Int32, Int32}
       sep, sep_w = Env.head_body_separator(bytes) || return {bytes, 0, 0}
       return {bytes, 0, 0} if touches?(payloads, sep, sep + sep_w)
-      # The terminator of the header line BEFORE the blank line. The mixed `\n\r\n` separator
-      # (width 3) is not a repeated `eol`, so callers splice `bytes[sep, sep_w]` VERBATIM
-      # instead of doubling `eol` (see replace_cl / append_cl).
-      eol = sep_w == 4 ? "\r\n" : "\n"
+      edit = head_edit(bytes, sep, sep_w, bytes.size - sep - sep_w, add_when_missing, payloads)
+      return {bytes, 0, 0} unless edit
+      from, to, text = edit
+      # Everything around the edit is copied as it stands, the blank-line separator included: a
+      # mixed `\n\r\n` one (last header line ended in a bare LF, blank line was CRLF) is not a
+      # repeated `eol`, so rebuilding it from one would rewrite the operator's bytes.
+      io = IO::Memory.new(bytes.size + text.bytesize)
+      io.write(bytes[0, from])
+      io << text
+      io.write(bytes[to, bytes.size - to])
+      # `[from, to)` is replaced, so `to` onwards moves. Offsets INSIDE a replaced line have no
+      # image in the output at all — a payload spliced into the Content-Length VALUE is what
+      # this pass overwrites, and the caller is told the region ends at `to`.
+      {io.to_slice, to, text.bytesize - (to - from)}
+    end
 
-      body_start = sep + sep_w
-      body_len = bytes.size - body_start
+    # The one edit that makes the head of `bytes` declare a body of `body_len` bytes, as
+    # `{from, to, text}`: `[from, to)` is replaced by `text`. nil when the head stays as it is.
+    #
+    # Only the head is read, `bytes[0, sep]` — so a caller that knows the size of the body it is
+    # about to write can frame it once, instead of assembling the request and copying all of it
+    # again to change a few digits (`Miner::Inject`, whose bodies can be a multi-megabyte upload).
+    def self.head_edit(bytes : Bytes, sep : Int32, sep_w : Int32, body_len : Int32,
+                       add_when_missing : Bool = false,
+                       payloads : Array({Int32, Int32}) = [] of {Int32, Int32}) : {Int32, Int32, String}?
+      # The terminator of the header line BEFORE the blank line.
+      eol = sep_w == 4 ? "\r\n" : "\n"
       cl = find_cl_line(bytes, sep) # {line_start, content_end} of the CL header, or nil
 
       if cl.nil?
         # No Content-Length header. Both the "leave GETs clean" default and a chunked
-        # request return the input unchanged, so we never build a head String or run the
-        # chunked scan on this (dominant) path — only when actually adding a header.
-        return {bytes, 0, 0} unless add_when_missing && body_len > 0
+        # request leave the head alone, so we never run the chunked scan on this (dominant)
+        # path — only when actually adding a header.
+        return nil unless add_when_missing && body_len > 0
         # ANY `Transfer-Encoding`, not merely a chunked-FINAL one — and the difference is the
         # whole point on this path. `chunked?` answers the framing question the REWRITE path
         # below needs (RFC 7230 §3.3.1: is the final coding chunked), so it reads
@@ -122,26 +142,19 @@ module Gori::Fuzz
         # `FlowRequest.resync_content_length` refuses on exactly these terms (any
         # `transfer-encoding:` line, added or existing), and the two are the same rule. Nor
         # into a head with no start line (`blank_head?`).
-        return {bytes, 0, 0} if transfer_encoding?(bytes, sep) || blank_head?(bytes, sep)
-        # The insertion goes in at `sep`, so everything from the head/body separator on has
-        # moved by the line it added (its own eol + name + digits).
-        return {append_cl(bytes, sep, sep_w, body_start, body_len, eol), sep,
-                eol.bytesize + CL_CANON.bytesize + body_len.to_s.bytesize}
+        return nil if transfer_encoding?(bytes, sep) || blank_head?(bytes, sep)
+        # Inserted at `sep`: `eol` terminates the prior last header line, and the separator's
+        # leading byte(s) then terminate this one.
+        return {sep, sep, "#{eol}#{CL_CANON}#{body_len}"}
       end
 
       # CL present: a chunked request keeps its (unused) header verbatim (out of scope).
-      return {bytes, 0, 0} if chunked?(bytes, sep, eol)
+      return nil if chunked?(bytes, sep, eol)
       ls, le = cl
-      return {bytes, 0, 0} if keep_cl_line?(bytes, payloads, ls, le)
-      # Skip the rebuild when the line is already exactly the canonical form we'd emit —
-      # same early-out as the old `lines[idx] == "Content-Length: #{body_len}"` guard.
+      return nil if keep_cl_line?(bytes, payloads, ls, le)
+      # Nothing to do when the line is already exactly the canonical form we'd emit.
       canon = "#{CL_CANON}#{body_len}"
-      return {bytes, 0, 0} if bytes[ls, le - ls] == canon.to_slice
-      # `[ls, le)` is replaced by `canon`, so `le` onwards moves. Offsets INSIDE the old line
-      # have no image in the output at all — a payload spliced into the Content-Length VALUE
-      # is what this pass overwrites, and the caller is told the region ends at `le`.
-      {replace_cl(bytes, ls, le, sep, sep_w, body_start, body_len, canon), le,
-       canon.bytesize - (le - ls)}
+      bytes[ls, le - ls] == canon.to_slice ? nil : {ls, le, canon}
     end
 
     # Must the Content-Length line `[ls, le)` stay as written?
@@ -236,39 +249,6 @@ module Gori::Fuzz
         t -= 1
       end
       {s, t}
-    end
-
-    # ── rebuild (only when the value actually changes) ────────────────────────────
-
-    # Replace the CL header line in place with the canonical form, keeping every other head
-    # byte and the body slice exact. The blank-line separator is spliced back VERBATIM
-    # (`bytes[sep, sep_w]`) rather than rebuilt from a doubled `eol`: a mixed `\n\r\n` separator
-    # (last header line ended in a bare LF, blank line was CRLF) is not a repeated `eol`, so
-    # doubling `eol` would silently rewrite the operator's separator bytes.
-    private def self.replace_cl(bytes : Bytes, ls : Int32, le : Int32, sep : Int32, sep_w : Int32,
-                                body_start : Int32, body_len : Int32, canon : String) : Bytes
-      io = IO::Memory.new(bytes.size + 16)
-      io.write(bytes[0, ls])        # head up to the CL line
-      io << canon                   # canonical "Content-Length: N"
-      io.write(bytes[le, sep - le]) # the CL line's terminator through the rest of the head
-      io.write(bytes[sep, sep_w])   # the blank-line separator, verbatim (may be mixed `\n\r\n`)
-      io.write(bytes[body_start, body_len]) if body_len > 0
-      io.to_slice
-    end
-
-    # Append a fresh CL header line to a head that lacks one. `eol` terminates the prior last
-    # header line; the separator is then spliced VERBATIM (`bytes[sep, sep_w]`) — for a mixed
-    # `\n\r\n` separator its leading byte is the new CL line's own (bare-LF) terminator, so the
-    # operator's blank-line spelling survives the insert. `sync_at`'s append `delta`
-    # (`eol.bytesize + CL_CANON + digits`) still holds: only that prefix is inserted at `sep`.
-    private def self.append_cl(bytes : Bytes, sep : Int32, sep_w : Int32, body_start : Int32,
-                               body_len : Int32, eol : String) : Bytes
-      io = IO::Memory.new(bytes.size + 32)
-      io.write(bytes[0, sep])           # head, up to the blank-line separator
-      io << eol << CL_CANON << body_len # terminate the prior header line, then the new CL line
-      io.write(bytes[sep, sep_w])       # blank-line separator, verbatim (its lead byte(s) terminate the new line)
-      io.write(bytes[body_start, body_len]) if body_len > 0
-      io.to_slice
     end
 
     # ── chunked ────────────────────────────────────────────────────────

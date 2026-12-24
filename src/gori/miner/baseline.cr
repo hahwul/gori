@@ -195,11 +195,14 @@ module Gori::Miner
     @echoed : Hash(Location, Bool)
     # Locations whose control NAMES came back as response header names — see `Report#header_muted`.
     @header_muted : Set(Location)
+    @seed : Inject::Seed
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
                    @pace : Proc(Bool) = -> { true },
-                   @on_control : Proc(Array({String, String}), Nil)? = nil)
+                   @on_control : Proc(Array({String, String}), Nil)? = nil,
+                   seed : Inject::Seed? = nil)
+      @seed = seed || Inject::Seed.new(@base)
       @echoed = Hash(Location, Bool).new
       @header_muted = Set(Location).new
     end
@@ -412,7 +415,7 @@ module Gori::Miner
     private def control(loc : Location, width : Int32, name_len : Int32) : Probe?
       bogus = bogus_bucket(width, name_len)
       @on_control.try(&.call(bogus))
-      raw = send_with_retries(Inject.apply(@base, loc, bogus))
+      raw = send_with_retries(Inject.apply_with_spans(@seed, loc, bogus)[0])
       return nil unless raw.error.nil?
       probe = Fingerprint.probe(raw)
       # An endpoint that echoes its input does it at every width, so recording this as each

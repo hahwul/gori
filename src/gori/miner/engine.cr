@@ -107,9 +107,6 @@ module Gori::Miner
     # Per-location caches of the name filtering, which is pure over `@names` + `@base`.
     @carriable : Hash(Location, Array(String))
     @valid : Hash(Location, Array(String))
-    # Form-encoded byte size per candidate name — see `encoded_name_bytes`. Keyed by name
-    # alone: query and form encode identically, and no other location encodes at all.
-    @encoded : Hash(String, Int32)
 
     # The first per-send failure reason of the run. `@errors` counts refusals and drops the
     # string, which is how a scope-blocked run could report "0 found" and exit 0 with the
@@ -182,6 +179,7 @@ module Gori::Miner
       # …and inside the cap, a rate-limited answer becomes a retried error (`LimitBackend`).
       limiter = LimitBackend.new(backend, @config)
       @backend = Fuzz::CappedBackend.new(limiter, @config.max_requests)
+      @seed = Inject::Seed.new(@base)
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
       @report = nil
@@ -197,7 +195,6 @@ module Gori::Miner
       @present = Hash(Location, Set(String)).new
       @carriable = Hash(Location, Array(String)).new
       @valid = Hash(Location, Array(String)).new
-      @encoded = Hash(String, Int32).new
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
@@ -1330,11 +1327,9 @@ module Gori::Miner
     end
 
     # Object nodes in the BASE body — fixed for the run (the node set never varies with bucket
-    # size, so bisection and confirmation stay valid), so derived once.
-    @json_nodes : Int32? = nil
-
+    # size, so bisection and confirmation stay valid).
     private def json_nodes : Int32
-      @json_nodes ||= {Inject.json_object_node_count(Inject.split(@base)[1], Inject::MAX_JSON_NODES), 1}.max
+      {@seed.json_slots.size, 1}.max
     end
 
     # Extend a probe's candidate list with bogus names to the location's calibrated width, so
@@ -1371,7 +1366,7 @@ module Gori::Miner
         control ? ledger.record_control(pairs) : ledger.record(location, pairs)
         ledger.record_control(padded[pairs.size..])
       end
-      Inject.apply_with_spans(@base, location, padded)
+      Inject.apply_with_spans(@seed, location, padded)
     end
 
     # What this run left in the target, asked once after the last probe — see `ReadBack`. A
@@ -1442,14 +1437,9 @@ module Gori::Miner
       (mine + pad - ref.name_bytes) * (loc.json? ? json_nodes : 1)
     end
 
-    # Memoized per location: the encoded size is pure over {name, location} and fixed for the
-    # run, and this is on the hot path — `byte_delta` asks it for every candidate of every
-    # send, which without the memo re-ran `URI.encode_www_form` (and allocated a throwaway
-    # String) 128 times per probe to recompute a number the bucketing had already computed.
     # Only query/form encode at all; everywhere else the name's own `bytesize` is the answer.
     private def encoded_name_bytes(n : String, loc : Location) : Int32
-      return n.bytesize unless loc.query? || loc.form?
-      (@encoded[n] ||= URI.encode_www_form(n).bytesize)
+      loc.query? || loc.form? ? Inject.encoded_size(n) : n.bytesize
     end
 
     private def initial_buckets(loc : Location, names : Array(String)) : Array(Task)
