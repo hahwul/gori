@@ -637,6 +637,17 @@ module Gori::Tui
       @job_id = 0
     end
 
+    # What Reopen closed tab brings back of `src`: a duplicate under the tab's own name.
+    def reopen_from(src : FuzzerView) : Nil
+      duplicate_from(src)
+      @name = src.name
+    end
+
+    # The bytes a closed tab keeps in memory.
+    def held_bytes : Int64
+      ClosedSubtabs.size_of(template_text, @target, config_json)
+    end
+
     # --- persistence accessors ----------------------------------------------
     # `wire_text`, NOT `text`: this is what gets written to `fuzz_sessions.template`, so
     # persisting the LF projection would make the loss of a captured body's CRLFs SURVIVE a

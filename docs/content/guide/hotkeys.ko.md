@@ -284,6 +284,13 @@ History 플로우 상세 위에서 열면 팔레트는 상세의 동작을 찾�
 프로젝트를 정상적으로 닫으면 이동 기록 중 마지막 탭 이름만 저장합니다. 다음에 열 때도
 해당 탭이 탭 바에 있으면 그곳에서 시작합니다. 임시 프로젝트는 위치를 저장하지 않습니다.
 
+Repeater, Fuzzer, Miner, Sequencer에서 **Reopen closed tab**을 검색하면 이 창에서 닫은 서브탭을
+되살립니다. 닫은 탭이 둘 이상이면 목록에서 고릅니다. 탭은 원래 자리에 새 세션으로 돌아오며
+요청, 대상, 프로토콜, 이름, 태그를 그대로 가집니다. Repeater 탭은 마지막 응답도, 나머지 세 도구는
+설정도 돌아옵니다. 이슈와 노트 링크, Steps와 세션 슬롯 연결, WebSocket 기록, 실행 결과는 돌아오지
+않고, Fuzzer 세션의 저장된 실행은 완전히 삭제됩니다. 도구마다 마지막 12개를 32MiB까지 메모리에
+보관하며, 프로젝트를 나가면 사라집니다.
+
 Notes에서 **Reopen closed note**를 검색하면 마지막으로 닫은 노트의 본문을 링크 없이 새 노트로
 복구합니다. 빈 노트는 건너뛰고 최대 12개, 합계 8MiB까지 메모리에 보관합니다. 프로젝트 창을
 닫으면 복구 기록도 사라집니다.
@@ -327,6 +334,7 @@ Activity를 엽니다. 기록이 삭제된 뒤에도 `v`나 `Space`로 알림 �
 | Sequencer | Export report (JSON)… | 팔레트 (**Export report**는 `Space` `E` 그대로) |
 | Activity | Refresh feed | 팔레트 |
 | Notes | Go to line, Reopen closed note | 팔레트 |
+| Repeater · Fuzzer · Miner · Sequencer | Reopen closed tab | 팔레트 |
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
 

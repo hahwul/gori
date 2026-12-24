@@ -2270,34 +2270,79 @@ module Gori::Tui
               else
                 persist_new_repeater(view, nil)
               end
-      persist_clone_extras(db_id, view, src) if db_id
-      frames_lost = false
-      if (id = db_id) && view.ws_content? # the frames come along even on an HTTP-mode duplicate
-        if @host.session.store.update_repeater_ws_messages(id, view.ws_out_messages_raw)
-          view.ws_out_persisted
-        else
-          # The new ROW committed; only its frames rolled back. Skipping `ws_out_persisted`
-          # is what leaves something to retry from: `duplicate_from` already marks the view
-          # dirty, so the next `save_current_repeater` writes the frames again — declaring
-          # them persisted here would have finished a duplicate that holds none.
-          frames_lost = true
-        end
-      end
+      persist_clone_extras(db_id, view, stored_digest(src)) if db_id
+      frames_lost = !persist_clone_frames(db_id, view)
       @repeaters << RepeaterTab.new(view, nil, db_id)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       frames_lost
     end
 
+    # The clone's WebSocket frames, which come along even on an HTTP-mode duplicate. False when
+    # its new ROW committed and only they rolled back. Skipping `ws_out_persisted` is what leaves
+    # something to retry from: `duplicate_from` already marks the view dirty, so the next
+    # `save_current_repeater` writes the frames again — declaring them persisted here would have
+    # finished a duplicate that holds none.
+    private def persist_clone_frames(db_id : Int64?, view : RepeaterView) : Bool
+      return true unless db_id && view.ws_content?
+      return false unless @host.session.store.update_repeater_ws_messages(db_id, view.ws_out_messages_raw)
+      view.ws_out_persisted
+      true
+    end
+
+    # What the row behind `src` says its stored response answered.
+    private def stored_digest(src : RepeaterView) : String?
+      return unless id = @repeaters.find(&.view.same?(src)).try(&.db_id)
+      @host.session.store.get_repeater_full(id).try(&.response_request_sha256)
+    end
+
+    # Hold the tab ^W is about to close for Reopen closed tab, and answer what records it once
+    # the close went through (a refused DELETE leaves the saved tab, which comes back by itself).
+    private def closed_repeater_keeper(tab : RepeaterTab, idx : Int32) : Proc(Nil)
+      src = tab.view
+      digest = src.sent_result ? stored_digest(src) : nil
+      src.flush_decoded_edits if src.decode_mode?
+      saved = !tab.db_id.nil?
+      copy = new_view
+      copy.reopen_from(src)
+      -> {
+        closed_subtabs.remember(copy.label(Chrome::SUBTAB_LABEL_MAX), copy.held_bytes) do
+          reopen_repeater(copy, tab.flow_id, saved, digest, idx)
+        end
+      }
+    end
+
+    # Put a closed tab back where it was, as a new session: the row it had is gone. `saved` is
+    # whether it had one, since a gRPC or decoded tab lives in this window only.
+    private def reopen_repeater(view : RepeaterView, flow_id : Int64?, saved : Bool, digest : String?, idx : Int32) : Nil
+      save_current_repeater
+      store = @host.session.store
+      flow_id = nil unless flow_id && store.get_flow(flow_id)
+      db_id = saved ? persist_new_repeater(view, flow_id) : nil
+      if db_id
+        persist_clone_extras(db_id, view, digest)
+        store.set_repeater_tags(db_id, Repeater::Tags.serialize(view.tags)) unless view.tags.empty?
+      end
+      frames_saved = persist_clone_frames(db_id, view)
+      seed_repeater_original(view, flow_id)
+      at = idx.clamp(0, @repeaters.size)
+      @repeaters.insert(at, RepeaterTab.new(view, flow_id, db_id))
+      store.set_repeater_positions(@repeaters.compact_map(&.db_id)) if db_id
+      @current_repeater_idx = at
+      reveal_active_subtab
+      @host.focus_body
+      lost = saved && (db_id.nil? || !frames_saved)
+      @host.status("reopened “#{view.label(28)}” as a new tab#{" — NOT saved yet (project busy)" if lost}")
+    end
+
     # What `insert_repeater` does not take: the clone's "<name> copy" chip and the response it
     # shows. Without them the row read `Untitled`/`unsent` to `repeater list` and MCP, and a
     # restart showed neither. The response stays paired with the request its SOURCE sent
     # (that row's digest), so an edited clone reports drift as its source would.
-    private def persist_clone_extras(id : Int64, view : RepeaterView, src : RepeaterView) : Nil
+    private def persist_clone_extras(id : Int64, view : RepeaterView, digest : String?) : Nil
       store = @host.session.store
       view.name.try { |n| store.set_repeater_name(id, n) }
       return unless (res = view.sent_result) && res.ok?
-      digest = @repeaters.find(&.view.same?(src)).try(&.db_id).try { |sid| store.get_repeater_full(sid).try(&.response_request_sha256) }
       store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest)
     end
 
@@ -2335,7 +2380,7 @@ module Gori::Tui
     def request_close : Nil
       return unless tab = current_repeater_tab
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE REPEATERS", "#{marked_subtab_question("Close", refs)}\nEach edited request and its response are discarded.",
+        @host.confirm("CLOSE REPEATERS", "#{marked_subtab_question("Close", refs)}\n#{keys("{space:repeater.reopen}")} brings back the last #{ClosedSubtabs::LIMIT} in this window, without their links.",
           confirm_label: "close", danger: true) { close_marked_repeaters(refs) }
         return
       end
@@ -2344,7 +2389,7 @@ module Gori::Tui
       # `@current_repeater_idx` naming a DIFFERENT tab — the batch arm resolves to views before
       # the dialog for exactly this reason, and the single arm has to as well.
       v = tab.view
-      @host.confirm("CLOSE REPEATER", "Close repeater “#{tab.view.label(28)}”?\nThe edited request and response are discarded.",
+      @host.confirm("CLOSE REPEATER", "Close repeater “#{tab.view.label(28)}”?\n#{keys("{space:repeater.reopen}")} brings it back in this window, without its links.",
         confirm_label: "close", danger: true) { close_repeater_view(v) }
     end
 
@@ -2378,6 +2423,7 @@ module Gori::Tui
     private def close_repeater_at(idx : Int32) : Bool
       return false if idx < 0 || idx >= @repeaters.size
       closing = @repeaters[idx].view
+      keep = closed_repeater_keeper(@repeaters[idx], idx)
       # Finish a running minimize job NOW: once the view leaves @repeaters the drain drops
       # its remaining events (incl. the terminal Report), so jobs.finish would never run and
       # the bottom-bar spinner would animate forever.
@@ -2407,6 +2453,7 @@ module Gori::Tui
       # and this was the last caller ignoring it; MCP's `delete_repeater` already surfaces it.
       orphaned = (id = @repeaters[idx].db_id) ? !@host.session.store.delete_repeater(id) : false # also propagates the close to peer sessions
       @repeaters.delete_at(idx)
+      keep.call unless orphaned
       # The active chip follows the removal rather than being clamped blindly: closing a tab
       # to the LEFT of it slides it down one, which a bare clamp would read as "stay put" and
       # land the operator on the neighbour of the session they were editing.

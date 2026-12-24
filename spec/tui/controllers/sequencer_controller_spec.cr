@@ -218,7 +218,7 @@ describe SequencerController do
         ctl.jump_subtab(1)
         ctrl_w = Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl)
         ctl.handle_body_key(ctrl_w).should be_true
-        host.confirms.should eq([{"CLOSE SEQUENCER", "Close sequencing session “GET /token”?\nIts config and collected tokens are discarded."}])
+        host.confirms.should eq([{"CLOSE SEQUENCER", "Close sequencing session “GET /token”?\nIts collected tokens are discarded. ^P → Reopen closed tab brings back the request and config in this window."}])
         ctl.subtab_index.should eq(0)
         ctl.subtab_labels.size.should eq(1)
         session.store.sequencer_sessions.size.should eq(1)

@@ -320,6 +320,21 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     move_subtab(1)
   end
 
+  # Reopen closed tab (`*.reopen`): the one tab closed in this window at once, or a pick when
+  # there are more, newest first.
+  def reopen_closed_subtab : Nil
+    return unless tab = @tabs[@active_tab]?
+    closed = tab.closed_subtabs
+    entries = closed.entries
+    return @toast = "no closed tab in this window" if entries.empty?
+    return closed.reopen(entries.first) if entries.size == 1
+    choices = entries.map_with_index do |entry, i|
+      ChoicePicker::Choice.new(entry.label, nil, Theme.text, i, "  #{Fmt.ago_phrase(Time.instant - entry.at)}")
+    end
+    picker = ChoicePicker.new("REOPEN CLOSED TAB", choices, -1, :closed_tab)
+    open_choice_picker(picker) { |p| closed.reopen(entries[p.selected_value]) }
+  end
+
   # The menu's Mark sub-tab row (#1274): the strip's `t` on the active chip, WITHOUT the step
   # right. From the strip the step is what makes `t t t` mark a run; from a pane it would
   # switch the sub-tab you are editing out from under you.

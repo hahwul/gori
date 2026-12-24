@@ -455,6 +455,9 @@ module Gori
         "repeater.close-subtab", "Close sub-tab", "Close the active repeater sub-tab",
         Verb::Scope::Repeater, [Verb::Chord.new("w", ctrl: true)],
         available: REPEATER_SESSION, intent: :close, section: :subtab) { |ctx| ctx.repeater_close_subtab; nil }
+      r.register Verb::Definition.new(
+        "repeater.reopen", "Reopen closed tab", "Bring back a request and its response closed in this window as a new tab, without its links",
+        Verb::Scope::Repeater, available: in_repeater, menu: :palette, keywords: %w[undo restore recover]) { |ctx| ctx.reopen_closed_subtab; nil }
       # Duplicate the active session into a new sibling (content only — no flow/links).
       # 'd' is free in COMMON ∪ :subtab (COMMON: r/y/n/f/m/k/u; :subtab already has e/w).
       r.register Verb::Definition.new(
@@ -1072,6 +1075,9 @@ module Gori
         "fuzz.close-subtab", "Delete session + runs", "Close the active fuzz sub-tab by permanently deleting its session and saved runs",
         Verb::Scope::Fuzzer, [Verb::Chord.new("w", ctrl: true)],
         available: fuzz_session, intent: :close, section: :subtab) { |ctx| ctx.fuzzer_close_subtab; nil }
+      r.register Verb::Definition.new(
+        "fuzz.reopen", "Reopen closed tab", "Bring back a template and config closed in this window as a new tab, without its links",
+        Verb::Scope::Fuzzer, available: in_fuzzer, menu: :palette, keywords: %w[undo restore recover]) { |ctx| ctx.reopen_closed_subtab; nil }
       # Content-only clone of the active fuzz session (no run results / flow / links).
       # 'd' is free in COMMON ∪ :subtab.
       r.register Verb::Definition.new(
@@ -1236,6 +1242,9 @@ module Gori
         "mine.close-subtab", "Close sub-tab", "Close the active miner session",
         Verb::Scope::Miner, [Verb::Chord.new("w", ctrl: true)],
         available: in_miner, intent: :close, section: :subtab) { |ctx| ctx.miner_close_subtab; nil }
+      r.register Verb::Definition.new(
+        "mine.reopen", "Reopen closed tab", "Bring back a request and config closed in this window as a new tab, without its links",
+        Verb::Scope::Miner, available: in_miner, menu: :palette, keywords: %w[undo restore recover]) { |ctx| ctx.reopen_closed_subtab; nil }
 
       # Sub-tab search + inline filter (issue #121), section :tab — brings Miner to full
       # sub-tab parity (it had neither). Both gate on ≥2 sessions. 'f'/'/' are free here.

@@ -6,8 +6,8 @@ module Gori::Tui
   # filtered, reconciled, renamed and closed the same way. An includer supplies `current_view`,
   # `view_at`, the pane keys (`session_key`, `wheel_pane`, `navigable_pane?`), its run channel
   # (`session_events`), `close_wording`, and the store calls that differ per tool:
-  # `session_rows`, `restore_tab`, `delete_session_row`, `update_session_row` and
-  # `save_session_name`.
+  # `session_rows`, `restore_tab`, `delete_session_row`, `update_session_row`,
+  # `save_session_name`, `open_session`, `blank_view` and `save_positions`.
   #
   # FuzzerController includes it for the strip, filter, wheel, render and rename; its own keys,
   # drain, reconcile, close and save shadow the ones here.
@@ -275,14 +275,14 @@ module Gori::Tui
     # (`target_subtab_indices` — the one target rule).
     def request_close : Nil
       return unless tab = current_tab_obj
-      noun, gerund, contents = close_wording
+      noun, gerund, contents, reopen = close_wording
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE #{noun}S", "#{marked_subtab_question("Close", refs)}\nEach config and its #{contents} are discarded.",
+        @host.confirm("CLOSE #{noun}S", "#{marked_subtab_question("Close", refs)}\nTheir #{contents} are discarded. #{keys("{space:#{reopen}}")} brings back the last #{ClosedSubtabs::LIMIT} requests and configs in this window.",
           confirm_label: "close", danger: true) { close_marked_sessions(refs) }
         return
       end
       ref = subtab_ref(@current_idx)
-      @host.confirm("CLOSE #{noun}", "Close #{gerund} session “#{tab.view.summary}”?\nIts config and #{contents} are discarded.",
+      @host.confirm("CLOSE #{noun}", "Close #{gerund} session “#{tab.view.summary}”?\nIts #{contents} are discarded. #{keys("{space:#{reopen}}")} brings back the request and config in this window.",
         confirm_label: "close", danger: true) { close_named(ref) }
     end
 
@@ -318,11 +318,40 @@ module Gori::Tui
       @host.jobs.finish(tab.view.job_id, :stopped, "closed") if tab.view.running?
       orphaned = (id = tab.db_id) ? !delete_session_row(id) : false
       @sessions.delete_at(idx)
+      remember_closed(tab.view, tab.flow_id, idx) unless orphaned
       # Closing a tab to the LEFT slides the active one down; a bare clamp would read that as
       # "stay put" and land the operator on its neighbour.
       @current_idx -= 1 if idx < @current_idx
       @current_idx = @sessions.empty? ? -1 : @current_idx.clamp(0, @sessions.size - 1)
       orphaned
+    end
+
+    # Hold a closed session for Reopen closed tab. The copy leaves behind the results and the
+    # run fiber that may still be unwinding on `src`.
+    private def remember_closed(src, flow_id : Int64?, idx : Int32) : Nil
+      copy = blank_view
+      copy.reopen_from(src)
+      closed_subtabs.remember(copy.label(Chrome::SUBTAB_LABEL_MAX), copy.held_bytes) { reopen_session(copy, flow_id, idx) }
+    end
+
+    # Put a closed session back where it was, as a new row: the one it had is gone.
+    private def reopen_session(view, flow_id : Int64?, idx : Int32) : Nil
+      flow_id = nil unless flow_id && @host.session.store.get_flow(flow_id)
+      open_session(view, flow_id)
+      tab = @sessions.pop
+      at = idx.clamp(0, @sessions.size)
+      @sessions.insert(at, tab)
+      @current_idx = at
+      save_positions(@sessions.compact_map(&.db_id)) if tab.db_id
+      reveal_active_subtab
+      @host.focus_body
+      lost = tab.db_id.nil? && stored_session?(view)
+      @host.status(lost ? "reopened in this window only — NOT saved (project busy)" : "reopened “#{view.label(28)}” as a new tab")
+    end
+
+    # Whether `view` belongs in the project at all (a Sequencer paste stays in memory).
+    private def stored_session?(view) : Bool
+      true
     end
 
     # Halt EVERY running job on a project-level exit (leave project / quit) — the same

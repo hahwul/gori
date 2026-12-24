@@ -131,6 +131,15 @@ module Gori
       delete_request_session("miner", id)
     end
 
+    # `set_repeater_positions` for the other two seeded tools.
+    def set_miner_session_positions(ids : Array(Int64)) : Bool
+      set_session_positions("miner_sessions", ids)
+    end
+
+    def set_sequencer_session_positions(ids : Array(Int64)) : Bool
+      set_session_positions("sequencer_sessions", ids)
+    end
+
     def sequencer_sessions : Array(RequestSessionRecord)
       request_sessions("sequencer")
     end

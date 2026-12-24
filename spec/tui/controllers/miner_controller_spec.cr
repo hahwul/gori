@@ -270,7 +270,7 @@ describe MinerController do
         host = ctl.@host.as(FakeHost)
         ctrl_w = Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl)
         ctl.handle_body_key(ctrl_w).should be_true
-        host.confirms.should eq([{"CLOSE MINER", "Close mining session “GET /login”?\nIts config and results are discarded."}])
+        host.confirms.should eq([{"CLOSE MINER", "Close mining session “GET /login”?\nIts results are discarded. ^P → Reopen closed tab brings back the request and config in this window."}])
         ctl.current_view.should be_nil
         ctl.subtab_strip_shown?.should be_false
         host.session.store.miner_sessions.should be_empty
