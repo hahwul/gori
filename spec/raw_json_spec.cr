@@ -19,6 +19,22 @@ describe Gori::RawJson do
     end
   end
 
+  describe ".display" do
+    it "is the pretty form, and the compact one once nesting would swamp it" do
+      small = %({"a":[1,18446744073709551615],"a":2})
+      Gori::RawJson.display(small).should eq(Gori::RawJson.reformat(small, "  "))
+      # 100 KB of source, 100 MB of indentation.
+      deep = "#{"[" * 500}#{"0," * 50_000}0#{"]" * 500}"
+      Gori::RawJson.display(deep).should eq(deep)
+    end
+
+    it "raises on what is not one JSON value, as reformat does" do
+      ["", "{", "{} {}"].each do |bad|
+        expect_raises(JSON::ParseException) { Gori::RawJson.display(bad) }
+      end
+    end
+  end
+
   describe ".reindent" do
     it "changes JSON whitespace while preserving token spellings, duplicate keys, and outer whitespace" do
       source = " \t{ \"a\" : \"\\u003c\\/x\", \"a\" : 1E+05, \"s\" : \"\\ud800\" } \n"

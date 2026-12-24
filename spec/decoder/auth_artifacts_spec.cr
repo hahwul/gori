@@ -22,6 +22,14 @@ describe Gori::Decoder::AuthArtifacts do
     Gori::Decoder::AuthArtifacts.dpop(token).scan(/"typ":/).size.should eq 2
   end
 
+  it "bounds the indentation of deeply nested claims" do
+    claims = %({"a":#{"[" * 400}#{"0," * 50_000}0#{"]" * 400}})
+    token = [b64(%({"typ":"dpop+jwt"})), b64(claims), "c2ln"].join('.')
+    text = Gori::Decoder::AuthArtifacts.dpop(token)
+    text.bytesize.should be < Gori::RawJson::DISPLAY_CAP
+    text.should contain(claims)
+  end
+
   it "reads a passkey assertion's client data, flags, counter and signature length" do
     auth = Bytes.new(37, 0_u8)
     auth[32] = 0x05_u8

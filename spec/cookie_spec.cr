@@ -323,6 +323,17 @@ describe Gori::Cookie do
     end
   end
 
+  it "decodes a small compressed cookie into a bounded text, its values all there" do
+    io = IO::Memory.new
+    json = "#{"[" * 500}#{"0," * 100_000}7#{"]" * 500}"
+    Compress::Zlib::Writer.open(io, &.write(json.to_slice))
+    cookie = ".#{Gori::Cookie.b64url(io.to_slice)}.am71Yg.gd2MWkbBsGdhg4rScrYWBdGoj-Q"
+    cookie.bytesize.should be < 2000
+    text = Gori::Cookie.decode(cookie)
+    text.bytesize.should be < Gori::RawJson::DISPLAY_CAP
+    text.should contain("0,7]")
+  end
+
   # The module-level salt/algorithm keywords added for the Cookie tab (a Django SESSION cookie
   # signs under a non-default salt, so verify/crack need to thread them). Existing three-argument
   # calls sign under the format defaults, unchanged.

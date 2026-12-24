@@ -86,7 +86,7 @@ module Gori
         if key && !m.m.has_key?("method") && (q = replies[key] ||= Deque(Msg).new).size < wanted.fetch(key, 0)
           q << m
         else
-          stream << Message.new(str(m.m["method"]?), key, RawJson.reformat(RawJson.object(m.members), "  "))
+          stream << Message.new(str(m.m["method"]?), key, RawJson.display(RawJson.object(m.members)))
         end
       end
       list = calls.map do |c|

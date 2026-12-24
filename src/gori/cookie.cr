@@ -225,7 +225,7 @@ module Gori
     # The session JSON, pretty-printed. "(undecodable payload)" when it doesn't
     # base64url→JSON, mirroring jwt_decode.
     def payload_pretty(seg : String) : String
-      RawJson.reformat(String.new(payload_bytes(seg)), "  ")
+      RawJson.display(String.new(payload_bytes(seg)))
     rescue
       "(undecodable payload)"
     end

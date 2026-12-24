@@ -136,6 +136,42 @@ module Gori
       text
     end
 
+    # `json` pretty-printed to be READ, or compact when the indentation would pass
+    # `DISPLAY_CAP`. Indentation costs every element its depth, so a target's 1 KB compressed
+    # cookie came out as 383 MB of spaces, built on the thread the proxy runs on. Raises as
+    # `reformat` does.
+    def display(json : String) : String
+      pull = JSON::PullParser.new(json)
+      io = DisplayBuffer.new
+      JSON.build(io, "  ") { |j| pull.read_raw(j) }
+      finish(pull, json)
+      io.to_s
+    rescue DisplayBuffer::Full
+      reformat(json)
+    end
+
+    DISPLAY_CAP = 4 * 1024 * 1024
+
+    private class DisplayBuffer < IO
+      class Full < Exception
+      end
+
+      @text = IO::Memory.new
+
+      def read(slice : Bytes) : NoReturn
+        raise IO::Error.new("write-only")
+      end
+
+      def write(slice : Bytes) : Nil
+        raise Full.new if @text.size + slice.size > DISPLAY_CAP
+        @text.write(slice)
+      end
+
+      def to_s : String
+        @text.to_s
+      end
+    end
+
     # Re-indent a JSON document by changing whitespace only. Strings (including their escape
     # spellings), numbers, duplicate members and invalid UTF-8 bytes inside strings are copied
     # directly from the source. Invalid JSON and output past `max_output_bytes` return nil.
