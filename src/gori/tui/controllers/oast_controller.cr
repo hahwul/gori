@@ -31,6 +31,13 @@ module Gori::Tui
     DRAIN_CAP     = 512
     POLL_INTERVAL = 5.seconds
 
+    # A tick also stops taking callbacks once their raw sides pass this: they are filed in one
+    # commit, and a provider may hand over megabytes with each.
+    DRAIN_BYTES = 4 * 1024 * 1024
+
+    # How long a refused write rests before the callbacks it owes are tried again.
+    SAVE_RETRY = 5.seconds
+
     # How often a live listener re-stamps its session's `last_poll_at` — the cross-process liveness
     # signal the probe OOB minter reads (Oast::StoreMinter). Coarser than POLL_INTERVAL on purpose:
     # it only needs to keep a live session ranked above a stopped one, not to be precise, and a
@@ -41,17 +48,15 @@ module Gori::Tui
     # Ring cap on the in-memory callback window. A per-project result buffer fed by a NETWORK
     # PEER must have a cap or an eviction policy: unlike every other result list in this layer,
     # growth here is paced by the PROVIDER, not the operator. An interact.sh-class domain
-    # attracts unsolicited third-party scanner traffic, the poller ingests it every
-    # POLL_INTERVAL for as long as the listener lives, and each interaction costs one CbRow
-    # holding the FULL raw_request and raw_response. Unbounded, that is the only buffer in the
+    # attracts unsolicited third-party scanner traffic, and the poller ingests it every
+    # POLL_INTERVAL for as long as the listener lives. Unbounded, that is the only buffer in the
     # TUI a third party can grow (Notifications::CAP 100 and Jobs::CAP 50 are bounded; Fuzzer
     # results are operator-triggered and intentionally retain the complete run).
     #
     # This is a VIEW WINDOW, not a destructive trim: every evicted row is still in the
     # `oast_callbacks` table, and `reload` re-forms the window over the newest CALLBACK_CAP of
-    # them. Every OAST row carries both raw sides in full — 2000 is ~2-4 MiB of live interactions and
-    # is two orders of magnitude past the few dozen callbacks a real assessment produces, so
-    # the operator's own evidence never reaches it; only a flood does.
+    # them. 2000 is two orders of magnitude past the few dozen callbacks a real assessment
+    # produces, so the operator's own evidence never reaches it; only a flood does.
     CALLBACK_CAP = 2000
 
     # A live listening session: the engine Session + its provider + poll fiber.
@@ -80,10 +85,15 @@ module Gori::Tui
       end
     end
 
-    # A displayed callback row (decoupled from the DB id; dedup is by (session, uid)).
-    record CbRow, session_id : Int64, uid : String, protocol : String, method : String?,
-      source : String?, destination : String, provider : String, at : Time,
-      raw_request : String, raw_response : String?
+    # A displayed callback row. `id` is its row in the project DB, 0 while that write is still
+    # owed (`@unsaved`). The raw sides stay in the table — each is as large as whoever reached
+    # the listener chose — and are read for the one row that is opened or filed (`callback_raw`).
+    record CbRow, id : Int64, session_id : Int64, uid : String, protocol : String, method : String?,
+      source : String?, destination : String, provider : String, at : Time do
+      def key : {Int64, String}
+        {session_id, uid}
+      end
+    end
 
     # The "Add issue" prefill for one callback (see callback_issue_draft). A record rather
     # than three loose returns because the Runner opens the form with it verbatim, and
@@ -138,11 +148,15 @@ module Gori::Tui
       @providers = [] of Oast::ProviderConfig
       @listeners = [] of Listener
       @callbacks = [] of CbRow
-      @seen = Oast::SeenWindow({Int64, String}).new(CALLBACK_CAP) # {session_id, provider_uid} (dedup)
-      @hits = Hash(Int64, Int32).new                              # session_id → TOTAL callbacks folded (survives eviction)
-      @evicted = 0                                                # rows dropped off the old end of the window (still in the DB)
-      @evict_announced = false                                    # the one-time "the pane is a window now" note has fired
-      @session_label = Hash(Int64, String).new                    # session_id → provider label for the table
+      @max_cb_id = 0_i64                       # every callback row up to this id is folded in (watermark for reconcile)
+      @live_ids = Set(Int64).new               # rows past the watermark the live drain has already shown
+      @hits = Hash(Int64, Int32).new           # session_id → TOTAL callbacks folded (survives eviction)
+      @evicted = 0                             # rows dropped off the old end of the window (still in the DB)
+      @evict_announced = false                 # the one-time "the pane is a window now" note has fired
+      @session_label = Hash(Int64, String).new # session_id → provider label for the table
+      # Callbacks the project DB refused, by {session_id, uid}: shown, held whole, tried again.
+      @unsaved = {} of {Int64, String} => Store::OastCallbackRecord
+      @save_again_at = nil.as(Time::Instant?) # no write before this, once one was refused
       @active_sub = 0
       @cb_sel = 0
       @cb_scroll = 0
@@ -153,7 +167,8 @@ module Gori::Tui
       # Soft wrap: a callback's body / headers are the payload under inspection, and an
       # interaction record is mostly long single lines.
       @cb_pane = ReadPane.new(wrap: true)
-      @filter = TextField.new # Callbacks free-text filter (`/`)
+      @cb_pane_key = nil.as({Int64, String}?) # the callback whose text @cb_pane holds
+      @filter = TextField.new                 # Callbacks free-text filter (`/`)
       @filter_editing = false
       @prov_sel = 0
       @prov_scroll = 0
@@ -167,12 +182,12 @@ module Gori::Tui
       @registering = {} of String => Array(Bool)
       @deaf = Set(Int64).new                # sessions already announced as not reaching their provider
       @poll_error = Hash(Int64, String).new # session_id → the last poll failure's own sentence
-      @max_cb_id = 0_i64                    # highest callback row id folded in (watermark for reconcile)
       @cb_version = 0                       # bumped on any @callbacks mutation → invalidates the view caches
       @ordered_cache = nil.as(Array(CbRow)?)
       @ordered_cache_key = nil.as({Int32, String, Int32}?)
       @filtered_cache = nil.as(Array(CbRow)?)
       @filtered_cache_key = nil.as({Int32, String, Int32}?)
+      @col_need = nil.as({Int32, Int32}?)    # widest {destination, provider} in @ordered_cache
       @last_session_heartbeat = Time.instant # gate for the last_poll_at heartbeat (see SESSION_HEARTBEAT)
       reload
     end
@@ -223,7 +238,7 @@ module Gori::Tui
     private def set_sub(idx : Int32) : Nil
       idx = idx.clamp(0, SUBS.size - 1)
       return if idx == @active_sub
-      @cb_detail = false
+      close_detail
       @active_sub = idx
     end
 
@@ -272,26 +287,37 @@ module Gori::Tui
     end
 
     # --- data ---
-    # Authoritative full rebuild (init + on_enter): re-read providers/sessions, then fold the
-    # whole callback table in one rowid-ordered query (id order == chronological, so no sort).
-    # Also reflects any peer-process deletions. Live/soft-sync updates go through reconcile.
-    # The fold is windowed by trim_callbacks, so the REBUILT state is the newest CALLBACK_CAP
-    # rows and the eviction counter is recomputed from scratch rather than carried across —
-    # the window is a function of the table, so a revisit must not inflate it.
+    # Authoritative full rebuild (init + on_enter): re-read providers/sessions, then the newest
+    # CALLBACK_CAP callbacks (id order == chronological, so no sort). Also reflects any
+    # peer-process deletions. Live/soft-sync updates go through reconcile. The eviction counter
+    # is recomputed from the table rather than carried across — the window is a function of the
+    # table, so a revisit must not inflate it. What the table does not hold yet stays shown.
     def reload : Nil
       store = @host.session.store
-      sel_key = selected_callback.try { |c| {c.session_id, c.uid} } # see drain_events
+      sel_key = selected_callback.try(&.key) # see drain_events
       @providers = Oast.provider_configs(store)
       @callbacks.clear
-      @seen.clear
+      @live_ids.clear
       @hits.clear
-      @evicted = 0
       @session_label.clear
-      @max_cb_id = 0_i64
       store.oast_sessions.each do |s|
         @session_label[s.id] = provider_label_for(s)
       end
-      store.oast_callbacks_since(0_i64).each { |cb| fold_callback(cb) }
+      rows = store.oast_callback_rows(0_i64, CALLBACK_CAP)
+      @max_cb_id = rows.last?.try(&.id) || 0_i64
+      rows.each do |cb|
+        @unsaved.delete({cb.session_id, cb.provider_uid})
+        show_callback(cb_row(cb))
+      end
+      # A window that came back short IS the table; only a full one has rows behind it to count.
+      if rows.size == CALLBACK_CAP
+        @hits = store.oast_callback_counts(@max_cb_id)
+        @evicted = @hits.sum { |_, n| n } - rows.size
+      else
+        @evicted = 0
+      end
+      @unsaved.each_value { |cb| show_callback(cb_row(cb)) }
+      trim_callbacks
       @cb_version += 1
       reanchor_callback_selection(sel_key) if sel_key
       clamp_selection
@@ -303,44 +329,55 @@ module Gori::Tui
     # must stay incremental; the full-table reload lives in reload (init + on_enter).
     def reconcile : Nil
       store = @host.session.store
+      rows = store.oast_callback_rows(@max_cb_id, CALLBACK_CAP)
+      return reload if rows.size == CALLBACK_CAP # a whole window arrived: more may lie behind it
       @providers = Oast.provider_configs(store)
       store.oast_sessions.each do |s|
         @session_label[s.id] = provider_label_for(s)
       end
-      sel_key = selected_callback.try { |c| {c.session_id, c.uid} } # a peer's inserts shift it; see drain_events
+      sel_key = selected_callback.try(&.key) # a peer's inserts shift it; see drain_events
       inserted = false
-      store.oast_callbacks_since(@max_cb_id).each { |cb| inserted = true if fold_callback(cb) }
+      rows.each { |cb| inserted = true if fold_callback(cb) }
+      if last = rows.last?
+        @max_cb_id = {@max_cb_id, last.id}.max
+        @live_ids.reject! { |id| id <= @max_cb_id }
+      end
+      trim_callbacks
       @cb_version += 1 if inserted
       reanchor_callback_selection(sel_key) if inserted && sel_key
       clamp_selection
     end
 
-    # Add one persisted callback to the in-memory view, advancing the watermark. Returns true
-    # if it was new (not a dedup hit). Rows arrive id-ascending, so the watermark only grows;
-    # a callback the live drain already appended is read once here, skipped, and its id clears
-    # the watermark so it is never re-read again (bounds reconcile to new-since-last rows).
-    # That same id-ascending order is what makes the windowing below keep the NEWEST rows.
-    private def fold_callback(cb : Store::OastCallbackRecord) : Bool
-      @max_cb_id = cb.id if cb.id > @max_cb_id
-      return false unless @seen.add?({cb.session_id, cb.provider_uid})
-      @hits[cb.session_id] = (@hits[cb.session_id]? || 0) + 1
-      @callbacks << cb_row(cb, @session_label[cb.session_id]? || "oast")
-      trim_callbacks
+    # Add one persisted callback past the watermark to the in-memory view. Returns true if it
+    # was new here: the live drain may have shown it already.
+    private def fold_callback(cb : Store::OastCallbackRow) : Bool
+      key = {cb.session_id, cb.provider_uid}
+      return settle_unsaved(key, cb.id) if @unsaved.has_key?(key)
+      return false unless claim_id?(cb.id)
+      show_callback(cb_row(cb))
       true
     end
 
-    # Hold @callbacks to CALLBACK_CAP by dropping its OLDEST rows. @seen is a window of the same
-    # CALLBACK_CAP over the same keys — one per row, added in lockstep — so it drops their uids
-    # itself: capping the rows alone would only slow the same unbounded growth down.
-    #
-    # Evicting the OLD end is what keeps dedup sound. The one re-announcement that must never
-    # double-append is `reconcile` re-reading a row the live drain already appended, and those
-    # rows are always NEWER than @max_cb_id — never the ones dropped here. Both callers fold
-    # id-ascending (`oast_callbacks_since` is ORDER BY id; the live drain is chronological), so
-    # the surviving window is the newest CALLBACK_CAP rows, not an arbitrary slice. The residual
-    # trade is a provider re-announcing an interaction OLDER than the window: the table stays
-    # single-copy (UNIQUE(session_id, provider_uid) + INSERT OR IGNORE) but the pane would show
-    # that row a second time, and @hits would over-count it until the next reload.
+    # Whether row `id` has still to be shown, noting that it now is. The table is what dedups a
+    # callback (UNIQUE(session_id, provider_uid)), so its id answers for the pane too: up to the
+    # watermark every row was folded in, evicted ones included, and past it are only the few the
+    # live drain filed before `reconcile` read them back. Ids are handed out in commit order.
+    private def claim_id?(id : Int64) : Bool
+      return false if id <= @max_cb_id || !@live_ids.add?(id)
+      while @live_ids.delete(@max_cb_id + 1)
+        @max_cb_id += 1
+      end
+      true
+    end
+
+    private def show_callback(row : CbRow) : Nil
+      @hits[row.session_id] = callbacks_for(row.session_id) + 1
+      @callbacks << row
+    end
+
+    # Hold @callbacks to CALLBACK_CAP by dropping its OLDEST rows. Every caller appends in
+    # arrival order, so the surviving window is the newest CALLBACK_CAP rows, not an arbitrary
+    # slice.
     #
     # @cb_sel indexes the REVERSED (newest-first) display, so dropping the old end leaves every
     # newer row's index untouched — the least disruptive end to evict. The one case it moves
@@ -348,11 +385,10 @@ module Gori::Tui
     # reanchor_callback_selection cannot find the evicted row and the render clamp lands @cb_sel
     # on its neighbour. Accepted rather than given machinery — that row is leaving either way.
     private def trim_callbacks : Nil
-      return if @callbacks.size <= CALLBACK_CAP
-      while @callbacks.size > CALLBACK_CAP
-        @callbacks.shift
-        @evicted += 1
-      end
+      over = @callbacks.size - CALLBACK_CAP
+      return if over <= 0
+      @callbacks.shift(over)
+      @evicted += over
     end
 
     def on_enter : Nil
@@ -371,10 +407,22 @@ module Gori::Tui
       end
     end
 
-    private def cb_row(cb : Store::OastCallbackRecord, label : String) : CbRow
-      CbRow.new(cb.session_id, cb.provider_uid, cb.protocol, cb.method, cb.source_ip,
-        cb.full_id, label, LocalTime.instant(cb.created_at),
-        String.new(cb.raw_request), cb.raw_response.try { |b| String.new(b) })
+    private def cb_row(cb : Store::OastCallbackRow | Store::OastCallbackRecord) : CbRow
+      CbRow.new(cb.id, cb.session_id, cb.provider_uid, cb.protocol, cb.method, cb.source_ip,
+        cb.full_id, @session_label[cb.session_id]? || "oast", LocalTime.instant(cb.created_at))
+    end
+
+    # The two raw sides of one callback, or nil when the project DB could not be read.
+    private def callback_raw(row : CbRow) : {String, String?}?
+      raw = if cb = @unsaved[row.key]?
+              {cb.raw_request, cb.raw_response}
+            else
+              @host.session.store.oast_callback_raw(row.id)
+            end
+      raw.try { |(req, resp)| {String.new(req), resp.try { |b| String.new(b) }} }
+    rescue ex : DB::Error | SQLite3::Exception
+      ::Log.warn(exception: ex) { "oast callback #{row.id} could not be read" }
+      nil
     end
 
     # --- enabled providers (payload bar picks among these) ---
@@ -1152,17 +1200,20 @@ module Gori::Tui
       {dest_x, avail - pw - 1, pw}
     end
 
-    private def provider_col_w(inner : Rect, rows : Array(CbRow)) : Int32
-      widest = rows.max_of? { |r| Screen.draw_width(r.provider) } || 0
+    private def provider_col_w(inner : Rect, dest_need : Int32, widest : Int32) : Int32
       # -1 for the blank column `draw_callback_row` keeps between the two runs.
-      slack = inner.w - DEST_COL_X - 1 - dest_need(rows)
+      slack = inner.w - DEST_COL_X - 1 - dest_need
       # TIME is served from the slack before PROVIDER grows into it (see #callback_cols).
       slack -= TIME_COL_W + 1 if slack - TIME_COL_W - 1 >= PROVIDER_COL_MIN
       widest.clamp(PROVIDER_COL_MIN, {slack, PROVIDER_COL_MIN}.max)
     end
 
-    private def dest_need(rows : Array(CbRow)) : Int32
-      rows.max_of? { |r| Screen.draw_width(r.destination) } || 0
+    # The widest {destination, provider} of `rows` — `ordered_callbacks`, whose memo this shares.
+    private def col_need(rows : Array(CbRow)) : {Int32, Int32}
+      @col_need ||= {
+        rows.max_of? { |r| Screen.draw_width(r.destination) } || 0,
+        rows.max_of? { |r| Screen.draw_width(r.provider) } || 0,
+      }
     end
 
     # `MM-DD HH:MM:SS`, local: History's TIME, so a callback can be matched to a send by eye.
@@ -1172,8 +1223,9 @@ module Gori::Tui
     # widest DESTINATION does not need, so at a narrow width it is the first column to go
     # (an 80-column pane keeps the destination it had); PROVIDER goes next, as before.
     private def callback_cols(rect : Rect, rows : Array(CbRow)) : {Int32, Int32, Int32, Int32}
-      dest_x, dest_w, prov_w = dest_provider_layout(rect, provider_col_w(rect, rows))
-      return {dest_x, dest_w, 0, prov_w} if prov_w == 0 || dest_w - TIME_COL_W - 1 < {dest_need(rows), DEST_COL_MIN}.max
+      dest_need, prov_need = col_need(rows)
+      dest_x, dest_w, prov_w = dest_provider_layout(rect, provider_col_w(rect, dest_need, prov_need))
+      return {dest_x, dest_w, 0, prov_w} if prov_w == 0 || dest_w - TIME_COL_W - 1 < {dest_need, DEST_COL_MIN}.max
       {dest_x, dest_w - TIME_COL_W - 1, TIME_COL_W, prov_w}
     end
 
@@ -1219,11 +1271,31 @@ module Gori::Tui
     # copy payload and the caret's coordinate system, in one place so the draw and a `y` cannot
     # disagree about what "this callback" is.
     private def cb_detail_text(row : CbRow) : String
-      row.raw_response ? "#{row.raw_request}\n\n--- response ---\n#{row.raw_response}" : row.raw_request
+      return UNREADABLE unless raw = callback_raw(row)
+      req, resp = raw
+      resp ? "#{req}\n\n--- response ---\n#{resp}" : req
     end
 
+    UNREADABLE = "(this callback could not be read from the project DB — close it and open it again)"
+
+    # Read and laid out once per callback opened, not per frame: a raw side can be megabytes,
+    # and neither side of a filed callback changes.
     private def sync_cb_pane(row : CbRow) : Nil
+      return if @cb_pane_key == row.key
       @cb_pane.source(cb_detail_text(row).split('\n'))
+      @cb_pane_key = row.key
+    end
+
+    private def open_detail : Nil
+      @cb_detail = true
+      @cb_pane.reset # a different callback renumbers every line
+    end
+
+    # Takes the text with it: the list needs none of it.
+    private def close_detail : Nil
+      @cb_detail = false
+      @cb_pane_key = nil
+      @cb_pane.source([] of String)
     end
 
     # Run `blk` with the detail pane pointed at the open callback. Every gesture and every verb
@@ -1293,6 +1365,7 @@ module Gori::Tui
       end
       result = filtered_callbacks.reverse
       @ordered_cache = result
+      @col_need = nil
       @ordered_cache_key = key
       result
     end
@@ -1381,12 +1454,12 @@ module Gori::Tui
       if @cb_detail
         case
         when key.escape?, key.left?, key.lower_h?
-          @cb_detail = false
+          close_detail
         when key.up?, key.lower_k?
           # At the top the ↑ still closes the detail and leaves; below it the caret steps, so
           # ⇧↑ can grow a selection the way it does in every other read pane.
           if @cb_pane.at_top?
-            @cb_detail = false
+            close_detail
             @host.request_focus(:subtabs)
           else
             with_cb_pane { @cb_pane.move(-1, 0, selecting: ev.shift?) }
@@ -1414,10 +1487,7 @@ module Gori::Tui
       when key.left?               then cycle_provider(-1)
       when key.right?              then cycle_provider(1)
       when key.enter?
-        if selected_callback
-          @cb_detail = true
-          @cb_pane.reset # a different callback renumbers every line
-        end
+        open_detail if selected_callback
         # The LIST's `y` stays controller-local, alone in this file now. `oast.copy-callback`
         # holds the scope's real `y` chord and `validate_chords!` allows exactly one per scope
         # — the keymap has no focus dimension — so `oast.copy` keeps its 'y' MENU letter and
@@ -1530,8 +1600,7 @@ module Gori::Tui
       return unless idx = callback_row_at(table, mx, my)
       @filter_editing = false # a row click commits the filter, like History's list click
       if idx == @cb_sel
-        @cb_detail = true
-        @cb_pane.reset
+        open_detail
       else
         @cb_sel = idx
         sync_scroll
@@ -1558,8 +1627,7 @@ module Gori::Tui
       @filter_editing = false
       @cb_sel = idx
       sync_scroll
-      @cb_detail = true
-      @cb_pane.reset
+      open_detail
       true
     end
 
@@ -1628,19 +1696,26 @@ module Gori::Tui
       applied = false
       applied = true if drain_registrations
       applied = true if drain_releases
-      # Pin the callback selection to the SAME callback across live inserts: each new callback
-      # prepends to the newest-first display and shifts every index down, so a bare @cb_sel would
-      # silently slide onto a neighbor (and flip an open detail). Capture its stable key, re-resolve.
-      sel_key = selected_callback.try { |c| {c.session_id, c.uid} }
-      n = 0
-      inserted = false
-      while n < DRAIN_CAP && (ev = poll(@oast_events))
+      batch = nil.as(Array(Store::OastCallbackRecord)?)
+      n = bytes = 0
+      while n < DRAIN_CAP && bytes < DRAIN_BYTES && (ev = poll(@oast_events))
         n += 1
-        apply_callback(ev)
         applied = true
-        inserted = true
+        case ev
+        when Oast::OastErrorEvent
+          # Keep the provider's own sentence — a rotated token, a correlation id the server has
+          # forgotten — for `track_listener_health` to name in its notification. The status line
+          # alone is the transient half of this report.
+          @poll_error[ev.session_id] = ev.message
+          @host.status("OAST poll error: #{ev.message}")
+        when Oast::CallbackEvent
+          cb = callback_record(ev)
+          bytes += cb.raw_request.size + (cb.raw_response.try(&.size) || 0)
+          (batch ||= [] of Store::OastCallbackRecord) << cb
+        end
       end
-      reanchor_callback_selection(sel_key) if inserted && sel_key
+      file_callbacks(batch) if batch
+      retry_unsaved
       heartbeat_active_sessions
       track_listener_health
       applied
@@ -1681,6 +1756,7 @@ module Gori::Tui
             Jobs::Goto.new(:oast), source: "oast")
         end
       end
+      return if @deaf.empty? && @poll_error.empty?
       # A listener that was stopped or released takes its flags with it, so a later session
       # cannot inherit a stale "already announced" for a row id SQLite handed out again.
       keys = @listeners.map(&.session.id).to_set
@@ -1707,14 +1783,13 @@ module Gori::Tui
       now = Time.instant
       return if now - @last_session_heartbeat < SESSION_HEARTBEAT
       @last_session_heartbeat = now
-      store = @host.session.store
-      @listeners.each { |l| store.touch_oast_session(l.session.id) if l.answering? }
+      @host.session.store.touch_oast_sessions(@listeners.select(&.answering?).map(&.session.id))
     end
 
     # Move @cb_sel back onto the callback identified by `key` after live inserts shifted the
     # display indices. No-op if it was filtered out (the clamp in render keeps @cb_sel in range).
     private def reanchor_callback_selection(key : {Int64, String}) : Nil
-      if idx = ordered_callbacks.index { |c| {c.session_id, c.uid} == key }
+      if idx = ordered_callbacks.index { |c| c.key == key }
         @cb_sel = idx
       end
     end
@@ -1837,35 +1912,105 @@ module Gori::Tui
       end
     end
 
-    private def apply_callback(ev : Oast::Event) : Nil
-      case ev
-      when Oast::OastErrorEvent
-        # Keep the provider's own sentence — a rotated token, a correlation id the server has
-        # forgotten — for `track_listener_health` to name in its notification. The status line
-        # alone is the transient half of this report.
-        @poll_error[ev.session_id] = ev.message
-        @host.status("OAST poll error: #{ev.message}")
-      when Oast::CallbackEvent
-        sid = ev.session_id
-        i = ev.interaction
-        return unless @seen.add?({sid, i.unique_id})
-        @hits[sid] = (@hits[sid]? || 0) + 1
-        label = @session_label[sid]? || "oast"
-        store = @host.session.store
-        # Persist the interaction's OWN time (not now) so a callback shows the same timestamp
-        # live and after a reload (created_at is microseconds; cb_row divides back to seconds).
-        store.insert_oast_callback(sid, i.unique_id, i.protocol, i.method, i.source_ip,
-          i.full_id, i.raw_request.to_slice, i.raw_response.try(&.to_slice), i.at.to_unix_ms * 1000)
-        @callbacks << CbRow.new(sid, i.unique_id, i.protocol, i.method, i.source_ip, i.full_id,
-          label, i.at, i.raw_request, i.raw_response)
-        trim_callbacks
-        announce_window_cap
-        @cb_version += 1
-        n = @listeners.find { |l| l.session.id == sid }
-        @host.jobs.progress(n.job_id, nil, nil, "#{callbacks_for(sid)} hits") if n
-        @host.notifications.push(:success, "OAST #{i.protocol.upcase} hit on #{label} (#{i.source_ip || "?"})",
+    # Its OWN time (not now), so a callback shows the same timestamp live and after a reload.
+    private def callback_record(ev : Oast::CallbackEvent) : Store::OastCallbackRecord
+      i = ev.interaction
+      Store::OastCallbackRecord.new(0_i64, ev.session_id, i.at.to_unix_ms * 1000, i.unique_id,
+        i.protocol, i.method, i.source_ip, i.full_id, i.raw_request.to_slice, i.raw_response.try(&.to_slice))
+    end
+
+    # File one tick's callbacks — one commit for all of them, since each commit waits on the
+    # disk — and show the ones this pane has not. What the DB refuses is shown all the same and
+    # held in @unsaved: the provider has already handed it over and will not again.
+    private def file_callbacks(batch : Array(Store::OastCallbackRecord)) : Nil
+      # Pin the callback selection to the SAME callback across live inserts: each new callback
+      # prepends to the newest-first display and shifts every index down, so a bare @cb_sel would
+      # silently slide onto a neighbor (and flip an open detail). Capture its stable key, re-resolve.
+      sel_key = selected_callback.try(&.key)
+      ids = save_callbacks(batch)
+      shown = [] of CbRow
+      batch.each_with_index do |cb, i|
+        key = {cb.session_id, cb.provider_uid}
+        held = @unsaved.has_key?(key)
+        if ids
+          next settle_unsaved(key, ids[i]) if held
+          next unless claim_id?(ids[i])
+        else
+          next if held
+          hold_unsaved(key, cb)
+        end
+        row = cb_row(cb)
+        row = row.copy_with(id: ids[i]) if ids
+        show_callback(row)
+        shown << row
+      end
+      return if shown.empty?
+      trim_callbacks
+      announce_window_cap
+      @cb_version += 1
+      reanchor_callback_selection(sel_key) if sel_key
+      announce_callbacks(shown)
+    end
+
+    private def announce_callbacks(shown : Array(CbRow)) : Nil
+      shown.map(&.session_id).uniq!.each do |sid|
+        next unless listener = @listeners.find { |l| l.session.id == sid }
+        @host.jobs.progress(listener.job_id, nil, nil, "#{callbacks_for(sid)} hits")
+      end
+      shown.each do |row|
+        @host.notifications.push(:success, "OAST #{row.protocol.upcase} hit on #{row.provider} (#{row.source || "?"})",
           Jobs::Goto.new(:oast), source: "oast")
       end
+    end
+
+    # The rows `batch` is filed under, or nil when the DB refused it — or refused the last one
+    # moments ago: a locked database is waited on once per SAVE_RETRY, not once per tick.
+    private def save_callbacks(batch : Array(Store::OastCallbackRecord)) : Array(Int64)?
+      return if @save_again_at.try { |at| Time.instant < at }
+      ids = @host.session.store.insert_oast_callbacks(batch)
+      @save_again_at = ids ? nil : Time.instant + SAVE_RETRY
+      ids
+    end
+
+    # Hold a refused callback whole, within the same bound the pane has.
+    private def hold_unsaved(key : {Int64, String}, cb : Store::OastCallbackRecord) : Nil
+      if @unsaved.empty?
+        @host.notifications.push(:warn,
+          "OAST callbacks could not be saved to the project DB (busy or unwritable) — kept in memory and retried",
+          Jobs::Goto.new(:oast), source: "oast")
+      end
+      @unsaved[key] = cb
+      @unsaved.shift if @unsaved.size > CALLBACK_CAP
+    end
+
+    # Try the callbacks the DB still owes a row, DRAIN_BYTES at a time.
+    private def retry_unsaved : Nil
+      return if @unsaved.empty?
+      bytes = 0
+      batch = @unsaved.values.take_while do |cb|
+        fits = bytes < DRAIN_BYTES
+        bytes += cb.raw_request.size + (cb.raw_response.try(&.size) || 0)
+        fits
+      end
+      return unless ids = save_callbacks(batch)
+      batch.each_with_index { |cb, i| settle_unsaved({cb.session_id, cb.provider_uid}, ids[i]) }
+    end
+
+    # A held callback has its row now: `id`. True when the list changed. The pane shows it
+    # already, so nothing is announced; when the row was shown too (a peer process filed the
+    # same interaction), the held copy goes.
+    private def settle_unsaved(key : {Int64, String}, id : Int64) : Bool
+      @unsaved.delete(key)
+      fresh = claim_id?(id)
+      return false unless at = @callbacks.rindex { |r| r.id == 0 && r.key == key }
+      if fresh
+        @callbacks[at] = @callbacks[at].copy_with(id: id)
+      else
+        @callbacks.delete_at(at)
+        @hits[key[0]] = callbacks_for(key[0]) - 1
+      end
+      @cb_version += 1
+      true
     end
 
     # Say it ONCE, the first time a LIVE callback pushes a row off the window. The standing
@@ -1886,9 +2031,9 @@ module Gori::Tui
     end
 
     # The hit count in the job note is the session's TOTAL, so it is counted separately rather
-    # than read off @seen#size: @seen is windowed (it drops the uids of evicted rows), and
-    # a listener whose counter walked BACKWARDS as it kept receiving would be worse than no
-    # counter. One Int32 per session, so it costs nothing the labels don't already cost.
+    # than read off the window: a listener whose counter walked BACKWARDS as it kept receiving
+    # would be worse than no counter. One Int32 per session, so it costs nothing the labels
+    # don't already cost.
     private def callbacks_for(sid : Int64) : Int32
       @hits[sid]? || 0
     end
@@ -1942,8 +2087,12 @@ module Gori::Tui
         io << "destination: " << Markdown.exact(row.destination) << '\n'
         io << "provider:    " << Markdown.exact(row.provider) << '\n'
         io << "received:    " << row.at.to_rfc3339 << '\n'
-        evidence_section(io, "raw request", row.raw_request)
-        row.raw_response.try { |r| evidence_section(io, "raw response", r) }
+        if raw = callback_raw(row)
+          evidence_section(io, "raw request", raw[0])
+          raw[1].try { |r| evidence_section(io, "raw response", r) }
+        else
+          io << "\n(the raw callback could not be read from the project DB)\n"
+        end
       end
     end
 

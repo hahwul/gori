@@ -86,4 +86,54 @@ describe "OAST persistence (V39)" do
       store.oast_callbacks_since(watermark).map(&.provider_uid).should eq(["u3"])
     end
   end
+
+  it "files a batch in one commit and names the row of each, held or new" do
+    with_store do |store|
+      sid = store.insert_oast_session(nil, "custom-http", "https://a/log", "c1", "", nil, nil)
+      cb = ->(uid : String) {
+        Gori::Store::OastCallbackRecord.new(0_i64, sid, 10_i64, uid, "dns", nil, nil, "x", Bytes.empty, nil)
+      }
+      first = store.insert_oast_callbacks([cb.call("u1"), cb.call("u2")]).not_nil!
+      again = store.insert_oast_callbacks([cb.call("u3"), cb.call("u1"), cb.call("u3")]).not_nil!
+      again[1].should eq(first[0])
+      again[0].should eq(again[2])
+      store.oast_callbacks_since(0).map(&.id).should eq([first[0], first[1], again[0]])
+      store.insert_oast_callbacks([] of Gori::Store::OastCallbackRecord).should eq([] of Int64)
+    end
+  end
+
+  it "answers nil, and files nothing, when a batch is refused" do
+    with_store do |store|
+      sid = store.insert_oast_session(nil, "custom-http", "https://a/log", "c1", "", nil, nil)
+      store.@db.exec("CREATE TRIGGER refuse_u2 BEFORE INSERT ON oast_callbacks " \
+                     "WHEN NEW.provider_uid = 'u2' BEGIN SELECT RAISE(ABORT, 'busy'); END")
+      batch = %w[u1 u2].map do |uid|
+        Gori::Store::OastCallbackRecord.new(0_i64, sid, 10_i64, uid, "dns", nil, nil, "x", "r".to_slice, nil)
+      end
+      store.insert_oast_callbacks(batch).should be_nil
+      store.oast_callback_count(sid).should eq(0)
+    end
+  end
+
+  it "reads the newest rows without their raw sides, and each raw pair by id" do
+    with_store do |store|
+      s1 = store.insert_oast_session(nil, "custom-http", "https://a/log", "c1", "", nil, nil)
+      s2 = store.insert_oast_session(nil, "custom-http", "https://b/log", "c2", "", nil, nil)
+      store.insert_oast_callback(s1, "u1", "http", "GET", "10.0.0.1", "a", "req".to_slice, "resp".to_slice, 10_i64)
+      store.insert_oast_callback(s2, "u2", "dns", nil, nil, "b", Bytes.empty, nil, 11_i64)
+      store.insert_oast_callback(s1, "u3", "dns", "A", "10.0.0.3", "c", "c".to_slice, nil, 12_i64)
+
+      rows = store.oast_callback_rows(0_i64, 2)
+      rows.map(&.provider_uid).should eq(["u2", "u3"]) # the newest two, oldest first
+      store.oast_callback_rows(rows.first.id, 2).map(&.provider_uid).should eq(["u3"])
+
+      store.oast_callback_raw(rows.first.id - 1).should eq({"req".to_slice, "resp".to_slice})
+      store.oast_callback_raw(rows.first.id).should eq({Bytes.empty, nil})
+      store.oast_callback_raw(999_i64).should be_nil
+
+      store.oast_callback_counts.should eq({s1 => 2, s2 => 1})
+      store.oast_callback_counts(rows.first.id).should eq({s1 => 1, s2 => 1})
+      store.oast_callbacks_since(0_i64, 1).map(&.provider_uid).should eq(["u1"])
+    end
+  end
 end

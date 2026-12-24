@@ -97,18 +97,26 @@ module Gori
     # most-recently-polled session rather than merely the newest row, which may have been started
     # and then stopped (its correlation id dead, its payloads unable to call home).
     def touch_oast_session(id : Int64) : Nil
+      touch_oast_sessions([id])
+    end
+
+    # The same stamp for every live listener at once: one commit, not one per listener.
+    def touch_oast_sessions(ids : Array(Int64)) : Nil
+      return if ids.empty?
       exec_task ->(c : DB::Connection) {
-        c.exec("UPDATE oast_sessions SET last_poll_at=? WHERE id=?", now_us, id)
+        ts = now_us
+        ids.each { |id| c.exec("UPDATE oast_sessions SET last_poll_at=? WHERE id=?", ts, id) }
         nil
       }
     end
 
-    # Watermark load across ALL sessions: callbacks with id > since_id, oldest first. One
-    # rowid-indexed query the OAST controller uses to fold new callbacks in on a soft-sync
-    # (reconcile) without re-selecting the whole table per session on every data_version bump.
-    def oast_callbacks_since(since_id : Int64) : Array(OastCallbackRecord)
+    # Watermark load across ALL sessions: callbacks with id > since_id, oldest first, at most
+    # `limit` of them. Reads both raw sides, so a caller that may face a whole table pages with
+    # `limit` and the last id it saw.
+    def oast_callbacks_since(since_id : Int64, limit : Int32 = -1) : Array(OastCallbackRecord)
       list = [] of OastCallbackRecord
-      @db.query("SELECT id, session_id, created_at, provider_uid, protocol, method, source_ip, full_id, raw_request, raw_response FROM oast_callbacks WHERE id > ? ORDER BY id", since_id) do |rs|
+      @db.query("SELECT id, session_id, created_at, provider_uid, protocol, method, source_ip, full_id, raw_request, raw_response " \
+                "FROM oast_callbacks WHERE id > ? ORDER BY id LIMIT ?", since_id, limit) do |rs|
         rs.each do
           list << OastCallbackRecord.new(
             rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String), rs.read(String),
@@ -118,11 +126,42 @@ module Gori
       list
     end
 
+    # The NEWEST `limit` callbacks past `since_id`, oldest first, without their raw sides. Those
+    # come after every column read here, so SQLite never walks a large callback's overflow pages:
+    # the cost is the rows shown, not the bytes the far side sent.
+    def oast_callback_rows(since_id : Int64, limit : Int32) : Array(OastCallbackRow)
+      list = [] of OastCallbackRow
+      @db.query("SELECT id, session_id, created_at, provider_uid, protocol, method, source_ip, full_id " \
+                "FROM oast_callbacks WHERE id > ? ORDER BY id DESC LIMIT ?", since_id, limit) do |rs|
+        rs.each do
+          list << OastCallbackRow.new(
+            rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String), rs.read(String),
+            rs.read(String?), rs.read(String?), rs.read(String))
+        end
+      end
+      list.reverse!
+    end
+
+    # One callback's {request, response} as they came off the wire, nil when the row is gone.
+    def oast_callback_raw(id : Int64) : {Bytes, Bytes?}?
+      @db.query_one?("SELECT raw_request, raw_response FROM oast_callbacks WHERE id = ?", id, as: {Bytes, Bytes?})
+    end
+
     # How many callbacks a session has on file. Counted in SQL rather than by loading rows:
-    # the session LIST (three surfaces render one) wants the number beside every session, and
     # `oast_callbacks_since` above reads every raw request/response blob to get it.
     def oast_callback_count(session_id : Int64) : Int32
       @db.query_one("SELECT COUNT(*) FROM oast_callbacks WHERE session_id = ?", session_id, as: Int64).to_i32
+    end
+
+    # The same count for every session that has one, up to row `upto_id`: a session LIST wants
+    # it beside each row. `+id` keeps this on the (session_id, id) index, which holds both
+    # columns; the rowid range would read the table's pages instead.
+    def oast_callback_counts(upto_id : Int64 = Int64::MAX) : Hash(Int64, Int32)
+      counts = {} of Int64 => Int32
+      @db.query("SELECT session_id, COUNT(*) FROM oast_callbacks WHERE +id <= ? GROUP BY session_id", upto_id) do |rs|
+        rs.each { counts[rs.read(Int64)] = rs.read(Int64).to_i32 }
+      end
+      counts
     end
 
     # The provider uids a session already holds — the dedup seed a resumed listener starts
@@ -135,28 +174,46 @@ module Gori
         session_id, limit.to_i64, as: String)
     end
 
-    # INSERT OR IGNORE on the UNIQUE(session_id, provider_uid) dedup key. The DB enforces
-    # dedup; the return (last_insert_rowid) is NOT a reliable new-vs-ignored signal, so the
-    # controller dedups in memory (a seen-uid set) and treats this as a durable backstop.
+    # INSERT OR IGNORE on the UNIQUE(session_id, provider_uid) dedup key. The return
+    # (last_insert_rowid) is NOT a reliable new-vs-ignored signal; `insert_oast_callbacks` is.
     def insert_oast_callback(session_id : Int64, provider_uid : String, protocol : String,
                              method : String?, source_ip : String?, full_id : String,
                              raw_request : Bytes, raw_response : Bytes?, created_at : Int64) : Int64
-      exec_task ->(c : DB::Connection) {
-        # `raw_request` through `Store.blob_slot`. The column is `BLOB NOT NULL`, an empty slice
-        # binds SQL NULL, and `OR IGNORE` swallows the violation — so a callback with no raw
-        # request was DROPPED. That is not a hypothetical shape: `Interaction#raw_request` is a
-        # plain String the providers fill from a `raw-request` field, the interactsh parser
-        # already branches on `unless raw.empty?`, and a DNS/SMTP hit need not carry one. The
-        # operator saw the hit live (a notification plus the in-memory list) and it was gone
-        # after a reload — evidence loss on an out-of-band finding, which is the whole product
-        # of this table. Measured: a DNS-only callback and an HTTP one, only the HTTP one kept.
-        args = [session_id, created_at, provider_uid, protocol, method, source_ip, full_id] of DB::Any
-        slot = Store.blob_slot(args, raw_request)
-        args << raw_response
-        c.exec("INSERT OR IGNORE INTO oast_callbacks (session_id, created_at, provider_uid, protocol, method, source_ip, full_id, raw_request, raw_response) " \
-               "VALUES (?,?,?,?,?,?,?,#{slot},?)", args: args)
+      cb = OastCallbackRecord.new(0_i64, session_id, created_at, provider_uid, protocol, method,
+        source_ip, full_id, raw_request, raw_response)
+      exec_task ->(c : DB::Connection) { insert_oast_callback_in(c, cb); nil }
+    end
+
+    # File a batch (their `id`s are ignored) in ONE commit and answer the row each callback is
+    # filed under: the one just written, or the one that already held its dedup key. nil when the
+    # batch rolled back, which files none of them.
+    def insert_oast_callbacks(batch : Array(OastCallbackRecord)) : Array(Int64)?
+      ids = [] of Int64
+      return ids if batch.empty?
+      ok = exec_task_ok ->(c : DB::Connection) {
+        batch.each { |cb| ids << insert_oast_callback_in(c, cb) }
         nil
       }
+      ok ? ids : nil
+    end
+
+    private def insert_oast_callback_in(c : DB::Connection, cb : OastCallbackRecord) : Int64
+      # `raw_request` through `Store.blob_slot`. The column is `BLOB NOT NULL`, an empty slice
+      # binds SQL NULL, and `OR IGNORE` swallows the violation — so a callback with no raw
+      # request was DROPPED. That is not a hypothetical shape: `Interaction#raw_request` is a
+      # plain String the providers fill from a `raw-request` field, the interactsh parser
+      # already branches on `unless raw.empty?`, and a DNS/SMTP hit need not carry one. The
+      # operator saw the hit live (a notification plus the in-memory list) and it was gone
+      # after a reload — evidence loss on an out-of-band finding, which is the whole product
+      # of this table. Measured: a DNS-only callback and an HTTP one, only the HTTP one kept.
+      args = [cb.session_id, cb.created_at, cb.provider_uid, cb.protocol, cb.method, cb.source_ip, cb.full_id] of DB::Any
+      slot = Store.blob_slot(args, cb.raw_request)
+      args << cb.raw_response
+      res = c.exec("INSERT OR IGNORE INTO oast_callbacks (session_id, created_at, provider_uid, protocol, method, source_ip, full_id, raw_request, raw_response) " \
+                   "VALUES (?,?,?,?,?,?,?,#{slot},?)", args: args)
+      return res.last_insert_id if res.rows_affected > 0
+      c.query_one("SELECT id FROM oast_callbacks WHERE session_id = ? AND provider_uid = ?",
+        cb.session_id, cb.provider_uid, as: Int64)
     end
 
     private def read_oast_session(rs : DB::ResultSet) : OastSessionRecord
