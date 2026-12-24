@@ -25,6 +25,7 @@
 - The Repeater keeps its place in the response when you send again, and `Ctrl-F` opens with your last search (#2327).
 - The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).
 - Finding a JWT or cookie signing secret is two to five times faster in the tabs, `gori run` and MCP. The JWT and Cookie tabs redraw large tokens and many sub-tabs faster, and a cookie crack stops when you change its input or close its sub-tab (#2357).
+- The Cookie tab finds a signing secret the way the JWT tab does. `Enter` in SECRET picks a wordlist, the card counts the candidates tried, and `Esc` stops the search. A `~/` path or a saved list's name typed there is now read as that list, where it used to be tried as the secret itself (#2367).
 - A query takes `request.` and `response.` prefixes, so `response.status:404` works, and `status_code:200` points to `status:`. Both used to find nothing without a word (#2327).
 - `gori run` says when the path in `--target` is not used, and when it is waiting for a request on stdin (#2327).
 - On an 80-column screen the Intercept queue shows each request's path instead of the same host on every row, and the forward and drop keys come back as soon as something is held (#2330).

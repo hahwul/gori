@@ -22,7 +22,7 @@ module Gori::Tui
 
     # A path, or the name of a saved list; not stripped, as a file name may end in a space.
     def path : String
-      @field.value
+      WordlistCatalog.expand_home(@field.value)
     end
 
     # --- Overlay contract (see overlay.cr) -----------------------------------
@@ -48,11 +48,11 @@ module Gori::Tui
       when key.up?, key.back_tab? then move(-1)
       when key.down?              then move(1)
       else
-        before = path
+        before = @field.value
         @field.handle_edit_key(ev)
-        if path != before
+        if @field.value != before
           @error = nil
-          @complete.refresh(path)
+          @complete.refresh(@field.value)
         end
       end
       :stay

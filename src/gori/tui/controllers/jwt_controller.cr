@@ -39,7 +39,7 @@ module Gori::Tui
     # The KEY that `carry_key` last put into SECRET, so a SECRET the operator then emptied (to
     # sign with an empty key) stays empty.
     property carried_key : String? = nil
-    property key_state : JwtKeyState = JwtKeyState::None
+    property key_state : KeyState = KeyState::None
     property key_note : String? = nil
     property key_hint : String = ""
     property? key_hmac : Bool = false # INPUT is an HMAC token, so a wordlist can find its key
@@ -183,7 +183,7 @@ module Gori::Tui
         s.view.render_decode(screen, body,
           input: s.input, input_mode: s.input_mode, input_read: s.input_read,
           decoded: shown_decoded(s), attacks: s.attacks, input_jwe: s.input_jwe?,
-          key: key_card(s), pane: s.pane, focused: focused)
+          key: key_card(s, focused && s.pane == :key), pane: s.pane, focused: focused)
         # The window shrank under a focused KEY: no typing into a card that is not there.
         enter_pane(s, :attacks) if s.pane == :key && !s.view.key_shown?
       else
@@ -194,10 +194,10 @@ module Gori::Tui
       end
     end
 
-    private def key_card(s : JwtSession) : JwtKeyCard
+    private def key_card(s : JwtSession, active : Bool) : KeyCard
       search = searching(s)
-      JwtKeyCard.new(s.key_text, s.key_cx, s.key_pre, search ? JwtKeyState::Searching : s.key_state,
-        s.key_note, s.key_hint, search.try(&.tried) || 0_i64)
+      KeyCard.new(s.key_text, s.key_cx, s.key_pre, search ? KeyState::Searching : s.key_state,
+        s.key_note, s.key_hint, search.try(&.tried) || 0_i64, stop: active ? "Esc stops" : nil)
     end
 
     # --- key handling ---
@@ -306,6 +306,7 @@ module Gori::Tui
 
     private def search(s : JwtSession, token : String, list : String) : Nil
       stop_search
+      recompute_key(s) # an earlier list's miss says nothing about this one
       run = Search.new(s)
       candidates = SecretCrack::Candidates.new([] of String, list)
       spawn(name: "gori-jwt-secret") do
@@ -351,7 +352,7 @@ module Gori::Tui
         recompute_key(s)
         return @host.status("secret found: it is in KEY")
       end
-      state, note = answer.is_a?(String) ? {JwtKeyState::Unusable, answer} : {JwtKeyState::NoMatch, "none of #{Gori.plural(answer.tried, "candidate")} signed it"}
+      state, note = answer.is_a?(String) ? {KeyState::Unusable, answer} : {KeyState::NoMatch, "none of #{Gori.plural(answer.tried, "candidate")} signed it"}
       # A list that lacks the key says nothing against the right one already in KEY.
       s.key_state, s.key_note = state, note unless s.key_state.verified?
       @host.status(answer.is_a?(String) ? answer : "secret not found")
@@ -794,17 +795,17 @@ module Gori::Tui
       s.key_about = ex.message
     end
 
-    private def judge_key(s : JwtSession, token : String, asym : Bool) : {JwtKeyState, String?}
-      return {JwtKeyState::None, nil} if token.empty? || (s.key_text.empty? && !s.key_empty_secret?)
+    private def judge_key(s : JwtSession, token : String, asym : Bool) : {KeyState, String?}
+      return {KeyState::None, nil} if token.empty? || (s.key_text.empty? && !s.key_empty_secret?)
       key = asym ? s.key_pem : s.key_text
-      return {JwtKeyState::Unusable, s.key_about} unless key
+      return {KeyState::Unusable, s.key_about} unless key
       v = Jwt.verify(token, key)
       if v.verified
-        {JwtKeyState::Verified, v.reason || (asym ? s.key_about : (key.empty? ? "the secret is empty" : nil))}
+        {KeyState::Verified, v.reason || (asym ? s.key_about : (key.empty? ? "the secret is empty" : nil))}
       elsif v.code.try(&.signature_mismatch?)
-        {JwtKeyState::NoMatch, "a different key signed it, or the token was altered"}
+        {KeyState::NoMatch, "a different key signed it, or the token was altered"}
       else
-        {JwtKeyState::Unusable, v.reason}
+        {KeyState::Unusable, v.reason}
       end
     end
 

@@ -15,12 +15,12 @@ Select a cookie anywhere (a **History** detail pane, **Notes**, …) and `Space`
 
 A session has two views, toggled with `Ctrl-T`. The top card of each lens carries the switch on its border (` →FORGE ` on INPUT, ` →DECODE ` on PAYLOAD), and clicking it also toggles:
 
-- **Decode**: paste a cookie into INPUT and its parts decode live in DECODED. **OPTIONS** pins how it is read: the format (`Ctrl-A` cycles `auto` / `flask` / `rack` / `django`; `auto` detects it from the punctuation), the Django HMAC algorithm, and a signing salt. **SECRET** holds a candidate key, and its verify verdict (`✓ verified` / `✗ bad key`) is live as you type. To crack it, press `c` from a read pane (INPUT in READ mode, or DECODED). In SECRET and the other editable panes `c` types the letter (see below).
+- **Decode**: paste a cookie into INPUT and its parts decode live in DECODED. **OPTIONS** pins how it is read: the format (`Ctrl-A` cycles `auto` / `flask` / `rack` / `django`; `auto` detects it from the punctuation), the Django HMAC algorithm, and a signing salt. **SECRET** holds a candidate key, and its verdict (`VERIFIED` / `NO MATCH`) is live as you type. If you do not know the key, press `Enter` there to try a wordlist (see below).
 - **Forge**: edit the session in PAYLOAD (a JSON object for Flask/Django, the opaque base64 value for Rack), set a SECRET, and the re-signed cookie appears live in OUTPUT.
 
 `Space` → **Load decoded payload** loads the payload currently decoded on the Decode side into the Forge editor, ready to edit a value and re-sign. Copy any result with `y` from a read pane, or `Ctrl-Y` while editing (the forged cookie with `Space` → **Copy forged cookie**).
 
-> The [JWT](/guide/jwt/) tab decodes without verifying. The Cookie tab verifies. A `✓` in SECRET means the key you typed signs this cookie. Forge re-signs with the secret, salt, and algorithm you give it.
+> `VERIFIED` in SECRET means that this key signs this cookie. Forge re-signs with the secret, salt, and algorithm you give it.
 
 ## The Three Formats
 
@@ -32,13 +32,14 @@ A session has two views, toggled with `Ctrl-T`. The top card of each lens carrie
 
 ## Cracking the Secret
 
-The **SECRET** field doubles as the source for `c` (crack), so there is no separate prompt:
+Press `Enter` in **SECRET**, or `c` from a read pane (INPUT in READ mode, or DECODED), and pick a wordlist: a file, or a saved list by name. gori tries every line on your machine and sends nothing. The card counts the candidates tried, and `Esc` in SECRET, or `c` again, stops the search.
 
-- a **path to a file** is read as a wordlist, one candidate per line;
-- a **comma-separated list** (`admin,secret,changeme`) is tried inline;
-- a **lone secret** is a one-element list, so the crack runs the same check as the live verify.
+You can also type what to try into SECRET first. Then the search starts without asking:
 
-On a hit the field is replaced with the winning secret and the verdict flips to `✓`, ready for the Forge lens.
+- a **path to a file** (`~/` works) or the **name of a saved list** is read as a wordlist, one candidate per line;
+- a **comma-separated list** (`admin,secret,changeme`) is tried inline.
+
+The secret it finds is put into SECRET, ready for the Forge lens. A miss says how many candidates were tried. For Flask and Django it adds *under this salt*, because the right key does not verify under the wrong salt either.
 
 > A Django **session** cookie (`django.contrib.sessions`) is signed under a non-default salt, so cracking it with the default salt fails. When the format resolves to Django, **OPTIONS** shows a ` salt:signing ` badge. Click it (or `Space` → **Toggle Django salt**) to flip the salt field to `django.contrib.sessions.backends.signed_cookies`. Verify, crack, and forge then all sign under it. You can also type any salt by hand. The same applies to `--salt` on the CLI, where a Django `--verify` or `--crack` that fails under the default salt prints a hint naming the session salt.
 

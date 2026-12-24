@@ -279,7 +279,8 @@ module Gori::Tui
         Item.new("{space:cookie.cycle-algorithm}", "cycle the Django HMAC algorithm (sha256 / sha1) · or click the algo badge"),
         Item.new("^L", "clear the session", "cookie.clear"),
         Item.new("↹", "cycle INPUT → DECODED → OPTIONS → SECRET (decode) / PAYLOAD → OPTIONS → SECRET → OUTPUT (forge)"),
-        Item.new("c", "crack the secret over the SECRET field (a wordlist path or comma list)", "cookie.crack"),
+        Item.new("↵", "SECRET: find the secret with a wordlist · esc stops it"),
+        Item.new("c", "the same from INPUT or DECODED, or stop it", "cookie.crack"),
         Item.new("{space:cookie.load-decoded}", "seed the FORGE payload from the decoded cookie", "cookie.load-decoded"),
         # Same shape as the JWT row above: the letter follows a rebind, the `^Y` pin does not.
         Item.new("y", "while typing in an editable pane", read_copy: "cookie.copy"),

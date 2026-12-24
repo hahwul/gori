@@ -408,8 +408,11 @@ describe "JWT tab: finding the secret" do
       press(ctl, Key::Enter)
       finish_search(ctl)
       s.key_note.should eq("none of 2 candidates signed it")
+      press(ctl, Key::Enter)
+      press(ctl, Key::Escape)
+      s.key_note.should be_nil # stopped: the earlier list's miss does not come back
       host.wordlist = File.join(root, "absent.txt")
-      s.key_state = JwtKeyState::None
+      s.key_state = KeyState::None
       press(ctl, Key::Enter)
       finish_search(ctl)
       s.key_state.unusable?.should be_true
@@ -503,6 +506,24 @@ describe WordlistOverlay do
       ov.path.should eq(path)
     ensure
       File.delete(path)
+    end
+  end
+
+  # The list completes `~/`, and what it completed to was then "no such wordlist".
+  it "reads ~/ as the home folder" do
+    home = ENV["HOME"]?
+    dir = File.tempname("gori-wl-home")
+    Dir.mkdir_p(dir)
+    File.write(File.join(dir, "keys.txt"), "a\n")
+    begin
+      ENV["HOME"] = dir
+      ov = WordlistOverlay.new("FIND THE SECRET", "blurb")
+      "~/ke".each_char { |c| ov.handle_key(Termisu::Event::Key.new(Key.from_char(c), char: c)) }
+      ov.handle_key(Termisu::Event::Key.new(Key::Enter)).should eq(:commit)
+      ov.path.should eq(File.join(dir, "keys.txt"))
+    ensure
+      home ? (ENV["HOME"] = home) : ENV.delete("HOME")
+      FileUtils.rm_rf(dir)
     end
   end
 end

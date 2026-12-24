@@ -46,7 +46,7 @@ module Gori
       # the space menu + palette for the panes that capture it.
       in_cookie_read = ->(ctx : Verb::ExecContext) { ctx.current_tab == :cookie && ctx.cookie_read_mode? }
       r.register Verb::Definition.new(
-        "cookie.crack", "Crack secret", "Brute-force the signing secret over the SECRET field (a wordlist path or comma list)",
+        "cookie.crack", "Crack secret", "Find the signing secret with a wordlist, or with the path or comma list in SECRET (again to stop)",
         Verb::Scope::Cookie, [Verb::Chord.new("c")],
         available: in_cookie_read, mnemonic: 'c') { |ctx| ctx.cookie_crack; nil }
 
