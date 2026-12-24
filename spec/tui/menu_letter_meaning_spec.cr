@@ -105,11 +105,11 @@ module MenuLetterMeaning
 
   # The editor's READ-mode edits (`Tui::ReadEdit`, verbs/editor.cr), exempt where they meet a
   # menu letter in an editor pane, under either keyset. Inside a text editor `d` / `y` / `p`
-  # are the editor's letters (gori's `x`→`d`, vim's `dd` / `yy`, and paste), which is what a
+  # are the editor's letters (gori's `x`→`d`, vim's `dd` / `yy`, paste, and `⇧U` redo), which is what a
   # hand typing in that pane means by them, and a dropped `space` there costs at most one
   # buffer edit: the pane's own text and nothing else, undoable, with a toast that names it. Never a send, a triage, a wipe or anything outside the pane — the example below holds
   # each member to that, and the set names verbs, never letters.
-  EDITOR_EDITS = Set{"editor.delete", "editor.paste", "editor.delete-line", "editor.yank-line"}
+  EDITOR_EDITS = Set{"editor.delete", "editor.paste", "editor.delete-line", "editor.yank-line", "editor.redo"}
 
   # One level-1 row: a verb on its `menu_key`, or a family on its key. `sections` is where it
   # is drawn — nil for every view of the scope (a COMMON row, a pinned SUB-TABS row, or a

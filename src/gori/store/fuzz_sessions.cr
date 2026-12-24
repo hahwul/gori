@@ -85,6 +85,11 @@ module Gori
       }
     end
 
+    # `set_repeater_positions` for the Fuzzer's strip.
+    def set_fuzz_session_positions(ids : Array(Int64)) : Bool
+      set_session_positions("fuzz_sessions", ids)
+    end
+
     # Cascades `entity_links`, for `delete_repeater`'s reason (repeater_sessions.cr states it
     # in full): `fuzz_sessions.id` is `INTEGER PRIMARY KEY` WITHOUT AUTOINCREMENT, and closing
     # a sub-tab (^W) deletes at the TOP of the id space, so the very next ^N is handed the id

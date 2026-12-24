@@ -1,5 +1,6 @@
 require "../filter_ast"
 require "./screen"
+require "./line_undo"
 
 module Gori::Tui
   # The caret edits a one-line bar takes beyond a character at a time — word motion, the
@@ -23,6 +24,9 @@ module Gori::Tui
       if shell = shell_action(ev)
         return shell
       end
+      if step = history_action(ev)
+        return step
+      end
       key = ev.key
       mod = ev.ctrl? || ev.alt? # ⌥ is the macOS spelling of the word modifier, ⌃ everywhere else
       case
@@ -33,6 +37,12 @@ module Gori::Tui
       when key.end?             then :end
       when key.delete?          then :delete
       end
+    end
+
+    # ^Z undo, ^⇧Z redo. A terminal that cannot tell the two apart sends ^Z for both.
+    def self.history_action(ev : Termisu::Event::Key) : Symbol?
+      return nil unless ev.ctrl? && !ev.alt? && (ev.key.lower_z? || ev.key.upper_z?)
+      ev.shift? || ev.key.upper_z? ? :redo : :undo
     end
 
     # ^A line start, ^E line end, ^U delete to line start, ^W delete the word before the caret.
@@ -62,7 +72,7 @@ module Gori::Tui
     end
 
     def self.mutating?(action : Symbol) : Bool
-      action.in?(:delete, :backspace, :delete_word, :delete_to_start)
+      action.in?(:delete, :backspace, :delete_word, :delete_to_start, :undo, :redo)
     end
 
     # Keep character indices for slicing. A keystroke crosses an entire displayed glyph.
@@ -86,6 +96,27 @@ module Gori::Tui
       return {text, from} if from == to
       edited = cut(text, from, to)
       {edited, Screen.cluster_end(edited, from)}
+    end
+
+    # `action` on an input that keeps its history: a deletion becomes a step, and `:undo` and
+    # `:redo` walk the steps.
+    def self.apply(action : Symbol, text : String, caret : Int32, history : LineUndo) : {String, Int32}
+      case action
+      when :undo then history.undo(text, caret) || {text, caret}
+      when :redo then history.redo(text, caret) || {text, caret}
+      else
+        now, now_caret = apply(action, text, caret)
+        history.note(text, caret, now, now_caret)
+        {now, now_caret}
+      end
+    end
+
+    # `ch` typed at the caret.
+    def self.insert(ch : Char, text : String, caret : Int32, history : LineUndo) : {String, Int32}
+      caret = caret.clamp(0, text.size)
+      now = text.insert(caret, ch)
+      history.note(text, caret, now, caret + 1, typed: ch)
+      {now, caret + 1}
     end
 
     def self.apply(action : Symbol, text : String, caret : Int32) : {String, Int32}
@@ -259,10 +290,13 @@ module Gori::Tui
     # and typing it again was the only way back.
     @last_query : String = ""
 
+    @query_undo = LineUndo.new
+
     def start_query : Nil
       keep_last_query
       @querying = true
       @qcx = @query.size
+      @query_undo.clear
     end
 
     # Whether `↑` has a filter to bring back.
@@ -272,10 +306,15 @@ module Gori::Tui
 
     def recall_query : Bool
       return false unless recall_query?
-      @query = @last_query
-      @qcx = @query.size
+      put_query(@last_query, @last_query.size)
       query_edited
       true
+    end
+
+    # A whole new text for the bar, as one undo step.
+    private def put_query(text : String, caret : Int32) : Nil
+      @query_undo.note(@query, @qcx, text, caret)
+      @query, @qcx = text, caret
     end
 
     private def keep_last_query : Nil
@@ -300,14 +339,13 @@ module Gori::Tui
     end
 
     def query_insert(ch : Char) : Nil
-      @query = @query.insert(@qcx, ch)
-      @qcx += 1
+      @query, @qcx = LineEdit.insert(ch, @query, @qcx, @query_undo)
       query_edited
     end
 
     def query_backspace : Nil
       return if @qcx == 0
-      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx, @query_undo)
       query_edited
     end
 
@@ -317,7 +355,7 @@ module Gori::Tui
     end
 
     def query_edit(action : Symbol) : Nil
-      @query, @qcx = LineEdit.apply(action, @query, @qcx)
+      @query, @qcx = LineEdit.apply(action, @query, @qcx, @query_undo)
       query_line_edited(action)
     end
 
@@ -335,8 +373,7 @@ module Gori::Tui
       pick = @popup.choice(query_suggestions)
       return false unless pick
       s, e = query_token_span
-      @query = @query.sub(s...e, pick)
-      @qcx = s + pick.size
+      put_query(@query.sub(s...e, pick), s + pick.size)
       popup_close if close
       query_edited
       true

@@ -172,6 +172,12 @@ describe "a command a captured request brings into a template" do
       view.edit_undo
       view.markers_active?.should be_false
       view.request_bytes.should eq(sent)
+      # A redo places the operator's markers again, so they are markers again.
+      view.edit_undo(redo: true)
+      view.markers_active?.should be_true
+      view.edit_undo
+      view.markers_active?.should be_false
+      view.request_bytes.should eq(sent)
     end
   end
 end

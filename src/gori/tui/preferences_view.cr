@@ -211,10 +211,8 @@ module Gori::Tui
         focused_form.try(&.toggle_or_move(1)) # bool flip / choice cycle / caret →
       when key.enter?
         return activate_focus
-      when key.backspace?
-        focused_form.try(&.backspace)
-      when key.delete?
-        focused_form.try(&.delete)
+      when act = SettingsView.edit_action(ev)
+        focused_form.try(&.edit(act))
       when ev.ctrl? && key.lower_r?
         return reset_focused
       when c && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'

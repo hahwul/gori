@@ -16,7 +16,7 @@ describe "Gori::Verbs.register_editor" do
   r = Gori::Verbs.registry
 
   ids = %w[editor.insert editor.insert-enter editor.append editor.exit-insert
-    editor.undo editor.top editor.bottom editor.goto-line editor.find
+    editor.undo editor.redo editor.redo-ctrl editor.top editor.bottom editor.goto-line editor.find
     editor.delete editor.paste editor.delete-line editor.yank-line
     editor.word-next editor.word-prev editor.append-line-end editor.insert-line-start]
 
@@ -31,6 +31,8 @@ describe "Gori::Verbs.register_editor" do
     r["editor.insert-enter"].chords.should eq([Gori::Verb::Chord.new("enter")])
     r["editor.exit-insert"].chords.should eq([Gori::Verb::Chord.new("escape")])
     r["editor.undo"].chords.should eq([Gori::Verb::Chord.new("z", ctrl: true)])
+    r["editor.redo"].chords.should eq([Gori::Verb::Chord.new("u", shift: true)])
+    r["editor.redo-ctrl"].chords.should eq([Gori::Verb::Chord.new("z", ctrl: true, shift: true)])
     r["editor.find"].chords.should eq([Gori::Verb::Chord.new("f", ctrl: true)])
     r["editor.goto-line"].chords.should eq([Gori::Verb::Chord.new("g", ctrl: true)])
     # gori's select-then-act edits: `x` then `d` deletes, `p` pastes.
@@ -46,7 +48,7 @@ describe "Gori::Verbs.register_editor" do
 
   it "gates the bare-key verbs on READ mode, not merely on the pane" do
     ctx = FakeExecContext.new
-    bare = %w[editor.insert editor.insert-enter editor.append editor.undo editor.top editor.bottom
+    bare = %w[editor.insert editor.insert-enter editor.append editor.undo editor.redo editor.top editor.bottom
       editor.delete editor.paste editor.delete-line editor.yank-line
       editor.word-next editor.word-prev editor.append-line-end editor.insert-line-start]
     bare.each { |id| r[id].available?(ctx).should be_false } # no editor pane at all
@@ -70,6 +72,7 @@ describe "Gori::Verbs.register_editor" do
       ctx.editor_read_mode = read
       r["editor.goto-line"].available?(ctx).should be_true
       r["editor.find"].available?(ctx).should be_true
+      r["editor.redo-ctrl"].available?(ctx).should be_true
     end
     ctx.editor_pane = false
     r["editor.find"].available?(ctx).should be_false
@@ -84,6 +87,8 @@ describe "Gori::Verbs.register_editor" do
       "editor.insert-enter" => :editor_enter_insert,
       "editor.append"       => :editor_append_insert,
       "editor.undo"         => :editor_undo,
+      "editor.redo"         => :editor_redo,
+      "editor.redo-ctrl"    => :editor_redo,
       "editor.top"          => :editor_to_top,
       "editor.bottom"       => :editor_to_bottom,
       "editor.goto-line"    => :editor_goto_line,

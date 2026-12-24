@@ -317,17 +317,18 @@ module Gori::Tui
       @visible = (0...@rows.size).to_a
     end
 
+    @search_undo = LineUndo.new
+
     private def search_insert(ch : Char) : Nil
       @search_preedit = ""
-      @search_query = @search_query[0, @search_qcx] + ch + @search_query[@search_qcx..]
-      @search_qcx += 1
+      @search_query, @search_qcx = LineEdit.insert(ch, @search_query, @search_qcx, @search_undo)
       refilter
     end
 
     private def search_backspace : Nil
       return if @search_qcx == 0
       @search_preedit = ""
-      @search_query, @search_qcx = LineEdit.apply(:backspace, @search_query, @search_qcx)
+      @search_query, @search_qcx = LineEdit.apply(:backspace, @search_query, @search_qcx, @search_undo)
       refilter
     end
 
@@ -337,7 +338,7 @@ module Gori::Tui
     private def search_edit(ev : Termisu::Event::Key) : Bool
       key = ev.key
       if act = LineEdit.action(ev)
-        @search_query, @search_qcx = LineEdit.apply(act, @search_query, @search_qcx)
+        @search_query, @search_qcx = LineEdit.apply(act, @search_query, @search_qcx, @search_undo)
         @search_preedit = ""
         refilter if LineEdit.mutating?(act)
       elsif key.left?

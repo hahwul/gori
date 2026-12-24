@@ -529,11 +529,9 @@ module Gori::Tui
       key = ev.key
       c = ev.char || key.to_char
       case
-      when key.enter?     then commit_tag
-      when key.escape?    then @sitemap.cancel_tag
-      when key.left?      then @sitemap.tag_move(-1)
-      when key.right?     then @sitemap.tag_move(1)
-      when key.backspace? then @sitemap.tag_backspace
+      when key.enter?                      then commit_tag
+      when key.escape?                     then @sitemap.cancel_tag
+      when act = LineEdit.field_action(ev) then @sitemap.tag_edit(act)
       else
         if c && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
           @sitemap.tag_insert(c)

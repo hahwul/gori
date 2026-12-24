@@ -259,10 +259,15 @@ module Gori
     # Returns whether the write committed (false = store busy/locked/closing), like the two
     # label writes above.
     def set_repeater_positions(ids : Array(Int64)) : Bool
+      set_session_positions("repeaters", ids)
+    end
+
+    # The same whole-strip renumbering for each table that holds a tool tab's sessions.
+    private def set_session_positions(table : String, ids : Array(Int64)) : Bool
       exec_task_ok ->(c : DB::Connection) {
         ts = now_us
         ids.each_with_index do |id, i|
-          c.exec("UPDATE repeaters SET position = ?, updated_at = ? WHERE id = ?", i, ts, id)
+          c.exec("UPDATE #{table} SET position = ?, updated_at = ? WHERE id = ?", i, ts, id)
         end
         nil
       }

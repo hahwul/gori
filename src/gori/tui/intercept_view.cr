@@ -778,11 +778,13 @@ module Gori::Tui
     # @editor_dirty: once dirty, pending_edit recomputes Content-Length and normalizes
     # line endings, so a held message the user only *looked* at would forward as
     # different bytes — breaking the byte-exact hold contract (P7). Gate on a real edit.
-    def edit_undo : Nil
-      return unless text_editing?
-      before = @editor.edits
-      @editor.undo
-      mark_editor_edit if @editor.edits != before
+    #
+    # `redo` puts back what the last undo took. False when there was nothing to step to.
+    def edit_undo(redo : Bool = false) : Bool
+      return false unless text_editing?
+      return false unless redo ? @editor.redo : @editor.undo
+      mark_editor_edit
+      true
     end
 
     def edit_insert(ch : Char) : Nil

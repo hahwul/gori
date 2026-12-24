@@ -160,6 +160,7 @@ module Gori::Tui
       {"REPEATER", [
         Item.new("^R", "send the request · with 2+ marked sub-tabs, pick how: separately, one connection, race, A/B timing", "repeater.send"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "request, name, tags and response, in this window", "repeater.reopen"),
         Item.new("e", "rename the sub-tab (on the strip)"),
         Item.new("/", "filter sub-tabs (tag: name: host: method:)", "repeater.filter-subtabs"),
         Item.new("↹", "complete filter field/value while filtering"),
@@ -204,6 +205,7 @@ module Gori::Tui
       {"FUZZER", [
         Item.new("⇧I", "send a flow/repeater here (History/Repeater)"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "template and config, in this window", "fuzz.reopen"),
         Item.new("{editor.insert} / {editor.insert-enter}", "enter INS (edit) on target/template · esc back to READ"),
         Item.new("space", "command menu (READ mode on target/template/results/detail)"),
         # NOT `y · O`. The `*.copy-all` verbs are gone — `Runner#read_copy` folds it into one
@@ -252,6 +254,7 @@ module Gori::Tui
         Item.new("↑/↓ · ↵", "findings: select · open detail"),
         Item.new("{space:mine.repeater}", "send the selected finding to Repeater (param injected)", "mine.repeater"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "request and config, in this window", "mine.reopen"),
       ]},
       {"JWT", [
         Item.new("^T", "switch decode ⟷ encode", "jwt.toggle-mode"),
@@ -323,6 +326,7 @@ module Gori::Tui
         Item.new("↑/↓ · ↵", "samples: select · open detail"),
         Item.new("⇧E", "export report", "sequence.export"),
         Item.new("^W · e", "close · rename the sub-tab (on the strip)"),
+        Item.new("^P →", "request and config, in this window", "sequence.reopen"),
       ]},
       {"COMPARER", [
         Item.new("{comparer.pick-a} · {comparer.pick-b}", "pick flow A · flow B"),
@@ -341,6 +345,7 @@ module Gori::Tui
         Item.new("Ctrl+← / Ctrl+→", "move by word · Alt/Option also works", aliases: %w[^left ^right ⌥← ⌥→]),
         Item.new("Ctrl+Backspace", "delete word to left in INS · Alt/Option too", aliases: %w[⌥⌫]),
         Item.new("^Z", "undo in READ and INS", "editor.undo"),
+        Item.new("{editor.redo} · ^⇧Z", "redo in READ · in READ and INS, where the terminal tells ^⇧Z from ^Z", "editor.redo"),
         Item.new("", "READ: top of pane", "editor.top"),
         Item.new("", "READ: bottom of pane", "editor.bottom"),
         Item.new("", "READ: next word", "editor.word-next"),
@@ -425,7 +430,7 @@ module Gori::Tui
       {"NOTES", [
         Item.new("{editor.insert} / {editor.insert-enter}", "edit note"),
         Item.new("^N / ^W", "new / close a note sub-tab"),
-        Item.new("^P →", "Reopen closed note — text only, in this window", "notes.reopen"),
+        Item.new("^P →", "text only, in this window", "notes.reopen"),
         Item.new("{notes.select-line} · ⇧arrows", "select line · extend selection"),
         Item.new("{notes.copy}", "copy selection or whole note"),
         Item.new("Space", "more actions in READ mode"),
@@ -927,6 +932,7 @@ module Gori::Tui
       @search_page = page
       @search_origin_scroll = page == :query ? @query_scroll : @scroll
       @search_query = ""
+      @search_undo.clear
       @search_preedit = ""
       true
     end
@@ -939,20 +945,24 @@ module Gori::Tui
       when key.down?      then search_move(page, 1)
       when key.home?      then search_home(page)
       when key.end?       then search_move(page, 10_000)
-      when key.backspace? then search_backspace(page)
+      when key.backspace? then search_edit(page, :backspace)
       when key.enter?, key.left?, key.right? # inert while the search field owns the pane
       else
-        return insert_search_key(ev, page)
+        step = LineEdit.history_action(ev)
+        return insert_search_key(ev, page) unless step
+        search_edit(page, step)
       end
       true
     end
+
+    @search_undo = LineUndo.new
 
     private def insert_search_key(ev : Termisu::Event::Key, page : Symbol) : Bool
       char = ev.char || ev.key.to_char
       return false unless char && !ev.ctrl? && !ev.alt?
       return true if char.control?
       @search_preedit = ""
-      @search_query += char
+      @search_query, _ = LineEdit.insert(char, @search_query, @search_query.size, @search_undo)
       search_home(page)
       true
     end
@@ -963,10 +973,12 @@ module Gori::Tui
       true
     end
 
-    private def search_backspace(page : Symbol) : Nil
-      return if @search_query.empty?
+    # ⌫, ^Z and ^⇧Z. The caret is always at the end here.
+    private def search_edit(page : Symbol, action : Symbol) : Nil
+      query, _ = LineEdit.apply(action, @search_query, @search_query.size, @search_undo)
+      return if query == @search_query
       @search_preedit = ""
-      @search_query = @search_query[0, Screen.cluster_start(@search_query, @search_query.size - 1)]
+      @search_query = query
       @search_query.empty? ? restore_search_scroll(page) : search_home(page)
     end
 

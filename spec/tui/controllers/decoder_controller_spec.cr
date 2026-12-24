@@ -163,7 +163,7 @@ describe "DecoderController non-editing keys" do
       s = ctl.@sessions[ctl.@idx]
       ctl.commit.should be_true
       s.view.goto_output_line(2, s.result)
-      ctl.editor_undo.should be_true
+      ctl.editor_undo.should be_false
       ctl.editor_enter_insert
       ctl.paste_text("").should be_true
       ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace))

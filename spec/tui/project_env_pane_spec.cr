@@ -583,11 +583,11 @@ describe "Project editor save outcomes" do
   it "keeps both settings halves dirty after a failed save and a tab reload, then retries" do
     with_env_controller do |c, host, session|
       c.view.select_setting(Gori::Tui::ProjectView::SETTINGS_FIELD_BASE)
-      while c.view.set_backspace
+      while c.view.set_edit(:backspace)
       end
       "127.0.0.2".each_char { |ch| c.view.set_input(ch) }
       c.view.select_setting(Gori::Tui::ProjectView::SETTINGS_FIELD_BASE + Gori::Tui::ProjectView::SETTINGS_PROTOS_FIELD)
-      while c.view.set_backspace
+      while c.view.set_edit(:backspace)
       end
       "/tmp/exit-retry.desc".each_char { |ch| c.view.set_input(ch) }
       host.persisted = false

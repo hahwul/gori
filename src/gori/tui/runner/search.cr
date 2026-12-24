@@ -22,14 +22,20 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # ⌥⌫); ←/→ and ⌫ are the bare forms, and a printable lands AT the caret. The ^F, rename
   # and tag prompts all typed append-only before this — strictly less than the bars beside
   # them, on the most-typed prompt in the app.
-  private def prompt_edit(ev : Termisu::Event::Key, text : String, cx : Int32) : {String, Int32}?
+  private def prompt_edit(ev : Termisu::Event::Key, text : String, cx : Int32, history : LineUndo) : {String, Int32}?
     cx = cx.clamp(0, text.size)
     if act = LineEdit.field_action(ev)
-      LineEdit.apply(act, text, cx)
+      LineEdit.apply(act, text, cx, history)
     elsif c = LineEdit.typed_char(ev)
-      {text[0, cx] + c + text[cx..], cx + 1}
+      LineEdit.insert(c, text, cx, history)
     end
   end
+
+  # ^Z in the prompts: the rename and tag prompts share one (only one is ever open), and the
+  # find and replace rows keep their own.
+  @prompt_undo = LineUndo.new
+  @search_undo = LineUndo.new
+  @search_replace_undo = LineUndo.new
 
   # The ^G "go to line" prompt: digits only; Enter jumps the captured target, Esc
   # cancels. A modal mini-input (mirrors handle_palette_key) drawn over the status.
@@ -137,7 +143,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   private def handle_search_edit(ev : Termisu::Event::Key) : Nil
     if @search_replace
-      if edited = prompt_edit(ev, @search_replace_buffer, @search_replace_cx)
+      if edited = prompt_edit(ev, @search_replace_buffer, @search_replace_cx, @search_replace_undo)
         @search_replace_buffer, @search_replace_cx = edited
         @search_preedit = ""
       end
@@ -153,14 +159,19 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # A character or a deletion takes the whole selected query; a motion only drops the selection.
   private def query_edit(ev : Termisu::Event::Key) : {String, Int32}?
     act = LineEdit.field_action(ev) if @search_selected
-    replaces = act ? LineEdit.mutating?(act) : @search_selected && LineEdit.typed_char(ev)
-    replaces ? prompt_edit(ev, "", 0) : prompt_edit(ev, @search_buffer, @search_cx)
+    replaces = act ? LineEdit.mutating?(act) && !act.in?(:undo, :redo) : @search_selected && LineEdit.typed_char(ev)
+    return prompt_edit(ev, @search_buffer, @search_cx, @search_undo) unless replaces
+    prompt_edit(ev, "", 0, LineUndo.new).try do |text, cx|
+      @search_undo.note(@search_buffer, @search_cx, text, cx) # one step: ^Z brings the query back
+      {text, cx}
+    end
   end
 
   # The IME's text over a selected query replaces it, as a typed character does.
   private def search_compose(text : String) : Nil
     if @search_selected && !@search_replace && !text.empty?
       @search_selected = false
+      @search_undo.note(@search_buffer, @search_cx, "", 0)
       @search_buffer, @search_cx = "", 0
       search_refresh
     end
@@ -319,6 +330,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # so its backing storage can be collected even if search never reopens.
   private def reset_search_prompt : Nil
     @search_input_hit = nil
+    @search_undo.clear
+    @search_replace_undo.clear
     @search_buffer = ""
     @search_cx = 0
     @search_selected = false

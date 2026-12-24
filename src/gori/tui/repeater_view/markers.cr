@@ -157,17 +157,27 @@ class Gori::Tui::RepeaterView
   end
 
   # `before` is the text the declaring edit started from: an undo back to it un-declares
-  # (`markers_undone`), or a capture's own `§` stayed live in a buffer that looks untouched.
+  # (`markers_stepped`), or a capture's own `§` stayed live in a buffer that looks untouched.
   private def declare_markers(before : String = @editor.text) : Nil
     return if @markers_declared
     @markers_declared = true
     @undeclared_text = before
+    @redeclared_text = nil
     invalidate_marker_caches
   end
 
-  private def markers_undone : Nil
-    return unless @evidence && @markers_declared && @undeclared_text == @editor.text
-    @markers_declared = false
+  # After an undo or a redo took the text away from `left`. A redo back to what the declaring
+  # edit made declares again, or the markers the operator placed would go out as literal bytes.
+  private def markers_stepped(left : String) : Nil
+    return unless @evidence
+    if @markers_declared && @undeclared_text == @editor.text
+      @markers_declared = false
+      @redeclared_text = left
+    elsif !@markers_declared && @redeclared_text == @editor.text
+      @markers_declared = true
+    else
+      return
+    end
     invalidate_marker_caches
   end
 

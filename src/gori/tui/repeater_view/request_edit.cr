@@ -57,17 +57,20 @@ class Gori::Tui::RepeaterView
   # untouched WebSocket tab took the pane off its seed and dropped every frame the pane was
   # not showing — observed as a captured BIN frame vanishing from the wire between two
   # otherwise identical replays. Gate on a real edit.
-  def edit_undo : Nil
-    return unless @focus == :request
+  #
+  # `redo` puts back what the last undo took. False when there was nothing to step to.
+  def edit_undo(redo : Bool = false) : Bool
+    return false unless @focus == :request
     ed = req_editor
-    before = ed.edits
-    ed.undo
-    return if ed.edits == before
-    # First, on the text the undo produced: `mark_req_edit` may rewrite Content-Length.
-    retarget_undone # an edit that moved TARGET takes it back with its request
+    left = retarget_left(ed, redo)
+    marked = @editor.text
+    return false unless redo ? ed.redo : ed.undo
+    # First, on the text the step produced: `mark_req_edit` may rewrite Content-Length.
+    retarget_stepped(left, redo) if left # an edit that moved TARGET takes it along
     saml_variants_undone
-    markers_undone
+    markers_stepped(marked)
     mark_req_edit
+    true
   end
 
   # The REQUEST selection, for an edit in place (Encode selection), in whichever buffer the

@@ -112,18 +112,17 @@ describe "Verb::Scope::Editor — the controller arms it replaced" do
     Gori::Settings.keymap_overrides = previous if previous
   end
 
-  it "says so when a pane has no undo rather than eating the key" do
-    # `editor.undo` is new in READ (the nine ^Z guards are all INS-side), so a silent no-op
-    # would read as a broken keyset instead of an empty stack / a pane without one.
+  it "says so when a pane has nothing to undo rather than eating the key" do
+    # A silent no-op would read as a broken keyset instead of an empty stack.
     TuiContract.with_session("editor-undo") do |session|
       host = TuiContract::Host.new(session)
       host.tab = :repeater
       rep = Gori::Tui::RepeaterController.new(host)
       rep.repeater_new
-      rep.current_view.not_nil!.focus_pane(:target) # a one-line field: no undo stack
+      rep.current_view.not_nil!.focus_pane(:target)
       rep.editor_undo.should be_false
       rep.current_view.not_nil!.focus_pane(:request)
-      rep.editor_undo.should be_true
+      rep.editor_undo.should be_false
     end
   end
 end

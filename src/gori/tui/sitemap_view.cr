@@ -660,6 +660,7 @@ module Gori::Tui
       @tagging = true
       @tag_buffer = node_index[primary_tag_target(targets)]?.try(&.tag) || ""
       @tag_cx = @tag_buffer.size
+      @tag_undo.clear
       @tag_preedit = ""
       true
     end
@@ -712,19 +713,15 @@ module Gori::Tui
     end
 
     def tag_insert(ch : Char) : Nil
-      @tag_buffer = "#{@tag_buffer[0, @tag_cx]}#{ch}#{@tag_buffer[@tag_cx..]}"
-      @tag_cx += 1
+      @tag_buffer, @tag_cx = LineEdit.insert(ch, @tag_buffer, @tag_cx, @tag_undo)
     end
 
-    def tag_backspace : Nil
-      return if @tag_cx == 0
-      @tag_buffer = "#{@tag_buffer[0, @tag_cx - 1]}#{@tag_buffer[@tag_cx..]}"
-      @tag_cx -= 1
+    # The caret keys, ⌫ and ^Z (`LineEdit.field_action`).
+    def tag_edit(action : Symbol) : Nil
+      @tag_buffer, @tag_cx = LineEdit.apply(action, @tag_buffer, @tag_cx, @tag_undo)
     end
 
-    def tag_move(d : Int32) : Nil
-      @tag_cx = (@tag_cx + d).clamp(0, @tag_buffer.size)
-    end
+    @tag_undo = LineUndo.new
 
     def set_tag_preedit(text : String) : Nil
       @tag_preedit = text
