@@ -652,8 +652,15 @@ require "../../url"
 
       private def await(item : Gori::Interceptor::Item) : Gori::Interceptor::Decision
         @held = item
+        # A client can cancel this one request and keep its connection, which nothing here is
+        # reading to find out. Marked like an HTTP/1.1 hold, not dropped: the operator may be
+        # editing it. `client_gone` only sets a flag, so it may run inside ngtcp2's callback.
+        ic = @relay.interceptor
+        @client.stream.on_peer_stop = ->(_code : UInt64) { ic.try(&.client_gone(item.id)); nil }
+        ic.try(&.client_gone(item.id)) if @client.stream.peer_stopped?
         @relay.await(item)
       ensure
+        @client.stream.on_peer_stop = nil
         @held = nil
       end
 

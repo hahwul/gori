@@ -145,6 +145,42 @@ module Gori::Proxy
       {% end %}
     end
 
+    # Whether the peer has closed its side of `sock` (FIN or RST), asked without blocking and
+    # without consuming a byte. A FIN is all there is to see, so a client that only shut down its
+    # sending side reads as closed too.
+    def self.peer_closed?(sock : TCPSocket) : Bool
+      waiting = peek(sock) || return false
+      waiting <= 0 || closed_behind_data?(sock)
+    rescue
+      false
+    end
+
+    # The option that reports a socket's TCP state in its first byte, and what an open connection
+    # reads there: `TCP_INFO` on Linux, `TCP_CONNECTION_INFO` on macOS.
+    {% if flag?(:linux) %}
+      TCP_STATE = {11, 1_u8}
+    {% elsif flag?(:darwin) %}
+      TCP_STATE = {0x106, 4_u8}
+    {% end %}
+
+    # The same question once bytes are waiting, where `peek` stops at them: a TLS client's
+    # close_notify, or a request it pipelined before leaving. False where the platform has no
+    # answer.
+    private def self.closed_behind_data?(sock : TCPSocket) : Bool
+      {% if flag?(:win32) %}
+        pfd = LibC::WSAPOLLFD.new(fd: sock.fd, events: LibC::POLLRDNORM)
+        LibC.WSAPoll(pointerof(pfd), 1, 0) > 0 && pfd.revents & (LibC::POLLERR | LibC::POLLHUP) != 0
+      {% elsif flag?(:linux) || flag?(:darwin) %}
+        option, open = TCP_STATE
+        state = uninitialized UInt8[1]
+        size = LibC::SocklenT.new(1)
+        ret = LibC.getsockopt(sock.fd, LibC::IPPROTO_TCP, option, state.to_unsafe.as(Void*), pointerof(size))
+        ret == 0 && size == 1 && state[0] != open
+      {% else %}
+        false
+      {% end %}
+    end
+
     # Let the transport itself say what is waiting, bounded by DRAIN_PROBE. `nil` = EOF (the
     # peer closed); a byte = residue, and it is CONSUMED — which is fine because this only
     # runs on a socket that is about to be retired either way, and never on the clean fast
@@ -251,6 +287,7 @@ end
     end
 
     POLLERR    = 0x0001_i16
+    POLLHUP    = 0x0002_i16
     POLLRDNORM = 0x0100_i16
     FIONREAD   = 0x4004667F
 

@@ -28,6 +28,7 @@
 - A query takes `request.` and `response.` prefixes, so `response.status:404` works, and `status_code:200` points to `status:`. Both used to find nothing without a word (#2327).
 - `gori run` says when the path in `--target` is not used, and when it is waiting for a request on stdin (#2327).
 - On an 80-column screen the Intercept queue shows each request's path instead of the same host on every row, and the forward and drop keys come back as soon as something is held (#2330).
+- Intercept marks a held message whose client has disconnected (HTTP/1.1) or cancelled the request (HTTP/3): `gone` in the queue and `CLIENT GONE` on the open message, `client_gone` in `gori run intercept` and MCP. It stays held, and forwarding the request still sends it to the origin (#2369).
 - Intercept stays quick while it holds messages of several MB. Typing, moving through the queue and drawing no longer slow down with the size of the body, and use far less memory (#2358).
 - In the Fuzzer results, `y` copies the selected row, and a cursor you have not moved stays on the first row, so a new sort shows its top result (#2330).
 - `Option-←` and `Option-→` move by word in Terminal.app and Ghostty with their default settings (#2330).

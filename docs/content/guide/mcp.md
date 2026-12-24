@@ -451,7 +451,7 @@ The mutating half (`intercept_forward`, `intercept_forward_edit`, `intercept_dro
 
 Each agent action lands in the notification center tagged as coming from an agent and rendered differently from your own, so you can see what an agent did to traffic while you were on another tab.
 
-A row `intercept_list` returns with `operator_editing: true` holds unsaved changes you are typing, so an agent can leave that message to you instead of forwarding, editing or dropping it and discarding your work.
+A row `intercept_list` returns with `operator_editing: true` holds unsaved changes you are typing, so an agent can leave that message to you instead of forwarding, editing or dropping it and discarding your work. `client_gone: true` means the client left while the message was held, and `client_gone_note` says what a forward still does.
 
 A held message normally waits indefinitely for a human decision. Once an agent that can act on the queue (not `--read-only`, with **Intercept control** on) reads it or sends it a command in that session, gori arms a 30 second auto-forward for items nobody is watching, so a client that dies mid-hold cannot wedge the connection. A session with no agent attached never auto-forwards.
 

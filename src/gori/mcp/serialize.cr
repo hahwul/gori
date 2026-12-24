@@ -512,6 +512,7 @@ module Gori
           j.field "held_at_ms", row.held_at_ms
           j.field "held_at_iso", Gori.iso_micros(row.held_at_ms * 1000)
           j.field "age_seconds", ((now_ms - row.held_at_ms) // 1000)
+          emit_client_gone(j, row)
           # TRUE while the HUMAN operator has unsaved edits typed into this hold (mirrored from
           # `InterceptView#held_edit_id`). Nothing ever set it, so it answered false for every
           # item that has ever been held — while an agent forwarding one of these discards the
@@ -535,6 +536,13 @@ module Gori
             j.field "head_preview", preview
           end
         end
+      end
+
+      # The client left while this was held. Emitted only then, like the edit warnings below.
+      def self.emit_client_gone(j : JSON::Builder, row : Store::HeldRow) : Nil
+        note = row.client_gone_note || return
+        j.field "client_gone", true
+        j.field "client_gone_note", note
       end
 
       # Why an EDIT to this held message would be refused, and whether the hold covers the
@@ -582,6 +590,7 @@ module Gori
           j.field "flow_id", row.flow_id if row.flow_id
           j.field "held_at_ms", row.held_at_ms
           j.field "age_seconds", ((now_ms - row.held_at_ms) // 1000)
+          emit_client_gone(j, row)
           j.field "operator_editing", row.edited # see the list projection above
           emit_edit_warning(j, row)
           j.field "origin", held_origin(row)

@@ -95,6 +95,36 @@ describe Gori::Proxy::H3::Relay do
     end
   end
 
+  # A browser's Stop cancels the request and keeps the connection, so nothing ends the hold.
+  it "marks a held request its client cancelled, and still sends it when it is forwarded" do
+    pending!("this ngtcp2 does not report STOP_SENDING") unless Quic.reports_stop_sending?
+    H3ProxyRig.with_project do |rules, ic, _scope, _store|
+      ic.toggle
+      H3ProxyRig.with_rig(rules: rules, interceptor: ic) do |rig, origin|
+        conn = rig.dial
+        stream = conn.open_request(WAIT)
+        stream.write_headers(H3ProxyRig.get("/cancelled"))
+        stream.finish
+        item = H3ProxyRig.await_held(ic)
+        item.client_gone?.should be_false
+        stream.stream.stop(0x010c_u64) # H3_REQUEST_CANCELLED
+        deadline = Time.instant + WAIT
+        until item.client_gone?
+          fail "the cancelled hold was never marked" if Time.instant > deadline
+          sleep 10.milliseconds
+        end
+        ic.pending.should eq([item])
+        ic.forward(item.id).should be_true
+        until origin.requests.map(&.path) == ["/cancelled"]
+          fail "the forwarded request never reached the origin" if Time.instant > deadline
+          sleep 10.milliseconds
+        end
+        conn.quic.dead?.should be_false
+        conn.close
+      end
+    end
+  end
+
   it "keeps both connections up while a request waits at Intercept past the idle timeout" do
     H3ProxyRig.with_project do |rules, ic, _scope, _store|
       ic.toggle

@@ -147,6 +147,12 @@ module Gori
       # Held by the HTTP/3 relay: the same h1 text form of a field section, off a QUIC
       # connection. Never set together with `http2`.
       getter? http3 : Bool
+      # The client left while this message was held: it closed its HTTP/1.1 connection, or
+      # cancelled its HTTP/3 request. The hold stays, as the operator may be part-way through an
+      # edit: a forwarded request still reaches the origin, and only the answer has nobody to read
+      # it. HTTP/2 never sets it, since its gate drops a stream's hold when the client leaves, and
+      # neither does a WebSocket message, which settles with its socket.
+      property? client_gone : Bool = false
 
       def initialize(@id, @kind, @method, @host, @target, @port, @scheme, @raw, @held_at,
                      @flow_id = nil, @binary = false, @edit_refusal = nil, @head_only = false,
@@ -847,6 +853,15 @@ module Gori
     # describe an agent action + touch recency before forwarding/dropping cross-process.
     def get(id : Int64) : Item?
       @mutex.synchronize { @items[id]? }
+    end
+
+    # Record that the client waiting on `id` has gone (see `Item#client_gone?`). Bumps the
+    # revision, so the queue redraws and the bridge republishes.
+    def client_gone(id : Int64) : Nil
+      item = @mutex.synchronize { @items[id]? }
+      return if item.nil? || item.client_gone?
+      item.client_gone = true
+      @revision.add(1)
     end
 
     def pending_count : Int32

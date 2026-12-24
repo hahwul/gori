@@ -2438,10 +2438,20 @@ module Gori
       # a binary one before choosing whether the `raw` (JSON-string / argv-string) channel can
       # carry it byte-exact at all.
       getter? binary : Bool
+      # Mirrors `Interceptor::Item#client_gone?`: the client left while this was held.
+      getter? client_gone : Bool
 
       def initialize(@session_token, @item_id, @kind, @method, @host, @port, @scheme,
                      @target, @raw, @held_at_ms, @flow_id = nil, @edited = false, @viewed_ms = 0_i64,
-                     @edit_refusal = nil, @head_only = false, @binary = false)
+                     @edit_refusal = nil, @head_only = false, @binary = false, @client_gone = false)
+      end
+
+      # What a forward still does once the client is gone, or nil while it waits.
+      def client_gone_note : String?
+        return nil unless client_gone?
+        return "the client has left, so nobody is there to read this response" if kind == "response"
+        "the client has left. Forwarding still sends this request to the origin, but nobody is " \
+        "there to read the answer"
       end
 
       # This row is a WebSocket message (either direction) — no start line, no headers, no

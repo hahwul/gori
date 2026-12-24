@@ -22,7 +22,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       # before forwarding a message the human is part-way through rewriting.
       Store::HeldRow.new(token, it.id, it.kind.to_s.downcase, it.method, it.host, it.port,
         it.scheme, it.target, it.raw, it.held_at_ms, it.flow_id, it.id == edit_id, 0_i64,
-        it.edit_refusal, it.head_only?, it.binary?)
+        it.edit_refusal, it.head_only?, it.binary?, it.client_gone?)
     end
     @session.store.publish_intercept_held(token, rows)
   end

@@ -949,17 +949,17 @@ module Gori::Proxy
         reused: reused, sent_head: sent_head, can_retry: retryable, sent_req: sent_req)
     end
 
+    # How often a held message asks whether its client is still there. Nothing wakes a fiber
+    # parked on a decision when the client leaves, and reading the socket to find out could
+    # swallow its next request. The check costs a system call or two per hold.
+    CLIENT_GONE_POLL = 1.second
+
     # A socket shutdown cannot wake a fiber parked on an Intercept decision. Select on
     # the listener's explicit stop signal and give it priority over a queued decision.
     private def wait_for_held_message(ic : Gori::Interceptor, item : Gori::Interceptor::Item?, raw : Bytes) : Gori::Interceptor::Decision?
       stop = @client_socket.try(&.gori_proxy_stop_signal)
       decision = if item && stop
-                   select
-                   when value = item.reply.receive
-                     value
-                   when stop.receive?
-                     nil
-                   end
+                   await_decision(ic, item, stop)
                  elsif item
                    item.reply.receive
                  else
@@ -970,6 +970,28 @@ module Gori::Proxy
         return nil
       end
       decision
+    end
+
+    # The operator's decision, or nil when the listener stopped first. Marks the hold once when
+    # its client leaves, and stops asking then: a closed connection does not come back.
+    private def await_decision(ic : Gori::Interceptor, item : Gori::Interceptor::Item,
+                               stop : Channel(Nil)) : Gori::Interceptor::Decision?
+      while (sock = @client_socket) && !item.client_gone?
+        select
+        when value = item.reply.receive
+          return value
+        when stop.receive?
+          return nil
+        when timeout(CLIENT_GONE_POLL)
+          ic.client_gone(item.id) if SocketResidue.peer_closed?(sock)
+        end
+      end
+      select
+      when value = item.reply.receive
+        value
+      when stop.receive?
+        nil
+      end
     end
 
     # Answer a request from a short-circuit rule and record the flow. No upstream is acquired
