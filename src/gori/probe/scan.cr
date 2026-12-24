@@ -162,7 +162,7 @@ module Gori
           end
           return [] of Detection unless @budget.take?
           found = probe(detail, row.id, @seen)
-          @unanswered << {row.id, true} if in_doubt?(row)
+          @unanswered << {row.id, true} if @breaker.gave_up?
           found
         end
 
@@ -170,21 +170,34 @@ module Gori
         # than deduped against the flows.
         def repeater(detail : Store::FlowDetail, flow_id : Int64?) : Array(Detection)
           return [] of Detection unless allowed?(detail)
-          found = !held?(detail.row) && @budget.take? ? probe(detail, flow_id, nil) : [] of Detection
-          note_given_up(detail.row)
+          if held?(detail.row)
+            @coverage.try &.gave_up(detail.row)
+            return [] of Detection
+          end
+          return [] of Detection unless @budget.take?
+          found = probe(detail, flow_id, nil)
+          @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
           found
         end
 
         # Once more at the end of the flows, for an origin that was only away for a while: `@seen`
-        # keeps the checks already made. One that is still silent costs a request to find out.
+        # keeps the checks already made. One that is still silent costs a request to find out. The
+        # flows nobody asked go first: those that were cut short may be endpoints that hold every
+        # request open, on an origin that answers all the others.
         def revisit(stopped : Proc(Bool), & : Array(Detection) ->) : Nil
           @breaker.end_holds
-          @unanswered.each do |(id, charged)|
+          cut_short, skipped = @unanswered.partition { |(_, charged)| charged }
+          (skipped + cut_short).each_with_index do |(id, charged), i|
+            Fiber.yield if i % YIELD_EVERY == YIELD_EVERY - 1 # a held flow is read and sends nothing
             break if stopped.call
             detail = @store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
             next unless detail && fresh?(detail)
-            yield probe(detail, id, @seen) if !held?(detail.row) && (charged || @budget.take?)
-            note_given_up(detail.row)
+            if held?(detail.row)
+              @coverage.try &.gave_up(detail.row)
+            elsif charged || @budget.take?
+              yield probe(detail, id, @seen)
+              @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
+            end
           rescue ex : DB::Error | SQLite3::Exception
             raise ex
           rescue ex
@@ -222,15 +235,8 @@ module Gori
           @breaker.held?(Active::Breaker.origin(row, @overrides))
         end
 
-        private def in_doubt?(row : Store::FlowRow) : Bool
-          @breaker.in_doubt?(Active::Breaker.origin(row, @overrides))
-        end
-
-        private def note_given_up(row : Store::FlowRow) : Nil
-          @coverage.try &.gave_up(row) if in_doubt?(row)
-        end
-
         private def probe(detail : Store::FlowDetail, flow_id : Int64?, seen : Set(String)?) : Array(Detection)
+          @breaker.gave_up = false
           Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
             overrides: @overrides, opts: @opts, disabled: @cfg.disabled, on_error: @on_error,
             on_oob: oob_sink(detail.row, flow_id), on_plant: plant_sink(detail.row, flow_id),

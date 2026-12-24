@@ -27,6 +27,10 @@ module Gori::Probe
       @started_after = id
     end
 
+    def backlog_seed : Nil
+      next_catch_up_rows
+    end
+
     def backlog_retry_active : Nil
       retry_active
     end
@@ -104,6 +108,21 @@ describe "Probe::Analyzer catch-up sweep" do
       a.@flow_cursor.should eq(ids.last)
       store.probe_issues.map(&.host).should contain("early.test")
       a.stop
+    end
+  end
+
+  # From cursor 0 the next sweep scanned, and counted the findings of, the whole project again.
+  it "stays near the newest flows when the first sweep is cut off" do
+    with_store do |store|
+      n = Analyzer::CATCHUP_SCAN + 50
+      ids = store.insert_import_batch_ids((0...n).map { |i| {captured(i), answered.as(Gori::Store::CapturedResponse?)} })
+      {nil, ids[9]}.each do |since|
+        a = analyzer(store)
+        since.try { |id| a.backlog_started_after = id }
+        a.backlog_seed # its rows are never processed
+        a.@flow_cursor.should eq(since || ids[-Analyzer::CATCHUP_SCAN] - 1)
+        a.stop
+      end
     end
   end
 
@@ -204,13 +223,36 @@ describe "Probe::Analyzer WebSocket backlog" do
 end
 
 describe "Probe::Analyzer active retry" do
+  # The hold belongs to the address that was dialled.
+  it "offers a waiting flow again once an override dials another address" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "acme.test")
+      overrides = Gori::HostOverrides.load(store)
+      a = Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, true, overrides: overrides)
+      flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
+      a.backlog_offer(flow).should be_true
+      task = a.@active_jobs.receive
+      a.backlog_active_waiting = 0
+      origin = Gori::Probe::Active::Breaker.origin(flow.row, overrides)
+      Gori::Probe::Active::Breaker::SILENT_FLOWS.times { a.@breaker.unanswered(origin) }
+      a.backlog_run(task)
+      a.backlog_retry_active
+      a.@active_waiting.should eq(0)
+      overrides.add("acme.test", "127.0.0.9").should be_true
+      a.backlog_retry_active
+      a.@active_waiting.should eq(1)
+      a.stop
+    end
+  end
+
   # A deleted flow is only noticed by loading it, which is what these two count.
   it "loads nothing while the queue is full" do
     with_store do |store|
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_active_waiting = Analyzer::ACTIVE_QUEUE
-      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String, "o")) }
+      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String, {"https", "acme.test", 443})) }
       a.backlog_offer(flow).should be_false
       store.delete_flow(flow.row.id)
       a.backlog_retry_active

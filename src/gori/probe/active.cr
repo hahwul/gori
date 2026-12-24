@@ -292,7 +292,7 @@ module Gori
       # `coverage` (optional) collects the checks that got no usable answer; see `Coverage`.
       # `breaker` ends this flow's checks once the origin no longer answers; a scan passes its own,
       # shared by every flow of it. The caller asks it `held?` before calling, and
-      # `in_doubt?` afterwards for whether this flow was cut short.
+      # `gave_up?` afterwards for whether this flow was cut short.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -325,7 +325,7 @@ module Gori
 
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
         refusals = Set(String).new
-        turn = breaker.turn(Breaker.origin(detail.row, overrides), detail, sender, opts)
+        turn = breaker.turn(Breaker.origin(detail.row, overrides), detail, sender)
         RULES.each do |rule|
           break if turn.over?
           # `rule_disabled?` (not a bare `disabled.includes?`) so a DEFAULT-OFF rule is skipped

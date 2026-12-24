@@ -20,6 +20,8 @@ module Gori
       #
       # Used by both send loops, `Active.analyze` and the live `Analyzer`.
       class Breaker
+        alias Site = {String, String, Int32} # scheme, host, port
+
         SILENT_PROBES = 3
         SILENT_FLOWS  = 3
         HOLD          = 1.minute
@@ -33,27 +35,45 @@ module Gori
           property held_until : Time::Instant? = nil
         end
 
+        # Was the flow of the last turn given up? A caller that may not take a turn at all, as for a
+        # refused flow, sets it false first.
+        property? gave_up = false
+
         def initialize(@timeout : Time::Span, @clock : Proc(Time::Instant) = -> { Time.instant })
           @silences = {} of String => Silence
         end
 
+        def self.site(row : Store::FlowRow) : Site
+          {row.scheme, row.host.downcase, row.port}
+        end
+
         # The address an override dials is part of it: correcting one makes this another origin.
+        # So keep a `Site`, not this, for a flow that has to wait.
+        def self.origin(site : Site, overrides : Gori::HostOverrides? = nil) : String
+          scheme, host, port = site
+          "#{scheme}://#{host}:#{port} #{overrides.try(&.connect_address(host))}"
+        end
+
         def self.origin(row : Store::FlowRow, overrides : Gori::HostOverrides? = nil) : String
-          "#{row.scheme}://#{row.host.downcase}:#{row.port} #{overrides.try(&.connect_address(row.host))}"
+          origin(site(row), overrides)
         end
 
         def held?(origin : String) : Bool
           (till = @silences[origin]?.try(&.held_until)) ? @clock.call < till : false
         end
 
-        # Was the last flow of this origin given up?
+        # Has a flow of this origin been given up, with no answer since?
         def in_doubt?(origin : String) : Bool
           @silences.has_key?(origin)
         end
 
-        # End every hold, so the next flow of each held origin asks again.
+        # End every hold and start each count again. The origins stay in doubt, so the next flow of
+        # each asks at once.
         def end_holds : Nil
-          @silences.each_value(&.held_until=(nil))
+          @silences.each_value do |silence|
+            silence.held_until = nil
+            silence.flows = 0
+          end
         end
 
         def clear : Nil
@@ -61,8 +81,9 @@ module Gori
         end
 
         # `detail`'s turn on `sender`. Asks at once when the origin is already in doubt.
-        def turn(origin : String, detail : Store::FlowDetail, sender : Fuzz::Backend, opts : Options) : Turn
-          turn = Turn.new(self, origin, detail, sender, opts)
+        def turn(origin : String, detail : Store::FlowDetail, sender : Fuzz::Backend) : Turn
+          @gave_up = false
+          turn = Turn.new(self, origin, detail, sender)
           turn.ask if in_doubt?(origin)
           turn
         end
@@ -96,7 +117,7 @@ module Gori
           @silent = 0
 
           def initialize(@breaker : Breaker, @origin : String, @detail : Store::FlowDetail,
-                         @sender : Fuzz::Backend, @opts : Options)
+                         @sender : Fuzz::Backend)
           end
 
           # The result of a check's first probe.
@@ -111,22 +132,25 @@ module Gori
 
           protected def ask : Nil
             @silent = 0
-            if captured_unanswered?
-              @over = true
+            case captured_unanswered?
+            when true
+              @over = @breaker.gave_up = true
               @paused = @breaker.unanswered(@origin)
-            else
+            when false
               @breaker.answered(@origin)
             end
           end
 
-          # A request that may not be sent again settles nothing, and the flow goes on.
-          private def captured_unanswered? : Bool
-            return false unless @opts.allow_unsafe || SAFE_METHODS.includes?(@detail.row.method.upcase)
+          # nil when it could not be asked: that settles nothing, so the flow goes on and the origin
+          # stays as it was. A write is never asked, `allow_unsafe` or not. This is the request with
+          # its real values, a slow origin may well act on it, and it is asked after every hold.
+          private def captured_unanswered? : Bool?
+            return unless SAFE_METHODS.includes?(@detail.row.method.upcase)
             request = Repeater::FlowRequest.build(@detail).bytes
             @breaker.silent?(@sender.send(request, Fuzz::Backend.all_verbatim(request)))
           rescue ex
             ::Log.debug(exception: ex) { "probe: the captured request could not be re-sent" }
-            false
+            nil
           end
         end
       end

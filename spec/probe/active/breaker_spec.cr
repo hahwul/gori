@@ -44,6 +44,24 @@ private class ScriptedBreaker < Breaker
   end
 end
 
+# Every request of a `/wait` flow goes unanswered.
+private class WaitingBreaker < Breaker
+  @waiting = false
+
+  def initialize
+    super(TIMEOUT)
+  end
+
+  def turn(origin : String, detail : Gori::Store::FlowDetail, sender : Gori::Fuzz::Backend) : Turn
+    @waiting = detail.row.target.starts_with?("/wait")
+    super
+  end
+
+  def silent?(result : Gori::Repeater::Result) : Bool
+    @waiting
+  end
+end
+
 private def flow(store, target = "/p?q=mug", method = "GET") : Gori::Store::FlowDetail
   probe_capture_flow(store, HTML, target: target, method: method, body: "x")
 end
@@ -115,25 +133,27 @@ describe Breaker do
     with_store do |store|
       breaker = Breaker.new(TIMEOUT)
       detail = flow(store)
-      turn = breaker.turn("o", detail, Origin.new { false }, Active::Options::DEFAULT)
+      turn = breaker.turn("o", detail, Origin.new { false })
       10.times { turn.note(Gori::Repeater::Result.new(Bytes.empty, nil, nil, 900_i64, "Connection refused")) }
       turn.over?.should be_false
     end
   end
 
-  it "never re-sends a write it was not allowed to send, and goes on instead" do
+  # A slow origin may act on it each time, whatever the checks were allowed to send.
+  it "never re-sends a captured write, and learns nothing from that" do
     with_store do |store|
       post = flow(store, method: "POST")
       origin = Origin.new { false }
-      turn = Breaker.new(TIMEOUT).turn("o", post, origin, Active::Options::DEFAULT)
+      breaker = Breaker.new(TIMEOUT)
+      breaker.unanswered("o")
+      turn = breaker.turn("o", post, origin)
       3.times { turn.note(silence) }
       turn.over?.should be_false
+      breaker.gave_up?.should be_false
       origin.sent.should be_empty
-
-      turn = Breaker.new(TIMEOUT).turn("o", post, origin, Active::Options.new(allow_unsafe: true))
-      3.times { turn.note(silence) }
-      turn.over?.should be_true
-      origin.sent.size.should eq(1)
+      breaker.in_doubt?("o").should be_true
+      turn.note(answer)
+      breaker.in_doubt?("o").should be_false
     end
   end
 
@@ -144,7 +164,7 @@ describe Breaker do
       up = false
       origin = Origin.new { up }
       detail = flow(store)
-      turn = -> { breaker.turn("o", detail, origin, Active::Options::DEFAULT) }
+      turn = -> { breaker.turn("o", detail, origin) }
 
       3.times { turn.call.note(silence) }
       breaker.held?("o").should be_false # three flows with one silent check each prove nothing
@@ -176,20 +196,34 @@ describe Breaker do
 end
 
 describe "Gori::Probe::Scan and an origin that stops answering" do
-  it "skips the rest of its flows, names them, and does not charge the budget for them" do
+  it "skips the rest of its flows, names them, and charges the budget only for those it asked" do
     with_answering_server do |port|
       with_store do |store|
-        ids = (1..6).map { |i| local_flow(store, port, "/p#{i}?q=mug") }
+        ids = (1..9).map { |i| local_flow(store, port, "/p#{i}?q=mug") }
         coverage = Active::Coverage.new
-        budget = Gori::Probe::Scan::Budget.new(3)
+        budget = Gori::Probe::Scan::Budget.new(6) # three flows ask, and three more at the end
         Gori::Probe::Scan.scan_flows(store, ids, active: true, allow_unscoped: true, active_budget: budget,
           coverage: coverage, breaker: ScriptedBreaker.new(Int32::MAX))
-        coverage.given_up.should eq(6)
+        coverage.given_up.should eq(9)
         budget.exhausted?.should be_false
         lines = coverage.lines(unsafe: "U", enable: "E", unscoped: nil).join("\n")
-        lines.should contain("6 endpoints cut short or skipped, the origin stopped answering")
-        lines.should contain("/p1?q=mug")
-        JSON.parse(JSON.build { |j| coverage.to_json(j) })["stopped_answering"]["endpoints"].as_i.should eq(6)
+        lines.should contain("9 endpoints cut short or skipped, the origin stopped answering")
+        lines.should contain("/p4?q=mug") # the first one nobody asked
+        JSON.parse(JSON.build { |j| coverage.to_json(j) })["stopped_answering"]["endpoints"].as_i.should eq(9)
+      end
+    end
+  end
+
+  # Three endpoints that hold every request open must not cost the others their checks.
+  it "asks the flows it skipped before the ones it cut short" do
+    with_answering_server do |port|
+      with_store do |store|
+        ids = (1..9).map { |i| local_flow(store, port, i <= 3 ? "/wait#{i}?q=mug" : "/p#{i}?q=mug") }
+        coverage = Active::Coverage.new
+        breaker = WaitingBreaker.new
+        Gori::Probe::Scan.scan_flows(store, ids, active: true, allow_unscoped: true, coverage: coverage, breaker: breaker)
+        coverage.given_up.should eq(3)
+        coverage.given_up_url.not_nil!.should contain("/wait1")
       end
     end
   end

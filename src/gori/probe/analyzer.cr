@@ -78,7 +78,7 @@ module Gori
 
       # What a flow that found no room, or found its surface queued for another flow, still wants:
       # the dedup keys, or nil when they are not known and only the flow itself can tell.
-      private record Owed, keys : Array(String)?, origin : String
+      private record Owed, keys : Array(String)?, site : Active::Breaker::Site
 
       private enum OwedState
         Settled # every key was probed through another flow
@@ -92,8 +92,8 @@ module Gori
       # the old "queued means claimed" behavior while the worker drains the task. The flow itself
       # is read again when its turn comes: a full queue of them held every body in it, up to 4 MB
       # each at the default capture cap, for as long as a slow origin kept the worker busy.
-      # `origin` tells the worker a flow is on hold (`@breaker`) without reading it.
-      record ActiveTask, flow_id : Int64, opts : Active::Options, keys : Array(String), origin : String
+      # `site` tells the worker a flow is on hold (`@breaker`) without reading it.
+      record ActiveTask, flow_id : Int64, opts : Active::Options, keys : Array(String), site : Active::Breaker::Site
 
       # The project's HOST OVERRIDES table, dialed through by every active probe this analyzer
       # sends (`execute_active`). Held as the SESSION'S LIVE INSTANCE — the same mutex-guarded
@@ -519,7 +519,7 @@ module Gori
             # so the handshake is paid once instead of once per rule.
             sender = new_sender(detail)
             begin
-              turn = Active::Breaker.new(ACTIVE_TIMEOUT).turn(active_origin(detail.row), detail, sender, opts)
+              turn = Active::Breaker.new(ACTIVE_TIMEOUT).turn(active_origin(Active::Breaker.site(detail.row)), detail, sender)
               Active::RULES.each do |rule|
                 break if @stopped || turn.over?
                 next if Probe.rule_disabled?(rule.info.id, @disabled)
@@ -670,7 +670,12 @@ module Gori
         rows = @store.recent_flows(CATCHUP_SCAN).sort_by!(&.id)
         @catchup_seeded = true
         since, @started_after = @started_after, nil
-        return rows unless since && (oldest = rows.first?) && oldest.id > since + 1
+        oldest = rows.first? || return rows
+        # Before anything else can fail or stop: a seeded sweep goes on from the cursor, and from 0
+        # that is the whole project again.
+        @flow_cursor = oldest.id - 1
+        return rows unless since && since < @flow_cursor
+        @flow_cursor = since
         @store.recent_flows(CATCHUP_SCAN, since_id: since)
       end
 
@@ -745,7 +750,7 @@ module Gori
           ids.each do |id|
             return if @stopped || !@mode.probes_actively? || active_queue_full?
             next unless owed = @active_retry[id]?
-            next if @breaker.held?(owed.origin)
+            next if @breaker.held?(active_origin(owed.site))
             case owed_state(owed)
             in .settled? then @active_retry.delete(id)
             in .blocked? then next
@@ -845,9 +850,9 @@ module Gori
         trim(@retry_flows, ANALYZED_CAP)
       end
 
-      private def remember_owed(id : Int64, keys : Array(String)?, origin : String) : Nil
+      private def remember_owed(id : Int64, keys : Array(String)?, site : Active::Breaker::Site) : Nil
         keys = nil if keys && keys.sum(&.bytesize) > OWED_KEYS_MAX
-        @active_retry[id] = Owed.new(keys, origin)
+        @active_retry[id] = Owed.new(keys, site)
         @active_retry.shift if @active_retry.size > ANALYZED_CAP
       end
 
@@ -982,7 +987,7 @@ module Gori
         # A blocked key belongs to a task already in the queue. Remember this flow so a plan that
         # sends nothing (and therefore releases the key) can still be picked up.
         owed = admitted ? blocked : keys + blocked
-        owed.empty? ? @active_retry.delete(id) : remember_owed(id, owed, active_origin(detail.row))
+        owed.empty? ? @active_retry.delete(id) : remember_owed(id, owed, Active::Breaker.site(detail.row))
         admitted
       rescue Channel::ClosedError
         false
@@ -1014,7 +1019,7 @@ module Gori
       private def enqueue_active(detail : Store::FlowDetail, opts : Active::Options,
                                  keys : Array(String)) : Bool
         select
-        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, keys, active_origin(detail.row)))
+        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, keys, Active::Breaker.site(detail.row)))
           @active_waiting += 1
           keys.each do |key|
             @active_queued_keys << key
@@ -1058,7 +1063,7 @@ module Gori
           break if @stopped || !@mode.probes_actively?
           next unless row.state.complete? && active_eligible?(row)
           if active_queue_full? # the retry loads it when there is room
-            remember_owed(row.id, nil, active_origin(row))
+            remember_owed(row.id, nil, Active::Breaker.site(row))
             next
           end
           detail = load_flow(row.id)
@@ -1139,7 +1144,7 @@ module Gori
         processed = Set(String).new
         return if @stopped # winding down: don't fire outbound probes (or touch a closing store)
         return unless @mode.probes_actively?
-        owed = @breaker.held?(task.origin) || !probe_task(task, processed)
+        owed = @breaker.held?(active_origin(task.site)) || !probe_task(task, processed)
       rescue DB::Error | SQLite3::Exception
         owed = true # the flow could not be read; nothing was sent
       rescue ex
@@ -1156,7 +1161,7 @@ module Gori
         left = task.keys.reject { |key| processed.includes?(key) }
         return if left.empty?
         prior = @active_retry[task.flow_id]?
-        remember_owed(task.flow_id, prior ? prior.keys.try(&.|(left)) : left, task.origin)
+        remember_owed(task.flow_id, prior ? prior.keys.try(&.|(left)) : left, task.site)
       end
 
       # Run every rule the task was admitted for, adding the key of each that sent something to
@@ -1164,7 +1169,7 @@ module Gori
       private def probe_task(task : ActiveTask, processed : Set(String)) : Bool
         detail = load_flow(task.flow_id) || return true # deleted while it waited
         sender = worker_sender(detail)
-        turn = @breaker.turn(task.origin, detail, sender, task.opts)
+        turn = @breaker.turn(active_origin(task.site), detail, sender)
         Active::RULES.each do |rule|
           break if turn.over?
           # A flow task is admitted once, then expands here. Re-check the live mode before every
@@ -1191,8 +1196,8 @@ module Gori
         !turn.over?
       end
 
-      private def active_origin(row : Store::FlowRow) : String
-        Active::Breaker.origin(row, @overrides)
+      private def active_origin(site : Active::Breaker::Site) : String
+        Active::Breaker.origin(site, @overrides)
       end
 
       private def forget_owed_keys : Nil
