@@ -29,15 +29,17 @@ module Gori::Probe
   class Analyzer
     def spec_execute_active(rule : Active::Rule, plan : Active::Plan,
                             detail : Store::FlowDetail) : Int32?
-      execute_active(rule, plan, detail, worker_sender(detail))
+      line = Line.new
+      execute_active(rule, plan, detail, worker_sender(detail, line))
     ensure
-      release_worker_sender
+      line.try &.close
     end
 
     # The kept-alive worker sender WITHOUT releasing it between calls, the way consecutive tasks
     # for one origin see it.
     def spec_worker_sender(detail : Store::FlowDetail) : Fuzz::Sender
-      worker_sender(detail)
+      line = @spec_line ||= Line.new
+      worker_sender(detail, line)
     end
   end
 end
@@ -355,6 +357,7 @@ describe "host overrides reach every dialer (source-grep guard)" do
       # the call sites instead.
       "Fuzz::Sender.new",
       "Repeater::Sender.new",
+      "WireSender.new", # Probe's subclass of the first
       # …and ONE LEVEL UP, which is where the analyzer's hole actually was. `execute_active`
       # dutifully passes `overrides: @overrides`, so a grep that stopped at the dialer would
       # have found the live TUI compliant while it shipped a permanent nil. A seam that only

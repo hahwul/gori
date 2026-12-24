@@ -38,16 +38,22 @@ module Gori
         # One failure reason and the checks it cost.
         class Unjudged
           getter reason : String
-          getter url : String
-          getter rules = Set(String).new
+          getter url = ""
+          getter place = Int32::MAX
           getter probes = 0
+          @rules = Set(String).new
 
-          def initialize(@reason, @url)
+          def initialize(@reason)
           end
 
-          def add(rule : String, probes : Int32) : Nil
+          def add(rule : String, probes : Int32, url : String, place : Int32) : Nil
+            @url, @place = url, place if @url.empty? || place < @place
             @rules << rule
             @probes += probes
+          end
+
+          def rules : Array(String)
+            RULES.map(&.info.id).select { |id| @rules.includes?(id) }
           end
         end
 
@@ -57,7 +63,6 @@ module Gori
         # {gap, rule id} and {rule id, limit} → endpoints.
         getter not_run = {} of {Gap, String} => Int32
         getter limits = {} of {String, String} => Int32
-        getter unjudged = {} of String => Unjudged
         getter dropped_reasons = 0
         # Endpoints outside the project scope, and the first of them.
         getter out_of_scope = 0
@@ -68,7 +73,11 @@ module Gori
         # Did any probe get a response? While this is false the scan tested nothing, whatever the
         # reason, and a surface must not report it as a clean one.
         getter? answered = false
-        @endpoints = Set(UInt64).new
+        @unjudged = {} of String => Unjudged
+        # Each endpoint and its place in the scan. Several hosts are probed at once, so the one
+        # that fails first says nothing; what is shown as "first" is the first of the scan.
+        @endpoints = {} of UInt64 => Int32
+        @given_up_place = Int32::MAX
         @outside = Set(UInt64).new
         @silent = Set(UInt64).new
 
@@ -87,7 +96,16 @@ module Gori
         def gave_up(row : Store::FlowRow) : Nil
           return if Active.refused_flow?(row) || !@silent.add?(endpoint(row))
           @given_up += 1
-          @given_up_url ||= row.url
+          place = place(row)
+          @given_up_url, @given_up_place = row.url, place if @given_up_url.nil? || place < @given_up_place
+        end
+
+        def unjudged : Array(Unjudged)
+          @unjudged.values.sort_by!(&.place)
+        end
+
+        private def place(row : Store::FlowRow) : Int32
+          @endpoints[endpoint(row)]? || Int32::MAX
         end
 
         private def endpoint(row : Store::FlowRow) : UInt64
@@ -100,7 +118,9 @@ module Gori
         def consider(detail : Store::FlowDetail, opts : Options, disabled : Set(String)) : Nil
           row = detail.row
           return if Active.refused_flow?(row)
-          return unless @endpoints.add?(endpoint(row))
+          key = endpoint(row)
+          return if @endpoints.has_key?(key)
+          @endpoints[key] = @endpoints.size
           unsafe = opts.allow_unsafe ? nil : Options.new(allow_unsafe: true, aggressive: opts.aggressive, oob: opts.oob)
           RULES.each do |rule|
             id = rule.info.id
@@ -130,9 +150,9 @@ module Gori
           entry = @unjudged[reason]?
           unless entry
             return @dropped_reasons += 1 if @unjudged.size >= MAX_REASONS
-            entry = @unjudged[reason] = Unjudged.new(reason, detail.row.url)
+            entry = @unjudged[reason] = Unjudged.new(reason)
           end
-          entry.add(rule.info.id, lost.size)
+          entry.add(rule.info.id, lost.size, detail.row.url, place(detail.row))
         end
 
         def self.reason(result : Repeater::Result) : String
@@ -161,7 +181,7 @@ module Gori
             out << (gap.needs_unsafe? ? "not run, unsafe method — #{how}: #{ids}" : "not run, #{gap.text} — #{how} #{ids}")
           end
           @limits.each { |(id, limit), n| out << "partly tested: #{id} on #{Gori.plural(n, "endpoint")} — #{limit}" }
-          @unjudged.each_value do |u|
+          unjudged.each do |u|
             out << "NOT judged: #{Gori.plural(u.probes, "probe")} got no complete answer (#{u.reason}), " \
                    "so #{u.rules.join(", ")} decided nothing there — first: #{u.url}"
           end
@@ -173,7 +193,7 @@ module Gori
         # that line gets cut, so what this request lost comes first and what every scan leaves out
         # comes last.
         def summary : Array(String)
-          parts = @unjudged.values.map { |u| "no complete answer (#{u.reason}): #{u.rules.join(", ")}" }
+          parts = unjudged.map { |u| "no complete answer (#{u.reason}): #{u.rules.join(", ")}" }
           parts << "partly tested: #{@limits.keys.map(&.[0]).join(", ")}" unless @limits.empty?
           {Gap::NeedsUnsafe, Gap::SwitchedOff, Gap::OffByDefault}.each do |gap|
             ids = @not_run.keys.select(&.[0].==(gap)).map(&.[1])
@@ -211,7 +231,7 @@ module Gori
             unless @unjudged.empty?
               j.field("not_judged") do
                 j.array do
-                  @unjudged.each_value do |u|
+                  unjudged.each do |u|
                     j.object do
                       j.field "reason", u.reason
                       j.field("rules") { j.array { u.rules.each { |id| j.string id } } }

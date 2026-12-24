@@ -149,7 +149,6 @@ describe Breaker do
       turn = breaker.turn("o", post, origin)
       3.times { turn.note(silence) }
       turn.over?.should be_false
-      breaker.gave_up?.should be_false
       origin.sent.should be_empty
       breaker.in_doubt?("o").should be_true
       turn.note(answer)
@@ -208,7 +207,7 @@ describe "Gori::Probe::Scan and an origin that stops answering" do
         budget.exhausted?.should be_false
         lines = coverage.lines(unsafe: "U", enable: "E", unscoped: nil).join("\n")
         lines.should contain("9 endpoints cut short or skipped, the origin stopped answering")
-        lines.should contain("/p4?q=mug") # the first one nobody asked
+        lines.should contain("/p1?q=mug") # the first of the scan, not the first to give up
         JSON.parse(JSON.build { |j| coverage.to_json(j) })["stopped_answering"]["endpoints"].as_i.should eq(9)
       end
     end

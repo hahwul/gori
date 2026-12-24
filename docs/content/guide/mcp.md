@@ -135,7 +135,7 @@ and `has_more` and cursors keep their usual meaning. Omit `fields` for the full 
 
 A profile is a fixed list of names, so a later gori that adds a `list_*` tool does not grow `@recon`. Both keep `switch_project` and `create_project`, so they work on an unbound start, even on a machine with no project yet. The handshake `instructions` name the tools `--tools` left out entirely (Fuzzer, Param Miner, …), so the agent can ask you to widen it instead of concluding that gori has none.
 
-`@recon` serves `probe_scan` passive only. Its `active`, `allow_unscoped`, `unsafe`, `aggressive` and `insecure` arguments are left out of the schema, and a call that sets one is refused with `TOOL_DISABLED`. Name the tool in the spec (`--tools='@recon,probe_scan'`) to serve the full tool.
+`@recon` serves `probe_scan` passive only. Its `active`, `allow_unscoped`, `unsafe`, `aggressive`, `insecure` and `concurrency` arguments are left out of the schema, and a call that sets one is refused with `TOOL_DISABLED`. Name the tool in the spec (`--tools='@recon,probe_scan'`) to serve the full tool.
 
 `--tools` takes a comma-separated list of tool names, `*` globs and `@profiles`, applied left to right. A term prefixed with `-` subtracts:
 

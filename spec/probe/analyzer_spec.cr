@@ -803,10 +803,10 @@ module Gori::Probe
 
     # The queued task's plan sent nothing, so its keys are no longer claimed.
     def spec_release_unplanned : Bool
-      task = @active_jobs.receive?
-      return false unless task
-      @active_waiting -= 1
+      return false if @active_jobs.size.zero?
+      host, task = @active_jobs.take.not_nil!
       release_active_task(task, Set(String).new)
+      @active_jobs.release(host)
       true
     end
 
@@ -816,25 +816,17 @@ module Gori::Probe
 
     def spec_fill_active_queue(detail : Gori::Store::FlowDetail, count : Int32) : Int32
       opts = Gori::Probe::Active::Options::DEFAULT
-      sent = 0
-      count.times do
-        select
-        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, [] of String, {"https", "acme.test", 443}))
-          @active_waiting += 1
-          sent += 1
-        else
-          break
-        end
-      end
-      sent
+      site = Active::Breaker.site(detail.row)
+      (0...count).count { @active_jobs.push(active_host(site), ActiveTask.new(detail.row.id, opts, [] of String, site)) }
     end
 
     def spec_worker_task(rule : Active::Rule, plan : Active::Plan, detail : Store::FlowDetail) : Int32?
-      execute_active(rule, plan, detail, worker_sender(detail))
+      line = @spec_line ||= Line.new
+      execute_active(rule, plan, detail, worker_sender(detail, line))
     end
 
     def spec_release_worker_sender : Nil
-      release_worker_sender
+      @spec_line.try &.close
     end
 
     def spec_sweep_oob : Nil

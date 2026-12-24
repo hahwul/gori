@@ -134,7 +134,7 @@ ID·상태·출처·조작 이력·권고·오류·요청한 컬럼과 페이지
 
 프로필은 고정된 이름 목록이므로, 이후 버전이 `list_*` 도구를 추가해도 `@recon`은 커지지 않습니다. 둘 다 `switch_project`와 `create_project`를 포함하므로, 프로젝트가 하나도 없는 머신에서 바인딩 없이 시작해도 동작합니다. 핸드셰이크 `instructions`에는 `--tools`가 통째로 뺀 도구(Fuzzer, Param Miner 등)의 이름이 적혀 있어, 에이전트가 gori에 그 기능이 없다고 판단하지 않고 범위를 넓혀 달라고 요청할 수 있습니다.
 
-`@recon`은 `probe_scan`을 패시브로만 제공합니다. `active`, `allow_unscoped`, `unsafe`, `aggressive`, `insecure` 인자는 스키마에서 빠지고, 그중 하나를 켠 호출은 `TOOL_DISABLED`로 거절됩니다. 도구 전체를 쓰려면 스펙에 이름을 적으세요(`--tools='@recon,probe_scan'`).
+`@recon`은 `probe_scan`을 패시브로만 제공합니다. `active`, `allow_unscoped`, `unsafe`, `aggressive`, `insecure`, `concurrency` 인자는 스키마에서 빠지고, 그중 하나를 켠 호출은 `TOOL_DISABLED`로 거절됩니다. 도구 전체를 쓰려면 스펙에 이름을 적으세요(`--tools='@recon,probe_scan'`).
 
 `--tools`는 도구 이름, `*` 글롭, `@프로필`을 쉼표로 나열한 것이고 왼쪽부터 적용됩니다. `-`를 앞에 붙인 항목은 빼냅니다:
 

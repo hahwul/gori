@@ -9,8 +9,8 @@ module Gori
   module Probe
     module Active
       # Notices an origin that has stopped answering, so that it does not take the whole scan's
-      # time. The checks run one after another, and each waits its timeout out: one unanswered
-      # endpoint cost four minutes, during which no other host was probed.
+      # time. A host's checks run one after another, and each waits its timeout out: one unanswered
+      # endpoint cost four minutes, during which nothing else of that host was probed.
       #
       # Silence alone proves nothing. A filter that drops attack payloads is silent for several
       # checks in a row and answers the next one, and some endpoints hold every request open. So a
@@ -18,7 +18,8 @@ module Gori
       # given up when that goes unanswered too, and its origin is put on hold when that happened
       # to SILENT_FLOWS flows in a row. A hold runs out by itself, and the next flow asks again.
       #
-      # Used by both send loops, `Active.analyze` and the live `Analyzer`.
+      # Used by both send loops, `Active.analyze` and the live `Analyzer`. One breaker serves all
+      # the hosts of a scan; `HostQueue` keeps the turns of one origin from overlapping.
       class Breaker
         alias Site = {String, String, Int32} # scheme, host, port
 
@@ -34,10 +35,6 @@ module Gori
           property hold : Time::Span = HOLD
           property held_until : Time::Instant? = nil
         end
-
-        # Was the flow of the last turn given up? A caller that may not take a turn at all, as for a
-        # refused flow, sets it false first.
-        property? gave_up = false
 
         def initialize(@timeout : Time::Span, @clock : Proc(Time::Instant) = -> { Time.instant })
           @silences = {} of String => Silence
@@ -82,7 +79,6 @@ module Gori
 
         # `detail`'s turn on `sender`. Asks at once when the origin is already in doubt.
         def turn(origin : String, detail : Store::FlowDetail, sender : Fuzz::Backend) : Turn
-          @gave_up = false
           turn = Turn.new(self, origin, detail, sender)
           turn.ask if in_doubt?(origin)
           turn
@@ -134,7 +130,7 @@ module Gori
             @silent = 0
             case captured_unanswered?
             when true
-              @over = @breaker.gave_up = true
+              @over = true
               @paused = @breaker.unanswered(@origin)
             when false
               @breaker.answered(@origin)

@@ -43,6 +43,8 @@ require "./active/log4shell_oast"
 require "./active/sourcemap_active"
 require "./active/coverage"
 require "./active/breaker"
+require "./active/host_queue"
+require "./active/wire_sender"
 require "./proof"
 require "../outbound"
 require "../scope"
@@ -182,6 +184,26 @@ module Gori
         end
       end
 
+      # Take for `detail` every surface of it that is still free. Returns all of its surfaces, and
+      # whether one of them was free. `fresh?` for a scan that queues its flows: it has to know
+      # before the flows ahead of this one were probed. Hashes, because the keys of a whole
+      # capture are kept.
+      def self.claim(detail : Store::FlowDetail, opts : Options, disabled : Set(String),
+                     claimed : Set(UInt64)) : {Array(UInt64), Bool}
+        keys = [] of UInt64
+        return {keys, false} if refused_flow?(detail.row)
+        fresh = false
+        RULES.each do |rule|
+          next if Probe.rule_disabled?(rule.info.id, disabled)
+          next unless key = rule.dedup_key(detail, opts).try(&.hash)
+          keys << key
+          fresh = true if claimed.add?(key)
+        rescue
+          fresh = true # `analyze`'s to isolate and report, as in `fresh?`
+        end
+        {keys, fresh}
+      end
+
       # The plan `analyze` should send for one rule, or nil to skip it. When a `seen` set is
       # given, a surface already probed (its `dedup_key` in the set) is rejected before the plan
       # is built, and the key of a plan that WILL be sent is recorded — the headless twin of the
@@ -226,13 +248,14 @@ module Gori
       # `Fuzz::Sender#initialize` used to file Probe Active under "nothing to amortise"; that
       # was written for a one-shot sender and is the opposite of what these loops do.
       # `idle_conns: 1` because both loops are sequential: one socket is the most that can
-      # ever be checked out. The caller closes it.
+      # ever be checked out. The caller closes it. `wire` is what the senders of a scan share, see
+      # `WireSender`.
       def self.sender(detail : Store::FlowDetail, outbound : Outbound, verify_upstream : Bool,
-                      timeout : Time::Span, overrides : Gori::HostOverrides?) : Fuzz::Sender
+                      timeout : Time::Span, overrides : Gori::HostOverrides?, wire : Wire) : Fuzz::Sender
         row = detail.row
         http2, http3 = transport(detail)
-        Fuzz::Sender.new(Fuzz::Origin.new(row.scheme, row.host, row.port), outbound, http2,
-          verify_upstream, timeout: timeout, keep_alive: true, idle_conns: 1,
+        WireSender.new(Fuzz::Origin.new(row.scheme, row.host, row.port), outbound, http2,
+          verify_upstream, wire, timeout: timeout, keep_alive: true, idle_conns: 1,
           overrides: overrides, http3: http3)
       end
 
@@ -291,8 +314,9 @@ module Gori
       # records the canaries (`Probe::Planted.record`) for the second-order reflection rule.
       # `coverage` (optional) collects the checks that got no usable answer; see `Coverage`.
       # `breaker` ends this flow's checks once the origin no longer answers; a scan passes its own,
-      # shared by every flow of it. The caller asks it `held?` before calling, and
-      # `gave_up?` afterwards for whether this flow was cut short.
+      # shared by every flow of it. The caller asks it `held?` before calling. `on_give_up`
+      # (optional) says that this flow was cut short.
+      # `wire` is shared by everything a scan sends at the same time, see `WireSender`.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -307,7 +331,9 @@ module Gori
                        on_plant : Proc(String, Array(Param), Nil)? = nil,
                        seen : Set(String)? = nil,
                        coverage : Coverage? = nil,
-                       breaker : Breaker = Breaker.new(timeout)) : Array(Detection)
+                       breaker : Breaker = Breaker.new(timeout),
+                       on_give_up : Proc(Nil)? = nil,
+                       wire : Wire = Wire.new) : Array(Detection)
         # A short-circuited flow is refused before a single probe is sent (#511). Its baseline
         # response came from a Match&Replace stub, not from the origin, so every differential
         # this builds would be measuring the rule — and the probes themselves WOULD reach the
@@ -320,7 +346,7 @@ module Gori
         sender = if base = backend
                    Fuzz::GatedBackend.new(base, outbound).as(Fuzz::Backend)
                  else
-                   Active.sender(detail, outbound, verify_upstream, timeout, overrides)
+                   Active.sender(detail, outbound, verify_upstream, timeout, overrides, wire)
                  end
 
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
@@ -382,6 +408,7 @@ module Gori
             on_error.try &.call(rule.info.id, ex)
           end
         end
+        on_give_up.try(&.call) if turn.over?
         out
       ensure
         # Release the keep-alive pool's parked socket. In the ensure so a rule that escapes

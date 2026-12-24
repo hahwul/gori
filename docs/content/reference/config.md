@@ -692,7 +692,8 @@ How background jobs (Miner, Fuzzer, Probe, Discover) announce their results. Set
 ```json
 {
   "probe": {
-    "active_notify": "when-found"
+    "active_notify": "when-found",
+    "concurrency": 4
   }
 }
 ```
@@ -700,6 +701,7 @@ How background jobs (Miner, Fuzzer, Probe, Discover) announce their results. Set
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `active_notify` | string | `"when-found"` | When an active scan notifies: `"when-found"`, `"always"`, or `"off"` |
+| `concurrency` | integer | `4` | Hosts an active scan probes at the same time, 1 to 16. Each host still gets one request at a time |
 
 ### discover
 

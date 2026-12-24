@@ -490,9 +490,7 @@ module Gori
       end
       parse_mine_prefs(root["mine"]?)
       parse_fuzzer_prefs(root["fuzzer"]?)
-      if pr = root["probe"]?.try(&.as_h?)
-        pr["active_notify"]?.try(&.as_s?).try { |s| self.probe_active_notify = s }
-      end
+      root["probe"]?.try(&.as_h?).try { |pr| parse_probe(pr) }
       parse_discover_prefs(root["discover"]?)
       parse_redaction(root["redaction"]?)
       parse_mcp(root["mcp"]?)

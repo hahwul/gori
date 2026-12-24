@@ -3,6 +3,7 @@ require "../ql"
 require "../outbound"
 require "../scope"
 require "../host_overrides"
+require "../settings"
 require "./issue"
 require "./passive"
 require "./active"
@@ -40,16 +41,22 @@ module Gori
         def initialize(@remaining : Int32?)
         end
 
-        # True when this scan may still send. Consumes one unit when it can.
+        # Consumes one unit, or false when none is left.
         def take? : Bool
-          n = @remaining
-          return true unless n
-          if n <= 0
-            @exhausted = true
-            return false
-          end
+          n = @remaining || return true
+          return false if n <= 0
           @remaining = n - 1
           true
+        end
+
+        # A unit that was taken for a flow nobody was asked about after all.
+        def give_back : Nil
+          @remaining.try { |n| @remaining = n + 1 }
+        end
+
+        # A flow went without its probes for want of a unit.
+        def refuse : Nil
+          @exhausted = true
         end
 
         # Whether the cap actually STOPPED a send. `ids.size > limit` is not the same question:
@@ -136,73 +143,216 @@ module Gori
       # item the scope would have refused, or that sends nothing new, spends the cap on a send
       # that never happens and makes `exhausted?` report a truncation that truncated nothing
       # (see `Budget#exhausted?`).
+      #
+      # The scan reads the items in order and offers each here; `concurrency` workers probe them,
+      # one host each (`Active::HostQueue`). What a host is sent, and in which order, does not
+      # depend on that number, nor does the report: see `deliver` for the findings and `admit`
+      # for the cap.
       private class ActiveHalf
-        # Surfaces already probed in this scan (`Plan#dedup_key`s). Without it a project holding
-        # 200 captures of `GET /api/items?page=` sent every rule's probes 200 times, and — worse —
-        # spent 200 units of `active_limit` on one surface, so the distinct endpoints after it
-        # were never probed at all while the scan reported itself complete.
-        @seen = Set(String).new
-        # Flows the breaker cut short or skipped, and whether the budget was charged for them.
-        @unanswered = [] of {Int64, Bool}
+        # One item to probe: a captured flow, read again when its turn comes, or a Repeater tab.
+        # `again` in the second pass, and `cut_short` when the first one had begun with it.
+        private record Job, site : Active::Breaker::Site, flow_id : Int64?,
+          repeater_id : Int64? = nil, tab : Store::FlowDetail? = nil, keys : Array(UInt64) = [] of UInt64,
+          again : Bool = false, cut_short : Bool = false
 
+        # Surfaces the queued flows will probe, and those that were probed (`Plan#dedup_key`s).
+        # Without them a project holding 200 captures of `GET /api/items?page=` sent every rule's
+        # probes 200 times, and — worse — spent 200 units of `active_limit` on one surface, so the
+        # distinct endpoints after it were never probed at all while the scan reported itself
+        # complete.
+        @claimed = Set(UInt64).new
+        @seen = Set(String).new
+        # The flows that only repeat surfaces of others, by their surfaces, for `take_over`.
+        @repeats = {} of Array(UInt64) => Array(Int64)
+        # Surfaces of the flows that were given up for good.
+        @silent = Set(UInt64).new
+        # Flows waiting for a unit of the budget, in capture order.
+        @parked = Deque(Job).new
+        # Flows the breaker cut short or skipped, for `revisit`.
+        @unanswered = [] of Job
+        @early : Array(Detection)? = [] of Detection
+        @proved = {} of {String, String} => Store::Severity
+        @failure : Exception? = nil
+        @workers = 0
+
+        # `sink` takes the findings, and `done` hears of every item that was probed.
         def initialize(@store : Store, @active : Bool, @cfg : RuleConfig, @outbound : Outbound,
                        @verify_upstream : Bool, @overrides : Gori::HostOverrides?,
                        @opts : Active::Options, @budget : Budget, @breaker : Active::Breaker,
-                       @coverage : Active::Coverage?, @on_error : Proc(String, Exception, Nil)?)
+                       @coverage : Active::Coverage?, @on_error : Proc(String, Exception, Nil)?,
+                       @concurrency : Int32, @stop : Proc(Bool), @sink : Proc(Array(Detection), Nil),
+                       @done : Proc(Nil))
+          @wire = Active::Wire.new
+          @jobs = Active::HostQueue(Job).new { @concurrency }
         end
 
-        # A captured flow's findings. One that only repeats surfaces this scan already probed
-        # sends nothing.
-        def flow(detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless allowed?(detail) && fresh?(detail)
-          row = detail.row
-          if held?(row)
-            @unanswered << {row.id, false}
-            return [] of Detection
+        # Queue a captured flow. False when there is nothing to send for it, as for one that only
+        # repeats surfaces of the flows before it.
+        def flow(detail : Store::FlowDetail) : Bool
+          return false unless allowed?(detail)
+          keys, fresh = Active.claim(detail, @opts, @cfg.disabled, @claimed)
+          if fresh
+            admit(Job.new(Active::Breaker.site(detail.row), detail.row.id, keys: keys))
+          elsif !keys.empty?
+            (@repeats[keys] ||= [] of Int64) << detail.row.id
           end
-          return [] of Detection unless @budget.take?
-          found = probe(detail, row.id, @seen)
-          @unanswered << {row.id, true} if @breaker.gave_up?
-          found
+          fresh
         end
 
-        # A Repeater tab's. Each is an operator-authored request, probed on its own terms rather
-        # than deduped against the flows.
-        def repeater(detail : Store::FlowDetail, flow_id : Int64?) : Array(Detection)
-          return [] of Detection unless allowed?(detail)
-          if held?(detail.row)
-            @coverage.try &.gave_up(detail.row)
-            return [] of Detection
+        # Queue a Repeater tab. Each is an operator-authored request, probed on its own terms
+        # rather than deduped against the flows.
+        def repeater(detail : Store::FlowDetail, repeater_id : Int64, flow_id : Int64?) : Bool
+          return false unless allowed?(detail)
+          admit(Job.new(Active::Breaker.site(detail.row), flow_id, repeater_id, detail))
+          true
+        end
+
+        # The store failed under a worker, so the items to come would fail too.
+        def failed? : Bool
+          !@failure.nil?
+        end
+
+        # Every item was offered: wait for the probes, and raise what a worker could not handle.
+        def finish : Nil
+          if early = @early
+            @early = nil
+            @sink.call(early)
           end
-          return [] of Detection unless @budget.take?
-          found = probe(detail, flow_id, nil)
-          @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
-          found
+          @jobs.drain
+          revisit
+          @jobs.drain
+          take_over
+          @jobs.drain
+          leave_parked unless @stop.call
+          @failure.try { |ex| raise ex }
+        end
+
+        # Send the workers home. Waits for the ones in the middle of an item, since the caller is
+        # about to close the store they write to.
+        def close : Nil
+          @jobs.close
+          @jobs.drain
+        end
+
+        # The cap is charged in this order, whichever host is faster, so that two runs of one scan
+        # probe the same flows.
+        private def admit(job : Job) : Nil
+          @parked.empty? && @budget.take? ? enqueue(job) : (@parked << job)
+        end
+
+        private def enqueue(job : Job) : Nil
+          if @workers < @concurrency
+            @workers += 1
+            spawn(name: "probe-scan-worker") { work }
+          end
+          @jobs.push(Active::HostQueue.host(job.site[1], @overrides), job)
+        end
+
+        private def work : Nil
+          while taken = @jobs.take
+            host, job = taken
+            begin
+              @stop.call ? @jobs.close : attempt(job)
+            ensure
+              @jobs.release(host)
+            end
+          end
+        end
+
+        private def attempt(job : Job) : Nil
+          held?(job) ? put_off(job) : run(job)
+          @done.call unless job.again
+        rescue ex : DB::Error | SQLite3::Exception
+          # The store is the substrate, not one flow's data: see the reader's twin of this.
+          @failure ||= ex
+          @jobs.close
+        rescue ex
+          @on_error.try &.call(job.repeater_id.try { |id| "repeater #{id}" } || "flow #{job.flow_id}", ex)
+          @done.call unless job.again
+        end
+
+        private def held?(job : Job) : Bool
+          @breaker.held?(Active::Breaker.origin(job.site, @overrides))
+        end
+
+        private def run(job : Job) : Nil
+          detail = job.tab || job.flow_id.try { |id| @store.get_flow_for_scan(id, Passive::Context::BODY_CAP) }
+          return spare(job) if detail.nil? || (job.again && !Active.fresh?(detail, @opts, @cfg.disabled, @seen))
+          gave_up = false
+          deliver(probe(detail, job, -> { gave_up = true; nil }))
+          return unless gave_up
+          if job.again || job.tab
+            @silent.concat(job.keys)
+            @coverage.try(&.gave_up(detail.row))
+          else
+            @unanswered << job.copy_with(cut_short: true)
+          end
+        end
+
+        # An origin on hold is asked nothing.
+        private def put_off(job : Job) : Nil
+          job.again || job.tab ? skipped(job) : (@unanswered << job)
+          spare(job)
+        end
+
+        # Nothing was sent for it, so its unit goes to the next flow that waits for one.
+        private def spare(job : Job) : Nil
+          return if job.cut_short # spent the first time
+          (waiting = @parked.shift?) ? enqueue(waiting) : @budget.give_back
+        end
+
+        private def skipped(job : Job) : Nil
+          @silent.concat(job.keys)
+          row = job.tab.try(&.row) || job.flow_id.try { |id| @store.flow_row(id) }
+          @coverage.try &.gave_up(row) if row
         end
 
         # Once more at the end of the flows, for an origin that was only away for a while: `@seen`
         # keeps the checks already made. One that is still silent costs a request to find out. The
         # flows nobody asked go first: those that were cut short may be endpoints that hold every
         # request open, on an origin that answers all the others.
-        def revisit(stopped : Proc(Bool), & : Array(Detection) ->) : Nil
+        private def revisit : Nil
+          return if @unanswered.empty? || @stop.call
           @breaker.end_holds
-          cut_short, skipped = @unanswered.partition { |(_, charged)| charged }
-          (skipped + cut_short).each_with_index do |(id, charged), i|
-            Fiber.yield if i % YIELD_EVERY == YIELD_EVERY - 1 # a held flow is read and sends nothing
-            break if stopped.call
-            detail = @store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
-            next unless detail && fresh?(detail)
-            if held?(detail.row)
-              @coverage.try &.gave_up(detail.row)
-            elsif charged || @budget.take?
-              yield probe(detail, id, @seen)
-              @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
-            end
-          rescue ex : DB::Error | SQLite3::Exception
-            raise ex
-          rescue ex
-            @on_error.try &.call("flow #{id}", ex)
+          @unanswered.sort_by! { |job| {job.cut_short ? 1 : 0, job.flow_id || 0_i64} }
+          @unanswered.each do |job|
+            job = job.copy_with(again: true)
+            job.cut_short ? enqueue(job) : admit(job)
           end
+        end
+
+        # A flow takes its surfaces when it is queued, and may then probe fewer: it was deleted
+        # meanwhile, or a rule found nothing to send for it (`SourcemapActive` and an inline map).
+        # The flows passed over for it get their turn then. Those of a silent endpoint do not.
+        private def take_over : Nil
+          return if @repeats.empty? || failed? || @stop.call
+          @seen.each { |key| @claimed.delete(key.hash) }
+          @silent.each { |key| @claimed.delete(key) }
+          return if @claimed.empty?
+          ids = [] of Int64
+          @repeats.each { |keys, flows| ids.concat(flows) if keys.any? { |key| @claimed.includes?(key) } }
+          ids.sort!.each do |id|
+            row = @store.flow_row(id) || next
+            admit(Job.new(Active::Breaker.site(row), id, again: true))
+          end
+        end
+
+        # The flows no unit was left for. One whose origin is on hold would not have used it.
+        private def leave_parked : Nil
+          @parked.each do |job|
+            held?(job) ? skipped(job) : @budget.refuse
+            @done.call unless job.again
+          end
+        end
+
+        # A host's findings arrive in the order of its flows, and a group of the report belongs to
+        # one host, so the workers may interleave. The passive half is another matter: a few codes
+        # come from both halves, and the first finding of a group gives it its evidence. So the
+        # probes' findings wait until the reader is done, without the proofs nobody will file.
+        private def deliver(found : Array(Detection)) : Nil
+          return if found.empty?
+          return @sink.call(found) unless early = @early
+          found.each { |d| early << Scan.lean(d, @proved) }
         end
 
         # `!@cfg.degraded`: the disabled-rule set could not be read, so gori does not know which
@@ -227,20 +377,13 @@ module Gori
           !@outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
         end
 
-        private def fresh?(detail : Store::FlowDetail) : Bool
-          Active.fresh?(detail, @opts, @cfg.disabled, @seen)
-        end
-
-        private def held?(row : Store::FlowRow) : Bool
-          @breaker.held?(Active::Breaker.origin(row, @overrides))
-        end
-
-        private def probe(detail : Store::FlowDetail, flow_id : Int64?, seen : Set(String)?) : Array(Detection)
-          @breaker.gave_up = false
-          Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
+        private def probe(detail : Store::FlowDetail, job : Job, on_give_up : Proc(Nil)) : Array(Detection)
+          found = Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
             overrides: @overrides, opts: @opts, disabled: @cfg.disabled, on_error: @on_error,
-            on_oob: oob_sink(detail.row, flow_id), on_plant: plant_sink(detail.row, flow_id),
-            seen: seen, coverage: @coverage, breaker: @breaker)
+            on_oob: oob_sink(detail.row, job.flow_id), on_plant: plant_sink(detail.row, job.flow_id),
+            seen: job.tab ? nil : @seen, coverage: @coverage, breaker: @breaker, on_give_up: on_give_up, wire: @wire)
+          return found unless rid = job.repeater_id
+          found.map { |d| Probe.with_source(d, flow_id: job.flow_id, repeater_id: rid) }
         end
 
         # The sink that turns a planted payload into a durable row. Closes over the flow being
@@ -313,7 +456,8 @@ module Gori
                    stop : Proc(Bool)? = nil,
                    on_error : Proc(String, Exception, Nil)? = nil,
                    persist : Persist? = nil,
-                   coverage : Active::Coverage? = nil) : {Array(Group), Int32}
+                   coverage : Active::Coverage? = nil,
+                   concurrency : Int32 = Settings.probe_concurrency) : {Array(Group), Int32}
         # Read the Rules config ONCE per scan (not per flow) — same as the Analyzer, which
         # loads it at construction and only re-reads on an explicit rules reload.
         cfg = rules || RuleConfig.load(store)
@@ -341,11 +485,12 @@ module Gori
         scan_flows(store, ids, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts,
           rules: cfg, progress: progress, active_budget: budget, overrides: ov,
-          stop: stop, on_error: on_error, sink: sink, coverage: coverage, breaker: breaker)
+          stop: stop, on_error: on_error, sink: sink, coverage: coverage, breaker: breaker,
+          concurrency: concurrency)
         _, repeater_n = scan_repeaters(store, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts, rules: cfg,
           active_budget: budget, overrides: ov, stop: stop, on_error: on_error, sink: sink,
-          coverage: coverage, breaker: breaker)
+          coverage: coverage, breaker: breaker, concurrency: concurrency)
         # BEFORE the out-of-band sweep below joins the list: the sweep writes its promotions
         # itself, so persisting them here again would count every one twice. A stopped scan
         # writes nothing, for the reason the sweep is skipped — its caller has walked away.
@@ -371,7 +516,7 @@ module Gori
 
       # `d` without its proof when a kept detection of the same row already has one as severe.
       # `Proof.record` files one per row, and each holds a whole response until the scan ends.
-      private def lean(d : Detection, proved : Hash({String, String}, Store::Severity)) : Detection
+      def lean(d : Detection, proved : Hash({String, String}, Store::Severity)) : Detection
         return d unless d.proof
         key = {d.code, d.host}
         best = proved[key]?
@@ -444,23 +589,29 @@ module Gori
                      on_error : Proc(String, Exception, Nil)? = nil,
                      sink : Proc(Array(Detection), Nil)? = nil,
                      coverage : Active::Coverage? = nil,
-                     breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT)) : Array(Detection)
+                     breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT),
+                     concurrency : Int32 = Settings.probe_concurrency) : Array(Detection)
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
         detections = [] of Detection
         budget = active_budget || Budget.new(active_limit)
         opts = with_oob(store, opts, active)
-        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error)
+        halt = -> { stopped?(stop) }
+        done = 0
+        tick = -> { progress.try &.call(done, ids.size); done += 1; nil }
+        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error,
+          concurrency.clamp(1, Settings::PROBE_CONCURRENCY_MAX), halt, ->(found : Array(Detection)) { emit(found, detections, sink) }, tick)
         planted = Planted.lookup(store)
         ids.each_with_index do |id, i|
           # Before the flow is READ, not merely before its active probes: a stop is the caller
           # saying the whole scan is over, so it must cost the store nothing further either.
           # The granularity is one flow — a probe already on the socket owns its own timeout,
           # exactly as `Minimize::Stop` documents — so the guarantee is "at most one more
-          # flow's probes", which is the difference between 1 and `PROBE_ACTIVE_MAX_FLOWS`.
-          break if stopped?(stop)
+          # flow's probes" per host at work, not `PROBE_ACTIVE_MAX_FLOWS` of them.
+          break if halt.call || half.failed?
           found = [] of Detection
+          queued = false
           begin
             detail = store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
             if detail && detail.response_head
@@ -469,7 +620,7 @@ module Gori
               # WS frames come from `scan_ws_frames`, a page at a time, rather than as one array
               # handed to `Passive.analyze` above (the only rule that reads them is the WS one).
               found.concat(scan_ws_frames(store, detail, id, cfg)) if Probe.ws_transcript_possible?(detail)
-              found.concat(half.flow(detail))
+              queued = half.flow(detail)
             end
           rescue ex : DB::Error | SQLite3::Exception
             # The store is the substrate, not one flow's data: if it is closing or broken every
@@ -482,21 +633,25 @@ module Gori
             on_error.try &.call("flow #{id}", ex)
           end
           emit(found, detections, sink)
-          progress.try &.call(i, ids.size)
-          pause(i)
+          tick.call unless queued # else the worker's to report
+          pause(i, active)
         end
-        half.revisit(-> { stopped?(stop) }) { |found| emit(found, detections, sink) }
+        half.finish
         detections
+      ensure
+        half.try &.close
       end
 
       # How many items a scan covers between yields. A request-free scan never waits on I/O, so
       # without one it held the fiber for the whole capture: an MCP server's reader could not
       # answer `ping` or read the `notifications/cancelled` that `stop` is waiting for — 1–4 s
-      # on 200k flows. A yield with nothing else runnable costs microseconds.
+      # on 200k flows. A yield with nothing else runnable costs microseconds. An active scan yields
+      # at every item: its probes are answered meanwhile, and the time a rule measures must not
+      # include 32 items of somebody else's analysis.
       YIELD_EVERY = 32
 
-      private def pause(i : Int32) : Nil
-        Fiber.yield if i % YIELD_EVERY == YIELD_EVERY - 1
+      private def pause(i : Int32, active : Bool) : Nil
+        Fiber.yield if active || i % YIELD_EVERY == YIELD_EVERY - 1
       end
 
       # One item's findings, to the caller's `sink` when it streams them, else into the list
@@ -566,21 +721,24 @@ module Gori
                          on_error : Proc(String, Exception, Nil)? = nil,
                          sink : Proc(Array(Detection), Nil)? = nil,
                          coverage : Active::Coverage? = nil,
-                         breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT)) : {Array(Detection), Int32}
+                         breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT),
+                         concurrency : Int32 = Settings.probe_concurrency) : {Array(Detection), Int32}
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
         detections = [] of Detection
         budget = active_budget || Budget.new(nil)
         opts = with_oob(store, opts, active)
-        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error)
+        halt = -> { stopped?(stop) }
+        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error,
+          concurrency.clamp(1, Settings::PROBE_CONCURRENCY_MAX), halt, ->(found : Array(Detection)) { emit(found, detections, sink) }, -> { })
         n = 0
         planted = Planted.lookup(store)
         store.repeaters.each do |rec|
           # The flow half's twin, and the reason `scan_all` threads ONE `stop` into both: the
           # budget is shared across the halves, so a stop that bound only one of them would
           # let the second half spend what the first had left.
-          break if stopped?(stop)
+          break if halt.call || half.failed?
           next unless detail = Probe.detail_from_repeater(rec)
           n += 1
           found = [] of Detection
@@ -594,18 +752,19 @@ module Gori
             scan_repeater_ws_frames(store, detail, rec.id, cfg).each do |d|
               found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
-            half.repeater(detail, rec.flow_id).each do |d|
-              found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
-            end
+            half.repeater(detail, rec.id, rec.flow_id)
           rescue ex : DB::Error | SQLite3::Exception
             raise ex
           rescue ex
             on_error.try &.call("repeater #{rec.id}", ex)
           end
           emit(found, detections, sink)
-          pause(n - 1)
+          pause(n - 1, active)
         end
+        half.finish
         {detections, n}
+      ensure
+        half.try &.close
       end
 
       # Has the caller asked this scan to stop? ONE home, read from three loops, so a later

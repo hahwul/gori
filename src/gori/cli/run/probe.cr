@@ -55,6 +55,7 @@ module Gori
         unsafe = false
         aggressive = false
         insecure = false
+        concurrency = Settings.probe_concurrency
         lenient = false
         strict = false
         in_scope = false
@@ -87,6 +88,7 @@ module Gori
           p.on("--allow-unscoped", "With --active, probe flows even when outside the project scope (default: only scope-included hosts)") { allow_unscoped = true }
           p.on("--unsafe", "With --active, ALSO probe unsafe methods (POST/PUT/PATCH/DELETE) — re-sends may mutate server data") { unsafe = true }
           p.on("--aggressive", "With --active, raise per-rule caps + wider bypass sets (implies --unsafe)") { aggressive = true }
+          p.on("--concurrency=N", "With --active, hosts probed at the same time, each still one request at a time (default #{Settings.probe_concurrency}, max #{Settings::PROBE_CONCURRENCY_MAX})") { |v| concurrency = parse_probe_concurrency(v) }
           # Every other outbound `gori run` subcommand carries this; probe did not, so
           # `scan_all`'s `verify_upstream: true` default was unreachable from the CLI and an
           # internal target with a self-signed certificate failed every active probe with no
@@ -188,7 +190,7 @@ module Gori
             verify_upstream: !insecure,
             allow_unscoped: allow_unscoped, opts: opts, rules: cfg, progress: probe_progress_meter(meter),
             on_error: ->(where : String, ex : Exception) { scan_errors << "#{where}: #{ex.message}"; nil },
-            persist: writer, coverage: coverage)
+            persist: writer, coverage: coverage, concurrency: concurrency)
           STDERR.print "\r\e[K" if meter # clear the in-place meter before the summary line
           if w = writer
             # Every finding is written, before --severity/--category/--in-scope narrow the
@@ -955,6 +957,13 @@ module Gori
       private def self.truncate_query(q : String?) : String?
         return q unless q && q.size > QUERY_ECHO_LIMIT
         "#{q[0, QUERY_ECHO_LIMIT]}…"
+      end
+
+      private def self.parse_probe_concurrency(v : String) : Int32
+        n = parse_count(v, "--concurrency")
+        max = Settings::PROBE_CONCURRENCY_MAX
+        usage_abort "gori run probe: --concurrency takes at most #{max} hosts, not #{n}" if n > max
+        n
       end
 
       private def self.parse_severity(v : String, flag : String = "--severity") : Store::Severity

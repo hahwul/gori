@@ -102,9 +102,10 @@ describe Coverage do
       coverage.judged(rule, flow, [reply, reply(timed_out: true)], found: true)
       coverage.empty?.should be_true
       coverage.judged(rule, flow, [reply, reply(timed_out: true), reply(error: "timed out")], found: false)
-      entry = coverage.unjudged["timed out"]
+      entry = coverage.unjudged.first
+      entry.reason.should eq("timed out")
       entry.probes.should eq(2)
-      entry.rules.to_a.should eq(["sqli_boolean_based"])
+      entry.rules.should eq(["sqli_boolean_based"])
       json = JSON.parse(JSON.build { |j| coverage.to_json(j) })
       json["not_judged"][0]["first_url"].as_s.should eq("https://acme.test/p?q=mug")
       json["not_run"]?.should be_nil
