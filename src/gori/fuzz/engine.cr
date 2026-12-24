@@ -154,6 +154,12 @@ module Gori::Fuzz
       nil
     end
 
+    # The `$BIND` references the requests carried as text (`Env.unresolved_bind`), each once. A
+    # sweep whose session never bound measures the target as a stranger, and no row says so.
+    def unresolved_bind : Array(String)
+      [] of String
+    end
+
     # Release any transport a backend is holding open (the keep-alive pool's parked
     # sockets). Called once when a run ends. A no-op by default so the spec doubles and
     # the connection-per-send backends stay three-line classes.
@@ -262,6 +268,7 @@ module Gori::Fuzz
     # Sends refused by the scope gate — never put on the wire.
     getter blocked : Int64 = 0_i64
     getter blocked_reason : String? = nil
+    getter unresolved_bind : Array(String) = [] of String
     # Race warm-up requests actually put on the wire (one per successfully-dialed connection
     # when `send_race` is given a warmup). Reported via `extra_requests`, exactly like the
     # ConnPool's stale re-sends: a per-connection send that rides BELOW the caller's own count,
@@ -355,6 +362,19 @@ module Gori::Fuzz
 
     private def literal? : Bool
       !@expand_bindings || (@evidence && @evidence_literals.nil?)
+    end
+
+    # The `$BIND` references `bytes` will carry as text, read before `expand_send` takes the `$$`
+    # escapes out. Never a payload's, a capture's own, or a literal run's.
+    private def unset_bind(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Array(String)
+      return [] of String if literal?
+      Gori::Env.unresolved_bind(bytes, @evidence_literals, verbatim)
+    end
+
+    # Keep them for the run's report, unless `result` never reached the origin.
+    private def note_unset(unset : Array(String), result : Repeater::Result) : Nil
+      return if unset.empty? || Repeater::SendError.kind(result.error) == "connect"
+      unset.each { |name| @unresolved_bind << name unless @unresolved_bind.includes?(name) }
     end
 
     # The `$NAME` pass over one message, `Repeater::Sender#expand_send`'s rule: a capture's own
@@ -552,6 +572,7 @@ module Gori::Fuzz
       end
       before_send_refresh
       gen = generation
+      unset = unset_bind(bytes, verbatim)
       bytes = expand_send(bytes, verbatim, gen)
       # The ACTIVE SESSION SLOT's header overlay, after the `$NAME` pass and BEFORE the scope
       # gate below — the gate keys on the target actually sent, and an overlay is header-only
@@ -606,6 +627,7 @@ module Gori::Fuzz
       # from — deliberately keeps the TEMPLATE (an overlay baked into a seed would pin an
       # identity the slot is supposed to apply per send), so the wire rides separately, for
       # the recorder alone. See `Fuzz::HistoryRecord`.
+      note_unset(unset, result)
       result.with_wire(bytes)
     end
 
@@ -630,6 +652,8 @@ module Gori::Fuzz
       end
       before_send_refresh
       ws_gen = generation
+      unset = unset_bind(handshake, verbatim) +
+              frames.reject(&.evidence).flat_map { |f| unset_bind(f.payload, f.payload_spans) }
       wire = expand_send(handshake, verbatim, ws_gen)
       # The handshake takes the session-slot overlay and the frames do not. It IS an HTTP
       # request head — the session a WebSocket rides is chosen there — while a frame has no
@@ -664,7 +688,9 @@ module Gori::Fuzz
       frames = res.upgraded? ? inbound_count(res) : nil
       # `sent_head` over `wire`: `WsEngine` rewrites the handshake (fresh key, no extensions)
       # before writing it, and the stored wire is the request the server's Accept answers.
-      {adapt_ws(res).with_wire(res.sent_head || wire), WsOutcome.new(res.close_code, frames, res.note, res.truncated)}
+      result = adapt_ws(res).with_wire(res.sent_head || wire)
+      note_unset(unset, result)
+      {result, WsOutcome.new(res.close_code, frames, res.note, res.truncated)}
     end
 
     # A `WsEngine::Result` in the shape `Fuzz::Matcher` already reads, so the matcher needs no
@@ -820,6 +846,7 @@ module Gori::Fuzz
       # A refresh happens BEFORE the group is dialled, never between warm-up and release: the
       # race's whole premise is that nothing else happens in that window.
       before_send_refresh
+      unset = jobs.uniq(&.bytes.to_unsafe).flat_map { |j| unset_bind(j.bytes, j.payload_spans) }
       wires = race_wires(jobs)
       # Nothing to hold back — degrade rather than slice a negative/empty tail. Never hit by a
       # real HTTP request (always well over 2 bytes); a defensive floor for a hand-built Job.
@@ -847,7 +874,10 @@ module Gori::Fuzz
         (err = wire_block(wire)) ? (results[i] = refused(err)) : live << i
       end
       @outbound.refund((jobs.size - live.size) * each) if live.size < jobs.size
-      release_live(jobs, wires, live, warmup, timeout || @timeout).each_with_index { |r, k| results[live[k]] = r }
+      release_live(jobs, wires, live, warmup, timeout || @timeout).each_with_index do |r, k|
+        results[live[k]] = r
+        note_unset(unset, r)
+      end
       results.map { |r| r || Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "race: no result") }
     end
 
@@ -945,7 +975,7 @@ module Gori::Fuzz
     end
 
     delegate blocked, blocked_reason, extra_requests, evidence?, http2?, http3?, pooled?,
-      ws_notes, ws_note_reason, close, to: @inner
+      ws_notes, ws_note_reason, unresolved_bind, close, to: @inner
 
     def resend_veto=(veto : Proc(String?, String?)) : Nil
       @inner.resend_veto = veto
@@ -1266,6 +1296,11 @@ module Gori::Fuzz
       # stopped when it is. The pacer re-reads the interval each time, so a rate the operator
       # changes is the rate the steps keep too.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
+    end
+
+    # The `$BIND` references this run's requests carried as text (`Backend#unresolved_bind`).
+    def unresolved_bind : Array(String)
+      @backend.unresolved_bind
     end
 
     # The run's macro lane, for a surface that reports it (`Plan#request_macro_info`) or the

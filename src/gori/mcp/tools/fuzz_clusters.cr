@@ -105,6 +105,7 @@ module Gori
               j.field "job_complete", fjob.status != :running
               j.field "incomplete_reason", incomplete_reason(fjob.status)
               emit_fuzz_save_state(j, fjob)
+              emit_sent_as_text(j, fjob.engine.unresolved_bind)
             end
           end)
         end
@@ -131,6 +132,7 @@ module Gori
             j.field "incomplete_reason", incomplete_reason(fjob.status)
             j.field "results_truncated", fjob.truncated?
             emit_fuzz_save_state(j, fjob)
+            emit_sent_as_text(j, fjob.engine.unresolved_bind)
           end
         end)
       end

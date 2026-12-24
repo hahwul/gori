@@ -104,6 +104,19 @@ describe Gori::Repeater::MessageDiff do
     end
   end
 
+  # The de-chunked body leaves them out, so two probes that differ only in the smuggled request
+  # read as identical.
+  it "never calls two bodies that differ only after their last chunk the same" do
+    head = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".to_slice
+    side = ->(rest : String) { Gori::Repeater::MessageDiff::Side.decoded(head, "2\r\nhi\r\n0\r\n\r\n#{rest}".to_slice) }
+    plain, get, put = side.call(""), side.call("GET /a"), side.call("PUT /a")
+    plain.lines.none?(&.includes?("last chunk")).should be_true
+    get.lines.last.should start_with("— 6 bytes after the last chunk (not shown), sha256 ")
+    get.lines.should_not eq(put.lines)
+    get.lines.should_not eq(plain.lines)
+    get.lines.should eq(side.call("GET /a").lines)
+  end
+
   it "keeps the raw lines when asked" do
     cmp = compare(%({"a":1}), %({"a":2}), raw: true)
     changes(cmp).should eq([{:del, %({"a":1})}, {:add, %({"a":2})}])

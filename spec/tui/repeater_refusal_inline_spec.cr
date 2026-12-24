@@ -205,6 +205,32 @@ describe "Gori::Tui::RepeaterController — minimize stop seam wiring" do
   end
 end
 
+class Gori::Tui::RepeaterController
+  def apply_minimize_report_for_spec(report : Gori::Repeater::Minimize::Report) : Nil
+    apply_minimize_report(@repeaters.first, report)
+  end
+end
+
+describe "Gori::Tui::RepeaterController — a minimize whose probes sent a $BIND as text" do
+  it "says so and leaves the request alone, where a proven one is installed" do
+    with_refused_tab(PLAIN_REQUEST) do |controller, host|
+      view = controller.current_view.should_not be_nil
+      before = view.request_text
+      report = Gori::Repeater::Minimize::Report.new(
+        minimized_text: "GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+        removed: [Gori::Repeater::Minimize::Removed.new(Gori::Repeater::Minimize::Kind::Cookie, "sid")],
+        sends: 4, aborted: false, note: "removed 1", sent_as_text: ["$BIND.SESS (nothing has bound it yet)"])
+      controller.apply_minimize_report_for_spec(report)
+      view.request_text.should eq(before)
+      host.statuses.last.should start_with("not applied: $BIND.SESS (nothing has bound it yet) went out as text")
+
+      controller.apply_minimize_report_for_spec(report.copy_with(sent_as_text: [] of String))
+      view.request_text.should_not eq(before)
+      host.statuses.last.should eq("removed 1")
+    end
+  end
+end
+
 # The other end of the same controller: an EXIT path, sharing the Session + FakeHost harness
 # above (a save touches no socket, so the sandbox this file leaves on is irrelevant here).
 #

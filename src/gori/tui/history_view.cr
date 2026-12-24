@@ -5326,10 +5326,10 @@ module Gori::Tui
         note = [] of Highlight::Line
         note << Highlight::Line.new
         # Green is a CLEAN read of the whole body. A note that names a stream gori could not
-        # finish (`(stream truncated)`, `(partial — …)`) is not one: the pane is showing less
-        # than the wire carried, and green there reads as "this is the response".
-        incomplete = decode_note.includes?("unsupported") || decode_note.includes?("error") ||
-                     decode_note.includes?("truncated") || decode_note.includes?("partial")
+        # finish (`(stream truncated)`, `(partial — …)`), or bytes past the last chunk, is not
+        # one: the pane is showing less than the wire carried, and green there reads as "this is
+        # the response".
+        incomplete = {"unsupported", "error", "truncated", "partial", "the last chunk"}.any? { |w| decode_note.includes?(w) }
         color = incomplete ? Theme.yellow : Theme.green
         note << [Highlight::Span.new("— #{decode_note} —", color)]
         trailer = note + trailer # decode note before the truncation note

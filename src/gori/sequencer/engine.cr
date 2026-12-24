@@ -375,6 +375,11 @@ module Gori::Sequencer
       @backend.try { |b| b.sent + b.extra_requests } || 0_i64
     end
 
+    # The `$BIND` references this run's requests carried as text (`Fuzz::Backend#unresolved_bind`).
+    def unresolved_bind : Array(String)
+      @backend.try(&.unresolved_bind) || [] of String
+    end
+
     private def emit_progress : Nil
       offer(@events, ProgressEvent.new(@collected, @sent, total, @errors, wire_requests))
     end

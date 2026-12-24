@@ -108,7 +108,22 @@ module Gori::Repeater
       removed : Array(Removed), # what was stripped, in removal order
       sends : Int32,            # total network sends (calibration + probes)
       aborted : Bool,           # true = calibration failed, request left untouched
-      note : String             # human one-liner for the status bar / notification
+      note : String,            # human one-liner for the status bar / notification
+      # `$BIND` references the probes carried as text (`Fuzz::Backend#unresolved_bind`).
+      sent_as_text : Array(String) = [] of String do
+      # Whether the trimmed request may replace the operator's own.
+      def applicable? : Bool
+        !aborted && !removed.empty? && sent_as_text.empty?
+      end
+
+      # Why a trimmed request must not be saved, or nil. An unbound session makes every probe
+      # anonymous, so the very header that carries it looks removable.
+      def withheld : String?
+        return if aborted || removed.empty? || sent_as_text.empty?
+        "#{sent_as_text.join(", ")} went out as text, so what was removed is not proven; " \
+        "bind it, then minimize again"
+      end
+    end
 
     # The immutable baseline a variant is judged against (a FROZEN snapshot of the original
     # response — never re-derived from an intermediate working request, so accumulating
@@ -144,6 +159,17 @@ module Gori::Repeater
                  backend : Fuzz::Backend,
                  stop : Stop? = nil,
                  & : Progress ->) : Report
+      report = search(base_text, auto_cl: auto_cl, resolve: resolve, backend: backend, stop: stop) { |p| yield p }
+      unset = backend.unresolved_bind
+      unset.empty? ? report : report.copy_with(sent_as_text: unset)
+    end
+
+    private def self.search(base_text : String, *,
+                            auto_cl : Bool,
+                            resolve : Proc(String, Bytes),
+                            backend : Fuzz::Backend,
+                            stop : Stop? = nil,
+                            & : Progress ->) : Report
       # Every text helper below documents itself as operating on the LF editor form, and the
       # TUI does feed LF (`TextArea#set_text` strips CR). The CLI and MCP feed the STORED
       # bytes, which are CRLF — and `split_text`'s `index("\n\n")` finds nothing in a CRLF

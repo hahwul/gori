@@ -77,6 +77,24 @@ describe "MCP compare_flows over one-line JSON bodies" do
     end
   end
 
+  # The de-chunked body leaves out what follows the last chunk, so a smuggled second response
+  # came back `identical: true`.
+  it "never calls bodies that differ only after their last chunk identical" do
+    with_store do |store|
+      head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_slice
+      a, b = ["", "HTTP/1.1 200 OK\r\n\r\n"].map do |rest|
+        cmp_flow(store, 1_i64).tap do |id|
+          store.update_response(Gori::Store::CapturedResponse.new(
+            flow_id: id, status: 200, head: head, body: "2\r\nhi\r\n0\r\n\r\n#{rest}".to_slice))
+        end
+      end
+      args = {flow_id_a: a, flow_id_b: b, pane: "response", changes_only: true}
+      res = JSON.parse(tools_for(store).call("compare_flows", JSON.parse(args.to_json)).text)
+      res["identical"].as_bool.should be_false
+      res["diff"].as_a.map(&.["text"].as_s).last.should start_with("— 19 bytes after the last chunk (not shown), sha256 ")
+    end
+  end
+
   # Thousands of unchanged rows come first, so the reply bound would cut the only change.
   it "folds a long re-indented body rather than cutting its change off" do
     with_store do |store|

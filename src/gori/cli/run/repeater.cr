@@ -2088,7 +2088,7 @@ module Gori
         # also the surface that has to say when the mint never happened: the origin answers 401
         # to a header carrying the reference itself, and that reads as a session that was sent
         # and rejected. See `Run.unbound_overlay_note`.
-        report_unresolved_bind("gori run repeater send", plan)
+        report_unresolved_bind("gori run repeater send", plan.unresolved_bind)
         report_unbound_slot_overlay("gori run repeater send")
         exit 1 unless result.ok?
       end
@@ -3463,7 +3463,7 @@ module Gori
         end
         # `--slot NAME` on a single-flow replay: the same drain the session-send path takes,
         # because it is the same overlay seam and a notice fixed on one of the two would drift.
-        report_unresolved_bind("gori run repeater", plan)
+        report_unresolved_bind("gori run repeater", plan.unresolved_bind)
         report_unbound_slot_overlay("gori run repeater")
         exit 1 unless result.ok?
       end

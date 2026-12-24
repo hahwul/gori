@@ -331,35 +331,12 @@ module Gori
                  "the #{wire.size} chunk-framed bytes of the capture. curl frames the body " \
                  "itself, and sending the wire bytes under a chunked coding frames them twice." \
                  "#{cut} --format raw has the wire bytes"
-        if tail = chunked_tail(wire)
-          notes << "#{tail} bytes after the terminating 0-chunk not sent, trailer fields or " \
+        if tail = Proxy::Codec::ContentDecode.chunked_tail(wire)
+          notes << "#{tail.size} bytes after the terminating 0-chunk not sent, trailer fields or " \
                    "bytes past the chunked body: curl ends the body it frames at its own " \
                    "0-chunk. --format raw has them"
         end
         {entity, codings[0, codings.size - 1].join(", ")}
-      end
-
-      # How many bytes follow a complete chunked body's 0-chunk line beyond the blank line that
-      # ends it, or nil when there are none. `trailer_offset` is gated on a head declaring
-      # chunked; `unchunk` has already established that, so a one-line head stands in for it.
-      private CHUNKED_HEAD = "Transfer-Encoding: chunked".to_slice
-
-      private def self.chunked_tail(wire : Bytes) : Int32?
-        off = Proxy::Codec::ContentDecode.trailer_offset(CHUNKED_HEAD, wire) || return nil
-        rest = wire[off..]
-        # Less the blank line that ENDS the chunked body (after any trailers): it is framing,
-        # not bytes left over, and counting it put a phantom 2 in the note.
-        blank = if rest[0, 2]? == "\r\n".to_slice
-                  2
-                elsif rest[0, 1]? == "\n".to_slice
-                  1
-                elsif AsciiBytes.index(rest, "\r\n\r\n".to_slice)
-                  2
-                else
-                  0
-                end
-        n = rest.size - blank
-        n > 0 ? n : nil
       end
 
       # The field name exactly as captured — the bytes before the colon, unstripped — for an

@@ -148,7 +148,7 @@ This is a heuristic, and the verdict names are neutral, because the security mea
 
 ## Another User's Object
 
-An ordinary run changes who asks and keeps the URL. That misses the bug where `/orders/1042` answers whoever is logged in: each user has to ask for the *other* user's order. An object id test does that. You say which part of the URL holds the id and which id each identity owns, and gori asks for every id as every identity.
+An ordinary run changes who asks and keeps the URL. That misses the bug where `/orders/1042` answers whoever is logged in: each user has to ask for the *other* user's order. An object id test does that. You say which part of the URL holds the id and which id each identity owns, and gori asks for every id as each of those identities.
 
 On this tab, select a `GET` request and press `Space` → `o` (**Test object ids…**).
 

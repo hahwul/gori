@@ -247,9 +247,9 @@ describe "Repeater field list" do
     with_fl_session do |_, host|
       c = field_tab(host)
       c.count.should eq(2)
-      c.temporary_session_count.should eq(1)
+      c.temporary_sessions.should eq(["field list"])
       c.repeater_duplicate
-      c.temporary_session_count.should eq(2)
+      c.temporary_sessions.should eq(["field list", "field list"])
     end
   end
 

@@ -7911,3 +7911,26 @@ an issue.
   the seconds since the last save are what a closed terminal costs.
 - **The cost, accepted:** agents and other sessions read half-written text, and text typed and
   deleted again may have reached the database file.
+
+### 2026-12-24 — A peer's answer follows the request it answers (#2376)
+
+Refines: 2026-12-23, "An open Repeater tab takes a peer's answer once", where a tab that had an
+answer kept it even after a peer rewrote the request.
+
+- **The pair stays honest.** Once a peer rewrites a tab's request, the tab follows that peer: the
+  answer it stores for the new request replaces the one on screen. A peer's edit alone keeps the
+  old answer, as an edit made here does.
+- **The operator's own answer still wins.** A resend of the same request replaces nothing, and a
+  send from the tab ends the following.
+
+### 2026-12-24 — A sweep says which `$BIND` went out as text (#2376)
+
+Refines: 2026-10-25 (#525), where only a single send reported it. The token still goes out
+literally: this is a report, not a refusal.
+
+- **It is recorded where the bytes leave** (`Fuzz::Sender#unresolved_bind`), so fuzz, mine,
+  sequence and minimize share one answer. A payload that spells `$BIND.X` is a test case and never
+  counts, and neither does a request that never connected.
+- **A minimize that sent one saves nothing.** Its probes were anonymous, so the header that carries
+  the session looked removable. `Report#applicable?` decides this for all three surfaces.
+- **Not covered:** Discover's headers and the race and timing sends.

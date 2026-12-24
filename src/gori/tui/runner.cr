@@ -4222,13 +4222,17 @@ module Gori::Tui
     private def temporary_session_summary : String?
       Runner.temporary_session_summary(jwt_controller.temporary_session_count,
         cookie_controller.temporary_session_count, comparer_controller.temporary_session_count,
-        repeater_controller.temporary_session_count)
+        repeater_controller.temporary_sessions)
     end
 
-    def self.temporary_session_summary(jwt : Int32, cookie : Int32, comparer : Int32, field_lists : Int32) : String?
-      tools = [{"JWT", jwt}, {"Cookie", cookie}, {"Comparer", comparer}, {"Repeater field list", field_lists}]
+    # The Repeater saves most of its tabs, so its line names the kinds that it does not. On a
+    # line of its own, where every kind at once still fits the dialog.
+    def self.temporary_session_summary(jwt : Int32, cookie : Int32, comparer : Int32, repeater : Array(String)) : String?
+      tools = [{"JWT", jwt}, {"Cookie", cookie}, {"Comparer", comparer}]
         .select { |_, count| count > 0 }.map { |name, count| "#{name}: #{count}" }
-      tools.empty? ? nil : tools.join(", ")
+      lines = [tools.join(", "), repeater.empty? ? "" : "Repeater (#{repeater.uniq.join(", ")}): #{repeater.size}"]
+        .reject(&.empty?)
+      lines.empty? ? nil : lines.join('\n')
     end
 
     private def self.warn_unsaved_results(message : String, summary : String?) : String

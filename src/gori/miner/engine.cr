@@ -132,6 +132,11 @@ module Gori::Miner
       @backend.blocked
     end
 
+    # The `$BIND` references this run's requests carried as text (`Fuzz::Backend#unresolved_bind`).
+    def unresolved_bind : Array(String)
+      @backend.unresolved_bind
+    end
+
     # Did the run end on its request budget (`max_requests`, or the project's)? What a surface
     # asks before it says "budget exhausted": names left untested with a cap SET is not that —
     # an unreachable baseline leaves every name untested with the cap barely touched.

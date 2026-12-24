@@ -1442,6 +1442,8 @@ module Gori
         property requests = 0_i64
         property errors = 0
         getter tokens = [] of String
+        # The run's engine, for what it reports about its own requests (`unresolved_bind`).
+        getter engine : Sequencer::Engine
 
         def initialize(id : String, @goal : Int32, @engine : Sequencer::Engine, audit : JobAudit,
                        db_path : String? = nil)

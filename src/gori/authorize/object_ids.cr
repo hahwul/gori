@@ -192,6 +192,11 @@ module Gori::Authorize
         end
       end
 
+      # The identities no id was given for: they take no part, so the test says nothing about them.
+      def left_out(identities : Array(Identity)) : Array(Identity)
+        identities.reject { |i| @owners.any? { |(name, _)| name == i.name } }
+      end
+
       # One engine run per id: the id, and the identities that ask for it. The owner is the
       # baseline and the credential-less control is LAST.
       def runs(identities : Array(Identity)) : Array({String, Array(Identity)})

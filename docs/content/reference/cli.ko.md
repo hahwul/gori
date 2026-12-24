@@ -671,7 +671,7 @@ gori run repeater race 3 4 --http2
 gori run repeater timing 3 4 --count 100
 ```
 
-**`repeater minimize <repeater-id>`**: 응답이 그대로 재현되는 최소 형태까지 요청을 줄입니다. `--apply`는 결과를 세션에 다시 씁니다. `--verbatim`은 저장된 바이트를 그대로 보내며, 이때 본문 파라미터는 후보에서 빠집니다. `--slot=NAME`은 그 [세션 슬롯](#run-session)으로 보냅니다. `-k`/`--insecure`, `--allow-unscoped`, `--format`은 위와 같습니다.
+**`repeater minimize <repeater-id>`**: 응답이 그대로 재현되는 최소 형태까지 요청을 줄입니다. `--apply`는 결과를 세션에 다시 씁니다. 다만 프로브가 값이 없는 `$BIND`를 글자 그대로 보냈으면 저장하지 않고 종료 코드 `1`로 끝납니다. `--verbatim`은 저장된 바이트를 그대로 보내며, 이때 본문 파라미터는 후보에서 빠집니다. `--slot=NAME`은 그 [세션 슬롯](#run-session)으로 보냅니다. `-k`/`--insecure`, `--allow-unscoped`, `--format`은 위와 같습니다.
 
 **`repeater h2`**: 순서가 있는 HPACK 필드 목록으로 필드 단위 HTTP/2 요청을 보냅니다. 중복되거나 순서가 뒤바뀐 의사 헤더를 스크립트로 만들 수 있습니다.
 
@@ -845,7 +845,7 @@ gori run authorize 12 --param path:2 --owns low-priv=2077
 | `--lenient` | 없는 필드 이름을 쓴 쿼리를 거절하지 않고 그 토큰을 텍스트로 검색 |
 | `-n`, `--limit=N` | `--query`가 기여할 수 있는 최대 플로우 수(기본값 50). 한 행이 *아이덴티티 수만큼*의 요청이 됩니다 |
 | `--identities=FILE` | 아이덴티티 집합 JSON(`-`=stdin은 파이프나 리다이렉트만 받고 터미널은 거부). 기본값은 프로젝트에 저장된 집합 |
-| `--param=WHERE`, `--owns NAME=ID` | [다른 사용자의 객체](/ko/guide/authorize/#another-users-object)를 요청합니다. URL에서 id가 있는 위치(`path:N`, 쿼리 파라미터 이름, `query:NAME`)와 각 아이덴티티가 가진 id(반복 가능, 캡처된 id는 기준선의 것). `GET` 플로우 하나만 받습니다 |
+| `--param=WHERE`, `--owns NAME=ID` | [다른 사용자의 객체](/ko/guide/authorize/#another-users-object)를 요청합니다. URL에서 id가 있는 위치(`path:N`, 쿼리 파라미터 이름, `query:NAME`)와 각 아이덴티티가 가진 id(반복 가능, 캡처된 id는 기준선의 것). id가 없는 아이덴티티는 시험하지 않습니다. `GET` 플로우 하나만 받습니다 |
 | `--unsafe-methods` (`--unsafe`) | `POST`/`PUT`/`PATCH`/`DELETE`도 재전송합니다. 아이덴티티마다 부수 효과가 다시 실행됩니다 |
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스와 exclude는 그대로 적용) |
 | `--timeout=SEC`, `-k`/`--insecure-upstream` | 요청당 연결 + 유휴 타임아웃, 업스트림 TLS 검증 생략 |

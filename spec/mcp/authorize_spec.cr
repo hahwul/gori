@@ -942,6 +942,32 @@ describe "MCP authorize_start with object ids" do
     end
   end
 
+  # Only an identity with an id takes part, so a clean result about bob says nothing of carol.
+  it "names the identities no id was given for as not tested" do
+    port = start_idor_origin
+    with_store do |store|
+      flow = seed_authz_flow(store, port, target: "/orders/1042")
+      tools = tools_for(store)
+      three = bob + [{"name" => "carol", "set" => [{"name" => "Cookie", "value" => "session=carol"}]}]
+      start = call_json(tools, "authorize_start", {"flow_ids" => [flow], "identities" => three, "allow_unscoped" => true,
+                                                   "object_param" => "path:2", "object_ids" => {"bob" => "2077"}}.to_json)
+      start["identities"].as_a.map(&.as_s).should eq(["as-captured", "bob"])
+      start["identities_not_tested"].as_a.map(&.as_s).should eq(["carol"])
+      start["sends_planned"].as_i.should eq(6)
+      status = drain_job(tools, start["job_id"].as_s)
+      status["not_tested_count"].as_i.should eq(1)
+      results = call_json(tools, "authorize_results", %({"job_id":#{start["job_id"].to_json}}))
+      results["identities_not_tested"].as_a.map(&.as_s).should eq(["carol"])
+      results["summary"].as_s.should end_with(". Not tested: carol (no id in 'object_ids')")
+
+      # An ordinary run replays under every identity, so it has none.
+      plain = call_json(tools, "authorize_start", {"flow_ids" => [flow], "identities" => three, "allow_unscoped" => true}.to_json)
+      plain["identities"].as_a.size.should eq(3)
+      plain["identities_not_tested"]?.should be_nil
+      drain_job(tools, plain["job_id"].as_s)["not_tested_count"].as_i.should eq(0)
+    end
+  end
+
   it "refuses ids that make no test, naming the arguments" do
     with_store do |store|
       flow = seed_authz_flow(store, 1, target: "/orders/1042")

@@ -266,6 +266,7 @@ class Gori::Tui::RepeaterView
     @answered_request = entry.wire || entry.request.to_slice
     @result_stopped = entry.stopped
     @result_times = nil
+    @follows_peer = false
     reset_result_caches
     @resp_mode = :response unless @resp_mode == :diff && entry.result.ok? && diff_baseline?
     @scroll = 0
@@ -286,6 +287,7 @@ class Gori::Tui::RepeaterView
     @answered_request = nil
     @result_times = nil
     @prev_result = nil
+    @follows_peer = false
     reset_result_caches
     @focus = focus
     @resp_mode = :response
@@ -391,14 +393,30 @@ class Gori::Tui::RepeaterView
     !@result.nil? || !@live_result.nil? || !@sent_request.nil?
   end
 
-  # The answer another process stored for this session, into a pane that never held one.
+  # Did a peer put another request or target in this tab since the last send from here? Its
+  # answers are then the ones that belong beside that request.
+  getter? follows_peer : Bool = false
+
+  # The row's answer as the reconcile poll last saw it: digest of its request, duration, size.
+  # Enough to tell a new answer from the old one without reading the body.
+  property stored_answer : {String?, Int64?, Int64?}? = nil
+
+  # The answer another process stored for this session: into a pane that never held one, or in
+  # place of the answer to a request this tab no longer holds (`follows_peer?`). The replaced one
+  # becomes the diff baseline, as a send's does.
   def adopt_response(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?) : Nil
-    return if answered? || inflight?
+    return if inflight? || (answered? && !follows_peer?)
     return unless result = stored_result(head, body, error, duration_us)
+    @prev_result = @result
     @result = result
+    @result_times = nil
+    @result_stopped = false
+    @sent_request = nil # what this tab sent got another answer; Follow redirect reads the pair
     @answered_request = request_text.to_slice
     reset_result_caches
+    @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline?
     @scroll = 0
+    resp_wrap_reset
   end
 
   # A request still HELD at Intercept (Send flow to… → Repeater). The held bytes are a client's,
@@ -445,13 +463,16 @@ class Gori::Tui::RepeaterView
     # row's text holds what the operator typed since, beside the captured names. With a flow the
     # caller reads them back from it (`reseeds`).
     seed = @evidence_env_seed if @evidence && !reseeds
+    @follows_peer ||= @target != target || !request_text_matches?(request)
     @evidence = evidence || !seed.nil?
     # A peer's row carries the same two facts a restore does, so the same answer: see restore.
     @markers_declared = false unless seed
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
       tls_preset, http3, seed)
     @req_hex_edit = nil
-    # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original alone.
+    # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original alone. The answer
+    # stays beside the new request as it does after a local edit, until the peer sends it too
+    # (`adopt_response`).
     reflect_row_content_length(request)
   end
 
@@ -728,7 +749,8 @@ class Gori::Tui::RepeaterView
     @scroll = 0
     resp_wrap_reset
     @loaded = true
-    @dirty = true
+    # To be saved, for a kind that can be. One that cannot is as edited as its source.
+    @dirty = src.dirty? || !session_only?
     @inflight = false
     @chain_focused = false
     @chain_marker_cursor = 0

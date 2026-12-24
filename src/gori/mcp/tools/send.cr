@@ -1241,7 +1241,12 @@ module Gori
             end
           end
         end
-        j.field "sent_as_text", plan.unresolved_bind unless plan.unresolved_bind.empty?
+        emit_sent_as_text(j, plan.unresolved_bind)
+      end
+
+      # The `$BIND` references a send or a whole run carried as text, absent when there were none.
+      private def emit_sent_as_text(j : JSON::Builder, names : Array(String)) : Nil
+        j.field "sent_as_text", names unless names.empty?
       end
 
       private def send_result_json(result : Repeater::Result, recorded_flow_id : Int64?,

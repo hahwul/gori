@@ -83,6 +83,29 @@ describe Gori::Proxy::Codec::ContentDecode do
     note.should eq("de-chunked")
   end
 
+  # What follows the last chunk is in no decoded view: trailer fields, or the second request of a
+  # smuggling probe. The note is the only thing that says it is there.
+  it "says how many bytes follow the last chunk, and hands them over" do
+    chunked = head("POST / HTTP/1.1", "Transfer-Encoding: chunked")
+    {
+      {"0\r\n\r\n", "de-chunked", nil},
+      {"0\n\n", "de-chunked", nil},
+      {"0\r\n\r\nG", "de-chunked (1 byte follows the last chunk)", 1},
+      {"0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n", "de-chunked (23 bytes follow the last chunk)", 23},
+      {"0\r\nX-T: 1\r\n\r\n", "de-chunked (8 bytes follow the last chunk)", 8},
+    }.each do |(rest, note, size)|
+      wire = "2\r\nhi\r\n#{rest}".to_slice
+      decoded, said, clean = decode_full(chunked, wire, 1000)
+      String.new(decoded.not_nil!).should eq("hi")
+      said.should eq(note)
+      clean.should be_true
+      Gori::Proxy::Codec::ContentDecode.chunked_tail(chunked, wire).try(&.size).should eq(size)
+    end
+    # Not chunked, or cut before its last chunk: nothing is known to follow.
+    Gori::Proxy::Codec::ContentDecode.chunked_tail(head("POST / HTTP/1.1"), "0\r\n\r\nG".to_slice).should be_nil
+    Gori::Proxy::Codec::ContentDecode.chunked_tail(chunked, "2\r\nhi\r\n".to_slice).should be_nil
+  end
+
   it "bounds a chunk-amplified preview before walking the remaining entity/trailers" do
     entity = "x" * 200_000
     wire = "#{entity.bytesize.to_s(16)}\r\n#{entity}\r\n0\r\nCookie: late-secret\r\n\r\n".to_slice

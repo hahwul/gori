@@ -543,6 +543,7 @@ module Gori
             j.field "blocked", fjob.blocked
             j.field "blocked_reason", fjob.blocked_reason
             j.field "all_blocked", fjob.sent > 0 && fjob.blocked >= fjob.sent
+            emit_sent_as_text(j, fjob.engine.unresolved_bind)
             # The template was a cleanly-framed gRPC request and a payload of a different
             # length left its 5-byte length prefix declaring the OLD one — bytes a real gRPC
             # server rejects, sent under `errors: 0`. gori does NOT re-frame them (P7, the same
@@ -665,6 +666,7 @@ module Gori
             emit_fuzz_save_state(j, fjob)
             emit_match_note(j, fjob)
             emit_run_facts(j, fjob)
+            emit_sent_as_text(j, fjob.engine.unresolved_bind)
             # A match with no way to its body. The default `record_history: "none"` records no
             # History flow and `save_results` keeps no run, so every row on this page lacks the
             # `flow_id` a follow-up `get_flow` would take — said here, where the missing field

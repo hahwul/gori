@@ -1776,10 +1776,10 @@ module Gori
         "`#{Env.spell(first, Env::Namespace::Bind)}`"
       end
 
-      # A send's `$BIND` references that went out as text (`Env.unresolved_bind`).
-      private def self.report_unresolved_bind(cmd : String, plan : Repeater::Plan) : Nil
-        return if plan.unresolved_bind.empty?
-        listing_notice("#{cmd}: sent as text: #{CLI::Output.term_line(plan.unresolved_bind.join(", "))}")
+      # The `$BIND` references a send or a whole run carried as text (`Env.unresolved_bind`).
+      private def self.report_unresolved_bind(cmd : String, names : Array(String)) : Nil
+        return if names.empty?
+        listing_notice("#{cmd}: sent as text: #{CLI::Output.term_line(names.join(", "))}")
       end
 
       # Drain and SAY it, for a `gori run` surface that has just printed its summary. Silent
