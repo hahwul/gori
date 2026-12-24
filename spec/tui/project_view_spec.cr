@@ -659,7 +659,7 @@ describe "ProjectView PROJECT SETTINGS pane" do
         (0...30).map { |y| b.row(y) }.find(&.includes?("unsaved")) || ""
       }
       border.call(80).should be_empty
-      view.set_backspace
+      view.set_edit(:backspace)
       line = border.call(80)
       line.should contain(" ● unsaved · Enter applies ")
       line.should contain(" project override ")
@@ -726,7 +726,7 @@ describe "ProjectView PROJECT SETTINGS pane" do
       view.settings_upstream_proxy.should eq({"socks5://proxy.test:1080", nil})
 
       view.select_setting(ProjectView::SETTINGS_PROXY_PORT_ROW)
-      4.times { view.set_backspace }
+      4.times { view.set_edit(:backspace) }
       "9051".each_char { |c| view.set_input(c) }
       view.select_setting(ProjectView::SETTINGS_PROTOCOL_ROW)
       view.cycle_settings_protocol
@@ -752,7 +752,7 @@ describe "ProjectView PROJECT SETTINGS pane" do
       view.settings_values[ProjectView::SETTINGS_DESTINATION_INDEX].should eq("*")
 
       view.select_setting(ProjectView::SETTINGS_DESTINATION_ROW)
-      view.set_backspace.should be_true
+      view.set_edit(:backspace).should be_true
       "*.target.test".each_char { |char| view.set_input(char) }
       view.settings_values[ProjectView::SETTINGS_DESTINATION_INDEX].should eq("*.target.test")
       view.settings_dirty?.should be_true
@@ -810,7 +810,7 @@ describe "ProjectView PROJECT SETTINGS pane" do
       view.settings_values[1].should eq("807099") # inserted at the caret (field end)
       view.settings_dirty?.should be_true
 
-      view.set_backspace
+      view.set_edit(:backspace)
       view.settings_values[1].should eq("80709")
     ensure
       reset_projnet

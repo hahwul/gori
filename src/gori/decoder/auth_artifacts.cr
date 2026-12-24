@@ -66,7 +66,7 @@ module Gori::Decoder
           j.field "note", "Signature, htm/htu, iat, jti, ath and nonce have not been verified against a request or access token."
         end
       end
-      Gori::RawJson.reformat(json, "  ")
+      Gori::RawJson.display(json)
     end
 
     # W3C WebAuthn credential response, as applications commonly send it in JSON.
@@ -104,7 +104,7 @@ module Gori::Decoder
           j.field("attestationObject") { j.raw(attestation_json) } if attestation_json
         end
       end
-      Gori::RawJson.reformat(json, "  ")
+      Gori::RawJson.display(json)
     end
 
     private def read_client_data(response : Hash(String, JSON::Any)) : String?
@@ -180,7 +180,7 @@ module Gori::Decoder
           j.field("extensions") { j.raw(extension_json) } if extension_json
         end
       end
-      Gori::RawJson.reformat(json, "  ")
+      Gori::RawJson.display(json)
     end
   end
 end

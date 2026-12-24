@@ -19,7 +19,7 @@ module Gori::Miner
     MAX_URL_BYTES = 8 * 1024
 
     # JSON candidate keys are injected into EVERY object node in the body (see
-    # inject_json_nodes). The node set is capped (BFS shallow-first) and derived once from the
+    # `json_slots`). The node set is capped (BFS shallow-first) and derived once from the
     # BASE body — a fixed count independent of the current bucket, so a name always hits the same
     # nodes across the initial bucket, its bisection halves, and confirmation (coverage invariance).
     MAX_JSON_NODES = 32
@@ -82,29 +82,136 @@ module Gori::Miner
     def self.apply_with_spans(request : Bytes, location : Location,
                               params : Array({String, String}),
                               add_cl_when_missing : Bool = false) : {Bytes, Array({Int32, Int32})}
-      return {request, [] of {Int32, Int32}} if params.empty?
+      apply_with_spans(Seed.new(request), location, params, add_cl_when_missing)
+    end
+
+    # The same over a request already taken apart — what a run uses, since every probe it sends
+    # is the same request carrying different names.
+    def self.apply_with_spans(seed : Seed, location : Location,
+                              params : Array({String, String}),
+                              add_cl_when_missing : Bool = false) : {Bytes, Array({Int32, Int32})}
+      return {seed.request, [] of {Int32, Int32}} if params.empty?
       case location
-      in Location::Query     then inject_query(request, params)
-      in Location::Form      then sync_spans(inject_form(request, params), add_cl_when_missing)
-      in Location::Multipart then sync_spans(inject_multipart(request, params), add_cl_when_missing)
-      in Location::Json      then sync_spans(inject_json(request, params), add_cl_when_missing)
-      in Location::Headers   then inject_headers(request, params)
-      in Location::Cookies   then inject_cookies(request, params)
+      in Location::Query     then inject_query(seed.request, params)
+      in Location::Form      then inject_form(seed, params, add_cl_when_missing)
+      in Location::Multipart then inject_multipart(seed, params, add_cl_when_missing)
+      in Location::Json      then inject_json(seed, params, add_cl_when_missing)
+      in Location::Headers   then inject_headers(seed, params)
+      in Location::Cookies   then inject_cookies(seed, params)
       end
     end
 
-    # Content-Length sync over a freshly injected BODY, carrying the injected spans across
-    # the rewrite. The head's CL line can change length, moving every body offset by `delta`
-    # from `at` on — the exact shift `Fuzz::Generator#shift_spans` applies, for the exact
-    # reason: this rewrite happens between the splice and the socket, so a caller holding
-    # pre-sync offsets cannot re-derive them. A span at or past `at` moves; one before it
-    # (there is none here — every injected span lives in the body, well past the head) stays.
-    private def self.sync_spans(pair : {Bytes, Array({Int32, Int32})},
-                                add_when_missing : Bool) : {Bytes, Array({Int32, Int32})}
-      bytes, spans = pair
-      synced, at, delta = Fuzz::ContentLength.sync_at(bytes, add_when_missing)
-      spans = spans.map { |(a, b)| a >= at ? {a + delta, b + delta} : {a, b} } unless delta == 0
-      {synced, spans}
+    # Where a BODY candidate goes: `lead` + the candidate text + `tail`, written at `at` (an
+    # offset into the seed's body). Every body location is a list of these, because an injector
+    # only ever adds to the captured bytes.
+    record Slot, at : Int32, lead : String = "", tail : String = ""
+
+    # The request a run mines, taken apart once.
+    #
+    # Everything here is a fact about the BASE request, and working it out per probe made a
+    # large body expensive: parsing a 200 KB JSON one to find its objects allocated 3 MB for
+    # every request sent.
+    class Seed
+      getter request : Bytes
+      getter head : Bytes
+      getter body : Bytes
+      getter eol : String
+      getter sep : Bytes
+
+      def initialize(@request : Bytes)
+        @head, @body, @eol, @sep = Inject.split_sep(@request)
+      end
+
+      # The Content-Type as written: a multipart boundary is case-sensitive.
+      getter content_type : String { Inject.header_value(@request, "content-type") || "" }
+
+      # nil when there is no urlencoded body to append to — the test `Detect` offers Form by. A
+      # bodyless or other-typed request has no body shape to preserve, so injecting would
+      # fabricate one with no Content-Length and no Content-Type at all.
+      getter form_slot : Slot? { find_form_slot }
+
+      getter boundary : String? { MIME::Multipart.parse_boundary(content_type).presence }
+
+      # Just before the LAST `--boundary--`, or a synthesised one when the body has none.
+      getter multipart_slot : Slot? { find_multipart_slot }
+
+      # One per object node of a JSON body, in document order — see `Inject.inject_json`.
+      getter json_slots : Array(Slot) { Inject.json_slots(@body) }
+
+      # The head and its separator, declaring a body of `body_len` bytes.
+      def framing(body_len : Int32, add_cl_when_missing : Bool) : Bytes
+        whole = @framing ||= join(@head, @sep)
+        return whole unless at = Env.head_body_separator(whole)
+        return whole unless edit = Fuzz::ContentLength.head_edit(whole, at[0], at[1], body_len, add_cl_when_missing)
+        from, to, text = edit
+        join(whole[0, from], text.to_slice, whole[to, whole.size - to])
+      end
+
+      @framing : Bytes?
+
+      private def find_form_slot : Slot?
+        return nil if @body.empty? || !content_type.downcase.includes?("x-www-form-urlencoded")
+        Slot.new(@body.size, lead: @body[@body.size - 1] == 0x26_u8 ? "" : "&")
+      end
+
+      private def find_multipart_slot : Slot?
+        return nil unless b = boundary
+        close = "--#{b}--"
+        if at = last_index_of(@body, close.to_slice)
+          # A boundary delimiter must be preceded by CRLF; a well-formed body already ends the
+          # prior part with it, but a synthesised/edited body might not.
+          return Slot.new(at, lead: crlf_before?(at) ? "" : "\r\n")
+        end
+        Slot.new(@body.size, lead: @body.empty? || crlf_before?(@body.size) ? "" : "\r\n", tail: "#{close}\r\n")
+      end
+
+      private def join(*parts : Bytes) : Bytes
+        io = IO::Memory.new(parts.sum(&.size))
+        parts.each { |part| io.write(part) }
+        io.to_slice
+      end
+
+      private def crlf_before?(at : Int32) : Bool
+        at >= 2 && @body[at - 2] == 0x0d_u8 && @body[at - 1] == 0x0a_u8
+      end
+
+      # Last occurrence of `needle` in `haystack`, byte-wise (String#rindex would corrupt a
+      # non-UTF-8 body). Taking the LAST match makes a boundary literal inside binary part data
+      # harmless — only a trailing epilogue can follow the real close delimiter.
+      private def last_index_of(haystack : Bytes, needle : Bytes) : Int32?
+        i = haystack.size - needle.size
+        while i >= 0
+          return i if haystack[i, needle.size] == needle
+          i -= 1
+        end
+        nil
+      end
+    end
+
+    # The seed with `text` written into its body at each of `slots`, framed for the size it ends
+    # up with, and the spans of `marks` (ranges of `text`) wherever it was written. One copy of
+    # the body, whatever its size: the Content-Length is decided before a byte is written, not
+    # corrected in a second pass over the finished request.
+    private def self.insert(seed : Seed, slots : Array(Slot), text : String,
+                            marks : Array({Int32, Int32}), add_cl : Bool) : {Bytes, Array({Int32, Int32})}
+      grown = slots.sum(seed.body.size) { |slot| slot.lead.bytesize + text.bytesize + slot.tail.bytesize }
+      framing = seed.framing(grown, add_cl)
+      io = IO::Memory.new(framing.size + grown)
+      io.write(framing)
+      # Sorted and disjoint as they are built, which `Env.expand_bindings`' single-cursor walk
+      # requires: slots come in body order and marks in text order.
+      spans = Array({Int32, Int32}).new(slots.size * marks.size)
+      from = 0
+      slots.each do |slot|
+        io.write(seed.body[from, slot.at - from])
+        io << slot.lead
+        start = io.pos.to_i32
+        marks.each { |(a, b)| spans << {start + a, start + b} }
+        io << text << slot.tail
+        from = slot.at
+      end
+      io.write(seed.body[from, seed.body.size - from])
+      {io.to_slice, spans}
     end
 
     # ── head/body split ──────────────────────────────────────────────────────────────
@@ -121,7 +228,7 @@ module Gori::Miner
     # the rule `Fuzz::ContentLength.sync_at` and the send path use: a local LFLF/CRLFCRLF scan
     # missed a mixed `\n\r\n` terminator, read the whole request as head, and so put a Headers
     # candidate after the body and a Form candidate nowhere (the body read empty).
-    private def self.split_sep(request : Bytes) : {Bytes, Bytes, String, Bytes}
+    def self.split_sep(request : Bytes) : {Bytes, Bytes, String, Bytes}
       unless found = Env.head_body_separator(request)
         # "no trailing blank line" is this method's stated contract, and the no-boundary
         # branch was breaking it: the whole request came back INCLUDING its last line
@@ -196,8 +303,7 @@ module Gori::Miner
     # Append a gori-authored cache-busting query parameter to the request line, returning the new
     # bytes plus the `{at, delta}` a caller carrying verbatim spans needs: `at` is the byte offset
     # the parameter was inserted at and `delta` how many bytes were added, so a span whose start is
-    # `>= at` shifts by `delta` — the exact rule `sync_spans` already follows for a Content-Length
-    # resync. Injected QUERY candidate spans live inside the request-target (before `at`) and so do
+    # `>= at` shifts by `delta`. Injected QUERY candidate spans live inside the request-target (before `at`) and so do
     # not move; a Headers/Cookies/body candidate's span lives past the request line (`>= at`) and
     # does. A request line that is not METHOD SP TARGET SP VERSION is returned unchanged with
     # `{0, 0}`, the same bail-out `inject_query` makes — there is nothing to append a query to.
@@ -227,31 +333,17 @@ module Gori::Miner
 
     # ── form (application/x-www-form-urlencoded) ─────────────────────────────────────
 
-    # Applicable only when there's an existing urlencoded-form body to append params to —
-    # the same test Detect uses to decide whether Form is offered at all (see detect.cr).
-    # A bodyless (or non-form) request has no Content-Type to splice params under and no
-    # body shape to preserve, so injecting here would fabricate a framing-broken request:
-    # a body with no Content-Length and no Content-Type header at all. Bail out unmodified
-    # instead, same as inject_multipart/inject_json do when their location doesn't apply.
-    private def self.inject_form(request : Bytes, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
-      head, body, _, sep = split_sep(request)
-      return {request, [] of {Int32, Int32}} if body.empty?
-      ct = (header_value(request, "content-type") || "").downcase
-      return {request, [] of {Int32, Int32}} unless ct.includes?("x-www-form-urlencoded")
+    private def self.inject_form(seed : Seed, params : Array({String, String}), add_cl : Bool) : {Bytes, Array({Int32, Int32})}
+      return {seed.request, [] of {Int32, Int32}} unless slot = seed.form_slot
       extra = encode_pairs(params)
-      # The body is spliced through as bytes. It used to be copied into a String, then again by
-      # the interpolation that joined it to `extra`, then a third time into the IO — and the
-      # trailing-'&' test is a single byte compare that needs no String at all.
-      io = IO::Memory.new(head.size + body.size + extra.bytesize + sep.size + 1)
-      io.write(head)
-      io.write(sep)
-      unless body.empty?
-        io.write(body)
-        io << '&' unless body[body.size - 1] == 0x26_u8 # '&'
-      end
-      start = io.pos.to_i32
-      io << extra
-      {io.to_slice, [{start, io.pos.to_i32}]}
+      insert(seed, [slot], extra, [{0, extra.bytesize}], add_cl)
+    end
+
+    # `URI.encode_www_form(text).bytesize`, without building the String: the budgeting asks it
+    # for every candidate of every probe. A space becomes `+` and any other byte outside the
+    # unreserved set `%XX`.
+    def self.encoded_size(text : String) : Int32
+      text.to_slice.sum(0) { |b| b == 0x20_u8 || URI.unreserved?(b) ? 1 : 3 }
     end
 
     # Encoded straight into one builder. The map/join form allocated two encoded Strings plus an
@@ -275,47 +367,16 @@ module Gori::Miner
     # `--boundary--` close delimiter (not MIME::Multipart::Builder, which would mint a fresh
     # boundary and force a Content-Type rewrite + re-serialization that mangles binary parts).
     # Multipart is ALWAYS CRLF internally (RFC 7578), regardless of the head's EOL.
-    private def self.inject_multipart(request : Bytes, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
-      raw_ct = header_value(request, "content-type") # ORIGINAL case — the boundary is case-sensitive
-      return {request, [] of {Int32, Int32}} unless raw_ct
-      boundary = MIME::Multipart.parse_boundary(raw_ct)
-      return {request, [] of {Int32, Int32}} if boundary.nil? || boundary.empty?
-
-      additions = build_multipart_parts(boundary, params)
-      return {request, [] of {Int32, Int32}} if additions.empty?
-
-      head, body, _, sep = split_sep(request)
-      io = IO::Memory.new(head.size + body.size + additions.bytesize + sep.size + 16)
-      io.write(head)
-      io.write(sep)
-
-      # The whole injected `additions` block is candidate content (Content-Disposition
-      # framing gori wrote plus the injected names/values) — mark it all verbatim: no injected
-      # byte is ever scanned for a `$NAME`, and the framing carries none. Both branches below
-      # set `start`/`stop` before the tuple reads them — there is no un-marked path.
-      close = "--#{boundary}--".to_slice
-      if ci = last_index_of(body, close)
-        io.write(body[0, ci])
-        # A boundary delimiter must be preceded by CRLF; a well-formed body already ends the
-        # prior part with it (so this no-ops), but a synthesised/edited body might not.
-        io << "\r\n" unless ci >= 2 && body[ci - 2] == 0x0d_u8 && body[ci - 1] == 0x0a_u8
-        start = io.pos.to_i32
-        io << additions # each appended part already ends with CRLF
-        stop = io.pos.to_i32
-        io.write(body[ci, body.size - ci]) # the close delimiter + any epilogue, verbatim
-      else
-        # Malformed (no close delimiter) or empty body: synthesise a well-formed tail so the
-        # baseline and test requests differ only by the injected fields.
-        unless body.empty?
-          io.write(body)
-          io << "\r\n" unless ends_with_crlf?(body)
-        end
-        start = io.pos.to_i32
-        io << additions
-        stop = io.pos.to_i32
-        io << "--" << boundary << "--\r\n"
-      end
-      {io.to_slice, [{start, stop}]}
+    #
+    # The whole injected block is candidate content (Content-Disposition framing gori wrote plus
+    # the injected names/values) — marked verbatim whole: no injected byte is ever scanned for a
+    # `$NAME`, and the framing carries none.
+    private def self.inject_multipart(seed : Seed, params : Array({String, String}), add_cl : Bool) : {Bytes, Array({Int32, Int32})}
+      slot = seed.multipart_slot
+      return {seed.request, [] of {Int32, Int32}} unless slot && (boundary = seed.boundary)
+      additions = build_multipart_parts(boundary, params) # each part already ends with CRLF
+      return {seed.request, [] of {Int32, Int32}} if additions.empty?
+      insert(seed, [slot], additions, [{0, additions.bytesize}], add_cl)
     end
 
     private def self.build_multipart_parts(boundary : String, params : Array({String, String})) : String
@@ -330,190 +391,57 @@ module Gori::Miner
       end
     end
 
-    # Last occurrence of `needle` in `haystack`, byte-wise (String#rindex would corrupt a
-    # non-UTF-8 body). Taking the LAST match makes a boundary literal inside binary part data
-    # harmless — only a trailing epilogue can follow the real close delimiter.
-    private def self.last_index_of(haystack : Bytes, needle : Bytes) : Int32?
-      return nil if needle.empty? || needle.size > haystack.size
-      i = haystack.size - needle.size
-      while i >= 0
-        return i if haystack[i, needle.size] == needle
-        i -= 1
-      end
-      nil
-    end
-
-    private def self.ends_with_crlf?(body : Bytes) : Bool
-      body.size >= 2 && body[body.size - 2] == 0x0d_u8 && body[body.size - 1] == 0x0a_u8
-    end
-
-    # Sort spans by start and fold any that touch or overlap into one. `Env.expand_bindings`
-    # walks the verbatim list with a single forward cursor, so it requires sorted + disjoint
-    # ranges; only the JSON path can emit incidentally overlapping fragments, but every caller
-    # runs this so the invariant holds uniformly.
-    private def self.merge_spans(spans : Array({Int32, Int32})) : Array({Int32, Int32})
-      return spans if spans.size <= 1
-      sorted = spans.sort_by! { |(a, _)| a }
-      out = [] of {Int32, Int32}
-      cs, ce = sorted[0]
-      sorted.each_with_index do |(a, b), i|
-        next if i == 0
-        if a <= ce
-          ce = b if b > ce
-        else
-          out << {cs, ce}
-          cs, ce = a, b
-        end
-      end
-      out << {cs, ce}
-      out
-    end
-
     # ── json (object + nested objects + array roots) ─────────────────────────────────
 
-    private def self.inject_json(request : Bytes, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
-      head, body, _, sep = split_sep(request)
-      new_body = inject_json_body(body, params)
-      return {request, [] of {Int32, Int32}} unless new_body
-      io = IO::Memory.new(head.size + new_body.size + sep.size)
-      io.write(head)
-      io.write(sep)
-      io.write(new_body)
-      out = io.to_slice
-
-      body_off = head.size + sep.size
-      {out, merge_spans(json_spans(new_body, body_off, params))}
-    end
-
-    # Byte spans of every injected `"name":"value"` fragment in the reserialized body.
+    # Inject candidate keys into EVERY object node of the JSON body — the root object, objects
+    # inside a root array, and nested objects — capped BFS shallow-first (MAX_JSON_NODES).
     #
-    # A JSON candidate is spliced into every object node, so its final
-    # position is only known after the fact — and a name is injected into EVERY object node, so
-    # each fragment can recur, each occurrence its own span. The SAME spelling both inject paths
-    # emit (`n.to_json`/`v.to_json`, no space, Crystal-compact) is what is searched for.
-    #
-    # Two roads to the identical span set. The general one (`json_spans_by_fragment`) searches
-    # the whole body for each fragment, which is O(body) PER candidate: measured, a 128-name
-    # bucket over a 32-node body spent ~29 ms here, ~80× the ~370 µs the reserialization itself
-    # costs — the span scan, not the JSON work, was the JSON location's real per-probe cost. The
-    # fast one exploits what the miner ALWAYS injects: DISTINCT canary values (`Canary.fresh`).
-    # Every fragment ends in its canary, and a canary appears nowhere else, so ONE
-    # memchr-accelerated scan of the body for canary tokens — the same scan `Fingerprint` runs —
-    # locates all of them at once, O(body) for the whole bucket. It falls back to the general
-    # search the moment a value is not a distinct canary (the specs, any hand-driven
-    # `apply_with_spans`), so the answer is byte-identical either way.
-    #
-    # Returns spans in whatever order each road emits them; `inject_json` runs `merge_spans` on
-    # the result to give `Env.expand_bindings`' single-cursor walk the sorted+disjoint list it
-    # requires.
-    private def self.json_spans(new_body : Bytes, body_off : Int32,
-                                params : Array({String, String})) : Array({Int32, Int32})
-      if by_canary = canary_fragments(params)
-        json_spans_by_canary(new_body, body_off, by_canary)
-      else
-        json_spans_by_fragment(new_body, body_off, params)
-      end
-    end
-
-    # `{canary => its full "name":"value" fragment}`, or nil the moment a value is not a
-    # DISTINCT canary — the signal to take the general span search instead. A canary
-    # (`Canary.shaped?`: `gq` + 8 lower-hex) needs no JSON escaping, so the fragment's tail is
-    # exactly `"` + canary + `"` and the canary's byte offset inside the fragment is fixed at
-    # `frag.size - Canary::LEN - 1`. A repeated value would make one canary map to two fragments,
-    # which the by-canary scan cannot disambiguate, so that too falls back.
-    private def self.canary_fragments(params : Array({String, String})) : Hash(String, Bytes)?
-      map = Hash(String, Bytes).new(initial_capacity: params.size)
-      params.each do |(n, v)|
-        return nil unless Canary.shaped?(v)
-        return nil if map.has_key?(v)
-        map[v] = "#{n.to_json}:#{v.to_json}".to_slice
-      end
-      map
-    end
-
-    # Locate injected fragments by scanning ONCE for their canary tails (`Canary.each_token`, the
-    # same memchr scan `Fingerprint` runs). A body position holding a canary is the tail of
-    # exactly one fragment; its start is a fixed offset back, and the full-fragment VERIFY keeps a
-    # stray canary-shaped token in PRE-EXISTING body content — or one that happens to also equal
-    # an injected value — from ever becoming a span (the general search would not have matched
-    # there either).
-    private def self.json_spans_by_canary(new_body : Bytes, body_off : Int32,
-                                          by_canary : Hash(String, Bytes)) : Array({Int32, Int32})
-      spans = [] of {Int32, Int32}
-      Canary.each_token(new_body) do |i|
-        # `each_token` already validated the shape, so the map lookup only has to reject a token
-        # that is not one of THIS bucket's injected values.
-        next unless frag = by_canary[String.new(new_body[i, Canary::LEN])]?
-        # `start >= 0` AND `start + frag.size <= size`: a canary at the very END of the body (a
-        # bare canary-shaped token in a malformed, non-parsing body — the `splice_json_object`
-        # road — that also equals an injected value) leaves no room for the fragment's closing
-        # quote, so the slice read would run past the body. The general search never matches
-        # there either, so skipping keeps the two roads identical.
-        start = i - (frag.size - Canary::LEN - 1)
-        if start >= 0 && start + frag.size <= new_body.size && new_body[start, frag.size] == frag
-          spans << {body_off + start, body_off + start + frag.size}
+    # SPLICED, never re-serialized (#1183). Each candidate member is appended after the last
+    # member of its object and every other byte is the captured one. This used to be
+    # `JSON.parse` + `node[n] = v` + `to_json`, and the hash folded a duplicated member away:
+    # `{"dup":"first","dup":"second"}` went out as `{"dup":"second",…}` on every probe while
+    # the baseline kept both, so a first-wins target was mined against a request it had never
+    # been sent. The same round trip re-spelled numbers and escapes, and one number past
+    # Int64/Float64 sent the whole body down the root-only fallback.
+    private def self.inject_json(seed : Seed, params : Array({String, String}), add_cl : Bool) : {Bytes, Array({Int32, Int32})}
+      return {seed.request, [] of {Int32, Int32}} if seed.json_slots.empty?
+      # One mark per `"n":"v"` fragment; the commas between them are framing.
+      marks = Array({Int32, Int32}).new(params.size)
+      members = String.build do |io|
+        params.each_with_index do |(n, v), i|
+          io << ',' if i > 0
+          start = io.bytesize
+          n.to_json(io)
+          io << ':'
+          v.to_json(io)
+          marks << {start, io.bytesize}
         end
       end
-      spans
+      insert(seed, seed.json_slots, members, marks, add_cl)
     end
 
-    # The general span search: O(body) per candidate. Correct for ANY value (the specs' plain
-    # `"v"`, a hand-driven `apply_with_spans`), and the fallback when the fast canary scan cannot
-    # apply. Returns spans grouped by candidate, not ordered — `json_spans`' caller merges them.
-    private def self.json_spans_by_fragment(new_body : Bytes, body_off : Int32,
-                                            params : Array({String, String})) : Array({Int32, Int32})
-      spans = [] of {Int32, Int32}
-      params.each do |(n, v)|
-        frag = "#{n.to_json}:#{v.to_json}".to_slice
-        from = 0
-        # Byte-wise: String#index would corrupt a non-UTF-8 body.
-        while idx = AsciiBytes.index(new_body, frag, from)
-          spans << {body_off + idx, body_off + idx + frag.size}
-          from = idx + frag.size
-        end
-      end
-      spans
-    end
-
-    # The new JSON body for `body`, or nil when this location has nothing to inject into.
-    # Bytes in, bytes out.
+    # Where members go in `body`: after the last member of each object node. Empty when it
+    # carries none (array-of-scalars / scalar / bool / null root), which leaves the request
+    # unchanged (Detect won't offer Json there; this only guards a hand-driven call).
     #
-    # BYTE SAFETY — read before reaching for `String.new(body).scrub` here, which is exactly
-    # what this used to hand `inject_json_text`. `body` can be a CAPTURE (the miner's `--flow`
-    # / MCP `flow_id` road) and may legitimately not be valid UTF-8: a latin-1 form field, a
-    # binary blob a lax server accepts inside a JSON string. `String#scrub` substitutes the
-    # three bytes of U+FFFD for every byte that is not valid UTF-8, and the miner then SENT
-    # that. Measured through `Inject.apply`, body `{"q":"hi","bin":"<ff fe 01 02>"}`:
+    # BYTE SAFETY — read before reaching for `String.new(body).scrub` here. `body` can be a
+    # CAPTURE (the miner's `--flow` / MCP `flow_id` road) and may legitimately not be valid
+    # UTF-8: a latin-1 form field, a binary blob a lax server accepts inside a JSON string.
+    # `String#scrub` substitutes the three bytes of U+FFFD for every byte that is not valid
+    # UTF-8, and the miner then SENT that. Measured, body `{"q":"hi","bin":"<ff fe 01 02>"}`:
     #
     #   before  … 62 69 6e 22 3a 22 ef bf bd ef bf bd 01 02 22 7d   4 captured bytes → 8
     #   after   … 62 69 6e 22 3a 22 ff fe 01 02 22 7d               intact
     #
-    # …while the FORM location on the same shape was already byte-exact, which is the control.
-    #
-    # A body that is not valid UTF-8 keeps the road it had before the node walk below existed:
-    # the top-level `{`-splice, done on BYTES so every captured byte survives. And
-    # `json_object_node_count`, the gate `Detect` asks, reports 0 for such a body, so the Json
-    # location is not OFFERED for it and `gori run mine` names it skipped
+    # A body that is not valid UTF-8, or not one JSON value, takes one slot right after its
+    # first `{`. `json_object_node_count`, the gate `Detect` asks, reports 0 for the former, so
+    # the Json location is not OFFERED for it and `gori run mine` names it skipped
     # (`warn_mine_locations`) instead of quietly mining a request it had rewritten.
-    private def self.inject_json_body(body : Bytes, params : Array({String, String})) : Bytes?
-      return splice_json_object(body, params) unless String.new(body).valid_encoding?
-      inject_json_nodes(body, params)
-    end
-
-    # The top-level `{`-splice on BYTES: the pairs go in right after the FIRST `{`, every other
-    # byte of `body` copied through verbatim. The road for a body the node walk cannot take —
-    # one that is not valid UTF-8, or not one JSON value. nil when there is no `{` to splice into.
-    private def self.splice_json_object(body : Bytes, params : Array({String, String})) : Bytes?
-      bi = body.index(0x7b_u8) # `{`
-      return nil unless bi
-      at = bi + 1
-      inserts = json_members(params)
-      sep = closes_immediately?(body, at) ? "" : ","
-      io = IO::Memory.new(body.size + inserts.bytesize + 1)
-      io.write(body[0, at])
-      io << inserts << sep
-      io.write(body[at, body.size - at])
-      io.to_slice
+    def self.json_slots(body : Bytes) : Array(Slot)
+      nodes = String.new(body).valid_encoding? ? JsonSpans.objects(body, MAX_JSON_NODES) : nil
+      return nodes.sort_by(&.tail).map { |n| Slot.new(n.tail, lead: n.empty? ? "" : ",") } if nodes
+      return [] of Slot unless brace = body.index(0x7b_u8) # `{`
+      [Slot.new(brace + 1, tail: closes_immediately?(body, brace + 1) ? "" : ",")]
     end
 
     # Whether the object just spliced into closes immediately (only JSON whitespace between
@@ -528,42 +456,15 @@ module Gori::Miner
       false
     end
 
-    # Inject candidate keys into EVERY object node of the JSON body — the root object, objects
-    # inside a root array, and nested objects — capped BFS shallow-first (MAX_JSON_NODES). Returns
-    # nil when the body carries no object node (array-of-scalars / scalar / bool / null root),
-    # leaving it unchanged (Detect won't offer Json there; this only guards a hand-driven call).
-    # A body that doesn't cleanly parse falls back to the top-level `{`-splice.
-    #
-    # SPLICED, never re-serialized (#1183). Each candidate member is appended after the last
-    # member of its object and every other byte is the captured one. This used to be
-    # `JSON.parse` + `node[n] = v` + `to_json`, and the hash folded a duplicated member away:
-    # `{"dup":"first","dup":"second"}` went out as `{"dup":"second",…}` on every probe while
-    # the baseline kept both, so a first-wins target was mined against a request it had never
-    # been sent. The same round trip re-spelled numbers and escapes, and one number past
-    # Int64/Float64 sent the whole body down the root-only fallback.
-    private def self.inject_json_nodes(body : Bytes, params : Array({String, String})) : Bytes?
-      nodes = JsonSpans.objects(body, MAX_JSON_NODES)
-      return splice_json_object(body, params) unless nodes
-      return nil if nodes.empty?
-      JsonSpans.append_members(body, nodes, json_members(params))
-    end
-
-    # `"n":"v",…` — the one spelling both inject roads emit and `json_spans` searches for.
-    private def self.json_members(params : Array({String, String})) : String
-      params.map { |(n, v)| "#{n.to_json}:#{v.to_json}" }.join(',')
-    end
-
     # How many injectable object nodes the body carries (capped). Shared by Detect (is Json
     # applicable?) and the engine (per-name bucket byte-budget), so the two never drift.
     #
-    # 0 for a body that is not valid UTF-8, and NOT via a `scrub`: `inject_json_body` does not
+    # 0 for a body that is not valid UTF-8, and NOT via a `scrub`: `json_slots` does not
     # walk such a body's nodes, so there is no node set to count. The scrubbed
     # parse this used to do answered "yes, N nodes" about a body it had just rewritten — which
     # is how the Json location came to be auto-selected for `application/json` traffic the
     # miner could then only send corrupted. Reporting 0 makes `Detect` stop offering it, so a
     # surface that names it anyway gets the inapplicable-location warning it already has.
-    # `splice_json_object` still injects into exactly ONE node on that road, which is what the
-    # engine's `{count, 1}.max` byte budget then assumes.
     def self.json_object_node_count(body : Bytes, cap : Int32) : Int32
       return 0 unless String.new(body).valid_encoding?
       JsonSpans.objects(body, cap).try(&.size) || 0
@@ -575,9 +476,10 @@ module Gori::Miner
     # head bytes are copied through verbatim. The old path took String.new(head) (a full copy),
     # split it into a String per line, then rebuild joined them back into another full copy
     # before writing — three passes over the head to append to it.
-    private def self.inject_headers(request : Bytes, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
-      head, body, eol, sep = split_sep(request)
-      io = IO::Memory.new(head.size + params.size * 48 + body.size + eol.bytesize * 2)
+    private def self.inject_headers(seed : Seed, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
+      head, body, eol, sep = seed.head, seed.body, seed.eol, seed.sep
+      added = params.sum { |(n, v)| n.bytesize + v.bytesize + eol.bytesize + 2 }
+      io = IO::Memory.new(head.size + added + sep.size + body.size)
       io.write(head)
       spans = [] of {Int32, Int32}
       params.each do |(n, v)|
@@ -594,11 +496,11 @@ module Gori::Miner
 
     # ── cookies ──────────────────────────────────────────────────────────────────────
 
-    private def self.inject_cookies(request : Bytes, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
-      head, body, eol, sep = split_sep(request)
+    private def self.inject_cookies(seed : Seed, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
+      head, body, eol, sep = seed.head, seed.body, seed.eol, seed.sep
       lines = String.new(head).split(eol)
       additions = params.compact_map { |(n, v)| valid_cookie_name?(n) ? "#{n}=#{sanitize_value(v)}" : nil }
-      return {request, [] of {Int32, Int32}} if additions.empty?
+      return {seed.request, [] of {Int32, Int32}} if additions.empty?
       joined = additions.join("; ")
       idx = lines.index { |l| (c = l.index(':')) && c > 0 && l[0...c].strip.downcase == "cookie" }
 
@@ -757,7 +659,7 @@ module Gori::Miner
     end
 
     # Keys of every object node the Json injector would write into — the node set is the same
-    # capped BFS `inject_json_nodes` walks, so this cannot disagree with what gets clobbered.
+    # capped BFS `json_slots` walks, so this cannot disagree with what gets clobbered.
     # A body that does not parse takes the `{`-splice road, whose keys this cannot read, so it
     # reports none: best-effort, as above.
     private def self.json_names(request : Bytes) : Set(String)

@@ -68,7 +68,7 @@ parity with it, and every parity gap found so far has been in a surface, not an 
 - Fuzzer session JSON belongs to `Fuzz::SessionConfig`, including prepared `plan_options`;
   unknown or malformed options must remain stored and refuse execution. Preparing a tab
   validates with `Plan.build` but never calls run, calibration, or binding replay.
-- The seam is **not** the `Verb` registry. Its 789 verbs are TUI-only by decision: a verb reads
+- The seam is **not** the `Verb` registry. Its 791 verbs are TUI-only by decision: a verb reads
   its target from TUI selection state instead of naming it, and the missing argument schema is
   the blocker, not registry wiring (`src/gori/verb.cr`, DESIGN.md §7). Do not "fix" parity by
   wiring CLI or MCP into the registry.
@@ -140,7 +140,7 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
   Three exemptions are rule-based: the Global scope lens (`HARMLESS_GLOBALS`, a view filter the
   next `s` undoes), the `vim` keyset's motions (`VIM_MOTIONS`: append, top, bottom, find,
   select line), which only move or select, and the editor's READ-mode edits (`EDITOR_EDITS`:
-  delete, paste, `dd`, `yy`), which touch only the focused buffer and can be undone. Never
+  delete, paste, `dd`, `yy`, redo), which touch only the focused buffer and can be undone. Never
   widen the first two to a verb that writes or sends, or the third to one that leaves the pane.
 - **A recurring intent takes its letter from the lexicon.** Declare `intent:`
   (`src/gori/verb/lexicon.cr`), never a `mnemonic:` beside it (`validate_intents!` raises).

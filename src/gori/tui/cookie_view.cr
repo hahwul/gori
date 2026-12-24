@@ -90,7 +90,7 @@ module Gori::Tui
       render_opts(screen, opts_c, format, resolved_format, algorithm, salt, salt_cx, salt_pre, salt_preset, focused && pane == :opts) unless opts_c.empty?
       render_secret(screen, sec_c, secret, secret_cx, secret_pre, :none, nil, focused && pane == :secret) unless sec_c.empty?
       unless out_c.empty?
-        out_lines = output_ok ? output.split('\n') : ["✗ #{output}"]
+        out_lines = output_lines(output, output_ok)
         @out_lines = out_lines.size
         @out_h, @out_scroll = draw_text_card(screen, out_c, "OUTPUT", out_lines, @out_scroll,
           focused && pane == :output, fg: output_ok ? Theme.text : Theme.red) { |top| @out_scroll = top }

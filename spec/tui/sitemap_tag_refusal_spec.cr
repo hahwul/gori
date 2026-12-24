@@ -110,7 +110,7 @@ describe "Gori::Tui::SitemapController tag editor" do
       session.store.sitemap_tags[{"acme.test", "/admin"}]?.should eq("checked")
 
       controller.sitemap_tag
-      controller.view.tag_buffer.size.times { controller.view.tag_backspace }
+      controller.view.tag_buffer.size.times { controller.view.tag_edit(:backspace) }
       controller.view.tag_insert(' ')
       controller.handle_tag_key(enter)
 

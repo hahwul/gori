@@ -385,16 +385,6 @@ module Gori::Tui
       @desc_read.move(@desc_area, dr, dc, selecting: selecting)
     end
 
-    # READ-mode undo (`editor.undo`). `undo` moves the EDITOR caret and READ paints from
-    # `@desc_read`, so the read cursor has to adopt what was restored — the handover
-    # `desc_read_move` gets for free and a direct `undo` does not. INS keeps its own ^Z.
-    def desc_read_undo : Bool
-      return false if desc_insert_mode?
-      undo
-      @desc_read.sync_from(@desc_area)
-      true
-    end
-
     # One selection model per mode — see NotesView#selection? / RepeaterView#pane_selection?.
     def desc_copy_text : String
       if desc_insert_mode?
@@ -939,27 +929,24 @@ module Gori::Tui
     def set_input(ch : Char) : Nil
       return unless settings_text_row?
       fi = @set_sel - SETTINGS_FIELD_BASE
-      v = @set_values[fi]
-      c = @set_cursor.clamp(0, v.size)
-      @set_values[fi] = "#{v[0, c]}#{ch}#{v[c..]}"
-      @set_cursor = c + 1
+      @set_values[fi], @set_cursor = LineEdit.insert(ch, @set_values[fi], @set_cursor, set_undo(fi))
       @set_preedit = ""
     end
 
-    # ⌫: delete the char before the caret. Returns false on an at-start caret so the caller can
-    # treat ⌫ as a no-op there (the text rows never auto-leave the pane, unlike the add-rows).
-    def set_backspace : Bool
-      return false unless settings_text_row? && @set_cursor > 0
+    # The caret keys, ⌫ and ^Z of a text row (`LineEdit.field_action`). True when the text changed.
+    def set_edit(action : Symbol) : Bool
+      return false unless settings_text_row?
       fi = @set_sel - SETTINGS_FIELD_BASE
-      v = @set_values[fi]
-      @set_values[fi] = "#{v[0, @set_cursor - 1]}#{v[@set_cursor..]}"
-      @set_cursor -= 1
-      true
+      before = @set_values[fi]
+      @set_values[fi], @set_cursor = LineEdit.apply(action, before, @set_cursor, set_undo(fi))
+      @set_values[fi] != before
     end
 
-    def set_move_cursor(delta : Int32) : Nil
-      return unless settings_text_row?
-      @set_cursor = (@set_cursor + delta).clamp(0, @set_values[@set_sel - SETTINGS_FIELD_BASE].size)
+    # One history per row, so ^Z never steps back into the row above.
+    @set_undo = {} of Int32 => LineUndo
+
+    private def set_undo(field : Int32) : LineUndo
+      @set_undo[field] ||= LineUndo.new
     end
 
     # Re-read the NETWORK fields after an apply (Settings.project_* / effective values changed).
@@ -1518,8 +1505,14 @@ module Gori::Tui
     # guard `desc_motion_key` and `replace_matches` already apply, and the same one the
     # Notes, Repeater, Fuzzer and Intercept editors carry. Contract:
     # `spec/tui/contract_editor_noop_spec.cr`.
-    def undo : Nil
-      desc_edit_if_changed(&.undo)
+    #
+    # `redo` puts back what the last undo took. False when there was nothing to step to. READ
+    # paints from `@desc_read`, so it adopts the caret the step restored.
+    def undo(redo : Bool = false) : Bool
+      return false unless redo ? @desc_area.redo : @desc_area.undo
+      @desc_dirty = true
+      @desc_read.sync_from(@desc_area) unless desc_insert_mode?
+      true
     end
 
     def backspace : Nil

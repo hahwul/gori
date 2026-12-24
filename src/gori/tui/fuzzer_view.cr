@@ -3114,10 +3114,15 @@ module Gori::Tui
     # not, so an accidental keystroke over a seeded template was permanent. Gated on a real
     # edit for the reason `RepeaterView#edit_undo` spells out: an empty undo stack must not
     # mark a tab dirty (which here would re-persist a template nobody changed).
-    def template_undo : Nil
-      before = @editor.edits
-      @editor.undo
-      @dirty = true if @editor.edits != before
+    #
+    # `redo` puts back what the last undo took. False when there was nothing to step to. READ
+    # paints from the read cursor, so it adopts the caret the step restored.
+    def template_undo(redo : Bool = false) : Bool
+      return false if chain_pane_active?
+      return false unless redo ? @editor.redo : @editor.undo
+      @dirty = true
+      @template_read.sync_from(@editor) unless template_insert?
+      true
     end
 
     # `selecting` is the Shift half of ⇧←/→/↑/↓ — it extends the INSERT-mode selection from
@@ -3208,15 +3213,6 @@ module Gori::Tui
     def template_read_to_edge(dir : Int32) : Nil
       return if template_insert? || chain_pane_active?
       @template_read.to_edge(@editor, dir)
-    end
-
-    # READ-mode undo (`editor.undo`). `template_undo` is the INS ladder's ^Z; this one hands
-    # the caret it restored back to the read cursor, which is what READ paints from.
-    def template_read_undo : Bool
-      return false if template_insert? || chain_pane_active?
-      template_undo
-      @template_read.sync_from(@editor)
-      true
     end
 
     # PageUp / PageDown with the pane in READ mode — a screenful of the editor that draws it.

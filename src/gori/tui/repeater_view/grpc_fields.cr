@@ -190,6 +190,7 @@ class Gori::Tui::RepeaterView
     @grpc_field_row = row
     @grpc_field_schema = grpc_field_binding.try(&.schema)
     @grpc_field_input = seed
+    @grpc_field_undo.clear
     @grpc_field_caret = seed.size
     @grpc_field_pre = ""
     @grpc_field_error = nil
@@ -350,48 +351,29 @@ class Gori::Tui::RepeaterView
 
   # The value field's own keys while it is open. Returns false for the keys the CONTROLLER
   # owns (enter/esc), the same split `ChainPane#handle_key` uses.
+  @grpc_field_undo = LineUndo.new
+
   def grpc_field_input_key(ev : Termisu::Event::Key) : Bool
     return false unless value = @grpc_field_input
-    key = ev.key
-    case
-    when key.enter?, key.escape?
-      false
-    when key.left?
-      @grpc_field_caret = {@grpc_field_caret - 1, 0}.max
-      true
-    when key.right?
-      @grpc_field_caret = {@grpc_field_caret + 1, value.size}.min
-      true
-    when key.home?
-      @grpc_field_caret = 0
-      true
-    when key.end?
-      @grpc_field_caret = value.size
-      true
-    when key.backspace?
-      if @grpc_field_caret > 0
-        @grpc_field_input = value[0, @grpc_field_caret - 1] + value[@grpc_field_caret..]
-        @grpc_field_caret -= 1
-      end
-      edited_grpc_field_value
-    when key.delete?
-      @grpc_field_input = value[0, @grpc_field_caret] + value[({@grpc_field_caret + 1, value.size}.min)..]
-      edited_grpc_field_value
+    return false if ev.key.enter? || ev.key.escape?
+    if act = LineEdit.field_action(ev)
+      text, @grpc_field_caret = LineEdit.apply(act, value, @grpc_field_caret, @grpc_field_undo)
+    elsif c = LineEdit.typed_char(ev) # refuses Tab ('\t') and raw C0 too
+      text, @grpc_field_caret = LineEdit.insert(c, value, @grpc_field_caret, @grpc_field_undo)
     else
-      return true unless c = LineEdit.typed_char(ev) # refuses Tab ('\t') and raw C0 too
-      @grpc_field_input = value[0, @grpc_field_caret] + c.to_s + value[@grpc_field_caret..]
-      @grpc_field_caret += 1
-      edited_grpc_field_value
+      return true
     end
+    @grpc_field_input = text
+    edited_grpc_field_value unless text == value
+    true
   end
 
   # A keystroke that CHANGED the text drops the standing refusal: it describes a value that
   # is no longer in the field, and a stale error under a corrected value reads as a second
   # rejection of the correction.
-  private def edited_grpc_field_value : Bool
+  private def edited_grpc_field_value : Nil
     @grpc_field_pre = ""
     @grpc_field_error = nil
-    true
   end
 
   def grpc_field_set_preedit(text : String) : Nil

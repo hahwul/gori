@@ -95,9 +95,10 @@ module Gori::Tui
       refresh(ctx)
     end
 
+    @query_undo = LineUndo.new
+
     def append(ch : Char, ctx : Verb::ExecContext) : Nil
-      @query = @query[0, @qcx] + ch + @query[@qcx..]
-      @qcx += 1
+      @query, @qcx = LineEdit.insert(ch, @query, @qcx, @query_undo)
       @selected = 0
       @preedit = ""
       refresh(ctx)
@@ -105,7 +106,7 @@ module Gori::Tui
 
     def backspace(ctx : Verb::ExecContext) : Nil
       return if @qcx == 0
-      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx, @query_undo)
       @selected = 0
       refresh(ctx)
     end
@@ -121,7 +122,7 @@ module Gori::Tui
       elsif key.down?
         move(1)
       elsif act = LineEdit.action(ev)
-        @query, @qcx = LineEdit.apply(act, @query, @qcx)
+        @query, @qcx = LineEdit.apply(act, @query, @qcx, @query_undo)
         @preedit = ""
         if LineEdit.mutating?(act)
           @selected = 0

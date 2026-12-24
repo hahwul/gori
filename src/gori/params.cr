@@ -18,7 +18,7 @@ module Gori
   # widening either would break the invariant it exists for: InsertionPoints yields only
   # TOP-LEVEL JSON strings (the members `build` can splice) with `index`/`raw_*` addressing
   # that the per-rule `dedup_key` equivalence pins, and `existing_names`' JSON set is on purpose
-  # the same capped BFS `inject_json_nodes` writes into. An inventory needs the opposite of
+  # the same capped BFS `Miner::Inject.json_slots` writes into. An inventory needs the opposite of
   # both — every leaf at every depth, with its value — so it has its own walk, built on the
   # same primitives rather than a re-derivation of them:
   #

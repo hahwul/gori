@@ -283,6 +283,7 @@ class Gori::Tui::RepeaterView
     @dirty = false
     @req_hex_edit = nil # a fresh load/restore replaces the request → drop any hex buffer
     @scroll_req = 0
+    @redeclared_text = nil
     forget_redirect_chain # and ends any followed redirect chain
   end
 

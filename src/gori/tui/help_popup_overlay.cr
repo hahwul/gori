@@ -191,6 +191,7 @@ module Gori::Tui
     private def begin_search : Nil
       @search_origin_scroll = @scroll
       @searching = true
+      @query_undo.clear
       @query = ""
       @qcx = 0
       @preedit = ""
@@ -213,10 +214,11 @@ module Gori::Tui
       @preedit = text
     end
 
+    @query_undo = LineUndo.new
+
     private def query_char(ch : Char) : Nil
       @preedit = "" # a committed char ends any in-progress composition
-      @query = @query[0, @qcx] + ch + @query[@qcx..]
-      @qcx += 1
+      @query, @qcx = LineEdit.insert(ch, @query, @qcx, @query_undo)
       refilter
     end
 
@@ -224,7 +226,7 @@ module Gori::Tui
       return unless @searching
       return if @qcx == 0
       @preedit = ""
-      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx, @query_undo)
       refilter
     end
 
@@ -234,7 +236,7 @@ module Gori::Tui
       return false unless @searching
       key = ev.key
       if act = LineEdit.action(ev)
-        @query, @qcx = LineEdit.apply(act, @query, @qcx)
+        @query, @qcx = LineEdit.apply(act, @query, @qcx, @query_undo)
         @preedit = ""
         refilter if LineEdit.mutating?(act)
       elsif key.left?

@@ -443,7 +443,7 @@ describe Gori::Tui::IssuesView do
       view.close_detail
       view.select_index(0) # B — byte-identical notes, so nothing is replaced
       view.open_detail(store).should be_true
-      view.notes_read_undo.should be_true
+      view.notes_undo.should be_false
       view.@notes.text.should eq("X") # …not A's pre-edit ""
       view.notes_dirty?.should be_false
       view.save_notes(store)
@@ -1020,7 +1020,7 @@ describe Gori::Tui::IssuesView do
       view.take_stored_notes(store).should be_true
       view.notes_dirty?.should be_false
       view.notes_copy_all.should eq("peer\ntext")
-      view.notes_read_undo
+      view.notes_undo
       view.notes_dirty?.should be_true
       view.notes_copy_all.should eq("yone\ntwo")
     end

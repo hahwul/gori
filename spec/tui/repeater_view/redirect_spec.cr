@@ -136,9 +136,17 @@ describe "Repeater follow redirect" do
         # One ^Z brings back the request it replaced AND where it went: the editor's undo knows
         # only the text, and the old request (Cookie and all) under the hop's TARGET would be
         # one ^R from going to the other origin.
+        hop = v.request_text
         v.edit_undo
         v.request_text.should eq(request)
         v.target.should eq("http://127.0.0.1:#{a.port}")
+        # …and redo goes there again, both together; then back once more.
+        2.times do
+          v.edit_undo(redo: true).should be_true
+          {v.request_text, v.target}.should eq({hop, "http://127.0.0.1:#{b.port}"})
+          v.edit_undo.should be_true
+          {v.request_text, v.target}.should eq({request, "http://127.0.0.1:#{a.port}"})
+        end
       ensure
         a.close
         b.close

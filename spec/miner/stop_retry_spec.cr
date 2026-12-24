@@ -64,6 +64,18 @@ describe "a stop ends the miner's retry chain" do
     backend.after_stop.should eq(0)
   end
 
+  # A pause can be minutes (`--retry-pause`), and one unsliced sleep held a stopped run
+  # "running" for all of it.
+  it "does not sit out a long retry pause once the engine is stopped" do
+    cfg = M::Config.new(locations: [M::Location::Query], concurrency: 1,
+      stability_rounds: 1, confirm_rounds: 1, retries: 5, retry_pause: 1.minute)
+    engine = M::Engine.new(RAW.to_slice, false, ["a"], DeadBackend.new(F::Origin.new("http", "t.test", 80)), cfg)
+    spawn { sleep 5.milliseconds; engine.stop }
+    began = Time.instant
+    engine.run { |_| }
+    (Time.instant - began).should be < 10.seconds
+  end
+
   # The calibration wave's own chain, whose stop check ran only BEFORE the pause: a stop that
   # arrived DURING `retry_pause` — the window a 500 ms default makes the likely one — bought
   # one more real request. The predicate answers false once, then true, which is that arrival.

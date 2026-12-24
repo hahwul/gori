@@ -553,8 +553,8 @@ module Gori::Tui
         return edit_repeater_target(ev, view)
       elsif ev.ctrl? && key.lower_w?
         request_close
-      elsif ev.ctrl_z? && (view = current_view) && view.focus == :request
-        view.edit_undo if view.pane_drawn?(:request) # never undo an editor that is off screen (#1421)
+      elsif (step = LineEdit.history_action(ev)) && (view = current_view) && view.focus == :request
+        return request_history_key(ev, view, step)
       elsif key.escape?
         if (view = current_view) && view.chain_pane_active?
           view.handle_chain_pane_key(ev) # an open converter list closes first; else cancel + back (^Q again saves)
@@ -1512,16 +1512,14 @@ module Gori::Tui
       true
     end
 
-    # Request only: the target is a one-line field with no undo stack, and `edit_undo` is the
-    # same entry point the INS-side `^Z` guard uses.
+    # Request only: the target is a one-line field, with nothing to encode in place.
     def selection_edit : SelectionEdit?
       current_view.try(&.selection_edit)
     end
 
-    def editor_undo : Bool
-      return false unless (v = current_view) && v.focus == :request
-      v.edit_undo
-      true
+    def editor_undo(redo : Bool = false) : Bool
+      return false unless v = current_view
+      v.focus == :target ? v.target_undo(redo) : v.edit_undo(redo)
     end
 
     def editor_to_top : Bool
@@ -4141,6 +4139,25 @@ module Gori::Tui
       when key.home?, key.end?      then view.request_read_motion_key(ev) # ⌃/⌥ jump the buffer
       when c && !ev.ctrl? && !ev.alt? && !c.control?
         return false # i INSERT, x select-line, y copy, Global c/i/s, …
+      end
+      true
+    end
+
+    # ^Z / ^⇧Z with the REQUEST pane focused. The pane can hold more than the text: the hex
+    # buffer, an open gRPC value and the marker CHAIN keep their own history. The text's redo is
+    # the keymap's (`editor.redo`).
+    private def request_history_key(ev : Termisu::Event::Key, view : RepeaterView, step : Symbol) : Bool
+      return true unless view.pane_drawn?(:request) # never undo an editor that is off screen (#1421)
+      if view.request_hex?
+        view.hex_key(ev)
+      elsif view.grpc_fields?
+        view.grpc_field_input_key(ev)
+      elsif view.chain_pane_active?
+        view.handle_chain_pane_key(ev)
+      elsif step == :redo
+        return false
+      else
+        view.edit_undo
       end
       true
     end

@@ -221,7 +221,7 @@ module Gori::Tui
       when key.back_tab?, key.up? then move_row(-1)
       when (act = LineEdit.action(ev)) && @sel != ROW_CVSS # ⌃/⌥←→, Home/End, Delete, ⌥⌫ on the title
         focus_title
-        @issue_title, @cx = LineEdit.apply(act, @issue_title, @cx)
+        @issue_title, @cx = LineEdit.apply(act, @issue_title, @cx, @title_undo)
       when key.left?  then step(-1)
       when key.right? then step(1)
       when key.backspace?
@@ -305,15 +305,16 @@ module Gori::Tui
       move_title(d)
     end
 
+    @title_undo = LineUndo.new
+
     def insert_title(ch : Char) : Nil
-      @issue_title = "#{@issue_title[0, @cx]}#{ch}#{@issue_title[@cx..]}"
-      @cx += 1
+      @issue_title, @cx = LineEdit.insert(ch, @issue_title, @cx, @title_undo)
       @preedit = ""
     end
 
     def backspace_title : Nil
       return if @cx == 0
-      @issue_title, @cx = LineEdit.apply(:backspace, @issue_title, @cx)
+      @issue_title, @cx = LineEdit.apply(:backspace, @issue_title, @cx, @title_undo)
     end
 
     def move_title(d : Int32) : Nil

@@ -41,19 +41,29 @@ module Gori::Tui
       # step. Keep its first value in post-edit coordinates until we undo.
       def fold(index : Int32, lines : Array(String)) : Nil
         return if @first <= index < @first + (lines.size - @untouched)
-        folded = @folded ||= {} of Int32 => String
-        return if folded.has_key?(index)
-        folded[index] = lines[index]
-        @retained_bytes += lines[index].bytesize + sizeof(String).to_i64
+        fold(index, lines[index])
       end
 
-      def restore(lines : Array(String), eols : Array(String)) : {Array(String), Array(String)}
-        return {@lines, @eols} if @untouched == 0
-        @folded.try &.each { |index, value| lines[index] = value }
+      protected def fold(index : Int32, line : String) : Nil
+        folded = @folded ||= {} of Int32 => String
+        return if folded.has_key?(index)
+        folded[index] = line
+        @retained_bytes += line.bytesize + sizeof(String).to_i64
+      end
+
+      # The buffer before this step, and the step that puts back what restoring it takes away.
+      def restore(lines : Array(String), eols : Array(String), cy : Int32, cx : Int32) : {Array(String), Array(String), UndoState}
+        return {@lines, @eols, UndoState.new(0, 0, lines, eols, cy, cx)} if @untouched == 0
         count = lines.size - @untouched
+        inverse = UndoState.new(@first, @untouched, lines[@first, count], eols[@first, count], cy, cx)
+        @folded.try &.each do |index, value|
+          # Rows below the span sit at another index once it is restored.
+          inverse.fold(index < @first ? index : index + @lines.size - count, lines[index])
+          lines[index] = value
+        end
         lines[@first, count] = @lines
         eols[@first, count] = @eols
-        {lines, eols}
+        {lines, eols, inverse}
       end
     end
 
@@ -156,6 +166,8 @@ module Gori::Tui
       @coalesce = nil.as({Int32, Int32}?)
       @coalesce_len = 0
       @undo_stack = [] of UndoState
+      # What undo took back, newest last. A new edit drops it (`remember_undo`).
+      @redo_stack = [] of UndoState
       # Opt-in `$ENV` autocomplete popup (nil = disabled). Enabled only on the outbound
       # request editors (Repeater request, Fuzzer template) where env tokens are expanded on
       # send; every other editor keeps it nil so its edit path is byte-for-byte unchanged.
@@ -377,6 +389,7 @@ module Gori::Tui
       content_changed
       @sel_anchor = nil # the anchor indexes the OLD buffer — it names nothing in this one
       @undo_stack.clear
+      @redo_stack.clear
       # Drop stale conceal offsets — they index the OLD buffer; the owner re-feeds fresh
       # ones next render. Guards any move/place between now and that render.
       @conceal_spans = [] of {Int32, Int32} unless @conceal_spans.empty?
@@ -1442,10 +1455,12 @@ module Gori::Tui
 
     def handle_edit_key(ev : Termisu::Event::Key) : Bool
       key = ev.key
+      step = LineEdit.history_action(ev)
       case
-      when key.enter?               then insert_newline
-      when ev.ctrl? && key.lower_z? then undo # the undo chord every body editor binds
-      # Before plain ⌫, which would swallow the modified form as a one-character delete.
+      when key.enter?    then insert_newline
+      when step == :undo then undo # the chords every body editor binds
+      when step == :redo then redo
+        # Before plain ⌫, which would swallow the modified form as a one-character delete.
       when word_delete_key?(ev)  then handle_motion_key(ev)
       when key.backspace?        then backspace
       when key.delete?           then delete
@@ -2625,6 +2640,7 @@ module Gori::Tui
     private def remember_undo(state : UndoState, force : Bool) : Nil
       @undo_stack << state
       UndoHistory.trim(@undo_stack)
+      @redo_stack.clear
       @coalesce_len = force ? 0 : 1
       @coalesce = nil
     end
@@ -2661,17 +2677,38 @@ module Gori::Tui
       !@undo_stack.empty?
     end
 
+    def redoable? : Bool
+      !@redo_stack.empty?
+    end
+
     def clear_undo : Nil
       @undo_stack.clear
+      @redo_stack.clear
       break_run # whatever run was open belonged to the document being handed over
     end
 
-    def undo : Nil
-      return if @undo_stack.empty?
-      state = @undo_stack.pop
+    # False when there is no edit to take back.
+    def undo : Bool
+      travel(@undo_stack, @redo_stack)
+    end
+
+    # Put back the edit the last undo took. False when there is none.
+    def redo : Bool
+      travel(@redo_stack, @undo_stack)
+    end
+
+    # `LineEdit.history_action`'s answer, run.
+    def step_history(step : Symbol) : Bool
+      step == :redo ? redo : undo
+    end
+
+    private def travel(from : Array(UndoState), to : Array(UndoState)) : Bool
+      return false unless state = from.pop?
       old_lines = @lines
       old_size = old_lines.size
-      @lines, @eols = state.restore(@lines, @eols)
+      @lines, @eols, inverse = state.restore(@lines, @eols, @cy, @cx)
+      to << inverse
+      UndoHistory.trim(to)
       trim_line_storage(old_size) if @lines.same?(old_lines)
       @cy = state.cy.clamp(0, @lines.size - 1)
       @cx = state.cx.clamp(0, @lines[@cy].size)
@@ -2683,6 +2720,7 @@ module Gori::Tui
       break_run
       content_changed
       refresh_env_complete
+      true
     end
 
     # --- `$ENV` autocomplete (opt-in) ----------------------------------------
