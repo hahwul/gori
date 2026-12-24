@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/verb_registry"
+require "../../src/gori/tui/setup_wizard"
 
 private alias SW = Gori::Tui::SetupWizard
 

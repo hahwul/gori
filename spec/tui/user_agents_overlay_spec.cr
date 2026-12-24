@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/bindings"
+require "../../src/gori/tui/user_agents_overlay"
 
 include Gori::Tui
 

@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/keybind"
 
 # Builds a Termisu key event. Positional order matches the struct constructor
 # (key, modifiers, char) so tests can construct any raw event the parser might

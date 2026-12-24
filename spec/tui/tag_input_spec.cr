@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/tag_input"
 require "../support/memory_backend"
 
 private def key(k : Termisu::Input::Key, char : Char? = nil) : Termisu::Event::Key

@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/verb_registry"
+require "../../src/gori/tui/navigation_hints"
 require "../support/memory_backend"
 
 # `f` on the sub-tab strip opens the ⌕ picker from whichever chip the operator is standing on.

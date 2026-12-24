@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 export CRYSTAL_WORKERS=1
 run_specs() {
   if [[ ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
-    case ${group:-} in
+    case ${group:-$mode} in
+      files) python3 scripts/spec_cache.py --batch "$@" ;;
       unit:*|settings:*|store:*) python3 scripts/spec_cache.py --isolated "$@" ;;
       *) python3 scripts/spec_cache.py "$@" ;;
     esac

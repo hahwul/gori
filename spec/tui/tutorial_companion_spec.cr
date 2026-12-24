@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/line_undo"
+require "../../src/gori/tui/tutorial"
 
 include Gori::Tui
 

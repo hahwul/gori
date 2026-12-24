@@ -49,11 +49,12 @@ def unreadable(error):
 
 
 def can_skip(path, mode):
-    # Both kinds of dependency manifest cover the spec inputs. Only
-    # isolated batches may also skip unrelated application source.
-    if path.startswith("spec/") and path.endswith("_spec.cr"):
-        return bool(mode)
-    return mode == "--isolated" and path.startswith("src/") and path.endswith(".cr")
+    # Collect candidate hashes separately. The compiler's dependency
+    # listing determines which of them can actually be left out.
+    return bool(mode) and (
+        (path.startswith("spec/") and path.endswith("_spec.cr"))
+        or (path.startswith("src/") and path.endswith(".cr"))
+    )
 
 
 def snapshot(source, mode):
@@ -116,7 +117,12 @@ def dependencies(source, files, sources, mode):
         text = re.sub(rb'read_file\("#\{__DIR__\}/[\w./-]+\.(?:yml|txt|md|tsv)"\)', b"", text)
         if b"read_file" in text or re.search(rb"\{[%{][^}]*?(?:\brun\s*\(|`)", text):
             return None
-    return paths.intersection(sources)
+    # A full run can now contain entire batches of isolated specs. Rely on
+    # the actual imports, never the planner's potentially stale weights.
+    deps = paths.intersection(sources)
+    if mode == "--batch" and ("spec/support/unit.cr" not in paths or "src/gori.cr" in paths):
+        deps.update(path for path in sources if path.startswith("src/"))
+    return deps
 
 
 def read_dependencies(path):

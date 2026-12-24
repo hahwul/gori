@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/clipboard"
 require "base64"
 
 describe Gori::Tui::Clipboard do

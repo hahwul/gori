@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../../src/gori/tui/overlay"
 require "./memory_backend"
 
 # Drives ONE `Gori::Tui::Overlay` through the exact lifecycle the shell gives it —

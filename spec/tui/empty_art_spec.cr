@@ -1,4 +1,7 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/line_undo"
+require "../../src/gori/tui/tutorial"
+require "../../src/gori/tui/traffic_empty_state"
 require "../support/memory_backend"
 
 include Gori::Tui

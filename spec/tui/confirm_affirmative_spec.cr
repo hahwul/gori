@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/confirm_dialog"
 
 include Gori::Tui
 

@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/verb_registry"
 
 # Keys that controllers used to match by hand (`c == 'a'`) and that the hotkey editor
 # therefore offered as free: they are chords now, so a rebind reaches them and the hint

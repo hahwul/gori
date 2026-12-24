@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../support/verb_registry"
+require "../../src/gori/tui/navigation_hints"
 require "../support/memory_backend"
 
 # The sub-tab strip renames on the space menu's Rename letter (#1295). It was `r`, while the
