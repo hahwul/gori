@@ -70,18 +70,14 @@ describe "Gori::Import parsing beside the proxy" do
     it "lets another fiber run while a #{kind} file is parsed, and stops there on a cancel" do
       with_file(long_file(kind), ext) do |path|
         with_store do |store|
-          turns = 0
-          turns_at_poll = 0
-          done = false
-          spawn do
-            until done
-              turns += 1
-              Fiber.yield
-            end
-          end
-          result = Gori::Import.import_file(store, kind, path, cancelled: -> { turns_at_poll = turns; true })
-          done = true
-          turns_at_poll.should be > 0
+          # A yield need not schedule this particular fiber on the first
+          # poll. Let the other fiber request cancellation and require the
+          # parser to observe it before attempting a write.
+          requested = false
+          observed = false
+          spawn { requested = true }
+          result = Gori::Import.import_file(store, kind, path, cancelled: -> { observed = requested })
+          observed.should be_true
           result.count.should eq(0)
           result.attempted.should eq(0)
           store.count.should eq(0)

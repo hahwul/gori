@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # #1371 / #1372: a Sitemap root is an ORIGIN, so every Runner verb that turns a Sitemap row into
 # a flow has to look it up on that row's scheme and port — `sitemap_flow_id`, the one home — and

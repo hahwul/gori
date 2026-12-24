@@ -1,4 +1,4 @@
-# A build-only frontend for scripts/run_specs.sh on Crystal 1.22.3.
+# A build-only frontend for Crystal 1.22.3 app and spec builds.
 # Use the installed compiler sources without the docs and playground dependencies
 # that compiler/requires would pull in through the command line interface.
 require "log"
@@ -78,7 +78,7 @@ class Crystal::Program
   # late in type inference. Populate Crystal's normal macro cache in a short-
   # lived process, then let Crystal validate and read its dependency manifest.
   def macro_compile(filename)
-    if compiler.try(&.building_specs?)
+    if compiler.try(&.separate_backend?)
       executable = Process.executable_path || abort "Cannot locate the spec compiler"
       status = Process.run(executable, ["--macro", filename], output: :inherit, error: :inherit)
       abort "Could not compile macro #{filename}" unless status.success?
@@ -111,12 +111,12 @@ class Crystal::CodeGenVisitor
 end
 
 class Crystal::Compiler
-  getter? building_specs = false
+  getter? separate_backend = false
 
   private def codegen(program, units : Array(CompilationUnit), output_filename, output_dir)
     # Crystal also creates a compiler for macro runs. It must finish compiling
     # and linking the macro before the outer semantic pass can continue.
-    return previous_def unless @building_specs
+    return previous_def unless @separate_backend
 
     warnings.report(STDERR)
     LibGC.collect_and_unmap
@@ -135,28 +135,33 @@ class Crystal::Compiler
     Process.exec(executable, ["--emit", linker, command] + args)
   end
 
-  private def emit_specs(linker, command, paths)
+  private def emit_objects(linker, command, paths)
     workers = paths.map do |path|
       Process.new("llc-19", ["-O0", "-filetype=obj", "-relocation-model=pic", "-global-isel=0",
                              path + ".bc", "-o", path], error: :inherit)
     end
     statuses = workers.map(&.wait)
-    abort "Failed to generate spec objects" unless statuses.all?(&.success?)
+    abort "Failed to generate objects" unless statuses.all?(&.success?)
     run_linker(linker, command, paths)
   end
 
-  def build_specs(args)
+  def build_target(args)
     case args.first
     when "--macro"
       return new_program([Source.new("spec", "")]).macro_compile(args[1])
     when "--emit"
-      return emit_specs(args[1], args[2], args[3..])
+      return emit_objects(args[1], args[2], args[3..])
     end
-    @building_specs = true
+    @separate_backend = true
     self.single_module = false
     self.debug = Crystal::Debug::None
     warnings.exclude_lib_path = true
-    compile(Source.new("spec", STDIN.gets_to_end), args.first)
+    source = if filename = args[1]?
+               Source.new(File.expand_path(filename), File.read(filename))
+             else
+               Source.new("spec", STDIN.gets_to_end)
+             end
+    compile(source, args.first)
   rescue ex : Crystal::CodeError
     ex.color = STDERR.tty?
     abort ex.to_s
@@ -165,4 +170,4 @@ class Crystal::Compiler
   end
 end
 
-Crystal::Compiler.new.build_specs(ARGV)
+Crystal::Compiler.new.build_target(ARGV)

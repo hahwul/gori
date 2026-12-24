@@ -1,4 +1,6 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/tty_out"
+require "../../src/gori/tui/notifications"
 
 include Gori::Tui
 

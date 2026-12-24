@@ -4,19 +4,26 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp"/{bin,scripts,system}
+mkdir -p "$tmp"/{bin,scripts/spec_compiler,system}
 cp justfile "$tmp/"
-cp scripts/build-quic-deps.sh "$tmp/scripts/"
+cp scripts/build-{quic-deps,light}.sh "$tmp/scripts/"
 cd "$tmp"
 export PATH="$PWD/bin:$PATH" PKG_CONFIG_PATH="$PWD/system" PKG_CONFIG_LIBDIR="$PWD/system"
-unset GITHUB_ENV
+unset GITHUB_ENV GC_FREE_SPACE_DIVISOR GC_MARKERS MALLOC_CONF GORI_SPEC_COMPILER CRYSTAL_OPTS
+printf '#!/bin/sh\nexit 0\n' > scripts/spec_compiler/build.sh
+chmod +x scripts/spec_compiler/build.sh
 
 cat >bin/shards <<'SH'
 #!/bin/sh
 set -eu
-test "$1" = build
+case "$1" in
+  check) test -n "${DEPS_READY:-}" ;;
+  install) test -z "${DEPS_READY:-}" ;;
+  build) ;;
+  *) exit 1 ;;
+esac
 test "$PKG_CONFIG_PATH" = "$PWD/.quic-deps/lib/pkgconfig:$PWD/system"
-touch built
+printf '%s|%s|%s\n' "$*" "${GC_FREE_SPACE_DIVISOR:-}" "${GC_MARKERS:-}" > built
 SH
 printf '#!/bin/sh\ntouch fetched\nexit 42\n' >bin/curl
 printf '#!/bin/sh\nexit 1\n' >bin/cmake
@@ -43,6 +50,56 @@ expect_fetch
 package libngtcp2_crypto_ossl
 just build
 [[ -f built && ! -d .quic-deps/lib ]]
+[[ $(cat built) == 'build||' ]]
+
+# The light profile uses the same library setup. Preserve user GC settings
+# and the production-only, frozen dependency policy of the CI build.
+just build light
+[[ $(cat built) == 'build --no-debug --single-module|8|4' ]]
+GC_FREE_SPACE_DIVISOR=12 GC_MARKERS=2 just build light
+[[ $(cat built) == 'build --no-debug --single-module|12|2' ]]
+PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" scripts/build-light.sh --production
+[[ $(cat built) == 'build --no-debug --single-module --production|8|4' ]]
+if just build unknown >log 2>&1; then exit 1; fi
+
+# A prepared compiler gets the application entry point in a temporary
+# directory. Never replace the previous binary after a failed compile.
+mkdir -p bin/spec-compiler scripts/spec_compiler
+cat > scripts/spec_compiler/build.sh <<'SH'
+#!/bin/sh
+set -eu
+test "$1" = --if-supported
+if [ -z "${STALE:-}" ]; then echo bin/spec-compiler/fixture; fi
+SH
+cat > bin/crystal <<'SH'
+#!/bin/sh
+set -eu
+test "$1" = env
+echo "test-$2"
+SH
+cat > bin/spec-compiler/fixture <<'SH'
+#!/bin/sh
+set -eu
+test "$2" = src/main.cr
+test "$CRYSTAL_PATH" = test-CRYSTAL_PATH
+test "$CRYSTAL_LIBRARY_PATH" = test-CRYSTAL_LIBRARY_PATH
+touch "$1.o.bc"
+printf '%s|%s|%s\n' "$GC_FREE_SPACE_DIVISOR" "$GC_MARKERS" "$MALLOC_CONF" > "$1"
+test -z "${FAIL:-}"
+SH
+chmod +x bin/crystal bin/spec-compiler/fixture scripts/spec_compiler/build.sh
+just build light
+[[ $(cat built) == 'install||4' && $(cat bin/gori) == '12|4|dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1' ]]
+DEPS_READY=1 just build light
+[[ $(cat built) == 'check||4' ]]
+PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" GC_FREE_SPACE_DIVISOR=14 GC_MARKERS=2 MALLOC_CONF=narenas:2 scripts/build-light.sh --production
+[[ $(cat built) == 'install --production|14|2' && $(cat bin/gori) == '14|2|narenas:2' ]]
+if FAIL=1 just build light >log 2>&1; then exit 1; fi
+[[ $(cat bin/gori) == '14|2|narenas:2' && -z $(find bin -name 'build.*') ]]
+for flag in STALE=1 GORI_SPEC_COMPILER=0 CRYSTAL_OPTS=-Dexample; do
+  env "$flag" just build light
+  [[ $(cat built) == 'build --no-debug --single-module|8|4' ]]
+done
 
 # Local pins take precedence, even if pkg-config still sees all three.
 mkdir -p .quic-deps/lib/pkgconfig

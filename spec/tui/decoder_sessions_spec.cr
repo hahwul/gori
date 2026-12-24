@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/decoder_sessions"
 
 include Gori::Tui
 

@@ -2,6 +2,7 @@ file	light	seconds
 spec/ascii_bytes_spec.cr	1	0
 spec/binary_document_readers_spec.cr	0	2
 spec/browser_spec.cr	0	2
+spec/captured_text_spec.cr	1	0
 spec/cbor_spec.cr	1	0
 spec/cli/run/history_spec.cr	0	6
 spec/cli/run/interrupt_exit_status_spec.cr	1	0
@@ -15,10 +16,12 @@ spec/discover/engine_spec.cr	0	3
 spec/discover/sender_spec.cr	0	9
 spec/dom/engine_spec.cr	1	0
 spec/dom/hooks_spec.cr	1	0
+spec/dom/stack_spec.cr	1	0
 spec/eval/codex_spec.cr	1	0
 spec/export/escape_spec.cr	1	0
 spec/filter_ast_spec.cr	1	0
 spec/form_data_spec.cr	1	0
+spec/fuzz/byte_gate_spec.cr	1	0
 spec/fuzz/h2_pool_spec.cr	0	4
 spec/fuzz/time_calibration_spec.cr	0	4
 spec/fuzz_spec.cr	0	6
@@ -31,6 +34,7 @@ spec/json_spans_spec.cr	1	0
 spec/json_unicode_spec.cr	1	0
 spec/layering_spec.cr	1	0
 spec/local_time_spec.cr	1	0
+spec/markdown_spec.cr	1	0
 spec/mcp/agent_surface_spec.cr	0	6
 spec/mcp/authorize_spec.cr	0	2
 spec/mcp/flows_spec.cr	0	4
@@ -54,6 +58,7 @@ spec/mcp/wiring_spec.cr	0	2
 spec/mcp/ws_session_spec.cr	0	2
 spec/media_type_spec.cr	1	0
 spec/msgpack_spec.cr	1	0
+spec/multipart_spec.cr	1	0
 spec/oast/http_spec.cr	0	3
 spec/open_lock_spec.cr	0	9
 spec/outbound/budget_spec.cr	0	4
@@ -61,6 +66,7 @@ spec/outbound_spec.cr	0	5
 spec/plural_spec.cr	1	0
 spec/probe/analyzer_spec.cr	0	2
 spec/probe/passive_feed_source_spec.cr	0	3
+spec/program_path_spec.cr	1	0
 spec/project_archive_spec.cr	0	7
 spec/project_registry_spec.cr	0	4
 spec/project_search_spec.cr	0	5
@@ -75,6 +81,7 @@ spec/proxy/socks5_spec.cr	0	8
 spec/proxy/tls/tunnel_spec.cr	0	2
 spec/proxy/upstream_spec.cr	0	6
 spec/proxy/ws_hold_spec.cr	0	6
+spec/reflections_spec.cr	1	0
 spec/repeater/h1_read_bounds_spec.cr	0	6
 spec/repeater/h2_engine_spec.cr	0	19
 spec/repeater/legacy_group_spec.cr	1	0
@@ -83,6 +90,7 @@ spec/repeater/ws_over_h2_spec.cr	0	6
 spec/repeater/ws_session_spec.cr	0	3
 spec/rules/pipe_spec.cr	0	3
 spec/scripts/mcpb_spec.cr	1	0
+spec/secret_crack_spec.cr	1	0
 spec/send_seam_provenance_spec.cr	0	4
 spec/sequencer/engine_spec.cr	0	5
 spec/settings/cli_bind_override_spec.cr	1	0
@@ -102,11 +110,15 @@ spec/settings/scan_rules_spec.cr	1	0
 spec/settings_reload_stat_spec.cr	1	0
 spec/settings_spec.cr	1	3
 spec/shell_env_spec.cr	0	3
+spec/sidecar_file_spec.cr	1	0
+spec/steps/compare_spec.cr	1	0
 spec/store/agent_messages_spec.cr	1	0
 spec/store/agent_questions_spec.cr	1	0
+spec/store/captured_ref_spec.cr	1	0
 spec/store/compact_spec.cr	1	4
 spec/store/concurrent_writer_recovery_spec.cr	1	0
 spec/store/dom_events_spec.cr	1	0
+spec/store/edit_mark_spec.cr	1	0
 spec/store/empty_blob_not_null_spec.cr	1	0
 spec/store/empty_fixture_spec.cr	1	0
 spec/store/endpoint_observations_spec.cr	1	0
@@ -139,6 +151,7 @@ spec/store/response_parts_spec.cr	1	0
 spec/store/retention_prune_spec.cr	1	0
 spec/store/retention_setting_spec.cr	1	0
 spec/store/rule_table_id_migration_spec.cr	1	0
+spec/store/scope_match_spec.cr	1	0
 spec/store/sequencer_session_id_migration_spec.cr	1	0
 spec/store/session_rename_commit_spec.cr	1	0
 spec/store/settings_kv_spec.cr	1	0
@@ -146,6 +159,7 @@ spec/store/sitemap_index_spec.cr	1	0
 spec/store/sitemap_tags_spec.cr	1	0
 spec/store/sqlite_text_spec.cr	1	0
 spec/store/static_asset_column_spec.cr	1	0
+spec/store/steps_spec.cr	1	0
 spec/store/store_open_failure_spec.cr	1	0
 spec/store/store_spec.cr	1	2
 spec/store/table_id_autoincrement_migration_spec.cr	1	5
@@ -154,6 +168,8 @@ spec/store/ws_message_search_spec.cr	1	0
 spec/tty_path_spec.cr	1	0
 spec/tui/activity_view_spec.cr	0	3
 spec/tui/ansi_spec.cr	1	0
+spec/tui/char_seek_spec.cr	1	0
+spec/tui/chrome_spec.cr	1	0
 spec/tui/chrome_tab_numbers_spec.cr	1	0
 spec/tui/chrome_tabs_spec.cr	1	0
 spec/tui/color_semantics_spec.cr	1	0
@@ -162,21 +178,27 @@ spec/tui/confirm_wording_spec.cr	1	0
 spec/tui/controllers/fuzzer_controller_spec.cr	0	5
 spec/tui/controllers/miner_controller_spec.cr	0	4
 spec/tui/controllers/repeater_controller_spec.cr	0	2
+spec/tui/controllers/run_feed_spec.cr	1	0
 spec/tui/controllers/workbench_controller_spec.cr	0	3
 spec/tui/controllers/ws_session_spec.cr	0	3
 spec/tui/decoder_output_spec.cr	1	0
+spec/tui/decoder_sessions_spec.cr	1	0
+spec/tui/empty_guidance_spec.cr	1	0
 spec/tui/env_escaped_sigil_caret_spec.cr	1	0
 spec/tui/esc_destination_spec.cr	1	0
 spec/tui/fmt_spec.cr	1	0
 spec/tui/frame_spec.cr	1	0
 spec/tui/fuzzer_restore_spec.cr	0	3
 spec/tui/geometry_spec.cr	1	0
+spec/tui/hex_view_spec.cr	1	0
 spec/tui/hidden_marks_gate_spec.cr	1	0
 spec/tui/highlight_spec.cr	1	0
 spec/tui/history_filtered_refresh_spec.cr	0	3
 spec/tui/history_view_spec.cr	0	7
 spec/tui/intercept_view_spec.cr	0	3
+spec/tui/jobs_spec.cr	1	0
 spec/tui/layout_spec.cr	1	0
+spec/tui/line_undo_spec.cr	1	0
 spec/tui/mark_search_spec.cr	0	20
 spec/tui/markdown_highlight_spec.cr	1	0
 spec/tui/menu_letter_meaning_spec.cr	0	30
@@ -195,6 +217,8 @@ spec/tui/read_pane_search_spec.cr	1	0
 spec/tui/read_pane_spec.cr	1	0
 spec/tui/read_pane_wrap_spec.cr	1	0
 spec/tui/repeater_refusal_inline_spec.cr	0	3
+spec/tui/resource_spec.cr	1	0
+spec/tui/runner/params_spec.cr	1	0
 spec/tui/runner/views_spec.cr	1	0
 spec/tui/runner_spec.cr	0	5
 spec/tui/screen_backend_spec.cr	1	0
@@ -203,6 +227,7 @@ spec/tui/scrollbars_spec.cr	1	0
 spec/tui/selection_bar_spec.cr	1	0
 spec/tui/selection_ident_spec.cr	1	0
 spec/tui/shared_chrome_spec.cr	1	0
+spec/tui/sitemap_origin_sends_spec.cr	1	0
 spec/tui/space_menu_spec.cr	0	3
 spec/tui/spark_spec.cr	1	0
 spec/tui/spawn_rescue_spec.cr	1	0

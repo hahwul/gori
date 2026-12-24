@@ -260,7 +260,7 @@ module Mcpb
   private PNG_MAGIC = Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, read_only: true]
 
   private def self.read_binary(os : Os, path : String) : Array(Entry)
-    data = read_file(path, File.basename(path))
+    data = read_member_bytes(path, File.basename(path))
     case os
     in .linux?
       raise Error.new("#{path} is not an ELF binary") unless elf?(data)
@@ -299,12 +299,12 @@ module Mcpb
 
   private def self.read_member(dest : String, bundle : String) : Entry
     path = File.join(dest, bundle)
-    data = read_file(path, bundle)
+    data = read_member_bytes(path, bundle)
     mode = bundle == "gori" ? MODE_EXEC : MODE_FILE
     Entry.new(bundle, data, mode)
   end
 
-  private def self.read_file(path : String, label : String) : Bytes
+  private def self.read_member_bytes(path : String, label : String) : Bytes
     info = File.info(path, follow_symlinks: false)
     raise Error.new("#{label} is a symlink") if info.symlink?
     raise Error.new("#{label} is not a file") unless info.file?

@@ -14,16 +14,18 @@ export PKG_CONFIG_PATH := `printf '%s' "$PWD/.quic-deps/lib/pkgconfig${PKG_CONFI
 default:
     @just --list
 
-[doc('Build and launch the TUI.')]
+[doc('Build and launch the TUI. Use light to omit debug info.')]
 [group('build')]
-dev: build
+[arg('mode', pattern='debug|light')]
+dev mode="debug": (build mode)
     ./bin/gori
 
-[doc('Build bin/gori. Builds missing HTTP/3 libraries with cmake.')]
+[doc('Build bin/gori and any missing HTTP/3 libraries (cmake). Use light to reduce compiler memory.')]
 [group('build')]
-build:
+[arg('mode', pattern='debug|light')]
+build mode="debug":
     @scripts/build-quic-deps.sh --if-needed
-    shards build
+    {{if mode == "light" { "scripts/build-light.sh" } else { "shards build" }}}
 
 # Build pinned ngtcp2 1.26.0 and nghttp3 1.19.0 into .quic-deps (#825). Then `just build`.
 [doc('Build pinned ngtcp2 and nghttp3 for HTTP/3. Needs cmake.')]
@@ -104,7 +106,7 @@ test area="":
     @test -d "spec/{{area}}" || { echo "Unknown spec area: {{area}}" >&2; exit 1; }
     @scripts/run_specs.sh local "spec/{{area}}"
 
-[doc('Prepare the optional Linux compiler for large spec batches.')]
+[doc('Prepare the Linux compiler for light builds and large spec batches.')]
 [group('development')]
 spec-compiler:
     @scripts/spec_compiler/build.sh

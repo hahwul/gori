@@ -4,10 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
-max_files=256
-batch_files=${GORI_SPEC_BATCH_FILES:-$max_files}
-if [[ ! $batch_files =~ ^[1-9][0-9]{0,2}$ || $batch_files -gt $max_files ]]; then
-  echo "GORI_SPEC_BATCH_FILES must be between 1 and $max_files" >&2
+max_override=256
+batch_files=${GORI_SPEC_BATCH_FILES:-$max_override}
+if [[ ! $batch_files =~ ^[1-9][0-9]{0,2}$ || $batch_files -gt $max_override ]]; then
+  echo "GORI_SPEC_BATCH_FILES must be between 1 and $max_override" >&2
   exit 2
 fi
 
@@ -37,9 +37,12 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
   awk 'NF >= 2 && $2 != "total" { size = $1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); print size, $0 }' |
   sort -u -k2 |
   awk -v idx="$idx" -v total="$total" -v plan="$plan" \
-      -v max_files="$max_files" -v batch_files="$batch_files" '
+      -v batch_files="$batch_files" '
     BEGIN {
-      max_bytes = 4 * 1024 * 1024
+      # Bound shared application builds even for small files. The TUI
+      # weight halves both the file and byte budgets.
+      max_files = 176
+      max_bytes = 3584 * 1024
       ui_weight = 2
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
@@ -59,9 +62,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     }
     function add(path, weight) {
       files[++used] = path
-      batch[used] = b
-      cost[b] += weight * sizes[path]
-      runtime[b] += seconds[path]
+      weight_bytes[path] = weight * sizes[path]
+      group_bytes[b] += weight_bytes[path]
+      if (path ~ /^([.]\/)*spec\/tui\/controllers\// && !(path in light)) controllers[b] = 1
       count[b]++
     }
     # Keep related files in path order within each group. Charge TUI specs
@@ -70,7 +73,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     function pack(paths, num, weight, workers,   i, path, limit) {
       for (i = 1; i <= num; i++) {
         path = paths[i]
-        if (i == 1 || count[b] >= limit || cost[b] + weight * sizes[path] > max_bytes) {
+        if (i == 1 || count[b] >= limit || group_bytes[b] + weight * sizes[path] > max_bytes) {
           b++
           limit = take(num - i + 1, max_files / weight, workers--)
         }
@@ -150,6 +153,30 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         if (all[i] in isolated) add(all[i], ui_weight)
       return 1
     }
+    # Controller integration specs import much of the UI. Split those
+    # groups before scheduling so each build can go to a different runner.
+    function make_batches(   g, cap, remaining, n, k, path, full) {
+      last = -1
+      for (g = 0; g <= b; g++) {
+        cap = controllers[g] ? max_files / 4 : max_files
+        remaining = count[g]
+        while (remaining) {
+          last++
+          batch_size[last] = take(remaining, cap, 1)
+          remaining -= batch_size[last]
+          full = 0
+          for (k = 0; k < batch_size[last]; k++) {
+            path = files[++n]
+            batch[n] = last
+            if (!(path in light)) full = 1
+            cost[last] += seconds[path] + weight_bytes[path] / 65536
+          }
+          # Cold full builds took about 180 s for 2 MiB of weighted
+          # source. Charge the shared application once per compilation.
+          if (full) cost[last] += 150
+        }
+      }
+    }
     {
       size = $1
       sub(/^[0-9]+ /, "")
@@ -180,15 +207,12 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         }
       }
 
-      # A typical 3 MiB weighted batch compiles in about 100 s. Apply
-      # timing estimates only after packing so they cannot raise either cap.
-      for (j = 0; j <= b; j++) cost[j] += runtime[j] * 32768
-
       # Assign the largest remaining batch to the least loaded runner.
       # Whole batches keep local and CI compiler inputs identical.
-      for (i = 0; i <= b; i++) {
+      make_batches()
+      for (i = 0; i <= last; i++) {
         next_batch = -1
-        for (j = 0; j <= b; j++)
+        for (j = 0; j <= last; j++)
           if (!(j in owner) && (next_batch < 0 || cost[j] > cost[next_batch])) next_batch = j
         best = 0
         for (j = 1; j < total; j++)
@@ -197,12 +221,12 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         load[best] += cost[next_batch] + 1
       }
 
-      # Apply a smaller local limit only after scheduling. Reproducing a CI
-      # shard with less memory must still select exactly the same files.
+      # Apply local overrides only after assigning shards so reproducing
+      # one with less memory still selects exactly the same files.
       number = -1
       for (n = 1; n <= NR; n++) {
         if (owner[batch[n]] != idx) continue
-        if (!remaining) remaining = count[batch[n]]
+        if (!remaining) remaining = batch_size[batch[n]]
         if (!left) {
           number++
           left = take(remaining, batch_files, 1)

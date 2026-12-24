@@ -1,0 +1,41 @@
+name: Set up the Linux build
+description: Restore the compiler and HTTP/3 libraries shared by the app and test jobs.
+inputs:
+  crystal-version:
+    description: Crystal version used to build the cached compiler
+    required: true
+  compiler-key:
+    description: Cache key from the compiler job
+    required: true
+  libraries-key:
+    description: Cache key from the native library job
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Refresh apt index
+      # install-crystal uses apt without refreshing the runner image index.
+      shell: bash
+      run: sudo apt-get update
+    - uses: crystal-lang/install-crystal@v1
+      with:
+        crystal: ${{ inputs.crystal-version }}
+    - name: Install native dependencies
+      shell: bash
+      run: |
+        sudo apt-get install -y --no-install-recommends \
+          pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2 time
+    - uses: actions/cache/restore@v4
+      with:
+        path: bin/spec-compiler
+        key: ${{ inputs.compiler-key }}
+    - name: Ensure compiler is available even after cache eviction
+      shell: bash
+      run: scripts/spec_compiler/build.sh
+    - uses: actions/cache/restore@v4
+      with:
+        path: .quic-deps
+        key: ${{ inputs.libraries-key }}
+    - name: Set up HTTP/3 libraries
+      shell: bash
+      run: scripts/ci-http3-setup.sh

@@ -189,8 +189,13 @@ With [just](https://just.systems/) 1.45+, one command builds the debug binary. I
 
 ```bash
 just build            # debug binary at bin/gori
+just build light      # lower compiler memory, without debug info
 ./bin/gori            # run without installing
 ```
+
+On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
+`libjemalloc2` to [reduce build and test memory](.github/CONTRIBUTING.md#build-memory).
+The first `just build light` prepares a compiler that subsequent builds and tests reuse.
 
 If `shards build` fails with `ld: library 'nghttp3' not found`, repeat the [export above](#from-source) in your current shell or run `just build`. To omit HTTP/3, run `shards build -Dwithout_http3`.
 
