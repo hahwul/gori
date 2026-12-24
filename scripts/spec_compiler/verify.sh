@@ -83,7 +83,9 @@ def label(value : Bool)
   value ? "yes" : "no"
 end
 
+# Read the same captured variable after each type change.
 def labels
+  # The first read selects the integer overload.
   value = 1
   read = ->{ value }
   result = [label(read.call)]
