@@ -43,7 +43,7 @@ module Gori
         tag : String do
         # The pretty JSON of the protected header, for a pane or a `--format text` block.
         def header_json : String
-          JSON::Any.new(header).to_pretty_json
+          RawJson.display(header.to_json)
         end
 
         def kid : String?

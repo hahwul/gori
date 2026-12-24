@@ -491,7 +491,7 @@ module Gori::Decoder
     # Int64/Float64 (an unsigned 64-bit id) used to make the WHOLE segment undecodable.
     private def pretty_json_segment(seg : String) : String
       bytes = Base64.decode(seg) # urlsafe + missing-pad tolerant
-      Gori::RawJson.reformat(String.new(bytes), "  ")
+      Gori::RawJson.display(String.new(bytes))
     rescue
       "(undecodable segment)"
     end

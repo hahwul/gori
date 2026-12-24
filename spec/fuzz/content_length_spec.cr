@@ -81,6 +81,31 @@ describe F::ContentLength do
     end
   end
 
+  # What an editor asks per keystroke, with the body's length and not the body.
+  it ".edited_line names the line `sync_edit` writes, wherever the body is cut off" do
+    heads = {"Content-Length: 1", "content-length:  3", "Content-Length: 3", "Content-Length : 9", "Content-Length: 0abc",
+             "X: 1\r\n Content-Length: 9", "Content-Length: 5\r\nContent-Length: 7", "Content-Length: 5\nContent-Length: 7",
+             "Content-Length: 9\r\nTransfer-Encoding: chunked", "Host: a"}
+    heads.each do |header|
+      {"\r\n\r\n", "\n\n", "\n\r\n"}.each do |blank|
+        {"", "abc", "a\r\n\r\nb"}.each do |body|
+          head = "POST / HTTP/1.1\r\n#{header}#{blank}"
+          full = head + body
+          synced = String.new(F::ContentLength.sync_edit(full.to_slice))
+          line = F::ContentLength.edited_line(head.to_slice, body.bytesize)
+          line.should eq(F::ContentLength.edited_line(full.to_slice, 0))
+          if header == "Host: a" # `sync_edit` adds a line, and there is none to edit
+            line.should be_nil
+          else
+            line.nil?.should eq(synced == full), full
+          end
+          synced.lines.should contain(line) if line
+        end
+      end
+    end
+    F::ContentLength.edited_line("POST / HTTP/1.1\r\nContent-Length: 1".to_slice, 0).should be_nil
+  end
+
   # A malformed length is a probe: found (so nothing is added beside it) but never rewritten,
   # the rule `FlowRequest.resync_content_length` applies through the same predicate.
   describe "a Content-Length that rewriting would change the meaning of" do

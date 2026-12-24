@@ -44,7 +44,7 @@ module Gori::Miner
       busted, at, delta = Inject.cachebuster(bytes, PARAM, Random::Secure.hex(VALUE_HEX))
       # Shift the injected-candidate spans the inner sender protects from binding expansion: a span
       # at or past the insertion point moved by `delta`, one before it (a query candidate) did not —
-      # the rule `Inject.cachebuster` documents and `Inject.sync_spans` already applies.
+      # the rule `Inject.cachebuster` documents.
       if verbatim && delta > 0
         verbatim = verbatim.map { |(a, b)| a >= at ? {a + delta, b + delta} : {a, b} }
       end

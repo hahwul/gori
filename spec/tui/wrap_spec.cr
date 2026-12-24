@@ -35,6 +35,29 @@ describe Gori::Tui::Wrap do
     Wrap.row_pointer("aaabc xyz", nil, 2, 6, 2, width: 3).character.should be_nil
   end
 
+  # A reader that draws only the head of a line stops the walk there; those rows must be the
+  # ones the whole line has.
+  it "lays out the first `limit` rows exactly as the whole line does" do
+    lines = ["가나다라마바사 abc " * 40, "plain ascii words " * 40, "a한e\u{301}\tb🙂 " * 40, "한", ""]
+    lines.each do |line|
+      {false, true}.each do |words|
+        {1, 7, 20}.each do |width|
+          whole = Wrap.layout(line, width, words: words)
+          {1, 3, 10_000}.each do |limit|
+            head = Wrap.layout(line, width, words: words, limit: limit)
+            head.rows.should be <= whole.rows
+            n = {limit, whole.rows}.min
+            head.rows.should be >= n
+            (0...n).each do |r|
+              {head.start_of(r), head.end_of(r)}.should eq({whole.start_of(r), whole.end_of(r)})
+            end
+          end
+        end
+      end
+    end
+    Wrap.layout("한" * 100_000, 10, limit: 5).rows.should be <= 6
+  end
+
   # The forward cursor answers char-index questions for callers that would otherwise re-walk
   # the prefix per cut. It has to count characters exactly as `String#[]` does, captured
   # binary lines included: a stray continuation byte is a character of its own there.

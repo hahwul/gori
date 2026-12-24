@@ -1,5 +1,6 @@
 require "../../../spec_helper"
 require "../../../support/h2_flow_rig"
+require "../../../support/dom_reports"
 
 # The DOM hooks over HTTP/2: a real client and origin on either side of `H2::Relay`, both keeping
 # flow control honestly.
@@ -124,6 +125,7 @@ describe "H2::StreamGate DOM hooks" do
 
         rig.wait_origin.heads.keys.should eq([3_u32])
         rig.sink.requests.map(&.target).should eq(["/p"])
+        await_reports(hooks, 1)
         store.dom_event_count(Gori::Dom::Kind::Sink).should eq(1)
         rig.client.errors.should be_empty
         settled(rig.client, rig.origin)

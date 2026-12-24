@@ -334,6 +334,10 @@ module Gori
     # feed for the Probe analyzer (nil when Probe isn't running). `retention_flows` caps
     # the kept history (0 = unlimited).
     #
+    # `durable: false` never waits for the disk (`synchronous=off`). Only for a database that dies
+    # with this process, such as the Fuzzer's spool: a crash may corrupt it. Its fsyncs run on
+    # the thread the proxy shares, so a spool that kept up with large responses stalled both.
+    #
     # `read_only` opens a store that never writes: no writer fiber, and so no background FTS
     # indexer either. SQLite allows exactly one writer, so a second gori process that opens the
     # same project only to READ it (`gori mcp --read-only`, `gori run history`, a count for a
@@ -355,7 +359,8 @@ module Gori
                   background_index : Bool = true,
                   events_retention : Int32 = EVENTS_RETENTION,
                   busy_timeout_ms : Int32 = SQLITE_BUSY_TIMEOUT_MS,
-                  checkout_timeout_seconds : Float64 = DB_CHECKOUT_TIMEOUT_SECONDS) : Store
+                  checkout_timeout_seconds : Float64 = DB_CHECKOUT_TIMEOUT_SECONDS,
+                  durable : Bool = true) : Store
       # `cache_size` is negative because SQLite reads that as KiB rather than pages: -64000
       # is 64 MiB. The default is -2000 (2 MiB) PER CONNECTION, which on a long-lived project
       # means every unindexed History filter re-reads pages off disk with almost no reuse —
@@ -387,7 +392,7 @@ module Gori
       # the writer, the probe passive and catch-up fibers, a second `gori mcp` process) could
       # each claim one. Eight caps the worst case at ~512 MiB instead of unbounded, and is
       # well past the handful of readers gori actually runs at once.
-      url = sqlite_url(path, "journal_mode=wal&synchronous=normal&busy_timeout=#{busy_timeout_ms}" \
+      url = sqlite_url(path, "journal_mode=wal&synchronous=#{durable ? "normal" : "off"}&busy_timeout=#{busy_timeout_ms}" \
                              "&cache_size=-64000&max_pool_size=8&checkout_timeout=#{checkout_timeout_seconds}")
       info = refuse_non_database(path)
       refuse_foreign_database(path, info, read_only, busy_timeout_ms)
@@ -2775,7 +2780,6 @@ module Gori
       resp_size = rs.read(Int64?)
       state = FlowState.new(rs.read(Int32))
       duration_us = rs.read(Int64?)
-      ttfb_us = rs.read(Int64?)
       content_type = rs.read(String?)
       short_circuited = rs.read(Int32) != 0
       advisory = rs.read(String?)
@@ -2794,7 +2798,7 @@ module Gori
         status, total_size(req_size, resp_size), state, resp_size, duration_us, content_type,
         short_circuited, advisory, request_content_type, connect_protocol,
         source, source_surface, source_ref, edited & 1 != 0, rewritten_by,
-        intercept_edited_response: edited & 2 != 0, client_tag: client_tag, ttfb_us: ttfb_us)
+        intercept_edited_response: edited & 2 != 0, client_tag: client_tag)
     end
 
     # A row's request + response size. Each column fits Int64 but a foreign or hand-edited row

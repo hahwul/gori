@@ -81,7 +81,10 @@ module Gori
                    limit : Int32 = DOM_EVENTS_CAP, offset : Int32 = 0) : Array(DomEvent)
       where, args = dom_events_where(kind, sourced, host)
       rows = [] of DomEvent
-      @db.query("SELECT #{DOM_EVENT_COLUMNS} FROM dom_events WHERE #{where} ORDER BY last_at DESC, id DESC LIMIT ? OFFSET ?",
+      # `+kind` keeps SQLite off the UNIQUE index, which gives no order: it read and sorted every
+      # row of the kind, value and stack included, to return the newest few (10 ms at the cap, 1.4
+      # from `last_at`'s index).
+      @db.query("SELECT #{DOM_EVENT_COLUMNS} FROM dom_events WHERE +#{where} ORDER BY last_at DESC, id DESC LIMIT ? OFFSET ?",
         args: args + [limit.as(DB::Any), offset.as(DB::Any)]) do |rs|
         rs.each { rows << read_dom_event(rs) }
       end
@@ -91,6 +94,14 @@ module Gori
     def dom_event_count(kind : Dom::Kind, *, sourced : Bool = false, host : String? = nil) : Int64
       where, args = dom_events_where(kind, sourced, host)
       @db.scalar("SELECT COUNT(*) FROM dom_events WHERE #{where}", args: args).as(Int64)
+    end
+
+    # Moves whenever the table does, whichever process wrote it: a new row takes a new id, a row
+    # seen again a new `last_at`, and a delete lowers the count. A SUM over the low 32 bits, as in
+    # `probe_issues_fingerprint`. Read from `last_at`'s index alone.
+    def dom_events_fingerprint : {Int64, Int64, Int64}
+      @db.query_one("SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(last_at & 4294967295), 0) FROM dom_events",
+        as: {Int64, Int64, Int64})
     end
 
     def dom_event(id : Int64) : DomEvent?

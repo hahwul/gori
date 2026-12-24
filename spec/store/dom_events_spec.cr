@@ -31,6 +31,29 @@ describe "Store dom_events" do
     end
   end
 
+  it "moves its fingerprint for each of its writes and for nothing else" do
+    with_store do |store|
+      seen = [store.dom_events_fingerprint]
+      moved = -> do
+        seen << store.dom_events_fingerprint
+        seen.uniq.size.should eq(seen.size)
+      end
+      store.record_dom_events("a.test", [entry("a"), entry("b")])
+      moved.call
+      store.record_dom_events("a.test", [entry("a")])
+      moved.call
+      store.delete_dom_event(store.dom_events(Gori::Dom::Kind::Sink).first.id)
+      moved.call
+      store.record_dom_events("a.test", [entry("c")], cap: 1) # one in, one evicted
+      moved.call
+      store.set_setting("x", "y")
+      store.dom_events_fingerprint.should eq(seen.last)
+      store.clear_dom_events
+      store.record_dom_events("a.test", [entry("c")])
+      moved.call
+    end
+  end
+
   it "evicts the rows seen longest ago" do
     with_store do |store|
       3.times { |i| store.record_dom_events("a.test", [entry("s#{i}")], cap: 2) }

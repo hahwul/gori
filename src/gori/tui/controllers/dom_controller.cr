@@ -363,11 +363,15 @@ module Gori::Tui
     end
 
     def on_external_change : Nil
-      reload
+      reading { |store| view.refresh(store) }
     end
 
     def reload : Nil
-      view.reload(@host.session.store)
+      reading { |store| view.reload(store) }
+    end
+
+    private def reading(& : Store ->) : Nil
+      yield @host.session.store
     rescue ex : DB::Error | SQLite3::Exception
       Log.warn(exception: ex) { "dom: reading the events failed" }
       @host.status("could not read the DOM events, see gori.log")

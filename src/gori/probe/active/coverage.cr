@@ -8,14 +8,15 @@ module Gori
   module Probe
     module Active
       # What an active scan did NOT establish. An empty result reads as "nothing is there", and
-      # four quite different things used to look exactly like it:
+      # five quite different things used to look exactly like it:
       #
       #   * a check that applied to a captured endpoint and never ran, because it ships switched
       #     off, the operator switched it off, or its method needs the unsafe opt-in;
       #   * a check that ran and got no usable answer (a timeout, a dropped connection), so its
       #     comparison was never made;
       #   * a check that ran a narrower test than its name says (`Rule#limits`);
-      #   * an endpoint the scope gate kept every check away from.
+      #   * an endpoint the scope gate kept every check away from;
+      #   * an endpoint whose origin stopped answering, so its checks were cut short or skipped.
       #
       # Caller-owned and optional, like `Scan::Persist`: a surface hands one in and prints it.
       # Endpoints are counted, not flows, so 200 captures of one URL are one gap.
@@ -61,14 +62,18 @@ module Gori
         # Endpoints outside the project scope, and the first of them.
         getter out_of_scope = 0
         getter out_of_scope_url : String? = nil
+        # Endpoints given up on (`Active::Breaker`), and the first of them.
+        getter given_up = 0
+        getter given_up_url : String? = nil
         # Did any probe get a response? While this is false the scan tested nothing, whatever the
         # reason, and a surface must not report it as a clean one.
         getter? answered = false
         @endpoints = Set(UInt64).new
         @outside = Set(UInt64).new
+        @silent = Set(UInt64).new
 
         def empty? : Bool
-          @not_run.empty? && @limits.empty? && @unjudged.empty? && @out_of_scope.zero?
+          @not_run.empty? && @limits.empty? && @unjudged.empty? && @out_of_scope.zero? && @given_up.zero?
         end
 
         # An item the scope gate refused, so no check will see it.
@@ -76,6 +81,13 @@ module Gori
           return if Active.refused_flow?(row) || !@outside.add?(endpoint(row))
           @out_of_scope += 1
           @out_of_scope_url ||= row.url
+        end
+
+        # An item whose origin no longer answers, so its checks stopped early or never started.
+        def gave_up(row : Store::FlowRow) : Nil
+          return if Active.refused_flow?(row) || !@silent.add?(endpoint(row))
+          @given_up += 1
+          @given_up_url ||= row.url
         end
 
         private def endpoint(row : Store::FlowRow) : UInt64
@@ -137,6 +149,10 @@ module Gori
             out << "not probed, outside the project scope — add a scope include rule or #{unscoped}: " \
                    "#{Gori.plural(@out_of_scope, "endpoint")}, first: #{url}"
           end
+          if url = @given_up_url
+            out << "NOT judged: #{Gori.plural(@given_up, "endpoint")} cut short or skipped, the origin stopped " \
+                   "answering even the captured request — first: #{url}"
+          end
           Gap.each do |gap|
             rules = @not_run.select { |(g, _), _| g == gap }
             next if rules.empty?
@@ -170,6 +186,9 @@ module Gori
           j.object do
             if url = @out_of_scope_url
               j.field("out_of_scope") { j.object { j.field "endpoints", @out_of_scope; j.field "first_url", url.scrub } }
+            end
+            if url = @given_up_url
+              j.field("stopped_answering") { j.object { j.field "endpoints", @given_up; j.field "first_url", url.scrub } }
             end
             unless @not_run.empty?
               j.field("not_run") do

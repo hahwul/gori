@@ -117,7 +117,7 @@ module Gori::Tui
       render_json_editor(screen, pay_c, "PAYLOAD", payload, focused && pane == :payload) unless pay_c.empty?
       render_secret(screen, sec_c, secret, secret_cx, secret_pre, alg, focused && pane == :secret) unless sec_c.empty?
       unless out_c.empty?
-        out_lines = output_ok ? output.split('\n') : ["✗ #{output}"]
+        out_lines = output_lines(output, output_ok).dup # the notes below are this frame's
         # Under the token, not over it: the token is what `y` copies and the first line a short
         # card keeps. A `// WARNING` line is drawn red by `draw_text_card`.
         key_warning.try { |note| out_lines << note }

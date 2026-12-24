@@ -3,6 +3,7 @@ require "./theme"
 require "../unicode_reveal"
 require "./console_glyphs"
 require "./scrollbars"
+require "./char_seek"
 
 module Gori::Tui
   # The cell sink Screen draws into. TermisuBackend targets the real terminal;
@@ -524,11 +525,15 @@ module Gori::Tui
       cluster_edges(str, i)[1]
     end
 
-    # Map an already clamped character index from the nearer end. String's
+    # Map an already clamped character index from the nearer end, or through
+    # `CharSeek` when a long string has both far away. String's
     # index lookup starts from byte zero even for the last character.
     def self.byte_offset(str : String, i : Int32) : Int32
       return i if str.single_byte_optimizable?
       tail = str.size - i
+      if str.bytesize >= CharSeek::MIN_BYTES && {i, tail}.min > CharSeek::STEP
+        return CharSeek.byte_offset(str, i)
+      end
       if i <= tail
         return str.char_index_to_byte_index(i) || raise IndexError.new
       end

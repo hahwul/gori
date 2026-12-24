@@ -1,3 +1,5 @@
+require "../../fuzz/byte_gate"
+
 module Gori::Tui
   # How a tool tab's background run fiber hands engine events to the Runner fiber.
   #
@@ -22,11 +24,16 @@ module Gori::Tui
     # Close-only signal: closing it is the one way to wake a fiber parked in a `select`.
     @detached = Channel(Nil).new
 
+    # What the queued values may weigh together, for the tool whose rows carry bodies.
+    QUEUE_BYTES = 32_i64 * 1024 * 1024
+    @room = Fuzz::ByteGate.new(QUEUE_BYTES)
+
     # The Runner will never drain these channels again. Terminal: only a project-level
     # `stop_all` may call it, never a per-tab close, because the Runner keeps draining the
     # other tabs' rows then. Idempotent.
     def detach : Nil
       @detached.close
+      @room.close
     end
 
     def detached? : Bool
@@ -35,8 +42,10 @@ module Gori::Tui
 
     # Blocking delivery while the Runner lives: the plain `send` it replaces, in the same FIFO
     # order. False once detached, including for a send that was already parked when `detach`
-    # ran, and then nothing is enqueued.
-    def deliver(ch : Channel(T), value : T) : Bool forall T
+    # ran, and then nothing is enqueued. `bytes` is what the value holds: it also waits for
+    # room for those, and the reader gives them back with `taken`.
+    def deliver(ch : Channel(T), value : T, bytes : Int64 = 0_i64) : Bool forall T
+      @room.acquire(bytes) if bytes > 0
       return false if @detached.closed?
       select
       when ch.send(value)
@@ -44,6 +53,11 @@ module Gori::Tui
       when @detached.receive?
         false
       end
+    end
+
+    # The reader took a value delivered with `bytes`.
+    def taken(bytes : Int64) : Nil
+      @room.release(bytes) if bytes > 0
     end
 
     # Droppable delivery, for progress: dropped when the channel is full, and once detached

@@ -372,9 +372,7 @@ describe Gori::Miner::Inject do
       spans.each { |(a, b)| String.new(bytes[a, b - a]).should eq("\"pMINE\":\"vCANARY\"") }
     end
 
-    # The CANARY fast path (`Inject.json_spans_by_canary`): the engine injects real canaries, so
-    # the spans are found by scanning the body for canary tokens rather than the whole fragment.
-    # The slow path above uses non-canary `vCANARY`; this covers the road the engine takes.
+    # As the engine sends it: real canaries, more than one name, more than one node.
     it "json: real canary values still yield exactly the per-node fragment spans" do
       c1 = M::Canary.fresh
       c2 = M::Canary.fresh
@@ -609,6 +607,57 @@ describe "Gori::Miner::Inject on a mixed LF/CRLF head terminator" do
       "POST /a HTTP/1.1\nHost: h\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 3\nX-P: v\n\r\nx=1")
     text(M::Inject.apply(req(base), M::Location::Form, [{"p", "v"}])).should eq(
       "POST /a HTTP/1.1\nHost: h\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 7\n\r\nx=1&p=v")
+  end
+end
+
+# A run takes its request apart once and builds every probe from that.
+describe "Gori::Miner::Inject::Seed" do
+  it "builds probe after probe from one seed, each as if from the request itself" do
+    json = %({"a":{"b":1},"c":[{}]})
+    upload = "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"
+    {
+      M::Location::Query     => {"text/plain", "x"},
+      M::Location::Form      => {"application/x-www-form-urlencoded", "x=1"},
+      M::Location::Multipart => {"multipart/form-data; boundary=B", upload},
+      M::Location::Json      => {"application/json", json},
+      M::Location::Headers   => {"text/plain", "x"},
+      M::Location::Cookies   => {"text/plain", "x"},
+    }.each do |loc, (type, body)|
+      base = req("POST /a HTTP/1.1\r\nContent-Type: #{type}\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+      kept = base.dup
+      seed = M::Inject::Seed.new(base)
+      [[{"p", "v"}], [{"longer-name", "v" * 200}, {"q", "w"}], [{"p", "v"}]].each do |params|
+        M::Inject.apply_with_spans(seed, loc, params).should eq(M::Inject.apply_with_spans(base, loc, params))
+      end
+      base.should eq(kept)
+    end
+  end
+
+  it "hands the request back untouched when the location takes nothing" do
+    base = req("POST /a HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 99\r\n\r\nhello")
+    [M::Location::Form, M::Location::Multipart, M::Location::Json].each do |loc|
+      M::Inject.apply_with_spans(base, loc, [{"p", "v"}]).should eq({base, [] of {Int32, Int32}})
+    end
+  end
+
+  it "copies the body once per probe, whatever its size" do
+    body = %({"blob":"#{"x" * 1_000_000}"})
+    seed = M::Inject::Seed.new(req("POST /a HTTP/1.1\r\nContent-Type: application/json\r\n" \
+                                   "Content-Length: #{body.bytesize}\r\n\r\n#{body}"))
+    M::Inject.apply_with_spans(seed, M::Location::Json, [{"p", "v"}]) # the body is walked here
+    before = GC.stats.total_bytes
+    10.times { M::Inject.apply_with_spans(seed, M::Location::Json, [{"p", "v"}]) }
+    (GC.stats.total_bytes - before).should be < 15_000_000
+  end
+end
+
+describe "Gori::Miner::Inject.encoded_size" do
+  it "is the size of the encoded name for every byte" do
+    (0..255).each do |b|
+      text = String.new(Bytes[b.to_u8])
+      M::Inject.encoded_size(text).should eq(URI.encode_www_form(text).bytesize)
+    end
+    M::Inject.encoded_size("a b/é").should eq(URI.encode_www_form("a b/é").bytesize)
   end
 end
 

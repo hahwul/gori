@@ -63,7 +63,7 @@ module Gori
     # note (see count_h2_frames). nil limit = all. A metadata-only read leaves payloads empty.
     def h2_frames(conn_id : Int64, limit : Int32? = nil, *, include_payload : Bool = true) : Array(H2Frame)
       list = [] of H2Frame
-      cols = "id, conn_id, created_at, direction, stream_id, type, flags, length, #{include_payload ? "payload" : "X''"}"
+      cols = h2_frame_cols(include_payload)
       q, args = if lim = limit
                   {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id DESC LIMIT ?",
                    [conn_id, lim.to_i64] of DB::Any}
@@ -71,14 +71,43 @@ module Gori
                   {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id", [conn_id] of DB::Any}
                 end
       @db.query(q, args: args) do |rs|
-        rs.each do
-          list << H2Frame.new(
-            rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
-            rs.read(Int64), rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
-        end
+        rs.each { list << read_h2_frame(rs) }
       end
       # The index supplies the newest rows directly. Reverse them without a SQLite sort.
       limit ? list.reverse! : list
+    end
+
+    # The newest `limit` frames and the connection's full count, or nil when `held`, a window
+    # read earlier with its `held_total`, is still the answer. Only frames past `held`'s last id
+    # are read when they account for the whole difference in count; anything else (a retention
+    # sweep took old ones) reads the window again.
+    def h2_frame_window(conn_id : Int64, limit : Int32, *, held : Array(H2Frame)? = nil,
+                        held_total : Int32 = 0) : {Array(H2Frame), Int32}?
+      if held && (last = held.last?)
+        added = [] of H2Frame
+        total, newest = @db.query_one("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM h2_frames WHERE conn_id = ?",
+          conn_id, as: {Int64, Int64})
+        grew = total - held_total
+        return nil if grew == 0 && newest == last.id
+        if 0 < grew < limit
+          @db.query("SELECT #{h2_frame_cols(false)} FROM h2_frames WHERE conn_id = ? AND id > ? AND id <= ? ORDER BY id",
+            conn_id, last.id, newest) { |rs| rs.each { added << read_h2_frame(rs) } }
+          if added.size == grew
+            return {held[{held.size + added.size - limit, 0}.max..] + added, total.to_i}
+          end
+        end
+      end
+      {h2_frames(conn_id, limit, include_payload: false), count_h2_frames(conn_id)}
+    end
+
+    private def h2_frame_cols(include_payload : Bool) : String
+      "id, conn_id, created_at, direction, stream_id, type, flags, length, #{include_payload ? "payload" : "X''"}"
+    end
+
+    private def read_h2_frame(rs : DB::ResultSet) : H2Frame
+      H2Frame.new(
+        rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
+        rs.read(Int64), rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
     end
 
     def count_h2_frames(conn_id : Int64) : Int32
@@ -161,11 +190,22 @@ module Gori
     # rescan page forward from its per-flow high-water-mark and cover every frame exactly once,
     # even when more than a full window accumulated unscanned (a dropped-event burst) or the flow
     # was evicted from the analyzed-set and re-scanned.
+    # `payload_max` cuts each payload in SQL for a reader that only wants its start: a frame is
+    # up to 16 MiB, so a page of them read whole is not bounded by `limit`.
     def ws_messages_after(flow_id : Int64, after_id : Int64, limit : Int32,
-                          match : QL::SqlTerm? = nil) : Array(WsMessage)
+                          match : QL::SqlTerm? = nil, *, payload_max : Int32? = nil) : Array(WsMessage)
       where, args = ws_where(flow_id, match)
       args << after_id << limit.to_i64
-      read_ws_messages("SELECT #{WS_MESSAGE_COLS} FROM ws_messages WHERE #{where} AND id > ? ORDER BY id LIMIT ?", args)
+      cols = ws_message_cols(args, payload_max)
+      read_ws_messages("SELECT #{cols} FROM ws_messages WHERE #{where} AND id > ? ORDER BY id LIMIT ?", args)
+    end
+
+    # `WS_MESSAGE_COLS` with the payload cut to `payload_max`, whose arguments go in FRONT of
+    # `args`. Not a bare `substr`, which answers NULL for an empty blob.
+    private def ws_message_cols(args : Array(DB::Any), payload_max : Int32?) : String
+      return WS_MESSAGE_COLS unless payload_max
+      args.unshift(payload_max, payload_max)
+      WS_MESSAGE_COLS.sub("payload", "CASE WHEN length(payload) > ? THEN substr(payload, 1, ?) ELSE payload END")
     end
 
     # Frames on a REPEATER tab with id AFTER `after_id`, OLDEST-first, up to `limit` — the
@@ -181,10 +221,11 @@ module Gori
     # surfaces and never persisted. So this fixes a send script longer than 200 messages, and
     # the server frames of a Repeater-driven socket remain outside the headless scan's reach
     # entirely. Closing that needs a writer for the inbound side, not a different read.
-    def ws_messages_for_repeater_after(repeater_id : Int64, after_id : Int64, limit : Int32) : Array(WsMessage)
-      read_ws_messages(
-        "SELECT #{WS_MESSAGE_COLS} FROM ws_messages WHERE repeater_id = ? AND id > ? ORDER BY id LIMIT ?",
-        [repeater_id, after_id, limit.to_i64] of DB::Any)
+    def ws_messages_for_repeater_after(repeater_id : Int64, after_id : Int64, limit : Int32,
+                                       *, payload_max : Int32? = nil) : Array(WsMessage)
+      args = [repeater_id, after_id, limit.to_i64] of DB::Any
+      cols = ws_message_cols(args, payload_max)
+      read_ws_messages("SELECT #{cols} FROM ws_messages WHERE repeater_id = ? AND id > ? ORDER BY id LIMIT ?", args)
     end
 
     def ws_messages_for_repeater(repeater_id : Int64, limit : Int32? = nil) : Array(WsMessage)

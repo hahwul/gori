@@ -28,6 +28,48 @@ private class LimiterBackend < F::Backend
   end
 end
 
+# Lets `burst` requests through in every `window`, as a gateway in front of an API does, and
+# answers the rest 429 with no `Retry-After`.
+private class WindowBackend < F::Backend
+  getter origin : F::Origin
+  getter sent : Int32 = 0
+
+  def initialize(@origin : F::Origin, @burst : Int32, @window : Time::Span)
+    @opened = Time.instant
+    @taken = 0
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    if Time.instant - @opened > @window
+      @opened = Time.instant
+      @taken = 0
+    end
+    @taken += 1
+    code = @taken > @burst ? 429 : 200
+    sleep 100.microseconds # the answer takes a moment, so every worker has one out
+    head = "HTTP/1.1 #{code} X\r\nContent-Length: 2\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 100_i64)
+  end
+end
+
+# 429 for every request that carries `name`, and a stable page for the rest.
+private class NameLimiterBackend < F::Backend
+  getter origin : F::Origin
+  getter refused : Int32 = 0
+
+  def initialize(@origin : F::Origin, @name : String)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    limited = String.new(bytes).includes?("#{@name}=")
+    @refused += 1 if limited
+    head = "HTTP/1.1 #{limited ? 429 : 200} X\r\nContent-Length: 2\r\n\r\n".to_slice
+    Fiber.yield
+    Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 100_i64)
+  end
+end
+
 private def mine(backend : F::Backend, names : Array(String)) : {Array(M::Finding), M::Progress?, M::Engine}
   c = M::Config.new
   c.concurrency = 2
@@ -85,6 +127,105 @@ describe Gori::Miner::LimitBackend do
     findings.first.status.should eq(200)
     done.not_nil!.errors.should eq(0)
     done.not_nil!.names_untested.should eq(0)
+  end
+
+  # `retries` is for sends that failed. A limiter answers, and every name behind it can still be
+  # tested as long as something gets through.
+  it "loses no name to a limiter that keeps letting some requests through" do
+    c = M::Config.new
+    c.concurrency = 5
+    c.stability_rounds = 2
+    c.retries = 0
+    c.retry_pause = 2.milliseconds
+    c.bucket_size[M::Location::Query] = 8
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    engine = M::Engine.new(base, http2: false, names: (1..200).map { |i| "p#{i}" },
+      backend: WindowBackend.new(origin, 2, 5.milliseconds), config: c)
+    done = nil.as(M::Progress?)
+    notes = [] of String?
+    engine.run do |ev|
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+      notes << ev.note if ev.is_a?(M::BaselineEvent)
+    end
+    done.not_nil!.names_done.should eq(200)
+    done.not_nil!.names_untested.should eq(0)
+    done.not_nil!.errors.should eq(0)
+    notes.last.to_s.should contain("rate-limits this run")
+  end
+
+  it "settles near the rate the target takes instead of spending most requests on refusals" do
+    inner = WindowBackend.new(origin, 2, 5.milliseconds)
+    c = M::Config.new
+    c.retry_pause = 5.milliseconds
+    limiter = M::LimitBackend.new(inner, c)
+    wg = WaitGroup.new(10)
+    10.times do
+      spawn do
+        8.times { until limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.nil?; end }
+        wg.done
+      end
+    end
+    wg.wait
+    # 80 answers. Ten workers released together every time would be refused eight times in ten.
+    inner.sent.should be < 160
+  end
+
+  it "stops being patient after a run of back-offs with no answer, and starts over on one" do
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..M::LimitBackend::PATIENCE), M::Config.new(retry_pause: 1.millisecond))
+    patient = (1..M::LimitBackend::PATIENCE).map do
+      limiter.patient?(limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error, 0)
+    end
+    patient.should eq([true] * (M::LimitBackend::PATIENCE - 1) + [false])
+    limiter.patient?("connection reset", 0).should be_false
+  end
+
+  it "counts the workers turned away together as one back-off" do
+    limiter = M::LimitBackend.new(WindowBackend.new(origin, 0, 1.hour), M::Config.new)
+    errors = Channel(String?).new(10)
+    10.times { spawn { errors.send(limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error) } }
+    10.times { limiter.patient?(errors.receive, 0).should be_true }
+  end
+
+  # A gateway that turns away one NAME: the rest of the run is answered, so the run as a whole
+  # never looks locked out, and only the bucket that carries the name is given up on.
+  it "gives up on a probe that is turned away every time while others are answered" do
+    inner = NameLimiterBackend.new(origin, "p7")
+    c = M::Config.new
+    c.concurrency = 2
+    c.stability_rounds = 2
+    c.retries = 0
+    c.retry_pause = 1.millisecond
+    c.bucket_size[M::Location::Query] = 4
+    done = nil.as(M::Progress?)
+    M::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false,
+      names: (1..400).map { |i| "p#{i}" }, backend: inner, config: c).run do |ev|
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    inner.refused.should be <= M::LimitBackend::REFUSALS + 1
+    done.not_nil!.names_untested.should eq(4)
+  end
+
+  # Every worker the back-off held took its rate slot before the wait.
+  it "takes a new rate slot after a back-off it was held by" do
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..1, retry_after: ""), M::Config.new(retry_pause: 1.millisecond))
+    slots = 0
+    limiter.pace = -> { slots += 1; true }
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should_not be_nil
+    slots.should eq(0)
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil
+    slots.should eq(1)
+  end
+
+  # A limiter counting in fractions of a second rounds its hint down to nothing.
+  it "waits, and takes a rate slot, when the answer asks for no wait at all" do
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..1), M::Config.new(retry_pause: 20.milliseconds))
+    slots = 0
+    limiter.pace = -> { slots += 1; true }
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice)
+    began = Time.instant
+    limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil
+    (Time.instant - began).should be >= 15.milliseconds
+    slots.should eq(1)
   end
 
   # The one name showed signal in its bucket, then the limiter took every confirm round.

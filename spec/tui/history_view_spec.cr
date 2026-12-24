@@ -419,7 +419,9 @@ describe Gori::Tui::HistoryView do
         ttfb_us: 42_000_i64, duration_us: 90_000_i64))
       view = HistoryView.new
       view.set_query("ttfb:>40ms")
+      view.set_column_store(store) # the row on screen reads it; the list read does not
       view.reload(store)
+      view.rows.first.ttfb_us.should be_nil
       backend = MemoryBackend.new(140, 12)
       view.render_list(Screen.new(backend), Rect.new(0, 0, 140, 12))
       rows = (0...12).map { |y| backend.row(y) }.join("\n")
@@ -2503,6 +2505,59 @@ describe Gori::Tui::HistoryView do
       view.refresh_detail(store).should be_true # Pending → picks up the now-Complete response
 
       # Now Complete + non-streaming → immutable; further pokes are skipped (no rebuild).
+      view.refresh_detail(store).should be_false
+    end
+  end
+
+  # A busy capture pokes the open detail several times a second. On HTTP/2 only the
+  # connection's frame log moves, so the exchange itself is not read and decoded again.
+  it "refresh_detail follows a settled h2 flow's frame log without re-reading the flow" do
+    with_store do |store|
+      conn = store.insert_h2_connection("h.test", 443, "h2")
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+        method: "GET", target: "/", http_version: "HTTP/2",
+        head: "GET / HTTP/2\r\n\r\n".to_slice, body: nil,
+        h2_conn_id: conn, h2_stream_id: 1_i64, source: Gori::FlowSource::Kind::Proxy))
+      answer = ->(body : String) do
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200, head: "HTTP/2 200\r\n\r\n".to_slice, body: body.to_slice))
+      end
+      frame = -> do
+        store.insert_h2_frame(conn, "out", 0x1_u8, 0x5_u8, 1_u32, "hdr".to_slice)
+        store.flush
+      end
+      answer.call("first")
+      frame.call
+      view = HistoryView.new
+      view.reload(store)
+      view.open_detail(store).should be_true
+      held = view.@detail.not_nil!.response_body.not_nil!.to_unsafe
+
+      view.refresh_detail(store).should be_false # nothing moved
+      frame.call
+      view.refresh_detail(store).should be_true
+      view.@detail_frames.not_nil!.size.should eq(2)
+      view.@detail_frames_total.should eq(2)
+      view.@detail.not_nil!.response_body.not_nil!.to_unsafe.should eq(held) # not read again
+
+      # FRAMES on screen: a new frame shows up in it.
+      view.set_detail_pane_public(:frames)
+      drawn = -> do
+        b = MemoryBackend.new(100, 12)
+        view.render_detail(Screen.new(b), Rect.new(0, 0, 100, 12))
+        (0...12).count { |y| b.row(y).includes?("Headers") }
+      end
+      drawn.call.should eq(2)
+      frame.call
+      view.refresh_detail(store).should be_true
+      drawn.call.should eq(3)
+
+      # An update naming the open flow reads it whole, once.
+      answer.call("second")
+      view.on_event(Gori::Store::FlowEvent.new(id, :updated), store)
+      view.refresh_detail(store).should be_true
+      String.new(view.@detail.not_nil!.response_body.not_nil!).should eq("second")
       view.refresh_detail(store).should be_false
     end
   end

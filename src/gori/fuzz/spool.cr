@@ -10,15 +10,17 @@ module Gori
     # run handle in this Spool; run ids keep their rows isolated while avoiding one SQLite writer
     # fiber and database per tab. Closing the spool closes SQLite before removing the whole tree.
     class Spool
-      DIR_PREFIX  = "fuzz-"
-      DB_NAME     = "results.db"
-      STALE_AFTER = 24.hours
+      DIR_PREFIX = "fuzz-"
+      DB_NAME    = "results.db"
+      # A leftover's age, only to cover the moment between a directory's creation and its lock:
+      # the lock is what tells a live owner. A killed gori leaves up to BYTE_BUDGET per run here.
+      STALE_AFTER = 10.minutes
 
       # Ceiling on what ONE run may spool. The pane is bounded by FuzzerResultWindow and the
       # queue by Persistence, but nothing bounded the disk: with `keep_bodies: :all` a cluster
       # bomb writes every response body it gets, and the first thing to notice used to be a
-      # full home directory. Past this the archive is declared unavailable — the same outcome
-      # a saturated queue already produces — and the authorized sweep runs on (P6).
+      # full home directory. Past this the archive is declared unavailable and the authorized
+      # sweep runs on (P6).
       BYTE_BUDGET = 2_i64 * 1024 * 1024 * 1024
 
       # How long `close` may hold its caller (usually the render fiber) waiting for a reaper
@@ -128,7 +130,7 @@ module Gori
             @persistence.abort(reason: "fuzz spool budget exhausted (#{@byte_budget // (1024 * 1024)} MiB)")
             return false
           end
-          return false unless @persistence.try_append(row)
+          return false unless @persistence.append(row)
           @accepted_rows += 1
           @accepted_bytes += bytes
           true
@@ -146,8 +148,11 @@ module Gori
           @persistence.abort(sent, matched, errors, finished_at, reason)
         end
 
-        # False when the writer is still inside the Store — see `Persistence#close`.
-        delegate close, to: @persistence
+        # False when the writer is still inside the Store — see `Persistence#close`. The Spool
+        # closes a run only to delete it.
+        def close : Bool
+          @persistence.close(discard: true)
+        end
 
         # Full-content keyset stream in stable idx/id order. Yield Store records rather than
         # rebuilding Fuzz::Result so a later permanent append copies every byte exactly.
@@ -212,7 +217,7 @@ module Gori
         db_path = File.join(directory, DB_NAME)
         begin
           opened = Store.open(db_path, retention_flows: Store::RETENTION_UNLIMITED,
-            background_index: false)
+            background_index: false, durable: false)
           @directory = directory
           @store = opened
         rescue ex

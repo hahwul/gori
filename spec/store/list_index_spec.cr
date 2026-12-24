@@ -42,7 +42,7 @@ describe "History list covering index (schema V37)" do
       # (V44, V49, V55), not `flows` columns, so they are the projected terms the index does not
       # carry.
       projected = Gori::Store::SELECT_ROW.sub(Gori::Store::INTERCEPT_EDITED, "").sub(Gori::Store::RULE_HITS, "")
-        .sub(Gori::Store::CLIENT_TAG, "").sub(Gori::Store::TTFB_PROBE, "")
+        .sub(Gori::Store::CLIENT_TAG, "")
         .split("FROM").first.sub("SELECT", "").split(',').map(&.strip).reject(&.empty?)
       (projected - cols).should be_empty
     end
@@ -101,10 +101,11 @@ describe "History list covering index (schema V37)" do
 
   it "ranks duration and size off the covering index" do
     with_store do |store|
-      sel = Gori::Store::SELECT_ROW
-      Gori::Store::Rank.values.reject(&.ttfb?).each do |rank|
-        plan = query_plan(store, "#{sel} ORDER BY #{rank.column} DESC, id DESC LIMIT 50")
-        plan.should contain("COVERING INDEX idx_flows_list")
+      Gori::Store::Rank.values.each do |rank|
+        plan = query_plan(store, Gori::Store.ranked_sql(nil, rank), [50_i64] of DB::Any)
+        plan.should start_with("SEARCH flows USING COVERING INDEX idx_flows_list (id=?)"), plan
+        plan.scan("flows USING INTEGER PRIMARY KEY").should be_empty
+        plan.should match(/SCAN flows USING COVERING INDEX/) unless rank.ttfb?
       end
     end
   end

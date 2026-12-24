@@ -130,6 +130,133 @@ module Gori
         end
       end
 
+      # The active half of a scan: the gate an item has to pass, and its probes. One home for both
+      # the flows and the Repeater tabs, which had been spelling the gate out twice. The order
+      # inside it is load-bearing: `Budget#take?` CHARGES, so it comes last. Asking it for an
+      # item the scope would have refused, or that sends nothing new, spends the cap on a send
+      # that never happens and makes `exhausted?` report a truncation that truncated nothing
+      # (see `Budget#exhausted?`).
+      private class ActiveHalf
+        # Surfaces already probed in this scan (`Plan#dedup_key`s). Without it a project holding
+        # 200 captures of `GET /api/items?page=` sent every rule's probes 200 times, and — worse —
+        # spent 200 units of `active_limit` on one surface, so the distinct endpoints after it
+        # were never probed at all while the scan reported itself complete.
+        @seen = Set(String).new
+        # Flows the breaker cut short or skipped, and whether the budget was charged for them.
+        @unanswered = [] of {Int64, Bool}
+
+        def initialize(@store : Store, @active : Bool, @cfg : RuleConfig, @outbound : Outbound,
+                       @verify_upstream : Bool, @overrides : Gori::HostOverrides?,
+                       @opts : Active::Options, @budget : Budget, @breaker : Active::Breaker,
+                       @coverage : Active::Coverage?, @on_error : Proc(String, Exception, Nil)?)
+        end
+
+        # A captured flow's findings. One that only repeats surfaces this scan already probed
+        # sends nothing.
+        def flow(detail : Store::FlowDetail) : Array(Detection)
+          return [] of Detection unless allowed?(detail) && fresh?(detail)
+          row = detail.row
+          if held?(row)
+            @unanswered << {row.id, false}
+            return [] of Detection
+          end
+          return [] of Detection unless @budget.take?
+          found = probe(detail, row.id, @seen)
+          @unanswered << {row.id, true} if @breaker.gave_up?
+          found
+        end
+
+        # A Repeater tab's. Each is an operator-authored request, probed on its own terms rather
+        # than deduped against the flows.
+        def repeater(detail : Store::FlowDetail, flow_id : Int64?) : Array(Detection)
+          return [] of Detection unless allowed?(detail)
+          if held?(detail.row)
+            @coverage.try &.gave_up(detail.row)
+            return [] of Detection
+          end
+          return [] of Detection unless @budget.take?
+          found = probe(detail, flow_id, nil)
+          @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
+          found
+        end
+
+        # Once more at the end of the flows, for an origin that was only away for a while: `@seen`
+        # keeps the checks already made. One that is still silent costs a request to find out. The
+        # flows nobody asked go first: those that were cut short may be endpoints that hold every
+        # request open, on an origin that answers all the others.
+        def revisit(stopped : Proc(Bool), & : Array(Detection) ->) : Nil
+          @breaker.end_holds
+          cut_short, skipped = @unanswered.partition { |(_, charged)| charged }
+          (skipped + cut_short).each_with_index do |(id, charged), i|
+            Fiber.yield if i % YIELD_EVERY == YIELD_EVERY - 1 # a held flow is read and sends nothing
+            break if stopped.call
+            detail = @store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
+            next unless detail && fresh?(detail)
+            if held?(detail.row)
+              @coverage.try &.gave_up(detail.row)
+            elsif charged || @budget.take?
+              yield probe(detail, id, @seen)
+              @coverage.try &.gave_up(detail.row) if @breaker.gave_up?
+            end
+          rescue ex : DB::Error | SQLite3::Exception
+            raise ex
+          rescue ex
+            @on_error.try &.call("flow #{id}", ex)
+          end
+        end
+
+        # `!@cfg.degraded`: the disabled-rule set could not be read, so gori does not know which
+        # ACTIVE rules the operator switched off — see `RuleConfig`. What will not be tested on
+        # an item is noted before asking whether it is `fresh?`: one that is not is exactly one
+        # whose unrun checks have to be reported.
+        private def allowed?(detail : Store::FlowDetail) : Bool
+          return false unless @active && !@cfg.degraded
+          unless in_scope?(detail.row)
+            @coverage.try &.outside(detail.row)
+            return false
+          end
+          @coverage.try &.consider(detail, @opts, @cfg.disabled)
+          true
+        end
+
+        # Gate on the port-less scope URL Layer 2 / History / SQL already share — `FlowRow#url`
+        # embeds a non-default port, so a string/regex include of `https://acme.test/` would miss
+        # `https://acme.test:8443/…` and silently skip every active probe on that origin while the
+        # lens still shows it in-scope.
+        private def in_scope?(row : Store::FlowRow) : Bool
+          !@outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
+        end
+
+        private def fresh?(detail : Store::FlowDetail) : Bool
+          Active.fresh?(detail, @opts, @cfg.disabled, @seen)
+        end
+
+        private def held?(row : Store::FlowRow) : Bool
+          @breaker.held?(Active::Breaker.origin(row, @overrides))
+        end
+
+        private def probe(detail : Store::FlowDetail, flow_id : Int64?, seen : Set(String)?) : Array(Detection)
+          @breaker.gave_up = false
+          Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
+            overrides: @overrides, opts: @opts, disabled: @cfg.disabled, on_error: @on_error,
+            on_oob: oob_sink(detail.row, flow_id), on_plant: plant_sink(detail.row, flow_id),
+            seen: seen, coverage: @coverage, breaker: @breaker)
+        end
+
+        # The sink that turns a planted payload into a durable row. Closes over the flow being
+        # probed, so the promoted finding points back at the request that carried the payload.
+        private def oob_sink(row : Store::FlowRow, flow_id : Int64?) : Proc(String, OutOfBand::Candidate, Nil)
+          store = @store
+          ->(rule_id : String, c : OutOfBand::Candidate) { OutOfBand.record(store, rule_id, c, row, flow_id) }
+        end
+
+        # The in-band twin of `oob_sink`: records the canaries a sent plan carried.
+        private def plant_sink(row : Store::FlowRow, flow_id : Int64?) : Proc(String, Array(Active::Param), Nil)
+          store = @store
+          ->(rule_id : String, params : Array(Active::Param)) { Planted.record(store, rule_id, params, row.host, flow_id) }
+        end
+      end
+
       # Flow IDs to scan, oldest-first (ascending id) — a stable, deterministic grouping order.
       #
       # Raises `Gori::Error` when a `body:` filter's index could not be drained. Refusing is the
@@ -196,6 +323,7 @@ module Gori
         # ONE budget across both halves — see `Budget`. Built here rather than passed down as a
         # number so the repeater half cannot spend the flow half's allowance again.
         budget = active_budget || Budget.new(nil)
+        breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT)
         if active && cfg.degraded
           on_error.try &.call("probe rules", Gori::Error.new(
             "the disabled-rule list could not be read (store busy or unwritable), so gori does " \
@@ -213,11 +341,11 @@ module Gori
         scan_flows(store, ids, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts,
           rules: cfg, progress: progress, active_budget: budget, overrides: ov,
-          stop: stop, on_error: on_error, sink: sink, coverage: coverage)
+          stop: stop, on_error: on_error, sink: sink, coverage: coverage, breaker: breaker)
         _, repeater_n = scan_repeaters(store, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts, rules: cfg,
           active_budget: budget, overrides: ov, stop: stop, on_error: on_error, sink: sink,
-          coverage: coverage)
+          coverage: coverage, breaker: breaker)
         # BEFORE the out-of-band sweep below joins the list: the sweep writes its promotions
         # itself, so persisting them here again would count every one twice. A stopped scan
         # writes nothing, for the reason the sweep is skipped — its caller has walked away.
@@ -305,23 +433,6 @@ module Gori
           oob: OutOfBand::StoreMinter.build(store))
       end
 
-      # The sink that turns a planted payload into a durable row. Closes over the flow being
-      # probed, so the promoted finding points back at the request that carried the payload.
-      private def oob_sink(store : Store, row : Store::FlowRow,
-                           flow_id : Int64?) : Proc(String, OutOfBand::Candidate, Nil)
-        ->(rule_id : String, c : OutOfBand::Candidate) do
-          OutOfBand.record(store, rule_id, c, row, flow_id)
-        end
-      end
-
-      # The in-band twin of `oob_sink`: records the canaries a sent plan carried.
-      private def plant_sink(store : Store, row : Store::FlowRow,
-                             flow_id : Int64?) : Proc(String, Array(Active::Param), Nil)
-        ->(rule_id : String, params : Array(Active::Param)) do
-          Planted.record(store, rule_id, params, row.host, flow_id)
-        end
-      end
-
       def scan_flows(store : Store, ids : Array(Int64), *, active : Bool,
                      verify_upstream : Bool = true, scope : Scope? = nil, allow_unscoped : Bool = false,
                      active_limit : Int32? = nil, opts : Active::Options = Active::Options::DEFAULT,
@@ -332,18 +443,15 @@ module Gori
                      stop : Proc(Bool)? = nil,
                      on_error : Proc(String, Exception, Nil)? = nil,
                      sink : Proc(Array(Detection), Nil)? = nil,
-                     coverage : Active::Coverage? = nil) : Array(Detection)
+                     coverage : Active::Coverage? = nil,
+                     breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT)) : Array(Detection)
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
         detections = [] of Detection
         budget = active_budget || Budget.new(active_limit)
         opts = with_oob(store, opts, active)
-        # Surfaces already probed in this scan (`Plan#dedup_key`s). Without it a project holding
-        # 200 captures of `GET /api/items?page=` sent every rule's probes 200 times, and — worse —
-        # spent 200 units of `active_limit` on one surface, so the distinct endpoints after it
-        # were never probed at all while the scan reported itself complete.
-        seen = Set(String).new
+        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error)
         planted = Planted.lookup(store)
         ids.each_with_index do |id, i|
           # Before the flow is READ, not merely before its active probes: a stop is the caller
@@ -361,17 +469,7 @@ module Gori
               # WS frames come from `scan_ws_frames`, a page at a time, rather than as one array
               # handed to `Passive.analyze` above (the only rule that reads them is the WS one).
               found.concat(scan_ws_frames(store, detail, id, cfg)) if Probe.ws_transcript_possible?(detail)
-              # Gate on the port-less scope URL Layer 2 / History / SQL already share —
-              # `FlowRow#url` embeds a non-default port, so a string/regex include of
-              # `https://acme.test/` would miss `https://acme.test:8443/…` and silently
-              # skip every active probe on that origin while the lens still shows it in-scope.
-              if active_now?(active, cfg, outbound, detail.row, budget, coverage) { note_coverage(coverage, detail, opts, cfg) && Active.fresh?(detail, opts, cfg.disabled, seen) }
-                found.concat(Active.analyze(detail, verify_upstream, outbound: outbound,
-                  overrides: ov, opts: opts,
-                  disabled: cfg.disabled, on_error: on_error,
-                  on_oob: oob_sink(store, detail.row, id),
-                  on_plant: plant_sink(store, detail.row, id), seen: seen, coverage: coverage))
-              end
+              found.concat(half.flow(detail))
             end
           rescue ex : DB::Error | SQLite3::Exception
             # The store is the substrate, not one flow's data: if it is closing or broken every
@@ -387,6 +485,7 @@ module Gori
           progress.try &.call(i, ids.size)
           pause(i)
         end
+        half.revisit(-> { stopped?(stop) }) { |found| emit(found, detections, sink) }
         detections
       end
 
@@ -417,7 +516,7 @@ module Gori
       # the oldest unscanned id covers every frame exactly once at a bounded cost.
       private def scan_ws_frames(store : Store, detail : Store::FlowDetail, flow_id : Int64,
                                  cfg : RuleConfig) : Array(Detection)
-        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_after(flow_id, after, limit) }
+        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_after(flow_id, after, limit, payload_max: Passive::WsPayloads::MSG_CAP) }
       end
 
       # The same pass over a REPEATER tab's frames. It used to be one
@@ -431,7 +530,7 @@ module Gori
       # construction, not by this read.
       private def scan_repeater_ws_frames(store : Store, detail : Store::FlowDetail,
                                           repeater_id : Int64, cfg : RuleConfig) : Array(Detection)
-        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_for_repeater_after(repeater_id, after, limit) }
+        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_for_repeater_after(repeater_id, after, limit, payload_max: Passive::WsPayloads::MSG_CAP) }
       end
 
       # Page a socket's frames oldest-first and run the WS rules over each page. `fetch` is the
@@ -447,6 +546,7 @@ module Gori
           after = msgs.last.id # ordered asc ⇒ the last id is the newest scanned; page past it
           dets.concat(Passive.analyze_ws(detail, msgs, disabled: cfg.disabled))
           break if msgs.size < Analyzer::WS_MSG_CAP # a partial page ⇒ the log is drained
+          Fiber.yield
         end
         # `WsPayloads` dedups its type labels per Context, which is now per PAGE rather than per
         # socket, and this array goes to `Probe::Grouper` — which counts every observation into
@@ -465,13 +565,15 @@ module Gori
                          stop : Proc(Bool)? = nil,
                          on_error : Proc(String, Exception, Nil)? = nil,
                          sink : Proc(Array(Detection), Nil)? = nil,
-                         coverage : Active::Coverage? = nil) : {Array(Detection), Int32}
+                         coverage : Active::Coverage? = nil,
+                         breaker : Active::Breaker = Active::Breaker.new(Analyzer::ACTIVE_TIMEOUT)) : {Array(Detection), Int32}
         cfg = rules || RuleConfig.load(store)
         outbound = outbound_for(scope, allow_unscoped)
         ov = overrides_for(store, active, overrides)
         detections = [] of Detection
         budget = active_budget || Budget.new(nil)
         opts = with_oob(store, opts, active)
+        half = ActiveHalf.new(store, active, cfg, outbound, verify_upstream, ov, opts, budget, breaker, coverage, on_error)
         n = 0
         planted = Planted.lookup(store)
         store.repeaters.each do |rec|
@@ -492,13 +594,8 @@ module Gori
             scan_repeater_ws_frames(store, detail, rec.id, cfg).each do |d|
               found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
-            if active_now?(active, cfg, outbound, detail.row, budget, coverage) { note_coverage(coverage, detail, opts, cfg) }
-              Active.analyze(detail, verify_upstream, outbound: outbound, overrides: ov, opts: opts,
-                disabled: cfg.disabled, on_error: on_error,
-                on_oob: oob_sink(store, detail.row, rec.flow_id),
-                on_plant: plant_sink(store, detail.row, rec.flow_id), coverage: coverage).each do |d|
-                found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
-              end
+            half.repeater(detail, rec.flow_id).each do |d|
+              found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
           rescue ex : DB::Error | SQLite3::Exception
             raise ex
@@ -509,42 +606,6 @@ module Gori
           pause(n - 1)
         end
         {detections, n}
-      end
-
-      # What will not be tested on a flow the scan is about to probe. Always true, so it reads as
-      # the first term of the `active_now?` block: a flow that turns out not `fresh?` is exactly
-      # one whose unrun checks have to be reported.
-      private def note_coverage(coverage : Active::Coverage?, detail : Store::FlowDetail,
-                                opts : Active::Options, cfg : RuleConfig) : Bool
-        coverage.try &.consider(detail, opts, cfg.disabled)
-        true
-      end
-
-      # May this item receive ACTIVE probes? ONE home for the four-part gate both halves ask,
-      # which they had been spelling out twice — and the order inside it is load-bearing:
-      # `budget.take?` CHARGES, so it comes last. Asking it for an item the scope would have
-      # refused spends the cap on a send that never happens and makes `exhausted?` report a
-      # truncation that truncated nothing (see `Budget#exhausted?`).
-      #
-      # `!cfg.degraded`: the disabled-rule set could not be read, so gori does not know which
-      # ACTIVE rules the operator switched off — see `RuleConfig`.
-      #
-      # `fresh` answers "would this item send anything new?" and sits just before the charge, for
-      # the same reason: a flow that only repeats surfaces this scan already probed must not
-      # spend the cap. Repeater tabs pass `{ true }` — each is an operator-authored request,
-      # probed on its own terms rather than deduped against the flows. `budget.take?` stays LAST
-      # because it is what charges: asking it before the scope/fresh gates would spend a unit on
-      # a send that never happens and make `exhausted?` report a truncation that truncated
-      # nothing (see `Budget#exhausted?`).
-      private def active_now?(active : Bool, cfg : RuleConfig, outbound : Outbound,
-                              row : Store::FlowRow, budget : Budget,
-                              coverage : Active::Coverage?, & : -> Bool) : Bool
-        return false unless active && !cfg.degraded
-        unless allows_row?(outbound, row)
-          coverage.try &.outside(row)
-          return false
-        end
-        yield && budget.take?
       end
 
       # Has the caller asked this scan to stop? ONE home, read from three loops, so a later
@@ -565,12 +626,6 @@ module Gori
       # against, so it probes nothing unless allow_unscoped — same as before, but explicit.
       private def outbound_for(scope : Scope?, allow_unscoped : Bool) : Outbound
         allow_unscoped ? Outbound.waived(scope, Outbound::Reason::Operator) : Outbound.allowlist(scope)
-      end
-
-      # Layer 1 on the same URL shape every other gate builds (port omitted). ONE home so
-      # scan_flows / scan_repeaters cannot drift apart again.
-      private def allows_row?(outbound : Outbound, row : Store::FlowRow) : Bool
-        !outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
       end
     end
   end
