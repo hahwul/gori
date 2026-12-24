@@ -7961,7 +7961,7 @@ matched no message, `-status:>=foo` matched every one, and both were saved as wo
   or `http`.
 - **Typing in the TUI's intercept bar is not refused.** A half-typed condition there is normal.
 
-### 2026-12-24 — A Repeater save never overwrites a peer's edit (#2384)
+### 2026-12-24 — A Repeater save never overwrites a peer's edit (#2385)
 
 A tab with unsaved edits does not take a peer's rewrite of its row, so that nothing the operator
 typed is lost. Its next save then wrote over the peer's version without a word.
@@ -7973,7 +7973,7 @@ typed is lost. Its next save then wrote over the peer's version without a word.
   the save on the way out is the one nobody watches.
 - **Only the request side counts.** A peer's stored answer is no conflict.
 
-### 2026-12-24 — Run history lists the runs no session owns (#2384)
+### 2026-12-24 — Run history lists the runs no session owns (#2385)
 
 An agent's `save_results` and `gori run fuzz save` store runs under no Fuzzer session, and the TUI
 listed only the active session's own. The operator could not open what the agent had saved.
