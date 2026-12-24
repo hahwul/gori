@@ -1159,6 +1159,18 @@ describe "SettingsOverlay Tab" do
 end
 
 describe "SettingsOverlay theme selection" do
+  it "does not treat pasted text or modified letters as theme shortcuts" do
+    overlay = SettingsOverlay.new(:theme)
+    r = Termisu::Event::Key.new(Termisu::Input::Key::LowerR)
+    overlay.takes_pasted?(r).should be_false
+    overlay.takes_pasted?(Termisu::Event::Key.new(Termisu::Input::Key::Space)).should be_false
+    SettingsOverlay.new(:editor).takes_pasted?(r).should be_true
+
+    before = overlay.theme_value
+    overlay.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerR, Termisu::Input::Modifier::Meta))
+    overlay.theme_value.should eq(before)
+  end
+
   it "previews a different theme on r without saving or taking over Ctrl-R" do
     overlay = SettingsOverlay.new(:theme)
     saved = Gori::Settings.theme

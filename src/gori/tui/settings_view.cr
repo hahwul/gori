@@ -733,11 +733,6 @@ module Gori::Tui
         toggle if ch == ' '
         return
       end
-      if @section == :theme && ch == 'r'
-        # A nonzero offset samples every other entry, including custom themes.
-        cycle(rand(1...Theme.available.size))
-        return
-      end
       if choice_field? # a choice field swallows typing; space cycles to the next option
         cycle(1) if ch == ' '
         return
@@ -900,6 +895,30 @@ module Gori::Tui
     private def proxy_default_port(kind : String) : String
       return "" unless Settings::UPSTREAM_PROTOCOLS.includes?(kind) && kind != "none"
       Settings.upstream_default_port(kind).to_s
+    end
+
+    # Both the project picker and the in-app overlay own their save/cancel
+    # paths. Share the preview keys so the standalone card matches its hint.
+    def handle_theme_key(ev : Termisu::Event::Key) : Bool
+      return false unless @section == :theme
+      key = ev.key
+      if key.up? || key.left?
+        cycle(-1)
+      elsif key.down? || key.right?
+        cycle(1)
+      elsif ev.modifiers == Termisu::Input::Modifier::None
+        case ev.char || key.to_char
+        when ' ' then cycle(1)
+        when 'r'
+          # A nonzero offset samples every other entry, including custom themes.
+          cycle(rand(1...Theme.available.size))
+        else
+          return false
+        end
+      else
+        return false
+      end
+      true
     end
 
     # The currently-selected theme name (for live preview as the user cycles) — only
@@ -1474,7 +1493,7 @@ module Gori::Tui
         screen.text(box.x + 3, note_y, Hotkeys.retag(fields[@focused].hint), Theme.muted, Theme.panel, width: iw)
       end
       return unless standalone # The shell renders the shortcuts for SettingsOverlay.
-      hint = @section == :theme ? "↑/↓ select · r random · ↵ apply · ^R reset · esc close" : "↑/↓ field · ↵ save · ^R reset · esc close"
+      hint = @section == :theme ? "↑/↓ select · r random · ↵ apply · esc close" : "↑/↓ field · ↵ save · ^R reset · esc close"
       hx = {box.right - hint.size - 2, box.x + 1}.max # never start left of the box interior
       screen.text(hx, hint_y, hint, Theme.muted, Theme.panel, width: {box.right - hx - 1, 0}.max)
     end
@@ -1588,6 +1607,8 @@ module Gori::Tui
         on_reset.try(&.call)
       elsif key.enter?
         activate
+      elsif section == :theme
+        preview if @view.handle_theme_key(ev)
       else
         handle_field_key(ev)
       end
@@ -1609,12 +1630,11 @@ module Gori::Tui
     end
 
     def takes_pasted?(ev : Termisu::Event::Key) : Bool
-      super && !ev.key.escape?
+      section != :theme && super && !ev.key.escape?
     end
 
-    # ↑/↓ move between fields (in :theme the section IS the list, so they scroll it) and
-    # ←/→ flip a toggle, cycle a choice or move the caret — each live-previewing whatever
-    # theme it lands on. ⌫/Del and any printable edit the focused field.
+    # ↑/↓ move between fields and ←/→ flip a toggle, cycle a choice or move
+    # the caret. ⌫/Del and any printable edit the focused field.
     private def handle_field_key(ev : Termisu::Event::Key) : Nil
       key = ev.key
       c = ev.char || key.to_char
@@ -1633,7 +1653,7 @@ module Gori::Tui
       elsif c && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
         @view.insert(c)
         @view.set_preedit("")
-        preview # space cycles the theme in the :theme section — preview it too
+        preview
       end
     end
 
