@@ -191,6 +191,12 @@ module Gori::Fuzz
     # target in the form a real payload does, or `--hash md5` against an id the server validates
     # samples nothing but "malformed id" and calls every well-formed answer an anomaly.
     def calibration_requests(n : Int32) : Array({Job, Int32})
+      (0...n).compact_map { |i| calibration_request(i) }
+    end
+
+    # Sample `i` of `calibration_requests`, built when it is sent: a wide sniper run has over a
+    # hundred, each as large as the request itself.
+    def calibration_request(i : Int32) : {Job, Int32}?
       # Empty on a WebSocket script, and `Engine#calibrate_baseline` also returns early on
       # `ws?` — belt and braces, for the reason a race run gets the same treatment there: each
       # sample would open a FULL session and perform the script's side effects, up to
@@ -199,7 +205,7 @@ module Gori::Fuzz
       # handshake alone and calling it a sample would be worse than skipping: it measures a
       # 101 no payload can change, so every baseline would be identical and `--ac` would
       # calibrate the sweep away.
-      return [] of {Job, Int32} if ws?
+      return nil if ws?
       nonced = nonceable_positions
       # NOTHING a nonce can fill — a gRPC field run whose every position is a typed field.
       # Each "sample" would then be every position at its DEFAULT, i.e. a byte-identical replay
@@ -210,27 +216,23 @@ module Gori::Fuzz
       # meaningful on the target") is what it breaks. It also measures nothing: `payload_len`
       # would be 0 on every sample, so `Matcher.reflects_length?` sees no length delta to
       # correlate and answers false regardless. Skipped outright rather than sent for no answer.
-      return [] of {Job, Int32} if nonced == 0
-      defaults = @marked.default_payloads
+      return nil if nonced == 0
       sniper = @config.mode.sniper?
-      sets = sniper ? nonced : 1
-      (0...n).map do |i|
-        # Sniper positions take turns, so a sample budget the request cap trims still reaches
-        # every position before any gets a second sample.
-        pos = sniper ? i % nonced : nil
-        plen = CALIBRATION_BASE_LEN + (i // sets) * CALIBRATION_STEP
-        payloads = defaults.dup
-        if pos
-          payloads[pos] = calibration_value(pos, plen)
-        elsif @config.mode.battering_ram?
-          shared = calibration_value(0, plen)
-          nonced.times { |k| payloads[k] = shared }
-        else
-          nonced.times { |k| payloads[k] = calibration_value(k, plen) }
-        end
-        filled = pos ? payloads[pos].bytesize : payloads.first(nonced).sum(&.bytesize)
-        {emit(i.to_i64, payloads, pos), filled}
+      # Sniper positions take turns, so a sample budget the request cap trims still reaches
+      # every position before any gets a second sample.
+      pos = sniper ? i % nonced : nil
+      plen = CALIBRATION_BASE_LEN + (i // (sniper ? nonced : 1)) * CALIBRATION_STEP
+      payloads = @marked.default_payloads.dup
+      if pos
+        payloads[pos] = calibration_value(pos, plen)
+      elsif @config.mode.battering_ram?
+        shared = calibration_value(0, plen)
+        nonced.times { |k| payloads[k] = shared }
+      else
+        nonced.times { |k| payloads[k] = calibration_value(k, plen) }
       end
+      filled = pos ? payloads[pos].bytesize : payloads.first(nonced).sum(&.bytesize)
+      {emit(i.to_i64, payloads, pos), filled}
     end
 
     # How many samples `--ac` sends for this run's shape: one set for the run, or one per

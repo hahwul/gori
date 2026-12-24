@@ -135,6 +135,20 @@ describe "Fuzz request-time macro" do
     origin.close
   end
 
+  # Six samples and their steps are 12 of the 16, and a re-send would cost two more.
+  it "does not re-send a rate-limited sample out of the sweep's budget, the steps counted" do
+    origin = MacroTokenOrigin.new
+    origin.limited = 2
+    with_macro_project(origin) do |store, _, _|
+      plan = plan_for(origin, store, spec_for, payloads: 3, calibrate: true, max_requests: 16_i64)
+      plan.engine.calibrate_baseline
+      origin.paths.size.should eq(12)
+      drain(plan).rows.count { |row| row.status == 200 }.should eq(2)
+      origin.paths.size.should eq(16)
+    end
+    origin.close
+  end
+
   it "gives a calibration sample a fresh value too, or the baseline it draws would be a baseline of 403s" do
     origin = MacroTokenOrigin.new
     with_macro_project(origin) do |store, _, _|

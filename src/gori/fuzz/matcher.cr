@@ -6,6 +6,8 @@ require "../ascii_bytes"
 require "../utf8"
 require "../llm_call"
 require "./shape"
+require "./response_page"
+require "./sample_facts"
 require "./raw_echo"
 require "./extractor"
 
@@ -204,13 +206,24 @@ module Gori::Fuzz
   # tell "this target's response length legitimately tracks payload length" (reflection)
   # apart from "this target's response length is just noisy" (needs a wider sample set).
   # `passes` is whether the sample itself met the run's match dimensions (`Matcher#sample`):
-  # only such a sample may call a row noise, see `Matcher#calibrated_out?`.
+  # only such a sample may call a row noise, see `Matcher#noise?`.
   # `position` is the sniper position the sample filled, nil when it filled every position.
   # `masked` is {length, words} with the sample's nonce masked (`Shape.masked_metrics`).
   # `body` is the decoded page, kept when it is markup (`Matcher#keep_sample_body`): what the
   # page says without any payload, which `RawEcho` holds an echo against.
+  # `facts` is what the answer says beside its size, held only until the set is assigned
+  # (`SampleAgreement`). `grpc_status` is the call's outcome, which `metrics` cannot tell: every
+  # gRPC response is a 200.
   record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true,
-    position : Int32? = nil, masked : {Int64, Int32}? = nil, body : Bytes? = nil
+    position : Int32? = nil, masked : {Int64, Int32}? = nil, body : Bytes? = nil,
+    facts : SampleFacts? = nil, grpc_status : Int32? = nil do
+    def outcome : Outcome
+      {metrics.status, grpc_status}
+    end
+  end
+
+  # The HTTP status and the gRPC one. Calibration never compares across two of these.
+  alias Outcome = {Int32?, Int32?}
 
   # Apply one `stop_on` term to a condition matcher, returning an error SENTENCE or nil — the
   # one home for the `DIM:SPEC` grammar the CLI (`--stop-on`) and the TUI Advanced row share
@@ -289,7 +302,7 @@ module Gori::Fuzz
   # A result is MATCHED when every active matcher dimension passes AND no filter dimension
   # passes, as in ffuf/Burp. Auto-calibration differs from ffuf's `-ac`, whose derived filters
   # drop explicit matches too: here a row is calibration noise only when it looks like a sample
-  # that ALSO met the match dimensions (see `calibrated_out?`). Each dimension is a comma-list spec
+  # that ALSO met the match dimensions (see `noise?`). Each dimension is a comma-list spec
   # supporting exact (`200`), range (`200-299`), comparator (`>=400`), and — for
   # status — class (`2xx`). Metrics are computed over the DECODED body (gzip/br/…),
   # falling back to the raw body when a codec isn't built in.
@@ -419,25 +432,49 @@ module Gori::Fuzz
     end
 
     # One calibration set and what is derived from it, computed when the set is assigned and
-    # never on the per-response path: `reflects_length` (see `Matcher.reflects_length?`) and the
+    # never on the per-response path: `echoes`, what the samples agree on, and the
     # half-widths of the baseline bands (see `Matcher.tolerance`), all 0 for one sample.
     struct Calibration
       getter samples : Array(BaselineSample)
-      getter? reflects_length : Bool
+      # How many times the target's page repeats the payload, 0 when its length does not follow
+      # the payload's (see `Matcher.echoes`).
+      getter echoes : Int32
       getter len_tol : Int64
       getter word_tol : Int64
       getter line_tol : Int64
       getter masked_len_tol : Int64
       getter masked_word_tol : Int64
+      # How far a length without its `echoes` may be from a sample's: not at all when the
+      # samples agree. Once they do not, the full `LEN_JITTER_FLOOR`, since a target counts as
+      # echoing only when its samples stayed within `LENGTH_TOLERANCE` of each other, which says
+      # little about the next hundred rows.
+      getter echo_tol : Int64
+      # The samples that may call a row noise, and what they agree on.
+      getter vetoes : Hash(Outcome, Array(BaselineSample))
+      getter agreements : Hash(Outcome, SampleAgreement)
 
-      def initialize(@samples : Array(BaselineSample))
-        @reflects_length = Matcher.reflects_length?(samples)
+      # `pools` is what the run's sets said together (`SampleAgreement::Pool`).
+      def initialize(samples : Array(BaselineSample), pools : Hash(Outcome, SampleAgreement::Pool)? = nil)
+        @samples = samples.map(&.copy_with(facts: nil))
+        @vetoes = @samples.select(&.passes).group_by(&.outcome)
+        @echoes = Matcher.echoes(samples)
         @len_tol = Matcher.tolerance(samples.map(&.metrics.length), LEN_JITTER_FLOOR)
         @word_tol = Matcher.tolerance(samples.map(&.metrics.words.to_i64), COUNT_JITTER_FLOOR)
         @line_tol = Matcher.tolerance(samples.map(&.metrics.lines.to_i64), COUNT_JITTER_FLOOR)
         masked = samples.compact_map(&.masked)
         @masked_len_tol = Matcher.tolerance(masked.map(&.[0]), LEN_JITTER_FLOOR)
         @masked_word_tol = Matcher.tolerance(masked.map(&.[1].to_i64), COUNT_JITTER_FLOOR)
+        @echo_tol = samples.map { |b| bare_length(b) }.uniq!.size == 1 ? 0_i64 : LEN_JITTER_FLOOR
+        @agreements = {} of Outcome => SampleAgreement
+        Matcher.by_outcome(samples).each do |outcome, alike|
+          pool = pools.try(&.[outcome]?) || SampleAgreement::Pool.new([alike])
+          SampleAgreement.of(alike, pool).try { |a| @agreements[outcome] = a }
+        end
+      end
+
+      # The length of the sample's page with every echo of its payload gone.
+      def bare_length(sample : BaselineSample) : Int64
+        sample.metrics.length - @echoes.to_i64 * sample.payload_len
       end
     end
 
@@ -445,7 +482,7 @@ module Gori::Fuzz
     # samples filled, or nil for samples that filled every position. A sniper row is compared
     # with its own position's samples only: a 403 sampled with a nonce in the CSRF position says
     # nothing about a 403 on another one. No set = no calibration collected (auto-calibration
-    # off, or every calibration send failed), which `verdict` treats as off.
+    # off, or every calibration send failed), which `noise?` treats as off.
     @calibrations = {} of Int32? => Calibration
     property? auto_calibrate : Bool
     property keep_bodies : Symbol # :none | :matched | :all
@@ -457,10 +494,9 @@ module Gori::Fuzz
     # spec, exactly as `Matcher` already expresses "missing".
     #
     # It is a `Matcher`, not a second parser, so its grammar and its `spec_error` are this
-    # file's; but it is NEVER built from its own decode. `Matcher#build` evaluates it through
-    # `decide_precomputed` on the SAME decoded body/text/metrics it computed for the run's own
-    # verdict — a second decode per response would double the hot path (P6). nil = no stop
-    # condition, which is every run that came before.
+    # file's; but it is NEVER built from its own decode. `Matcher#build` asks its `decide` about
+    # the SAME page it read for the run's own verdict — a second decode per response would
+    # double the hot path (P6). nil = no stop condition, which is every run that came before.
     property stop_condition : Matcher? = nil
 
     # The template is a gRPC request whose SEED body frames cleanly (set once by
@@ -488,6 +524,7 @@ module Gori::Fuzz
     getter calibrated_out : Int64 = 0_i64
     getter raw_echoes : Int64 = 0_i64
     @shape_ids = Shape::Ids.new
+    @pages = ResponsePages.new
     @sample_bytes = 0
 
     def initialize(@keep_bodies : Symbol = :matched, @auto_calibrate : Bool = false)
@@ -512,6 +549,7 @@ module Gori::Fuzz
       @calibrations = @calibrations.dup
       @stop_condition = @stop_condition.try(&.snapshot)
       @shape_ids = Shape::Ids.new
+      @pages = ResponsePages.new
     end
 
     # Every calibration sample, in the order the sets were assigned.
@@ -520,12 +558,23 @@ module Gori::Fuzz
     end
 
     def baseline=(samples : Array(BaselineSample)) : Nil
-      @calibrations = samples.group_by(&.position).transform_values { |set| Calibration.new(set) }
+      sets = samples.group_by(&.position)
+      said = {} of Outcome => Array(Array(SampleFacts))
+      sets.each_value do |set|
+        Matcher.by_outcome(set).each { |outcome, alike| (said[outcome] ||= [] of Array(SampleFacts)) << alike }
+      end
+      pools = said.transform_values { |alike| SampleAgreement::Pool.new(alike) }
+      @calibrations = sets.transform_values { |set| Calibration.new(set, pools) }
+    end
+
+    # What the samples that may call a row noise said, by their outcome.
+    def self.by_outcome(samples : Array(BaselineSample)) : Hash(Outcome, Array(SampleFacts))
+      samples.select(&.passes).group_by(&.outcome).transform_values(&.compact_map(&.facts))
     end
 
     # The all-position calibration set's derived values (see `Calibration`).
     def reflects_length? : Bool
-      @calibrations[nil]?.try(&.reflects_length?) || false
+      @calibrations[nil]?.try(&.echoes) == 1
     end
 
     def len_tol : Int64
@@ -617,64 +666,69 @@ module Gori::Fuzz
       Math.min(gap, Math.max(floor, middle // JITTER_CAP_DIVISOR))
     end
 
-    # Detects a target that reflects the substituted payload back into its response body:
-    # the calibration samples deliberately inject STAGGERED payload lengths (see
-    # Generator#calibration_requests), so if response byte length grows in lockstep with
-    # payload length across every pair of samples, comparing raw length can never repeat —
-    # every distinct real attack payload has its own length, so no finite baseline set
-    # would ever exact-match it (the second proven-broken scenario: 100/100 false
-    # positives with a single-sample baseline). `baseline_matches?` then substitutes
-    # word/line counts for length.
-    #
-    # Conservative by design: EVERY pair with a different payload length must show the
-    # tracking relationship, or this returns false and length stays in the (safe, if
-    # sometimes less effective) exact-match comparison — a target that just happens to be
-    # noisy must never be misread as "reflecting".
-    #
-    # What this does NOT catch: partial reflection (the target truncates, HTML-escapes, or
-    # otherwise transforms the payload before embedding it, so growth isn't ~1:1) reads as
-    # "not reflecting" and falls through to stricter exact-length matching — under-
-    # suppressing rather than over-suppressing, the safe failure direction for a security
-    # tool. A target whose word/line count ALSO happens to shift with an opaque nonce
-    # (e.g. it reflects the payload on its own line, adding a line each time) likewise
-    # isn't calibrated out — again a missed suppression, never a missed finding.
+    # Whether the target puts the payload back into its page once (`echoes`).
     def self.reflects_length?(samples : Array(BaselineSample)) : Bool
-      pairs = 0
-      tracked = 0
-      samples.each_with_index do |a, i|
-        samples.each_with_index do |b, j|
-          next unless j > i
-          dp = (b.payload_len - a.payload_len).to_i64
-          next if dp == 0
-          dl = b.metrics.length - a.metrics.length
-          pairs += 1
-          tracked += 1 if (dl - dp).abs <= LENGTH_TOLERANCE
-        end
-      end
-      pairs > 0 && tracked == pairs
+      echoes(samples) == 1
     end
+
+    # How many bytes the response grows by per payload byte: 1 for a page that quotes the
+    # payload once, 2 for one that also puts it back in the search box, 0 for one whose length
+    # does not follow the payload's.
+    #
+    # The calibration samples send STAGGERED payload lengths (see
+    # `Generator#calibration_requests`) to tell this. On such a target no finite set of samples
+    # holds the length of the next payload's page (100/100 false positives with a single-sample
+    # baseline), so its rows are asked whether the echo accounts for their size instead
+    # (`echo_accounts?`). Without the count, the samples of a page that echoes twice looked like
+    # a target whose length jitters by twice their step, and that band hid anything the page had
+    # to add.
+    #
+    # Conservative by design: EVERY pair with a different payload length must agree, or this is
+    # 0 and length stays in the comparison. A target that just happens to be noisy must never be
+    # misread as echoing. A partial echo (the target cuts or escapes the payload, so growth is
+    # not a whole multiple) also reads as 0: the masked comparison and the exact one decide.
+    def self.echoes(samples : Array(BaselineSample)) : Int32
+      return 0 if samples.empty?
+      # The two furthest apart, so a few bytes of jitter do not change the count.
+      least, most = samples.minmax_by(&.payload_len)
+      times = grown(least, most).try { |dl, dp| (dl / dp).round.to_i64 }
+      return 0 unless times && times.in?(1..ECHOES_MAX)
+      steady = samples.each_combination(2).all? do |(a, b)|
+        grown(a, b).try { |dl, dp| (dl - times * dp).abs <= LENGTH_TOLERANCE } != false
+      end
+      steady ? times.to_i : 0
+    end
+
+    # By how many bytes the page and its payload grew from `a` to `b`, nil for two payloads of
+    # one length.
+    private def self.grown(a : BaselineSample, b : BaselineSample) : {Int64, Int64}?
+      dp = (b.payload_len - a.payload_len).to_i64
+      {b.metrics.length - a.metrics.length, dp} unless dp == 0
+    end
+
+    ECHOES_MAX = 16_i64
 
     # Build the metrics for a raw send WITHOUT deciding match (used to seed the
     # baseline from the unmodified request).
     def metrics(raw : Repeater::Result) : Metrics
-      body = decode(raw)
+      body = ResponsePage.decode(raw)
       words, lines = Matcher.count_metrics(body)
       Metrics.new(raw.response.try(&.status), body.size.to_i64, words, lines, raw.duration_us)
     end
 
     # One calibration sample: its metrics, and whether it met this run's match dimensions.
+    # `echoed` is the payload it sent, as its page may give it back.
     def sample(raw : Repeater::Result, payload_len : Int32, position : Int32? = nil,
-               needles : Array(Bytes) = Shape::NO_NEEDLES) : BaselineSample
-      body = decode(raw)
+               needles : Array(Bytes) = Shape::NO_NEEDLES, echoed : Array(Bytes) = needles) : BaselineSample
+      page = @pages.of(raw)
       status = raw.response.try(&.status)
-      grpc_status, _ = GrpcVerdict.response(raw.head, body)
-      words, lines = Matcher.count_metrics(body)
-      text, reply = needs_text? ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
-      length = body.size.to_i64
-      passes = matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms(raw), text, reply)
-      masked_length, masked_words, _ = Shape.masked_metrics(body, needles, words, lines)
-      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes,
-        position, {masked_length, masked_words}, keep_sample_body(raw, body))
+      grpc_status, _ = GrpcVerdict.response(raw.head, page.body)
+      passes = matchers_pass?(raw, status, grpc_status, page, elapsed_ms(raw))
+      masked_length, masked_words, _ = Shape.masked_metrics(page.body, needles, page.words, page.lines)
+      masked = {masked_length, masked_words}
+      facts = SampleFacts.new(raw.head, page, needles, page.keys(needles), masked, echoed) if passes
+      BaselineSample.new(Metrics.new(status, page.length, page.words, page.lines, raw.duration_us), payload_len,
+        passes, position, masked, keep_sample_body(raw, page.body), facts, grpc_status)
     end
 
     # The most sample bytes a run holds, and the most of one page. Sniper positions take turns
@@ -696,6 +750,7 @@ module Gori::Fuzz
     # Drop the sample pages when the run is over: a finished engine is held for as long as its
     # job or tab is.
     def release_samples : Nil
+      @pages.clear
       @calibrations = @calibrations.transform_values { |c| Calibration.new(c.samples.map(&.copy_with(body: nil))) }
     end
 
@@ -718,35 +773,26 @@ module Gori::Fuzz
       # changed the gRPC message length leaves the 5-byte prefix declaring the old one.
       note_grpc_framing(job.bytes) if @grpc_template
       note_limited(raw)
-      body = decode(raw)
+      # Decoded and counted once, whichever of the readers below asks (P6), and not again for a
+      # body the run has just read.
+      page = @pages.of(raw)
       status = raw.response.try(&.status)
       # The call's real outcome for a gRPC target — `status` is 200 for every gRPC response
       # there is. Nil (and free) for any other response: see `GrpcVerdict.response`. The
       # CONTENT-DECODED body, because grpc-web keeps the outcome in a frame inside it and an
       # origin is free to gzip that body like any other.
-      grpc_status, grpc_message = GrpcVerdict.response(raw.head, body)
-      length = body.size.to_i64
-      words, lines = Matcher.count_metrics(body)
-
-      # The stop condition's regex counts toward `need_text` too — it is evaluated on this same
-      # `text` below, so if it needs a body match the decode has to happen even when the run's
-      # own matchers do not (`--stop-on 'regex:…'` with no `--mr`).
+      grpc_status, grpc_message = GrpcVerdict.response(raw.head, page.body)
       elapsed = elapsed_ms(raw)
-      need_text = needs_text? || (@stop_condition.try(&.needs_text?) || false)
-      # `Gori::Utf8.text`, not `String.new(body).scrub`: the scrub is mandatory (PCRE2 raises on
-      # an invalid byte rather than not matching) but `String#scrub` charges every VALID body a
-      # full character-by-character decode to be told there was nothing to repair — 681µs against
-      # 81µs on a 216 KB body, once per response, on every run that sets `--mr`/`--fr`/`--extract`/`--extractor`.
-      text, reply = need_text ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
-      # `text` is "" only when no extractor reads text (`needs_text?` counts the ones that do).
-      extracts = extract_values(raw, body, text)
+      extracts = extract_values(raw, page)
       # The job's payload as the response may echo it: masked by `--ac`'s second comparison and
       # by the shape key. A failed send has no body to mask, so its needles are never built.
       needles = status ? Shape.needles(job) : Shape::NO_NEEDLES
-      matched = verdict(job, raw, status, grpc_status, length, words, lines, elapsed, text, reply, body, needles)
-      # The SEPARATE stop condition, on the very metrics/text just computed (never a second
-      # decode). nil for every run without `stop_on`, so the common path is unchanged.
-      stop_hit = @stop_condition.try(&.decide(raw, status, grpc_status, length, words, lines, elapsed, text, reply)) || false
+      keys = status ? page.keys(needles) : {Shape::NO_BODY, Shape::NO_BODY}
+      matched = decide(raw, status, grpc_status, page, elapsed) &&
+                !noise?(job, raw, {status, grpc_status}, page, needles, keys)
+      # The SEPARATE stop condition, on the very page just read (never a second decode). nil for
+      # every run without `stop_on`, so the common path is unchanged.
+      stop_hit = @stop_condition.try(&.decide(raw, status, grpc_status, page, elapsed)) || false
       # A stop row's bytes are retained even under `keep_bodies: :matched`: it is the row that
       # ended the run, and dropping its request/response would leave the operator the verdict
       # with no evidence for it.
@@ -754,14 +800,15 @@ module Gori::Fuzz
       # The response-shape key `Fuzz::Clusters` groups by (#1351), on this same decode and
       # before the bytes below are dropped by the retention policy.
       shape = @shape_ids.id(*Shape.keys(status, grpc_status, raw.error, raw.incomplete?,
-        raw.timed_out?, raw.head, body, needles))
+        raw.timed_out?, raw.head, keys, needles))
 
       Result.new(
         index: job.index, payloads: job.payloads, position: job.position,
-        status: status, length: length, words: words, lines: lines,
+        status: status, length: page.length, words: page.words, lines: page.lines,
         duration_us: raw.duration_us, error: raw.error, matched: matched,
         incomplete: raw.incomplete?, extracted: extracts.try(&.first?),
-        head: keep ? present(raw.head) : nil, body: keep ? raw.body : nil,
+        # The page's own copy of the bytes: rows with the same answer hold it once.
+        head: keep ? present(raw.head) : nil, body: keep ? page.wire : nil,
         request: keep ? present(job.bytes) : nil, retried: raw.retried?,
         wire: keep ? rewritten(raw.wire, job.bytes) : nil,
         chain_error: job.chain_error,
@@ -793,43 +840,36 @@ module Gori::Fuzz
       raw.duration_us // 1000
     end
 
-    # Whether any dimension this matcher evaluates reads the decoded body TEXT — the two body
-    # regexes and a regex/jsonpath extractor. `build` ORs this with the stop condition's own
-    # answer to decide whether to pay the decode, so a `stop_on` regex is not silently never
-    # evaluated.
-    def needs_text? : Bool
-      !@match_regex.nil? || !@filter_regex.nil? || @extract_text
-    end
-
-    # The run's own verdict: `decide`, then whether the row is calibration noise for its
-    # position. In that order so `calibrated_out` counts what `--ac` alone took away, not rows
-    # the run's filters had already refused.
-    private def verdict(job : Job, raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
-                        length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
-                        text : String, reply : String?, body : Bytes, needles : Array(Bytes)) : Bool
-      return false unless decide(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
-      return true unless @auto_calibrate && (cal = @calibrations[job.position]? || @calibrations[nil]?)
-      return true unless calibrated_out?(cal, status, length, words, lines, body, needles)
+    # Whether a row that passed the run's rules is calibration noise for its position. Asked in
+    # that order so `calibrated_out` counts what `--ac` alone took away, not rows the run's
+    # filters had already refused.
+    private def noise?(job : Job, raw : Repeater::Result, outcome : Outcome, page : ResponsePage,
+                       needles : Array(Bytes), keys : {Shape::BodyKey, Shape::BodyKey}) : Bool
+      return false unless @auto_calibrate && (cal = @calibrations[job.position]? || @calibrations[nil]?)
+      return false unless samples = cal.vetoes[outcome]?
+      agreed = cal.agreements[outcome]?
+      echo = EchoMask.new(page, needles)
+      return false unless sized_as_sampled?(cal, samples, job, page, echo) ||
+                          agreed.try(&.drifted?(page, needles, keys[0], {echo.length, echo.words}))
+      return false if agreed.try(&.differs?(raw.head, page, keys))
       # Every comparison above is built to call an echo noise, and for a payload that carries
       # markup the unescaped echo is the finding.
-      if RawEcho.in?(job, raw.head, body, cal.samples)
+      if RawEcho.in?(job, raw.head, page.body, cal.samples)
         @raw_echoes += 1
-        return true
+        return false
       end
       @calibrated_out += 1
-      false
+      true
     end
 
-    # This matcher's verdict on metrics + text already decoded. PROTECTED, not private: a run's
-    # matcher also asks it of its `stop_condition` (another instance) on the single decode
-    # `build` paid for — the same answer as if that matcher had built the row itself, without
-    # decoding again.
+    # This matcher's verdict on a page already read. PROTECTED, not private: a run's matcher also
+    # asks it of its `stop_condition` (another instance) on the single decode `build` paid for —
+    # the same answer as if that matcher had built the row itself, without decoding again.
     protected def decide(raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
-                         length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
-                         text : String, reply : String? = nil) : Bool
+                         page : ResponsePage, elapsed_ms : Int64) : Bool
       return false unless eligible?(raw)
-      matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply) &&
-        !filtered?(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
+      matchers_pass?(raw, status, grpc_status, page, elapsed_ms) &&
+        !filtered?(raw, status, grpc_status, page, elapsed_ms)
     end
 
     # A failed send has nothing to match on — no status, no body, no header — so it is not a
@@ -871,41 +911,96 @@ module Gori::Fuzz
     # length, words and lines; a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg`
     # row carrying what no sample carried, differs on the very dimension the operator asked
     # about, and a time-based blind hit is otherwise a copy of the baseline.
-    private def calibrated_out?(cal : Calibration, status : Int32?, length : Int64, words : Int32,
-                                lines : Int32, body : Bytes, needles : Array(Bytes)) : Bool
-      return true if cal.samples.any? { |b| b.passes && baseline_matches?(cal, b.metrics, status, length, words, lines) }
+    #
+    # It is asked about size here. What the answer says is asked next (`SampleAgreement#differs?`),
+    # of a row that has a sampled size.
+    private def sized_as_sampled?(cal : Calibration, samples : Array(BaselineSample), job : Job,
+                                  page : ResponsePage, echo : EchoMask) : Bool
+      plain = samples.any? do |b|
+        cal.echoes > 0 ? echo_accounts?(cal, b, job, page, echo) : baseline_matches?(cal, b.metrics, page)
+      end
+      return true if plain
       # Then once more with the echo masked: the row's payload and each sample's nonce count as
       # one byte. A page that echoes `1 OR 1=1` has two words more than one that echoed a
-      # one-word nonce, and one that echoes it twice or escaped is not `reflects_length?`, so
-      # the comparison above calls the payload's own words an anomaly. Paid only when that
+      # one-word nonce, and one that echoes it escaped or cut has no whole count of `echoes`,
+      # so the comparison above calls the payload's own words an anomaly. Paid only when that
       # comparison found no match.
-      masked = nil.as({Int64, Int32, Int32}?)
-      cal.samples.any? do |b|
-        next false unless b.passes && status == b.metrics.status && (bm = b.masked)
-        m = masked ||= Shape.masked_metrics(body, needles, words, lines)
-        near?(m[0], bm[0], cal.masked_len_tol) && near?(m[1].to_i64, bm[1].to_i64, cal.masked_word_tol)
+      samples.any? do |b|
+        next false unless bm = b.masked
+        # An echo the mask did not find, in a page known to have one: these are the lengths of
+        # the staggered nonces, and the band around them is theirs too.
+        next false if cal.echoes > 0 && bm[0] == b.metrics.length
+        near?(echo.length, bm[0], cal.masked_len_tol) && near?(echo.words.to_i64, bm[1].to_i64, cal.masked_word_tol)
       end
     end
 
-    # Status is always compared exactly — a genuine anomaly that flips status (e.g. a
-    # seeded 500) must never calibrate out, regardless of body-size heuristics. When
-    # `reflects_length?` is set (see Matcher.reflects_length?), raw byte length is
-    # dropped from the comparison since it legitimately varies with EVERY distinct
-    # payload (no finite sample set would ever exact-match it); word/line counts are
-    # used instead, since an opaque alphanumeric nonce substitution — unlike its byte
-    # length — rarely changes how many whitespace-delimited words or lines a page has.
+    # A page's length and words with the payload's echo masked, measured when a comparison first
+    # asks for them.
+    private class EchoMask
+      getter needles : Array(Bytes)
+      @measured : {Int64, Int32, Int32}?
+
+      def initialize(@page : ResponsePage, @needles : Array(Bytes))
+      end
+
+      def length : Int64
+        measured[0]
+      end
+
+      def words : Int32
+        measured[1]
+      end
+
+      private def measured : {Int64, Int32, Int32}
+        @measured ||= Shape.masked_metrics(@page.body, @needles, @page.words, @page.lines)
+      end
+    end
+
+    # The most bytes a server makes of one payload byte that is not a letter or a digit: `"` as
+    # `&amp;quot;`.
+    ECHO_GROWTH = 10
+
+    # Whether the payload's echo accounts for the row's size on a target that `echoes` it.
+    # Dropping the length from that comparison altogether called a one-line JSON answer with any
+    # other fields in it noise: it is one word, whatever it says.
+    #
+    # Masked, the row is as long as the sample. Not so when the payload is also a word of the
+    # page, or came back in a spelling `Shape.needles` does not know: upper-cased, stripped of
+    # its tags, cut. Then the length has to be one that some form of the payload explains, and
+    # the words and lines no more than its own spaces and newlines add.
+    private def echo_accounts?(cal : Calibration, b : BaselineSample, job : Job, page : ResponsePage,
+                               echo : EchoMask) : Bool
+      times = cal.echoes.to_i64
+      sent = job.position.try { |pos| job.payloads[pos, 1]? } || job.payloads
+      # An echo that comes to nothing (an empty payload, a stripped tag) leaves a word fewer than
+      # a nonce does, wherever it stood alone.
+      words = times * sent.sum { |payload| payload.count(&.ascii_whitespace?) }
+      lines = times * sent.sum(&.count('\n'))
+      return false unless (-times - cal.word_tol..words + cal.word_tol).includes?(page.words - b.metrics.words) &&
+                          (-cal.line_tol..lines + cal.line_tol).includes?(page.lines - b.metrics.lines)
+      return true unless bm = b.masked
+      tol = cal.echo_tol
+      return true if near?(echo.length, bm[0], tol)
+      bare = cal.bare_length(b)
+      return true if echo.needles.any? { |n| near?(page.length, bare + times * n.size, tol) }
+      return false if sent.size == 1 && echo.length != page.length # echoed as sent: nothing is left to explain
+      page.length >= bare - tol && page.length <= bare + tol + times * sent.sum { |payload| echo_room(payload) }
+    end
+
+    private def echo_room(payload : String) : Int64
+      payload.to_slice.sum(0_i64) { |b| b.unsafe_chr.ascii_alphanumeric? ? 1 : ECHO_GROWTH }
+    end
+
+    # Status is always compared exactly, by the caller — a genuine anomaly that flips status
+    # (e.g. a seeded 500) must never calibrate out, regardless of body-size heuristics. A target
+    # that `echoes` the payload is not asked here: its raw byte length legitimately varies with
+    # EVERY distinct payload, so no finite sample set would ever match it (`echo_accounts?`).
     #
     # Each comparison is against that sample's BAND — the value ± the jitter the calibration
     # set itself showed for that metric (see the `JITTER_CAP_DIVISOR` block). Every band is
     # zero-width on a stable target, so this reduces to the exact `==` it replaced.
-    private def baseline_matches?(cal : Calibration, b : Metrics, status : Int32?, length : Int64,
-                                  words : Int32, lines : Int32) : Bool
-      return false unless status == b.status
-      if cal.reflects_length?
-        return near?(words.to_i64, b.words.to_i64, cal.word_tol) &&
-          near?(lines.to_i64, b.lines.to_i64, cal.line_tol)
-      end
-      near?(length, b.length, cal.len_tol) && near?(words.to_i64, b.words.to_i64, cal.word_tol)
+    private def baseline_matches?(cal : Calibration, b : Metrics, page : ResponsePage) : Bool
+      near?(page.length, b.length, cal.len_tol) && near?(page.words.to_i64, b.words.to_i64, cal.word_tol)
     end
 
     private def near?(value : Int64, sampled : Int64, tolerance : Int64) : Bool
@@ -987,36 +1082,34 @@ module Gori::Fuzz
 
     # Every active matcher dimension must pass.
     private def matchers_pass?(raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
-                               length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
-                               text : String, reply : String?) : Bool
+                               page : ResponsePage, elapsed_ms : Int64) : Bool
       status_pass?(@match_status_c, status, default: true) &&
         grpc_pass?(@match_grpc_c, grpc_status, default: true) &&
-        num_pass?(@match_size_c, length, default: true) &&
-        num_pass?(@match_words_c, words.to_i64, default: true) &&
-        num_pass?(@match_lines_c, lines.to_i64, default: true) &&
+        num_pass?(@match_size_c, page.length, default: true) &&
+        num_pass?(@match_words_c, page.words.to_i64, default: true) &&
+        num_pass?(@match_lines_c, page.lines.to_i64, default: true) &&
         num_pass?(@match_time_c, elapsed_ms, default: true) &&
         # header_pass? (an allocation-free byte scan over the short head) before regex_pass?
         # (a PCRE match over the whole body): both are pure predicates, so `&&` short-circuits
         # identically either way, but this order lets a failing --mh skip the body match.
         header_pass?(@match_header_lc, raw, default: true) &&
-        regex_pass?(@match_budgeted, text, reply, default: true)
+        regex_pass?(@match_budgeted, page, default: true)
     end
 
     # Any filter dimension that passes removes the result.
     private def filtered?(raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
-                          length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
-                          text : String, reply : String?) : Bool
+                          page : ResponsePage, elapsed_ms : Int64) : Bool
       status_pass?(@filter_status_c, status, default: false) ||
         grpc_pass?(@filter_grpc_c, grpc_status, default: false) ||
-        num_pass?(@filter_size_c, length, default: false) ||
-        num_pass?(@filter_words_c, words.to_i64, default: false) ||
-        num_pass?(@filter_lines_c, lines.to_i64, default: false) ||
+        num_pass?(@filter_size_c, page.length, default: false) ||
+        num_pass?(@filter_words_c, page.words.to_i64, default: false) ||
+        num_pass?(@filter_lines_c, page.lines.to_i64, default: false) ||
         num_pass?(@filter_time_c, elapsed_ms, default: false) ||
         # Before the body regex, for the reason `matchers_pass?` orders them that way: a byte
         # scan over the short head is cheaper than a PCRE match over the whole body, and `||`
         # short-circuits identically either way.
         header_pass?(@filter_header_lc, raw, default: false) ||
-        regex_pass?(@filter_budgeted, text, reply, default: false)
+        regex_pass?(@filter_budgeted, page, default: false)
     end
 
     # `matches_at_byte_index?(text, 0)`, not `matches?(text)`. The two run the same PCRE2 match
@@ -1032,18 +1125,28 @@ module Gori::Fuzz
     # reply on its own, so a pattern anchored on the body (`\z` after `[DONE]`) reads what it
     # always did. nil for every response that is not such a stream, which pays one
     # Content-Type check (bench/fuzz_llm_stream_bench).
-    private def regex_pass?(re : Regex?, text : String, reply : String?, default : Bool) : Bool
+    #
+    # Asked once per page, and the text is built by the first pattern that reads it: a row the
+    # status or the size already refused never pays for one.
+    private def regex_pass?(re : Regex?, page : ResponsePage, default : Bool) : Bool
       return default unless re
-      regex_hit?(re, text) || (!reply.nil? && regex_hit?(re, reply))
+      page.answer(re) { page_hit?(re, page) } || false
     end
 
-    private def regex_hit?(re : Regex, text : String) : Bool
+    private def page_hit?(re : Regex, page : ResponsePage) : Bool?
+      hit = regex_hit?(re, page.text)
+      return hit if hit || !(reply = page.reply)
+      late = regex_hit?(re, reply)
+      hit.nil? && !late ? nil : late
+    end
+
+    # nil: a catastrophic-backtracking user regex (--mr / --fr) raises "match limit exceeded" on
+    # a large response body instead of returning false. An un-evaluable pattern is a no-match,
+    # so one runaway regex can't kill the fuzz worker fiber on every response.
+    private def regex_hit?(re : Regex, text : String) : Bool?
       Gori::SafeRegexp.within_budget(re.source, text.bytesize) { re.matches_at_byte_index?(text, 0) }
     rescue Regex::Error
-      # A catastrophic-backtracking user regex (--mr / --fr) raises "match limit exceeded" on a
-      # large response body instead of returning false; treat an un-evaluable pattern as no-match
-      # so one runaway regex can't kill the fuzz worker fiber on every response.
-      false
+      nil
     end
 
     # `default` is what an ABSENT spec answers, exactly as on `status_pass?`/`num_pass?`: a
@@ -1078,33 +1181,19 @@ module Gori::Fuzz
       (c = code) ? compiled.any?(&.matches?(c.to_i64)) : false
     end
 
-    # One value per extractor, nil for a miss, over ONE subject built from the decode (and the
-    # text) `build` already paid for — N extractors never mean N decodes (P6). A runaway regex
-    # trips its budget inside `TokenExtract.regex` and yields a nil cell, not a dead worker.
-    private def extract_values(raw : Repeater::Result, body : Bytes, text : String) : Array(String?)?
+    # One value per extractor, nil for a miss, over ONE subject built from the page (and, when an
+    # extractor reads it, the text) `build` already paid for — N extractors never mean N decodes
+    # (P6). A runaway regex trips its budget inside `TokenExtract.regex` and yields a nil cell,
+    # not a dead worker.
+    private def extract_values(raw : Repeater::Result, page : ResponsePage) : Array(String?)?
       return nil if @extractors.empty?
       subject = Gori::ExtractSubject.new(raw.head, raw.body, Gori::MessageSide::Response,
-        raw.response.try(&.headers), decoded: body, text: text)
+        raw.response.try(&.headers), decoded: page.body, text: @extract_text ? page.text : "")
       Array(String?).new(@extractors.size) do |i|
         e = @extractors[i]
         v = Gori::TokenExtract.extract(subject, e.loc, @extract_res[i])
         e.legacy? ? v : Extractor.cap(v)
       end
-    end
-
-    # Cap the INFLATE at the same ceiling the capture read already enforces. Left at
-    # `ContentDecode`'s 32 MiB default this was the one decode site in the active engines
-    # with no cap of its own (discover passes `MAX_BODY`, every probe rule passes
-    # `BODY_CAP`), so a hostile target answering every request `Content-Encoding: gzip`
-    # could inflate an 8 MiB capture toward 32 MiB per in-flight worker — and `--concurrency`
-    # goes to `MAX_CONCURRENCY` = 1000, which is tens of GB of transient allocation and an
-    # OOM kill no worker-loop rescue can catch. Pinning it to `CAPTURE_READ_MAX` removes the
-    # decompression AMPLIFICATION without inventing a truncation policy: the raw body is
-    # already bounded there, so no response that fits the capture can have its length,
-    # word/line counts or regex text changed by this cap.
-    private def decode(raw : Repeater::Result) : Bytes
-      decoded, _ = Proxy::Codec::ContentDecode.decode(raw.head, raw.body, Proxy::Codec::Body::CAPTURE_READ_MAX)
-      decoded || raw.body || Bytes.empty
     end
 
     private def keep?(matched : Bool) : Bool

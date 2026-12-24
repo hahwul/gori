@@ -1400,16 +1400,19 @@ module Gori::Fuzz
     private def calibration_samples : Int32
       wanted = @generator.calibration_size
       return wanted unless (cap = @config.max_requests) && cap > 0
-      lane = @request_macro
-      hold = lane ? 1_i64 + lane.macro_requests(1_i64) : 1_i64
-      room = cap - hold
+      room = cap - calibration_hold
       return 0 if room <= 0
       wanted = Math.min(wanted.to_i64, room).to_i32
-      return wanted unless lane
+      return wanted unless lane = @request_macro
       while wanted > 0 && wanted.to_i64 + lane.macro_requests(wanted.to_i64) > room
         wanted -= 1
       end
       wanted
+    end
+
+    # What calibration leaves of `max_requests`: one candidate, and the steps its epoch runs.
+    private def calibration_hold : Int64
+      1_i64 + (@request_macro.try(&.macro_requests(1_i64)) || 0_i64)
     end
 
     # Seed the matcher's calibration set from CALIBRATION_SAMPLES synthetic,
@@ -1425,6 +1428,10 @@ module Gori::Fuzz
     # A failed/empty calibration is non-fatal — auto_calibrate then simply suppresses
     # nothing. With a request-time macro, what is held back is one candidate plus the steps
     # its epoch runs (`calibration_samples`).
+    #
+    # The samples go out as the sweep does, paced here and sent by up to `concurrency` fibers.
+    # One after another, a sniper run over 40 positions waited 120 round trips before its first
+    # payload.
     def calibrate_baseline : Nil
       # A stop that landed before the run fiber's first tick (the TUI publishes `v.engine`
       # before spawning, so ^X can arrive here) must not open with a burst of real sends.
@@ -1445,30 +1452,80 @@ module Gori::Fuzz
       return if @generator.ws?
       wanted = calibration_samples
       return if wanted <= 0
-      samples = [] of BaselineSample
+      samples = Array(BaselineSample?).new(wanted, nil)
+      jobs = Channel({Int32, Job, Int32}).new
+      # A grouped race is timed against a target nothing else is talking to.
+      lanes = @race_count ? 1 : Math.min(@concurrency, wanted)
+      done = WaitGroup.new(lanes)
+      lanes.times { |i| spawn(name: "fuzz-calibrate-#{i}") { calibration_lane(jobs, samples, done) } }
+      begin
+        feed_calibration(jobs, wanted)
+      ensure
+        jobs.close
+        done.wait
+      end
+      @matcher.baseline = samples.compact
+    rescue
+      # a failed baseline is non-fatal — just skip calibration
+    end
+
+    private def feed_calibration(jobs : Channel({Int32, Job, Int32}), wanted : Int32) : Nil
       interval = pace_interval
-      @generator.calibration_requests(wanted).each do |job, payload_len|
+      wanted.times do |i|
         # `stop` only sets the flag, which this loop never waits on, so the
         # remaining samples used to go out one by one AFTER the operator asked to stop — and
         # `pace` below widens that window to a full rate interval each (at rps 0.2, ~25s of
         # trailing sends under "stopping…"). `dispatch_loop` re-reads the flag every job for
         # the same reason; this is the same check at the phase that runs BEFORE it.
-        break if @stopped
+        #
         # Calibration samples are real requests at the target, sent before `start`'s dispatch
-        # loop exists — so without this they were the one burst that ignored `--rate` outright.
-        break unless pace(interval)
-        # Through the macro's gate like any candidate (#1350): a sample carries the same template,
-        # so a baseline taken with a stale token would be a baseline of 403s, and every real
-        # response would then differ from it.
-        raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
-        break unless raw
-        raw = reported_answer(raw, job)
-        samples << @matcher.sample(raw, payload_len, job.position, Shape.needles(job)) if raw.error.nil?
-        note_macro_abort
+        # loop exists — so without the pace they were the one burst that ignored `--rate` outright.
+        break if @stopped || !pace(interval)
+        break unless request = @generator.calibration_request(i)
+        jobs.send({i, request[0], request[1]})
       end
-      @matcher.baseline = samples
-    rescue
-      # a failed baseline is non-fatal — just skip calibration
+    end
+
+    private def calibration_lane(jobs : Channel({Int32, Job, Int32}), samples : Array(BaselineSample?),
+                                 done : WaitGroup) : Nil
+      while work = jobs.receive?
+        i, job, payload_len = work
+        # A sample that raises is one fewer sample, and the feeder must still find a lane.
+        samples[i] = calibration_sample(job, payload_len, samples.size) rescue nil
+      end
+    ensure
+      done.done
+    end
+
+    private def calibration_sample(job : Job, payload_len : Int32, wanted : Int32) : BaselineSample?
+      return nil if @stopped
+      tries = 0
+      # Through the macro's gate like any candidate (#1350): a sample carries the same template,
+      # so a baseline taken with a stale token would be a baseline of 403s, and every real
+      # response would then differ from it.
+      while raw = attempt(job)
+        # A limiter's answer is not the page: with six of them for a baseline, every answer the
+        # sweep got once it had waited the limiter out was a hit. Re-sent within what the budget
+        # can spare, and kept as it stands after that, since the sweep's rows may be that answer.
+        break unless calibration_room?(wanted) && resend_limited?(raw, tries)
+        tries += 1
+      end
+      return nil unless raw
+      note_limit_streak(raw, tries)
+      note_macro_abort
+      return nil unless raw.error.nil?
+      raw = reported_answer(raw, job)
+      return nil unless raw.error.nil?
+      sent = job.position.try { |pos| job.payloads[pos, 1]? } || job.payloads
+      @matcher.sample(raw, payload_len, job.position, Shape.needles(job), sent.map(&.to_slice))
+    end
+
+    # Whether a re-send leaves the samples still to go out, and the sweep, their share. The
+    # lanes may all re-send at once, which is `wanted` sends at most, each with the macro's steps.
+    private def calibration_room?(wanted : Int32) : Bool
+      return true unless room = @backend.room
+      steps = @request_macro.try(&.macro_requests(wanted.to_i64)) || 0_i64
+      room > wanted + steps + calibration_hold
     end
 
     # A sample measured on the same response the sweep reports. With redirects followed, a

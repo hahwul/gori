@@ -498,3 +498,69 @@ describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
     {calls, p.limited, p.backed_off}.should eq({3, 1_i64, 2_i64})
   end
 end
+
+# Counts the sends in flight, and answers the first `limited` of them with a 429.
+private class LaneBackend < F::Backend
+  getter sent = 0
+  getter widest = 0
+  @open = 0
+
+  def initialize(@limited : Int32 = 0)
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    limited = @sent <= @limited
+    @open += 1
+    @widest = Math.max(@widest, @open)
+    sleep 2.milliseconds
+    @open -= 1
+    head = (limited ? "HTTP/1.1 429 X\r\nRetry-After: 0\r\n\r\n" : "HTTP/1.1 200 OK\r\n\r\n").to_slice
+    Gori::Repeater::Result.new(head, (limited ? "slow down" : "ok").to_slice,
+      Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+  end
+end
+
+private def calibrated_statuses(backend : F::Backend, cfg : F::Config, positions : Int32 = 1) : Array(Int32?)
+  query = Array.new(positions) { |i| "p#{i}=§a§" }.join('&')
+  gen = F::Generator.new(F::Template.parse("GET /?#{query} HTTP/1.1\r\nHost: h\r\n\r\n"),
+    [F::PayloadSet.new(F::InlineList.new(["1"]))], cfg)
+  matcher = F::Matcher.new(auto_calibrate: true)
+  F::Engine.new(gen, matcher, backend, cfg).calibrate_baseline
+  matcher.baseline.map(&.metrics.status)
+end
+
+describe "Fuzz::Engine#calibrate_baseline lanes" do
+  it "sends up to `concurrency` samples at once, and one at a time when asked to" do
+    [1, 4].each do |concurrency|
+      backend = LaneBackend.new
+      cfg = F::Config.new(concurrency: concurrency, auto_calibrate: true)
+      statuses = calibrated_statuses(backend, cfg, positions: 10)
+      statuses.size.should eq(backend.sent)
+      backend.widest.should eq(concurrency)
+    end
+  end
+
+  # Six 429s for a baseline made a hit of every answer that came once the limiter let go.
+  it "re-sends a sample the origin rate-limited, within what the budget can spare" do
+    backend = LaneBackend.new(limited: 2)
+    calibrated_statuses(backend, F::Config.new(concurrency: 1, auto_calibrate: true)).should eq([200] * 6)
+    backend.sent.should eq(8)
+
+    backend = LaneBackend.new(limited: 2)
+    statuses = calibrated_statuses(backend, F::Config.new(concurrency: 1, auto_calibrate: true, max_requests: 7_i64))
+    backend.sent.should eq(6)
+    statuses.count(429).should eq(2)
+  end
+
+  it "keeps the limiter's own answer when the run does not wait it out" do
+    backend = LaneBackend.new(limited: 6)
+    cfg = F::Config.new(concurrency: 3, auto_calibrate: true)
+    cfg.limit_backoff = false
+    calibrated_statuses(backend, cfg).should eq([429] * 6)
+  end
+end
