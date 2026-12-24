@@ -1,6 +1,13 @@
 # A build-only frontend for Crystal 1.22.3 app and spec builds.
 # Use the installed compiler sources without the docs and playground dependencies
 # that compiler/requires would pull in through the command line interface.
+
+# Put this flag beside the type ID, before the pointer fields in syntax/ast.
+# The private bindings patch removes the later declaration.
+abstract class Crystal::ASTNode
+  @dirty : Bool = false
+end
+
 require "log"
 require "compiler/crystal/annotatable"
 require "compiler/crystal/program"
@@ -22,6 +29,7 @@ require "compiler/crystal/tools/dependencies"
 require "compiler/crystal/semantic/*"
 require "compiler/crystal/macros/*"
 require "compiler/crystal/codegen/*"
+require "./compact_nodes"
 
 # These are the two Crystal::Command exits used by compiler.cr.
 class Crystal::Command
@@ -32,6 +40,7 @@ class Crystal::Command
 end
 
 lib LibLLVM
+  fun dispose_module = LLVMDisposeModule(mod : ModuleRef)
   fun discard_value_names = LLVMContextSetDiscardValueNames(context : ContextRef, discard : Int)
 end
 
@@ -54,12 +63,26 @@ end
 # typed call targets, which the code generator still reads.
 class Crystal::ASTNode
   def release_inference
-    @observers = SmallNodeList.new
-    @enclosing_call = nil
+    @observers = Observers.new
+  end
+end
+
+# The compiler replaces a call's target list on each lookup. For a single
+# match all callers of the same typed definition can share that array.
+class Crystal::Def
+  @single_target : Array(Def)?
+
+  def single_target(matches)
+    @single_target ||= matches
   end
 end
 
 class Crystal::Call
+  def lookup_matches
+    matches = previous_def
+    matches && matches.size == 1 ? matches.first.single_target(matches) : matches
+  end
+
   def release_inference
     super
     @parent_visitor = nil
@@ -125,6 +148,10 @@ class Crystal::Compiler
     paths = units.map_with_index do |unit, i|
       path = "#{output}.#{i}.o"
       raise "Could not write #{path}.bc" unless unit.llvm_mod.write_bitcode_to_file(path + ".bc") == 0
+      # No later stage reads this IR. Free it before the next bitcode
+      # writer allocates its buffers. The context stays with the other modules.
+      unit.llvm_mod.take_ownership { raise "LLVM module already owned" }
+      LibLLVM.dispose_module(unit.llvm_mod)
       path
     end
     linker, command, args = linker_command(program, paths, output, output_dir, expand: true)

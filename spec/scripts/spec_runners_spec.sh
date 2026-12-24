@@ -538,7 +538,7 @@ run
 run
 driver 31 8
 run
-driver 32 26
+driver 32 22
 run
 driver 33 16
 run

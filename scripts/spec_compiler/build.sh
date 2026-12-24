@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 mode=${1:-}
 unsupported() {
   if [[ $mode == --path || $mode == --if-supported ]]; then exit 0; fi
-  echo 'Needs Linux x86-64, Crystal 1.22.3, llvm-19 and libjemalloc2.' >&2
+  echo 'Needs Linux x86-64, Crystal 1.22.3, llvm-19, libjemalloc2 and patch.' >&2
   exit 1
 }
 
@@ -21,7 +21,7 @@ export LLVM_VERSION=${BASH_REMATCH[1]}
 key=$(
   {
     printf '%s\n' "$llvm" "$jemalloc"
-    sha256sum scripts/spec_compiler/{build.sh,compiler.cr}
+    sha256sum scripts/spec_compiler/{build.sh,compiler.cr,compact_nodes.cr,bindings.patch}
   } | sha256sum
 )
 target=bin/spec-compiler/${key%% *}
@@ -32,6 +32,22 @@ if [[ $mode == --path ]]; then exit 0; fi
 mkdir -p bin/spec-compiler
 tmp=$(mktemp -d bin/spec-compiler/build.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
+
+# Apply the layout change only to a private copy of the pinned compiler.
+# config.cr reads VERSION relative to the compiler source tree.
+command -v patch >/dev/null || unsupported
+crystal_path=$(crystal env CRYSTAL_PATH)
+IFS=: read -ra roots <<< "$crystal_path"
+for root in "${roots[@]}"; do
+  [[ -f $root/compiler/crystal/semantic/bindings.cr && -f $root/VERSION ]] || continue
+  mkdir "$tmp/src"
+  cp -RL --no-preserve=mode "$root/compiler" "$root/VERSION" "$tmp/src/"
+  break
+done
+[[ -d $tmp/src ]] || unsupported
+patch --batch --forward --fuzz=0 -s -p1 -d "$tmp/src" < scripts/spec_compiler/bindings.patch >&2 || unsupported
+export CRYSTAL_PATH="$PWD/$tmp/src:$crystal_path"
+
 # LLVM 19 exposes the functions used here through its shared C API.
 export LLVM_CONFIG=llvm-config-19 LLVM_LDFLAGS=-lLLVM-19 LLVM_TARGETS=X86
 export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-8}
