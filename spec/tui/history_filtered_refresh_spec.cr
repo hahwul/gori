@@ -37,6 +37,11 @@ private def fr_respond(store : Gori::Store, id : Int64, status : Int32) : Nil
     head: "HTTP/1.1 #{status} X\r\n\r\n".to_slice, duration_us: 1_000_i64))
 end
 
+private def fr_timed(store : Gori::Store, id : Int64, ms : Int32) : Nil
+  store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+    head: "HTTP/1.1 200 X\r\n\r\n".to_slice, body: Bytes.new(ms), ttfb_us: ms * 500_i64, duration_us: ms * 1_000_i64))
+end
+
 private def fr_view(store : Gori::Store, query : String) : CountingHistory
   view = CountingHistory.new
   view.set_query(query)
@@ -157,6 +162,56 @@ describe "HistoryView filtered refresh" do
       view.fetches.should eq(2)
       view.rows.size.should eq(HistoryView::PAGE)
       view.rows.map(&.id).should eq(fr_full(store, "status:500"))
+    end
+  end
+
+  # A ranking re-sorted the whole table up to 4x/s while capturing.
+  it "keeps a ranked list in order from the events, for every rank" do
+    with_store do |store|
+      r = Random.new(2356)
+      ids = (1..12).map { |i| fr_flow(store, "/r/#{i}") }
+      ids.first(8).each { |id| fr_timed(store, id, r.rand(50)) }
+      Gori::Store::Rank.values.each do |rank|
+        view = CountingHistory.new
+        view.set_rank(rank)
+        view.reload(store)
+        expected = -> { store.ranked(nil, rank, HistoryView::PAGE).map(&.id) }
+        view.rows.map(&.id).should eq(expected.call)
+        kept = view.rows[3].id
+        view.select_row(3)
+        fresh = fr_flow(store, "/r/new")
+        fr_timed(store, fresh, r.rand(50)) # a new flow, answered
+        fr_timed(store, ids[8], 99)        # one that was waiting
+        fr_timed(store, ids[2], r.rand(50))
+        fr_flush(view, store, [{fresh, :inserted}, {fresh, :updated}, {ids[8], :updated}, {ids[2], :updated}])
+        view.rows.map(&.id).should eq(expected.call), rank.to_s
+        view.selected_id.should eq(kept)
+        view.fetches.should eq(1)
+      end
+    end
+  end
+
+  it "re-ranks the whole table once a full window's last place gets worse" do
+    with_store do |store|
+      ids = (1..HistoryView::PAGE + 5).map { |i| fr_flow(store, "/r/#{i}").tap { |id| fr_timed(store, id, i) } }
+      view = CountingHistory.new
+      view.set_rank(Gori::Store::Rank::Slowest)
+      view.reload(store)
+      expected = -> { store.ranked(nil, Gori::Store::Rank::Slowest, HistoryView::PAGE).map(&.id) }
+      view.rows.size.should eq(HistoryView::PAGE)
+
+      slow, quick = fr_flow(store, "/slow"), fr_flow(store, "/quick")
+      fr_timed(store, slow, 9_999)
+      fr_timed(store, quick, 1)
+      fr_flush(view, store, [{slow, :inserted}, {slow, :updated}, {quick, :inserted}, {quick, :updated}])
+      view.fetches.should eq(1)
+      view.rows.first.id.should eq(slow)
+      view.rows.map(&.id).should eq(expected.call)
+
+      fr_timed(store, ids.last, 2) # below everything the window held: a flow under it moves up
+      fr_flush(view, store, [{ids.last, :updated}])
+      view.fetches.should eq(2)
+      view.rows.map(&.id).should eq(expected.call)
     end
   end
 

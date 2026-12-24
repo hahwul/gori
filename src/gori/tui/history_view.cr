@@ -258,6 +258,9 @@ module Gori::Tui
       # `FlowRow` projection does not carry, so an on-screen row's head is fetched once and the
       # result kept. Only visible rows reach it (P8), and a `head_only` fetch never pulls a body.
       @cache_memo = {} of {Int64, Int64, Store::FlowState} => Gori::CacheStatus::Signal
+      # TTFB per row, on the same terms: `ttfb_us` sits behind the body BLOBs. Keyed by the status
+      # as well, since an open stream has its first byte while still Pending.
+      @ttfb_memo = {} of {Int64, Int64, Store::FlowState, Int32?} => Int64?
       # The store the row bytes are read from. Set by HistoryController on the render path,
       # beside `refresh_preview` — the list itself never opens one.
       @col_store = nil.as(Store?)
@@ -861,6 +864,16 @@ module Gori::Tui
       signal
     end
 
+    # The TTFB column's value for one row on screen, read once. A TTFB ranking already has it.
+    private def ttfb_for(row : Store::FlowRow) : Int64?
+      return row.ttfb_us if row.ttfb_us || row.status.nil?
+      return nil unless store = @col_store
+      @ttfb_memo.clear if @ttfb_memo.size >= COL_CACHE_MAX
+      @ttfb_memo.put_if_absent({row.id, row.created_at, row.state, row.status}) do
+        store.with_late_columns([row]).first.ttfb_us
+      end
+    end
+
     # The CACHE cell's text and colour for a signal. `none` draws BLANK — most responses carry
     # no cache headers, and a column full of "NONE" is noise; the interesting signals are the
     # ones that show. `HIT` is accented (the deception candidate an operator scans for); `MISS`
@@ -1328,14 +1341,16 @@ module Gori::Tui
     # walks the whole table each time (0.3–1 s at 500k flows). The flow events say exactly what
     # moved: flows newer than the last answer, which one `id > N` probe asks the filter about,
     # and flows whose response landed (`:updated`), which are asked again by id. The rows that
-    # result are the newest PAGE matches — the full search's answer — and go through
-    # `apply_search`, so selection, scroll, follow and the order setting behave as a reload's.
+    # result are the newest PAGE matches (or the top PAGE of a ranking) — the full search's
+    # answer — and go through `apply_search`, so selection, scroll, follow and the order setting
+    # behave as a reload's.
     #
     # Returns false, and the caller re-asks the whole question, whenever the extension could
     # differ from it: a change no event describes (`@inc_full`), a different question or order,
     # a `body:` term (the trigram index catches up OFF the capture commit, so a flow can start
     # matching with no event at all), a capped window that lost rows (the full answer would
-    # backfill from below it), or more new matches than one page.
+    # backfill from below it) or, ranked, whose last place got worse, or more new matches than
+    # one page.
     private def refresh_filtered(store : Store) : Bool
       return false unless base = extendable_base
       request, through, identity = base
@@ -1357,7 +1372,16 @@ module Gori::Tui
       moved_ids.each { |id| by_id.delete(id) }
       moved.each { |r| by_id[r.id] = r }
       fresh.each { |r| by_id[r.id] = r }
-      rows = by_id.values.sort_by! { |r| -r.id }.first(PAGE)
+      rows = by_id.values
+      if rank = request.rank
+        rows = rows.sort! { |a, b| rank.compare(a, b) }.first(PAGE)
+        # A full window ends at the lowest rank it could hold. Whatever now ranks below that
+        # (a row lost, or answered lower) may have to give way to a flow the window never had.
+        floor = @rows.last? if @inc_capped
+        return false if floor && (rows.size < PAGE || rank.compare(rows.last, floor) > 0)
+      else
+        rows = rows.sort_by! { |r| -r.id }.first(PAGE)
+      end
       apply_search(SearchResult.new(rows, request.note, rows.empty? && store.recent_flows(1).empty?,
         rows.empty? ? empty_view_note(request.view, store) : nil))
       true
@@ -1368,7 +1392,7 @@ module Gori::Tui
 
     # The applied answer `refresh_filtered` may extend, or nil when only the whole question will do.
     private def extendable_base : {SearchRequest, Int64, SearchIdentity}?
-      return nil if @inc_full || !filtering? || @rank
+      return nil if @inc_full || !filtering?
       return nil unless base = @inc_base
       return nil unless base[2] == search_identity && newest_first? == Settings.history_newest_first?
       return nil if base[0].filter.uses_fts? || @inc_updated.size > INC_MAX_UPDATES
@@ -1382,13 +1406,14 @@ module Gori::Tui
       fresh = store.search(request.filter, PAGE, since_id: through, raise_on_error: true)
       return nil if fresh.size >= PAGE
       ids = @inc_updated.to_a
-      return {fresh, [] of Store::FlowRow} if ids.empty?
-      moved = store.search(QL.and(request.filter, ids_filter(ids)), ids.size, raise_on_error: true)
+      moved = [] of Store::FlowRow
+      moved = store.search(QL.and(request.filter, ids_filter(ids)), ids.size, raise_on_error: true) unless ids.empty?
       if @inc_capped
         still = moved.map(&.id).to_set
         return nil if @rows.any? { |r| @inc_updated.includes?(r.id) && !still.includes?(r.id) }
       end
-      {fresh, moved}
+      return {fresh, moved} unless request.rank.try(&.ttfb?)
+      {store.with_late_columns(fresh), store.with_late_columns(moved)} # what the merge ranks by
     end
 
     private def ids_filter(ids : Array(Int64)) : QL::Filter
@@ -3768,7 +3793,7 @@ module Gori::Tui
             screen.text(dur_x, y, fmt_dur(row.duration_us), Theme.muted, bg, width: 6)
           end
         end
-        screen.text(ttfb_x, y, fmt_dur(row.ttfb_us), Theme.muted, bg, width: 6) if show_ttfb
+        screen.text(ttfb_x, y, fmt_dur(ttfb_for(row)), Theme.muted, bg, width: 6) if show_ttfb
         # User columns FIRST, so a row they read for their own values also settles the CACHE
         # memo below (one SQLite read feeds both — see `column_values`). Position is unaffected:
         # each cell draws at its own absolute x.

@@ -419,7 +419,9 @@ describe Gori::Tui::HistoryView do
         ttfb_us: 42_000_i64, duration_us: 90_000_i64))
       view = HistoryView.new
       view.set_query("ttfb:>40ms")
+      view.set_column_store(store) # the row on screen reads it; the list read does not
       view.reload(store)
+      view.rows.first.ttfb_us.should be_nil
       backend = MemoryBackend.new(140, 12)
       view.render_list(Screen.new(backend), Rect.new(0, 0, 140, 12))
       rows = (0...12).map { |y| backend.row(y) }.join("\n")

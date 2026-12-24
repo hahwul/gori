@@ -272,7 +272,9 @@ module Gori
       getter state : FlowState
       getter response_size : Int64? # response bytes alone (nil until the response lands)
       getter duration_us : Int64?   # request→response latency in µs (nil until complete)
-      getter ttfb_us : Int64?       # request→first response byte in µs
+      # request→first response byte in µs. nil unless filled by `Store#with_late_columns` or
+      # `get_flow`, like `error`.
+      getter ttfb_us : Int64?
       getter content_type : String? # response Content-Type header (nil until the response lands)
       # gori answered this flow itself — a short-circuit rule matched and no origin was
       # dialed (#511). In the LIST projection, not just the detail, because the whole point
@@ -335,8 +337,8 @@ module Gori
       # when the flow predates the record, which is "not recorded", not "untouched".
       getter rewritten_by : Array(RuleRef)?
       # The stored failure of an Error/Aborted flow (`FlowDetail#error`), so a row feed says why
-      # without a `show` per errored flow (#1680). nil unless filled by `Store#with_errors` or
-      # `get_flow` — `SELECT_ROW` never reads it (see `with_errors`).
+      # without a `show` per errored flow (#1680). nil unless filled by `Store#with_late_columns`
+      # or `get_flow` — `SELECT_ROW` never reads it.
       getter error : String?
       # The client tag the request's proxy credential named (`Gori::ClientTag`, V55), or nil
       # when the client sent none — which is every flow before V55 and every untagged client.
@@ -366,8 +368,9 @@ module Gori
         !@rewritten_by.nil?
       end
 
-      # This row carrying `error`. A struct, so it mutates and returns the caller's copy.
-      def with_error(@error : String?) : FlowRow
+      # This row carrying the columns a list read leaves out. A struct, so it mutates and
+      # returns the caller's copy.
+      def with_late_columns(@ttfb_us : Int64?, @error : String?) : FlowRow
         self
       end
 

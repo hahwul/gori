@@ -607,7 +607,7 @@ module Gori
 
     # One completed flow on the capture stream: an array element (comma-led after the first),
     # a JSON line, or a text row.
-    # A JSON row carries an errored flow's `error`, which the list read leaves out (#1680).
+    # A JSON row carries `ttfb_us` and an errored flow's `error`, which the list read leaves out.
     # The row an event names, unread when the event could never count (`may_count?`).
     private def capture_event_row(store : Store, event : Store::FlowEvent) : Store::FlowRow?
       store.flow_row(event.id) if CaptureCompletion.may_count?(event)
@@ -617,8 +617,8 @@ module Gori
       case format
       when :json
         output.print ',' unless first
-        output.print CLI::Output.flow_row_json(store.with_errors([row]).first)
-      when :jsonl then output.puts CLI::Output.flow_row_json(store.with_errors([row]).first)
+        output.print CLI::Output.flow_row_json(store.with_late_columns([row]).first)
+      when :jsonl then output.puts CLI::Output.flow_row_json(store.with_late_columns([row]).first)
       else             output.puts CLI::Output.flow_row_text(row)
       end
     end
