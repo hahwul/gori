@@ -92,12 +92,35 @@ rescue
   raw.close rescue nil
 end
 
+{% if flag?(:win32) %}
+  lib LibC
+    fun _putenv_s(name : Char*, value : Char*) : Int
+  end
+{% end %}
+
+# OpenSSL reads the variable with `getenv`. On Windows that is the C runtime's own copy of the
+# environment, which `ENV[]=` does not reach: a real gori has it from before it started.
+private def set_cert_file(path : String?) : Nil
+  ENV["SSL_CERT_FILE"] = path
+  {% if flag?(:win32) %}
+    LibC._putenv_s("SSL_CERT_FILE", path || "")
+  {% end %}
+end
+
 private def with_cert_file(path : String?, &)
   before = ENV["SSL_CERT_FILE"]?
-  ENV["SSL_CERT_FILE"] = path
+  set_cert_file(path)
   yield
 ensure
-  ENV["SSL_CERT_FILE"] = before
+  set_cert_file(before)
+end
+
+# What came of one request, as text: an expectation that failed inside the helpers above would
+# unwind through their cleanup, which ends the whole process on Windows without a word.
+private def outcome(client : Gori::Oast::HttpClient, url : String) : String
+  client.request("GET", url).body
+rescue ex : Gori::HttpTransport::Error
+  ex.kind.try(&.tls_verify?) ? "rejected" : "#{ex.kind}: #{ex.message}"
 end
 
 describe Gori::Oast::HttpClient do
@@ -105,15 +128,15 @@ describe Gori::Oast::HttpClient do
   # thread, so a client keeps the trust it read — until a chain is rejected, which is the error
   # that tells the operator to go and fix the bundle.
   it "keeps the trust store across requests, and reads it again after a rejected chain" do
+    outcomes = [] of String
     with_private_ca_collector do |url, bundle|
       client = Gori::Oast::HttpClient.new
-      expect_raises(Gori::HttpTransport::Error, /certificate verification/) { client.request("GET", url) }
-      with_cert_file(bundle) { client.request("GET", url).body.should eq("ok") }
-      client.request("GET", url).body.should eq("ok") # not read again: the variable is gone
-      expect_raises(Gori::HttpTransport::Error, /certificate verification/) do
-        Gori::Oast::HttpClient.new.request("GET", url) # nor shared with another client
-      end
+      outcomes << outcome(client, url)
+      with_cert_file(bundle) { outcomes << outcome(client, url) }
+      outcomes << outcome(client, url)                     # not read again: the variable is gone
+      outcomes << outcome(Gori::Oast::HttpClient.new, url) # nor shared with another client
     end
+    outcomes.should eq(["rejected", "ok", "ok", "rejected"])
   end
 
   it "turns URI parser failures into a provider error" do
