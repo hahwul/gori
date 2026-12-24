@@ -24,6 +24,7 @@ abstract class Gori::Verb::ExecContext
   abstract def editor_append_insert : Nil # READ → INS one column right (the `a` of a vim keyset)
   abstract def editor_exit_insert : Nil   # INS → READ
   abstract def editor_undo : Nil          # undo the last edit in the focused editor
+  abstract def editor_redo : Nil          # put back the last edit undo took
   abstract def editor_to_top : Nil        # caret to the first line
   abstract def editor_to_bottom : Nil     # caret to the last line
   # The vim keyset's `w` / `b` (a word right / left) and `A` / `I` (INSERT at the end / start of

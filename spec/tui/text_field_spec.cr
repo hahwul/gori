@@ -9,19 +9,14 @@ describe Gori::Tui::TextField do
     # Fill the exact byte budget with references to one immutable UTF-8 value.
     chunk = "é" * (UndoHistory::MAX_BYTES // 64 // 2).to_i
     field = TextField.new(chunk)
-    history = field.@undo_stack
-    63.times { history << TextField::UndoState.new(chunk, 0) }
-    field.insert('x')
-    history.size.should eq(64)
-    field.insert('y')
-    # The next snapshot costs one byte more than a chunk, evicting two entries.
-    history.size.should eq(63)
-    field.undo
-    field.value.should eq(chunk + "x")
+    # A space ends the word, so every press is a step of its own.
+    70.times { field.insert(' ') }
+    70.times { field.undo }
+    (6..8).should contain(field.value.size - chunk.size)
     field.set("")
-    101.times { field.insert('z') }
+    101.times { field.insert(' ') }
     101.times { field.undo }
-    field.value.should eq("z")
+    field.value.should eq(" ")
   end
 
   it "replaces a selected cluster in one undo step and preserves the untouched bytes" do
@@ -289,7 +284,7 @@ describe "TextField streamed insertion" do
     "🇦X".each_char { |char| field.insert(char) }
     field.value.should eq("🇦X🇧")
     field.undo
-    field.insert('Y')
+    "🇦Y".each_char { |char| field.insert(char) }
     field.value.should eq("🇦Y🇧")
     field.set("\u0301")
     field.home

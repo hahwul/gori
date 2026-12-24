@@ -236,7 +236,7 @@ module Gori::Tui
         @intercept.stop_edit
       elsif ev.ctrl? && key.lower_r?
         intercept_forward
-      elsif ev.ctrl? || ev.alt?
+      elsif (ev.ctrl? || ev.alt?) && !LineEdit.history_action(ev)
         return false
       else
         @intercept.hex_key(ev) # the same `HexEdit#handle_key` ladder the Repeater's `^X` walks
@@ -648,10 +648,8 @@ module Gori::Tui
       true
     end
 
-    def editor_undo : Bool
-      return false unless @intercept.text_editing?
-      @intercept.edit_undo
-      true
+    def editor_undo(redo : Bool = false) : Bool
+      @intercept.edit_undo(redo)
     end
 
     # --- focus ring (list ◂▸ detail editor) ---

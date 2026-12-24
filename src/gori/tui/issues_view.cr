@@ -1011,13 +1011,11 @@ module Gori::Tui
       @notes_read.move(@notes, dr, dc, selecting: selecting)
     end
 
-    # READ-mode undo (`editor.undo`). `notes_undo` above is the INS ladder's ^Z and is gated
-    # on the mode; this one has to hand the caret `undo` restored back to the read cursor,
-    # which is what READ paints from.
-    def notes_read_undo : Bool
-      return false if notes_insert_mode?
-      @notes.undo
-      @notes_read.sync_from(@notes)
+    # Undo in the NOTES pane, or redo. False when there was nothing to step to. READ paints from
+    # the read cursor, so it adopts the caret the step restored.
+    def notes_undo(redo : Bool = false) : Bool
+      return false unless redo ? @notes.redo : @notes.undo
+      @notes_read.sync_from(@notes) unless notes_insert_mode?
       true
     end
 
@@ -1053,10 +1051,6 @@ module Gori::Tui
 
     def notes_clear_selection : Nil
       @notes_read.clear_selection
-    end
-
-    def notes_undo : Nil
-      @notes.undo if notes_insert_mode?
     end
 
     def notes_insert(ch : Char) : Nil

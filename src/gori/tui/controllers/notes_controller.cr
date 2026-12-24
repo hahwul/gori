@@ -169,9 +169,8 @@ module Gori::Tui
       true
     end
 
-    def editor_undo : Bool
-      @notes.undo
-      true
+    def editor_undo(redo : Bool = false) : Bool
+      @notes.undo(redo)
     end
 
     private def edit_insert(ev : Termisu::Event::Key, c : Char?) : Nil

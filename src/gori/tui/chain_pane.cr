@@ -1,4 +1,5 @@
 require "./screen"
+require "./line_edit"
 require "./hint_row"
 require "./theme"
 require "./decoder_view" # ChainComplete lives here
@@ -15,6 +16,7 @@ module Gori::Tui
     @caret : Int32 = 0
     @pre : String = "" # IME preedit
     @complete = ChainComplete.new
+    @undo = LineUndo.new
 
     SEPS = {'>', '|', ','} # chain step separators — the token under the caret ends at one
 
@@ -22,6 +24,7 @@ module Gori::Tui
     def load(chain : String) : Nil
       @chain = chain
       @caret = chain.size
+      @undo.clear
       @pre = ""
       @complete.close
     end
@@ -69,15 +72,15 @@ module Gori::Tui
     end
 
     private def edit_key(ev : Termisu::Event::Key) : Bool
-      key = ev.key
-      case
-      when key.backspace? then backspace
-      when key.left?      then move_caret(-1)
-      when key.right?     then move_caret(1)
+      if act = LineEdit.field_action(ev)
+        @chain, @caret = LineEdit.apply(act, @chain, @caret, @undo)
+      elsif c = LineEdit.typed_char(ev)
+        @chain, @caret = LineEdit.insert(c, @chain, @caret, @undo)
       else
-        return false unless c = LineEdit.typed_char(ev)
-        insert(c)
+        return false
       end
+      @pre = ""
+      refilter
       true
     end
 
@@ -109,28 +112,10 @@ module Gori::Tui
       true
     end
 
-    private def insert(c : Char) : Nil
-      @chain = @chain[0, @caret] + c.to_s + @chain[@caret..]
-      @caret += 1
-      @pre = ""
-      refilter
-    end
-
-    private def backspace : Nil
-      return if @caret <= 0
-      @chain = @chain[0, @caret - 1] + @chain[@caret..]
-      @caret -= 1
-      @pre = ""
-      refilter
-    end
-
-    private def move_caret(d : Int32) : Nil
-      @caret = (@caret + d).clamp(0, @chain.size)
-      refilter
-    end
-
     private def accept : Nil
-      @chain, @caret = @complete.accept(@chain, @caret)
+      chain, caret = @complete.accept(@chain, @caret)
+      @undo.note(@chain, @caret, chain, caret)
+      @chain, @caret = chain, caret
       @complete.close
       refilter
     end

@@ -752,8 +752,8 @@ module Gori::Tui
       leave_notes_editor
     end
 
-    def editor_undo : Bool
-      editor_pane? && @issues.notes_read_undo
+    def editor_undo(redo : Bool = false) : Bool
+      editor_pane? && @issues.notes_undo(redo)
     end
 
     # `↑` on the first NOTES row and `←` at the start of a line hand focus back to RELATED —

@@ -45,15 +45,21 @@ module Gori::Tui::TargetField
     @target_field = :url
   end
 
+  # One history per field, so ^Z in the SNI row never rewrites the URL.
+  @target_undo = LineUndo.new
+  @sni_undo = LineUndo.new
+
   def target_insert(ch : Char) : Nil
-    if @target_field == :sni
-      @sni = "#{@sni[0, @scx]}#{ch}#{@sni[@scx..]}"
-      @scx += 1
-    else
-      @target = "#{@target[0, @tcx]}#{ch}#{@target[@tcx..]}"
-      @tcx += 1
-    end
-    @dirty = true
+    put_target_line(*LineEdit.insert(ch, target_active_line, target_active_cx, target_active_undo))
+  end
+
+  # Take back the last edit of the active field, or put it back. False when there is none.
+  def target_undo(redo : Bool = false) : Bool
+    before = target_active_line
+    target_line_edit(redo ? :redo : :undo)
+    return false if target_active_line == before
+    @target_read.clear_selection # its anchor is an offset into the text that just went
+    true
   end
 
   def target_backspace : Nil
@@ -90,7 +96,10 @@ module Gori::Tui::TargetField
   # A `LineEdit` key (^A/^E/^U/^W, word motion, Home/End/Delete) on the active field, so the
   # field takes the shell's line keys ahead of the tab's chords like every other bar (#1379).
   def target_line_edit(action : Symbol) : Nil
-    text, cx = LineEdit.apply(action, target_active_line, target_active_cx)
+    put_target_line(*LineEdit.apply(action, target_active_line, target_active_cx, target_active_undo))
+  end
+
+  private def put_target_line(text : String, cx : Int32) : Nil
     @dirty = true if text != target_active_line
     if @target_field == :sni
       @sni, @scx = text, cx
@@ -110,6 +119,10 @@ module Gori::Tui::TargetField
 
   private def target_active_line : String
     @target_field == :sni ? @sni : @target
+  end
+
+  private def target_active_undo : LineUndo
+    @target_field == :sni ? @sni_undo : @target_undo
   end
 
   private def target_active_cx : Int32

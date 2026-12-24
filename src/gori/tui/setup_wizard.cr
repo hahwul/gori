@@ -351,7 +351,7 @@ module Gori::Tui
       elsif key.down?
         switch_bind_field(:port)
       elsif act = LineEdit.action(ev)
-        val, @cursor = LineEdit.apply(act, bind_value, @cursor)
+        val, @cursor = LineEdit.apply(act, bind_value, @cursor, bind_undo)
         if LineEdit.mutating?(act) && val != bind_value
           set_bind_value(val)
           @status = nil
@@ -527,6 +527,13 @@ module Gori::Tui
       @bind_field == :ip ? @ip : @port
     end
 
+    @ip_undo = LineUndo.new
+    @port_undo = LineUndo.new
+
+    private def bind_undo : LineUndo
+      @bind_field == :ip ? @ip_undo : @port_undo
+    end
+
     private def set_bind_value(v : String) : Nil
       @bind_field == :ip ? (@ip = v) : (@port = v)
       @port_warned = nil # a changed bind is a new question (see advance_from_bind)
@@ -546,19 +553,15 @@ module Gori::Tui
     end
 
     private def bind_insert(ch : Char) : Nil
-      v = bind_value
-      c = @cursor.clamp(0, v.size)
-      set_bind_value("#{v[0, c]}#{ch}#{v[c..]}")
-      @cursor = c + 1
+      v, @cursor = LineEdit.insert(ch, bind_value, @cursor, bind_undo)
+      set_bind_value(v)
       @status = nil
     end
 
     private def bind_backspace : Nil
       return if @cursor == 0
-      v = bind_value
-      c = @cursor.clamp(0, v.size)
-      set_bind_value("#{v[0, c - 1]}#{v[c..]}")
-      @cursor = c - 1
+      v, @cursor = LineEdit.apply(:backspace, bind_value, @cursor, bind_undo)
+      set_bind_value(v)
       @status = nil
     end
 

@@ -466,7 +466,8 @@ module Gori::Tui
     # A live in-memory query (tag:/name:/host:/method: + free text) that narrows which
     # chips the strip shows. Opt-in per tab via subtab_filter_enabled? + filter_subjects;
     # non-participating tabs (History, Help, …) leave these at their inert defaults.
-    @subtab_filter = ""            # the live query string ("" = no filter, all shown)
+    @subtab_filter = "" # the live query string ("" = no filter, all shown)
+    @filter_undo = LineUndo.new
     @subtab_filter_editing = false # the `/` bar is capturing keystrokes
     @filter_cx = 0                 # caret index within @subtab_filter
     @filter_preedit = ""           # live IME composition in the bar
@@ -1279,6 +1280,7 @@ module Gori::Tui
     def start_subtab_filter : Nil
       return unless subtab_filter_enabled?
       @subtab_filter_editing = true
+      @filter_undo.clear
       @filter_cx = @subtab_filter.size
       @filter_preedit = ""
     end
@@ -1318,11 +1320,10 @@ module Gori::Tui
       elsif key.tab?
         complete_subtab_filter # History-style Tab: first suggestion for the token
       elsif act = LineEdit.field_action(ev)
-        @subtab_filter, @filter_cx = LineEdit.apply(act, @subtab_filter, @filter_cx)
+        @subtab_filter, @filter_cx = LineEdit.apply(act, @subtab_filter, @filter_cx, @filter_undo)
         @filter_preedit = ""
       elsif c = LineEdit.typed_char(ev)
-        @subtab_filter = @subtab_filter[0, @filter_cx] + c + @subtab_filter[@filter_cx..]
-        @filter_cx += 1
+        @subtab_filter, @filter_cx = LineEdit.insert(c, @subtab_filter, @filter_cx, @filter_undo)
         @filter_preedit = ""
       end
     end
@@ -1338,8 +1339,9 @@ module Gori::Tui
       return false if sugg.empty?
       cur = FilterAst.token_at(@subtab_filter, @filter_cx)
       first = sugg.first
-      @subtab_filter = "#{@subtab_filter[0, cur.start]}#{first}#{@subtab_filter[cur.stop..]}"
-      @filter_cx = cur.start + first.size
+      completed = "#{@subtab_filter[0, cur.start]}#{first}#{@subtab_filter[cur.stop..]}"
+      @filter_undo.note(@subtab_filter, @filter_cx, completed, cur.start + first.size)
+      @subtab_filter, @filter_cx = completed, cur.start + first.size
       @filter_preedit = ""
       true
     end
@@ -1855,7 +1857,9 @@ module Gori::Tui
       false
     end
 
-    def editor_undo : Bool
+    # Take back the focused editor's last edit, or put back what undo took (`redo`). False when
+    # there is nothing to step to.
+    def editor_undo(redo : Bool = false) : Bool
       false
     end
 

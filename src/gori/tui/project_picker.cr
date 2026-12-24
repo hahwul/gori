@@ -970,6 +970,14 @@ module Gori::Tui
       end
     end
 
+    # The name (of a new project or a rename) and the description are typed at their end only.
+    @name_undo = LineUndo.new
+    @desc_undo = LineUndo.new
+
+    private def end_edit(ev : Termisu::Event::Key) : Symbol?
+      ev.key.backspace? ? :backspace : LineEdit.history_action(ev)
+    end
+
     # Rename prompt: type a new display name, ↵ commit, esc cancel.
     private def handle_rename(ev : Termisu::Event::Key) : Project | Symbol?
       key = ev.key
@@ -979,12 +987,12 @@ module Gori::Tui
         cancel_rename
       elsif key.enter?
         commit_rename
-      elsif key.backspace?
-        @rename_name = @rename_name[0, Screen.cluster_start(@rename_name, @rename_name.size - 1)]
+      elsif step = end_edit(ev)
+        @rename_name, _ = LineEdit.apply(step, @rename_name, @rename_name.size, @name_undo)
       elsif ev.ctrl_c?
         return :quit
       elsif (c = ev.char || key.to_char) && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
-        @rename_name += c
+        @rename_name, _ = LineEdit.insert(c, @rename_name, @rename_name.size, @name_undo)
       end
       nil
     end
@@ -1012,6 +1020,8 @@ module Gori::Tui
       @mode = :new
       @name, tags = ProjectPicker.new_form_prefill(query)
       @desc = ""
+      @name_undo.clear
+      @desc_undo.clear
       @tag_input = TagInput.new(tags, ProjectRegistry.tag_counts(@entries))
       @new_field = :name
     end
@@ -1443,6 +1453,7 @@ module Gori::Tui
     private def start_rename(project : Project) : Nil
       @pending_rename = project
       @rename_name = project.name
+      @name_undo.clear
       @preedit = ""
       @mode = :rename
     end
@@ -1874,19 +1885,19 @@ module Gori::Tui
         else
           @new_field = :tags # description is optional: ↵ moves on to the (optional) tags
         end
-      elsif key.backspace?
+      elsif step = end_edit(ev)
         if @new_field == :name
-          @name = @name[0, Screen.cluster_start(@name, @name.size - 1)]
+          @name, _ = LineEdit.apply(step, @name, @name.size, @name_undo)
         else
-          @desc = @desc[0, Screen.cluster_start(@desc, @desc.size - 1)]
+          @desc, _ = LineEdit.apply(step, @desc, @desc.size, @desc_undo)
         end
       elsif key.up? || key.down? || key.tab? || key.back_tab?
         move_new_field(key)
       elsif (c = ev.char || key.to_char) && !c.control? && !ev.ctrl? && !ev.alt?
         if @new_field == :name
-          @name += c
+          @name, _ = LineEdit.insert(c, @name, @name.size, @name_undo)
         else
-          @desc += c
+          @desc, _ = LineEdit.insert(c, @desc, @desc.size, @desc_undo)
         end
       end
 

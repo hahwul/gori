@@ -2,6 +2,7 @@ require "./screen"
 require "./theme"
 require "./hex_view"
 require "./viewport"
+require "./line_edit"
 
 module Gori::Tui
   # Editable byte buffer rendered as a hex dump (the writable counterpart of the
@@ -28,6 +29,21 @@ module Gori::Tui
       @edits = 0
     end
 
+    # One edit: `old` at byte `at` became `new`, and the cursor went from `nib` to `nib_after`.
+    private record Step, at : Int32, old : Array(UInt8), new : Array(UInt8), nib : Int32, nib_after : Int32 do
+      def retained_bytes : Int64
+        (old.size + new.size + 64).to_i64
+      end
+
+      def inverse : Step
+        Step.new(at, new, old, nib_after, nib)
+      end
+    end
+
+    @undo = [] of Step
+    @redo = [] of Step
+    @half_typed = false # the newest step typed a high nibble, and the cursor has not moved since
+
     def len : Int32
       @bytes.size
     end
@@ -42,14 +58,17 @@ module Gori::Tui
 
     # --- navigation (all clamp to 0..len*2) ---
     def move_left : Nil
+      @half_typed = false
       @nib = (@nib - 1).clamp(0, len * 2)
     end
 
     def move_right : Nil
+      @half_typed = false
       @nib = (@nib + 1).clamp(0, len * 2)
     end
 
     def move_rows(dr : Int32) : Nil
+      @half_typed = false
       @nib = (@nib + dr * COLS * 2).clamp(0, len * 2)
     end
 
@@ -65,10 +84,12 @@ module Gori::Tui
     end
 
     def home : Nil
+      @half_typed = false
       @nib = (@nib // 2 // COLS) * COLS * 2 # start of the current row
     end
 
     def end_of_row : Nil
+      @half_typed = false
       row = @nib // 2 // COLS
       @nib = {(row * COLS + COLS) * 2 - 1, len * 2}.min
     end
@@ -79,6 +100,7 @@ module Gori::Tui
     # Coords are 0-based.
     def click_to_nibble(rect : Rect, mx : Int32, my : Int32, scroll : Int32) : Nil
       return if rect.empty? || my < rect.y
+      @half_typed = false
       row = scroll + (my - rect.y)
       return if row < 0
       base = row * COLS # first byte index on the clicked row
@@ -114,36 +136,65 @@ module Gori::Tui
     # At the append slot (or on an empty buffer) it grows the buffer by one byte.
     def set_nibble(v : Int32) : Bool
       b = @nib // 2
-      @bytes << 0_u8 if b >= @bytes.size
-      cur = @bytes[b]
-      @bytes[b] = @nib.even? ? (cur & 0x0f_u8) | (v.to_u8 << 4) : (cur & 0xf0_u8) | v.to_u8
-      @nib = (@nib + 1).clamp(0, len * 2)
-      mutate!
+      high = @nib.even?
+      cur = @bytes[b]? || 0_u8
+      byte = high ? (cur & 0x0f_u8) | (v.to_u8 << 4) : (cur & 0xf0_u8) | v.to_u8
+      half = !high && @half_typed ? @undo.pop? : nil # the byte's other half joins its step
+      change(b, @bytes[b]? ? 1 : 0, [byte], @nib + 1)
+      @undo[-1] = @undo.last.copy_with(old: half.old, nib: half.nib) if half
+      @half_typed = high
+      true
     end
 
     # Insert a 0x00 byte at the cursor byte; cursor lands on its high nibble.
     def insert_byte : Bool
       b = @nib // 2
-      @bytes.insert(b, 0_u8)
-      @nib = b * 2
-      mutate!
+      change(b, 0, [0_u8], b * 2)
     end
 
     # Delete the byte BEFORE the cursor (like text backspace).
     def backspace : Bool
       b = @nib // 2
       return false if b == 0
-      @bytes.delete_at(b - 1)
-      @nib = (@nib - 2).clamp(0, len * 2)
-      mutate!
+      change(b - 1, 1, [] of UInt8, @nib - 2)
     end
 
     # Delete the byte UNDER the cursor.
     def delete : Bool
       b = @nib // 2
       return false if b >= @bytes.size
-      @bytes.delete_at(b)
-      @nib = {@nib, len * 2}.min
+      change(b, 1, [] of UInt8, @nib)
+    end
+
+    # Take back the last edit, or put it back. False when there is none.
+    def undo : Bool
+      travel(@undo, @redo)
+    end
+
+    def redo : Bool
+      travel(@redo, @undo)
+    end
+
+    private def travel(from : Array(Step), to : Array(Step)) : Bool
+      return false unless step = from.pop?
+      to << step.inverse
+      put(step.at, step.new.size, step.old, step.nib)
+    end
+
+    # Replace `count` bytes at `at` with `bytes`, as one undo step.
+    private def change(at : Int32, count : Int32, bytes : Array(UInt8), nib : Int32) : Bool
+      old, before = @bytes[at, count], @nib
+      put(at, count, bytes, nib)
+      @undo << Step.new(at, old, bytes, before, @nib)
+      UndoHistory.trim(@undo)
+      @redo.clear
+      true
+    end
+
+    private def put(at : Int32, count : Int32, bytes : Array(UInt8), nib : Int32) : Bool
+      @half_typed = false
+      @bytes[at, count] = bytes
+      @nib = nib.clamp(0, len * 2)
       mutate!
     end
 
@@ -154,6 +205,10 @@ module Gori::Tui
     def handle_key(ev : Termisu::Event::Key) : Bool
       key = ev.key
       return false if nav_key(key)
+      case LineEdit.history_action(ev)
+      when :undo then return undo
+      when :redo then return redo
+      end
       case
       when key.insert?    then insert_byte
       when key.delete?    then delete

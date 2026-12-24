@@ -345,6 +345,7 @@ module Gori::Tui
         Item.new("Ctrl+← / Ctrl+→", "move by word · Alt/Option also works", aliases: %w[^left ^right ⌥← ⌥→]),
         Item.new("Ctrl+Backspace", "delete word to left in INS · Alt/Option too", aliases: %w[⌥⌫]),
         Item.new("^Z", "undo in READ and INS", "editor.undo"),
+        Item.new("{editor.redo} · ^⇧Z", "redo in READ · in READ and INS, where the terminal tells ^⇧Z from ^Z", "editor.redo"),
         Item.new("", "READ: top of pane", "editor.top"),
         Item.new("", "READ: bottom of pane", "editor.bottom"),
         Item.new("", "READ: next word", "editor.word-next"),
@@ -931,6 +932,7 @@ module Gori::Tui
       @search_page = page
       @search_origin_scroll = page == :query ? @query_scroll : @scroll
       @search_query = ""
+      @search_undo.clear
       @search_preedit = ""
       true
     end
@@ -943,20 +945,24 @@ module Gori::Tui
       when key.down?      then search_move(page, 1)
       when key.home?      then search_home(page)
       when key.end?       then search_move(page, 10_000)
-      when key.backspace? then search_backspace(page)
+      when key.backspace? then search_edit(page, :backspace)
       when key.enter?, key.left?, key.right? # inert while the search field owns the pane
       else
-        return insert_search_key(ev, page)
+        step = LineEdit.history_action(ev)
+        return insert_search_key(ev, page) unless step
+        search_edit(page, step)
       end
       true
     end
+
+    @search_undo = LineUndo.new
 
     private def insert_search_key(ev : Termisu::Event::Key, page : Symbol) : Bool
       char = ev.char || ev.key.to_char
       return false unless char && !ev.ctrl? && !ev.alt?
       return true if char.control?
       @search_preedit = ""
-      @search_query += char
+      @search_query, _ = LineEdit.insert(char, @search_query, @search_query.size, @search_undo)
       search_home(page)
       true
     end
@@ -967,10 +973,12 @@ module Gori::Tui
       true
     end
 
-    private def search_backspace(page : Symbol) : Nil
-      return if @search_query.empty?
+    # ⌫, ^Z and ^⇧Z. The caret is always at the end here.
+    private def search_edit(page : Symbol, action : Symbol) : Nil
+      query, _ = LineEdit.apply(action, @search_query, @search_query.size, @search_undo)
+      return if query == @search_query
       @search_preedit = ""
-      @search_query = @search_query[0, Screen.cluster_start(@search_query, @search_query.size - 1)]
+      @search_query = query
       @search_query.empty? ? restore_search_scroll(page) : search_home(page)
     end
 

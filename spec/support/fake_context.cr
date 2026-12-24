@@ -478,6 +478,10 @@ class FakeExecContext < Gori::Verb::ExecContext
     rec(:editor_undo)
   end
 
+  def editor_redo : Nil
+    rec(:editor_redo)
+  end
+
   def editor_to_top : Nil
     rec(:editor_to_top)
   end

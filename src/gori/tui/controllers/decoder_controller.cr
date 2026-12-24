@@ -27,6 +27,7 @@ module Gori::Tui
     property input_read : TextReadState
     property chain : String
     property chain_cx : Int32
+    getter chain_undo = LineUndo.new
     property pane : Symbol # internal focus ring: :input <-> :chain
     property result : Decoder::ChainResult
 
@@ -328,7 +329,7 @@ module Gori::Tui
         decoder_new
       elsif ev.ctrl? && key.lower_w?
         decoder_close
-      elsif ev.ctrl_z? || editing_motion?(ev)
+      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev)
         # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane_keys(ev, c)
       elsif ev.ctrl? || ev.alt?
@@ -955,14 +956,13 @@ module Gori::Tui
       s.input_mode = InputMode::Read
     end
 
-    # READ-mode undo. The read cursor has to adopt the caret `undo` restored, since READ
+    # Undo or redo. The read cursor has to adopt the caret the step restored, since READ
     # paints from `input_read` rather than from the editor's own caret.
-    def editor_undo : Bool
-      return false unless editor_read_mode?
+    def editor_undo(redo : Bool = false) : Bool
+      return false unless editor_pane?
       s = cur
-      return true unless s.input.undoable?
-      s.input.undo
-      s.input_read.sync_from(s.input)
+      return false unless redo ? s.input.redo : s.input.undo
+      s.input_read.sync_from(s.input) if editor_read_mode?
       touch
       true
     end
@@ -1019,11 +1019,11 @@ module Gori::Tui
     private def edit_chain_caret(ev : Termisu::Event::Key, s : DecoderSession) : Nil
       before = s.chain
       if action = LineEdit.field_action(ev)
-        s.chain, s.chain_cx = LineEdit.apply(action, before, s.chain_cx)
+        s.chain, s.chain_cx = LineEdit.apply(action, before, s.chain_cx, s.chain_undo)
       elsif ch = LineEdit.typed_char(ev)
-        s.chain = before.insert(s.chain_cx, ch)
+        s.chain, cx = LineEdit.insert(ch, before, s.chain_cx, s.chain_undo)
         # A combining mark in the suffix can now belong to the new glyph.
-        s.chain_cx = Screen.cluster_end(s.chain, s.chain_cx + 1)
+        s.chain_cx = Screen.cluster_end(s.chain, cx)
       else
         return
       end
@@ -1094,7 +1094,9 @@ module Gori::Tui
 
     private def accept_completion : Nil
       s = cur
-      s.chain, s.chain_cx = @popup.accept(s.chain, s.chain_cx)
+      chain, cx = @popup.accept(s.chain, s.chain_cx)
+      s.chain_undo.note(s.chain, s.chain_cx, chain, cx)
+      s.chain, s.chain_cx = chain, cx
       @popup.close
       @chain_pre = ""
       @popup_engaged = false
