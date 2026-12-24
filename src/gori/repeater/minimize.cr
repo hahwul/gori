@@ -160,8 +160,25 @@ module Gori::Repeater
                  stop : Stop? = nil,
                  & : Progress ->) : Report
       report = search(base_text, auto_cl: auto_cl, resolve: resolve, backend: backend, stop: stop) { |p| yield p }
+      if report.removed.any?(&.kind.param?)
+        report = report.copy_with(minimized_text: relengthed(report.minimized_text, resolve))
+      end
       unset = backend.unresolved_bind
       unset.empty? ? report : report.copy_with(sent_as_text: unset)
+    end
+
+    # `text` with the Content-Length its probes went out under. `resolve` re-lengths each probe,
+    # so removing a body param left the old length in the text alone, and whoever sent that text
+    # as it stands made the origin wait for bytes that never came. The number is the RESOLVED
+    # body's: a `$ENV` in the text has another length than its value. Asked only after a body
+    # param went, so the length is one gori may rewrite (`body_reframable?`).
+    private def self.relengthed(text : String, resolve : Proc(String, Bytes)) : String
+      crlf = head_crlf?(text)
+      head_lines, body, has_body = split_text(crlf ? normalize_head_lf(text) : text)
+      at = head_lines.index { |l| Proxy::Codec::Http1.header_line_named?(l, "content-length") } || return text
+      wire = resolve.call(join_text(head_lines, body, has_body))
+      head_lines[at] = "Content-Length: #{wire.size - Env.head_body_boundary(wire)}"
+      restore_eol(join_text(head_lines, body, has_body), crlf)
     end
 
     private def self.search(base_text : String, *,

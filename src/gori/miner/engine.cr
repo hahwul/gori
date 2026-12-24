@@ -303,7 +303,8 @@ module Gori::Miner
         # print (#1385). Nothing but calibration has gone out yet, and no stability round
         # answered, so every attempt so far is a failure (a control that answered while every
         # round did not would be the one over-count, and is not a shape a live target has).
-        @errors += @backend.sent
+        # The gate's refusals are in `refused`, not in `sent`.
+        @errors += @backend.sent + @backend.refused
         @events.send(ErrorEvent.new(report.warning || "baseline unreachable"))
         @events.send(DoneEvent.new(snapshot, @stopped))
         return
@@ -1670,8 +1671,7 @@ module Gori::Miner
         # `Sequencer`'s), and miner had no exemption at all — so once `--max-requests` tripped,
         # every remaining bucket slept `retry_pause` and called a backend whose answer cannot
         # change. A Layer-2 refusal is permanent for the same reason: the scope did not move
-        # between the two calls, and each attempt is charged to the cap a second time
-        # (`CappedBackend#send` increments AFTER the cap check but BEFORE the gate's).
+        # between the two calls.
         return raw if Miner.permanent_refusal?(raw.error) || attempts >= @config.retries
         failed = raw
         # A STOP ends the retry chain. It was honoured everywhere else in the run — the

@@ -154,6 +154,16 @@ describe Gori::Bindings do
       end
     end
 
+    it "refuses a when: condition with a term no message can answer" do
+      with_store do |store|
+        b = Gori::Bindings.load(store)
+        ["status:>=foo", "-status:>=foo", "hsot:acme"].each do |cond|
+          b.add("SESSION", cond, Gori::ExtractKind::Cookie, "sid").should_not be_nil, cond
+        end
+        b.rules.should be_empty
+      end
+    end
+
     it "lets a rule keep its own name when edited" do
       with_store do |store|
         b = Gori::Bindings.load(store)

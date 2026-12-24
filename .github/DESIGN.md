@@ -7934,3 +7934,29 @@ literally: this is a report, not a refusal.
 - **A minimize that sent one saves nothing.** Its probes were anonymous, so the header that carries
   the session looked removable. `Report#applicable?` decides this for all three surfaces.
 - **Not covered:** Discover's headers and the race and timing sends.
+
+### 2026-12-24 — A refused request costs nothing of `max_requests` (#2379)
+
+Refines: 2026-12-24 (#2376) and the budget rule of request macros, where the cap was charged before
+the scope gate answered.
+
+- **The cap counts what left gori.** `Fuzz::CappedBackend` hands back the charge of a send the gate
+  or the project budget refused, so Fuzzer, Miner and Sequencer agree with the project's own
+  budget. Two excluded payloads used to end a `max_requests: 2` run that had sent nothing.
+- **`sent` still means payloads tried**, refused ones included. `requests` is the wire count, and
+  MCP `fuzz_status` says so when a run has refused payloads.
+- **The dispatcher waits before it calls the cap spent**, because a payload in flight may still
+  hand its charge back.
+- **A capped run ends after `max(max_requests, 10,000)` refused payloads.** The cap is what admits a
+  candidate set of any size, so a run whose every payload is refused needs an end of its own. It
+  reports `budget_exhausted`, as its payloads are left untried.
+
+### 2026-12-24 — A live condition that cannot match is refused (#2379)
+
+An extract rule's `when` and the intercept filter share `InterceptFilter`. There `status:>=foo`
+matched no message, `-status:>=foo` matched every one, and both were saved as working rules.
+
+- **`InterceptFilter.refusal` names the term** for every surface that stores or applies a finished
+  condition: an unknown field, a `status` or `port` that is not a number, a `proto` other than `ws`
+  or `http`.
+- **Typing in the TUI's intercept bar is not refused.** A half-typed condition there is normal.

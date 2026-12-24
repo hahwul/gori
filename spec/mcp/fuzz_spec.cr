@@ -1632,6 +1632,27 @@ describe "MCP fuzz_start — a 'marks' token that made no position" do
   end
 end
 
+describe "MCP fuzz_status — a payload the scope refuses" do
+  it "is in sent and blocked, and not in requests or the budget" do
+    port = start_origin
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "127.0.0.1")
+      scope.add("exclude", "string", "/admin")
+      tools = tools_for(store)
+      start = call_json(tools, "fuzz_start",
+        {"template"     => "GET /§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+         "url"          => "http://127.0.0.1:#{port}",
+         "payloads"     => %([{"list":["admin","admin/x","ko"]}]),
+         "max_requests" => 2}.to_json)
+      st = wait_fuzz_done(tools, start["job_id"].as_s)
+      {st["status"].as_s, st["sent"].as_i, st["blocked"].as_i, st["requests"].as_i}.should eq({"done", 3, 2, 1})
+      st["blocked_note"].as_s.should contain("not in `requests`")
+      st["all_blocked"].as_bool.should be_false
+    end
+  end
+end
+
 # A row an agent can never see is a row that did not happen.
 #
 # `store_fuzz_result` keeps a result for six reasons now. It used to keep four, and the two it
