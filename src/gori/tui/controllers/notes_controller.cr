@@ -73,6 +73,11 @@ module Gori::Tui
         line = Links.resolve(@host.session.store, links.first).line
         @notes.set_link_preview(links.size > 1 ? "#{line} (+#{links.size - 1})" : line, id)
       end
+    rescue ex : DB::Error | SQLite3::Exception
+      # Drawing asks for this row, and a frame that raises shows none of the tab: the note
+      # being typed goes with it, over a line that only names a link.
+      ::Log.warn(exception: ex) { "tui: could not read the links of note #{id}" }
+      @notes.set_link_preview("", id) if id
     end
 
     # Whether the link preview gets its own row. It is carved off the BOTTOM of the editor, so

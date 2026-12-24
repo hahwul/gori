@@ -395,6 +395,16 @@ describe "Gori::Tui::NotesController — whose links the row shows" do
     end
   end
 
+  it "still draws the note when its links cannot be read" do
+    with_notes_controller do |controller|
+      controller.view.set_current_text("typed text")
+      controller.view.set_link_preview("stale", controller.view.current_note_id + 1)
+      controller.@host.session.store.@db.exec("ALTER TABLE entity_links RENAME TO entity_links_gone")
+      notes_rows(controller, 76, 12).any?(&.includes?("typed text")).should be_true
+      controller.view.link_preview_stale?.should be_false # not asked again on the next frame
+    end
+  end
+
   it "does not take a line resolved for another note as its own" do
     # The links overlay refreshes its OWNER's line, which need not be the note on screen.
     with_notes_controller do |controller|
