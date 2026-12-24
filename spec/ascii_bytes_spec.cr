@@ -51,6 +51,18 @@ describe Gori::AsciiBytes do
       Gori::AsciiBytes.index(bytes("aXaYa"), bytes("ab")).should be_nil
       Gori::AsciiBytes.index(Bytes[0xff, 0x00, 0xc3], Bytes[0x00, 0xc3]).should eq(1) # not UTF-8
     end
+
+    it "agrees with a compare at every offset, in and past a 32-byte block" do
+      alphabet = Bytes[0x3c, 0x61, 0x41, 0x0d, 0x0a, 0xff, 0x00]
+      rng = Random.new(2322)
+      20_000.times do
+        hay = Bytes.new(rng.rand(0..100)) { alphabet[rng.rand(alphabet.size)] }
+        needle = Bytes.new(rng.rand(1..4)) { alphabet[rng.rand(alphabet.size)] }
+        offset = rng.rand(0..40)
+        expected = (offset..hay.size - needle.size).find { |i| hay[i, needle.size] == needle }
+        Gori::AsciiBytes.index(hay, needle, offset).should eq(expected)
+      end
+    end
   end
 
   describe ".index_ci" do

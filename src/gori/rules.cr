@@ -4,6 +4,8 @@ require "./rule_set_change"
 require "./proxy/head_rewriter"
 require "./proxy/codec/http1"
 require "./proxy/codec/content_decode"
+require "./ascii_bytes"
+require "./rules/host_glob"
 require "./rules/stub"
 require "./rules/map_local"
 require "./rules/mock_from_flow"
@@ -73,7 +75,8 @@ module Gori
       @mutex = Mutex.new
       @stub_bodies = RuleStubBodyCache.new
       # `respond: dir` roots, resolved to their realpath once rather than per request (the
-      # proxy fiber pays for every filesystem call). Cleared by `refresh`, like `@stub_bodies`.
+      # proxy fiber pays for every filesystem call). Cleared by `adopt` like `@stub_bodies`, and
+      # by every `reload`.
       @dir_roots = {} of String => String
       @dir_roots_mutex = Mutex.new
       # Lock-free fast-path flags: rewrite_* run on EVERY message, but the common case
@@ -114,9 +117,17 @@ module Gori
       # `reload` — never by the private `refresh` the local editing methods call — which is what
       # makes the operator's own edits silent without a flag threaded through all seven of them.
       @pending_peer_change = nil.as(RuleSetChange?)
-      # The last pipe-failure sentence reported per {scope, id} — see `report_hook_failure`.
-      @hook_reported = {} of {Store::RuleScope, Int64} => String
+      # What was already said about each {scope, id}'s hook — see `report_hook_failure`.
+      @hook_reported = {} of {Store::RuleScope, Int64} => HookReport
+      @revision = 0_u32
     end
+
+    # The failures one rule's hook has been reported for, and when the last one was.
+    private record HookReport, keys : Set(String), at : Time::Instant
+
+    # Moves when the rule set this object applies does, and only then, so a surface can keep
+    # what it drew from the rules until they change.
+    getter revision : UInt32
 
     # Whether this rule is a live REWRITE rule for {target, part} — the ONE shape test the
     # counts, the per-host gates and `apply`'s own select all share. A nil `target` asks about
@@ -637,11 +648,18 @@ module Gori
     #
     # `announce: false` is for a LOCAL change that has to come in through the front door anyway —
     # the factory reset, which wipes the global library out from under the snapshot.
+    #
+    # A rule set equal to the one held is left alone. The TUI's tick lands here ~1.3 times a
+    # second while anything commits, own captures included, and adopting an identical list wiped
+    # `@hook_reported` each time: a broken hook then wrote one `hook_failed` row per tick, each
+    # of them the commit that caused the next.
     def reload(announce : Bool = true) : Nil
       before = @mutex.synchronize { @rules }
-      refresh
+      after = Rules.merged(@store)
+      # No rule has to change for a `respond: dir` root to be a symlink pointing elsewhere now.
+      return @dir_roots_mutex.synchronize { @dir_roots.clear } if after == before
+      adopt(after)
       return unless announce
-      after = @mutex.synchronize { @rules }
       # The `executes` predicate is what makes a peer's `pipe` rule announce louder than a peer's
       # `replace` rule — see `RuleSetChange`. `enabled?` is part of it because a disabled pipe
       # rule forks nothing; it is a row, not a hook.
@@ -1013,8 +1031,8 @@ module Gori
     # entity, with these same defaults. The flags below are where the two acts differ.
     #
     # `run_hooks: false` is for a caller that redraws — the Rewriter tab's OUTPUT pane calls
-    # this ONCE PER FRAME. A `pipe` rule there would fork the operator's command sixty times a
-    # second over a sample they are merely looking at, and a hook is by definition allowed to
+    # this once per keystroke in the sample. A `pipe` rule there would fork the operator's
+    # command each time over text they are still typing, and a hook is by definition allowed to
     # have side effects. Such a rule is skipped instead (its region passes through) and the
     # pane says so. The default is TRUE, so a caller that really sends (MCP and `gori run`
     # once did, before `Repeater::RequestRules`) gets a rule that does what it says.
@@ -1079,7 +1097,7 @@ module Gori
                       count : Atomic(Int32), host : String, report : Bool = true,
                       run_hooks : Bool = true, hits : Array(Store::RuleRef)? = nil) : Bytes
       return bytes if count.get == 0 # lock-free fast path: no rules to apply
-      # `@rules` is REPLACED on every edit, never mutated in place (see `refresh`), so a bare
+      # `@rules` is REPLACED on every edit, never mutated in place (see `adopt`), so a bare
       # reference read under the lock is a consistent snapshot with NO allocation — where the
       # old path minted a filtered `select` Array on EVERY proxied head and buffered body. The
       # scope predicate is re-checked inline in the loop instead, and `String.new(bytes)` — the
@@ -1089,13 +1107,14 @@ module Gori
       # outside the lock (the old `active.each` did), so nothing new is read unsynchronised.
       rules = @mutex.synchronize { @rules }
       text = nil.as(String?)
+      bare = HostPattern.normalize(host) # once, rather than once per rule
       # ONE hook budget for this whole rewrite, shared by every pipe rule in it. Per-RULE
       # deadlines would have multiplied: three enabled pipe rules at the 60s ceiling could hold
       # one head for three minutes, which is not a bound at all. Built lazily so a rewrite with
       # no pipe rule reads no clock.
       pipe_deadline = nil.as(Time::Instant?)
       rules.each do |r|
-        next unless rewrites?(r, target, part) && host_matches?(r.host, host)
+        next unless rewrites?(r, target, part) && (r.host.empty? || HostGlob.of(r.host).matches?(bare))
         next if r.op.pipe? && !run_hooks # see `transform_message`
         pipe_deadline ||= Time.instant + Rules.pipe_budget if r.op.pipe?
         cur = text
@@ -1176,15 +1195,7 @@ module Gori
             text
           end
         else
-          # `&block`, not `text.gsub(rule.pattern, repl)`: when `rule.pattern` is a single
-          # byte, `String#gsub(String, String)` delegates to the `Char` overload, which (for
-          # a multi-byte `repl`) walks ALL of `text` with `each_char` — corrupting every
-          # invalid UTF-8 byte anywhere in the message, matched or not, to U+FFFD. A body is
-          # captured bytes and a one-character literal pattern is an ordinary operator
-          # choice, so this reached the wire on any binary body a single-char rule happened
-          # to touch. The block form scans by byte index and copies with `unsafe_byte_slice`
-          # — byte-exact regardless of what `text` or `repl` contain.
-          text.gsub(rule.pattern) { repl }
+          replace_literal(text, rule.pattern) { repl }
         end
       in Store::RuleOp::AddHeader    then head_add_header(text, rule.pattern, repl)
       in Store::RuleOp::SetHeader    then head_set_header(text, rule.pattern, repl)
@@ -1193,6 +1204,31 @@ module Gori
       in Store::RuleOp::Pipe         then text # handled above, before the whole-string resolve
       in Store::RuleOp::JsonSet, Store::RuleOp::JsonRemove
         text # handled above: the value must be checked as JSON once resolved
+      end
+    end
+
+    # Every occurrence of `pattern` replaced by what the block answers for it, `text` itself when
+    # there is none: `String#gsub(String, &)`, 50x sooner on a body without the pattern, which
+    # is most of them (26 µs against 1.3 ms a MiB, on the proxy's one thread).
+    #
+    # Byte-exact whatever `text` or the replacement holds. `text.gsub(pattern, repl)` is not: a
+    # single-byte `pattern` goes to the `Char` overload, which (for a multi-byte `repl`)
+    # walks ALL of `text` with `each_char` and turns every invalid UTF-8 byte in the message,
+    # matched or not, into U+FFFD. A body is captured bytes and a one-character pattern is an
+    # ordinary operator choice, so that reached the wire.
+    private def replace_literal(text : String, pattern : String, & : -> String) : String
+      hay = text.to_slice
+      needle = pattern.to_slice
+      at = AsciiBytes.index(hay, needle) || return text
+      String.build(text.bytesize) do |io|
+        last = 0
+        while found = at
+          io.write(hay[last, found - last])
+          io << yield
+          last = found + needle.size
+          at = AsciiBytes.index(hay, needle, last)
+        end
+        io.write(hay[last..])
       end
     end
 
@@ -1300,22 +1336,26 @@ module Gori
             text
           end
         else
-          # The block form, for the reason `Replace` documents above it: the `String#gsub`
-          # Char overload walks the whole message with `each_char` and would turn every
-          # invalid UTF-8 byte in an untouched part of a body into U+FFFD.
-          text.gsub(rule.pattern) { |m| run.call(m) }
+          replace_literal(text, rule.pattern) { run.call(rule.pattern) }
         end
 
-      if report
-        if f = failure
-          report_hook_failure(rule, f, key: failure_key)
-        elsif exhausted
-          report_hook_failure(rule, "ran out of its #{Rules.pipe_budget.total_seconds.to_i}s " \
-                                    "budget part-way through this message — the remaining " \
-                                    "matches were left unchanged")
-        end
-      end
+      # `env` is built for the first hook that runs: with neither, nothing here matched.
+      report_hook(rule, failure, failure_key, exhausted) if report && (env || exhausted)
       out
+    end
+
+    # What one message's run of `rule`'s hook came to.
+    private def report_hook(rule : Store::MatchRule, failure : String?, key : String?,
+                            exhausted : Bool) : Nil
+      if failure
+        report_hook_failure(rule, failure, key: key)
+      elsif exhausted
+        report_hook_failure(rule, "ran out of its #{Rules.pipe_budget.total_seconds.to_i}s " \
+                                  "budget part-way through this message — the remaining " \
+                                  "matches were left unchanged")
+      else
+        hook_worked(rule)
+      end
     end
 
     # `text.gsub(regex) { … }` over matches already collected by `String#scan`, which steps past
@@ -1383,12 +1423,13 @@ module Gori
       }
     end
 
-    # One warn event per (rule, message-with-a-failure). Unlike `report_refused` this is NOT
-    # latched on a revision: a hook that fails intermittently (a service it calls is down for
-    # ten seconds) is news every time, and there is no counter here that moves when it starts
-    # working again. It is rate-limited by shape instead — the same rule reporting the same
-    # sentence twice in a row is dropped — so a hook that is simply broken writes one row and
-    # then stays quiet until either the rule or the failure changes.
+    # One warn event per (rule, failure). A hook that is simply broken writes one row and then
+    # stays quiet until the rule set changes. One that fails intermittently (a service it calls
+    # is down for ten seconds) is news every time, so a run that works again forgets what was
+    # said — but not within HOOK_QUIET of saying it, or a hook that fails on every other body
+    # would write a row per message.
+    HOOK_QUIET = 1.minute
+
     private def report_hook_failure(rule : Store::MatchRule, reason : String,
                                     key : String? = nil) : Nil
       rid = {rule.scope, rule.id}
@@ -1399,11 +1440,21 @@ module Gori
       # proxied message, on the data path, for one broken command.
       seen = key || line
       @mutex.synchronize do
-        return if @hook_reported[rid]? == seen
-        @hook_reported[rid] = seen
+        said = @hook_reported[rid]?.try(&.keys) || Set(String).new
+        return unless said.add?(seen)
+        @hook_reported[rid] = HookReport.new(said, Time.instant)
       end
       @skipped.try(&.<<(Skipped.new(rule, "pipe failed: #{reason}")))
       @store.insert_event("rewriter", "hook_failed", "warn", "#{line} (bytes passed through unchanged)")
+    end
+
+    # `rule`'s hook ran and worked: its next failure is a new one. See `report_hook_failure`.
+    private def hook_worked(rule : Store::MatchRule) : Nil
+      rid = {rule.scope, rule.id}
+      @mutex.synchronize do
+        said = @hook_reported[rid]?
+        @hook_reported.delete(rid) if said && Time.instant - said.at >= HOOK_QUIET
+      end
     end
 
     # The replacement string this rule should actually apply, or nil when it names a
@@ -2015,41 +2066,23 @@ module Gori
     # must mean the same thing by it — an operator who learned the dialect in the Rewriter's
     # `rules` sub-tab types it again two sub-tabs over. NOT `HostPattern`, which is Scope's
     # separate suffix-matching dialect.
+    #
+    # DNS LABEL boundaries, not a raw substring. The dialect's intent is "this host and
+    # its subdomains" — the doc's own example is `example.com` matching `api.example.com`
+    # — but `includes?` also matched anything that merely CONTAINED the string, so a rule
+    # scoped to `alpha.test` fired on `xalpha.test`, `alpha.testing.com` and
+    # `alpha.test.evil.com`. This gate backs EVERY rule op (body, ws, short_circuit, head
+    # and header) and the extract rules that mint session bindings, so on a tool whose
+    # rules inject credentials (`SetHeader $SESSION`) or answer requests itself
+    # (`short_circuit`) that over-match sends the operator's secret to, or fakes a
+    # response for, a host they never scoped — one an attacker can simply register.
+    # `*` stays the explicit wildcard for anything wider.
+    #
+    # Both sides go through `HostPattern.normalize`: `acme.test.` is the same name as
+    # `acme.test` to every resolver, so without the fold a short_circuit block rule for
+    # `acme.test` failed OPEN on the dotted spelling (and `[::1]` missed a `::1` glob).
     def self.host_matches?(glob : String, host : String) : Bool
-      return true if glob.empty?
-      # Both sides through `HostPattern.bare` first: `acme.test.` is the same name as
-      # `acme.test` to every resolver, so without the fold a short_circuit block rule for
-      # `acme.test` failed OPEN on the dotted spelling (and `[::1]` missed a `::1` glob).
-      h = HostPattern.normalize(host)
-      g = HostPattern.normalize(glob)
-      if g.includes?('*')
-        # Compile the glob→regex ONCE per distinct glob, not per proxied head. host_matches?
-        # runs on the hot path for EVERY request/response head while any head rule is active
-        # (including messages the rule doesn't target — the scope test is what decides that),
-        # so an uncached Regex.new here was a PCRE2 compile per message. SafeRegexp memoises.
-        # `\A`/`\z`, not `^`/`$`: PCRE2's `$` also matches just BEFORE a trailing newline, so
-        # a host carrying one — an `:authority` is peer-controlled HPACK bytes, not a parsed
-        # name — satisfied a glob it does not equal. The absolute anchors are what make this
-        # test mean "the whole host", the way the DNS-label branch below already does.
-        rx = "\\A#{Regex.escape(g).gsub("\\*", ".*")}\\z"
-        begin
-          SafeRegexp.within_budget(glob, h.bytesize) { SafeRegexp.compile(rx).matches?(h) }
-        rescue
-          false
-        end
-      else
-        # DNS LABEL boundaries, not a raw substring. The dialect's intent is "this host and
-        # its subdomains" — the doc's own example is `example.com` matching `api.example.com`
-        # — but `includes?` also matched anything that merely CONTAINED the string, so a rule
-        # scoped to `alpha.test` fired on `xalpha.test`, `alpha.testing.com` and
-        # `alpha.test.evil.com`. This gate backs EVERY rule op (body, ws, short_circuit, head
-        # and header) and the extract rules that mint session bindings, so on a tool whose
-        # rules inject credentials (`SetHeader $SESSION`) or answer requests itself
-        # (`short_circuit`) that over-match sends the operator's secret to, or fakes a
-        # response for, a host they never scoped — one an attacker can simply register.
-        # `*` stays the explicit wildcard for anything wider.
-        h == g || h.ends_with?(g.starts_with?('.') ? g : ".#{g}")
-      end
+      glob.empty? || HostGlob.of(glob).matches?(HostPattern.normalize(host))
     end
 
     # Why a rewrite or extract rule's host glob can never match, or nil. `host_matches?` is
@@ -2098,14 +2131,21 @@ module Gori
       scanned = 0
       matched = 0
       skipped = 0
-      # Head/header rules never touch the body, so fetch head-only; body rules cap the
-      # fetched bytes (one past the cap, to tell a cut body). Without this the preview pulled
-      # every flow's FULL request+response body into memory per keystroke, stalling
-      # proportionally to stored body size.
-      body_max = rule.part.body? ? RULE_PREVIEW_BODY_MAX + 1 : 0
+      # Head/header rules never touch the body, so fetch head-only; a body rule reads its own
+      # side alone and caps the bytes (one past the cap, to tell a cut body). Without this the
+      # preview pulled every flow's FULL request+response body into memory per keystroke,
+      # stalling proportionally to stored body size.
+      cap = rule.part.body? ? RULE_PREVIEW_BODY_MAX + 1 : 0
+      request_max, response_max = rule.target.request? ? {cap, 0} : {0, cap}
       rows = @store.recent_flows(limit, nil)
       rows.each do |row|
-        detail = @store.get_flow(row.id, body_max: body_max)
+        # The row names the host, so a flow the rule is not scoped to is a miss before anything
+        # of it is read.
+        unless host_matches?(rule.host, row.host)
+          scanned += 1
+          next
+        end
+        detail = @store.get_flow(row.id, body_max: request_max, response_body_max: response_max)
         next unless detail
         if json_body_cut?(rule, detail)
           skipped += 1
@@ -2135,14 +2175,33 @@ module Gori
 
     private def rule_affects?(rule : Store::MatchRule, detail : Store::FlowDetail) : Bool
       return false if rule.inert?
-      return false unless host_matches?(rule.host, detail.row.host)
       return stub_would_claim?(rule, live_request_head(detail)) if rule.op.short_circuit?
       return false if rule.op.header? && !rule.part.head?
       return ws_rule_affects?(rule, detail) if rule.part.ws?
       bytes = flow_part_bytes(detail, rule)
       return false unless bytes
       return pattern_matches?(rule, String.new(bytes)) if rule.op.pipe?
+      return replace_affects?(rule, bytes) if rule.op.replace?
       apply_rule(String.new(bytes), rule, rule.target, rule.part, detail.row.host, report: false).to_slice != bytes
+    end
+
+    # Whether a `Replace` would change `bytes`, answered at the first occurrence that differs
+    # from its replacement. Building the whole result to compare it is what a short pattern cost:
+    # the first letter typed into the editor matches thousands of times in every body.
+    private def replace_affects?(rule : Store::MatchRule, bytes : Bytes) : Bool
+      repl = replacement_for(rule)
+      return false if repl.is_a?(Refused)
+      return repl != rule.pattern && !AsciiBytes.index(bytes, rule.pattern.to_slice).nil? unless rule.match_kind.regex?
+      text = String.new(bytes)
+      rx = SafeRegexp.compile(rule.pattern)
+      SafeRegexp.within_budget(rule.pattern, text.bytesize) do
+        next text.gsub(rx, repl) != text if repl.includes?('\\') # a capture reference
+        changed = false
+        text.scan(rx) { |m| break changed = true if m[0] != repl }
+        changed
+      end
+    rescue
+      false # a pattern that cannot run changes nothing, as in `apply_rule`
     end
 
     # A pipe rule is counted by whether its PATTERN matches, not by whether the transform
@@ -2159,14 +2218,14 @@ module Gori
     # output nobody can predict from the row.
     #
     # No preview surface runs a pipe rule at all: the OUTPUT pane's single-sample transform
-    # passes `run_hooks: false` for the same reason one notch louder (it redraws per frame) and
+    # passes `run_hooks: false` for the same reason one notch louder (it recomputes per keystroke) and
     # says so in the pane. A pipe rule is tried on the wire, not in a preview.
     private def pattern_matches?(rule : Store::MatchRule, text : String) : Bool
       if rule.match_kind.regex?
         rx = SafeRegexp.compile(rule.pattern)
         SafeRegexp.within_budget(rule.pattern, text.bytesize) { rx.matches?(text) }
       else
-        text.includes?(rule.pattern)
+        !AsciiBytes.index(text.to_slice, rule.pattern.to_slice).nil?
       end
     rescue
       false
@@ -2233,12 +2292,16 @@ module Gori
     end
 
     private def refresh : Nil
-      fresh = Rules.merged(@store)
+      adopt(Rules.merged(@store))
+    end
+
+    private def adopt(fresh : Array(Store::MatchRule)) : Nil
       # The pipe-failure suppression goes with the snapshot it was about. An edited rule is a
       # different rule as far as "have I already said this" is concerned: repointing a broken
       # command at a working one and back would otherwise stay silent the second time.
       @mutex.synchronize do
         @rules = fresh
+        @revision &+= 1
         @hook_reported.clear
       end
       @req_head_count.set(active_count(fresh, Store::RuleTarget::Request, part: Store::RulePart::Head))

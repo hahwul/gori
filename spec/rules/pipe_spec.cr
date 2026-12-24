@@ -242,6 +242,41 @@ describe "Rewriter pipe op" do
     end
   end
 
+  # The TUI's tick reloads the rules on every commit, this event's own included, so a reload that
+  # forgot what was said wrote the same row about once a second for as long as traffic flowed.
+  it "stays quiet about a broken hook across reloads that change nothing" do
+    with_store do |store|
+      with_hook("exit 9") do |hook|
+        rules = Gori::Rules.load(store)
+        rules.add(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Body, "TOKEN", hook,
+          op: Gori::Store::RuleOp::Pipe)
+        3.times do
+          rules.rewrite_request_body("a TOKEN b".to_slice, "acme.test")
+          rules.reload
+        end
+        hook_events(store).size.should eq 1
+
+        # An edit makes it a different rule as far as "have I said this" goes.
+        rules.add(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head, "zzz", "x")
+        rules.rewrite_request_body("a TOKEN b".to_slice, "acme.test")
+        hook_events(store).size.should eq 2
+      end
+    end
+  end
+
+  it "writes one row per failure for a hook that fails on some bodies and works on others" do
+    with_store do |store|
+      with_hook(%q(read -r x; [ "$x" = bad ] && exit 9; printf ok)) do |hook|
+        rules = Gori::Rules.new(store, [pipe_rule(hook, pattern: "bad|good", kind: Gori::Store::MatchKind::Regex)])
+        3.times do
+          String.new(rules.rewrite_request_body("bad".to_slice, "acme.test")).should eq "bad"
+          String.new(rules.rewrite_request_body("good".to_slice, "acme.test")).should eq "ok"
+        end
+        hook_events(store).size.should eq 1
+      end
+    end
+  end
+
   it "spends ONE budget across every pipe RULE in a rewrite, not one each" do
     posix_only!("/bin/sleep as a hook that outlives its timeout")
     # Per-rule deadlines multiplied: three rules at the 60s ceiling would hold one head for

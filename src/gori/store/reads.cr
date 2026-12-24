@@ -251,7 +251,8 @@ module Gori
       nil
     end
 
-    EVENT_COLS = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
+    EVENT_COLS            = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
+    EVENT_COLS_NO_PAYLOAD = EVENT_COLS.sub("payload", "NULL")
 
     # The Overview preview needs only a few rows at the head, without the
     # scan bounds and paging metadata of a filtered Activity page.
@@ -336,13 +337,16 @@ module Gori
     # never reused, so the page is otherwise the one a full scan returns. The Activity tab polls
     # with it: a narrowing that matches little read all 50k rows (27 ms) on every tick.
     #
+    # `payload: false` leaves every row's `payload` nil, for a caller that keeps many rows and
+    # shows none of it.
+    #
     # Does NOT rescue. `recent_agent_actions` degrades to `[]` because it garnishes a
     # notification that must go out either way; here the read IS the answer, so a swallowed
     # error would render as "no activity" — the operator's cue to stop looking.
     def events_recent(limit : Int32, before_id : Int64? = nil, *,
                       source : String? = nil, levels : Array(String)? = nil,
                       actor : String? = nil, query : String? = nil,
-                      seen : Int64? = nil) : EventPage
+                      seen : Int64? = nil, payload : Bool = true) : EventPage
       limit = limit.clamp(1, 500)
       # Both ends of the primary key, in one index-served round trip: `anchor` opens the page
       # and `min_id` is what decides whether `next_before` names a real place or the end. Two
@@ -360,7 +364,8 @@ module Gori
       if above < anchor - 1
         conds, args = event_narrowing(anchor, above, source, levels, actor, query)
         args << limit.to_i64
-        @db.query("SELECT #{EVENT_COLS} FROM events WHERE #{conds.join(" AND ")} " \
+        cols = payload ? EVENT_COLS : EVENT_COLS_NO_PAYLOAD
+        @db.query("SELECT #{cols} FROM events WHERE #{conds.join(" AND ")} " \
                   "ORDER BY id DESC LIMIT ?", args: args) do |rs|
           rs.each { rows << read_event(rs) }
         end
@@ -708,15 +713,21 @@ module Gori
     # (byte-oriented on BLOBs) so list-preview paths never pull multi-MiB bodies
     # that they would immediately re-truncate. Heads stay whole (small). Pass
     # `body_max + 1` when the caller wants to detect "was larger than cap".
-    def get_flow(id : Int64, *, body_max : Int32? = nil) : FlowDetail?
-      request_body, response_body = "request_body", "response_body"
+    # `response_body_max` caps the response's apart, for a caller that reads one side.
+    def get_flow(id : Int64, *, body_max : Int32? = nil, response_body_max : Int32? = body_max) : FlowDetail?
       args = [] of DB::Any
-      if max = body_max
-        request_body = "CASE WHEN request_body IS NULL THEN NULL ELSE substr(request_body, 1, ?) END"
-        response_body = "CASE WHEN response_body IS NULL THEN NULL ELSE substr(response_body, 1, ?) END"
-        args << max << max
-      end
-      with_event_times(with_live_body(flow_detail(id, request_body, response_body, args), body_max))
+      request_body = capped_body("request_body", body_max, args)
+      response_body = capped_body("response_body", response_body_max, args)
+      with_event_times(with_live_body(flow_detail(id, request_body, response_body, args), response_body_max))
+    end
+
+    # A cap of 0 names no body column outside `IS NULL`, which SQLite answers from the row
+    # header: `substr(body, 1, 0)` loads the whole BLOB to return none of it.
+    private def capped_body(column : String, max : Int32?, args : Array(DB::Any)) : String
+      return column if max.nil?
+      return "CASE WHEN #{column} IS NULL THEN NULL ELSE X'' END" if max == 0
+      args << max
+      "CASE WHEN #{column} IS NULL THEN NULL ELSE substr(#{column}, 1, ?) END"
     end
 
     # `get_flow` for a Probe scan: the same row, but the RESPONSE body of an image, audio, video or

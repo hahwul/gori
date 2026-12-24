@@ -4,6 +4,7 @@ require "sqlite3"
 # Crystal resolves the cycle by skipping the re-entry, and neither file reads the other's
 # constants at load time.
 require "./scope_match"
+require "../ascii_bytes"
 require "../utf8" # `Utf8.text`, the PCRE2 subject the non-literal path matches
 
 # The shard binds value_text but not value_bytes; add it so the REGEXP haystack can
@@ -276,17 +277,11 @@ module Gori
       # miss is not final until that codepoint is ruled out of the haystack — see
       # `literal_match?`. Both false unless `fold`.
       long_s : Bool,
-      kelvin : Bool,
-      # The two spellings the needle's LAST byte may wear in the haystack — the byte the scan
-      # anchors on (see `search?`). Equal unless `fold` and that byte is an ASCII letter, in
-      # which case they are its lower and upper forms. Derived once per pattern so the scan
-      # loop never re-derives them.
-      anchor_lo : UInt8,
-      anchor_hi : UInt8
+      kelvin : Bool
 
     # A pattern PCRE2 must own is CACHED as this rather than as `nil`, so the per-row lookup
     # is one hash instead of `has_key?` + `[]`.
-    NOT_LITERAL = Literal.new(Bytes.empty, false, false, false, 0_u8, 0_u8)
+    NOT_LITERAL = Literal.new(Bytes.empty, false, false, false)
 
     # The two non-ASCII codepoints PCRE2's `(?i)` folds onto an ASCII letter, under the
     # UTF|UCP options Crystal compiles every Regex with. NOT assumed — enumerated by matching
@@ -360,17 +355,7 @@ module Gori
         n += 1
       end
       return nil if n == 0 # `` or `(?i)`: a match-all, which PCRE2 should answer
-      lo, hi = anchor_bytes(buf[n - 1], fold)
-      Literal.new(buf[0, n], fold, long_s, kelvin, lo, hi)
-    end
-
-    # The haystack bytes the anchor search looks for, given the needle's last byte. `byte_eq?`
-    # accepts exactly two for a folded ASCII letter (`b | 0x20 == want | 0x20` has no
-    # non-letter solutions — see the note there) and exactly one otherwise, so this enumerates
-    # the same set the comparison would.
-    private def self.anchor_bytes(last : UInt8, fold : Bool) : {UInt8, UInt8}
-      return {last, last} unless fold && last.unsafe_chr.ascii_letter?
-      {last | 0x20_u8, last & 0xDF_u8}
+      Literal.new(buf[0, n], fold, long_s, kelvin)
     end
 
     # `true` / `false`, or `nil` when this cannot answer and PCRE2 must.
@@ -406,31 +391,19 @@ module Gori
       contains_fold_escape?(hay, len, lit) ? nil : false
     end
 
-    # Anchor search: `memchr` to every haystack position where the needle's LAST byte could
-    # sit, then verify the rest of the needle backwards from there.
+    # Anchor search: every haystack position where the needle's LAST TWO bytes could sit, found
+    # a block at a time, then the rest of the needle verified backwards from there.
     #
-    # Anchoring on the last byte is the load-bearing half, and it is why the Horspool scan
-    # this replaced also compared from the end. The obvious forward scan is fast on real
+    # Anchoring on the END is the load-bearing half. The obvious forward scan is fast on real
     # traffic but quadratic on a body of one repeated byte — a needle whose PREFIX is that
     # byte measured 1.1ms per 64KB body against PCRE2's 0.22ms, and a captured body is the
     # ATTACKER's to shape. A required last code unit is the same trick that keeps PCRE2 fast
     # there.
     #
-    # What `memchr` buys over Horspool's bad-character table is that the stride between
-    # candidates stops being a Crystal loop stepping one position at a time: libc's `memchr`
-    # is vectorised, so the haystack is walked a word at a time and the loop below runs only
-    # where the anchor actually lands. Measured over 100k 1KB bodies
-    # (bench/history_filter_bench): `body:zz` 59ms -> 12ms, `body~absentneedle` 43ms -> 12ms,
-    # `body:z` 41ms -> 13ms. It buys nothing on `header:`, and that is the honest shape of it:
-    # a head is a few hundred bytes and its anchor is usually a letter HTTP heads are full of,
-    # so the candidates are dense and there is little stride to vectorise — 27.6ms -> 26.6ms
-    # over the same flows (bench/store_bench). The win is the long haystack.
-    #
-    # A folded ASCII-letter anchor has TWO spellings and therefore two cursors, each advanced
-    # only when it was the one consumed — so the two `memchr` walks still cover the haystack
-    # once each, not once per candidate. `byte_eq?` accepts exactly those two bytes for such a
-    # needle byte and exactly one otherwise (see the note there), so the candidate set is the
-    # full one: nothing the verification would have matched is skipped.
+    # TWO bytes, because one is not selective: this walked `memchr` to every spelling of the
+    # last byte, which is usually a letter the text is full of, and each stop cost more than the
+    # bytes it skipped. A block test (`AsciiBytes.each_start`) costs the same whatever the text
+    # holds: 45µs -> 3µs per 64KB HTML body for `body:password`.
     #
     # Verification is still not free of the quadratic case (a needle whose SUFFIX repeats a
     # byte the haystack is made of lands the anchor everywhere and compares the whole needle
@@ -439,42 +412,38 @@ module Gori
     # realistic needle spends, and it bounds the worst case at roughly 1.5x what PCRE2 alone
     # would have cost instead of 8x.
     #
-    # A one-byte needle no longer needs a loop of its own: it is all anchor and no
-    # verification, and the `memchr` walk is the same one. The separate `contains_byte?` this
-    # had existed because the Horspool bookkeeping dominated at m == 1; there is none left.
+    # A one-byte needle is all anchor and no verification: one `memchr` per spelling.
     private def self.search?(hay : Pointer(UInt8), len : Int32, lit : Literal) : Bool?
       needle = lit.needle
       m = needle.size
       fold = lit.fold
-      lo = lit.anchor_lo
-      hi = lit.anchor_hi
-      two = lo != hi
+      z, fold_z = anchor_byte(needle[m - 1], fold)
+      if m == 1
+        return true if index_of(hay, len, 0, z) >= 0
+        return fold_z != 0 && index_of(hay, len, 0, z & 0xDF_u8) >= 0
+      end
+      y, fold_y = anchor_byte(needle[m - 2], fold)
+      anchor = UInt8.static_array(y, z)
+      ends = Bytes.new(hay + (m - 2), len - (m - 2), read_only: true)
       budget = 4_i64 * len + 16
-      # The anchor cannot sit before the needle would fit; `literal_match?` has already
-      # refused m > len, so this start is in range.
-      a = index_of(hay, len, m - 1, lo)
-      b = two ? index_of(hay, len, m - 1, hi) : -1
-      loop do
-        pos = nearer(a, b)
-        return false if pos < 0
-        start = pos - (m - 1)
-        j = m - 2 # the anchor already answered for the last position
-        while j >= 0 && byte_eq?(hay[start + j], needle[j], fold)
+      AsciiBytes.each_start(ends, anchor.to_slice, 0, fold_y, fold_z) do |at|
+        next unless (ends.unsafe_fetch(at) | fold_y) == y && (ends.unsafe_fetch(at &+ 1) | fold_z) == z
+        j = m - 3 # the anchor already answered for the last two
+        while j >= 0 && byte_eq?(hay[at &+ j], needle[j], fold)
           j -= 1
         end
         return true if j < 0
         budget -= m - j
         return nil if budget < 0
-        a = index_of(hay, len, pos + 1, lo) if a == pos
-        b = index_of(hay, len, pos + 1, hi) if two && b == pos
       end
+      false
     end
 
-    # The nearer of two cursors, either of which may be -1 for "no more". -1 when both are.
-    private def self.nearer(a : Int32, b : Int32) : Int32
-      return b if a < 0
-      return a if b < 0
-      Math.min(a, b)
+    # A needle byte as the scan compares it: what a haystack byte must equal once the second is
+    # OR-ed into it. For a folded ASCII letter that is its lowercase and 0x20, which only its two
+    # spellings satisfy (see `byte_eq?`); for any other byte, itself and nothing.
+    private def self.anchor_byte(b : UInt8, fold : Bool) : {UInt8, UInt8}
+      fold && b.unsafe_chr.ascii_letter? ? {b | 0x20_u8, 0x20_u8} : {b, 0_u8}
     end
 
     # The first index >= `from` holding `want`, or -1. `memchr` over the raw pointer: the
@@ -492,19 +461,18 @@ module Gori
     end
 
     # Does the haystack hold a codepoint PCRE2 would fold onto a letter this needle carries?
-    # ONE pass for both — a needle with an `s` AND a `k` used to walk the body twice more
-    # after the search that missed.
     private def self.contains_fold_escape?(hay : Pointer(UInt8), len : Int32,
                                            lit : Literal) : Bool
-      i = 0
-      while i < len
-        b = hay[i]
-        if lit.long_s && b == LONG_S[0]
-          return true if i + 1 < len && hay[i + 1] == LONG_S[1]
-        elsif lit.kelvin && b == KELVIN[0]
-          return true if i + 2 < len && hay[i + 1] == KELVIN[1] && hay[i + 2] == KELVIN[2]
-        end
-        i += 1
+      (lit.long_s && holds?(hay, len, LONG_S)) || (lit.kelvin && holds?(hay, len, KELVIN))
+    end
+
+    # By `memchr` on the lead byte, which plain ASCII never holds: walking the body a byte at a
+    # time here took longer than the search whose miss it was confirming.
+    private def self.holds?(hay : Pointer(UInt8), len : Int32, seq : Bytes) : Bool
+      at = index_of(hay, len, 0, seq[0])
+      while at >= 0
+        return true if at + seq.size <= len && (hay + at).memcmp(seq.to_unsafe, seq.size) == 0
+        at = index_of(hay, len, at + 1, seq[0])
       end
       false
     end

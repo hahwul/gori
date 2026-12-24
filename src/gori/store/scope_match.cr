@@ -2,6 +2,7 @@ require "sqlite3"
 require "./safe_regexp" # re-opens LibSQLite3 with value_bytes, which `text` below needs
 require "../host_pattern"
 require "../static_asset"
+require "../ascii_bytes"
 
 # `gori_static_asset` reads an INTEGER-or-NULL `status`; the shard binds neither accessor.
 # Additive, like SafeRegexp's `value_bytes`.
@@ -74,6 +75,18 @@ module Gori
       ptr.null? || len <= 0 ? "" : String.new(ptr, len).scrub
     end
 
+    # :nodoc: — `text(hay).downcase.includes?(folded)`. Text that is all ASCII folds a byte at a
+    # time, so it is answered where it lies: a non-ASCII needle is never in it, and copying,
+    # folding and searching each row to say so took 49 ms and 16 MB over a full event feed.
+    def self.contains?(hay : LibSQLite3::SQLite3Value, folded : String) : Bool
+      ptr = LibSQLite3.value_text(hay)
+      len = LibSQLite3.value_bytes(hay)
+      return folded.empty? if ptr.null? || len <= 0
+      bytes = Bytes.new(ptr, len, read_only: true)
+      return String.new(bytes).scrub.downcase.includes?(folded) unless AsciiBytes.ascii_only?(bytes)
+      folded.ascii_only? && AsciiBytes.contains_ci?(bytes, folded.to_slice)
+    end
+
     # `gori_host_match(host, pattern)` — the host column against one host-rule pattern, through
     # the very object `Scope::Rule#host_match?` uses. Exact/subdomain/glob and the bracket
     # peeling all come from there, so there is no SQL spelling left to drift.
@@ -99,11 +112,9 @@ module Gori
     # A `%` or `_` in the needle is literal here (there is no LIKE pattern to escape).
     CONTAINS_FN = ->(context : LibSQLite3::SQLite3Context, _argc : Int32, argv : LibSQLite3::SQLite3Value*) do
       args = Slice.new(argv, 2)
-      haystack = ScopeMatch.text(args[0])
-      needle = ScopeMatch.text(args[1])
       matched =
         begin
-          haystack.downcase.includes?(ScopeMatch.folded(needle))
+          ScopeMatch.contains?(args[0], ScopeMatch.folded(ScopeMatch.text(args[1])))
         rescue
           # Same belt as HOST_FN: an exception here unwinds through the C callback and
           # aborts the WHOLE query, which is the failure mode SafeRegexp exists to prevent.

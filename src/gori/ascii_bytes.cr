@@ -32,13 +32,22 @@ module Gori
       return offset if n == 0 && offset <= hay.size
       return nil if hay.size < n
       ptr = hay.to_unsafe
-      limit = hay.size - n # the last start position
+      f0 = letter_fold(needle.unsafe_fetch(0))
+      f1 = n >= 2 ? letter_fold(needle.unsafe_fetch(1)) : 0_u8
+      each_start(hay, needle, offset, f0, f1) { |at| return at if match_ci_at?(ptr, at, needle) }
+      nil
+    end
+
+    # Yields the start positions `needle` could match at, from `offset` on, skipping every block
+    # that holds none (see `contains_ci?`). `f0`/`f1` are OR-ed into the first two hay bytes
+    # before the compare: a case fold, or 0 for an exact scan. The caller verifies each one.
+    def self.each_start(hay : Bytes, needle : Bytes, offset : Int32, f0 : UInt8, f1 : UInt8, &) : Nil
+      ptr = hay.to_unsafe
+      limit = hay.size - needle.size # the last start position
       i = offset
-      if n >= 2
+      if needle.size >= 2
         first = needle.unsafe_fetch(0)
         second = needle.unsafe_fetch(1)
-        f0 = letter_fold(first)
-        f1 = letter_fold(second)
         while i &+ CI_BLOCK &- 1 <= limit
           hit = 0
           k = 0
@@ -49,7 +58,7 @@ module Gori
           if hit != 0
             k = 0
             while k < CI_BLOCK
-              return i &+ k if match_ci_at?(ptr, i &+ k, needle)
+              yield i &+ k
               k &+= 1
             end
           end
@@ -57,10 +66,9 @@ module Gori
         end
       end
       while i <= limit
-        return i if match_ci_at?(ptr, i, needle)
+        yield i
         i &+= 1
       end
-      nil
     end
 
     # The first offset at or after `from` of any of four bytes, or `hay.size`. For a lexer that
@@ -116,20 +124,18 @@ module Gori
     # First byte offset of `needle` in `hay` at or after `offset` (exact, no folding), or nil;
     # an empty needle never matches. Byte-level because a head or body need not be valid
     # UTF-8, and `String#index` would count CHARACTERS where the caller wants an offset into
-    # the bytes. memchr finds each candidate first byte before the rest is compared: a head
-    # may be 256 KiB (`Codec::Http1.read_head`), and a compare at every offset would be a
-    # quarter-million calls per lookup. Allocates nothing — `"…".to_slice` on a literal
-    # points at static data.
+    # the bytes. Scanned as `index_ci` is, two needle bytes at a time: anchoring on the first
+    # one alone stopped at every `<` or `e` of a page, and a body made of that byte cost 7 ms
+    # a MiB (26 µs against 340-550 µs over ordinary HTML). A one-byte needle is one memchr.
+    # Allocates nothing: `"…".to_slice` on a literal points at static data.
     def self.index(hay : Bytes, needle : Bytes, offset : Int32 = 0) : Int32?
-      return nil if needle.empty?
+      n = needle.size
+      return nil if n == 0 || offset > hay.size - n
       first = needle.unsafe_fetch(0)
-      last = hay.size - needle.size
-      at = offset
-      while at <= last
-        found = hay.index(first, at) || return nil
-        return nil if found > last
-        return found if hay[found, needle.size] == needle
-        at = found + 1
+      return hay.index(first, offset) if n == 1
+      ptr = hay.to_unsafe
+      each_start(hay, needle, offset, 0_u8, 0_u8) do |at|
+        return at if ptr[at] == first && (ptr + at).memcmp(needle.to_unsafe, n) == 0
       end
       nil
     end

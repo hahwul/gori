@@ -111,32 +111,44 @@ describe Gori::SafeRegexp do
     end
 
     it "finds a match whichever spelling the anchor byte wears" do
-      # The scan anchors on the needle's LAST byte and walks to it with `memchr`. Under `(?i)`
-      # that byte has TWO spellings, so there are two cursors — and each is advanced only when
-      # it was the one consumed. Get that wrong and the cursor left behind keeps re-reporting a
-      # position already rejected (a hang) or is skipped past a real match (a silent miss), so
-      # drive a haystack that alternates the two spellings around a rejected candidate.
+      # The scan anchors on the needle's LAST two bytes. Under `(?i)` a letter there has TWO
+      # spellings, and a candidate that is rejected must not hide the match behind it, so drive a
+      # haystack that alternates the spellings around a rejected candidate.
       hay = "xA xa yA ya xA".to_slice
       fast_answer("(?i)ya", hay).should be_true
       fast_answer("(?i)yA", hay).should be_true
       agree("(?i)ya", hay)
       # Only the upper spelling is present, and only behind the wrong lead byte.
       fast_answer("(?i)za", hay).should be_false
-      # Case-SENSITIVE: one cursor, and it must not pick up the other spelling.
+      # Case-SENSITIVE: it must not pick up the other spelling.
       fast_answer("xA", hay).should be_true
       fast_answer("zA", hay).should be_false
       fast_answer("Xa", hay).should be_false
     end
 
-    it "answers a one-byte needle through the same anchor walk" do
-      # A one-byte needle is all anchor and no verification. It used to have a loop of its own;
-      # the answers must not have moved with it.
+    # The scan tests 32 positions at a time and the rest one by one, so a match has to be found
+    # on either side of a block's edge, and near misses in both must not be taken for one.
+    it "agrees with PCRE2 wherever a match sits in and past a block" do
+      rng = Random.new(2322)
+      alphabet = "aAbB@`{z\r\0".to_slice
+      5_000.times do
+        hay = Bytes.new(rng.rand(0..100)) { alphabet[rng.rand(alphabet.size)] }
+        needle = String.new(Bytes.new(rng.rand(1..4)) { alphabet[rng.rand(alphabet.size)] })
+        next if needle.includes?('\0') || needle.includes?('\r') # PCRE2 escapes, not literals here
+        [Regex.escape(needle), "(?i)#{Regex.escape(needle)}"].each do |pattern|
+          got = fast_answer(pattern, hay)
+          got.should eq(old_answer(pattern, hay)), "#{pattern.inspect} in #{hay.inspect}" unless got.nil?
+        end
+      end
+    end
+
+    it "answers a one-byte needle, which is all anchor and no verification" do
       agree("(?i)z", "the LAST byte is Z")
       fast_answer("(?i)z", "the LAST byte is Z".to_slice).should be_true
       fast_answer("z", "the LAST byte is Z".to_slice).should be_false
       fast_answer("Z", "the LAST byte is Z".to_slice).should be_true
       fast_answer("q", "the LAST byte is Z".to_slice).should be_false
-      # A non-letter needle folds to itself, so both cursors are the same byte.
+      # A non-letter needle folds to itself.
       fast_answer("(?i)/", "/api/v1".to_slice).should be_true
       fast_answer("(?i)-", "/api/v1".to_slice).should be_false
     end
@@ -152,7 +164,7 @@ describe Gori::SafeRegexp do
     end
 
     it "matches at the very start and when the needle IS the haystack" do
-      # The anchor starts at `m - 1`, so an off-by-one there loses a match that begins at 0.
+      # An off-by-one in the anchor loses a match that begins at 0.
       fast_answer("abc", "abc".to_slice).should be_true
       fast_answer("(?i)ABC", "abc".to_slice).should be_true
       fast_answer("abc", "abcd".to_slice).should be_true

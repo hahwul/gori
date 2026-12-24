@@ -44,6 +44,24 @@ describe Gori::Store do
     end
   end
 
+  it "caps each side's body on its own, and tells an unread body from a missing one" do
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "a.test", port: 443,
+        method: "POST", target: "/", http_version: "HTTP/1.1", head: "POST / HTTP/1.1\r\n\r\n".to_slice,
+        body: "request".to_slice, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: "response".to_slice))
+      bodies = ->(d : Gori::Store::FlowDetail?) { {d.not_nil!.request_body, d.not_nil!.response_body} }
+      bodies.call(store.get_flow(id)).should eq({"request".to_slice, "response".to_slice})
+      bodies.call(store.get_flow(id, body_max: 3)).should eq({"req".to_slice, "res".to_slice})
+      bodies.call(store.get_flow(id, body_max: 3, response_body_max: 0)).should eq({"req".to_slice, Bytes.empty})
+      bodies.call(store.get_flow(id, body_max: 0, response_body_max: 4)).should eq({Bytes.empty, "resp".to_slice})
+      bare = seed_count_flow(store, "b.test", 204)
+      bodies.call(store.get_flow(bare, body_max: 0)).should eq({nil, nil})
+    end
+  end
+
   # #1648: `count_matching` is `search` without the rows, so the number an agent or a script
   # asks for and the pages it would otherwise walk can never disagree.
   describe "#count_matching" do

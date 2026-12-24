@@ -2,6 +2,7 @@ require "./screen"
 require "./frame"
 require "./fmt"
 require "./traffic_empty_state"
+require "./wrap"
 require "../store"
 require "../plural"
 
@@ -251,8 +252,10 @@ module Gori::Tui
       {@act_source, @act_level, @act_actor, filter_query}
     end
 
+    # Without the payload: nothing here shows it, an agent's reply keeps up to 32 KB in it, and
+    # this pane holds thousands of rows.
     private def activity_page(store : Store, before : Int64? = nil, seen : Int64? = nil) : Store::EventPage
-      store.events_recent(ACT_PAGE, before, source: @act_source, seen: seen,
+      store.events_recent(ACT_PAGE, before, source: @act_source, seen: seen, payload: false,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
     end
 
@@ -852,7 +855,7 @@ module Gori::Tui
       w = right - x
       return if w <= 0
       fg = selected ? Theme.text_bright : Theme.text
-      screen.text(x, ry, ActivityView.act_one_line(row.message), fg, bg, width: w)
+      screen.text(x, ry, ActivityView.act_one_line(row.message, w, 1), fg, bg, width: w)
     end
 
     # `HH:MM:SS` for today, `MM-DD` for anything older. A bare clock on a feed that retains
@@ -881,7 +884,33 @@ module Gori::Tui
     # Feed messages are prose and some are written across several source lines; a newline drawn
     # into a row would leave a hole in the list. The band below shows the whole thing.
     def self.act_one_line(message : String) : String
+      return message if one_line?(message)
       message.scrub.gsub(/\s+/, " ").strip
+    end
+
+    # `act_one_line`, of no more of the message than fills `rows` rows of `width` columns and
+    # shows that more follows. A row is drawn every frame and a message is as long as whatever
+    # wrote it: with one of 260 KB on screen each frame took 7 ms.
+    def self.act_one_line(message : String, width : Int32, rows : Int32) : String
+      take = 2_i64 * width * (rows + 2)
+      while width > 0 && take < message.bytesize
+        line = act_one_line(message.byte_slice(0, take.to_i32))
+        # The cut can only have changed the last row, and that one is not drawn. A head that is
+        # mostly blanks or zero-width marks comes out shorter, so read further.
+        return line if Wrap.layout(line, width).rows > rows + 1
+        take *= 8
+      end
+      act_one_line(message)
+    end
+
+    # Printable ASCII whose only blanks are single spaces between words: nothing to collapse.
+    private def self.one_line?(message : String) : Bool
+      blank = true
+      message.each_byte do |b|
+        return false if b < 0x20 || b > 0x7e || (blank && b == 0x20)
+        blank = b == 0x20
+      end
+      !blank
     end
 
     # What `y` puts on the clipboard: the event as one line of plain text. A pure function of
@@ -925,7 +954,7 @@ module Gori::Tui
       Frame.tee_divider(screen, card, list.bottom, bg: Theme.bg)
       w = inner.w - 1
       return if w <= 0
-      text = ActivityView.act_one_line(row.message)
+      text = ActivityView.act_one_line(row.message, w, ACT_DETAIL_H - 1)
       if client = row.actor_label
         text = "#{ActivityView.act_one_line(client)} · #{text}"
       end

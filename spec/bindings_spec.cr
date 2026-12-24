@@ -665,6 +665,30 @@ describe Gori::Bindings do
       end
     end
 
+    # The TUI's tick reloads on every commit, own captures included.
+    it "changes nothing, and re-reports nothing, on a reload that finds the same rules" do
+      with_store do |store|
+        b = Gori::Bindings.load(store)
+        b.add("SESSION", "", Gori::ExtractKind::Cookie, "sid")
+        head = "HTTP/1.1 200 OK\r\nX-Nothing: here\r\n\r\n".to_slice
+        rev, painted = b.rev, Gori::Env.highlight_rev
+        3.times do
+          b.observe_response(head, Bytes.empty, method: "GET", host: "acme.test", target: "/", scheme: "https", status: 200)
+          b.reload
+        end
+        store.events_after(0, 50).count { |e| e.kind == "extract_miss" }.should eq(1)
+        b.rev.should eq(rev)
+        Gori::Env.highlight_rev.should eq(painted)
+
+        # A peer's edit still lands.
+        Gori::Bindings.load(store).add("OTHER", "", Gori::ExtractKind::Cookie, "o")
+        b.reload
+        b.rules.map(&.name).sort!.should eq(["OTHER", "SESSION"])
+        b.rev.should_not eq(rev)
+        Gori::Env.highlight_rev.should_not eq(painted)
+      end
+    end
+
     it "never extracts from an errored send" do
       with_store do |store|
         b = Gori::Bindings.load(store)

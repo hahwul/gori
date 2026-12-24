@@ -190,6 +190,18 @@ describe Gori::Rules do
     end
   end
 
+  it "replaces every occurrence of a literal, wherever it sits and whatever is around it" do
+    with_store do |store|
+      rules = Gori::Rules.load(store)
+      rules.add(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Body, "abab", "<$1\\1>")
+      pad = "\xff-" * 40 # past one scan block, and not UTF-8
+      {"abab" => "<$1\\1>", "ababab" => "<$1\\1>ab", "#{pad}abab" => "#{pad}<$1\\1>",
+       "abab#{pad}abababab" => "<$1\\1>#{pad}<$1\\1><$1\\1>", "aba" => "aba"}.each do |body, want|
+        rules.rewrite_request_body(body.to_slice, "").should eq(want.to_slice)
+      end
+    end
+  end
+
   it "reports no body rewrite when only head rules exist" do
     with_store do |store|
       rules = Gori::Rules.load(store)
@@ -729,6 +741,19 @@ describe Gori::Rules do
         {pv.skipped, pv.capped}.should eq({0, false})
         rules.preview(literal, 2).capped.should be_true # older flows exist it never read
         rules.preview(literal, 3).capped.should be_false
+
+        # Judged off the row, so a flow the rule is not scoped to is a miss, never a cut body.
+        elsewhere = Gori::Store::MatchRule.new(0_i64, true, Gori::Store::RuleTarget::Response,
+          Gori::Store::RulePart::Body, "role", %("admin"), Gori::Store::RuleOp::JsonSet, host: "other.test")
+        pv = rules.preview(elsewhere)
+        {pv.scanned, pv.matched, pv.skipped}.should eq({3, 0, 0})
+        # A replacement equal to what it matched changes nothing, however often it matches.
+        [{"usr", "usr", 0}, {"u.r", "usr", 0}, {"[a-z]+", "usr", 2}, {"(u)sr", "\\1sr", 0}, {"(u)sr", "\\1", 2}].each do |pattern, repl, want|
+          rule = Gori::Store::MatchRule.new(0_i64, true, Gori::Store::RuleTarget::Response,
+            Gori::Store::RulePart::Body, pattern, repl, Gori::Store::RuleOp::Replace,
+            pattern == "usr" ? Gori::Store::MatchKind::Literal : Gori::Store::MatchKind::Regex)
+          rules.preview(rule).matched.should eq(want), pattern
+        end
       end
     end
   end

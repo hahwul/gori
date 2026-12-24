@@ -124,6 +124,19 @@ describe "Store#events_recent" do
     end
   end
 
+  it "leaves the payload out when the caller does not want it, and nothing else" do
+    events_store do |store|
+      store.insert_event("agent", "agent_reply", "info", "done", payload: "{}", flow_id: 7_i64,
+        actor: "mcp", actor_label: "claude-code pid 4242")
+      store.flush
+
+      row = store.events_recent(50, payload: false).rows.first
+      row.payload.should be_nil
+      {row.message, row.flow_id, row.actor, row.actor_label}.should eq({"done", 7, "mcp", "claude-code pid 4242"})
+      store.events_recent(50).rows.first.payload.should eq("{}")
+    end
+  end
+
   # A non-ASCII needle takes the `gori_ci_contains` UDF arm of QL.contains_cond rather than the
   # native LIKE; SQLite's own `lower()` is ASCII-only, so this row is unreachable without it.
   it "matches a non-ASCII needle case-insensitively" do
