@@ -12,6 +12,8 @@ Switch between light and dark themes or create your own colour palette.
 
 [Open the Theme Playground](/themes/) to compare built-ins, lock your favourite colours and download a custom palette.
 
+Switching between English and Korean keeps your edits, locked colours and generation mode. **Share** copies a link with just the palette. If a contrast warning appears, expand it to see which colours are hard to read together.
+
 <details class="theme-list">
 <summary>Browse all 34 built-in themes</summary>
 
@@ -31,6 +33,8 @@ The picker is a vertical, scrollable list. Each row shows a small swatch of the 
 </figure>
 
 `Ctrl-,` works in the project picker too, so you can set your theme on first launch before opening a project. Every form section is editable there, but Theme is the only opener that works. The other openers (Tabs, Env, Hotkeys, the Keyset playground, hostname overrides, and User-Agents) need a project open.
+
+In the project picker, `r` also previews a random theme and `Esc` restores the previous one immediately.
 
 Here is the same History view in six of the built-ins:
 

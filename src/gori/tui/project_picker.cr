@@ -854,11 +854,7 @@ module Gori::Tui
         @theme_restore = Settings.theme
         @resized = true
         @mode = :settings
-      elsif key.up?
-        @theme_card.move_field(-1)
-        preview_theme
-      elsif key.down?
-        @theme_card.move_field(1)
+      elsif @theme_card.handle_theme_key(ev)
         preview_theme
       end
       nil

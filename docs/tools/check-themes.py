@@ -39,7 +39,22 @@ def check(page, prefix, width):
     expect(page.locator("#mode")).to_be_enabled()
     expect(page.locator("#custom")).to_have_text("false")
 
+    # Contrast needs to hold on the selected row as well as the canvas.
+    page.locator('[aria-label="accent_bg hex"]').fill(themes["hanji"]["text_bright"])
+    expect(page.locator("#contrast")).to_be_visible()
+    page.locator("#contrast summary").click()
+    expect(page.locator("#contrast ul")).to_contain_text("text_bright / accent_bg")
+    page.locator("#reset").click()
+    expect(page.locator("#contrast-ok")).to_be_visible()
+
     page.locator('[data-group="text"]').click()
+    entry = page.locator('[aria-label="accent hex"]')
+    entry.fill("#12345678")
+    expect(page.locator("#hex-error")).to_be_visible()
+    expect(page.locator("#color-accent")).to_have_value(themes["hanji"]["accent"])
+    entry.press("Tab")
+    expect(entry).to_have_value(themes["hanji"]["accent"])
+    expect(page.locator("#hex-error")).not_to_be_visible()
     page.locator('input[aria-label="text hex"]').fill(themes["hanji"]["bg"])
     expect(page.locator("#contrast")).to_be_visible()
     page.locator("#contrast summary").click()
@@ -65,13 +80,28 @@ def check(page, prefix, width):
         page.locator("#download").click()
     assert json.loads(saved.value.path().read_text()) == copied
     assert saved.value.suggested_filename == "najeon-custom.json"
+    page.locator(".pg-field", has=page.locator("#color-accent")).locator("button").click()
+    page.locator("#mode").select_option("light")
     page.locator("#share").click()
     expect(page.locator("#notice")).to_have_text(page.locator("#notice").get_attribute("data-shared"))
     url = page.evaluate("navigator.clipboard.readText()")
-    assert "#theme=" in url
+    assert "#theme=" in url and "locks=" not in url and "mode=" not in url
+
+    # The language switch keeps the draft, locks and generation mode.
+    page.locator(".lang-switch a:not(.is-current)").click()
+    expect(page.locator("html")).to_have_attribute("lang", "ko" if prefix == "/" else "en")
+    expect(page.locator("#base")).to_have_value("najeon")
+    expect(page.locator("#mode")).to_have_value("light")
+    page.locator('[data-group="text"]').click()
+    expect(page.locator("#color-accent")).to_have_value("#123456")
+    page.locator("#random").click()
+    expect(page.locator("#color-accent")).to_have_value("#123456")
+
     page.goto("about:blank")
     page.goto(url)
+    expect(page.locator("#mode")).to_have_value("dark")
     page.locator('[data-group="text"]').click()
+    expect(page.locator("#fields button[aria-pressed=true]")).to_have_count(0)
     expect(page.locator("#color-accent")).to_have_value("#123456")
     page.locator("#themeToggle").click()
     expect(page.locator("#color-accent")).to_have_value("#123456")

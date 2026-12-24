@@ -33,8 +33,8 @@ private class PreferencesProjectPicker < Picker
     @backend = MemoryBackend.new(80, height)
   end
 
-  def press(key : Key) : Nil
-    event = Termisu::Event::Key.new(key)
+  def press(key : Key, mods : Mod = Mod::None) : Nil
+    event = Termisu::Event::Key.new(key, mods)
     @mode == :theme ? handle_theme(event) : handle_preferences(event)
   end
 
@@ -53,6 +53,32 @@ describe "ProjectPicker settings visibility" do
     picker.resize(24)
     picker.press(Key::Enter)
     picker.mode.should eq(:theme)
+  end
+
+  it "previews a random theme before opening a project and restores it on Escape" do
+    active = Gori::Tui::Theme.active_name
+    saved = Gori::Settings.theme
+    begin
+      Gori::Settings.theme = "goridark"
+      Gori::Tui::Theme.apply("goridark")
+      picker = PreferencesProjectPicker.allocate
+      picker.prepare
+      picker.resize(24)
+      picker.press(Key::Enter)
+      picker.press(Key::LowerR, Mod::Ctrl)
+      Gori::Tui::Theme.active_name.should eq("goridark")
+
+      picker.press(Key::LowerR)
+      Gori::Tui::Theme.active_name.should_not eq("goridark")
+      Gori::Settings.theme.should eq("goridark")
+      picker.theme_saves.should eq(0)
+      picker.press(Key::Escape)
+      Gori::Tui::Theme.active_name.should eq("goridark")
+      picker.mode.should eq(:settings)
+    ensure
+      Gori::Settings.theme = saved
+      Gori::Tui::Theme.apply(active)
+    end
   end
 
   it "keeps the theme preview unsaved after shrinking and still handles Escape" do

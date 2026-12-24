@@ -80,7 +80,8 @@
 .pg-guide a { color: var(--accent-strong); text-decoration: underline; }
 #contrast, #contrast-ok { font-family: var(--font-mono); }
 #contrast summary { color: var(--accent-strong); cursor: pointer; }
-#contrast ul { padding-inline-start: 18px; }
+#contrast ul { padding-inline-start: 18px; overflow-wrap: anywhere; }
+#hex-error { color: var(--accent-strong); }
 
 /* The following variables are scoped to each miniature terminal. */
 #terminal, .pg-sample {

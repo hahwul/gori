@@ -44,7 +44,22 @@ function playground(themes) {
   const mode = byId("mode");
   const fields = byId("fields");
   const cards = new Map();
+  const languages = document.querySelectorAll(".lang-switch a");
+  const hexError = byId("hex-error");
   const serialize = () => writeTheme(theme, themes);
+
+  // A shared link describes only the palette. Language links also carry
+  // the local controls so switching languages does not discard an edit.
+  function themeParams() {
+    return new URLSearchParams({ theme: JSON.stringify(serialize()) });
+  }
+
+  function syncLanguages() {
+    const params = themeParams();
+    if (locks.size) params.set("locks", [...locks].join(","));
+    params.set("mode", mode.value);
+    for (const link of languages) link.hash = params.toString();
+  }
 
   function preview(fromLink = false) {
     const custom = Object.keys(serialize()).length > 1;
@@ -66,12 +81,14 @@ function playground(themes) {
     }));
     if (!messages.length) details.open = false;
     if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+    syncLanguages();
     if (!fromLink && location.hash.startsWith("#theme=")) {
       history.replaceState(null, "", location.pathname + location.search);
     }
   }
 
   function renderFields() {
+    hexError.hidden = true;
     fields.replaceChildren();
     for (const key of groups[group]) {
       const row = document.createElement("div");
@@ -86,7 +103,9 @@ function playground(themes) {
       value.type = "text";
       value.setAttribute("aria-label", key + " hex");
       value.spellcheck = false;
-      value.maxLength = 7;
+      // A maxlength silently turns a pasted #rrggbbaa into a valid but
+      // different #rrggbb before the input handler can validate it.
+      value.setAttribute("aria-describedby", "hex-error");
       value.pattern = "#?[0-9a-fA-F]{6}";
       value.required = true;
       picker.value = value.value = theme.colors[key];
@@ -95,11 +114,15 @@ function playground(themes) {
         preview();
       };
       value.oninput = () => {
+        hexError.hidden = value.validity.valid;
         if (!value.validity.valid) return;
         theme.colors[key] = picker.value = "#" + value.value.slice(-6).toLowerCase();
         preview();
       };
-      value.onblur = () => { value.value = theme.colors[key]; };
+      value.onblur = () => {
+        value.value = theme.colors[key];
+        hexError.hidden = true;
+      };
       const lock = document.createElement("button");
       lock.title = fields.dataset.lock;
       lock.setAttribute("aria-label", lock.title + " · " + key);
@@ -110,21 +133,26 @@ function playground(themes) {
         lock.setAttribute("aria-pressed", locks.has(key));
         mode.disabled = locks.has("bg");
         if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+        syncLanguages();
       };
       row.append(picker, label, value, lock);
       fields.append(row);
     }
   }
 
-  function select(next, fromLink = false) {
+  function select(next, params = null) {
     theme = next;
     locks.clear();
-    mode.disabled = false;
-    mode.value = isDark(theme.colors.bg) ? "dark" : "light";
+    for (const key of params?.get("locks")?.split(",") ?? []) {
+      if (Object.hasOwn(theme.colors, key)) locks.add(key);
+    }
+    mode.disabled = locks.has("bg");
+    const requested = params?.get("mode");
+    mode.value = ["dark", "light"].includes(requested) ? requested : (isDark(theme.colors.bg) ? "dark" : "light");
     base.value = theme.base;
     for (const [name, card] of cards) card.setAttribute("aria-pressed", name === theme.base);
     renderFields();
-    preview(fromLink);
+    preview(params !== null);
   }
 
   function builtIn(name) {
@@ -169,6 +197,7 @@ function playground(themes) {
   switcher("#groups button", data => { group = data.group; renderFields(); });
   switcher("#terminal button", ({ pane }) => { document.querySelector(".terminal-body").dataset.view = pane; });
   base.onchange = () => builtIn(base.value);
+  mode.onchange = syncLanguages;
   byId("reset").onclick = () => builtIn(theme.base);
   byId("random").onclick = () => {
     const locked = Object.fromEntries([...locks].map(key => [key, theme.colors[key]]));
@@ -201,14 +230,15 @@ function playground(themes) {
   };
   byId("share").onclick = () => {
     const url = new URL(location.pathname, location.origin);
-    url.hash = "theme=" + encodeURIComponent(JSON.stringify(serialize()));
+    url.hash = themeParams().toString();
     copy(url.href, "shared");
   };
 
   function loadLink() {
     if (!location.hash.startsWith("#theme=")) return;
     try {
-      select(readTheme(decodeURIComponent(location.hash.slice(7)), themes), true);
+      const params = new URLSearchParams(location.hash.slice(1));
+      select(readTheme(params.get("theme"), themes), params);
     } catch {
       notify("invalid");
     }
