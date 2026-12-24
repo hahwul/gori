@@ -46,12 +46,36 @@ test("locks override generation, with warnings for conflicts", () => {
   const locked = { bg: "#fafafa", text: "#fafafa", syn_header: "#000099" };
   const colors = generate(true, locked);
   for (const key of Object.keys(locked)) assert.equal(colors[key], locked[key]);
-  assert.equal(warnings(colors).length, 1);
-  assert.match(warnings(colors)[0], /text \/ bg/);
+  const issues = warnings(colors);
+  assert.equal(issues.length, 2);
+  assert.match(issues[0], /text \/ bg/);
+  assert.match(issues[1], /text \/ panel/);
 });
 
 test("mid-tone background locks can still reach black or white", () => {
   for (const bg of ["#757575", "#777777", "#d01239"]) {
     assert.deepEqual(warnings(generate(true, { bg }, () => 0.25)), []);
   }
+});
+
+test("contrast checks include the surfaces behind preview text", () => {
+  const base = themes.goridark;
+  for (const [key, surface] of [
+    ["text_bright", "accent_bg"], ["green", "accent_bg"], ["accent", "accent_bg"],
+    ["muted", "selection_dim"], ["muted", "panel"], ["text_bright", "elevated"]
+  ]) {
+    const issues = warnings({ ...base, [surface]: base[key] });
+    assert.ok(issues.some(message => message.startsWith(key + " / " + surface)), key + " / " + surface);
+  }
+});
+
+test("conflicting locked surfaces keep the foreground readable on the canvas", () => {
+  const locked = { bg: "#111111", accent_bg: "#ffffff" };
+  const colors = generate(true, locked, () => 0.5);
+  assert.equal(colors.accent_bg, locked.accent_bg);
+  const issues = warnings(colors);
+  assert.ok(issues.some(message => message.startsWith("text_bright / accent_bg")));
+  assert.ok(!issues.some(message => message.includes(" / bg ")));
+  // Green and accent must get darker here, even though the canvas is dark.
+  assert.ok(issues.every(message => message.startsWith("text_bright / ")));
 });

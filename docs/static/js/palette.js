@@ -46,12 +46,25 @@ function contrast(a, b) {
 const limits = { muted: 3.5, syn_comment: 3.5, focus_gold: 4, accent_bg: 1.3 };
 const checks = [...groups.text, ...groups.syntax, "focus_gold", "accent_bg"]
   .map(key => [key, "bg", limits[key] ?? 4.5]);
-checks.push(["muted", "accent_bg", 3]);
+// The preview also draws text on panels, headers and selection bands.
+// A legible canvas can still hide the selected row entirely.
+const surfaces = {
+  panel: ["text", "muted", "accent", "green", "orange", "focus_gold"],
+  elevated: ["text_bright", "muted"],
+  accent_bg: ["text_bright", "green", "muted", "accent"],
+  selection_dim: ["text_bright", "green", "muted"]
+};
+for (const [surface, fields] of Object.entries(surfaces)) {
+  for (const key of fields) checks.push([key, surface, key === "text_bright" ? 4.5 : 3]);
+}
 
 export function warnings(colors) {
   return checks.flatMap(([key, background, min]) => {
     const ratio = contrast(colors[key], colors[background]);
-    return ratio < min ? [key + " / " + background + "  " + ratio.toFixed(2) + " < " + min] : [];
+    if (ratio >= min) return [];
+    // Rounding up could display an apparent contradiction like 4.50 < 4.5.
+    const shown = (Math.floor(ratio * 100) / 100).toFixed(2);
+    return [key + " / " + background + "  " + shown + " < " + min];
   });
 }
 
@@ -92,15 +105,32 @@ export function generate(dark, locked, random = Math.random) {
       colors[key] = locked[key];
       return;
     }
-    const rules = checks.filter(([field]) => field === key);
+    const onSurface = checks.filter(([field, back]) => field === key && back !== "bg");
+    const canvasMin = checks.find(([field, back]) => field === key && back === "bg")?.[2];
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
+    // A locked band may be lighter than the canvas or vice versa. Search
+    // both ways from the intended shade. If no shade works on every surface,
+    // keep the canvas readable and get as close as possible to the weakest
+    // remaining contrast target. The editor still reports any shortfall.
+    let best = 0;
     for (let i = 0; i <= 100; i++) {
-      const l = Math.max(0, Math.min(1, start + direction * i / 100));
-      colors[key] = hex(l, chroma, angle);
-      if (rules.every(([, back, min]) => contrast(colors[key], colors[back]) >= min)) return;
-      if (l === 0 || l === 1) break;
+      for (const sign of i ? [direction, -direction] : [direction]) {
+        const l = start + sign * i / 100;
+        if (l <= -0.01 || l >= 1.01) continue;
+        const candidate = hex(Math.max(0, Math.min(1, l)), chroma, angle);
+        if (canvasMin && contrast(candidate, bg) < canvasMin) continue;
+        let score = 1;
+        for (const [, back, min] of onSurface) {
+          score = Math.min(score, contrast(candidate, colors[back]) / min);
+        }
+        if (score > best) {
+          colors[key] = candidate;
+          best = score;
+        }
+        if (score === 1) return;
+      }
     }
   }
 
