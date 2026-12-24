@@ -1107,16 +1107,14 @@ module Gori
       # outside the lock (the old `active.each` did), so nothing new is read unsynchronised.
       rules = @mutex.synchronize { @rules }
       text = nil.as(String?)
-      # Normalized once, by the first scoped rule, rather than once per rule.
-      bare = nil.as(String?)
+      bare = HostPattern.normalize(host) # once, rather than once per rule
       # ONE hook budget for this whole rewrite, shared by every pipe rule in it. Per-RULE
       # deadlines would have multiplied: three enabled pipe rules at the 60s ceiling could hold
       # one head for three minutes, which is not a bound at all. Built lazily so a rewrite with
       # no pipe rule reads no clock.
       pipe_deadline = nil.as(Time::Instant?)
       rules.each do |r|
-        next unless rewrites?(r, target, part)
-        next unless r.host.empty? || HostGlob.of(r.host).matches?(bare ||= HostPattern.normalize(host))
+        next unless rewrites?(r, target, part) && (r.host.empty? || HostGlob.of(r.host).matches?(bare))
         next if r.op.pipe? && !run_hooks # see `transform_message`
         pipe_deadline ||= Time.instant + Rules.pipe_budget if r.op.pipe?
         cur = text
@@ -1341,18 +1339,23 @@ module Gori
           replace_literal(text, rule.pattern) { run.call(rule.pattern) }
         end
 
-      if report
-        if f = failure
-          report_hook_failure(rule, f, key: failure_key)
-        elsif exhausted
-          report_hook_failure(rule, "ran out of its #{Rules.pipe_budget.total_seconds.to_i}s " \
-                                    "budget part-way through this message — the remaining " \
-                                    "matches were left unchanged")
-        elsif env # built on the first match, so a hook ran
-          hook_worked(rule)
-        end
-      end
+      # `env` is built for the first hook that runs: with neither, nothing here matched.
+      report_hook(rule, failure, failure_key, exhausted) if report && (env || exhausted)
       out
+    end
+
+    # What one message's run of `rule`'s hook came to.
+    private def report_hook(rule : Store::MatchRule, failure : String?, key : String?,
+                            exhausted : Bool) : Nil
+      if failure
+        report_hook_failure(rule, failure, key: key)
+      elsif exhausted
+        report_hook_failure(rule, "ran out of its #{Rules.pipe_budget.total_seconds.to_i}s " \
+                                  "budget part-way through this message — the remaining " \
+                                  "matches were left unchanged")
+      else
+        hook_worked(rule)
+      end
     end
 
     # `text.gsub(regex) { … }` over matches already collected by `String#scan`, which steps past

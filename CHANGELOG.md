@@ -166,6 +166,7 @@
 - In a narrow window the Comparer header shows the part of a long path that differs instead of the host both sides share, and a Repeater side names its path (#2351).
 - `gori history` points to `gori run history` instead of printing the whole help, and `gori run help fuzz` shows that command's help (#2351).
 - MCP takes `issue_id`, `note_id`, `step_id` and `rule_id` where a tool's own argument is `id`, and a parameter search that found nothing explains how to test names that need a specific value (#2351).
+- The Rewriter, Colormarker and Activity tabs do much less work: rule previews, `body:` searches and long Activity messages no longer hold up the screen. A `pipe` rule that keeps failing writes one Activity row instead of about one a second (#2366).
 
 ## v0.11.1
 

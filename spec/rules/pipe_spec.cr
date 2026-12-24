@@ -266,7 +266,7 @@ describe "Rewriter pipe op" do
 
   it "writes one row per failure for a hook that fails on some bodies and works on others" do
     with_store do |store|
-      with_hook(%q{read -r x; [ "$x" = bad ] && exit 9; printf ok}) do |hook|
+      with_hook(%q(read -r x; [ "$x" = bad ] && exit 9; printf ok)) do |hook|
         rules = Gori::Rules.new(store, [pipe_rule(hook, pattern: "bad|good", kind: Gori::Store::MatchKind::Regex)])
         3.times do
           String.new(rules.rewrite_request_body("bad".to_slice, "acme.test")).should eq "bad"
