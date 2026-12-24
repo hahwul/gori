@@ -14,7 +14,7 @@ private class HeaderBackend < F::Backend
                  @alternate_after : Int32 = Int32::MAX, @echo : Bool = false,
                  @mode_limit : Int32 = Int32::MAX, @bad_gateway_at : Int32 = 0,
                  @server : Bool = false, @name_headers : Bool = false,
-                 @unique_header : Bool = false)
+                 @unique_header : Bool = false, @fail_controls_from : Int32 = Int32::MAX)
     @sightings = 0
   end
 
@@ -25,6 +25,11 @@ private class HeaderBackend < F::Backend
     target = line.split(' ')[1]? || ""
     query = target.partition('?')[2]
     query.split('&').reject(&.starts_with?("q=")).join { |pair| "#{pair.partition('=')[0]}: 1\r\n" }
+  end
+
+  # A control is the request that carries a made-up name.
+  private def drops?(line : String) : Bool
+    @sent == @fail_at || (@sent >= @fail_controls_from && line.includes?("zz"))
   end
 
   # What the secret, when it is in the request line, adds to the response head.
@@ -46,7 +51,7 @@ private class HeaderBackend < F::Backend
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
     extra += "X-Cache: HIT\r\n" if @sent > @alternate_after && @sent.even?
     extra += "X-Count: many\r\n" if @count_params && line.count('=') > 1 # any injected parameter
-    return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if @sent == @fail_at
+    return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if drops?(line)
     if @sent == @bad_gateway_at
       head = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\n\r\n".to_slice
       return Gori::Repeater::Result.new(head, "bad".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
@@ -93,8 +98,8 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   end
 
   it "does not accept a header signal whose control could not be had" do
-    # The control for the one header-only bucket fails: no verdict, so no finding from it.
-    backend = HeaderBackend.new(origin, "secret", fail_at: 5)
+    # Every control for the one header-only bucket fails: no verdict, so no finding from it.
+    backend = HeaderBackend.new(origin, "secret", fail_controls_from: 4)
     c = M::Config.new
     c.concurrency = 2
     c.stability_rounds = 2
@@ -186,11 +191,30 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_false
   end
 
+  # One control lost to a dropped connection is not the end of its bucket.
+  it "judges a bucket again when its control failed once" do
+    backend = HeaderBackend.new(origin, "secret", fail_at: 5)
+    c = M::Config.new
+    c.concurrency = 2
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: names + ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.map(&.name).should eq(["secret"])
+    done.not_nil!.names_done.should eq(41)
+    done.not_nil!.names_untested.should eq(0)
+  end
+
   # The bucket's only metric difference is a new header that carries the canary, and its
-  # control (send 5) fails. The reflection needs no control and is still reported; the other
-  # names have no verdict and are untested.
+  # controls fail. The reflection needs no control and is still reported; the other names go
+  # out again without it, and are clean.
   it "keeps a reflection when the header control of its bucket fails" do
-    backend = HeaderBackend.new(origin, "secret", echo: true, fail_at: 5)
+    backend = HeaderBackend.new(origin, "secret", echo: true, fail_controls_from: 4)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -203,7 +227,8 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
     findings.map { |f| {f.name, f.evidence} }.should eq([{"secret", M::Evidence::Reflection}])
-    done.not_nil!.names_untested.should eq(40)
+    done.not_nil!.names_untested.should eq(0)
+    done.not_nil!.names_done.should eq(41)
   end
 
   # Send 8 is the first control of the first confirm round (2 stability, 1 control, the bucket

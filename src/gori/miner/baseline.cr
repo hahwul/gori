@@ -2,6 +2,8 @@ require "../tolerance"
 require "./types"
 require "./inject"
 require "./fingerprint"
+require "./limit_backend"
+require "../pacing"
 require "../fuzz/engine"
 require "wait_group"
 
@@ -32,6 +34,8 @@ module Gori::Miner
   # suppressed (`reflects_all`) — otherwise every random candidate "reflects" and floods the
   # results with false positives.
   class Baseline
+    include Gori::Pacing
+
     # A location's calibrated comparison.
     #
     # `probe` is a control response: `width` bogus names — parameters no application has ever
@@ -195,11 +199,15 @@ module Gori::Miner
     @echoed : Hash(Location, Bool)
     # Locations whose control NAMES came back as response header names — see `Report#header_muted`.
     @header_muted : Set(Location)
+    @seed : Inject::Seed
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
                    @pace : Proc(Bool) = -> { true },
-                   @on_control : Proc(Array({String, String}), Nil)? = nil)
+                   @on_control : Proc(Array({String, String}), Nil)? = nil,
+                   seed : Inject::Seed? = nil,
+                   @limiter : LimitBackend? = nil)
+      @seed = seed || Inject::Seed.new(@base)
       @echoed = Hash(Location, Bool).new
       @header_muted = Set(Location).new
     end
@@ -412,7 +420,7 @@ module Gori::Miner
     private def control(loc : Location, width : Int32, name_len : Int32) : Probe?
       bogus = bogus_bucket(width, name_len)
       @on_control.try(&.call(bogus))
-      raw = send_with_retries(Inject.apply(@base, loc, bogus))
+      raw = send_with_retries(Inject.apply_with_spans(@seed, loc, bogus)[0])
       return nil unless raw.error.nil?
       probe = Fingerprint.probe(raw)
       # An endpoint that echoes its input does it at every width, so recording this as each
@@ -466,22 +474,31 @@ module Gori::Miner
     # no) is not retried, and a stop ends the attempts — the operator asked gori to stop
     # touching the target, and a `retry_pause` nap followed by another probe is still touching it.
     private def send_with_retries(bytes : Bytes) : Repeater::Result
-      attempts = 0
+      attempts = limited = 0
       loop do
         # The engine's rate slot, false once a stop ended the wait. Calibration used to skip it:
         # `--rate 2` opened with its whole wave inside one millisecond.
         return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED_ERROR) unless @pace.call
         raw = @backend.send(bytes)
         return raw if raw.error.nil?
+        if @limiter.try(&.patient?(raw.error, limited)) && !@stopped.call
+          limited += 1
+          next # the send itself waits the back-off out
+        end
         return raw if attempts >= @config.retries || Miner.permanent_refusal?(raw.error) || @stopped.call
         attempts += 1
-        sleep @config.retry_pause
+        nap(@config.retry_pause)
         # Re-read AFTER the pause too. The check above only catches a stop that had already
         # landed when the send returned; one that arrives during `retry_pause` — the window a
         # 500 ms default makes the LIKELY one — used to buy the calibration another real
         # request at the target. Same both-sides discipline as the engine's own chain.
         return raw if @stopped.call
       end
+    end
+
+    # `Pacing#nap`'s question.
+    private def stopped? : Bool
+      @stopped.call
     end
 
     # Call the block for `0...count` through at most `concurrency` fibers, and return only
