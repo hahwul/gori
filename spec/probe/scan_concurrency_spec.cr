@@ -14,22 +14,32 @@ private class PacedOrigin
   getter peak_total = 0
   @open = Hash(String, Int32).new(0)
 
+  # On both loopback addresses: `localhost` is `::1` first, and Windows takes two seconds to
+  # report a closed port, for every flow.
   def initialize(@delay : Time::Span)
-    @server = TCPServer.new("127.0.0.1", 0)
+    @servers = [TCPServer.new("127.0.0.1", 0)]
+    begin
+      @servers << TCPServer.new("::1", port)
+    rescue Socket::Error # no IPv6 here
+    end
+    @servers.each { |server| listen(server) }
+  end
+
+  def port : Int32
+    @servers.first.local_address.port
+  end
+
+  def close : Nil
+    @servers.each { |server| server.close rescue nil }
+  end
+
+  private def listen(server : TCPServer) : Nil
     spawn do
-      while conn = @server.accept?
+      while conn = server.accept?
         serve(conn)
       end
     rescue
     end
-  end
-
-  def port : Int32
-    @server.local_address.port
-  end
-
-  def close : Nil
-    @server.close rescue nil
   end
 
   private def serve(conn : TCPSocket) : Nil
