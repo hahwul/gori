@@ -428,14 +428,14 @@ describe Gori::Oast::Sessions do
     end
   end
 
-  describe ".record_callback / .seen_uids" do
+  describe ".record_callbacks / .seen_uids" do
     it "persists an interaction under its own timestamp and dedups a re-poll" do
       with_store do |store|
         id = store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corr", "sec", nil, nil)
         store.flush
         i = interaction("uid-1")
-        O::Sessions.record_callback(store, id, i)
-        O::Sessions.record_callback(store, id, i) # a provider that replays its buffer
+        O::Sessions.record_callbacks(store, id, [i, i]).should be_true
+        O::Sessions.record_callbacks(store, id, [i]).should be_true # a provider that replays its buffer
         store.flush
         store.oast_callback_count(id).should eq(1)
         row = store.oast_callbacks_since(0).find!(&.session_id.==(id))
@@ -451,8 +451,8 @@ describe Gori::Oast::Sessions do
       with_store do |store|
         id = store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corr", "sec", nil, nil)
         store.flush
-        O::Sessions.record_callback(store, id,
-          O::Interaction.new("dns-1", "dns", nil, "198.51.100.4", "a.oast.pro", "", nil, Time.utc))
+        O::Sessions.record_callbacks(store, id,
+          [O::Interaction.new("dns-1", "dns", nil, "198.51.100.4", "a.oast.pro", "", nil, Time.utc)])
         store.flush
         store.oast_callback_count(id).should eq(1)
       end

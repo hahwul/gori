@@ -2,6 +2,7 @@ require "./types"
 require "./http"
 require "./session"
 require "./provider"
+require "./seen_window"
 
 module Gori::Oast
   # One interruptible poll loop per listening session (mirrors Miner/Discover's stop idiom:
@@ -25,8 +26,14 @@ module Gori::Oast
     # and that round trip succeeded.
     getter? answering : Bool = true
 
+    # A poll is out, or what it brought is still being handed on.
+    getter? busy : Bool = false
+
+    # `seen` is what this session has already announced (`Sessions.seen_uids` for a resumed one):
+    # a provider that keeps its log answers every poll with all of it.
     def initialize(@provider : Provider, @session : Session, @http : Http,
-                   @interval : Time::Span, @events : Channel(Event))
+                   @interval : Time::Span, @events : Channel(Event),
+                   @seen : SeenWindow(String) = SeenWindow(String).new)
       @wake = Channel(Nil).new(1)
     end
 
@@ -56,10 +63,10 @@ module Gori::Oast
     end
 
     private def poll_once : Nil
-      interactions = poll_answering
-      return unless interactions
-      interactions.each do |interaction|
-        break if @stopped
+      @busy = true
+      return unless interactions = poll_answering
+      # Stopped meanwhile or not: the provider has handed these over, and may not again.
+      @seen.fresh(interactions, &.unique_id).each do |interaction|
         @events.send(CallbackEvent.new(@session.id, interaction))
       end
     rescue
@@ -67,12 +74,14 @@ module Gori::Oast
       # must not take this fiber down with a backtrace onto the TUI's alternate screen.
       #
       # SILENT, and that is not an oversight — there is exactly one thing here that can raise.
-      # `Interaction` and `CallbackEvent` are records and `break` cannot fail, so the only
-      # reachable cause is `@events.send` on a channel closed under a teardown — which is the
-      # channel an `OastErrorEvent` would have to be reported on. A report attempt would raise
-      # again for the same reason, so what looks like the honest branch is a swallowed second
-      # exception dressed as diagnostics. A PROVIDER failure, which is the one an operator can
-      # act on, is reported by `poll_answering` and never lands here.
+      # `Interaction` and `CallbackEvent` are records, so the only reachable cause is
+      # `@events.send` on a channel closed under a teardown — which is the channel an
+      # `OastErrorEvent` would have to be reported on. A report attempt would raise again for
+      # the same reason, so what looks like the honest branch is a swallowed second exception
+      # dressed as diagnostics. A PROVIDER failure, which is the one an operator can act on, is
+      # reported by `poll_answering` and never lands here.
+    ensure
+      @busy = false
     end
 
     # One poll, and the record of whether it was ANSWERED. Split from the fan-out above so
@@ -84,8 +93,7 @@ module Gori::Oast
       out
     rescue ex
       @answering = false
-      return nil if @stopped
-      @events.send(OastErrorEvent.new(@session.id, ex.message || "poll error"))
+      @events.send(OastErrorEvent.new(@session.id, ex.message || "poll error")) unless @stopped
       nil
     end
 

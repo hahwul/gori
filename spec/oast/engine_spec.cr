@@ -650,6 +650,19 @@ describe Gori::Oast do
         O::Interactsh.new("https://oast.test").poll(StatusHttp.new(401, "could not authenticate"), session)
       end
     end
+
+    it "says how to get back a session the interactsh server has forgotten" do
+      session = O::Session.new(0_i64, O::ProviderKind::Interactsh, "https://oast.test", "corr", "sec")
+      provider = O::Interactsh.new("https://oast.test")
+      body = %({"error":"could not get interactions: could not get correlation-id from cache"})
+      expect_raises(Gori::Error, /no longer holds this session.* a resume registers .*HTTP 400 .*from cache/) do
+        provider.poll(StatusHttp.new(400, body), session)
+      end
+      wrong_secret = %({"error":"could not get interactions: invalid secret key passed for user"})
+      expect_raises(Gori::Error, /\Ainteractsh poll: HTTP 400 .*invalid secret key/) do
+        provider.poll(StatusHttp.new(400, wrong_secret), session)
+      end
+    end
   end
 
   # `JSON::Any#[]?` RAISES on anything that is neither a Hash nor Nil, so a 200 carrying a

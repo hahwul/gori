@@ -577,16 +577,22 @@ module Gori
           # looking exactly as stale as the listener behind it is.
           if interactions
             store.touch_oast_session(id)
-            interactions.each do |i|
-              next unless seen.add?(i.unique_id)
-              Oast::Sessions.record_callback(store, id, i)
-              oast_emit_callback(io, i, label, json)
-            end
+            fresh = seen.fresh(interactions, &.unique_id)
+            oast_record_callbacks(store, id, fresh, err)
+            fresh.each { |i| oast_emit_callback(io, i, label, json) }
           end
           break if once
           break if oast_wait_or_stop(stop, interval.seconds)
         end
         once && once_failed
+      end
+
+      # What the DB refuses is printed all the same, so the one place it is not is named.
+      private def self.oast_record_callbacks(store : Store, id : Int64, fresh : Array(Oast::Interaction),
+                                             err : IO) : Nil
+        return if Oast::Sessions.record_callbacks(store, id, fresh)
+        err.puts "could not save #{Gori.plural(fresh.size, "callback")} to session ##{id} " \
+                 "(project busy or unwritable)"
       end
 
       # One callback on the wire the operator reads it on: the same JSON shape MCP returns
@@ -921,9 +927,9 @@ module Gori
             end
             if interactions
               store.try(&.touch_oast_session(session_row))
-              interactions.each do |i|
-                next unless seen.add?(i.unique_id)
-                store.try { |s| Oast::Sessions.record_callback(s, session_row, i) }
+              fresh = seen.fresh(interactions, &.unique_id)
+              store.try { |s| oast_record_callbacks(s, session_row, fresh, STDERR) }
+              fresh.each do |i|
                 if json
                   puts Oast::Present.interaction(i, kind.label).to_json
                 else

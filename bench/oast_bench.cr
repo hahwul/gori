@@ -21,7 +21,7 @@ end
 FILTER = ENV["BENCH_ONLY"]?.presence
 
 private def want?(label : String) : Bool
-  FILTER.nil? || label.includes?(FILTER.not_nil!)
+  (only = FILTER) ? label.includes?(only) : true
 end
 
 private def measure(label : String, n = 1, rounds = 5, &)
@@ -123,7 +123,10 @@ end
     raw = "GET / HTTP/1.1\r\nHost: x\r\n\r\n" + "a" * 1024
     n = 0
     measure("burst: #{burst} callbacks landing in one tick") do
-      burst.times { c.@oast_events.send(Gori::Oast::CallbackEvent.new(sid, interaction(n += 1, raw))) }
+      burst.times do
+        n += 1
+        c.@oast_events.send(Gori::Oast::CallbackEvent.new(sid, interaction(n, raw)))
+      end
       c.drain_events
     end
   end
@@ -237,11 +240,24 @@ if want?("poll: interactsh")
   stall("poll: interactsh, 2000 callbacks") { prov.poll(http, session); nil }
 end
 
+# The active scanner's look for the callbacks its planted payloads drew: the first one after a
+# project opens faces every callback on file.
+if want?("sweep")
+  with_project(20_000, 4096) do |project, _sid|
+    store = project.store
+    measure("sweep: 20000 callbacks, no probe waiting") { Gori::Probe::OutOfBand.sweep(store, 0_i64) }
+    store.insert_probe_oast_probe("neverseen0000001", "p", 1_i64, "ssrf_oast", "ssrf_oast", Gori::Probe::Category::ACTIVE,
+      "Blind SSRF", Gori::Store::Severity::High, "acme.test", "https://acme.test/", nil, nil)
+    measure("sweep: 20000 callbacks, one probe waiting") { Gori::Probe::OutOfBand.sweep(store, 0_i64) }
+    stall("sweep: 20000 callbacks, one probe waiting") { Gori::Probe::OutOfBand.sweep(store, 0_i64); nil }
+  end
+end
+
 # A custom endpoint that logs everything and answers with the whole log, every poll.
 if want?("replay")
-  with_project(0, 0) do |session, sid|
+  with_project(0, 0) do |project, sid|
     {1500, 3000}.each do |n|
-      c = OastController.new(FakeHost.new(session, :oast))
+      c = OastController.new(FakeHost.new(project, :oast))
       body = (0...n).map { |i| {"id" => "r#{n}-#{i}", "body" => "GET / HTTP/1.1 #{"a" * 256}", "ip" => "203.0.113.1", "timestamp" => 1_700_000_000 + i} }.to_json
       prov = Gori::Oast::CustomHttp.new("https://log.test")
       sess = Gori::Oast::Session.new(sid, Gori::Oast::ProviderKind::CustomHttp, "https://log.test", "c", "")

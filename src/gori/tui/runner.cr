@@ -4155,10 +4155,11 @@ module Gori::Tui
     # the same `request_stop` + `jobs.finish(:stopped, …)` pair its own tab-close applies;
     # this is the project-level twin of that, and the reason it must run HERE rather than
     # be left to `Session#close` is that nothing the Runner unwinds holds a reference to an
-    # engine fiber — it owns its own sockets and would keep sending. Order does not matter
-    # (each controller only touches its own tabs), but every job-owning controller must be
-    # listed: the ones that call `@host.jobs.start` are discover / fuzzer / miner /
-    # sequencer / repeater(minimize) / oast / authorize.
+    # engine fiber — it owns its own sockets and would keep sending. Each controller only
+    # touches its own tabs, so order matters for one alone: OAST goes last, because it may wait
+    # for a poll still out (`OastController::STOP_GRACE`) and nothing may keep sending meanwhile.
+    # Every job-owning controller must be listed: the ones that call `@host.jobs.start` are
+    # discover / fuzzer / miner / sequencer / repeater(minimize) / oast / authorize.
     private def stop_all_jobs : Nil
       @import_cancel = true # the worker stops after its chunk; the store outlives this tick
       stop_android
@@ -4168,7 +4169,6 @@ module Gori::Tui
       miner_controller.stop_all
       sequencer_controller.stop_all
       repeater_controller.stop_all
-      oast_controller.stop_all
       authorize_controller.stop_all
       sitemap_controller.stop_all
       target_controller.params.stop_all
@@ -4179,6 +4179,7 @@ module Gori::Tui
       issues_controller.halt_retest
       @cache_checks.try(&.stop_all)
       @smuggling_checks.try(&.stop_all)
+      oast_controller.stop_all
     end
 
     private def quit_message : String

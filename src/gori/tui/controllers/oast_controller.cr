@@ -35,8 +35,15 @@ module Gori::Tui
     # commit, and a provider may hand over megabytes with each.
     DRAIN_BYTES = 4 * 1024 * 1024
 
-    # How long a refused write rests before the callbacks it owes are tried again.
-    SAVE_RETRY = 5.seconds
+    # How long a refused write rests before the callbacks it owes are tried again: twice as long
+    # after each refusal, up to the maximum. An attempt on a locked database holds every fiber
+    # for SQLite's busy timeout, the proxy's included (P6).
+    SAVE_RETRY     = 5.seconds
+    SAVE_RETRY_MAX = 60.seconds
+
+    # How long leaving the project waits for a poll already out, when what it brings back would
+    # be gone from the server (`Provider#hands_over_once?`).
+    STOP_GRACE = 1.second
 
     # How often a live listener re-stamps its session's `last_poll_at` — the cross-process liveness
     # signal the probe OOB minter reads (Oast::StoreMinter). Coarser than POLL_INTERVAL on purpose:
@@ -157,6 +164,8 @@ module Gori::Tui
       # Callbacks the project DB refused, by {session_id, uid}: shown, held whole, tried again.
       @unsaved = {} of {Int64, String} => Store::OastCallbackRecord
       @save_again_at = nil.as(Time::Instant?) # no write before this, once one was refused
+      @save_rest = SAVE_RETRY.as(Time::Span)
+      @parting = [] of Oast::Poller # stopped with a poll out that hands its callbacks over once
       @active_sub = 0
       @cb_sel = 0
       @cb_scroll = 0
@@ -594,6 +603,27 @@ module Gori::Tui
       @registering.clear
       drain_registrations
       @listeners.dup.each { |l| stop_listener(l) }
+      file_last_callbacks
+    end
+
+    # The project DB closes next, so whatever the pollers hold has to reach it now. The channel
+    # is closed behind them: a poller with more to say must end, not wait on a drain that is gone.
+    private def file_last_callbacks : Nil
+      give_up = Time.instant + STOP_GRACE
+      while @parting.any?(&.busy?) && Time.instant < give_up
+        take_events
+        sleep 10.milliseconds
+      end
+      while take_events
+      end
+      @oast_events.close
+      @save_again_at = nil
+      until @unsaved.empty?
+        retry_unsaved
+        break if @save_again_at
+      end
+      return if @unsaved.empty?
+      ::Log.warn { "#{Gori.plural(@unsaved.size, "OAST callback")} could not be saved to the project DB before it closed" }
     end
 
     private def start_listening(prov : Oast::ProviderConfig, want_payload : Bool) : Nil
@@ -768,7 +798,11 @@ module Gori::Tui
     # third-party interaction server after an engagement is its own hygiene problem — but it
     # is now something the operator ASKS for, from the resume picker's `x`.
     private def stop_listener(listener : Listener, release : Bool = false) : Nil
-      listener.poller.try(&.stop)
+      if poller = listener.poller
+        poller.stop
+        @parting.select!(&.busy?)
+        @parting << poller if poller.busy? && listener.provider.hands_over_once?
+      end
       @host.jobs.finish(listener.job_id, :stopped, "stopped") if listener.job_id != 0
       deregister(listener.provider, listener.session, report: true) if release
       @listeners.delete(listener)
@@ -1696,11 +1730,20 @@ module Gori::Tui
       applied = false
       applied = true if drain_registrations
       applied = true if drain_releases
+      applied = true if take_events
+      retry_unsaved
+      heartbeat_active_sessions
+      track_listener_health
+      applied
+    end
+
+    # One tick's worth of what the pollers sent. True when there was any.
+    private def take_events : Bool
+      return false if @oast_events.closed?
       batch = nil.as(Array(Store::OastCallbackRecord)?)
       n = bytes = 0
       while n < DRAIN_CAP && bytes < DRAIN_BYTES && (ev = poll(@oast_events))
         n += 1
-        applied = true
         case ev
         when Oast::OastErrorEvent
           # Keep the provider's own sentence — a rotated token, a correlation id the server has
@@ -1709,16 +1752,13 @@ module Gori::Tui
           @poll_error[ev.session_id] = ev.message
           @host.status("OAST poll error: #{ev.message}")
         when Oast::CallbackEvent
-          cb = callback_record(ev)
+          cb = Oast::Sessions.callback_record(ev.session_id, ev.interaction)
           bytes += cb.raw_request.size + (cb.raw_response.try(&.size) || 0)
           (batch ||= [] of Store::OastCallbackRecord) << cb
         end
       end
       file_callbacks(batch) if batch
-      retry_unsaved
-      heartbeat_active_sessions
-      track_listener_health
-      applied
+      n > 0
     end
 
     # Announce a listener that has STOPPED reaching its provider, once per transition.
@@ -1884,9 +1924,7 @@ module Gori::Tui
         id = reg.session.id
         listener = Listener.new(reg.session, reg.provider, reg.provider_key, reg.provider_label)
         listener.job_id = @host.jobs.start(:oast, "OAST #{reg.provider_label}", goto: Jobs::Goto.new(:oast))
-        poller = Oast::Poller.new(reg.provider, reg.session, poll_http, POLL_INTERVAL, @oast_events)
-        listener.poller = poller
-        poller.start
+        listener.poller = start_poller(reg)
         @listeners << listener
         @session_label[id] = reg.provider_label
         # Mark the session live NOW so a probe scan in the ≤SESSION_HEARTBEAT window before the
@@ -1912,13 +1950,6 @@ module Gori::Tui
       end
     end
 
-    # Its OWN time (not now), so a callback shows the same timestamp live and after a reload.
-    private def callback_record(ev : Oast::CallbackEvent) : Store::OastCallbackRecord
-      i = ev.interaction
-      Store::OastCallbackRecord.new(0_i64, ev.session_id, i.at.to_unix_ms * 1000, i.unique_id,
-        i.protocol, i.method, i.source_ip, i.full_id, i.raw_request.to_slice, i.raw_response.try(&.to_slice))
-    end
-
     # File one tick's callbacks — one commit for all of them, since each commit waits on the
     # disk — and show the ones this pane has not. What the DB refuses is shown all the same and
     # held in @unsaved: the provider has already handed it over and will not again.
@@ -1928,28 +1959,41 @@ module Gori::Tui
       # silently slide onto a neighbor (and flip an open detail). Capture its stable key, re-resolve.
       sel_key = selected_callback.try(&.key)
       ids = save_callbacks(batch)
+      shown = ids ? show_saved(batch, ids) : show_refused(batch)
+      unless shown.empty?
+        trim_callbacks
+        announce_window_cap
+        @cb_version += 1
+      end
+      reanchor_callback_selection(sel_key) if sel_key # a held row that settled may have moved it too
+      announce_callbacks(shown)
+    end
+
+    private def show_saved(batch : Array(Store::OastCallbackRecord), ids : Array(Int64)) : Array(CbRow)
       shown = [] of CbRow
       batch.each_with_index do |cb, i|
         key = {cb.session_id, cb.provider_uid}
-        held = @unsaved.has_key?(key)
-        if ids
-          next settle_unsaved(key, ids[i]) if held
-          next unless claim_id?(ids[i])
-        else
-          next if held
-          hold_unsaved(key, cb)
-        end
-        row = cb_row(cb)
-        row = row.copy_with(id: ids[i]) if ids
-        show_callback(row)
-        shown << row
+        next settle_unsaved(key, ids[i]) if @unsaved.has_key?(key)
+        next unless claim_id?(ids[i])
+        shown << cb_row(cb).copy_with(id: ids[i])
+        show_callback(shown.last)
       end
-      return if shown.empty?
-      trim_callbacks
-      announce_window_cap
-      @cb_version += 1
-      reanchor_callback_selection(sel_key) if sel_key
-      announce_callbacks(shown)
+      shown
+    end
+
+    # With no id to go by, a callback is told from the ones listed by its key: a provider that
+    # keeps its log repeats what a peer process filed.
+    private def show_refused(batch : Array(Store::OastCallbackRecord)) : Array(CbRow)
+      listed = @callbacks.map(&.key).to_set
+      shown = [] of CbRow
+      batch.each do |cb|
+        key = {cb.session_id, cb.provider_uid}
+        next if @unsaved.has_key?(key) || !listed.add?(key)
+        hold_unsaved(key, cb)
+        shown << cb_row(cb)
+        show_callback(shown.last)
+      end
+      shown
     end
 
     private def announce_callbacks(shown : Array(CbRow)) : Nil
@@ -1964,11 +2008,17 @@ module Gori::Tui
     end
 
     # The rows `batch` is filed under, or nil when the DB refused it — or refused the last one
-    # moments ago: a locked database is waited on once per SAVE_RETRY, not once per tick.
+    # moments ago: a locked database is waited on once per rest, not once per tick.
     private def save_callbacks(batch : Array(Store::OastCallbackRecord)) : Array(Int64)?
       return if @save_again_at.try { |at| Time.instant < at }
       ids = @host.session.store.insert_oast_callbacks(batch)
-      @save_again_at = ids ? nil : Time.instant + SAVE_RETRY
+      if ids
+        @save_again_at = nil
+        @save_rest = SAVE_RETRY
+      else
+        @save_again_at = Time.instant + @save_rest
+        @save_rest = {@save_rest * 2, SAVE_RETRY_MAX}.min
+      end
       ids
     end
 
@@ -1993,12 +2043,14 @@ module Gori::Tui
         fits
       end
       return unless ids = save_callbacks(batch)
+      sel_key = selected_callback.try(&.key) # settling can drop a row; see file_callbacks
       batch.each_with_index { |cb, i| settle_unsaved({cb.session_id, cb.provider_uid}, ids[i]) }
+      reanchor_callback_selection(sel_key) if sel_key
     end
 
     # A held callback has its row now: `id`. True when the list changed. The pane shows it
-    # already, so nothing is announced; when the row was shown too (a peer process filed the
-    # same interaction), the held copy goes.
+    # already, so nothing is announced; when the row was on file all along (evicted from the
+    # window, so nothing here showed it), the held copy goes.
     private def settle_unsaved(key : {Int64, String}, id : Int64) : Bool
       @unsaved.delete(key)
       fresh = claim_id?(id)
@@ -2011,6 +2063,12 @@ module Gori::Tui
       end
       @cb_version += 1
       true
+    end
+
+    private def start_poller(reg : RegOk) : Oast::Poller
+      # What a resumed session has on file is not news, however often its provider repeats it.
+      seen = reg.resumed ? Oast::Sessions.seen_uids(@host.session.store, reg.session.id) : Oast::SeenWindow(String).new
+      Oast::Poller.new(reg.provider, reg.session, poll_http, POLL_INTERVAL, @oast_events, seen).tap(&.start)
     end
 
     # Say it ONCE, the first time a LIVE callback pushes a row off the window. The standing

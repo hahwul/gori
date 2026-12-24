@@ -59,12 +59,7 @@ module Gori::Oast
         "#{session.server_url}/poll?id=#{session.correlation_id}&secret=#{session.secret}",
         auth_headers)
       return [] of Interaction if resp.status == 204
-      unless resp.status == 200
-        # The body carries the server's own reason (a wrong auth token, a correlation id it has
-        # forgotten), and it is the only thing distinguishing the fixable failures from each
-        # other in the one line the poller surfaces.
-        raise Gori::Error.new("interactsh poll: HTTP #{resp.status} #{snippet(resp.body)}")
-      end
+      raise refusal(resp) unless resp.status == 200
 
       # `JSON::Any#[]?` raises on anything that is neither a Hash nor Nil, so a proxy's error
       # page parsed as a bare array reached the poller as a stdlib "Expected Hash for #[]?".
@@ -94,7 +89,27 @@ module Gori::Oast
       end
     end
 
+    # The body carries the server's own reason (a wrong auth token, a correlation id it has
+    # forgotten), and it is the only thing distinguishing the fixable failures from each other in
+    # the one line the poller surfaces.
+    #
+    # A forgotten id is NOT registered again here: the server answers a restart and a release
+    # made from another gori with the same 400, and taking a released listener back is the
+    # operator's call (`Provider#resume`).
+    private def refusal(resp : Http::Response) : Gori::Error
+      reason = "HTTP #{resp.status} #{snippet(resp.body)}"
+      if resp.status == 400 && resp.body.includes?("could not get correlation-id")
+        reason = "the server no longer holds this session (it restarted, or the session was released); " \
+                 "a resume registers the same id again: #{reason}"
+      end
+      Gori::Error.new("interactsh poll: #{reason}")
+    end
+
     def deregisters? : Bool
+      true
+    end
+
+    def hands_over_once? : Bool
       true
     end
 

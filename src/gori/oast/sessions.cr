@@ -60,6 +60,7 @@ module Gori::Oast
     # you were just using is the one you want back (same order as the TUI's resume picker).
     def list(store : Store, configs : Array(ProviderConfig)? = nil) : Array(Info)
       cfgs = configs || Oast.provider_configs(store)
+      hits = store.oast_callback_counts
       store.oast_sessions.reverse.map do |rec|
         cfg = config_for(rec, cfgs)
         Info.new(
@@ -71,7 +72,7 @@ module Gori::Oast
           server_url: rec.server_url,
           created_at: LocalTime.instant(rec.created_at),
           last_poll_at: rec.last_poll_at.try { |us| LocalTime.instant(us) },
-          hits: store.oast_callback_count(rec.id))
+          hits: hits[rec.id]? || 0)
       end
     end
 
@@ -205,13 +206,18 @@ module Gori::Oast
       end
     end
 
-    # Persist one polled interaction against its session, with the interaction's OWN time
-    # (not now) so a callback reads the same live and after a reload. The store's
-    # UNIQUE(session_id, provider_uid) + INSERT OR IGNORE makes a re-poll idempotent.
-    def record_callback(store : Store, session_id : Int64, i : Interaction) : Nil
-      store.insert_oast_callback(session_id, i.unique_id, i.protocol, i.method, i.source_ip,
-        i.full_id, i.raw_request.to_slice, i.raw_response.try(&.to_slice),
-        i.at.to_unix_ms * 1000)
+    # Persist what one poll brought against its session, in one commit; false when the project
+    # DB refused it. The store's UNIQUE(session_id, provider_uid) + INSERT OR IGNORE makes a
+    # re-poll idempotent.
+    def record_callbacks(store : Store, session_id : Int64, batch : Array(Interaction)) : Bool
+      !store.insert_oast_callbacks(batch.map { |i| callback_record(session_id, i) }).nil?
+    end
+
+    # The row one interaction is filed as. Its OWN time (not now), so a callback reads the same
+    # live and after a reload.
+    def callback_record(session_id : Int64, i : Interaction) : Store::OastCallbackRecord
+      Store::OastCallbackRecord.new(0_i64, session_id, i.at.to_unix_ms * 1000, i.unique_id,
+        i.protocol, i.method, i.source_ip, i.full_id, i.raw_request.to_slice, i.raw_response.try(&.to_slice))
     end
 
     # The provider uids this session already has on file — the seed for a resumed listener's

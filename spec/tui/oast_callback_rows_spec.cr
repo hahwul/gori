@@ -21,6 +21,10 @@ class Gori::Tui::OastController
   def spec_end_save_rest : Nil
     @save_again_at = nil
   end
+
+  def spec_stop(listener : Listener) : Nil
+    stop_listener(listener)
+  end
 end
 
 private def with_oast_controller(&)
@@ -160,6 +164,143 @@ describe "Gori::Tui::OastController — callbacks the project DB refuses" do
       controller.@callbacks.map(&.uid).should eq(["uid-1"])
       controller.@callbacks.first.id.should be > 0
       controller.@hits[sid].should eq(1)
+    end
+  end
+end
+
+# A provider that hands a hit over once, as interactsh does, and only when told to answer.
+private class OnceProvider < Gori::Oast::Provider
+  getter answer = Channel(Array(Gori::Oast::Interaction)).new
+
+  def initialize
+    super(Gori::Oast::ProviderKind::Interactsh, "https://oast.test")
+  end
+
+  def register(http : Gori::Oast::Http) : Gori::Oast::Session
+    raise "unused"
+  end
+
+  def generate_payload(session : Gori::Oast::Session) : String
+    "c0rr3lat10n.oast.test"
+  end
+
+  def hands_over_once? : Bool
+    true
+  end
+
+  def poll(http : Gori::Oast::Http, session : Gori::Oast::Session) : Array(Gori::Oast::Interaction)
+    @answer.receive
+  end
+end
+
+private def listen(controller : OastController, sid : Int64) : OnceProvider
+  provider = OnceProvider.new
+  engine = Gori::Oast::Session.new(sid, Gori::Oast::ProviderKind::Interactsh, "https://oast.test", "c0rr3lat10n", "s3cret")
+  listener = OastController::Listener.new(engine, provider, "p_1", "Lab")
+  listener.poller = Gori::Oast::Poller.new(provider, engine, Gori::Oast::HttpClient.new, 1.hour, controller.@oast_events)
+  controller.@listeners << listener
+  listener.poller.not_nil!.start
+  Fiber.yield # its first poll is out
+  provider
+end
+
+describe "Gori::Tui::OastController — a refused callback the pane has already" do
+  it "does not list, count or announce it a second time" do
+    with_oast_controller do |controller, host, store, sid|
+      deliver(controller, sid, 1, 2)
+      peer_files(store, sid, 3)
+      controller.reconcile
+      refuse_callbacks(store)
+      deliver(controller, sid, 3) # our own poll brings what the peer filed
+      controller.@callbacks.map(&.uid).should eq(["uid-1", "uid-2", "uid-3"])
+      controller.@unsaved.should be_empty
+      controller.@hits[sid].should eq(3)
+      hits(host).should eq(2)
+    end
+  end
+
+  it "keeps the open callback open when the held copy of an evicted one goes" do
+    with_oast_controller do |controller, _host, store, sid|
+      deliver(controller, sid, 1, 2, 3)
+      controller.@callbacks.shift # as the window does with its oldest row
+      refuse_callbacks(store)
+      deliver(controller, sid, 1)
+      controller.@callbacks.map(&.uid).should eq(["uid-2", "uid-3", "uid-1"])
+      accept_callbacks(store)
+      2.times { controller.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Down)) }
+      controller.handle_body_key(ENTER)
+      pane(controller).should contain("answer-2")
+      controller.spec_end_save_rest
+      controller.drain_events
+      controller.@callbacks.map(&.uid).should eq(["uid-2", "uid-3"])
+      pane(controller).should contain("answer-2")
+    end
+  end
+
+  it "rests longer after each refusal, and starts over once a write lands" do
+    with_oast_controller do |controller, _host, store, sid|
+      refuse_callbacks(store)
+      rests = Array.new(6) do |n|
+        controller.spec_end_save_rest
+        deliver(controller, sid, n)
+        (controller.@save_again_at.not_nil! - Time.instant).total_seconds.round.to_i
+      end
+      rests.should eq([5, 10, 20, 40, 60, 60])
+      accept_callbacks(store)
+      controller.spec_end_save_rest
+      controller.drain_events
+      controller.@save_rest.should eq(OastController::SAVE_RETRY)
+      controller.@unsaved.should be_empty
+    end
+  end
+end
+
+describe "Gori::Tui::OastController — leaving the project" do
+  it "files what a poll in flight brings, more than the channel holds included" do
+    with_oast_controller do |controller, _host, store, sid|
+      provider = listen(controller, sid)
+      count = controller.@oast_events.@capacity * 2
+      spawn do
+        sleep 20.milliseconds
+        provider.answer.send((1..count).map { |n| interaction(n) })
+      end
+      controller.stop_all
+      store.oast_callback_count(sid).should eq(count)
+      controller.@oast_events.closed?.should be_true
+      controller.drain_events.should be_false # a tick after it is harmless
+      controller.stop_all
+    end
+  end
+
+  it "files the poll still out on a listener that was stopped just before" do
+    with_oast_controller do |controller, _host, store, sid|
+      provider = listen(controller, sid)
+      spawn do
+        sleep 20.milliseconds
+        provider.answer.send([interaction(1)])
+      end
+      controller.spec_stop(controller.@listeners.first)
+      controller.stop_all
+      store.oast_callback_count(sid).should eq(1)
+    end
+  end
+
+  it "does not wait for good on a poll that never answers" do
+    with_oast_controller do |controller, _host, _store, sid|
+      listen(controller, sid)
+      started = Time.instant
+      controller.stop_all
+      (Time.instant - started).should be < OastController::STOP_GRACE + 2.seconds
+    end
+  end
+
+  it "makes a last attempt at the callbacks the DB had refused" do
+    with_oast_controller do |controller, _host, store, sid|
+      refuse_callbacks(store)
+      deliver(controller, sid, 1)
+      accept_callbacks(store)
+      controller.stop_all
+      store.oast_callbacks_since(0).map(&.provider_uid).should eq(["uid-1"])
     end
   end
 end
