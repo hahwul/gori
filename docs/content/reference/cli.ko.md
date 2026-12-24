@@ -742,7 +742,7 @@ WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`�
 | Project data | `--payload-from='<QL> <projection>'`(반복 가능)은 프로젝트가 이미 캡처한 데이터에서 읽은 페이로드 세트입니다: `param-names`, `response-names`, `param-values`, `path-segments`, `js-endpoints`, `extracted`. 프로젝트를 읽기만 하고 아무것도 보내지 않으며, 직접 지정한 프로젝트(`--flow`, `--repeater`, `--project`, `--db`, `GORI_PROJECT`)가 필요합니다. `--payload-from-sensitive`는 자격 증명 값을 읽게 하고(기본은 제외, `extracted`는 필수), `--payload-from-locations=LIST`는 `headers`/`cookies`를 더하며, `--payload-from-max-flows=N`(2000, 최대 20000)과 `--payload-from-max-values=N`(10000, 최대 100000)은 한도를 올립니다. 모두 모든 `--payload-from`에 적용됩니다. 각 소스가 무엇을 읽었는지는 stderr에 나옵니다. [프로젝트에서 가져오는 페이로드](/ko/guide/repeater-and-fuzzer/#payloads-from-the-project) 참고 |
 | Encoding | **쿼리 문자열**이나 **form-urlencoded 본문** 값에 치환되는 페이로드는 기본으로 URL 인코딩됩니다. 경로 세그먼트·JSON/원시 본문·헤더·쿠키는 그대로 나갑니다. `--no-encode`는 쿼리/폼 위치도 원시로 보냅니다. 페이로드 자체가 이미 퍼센트 이스케이프인 경우에 쓰세요(`%00`이 `%2500`으로 나가므로, origin의 디코더 자체를 겨눈 `%00` / `%c0%af` / `%2e%2e%2f` 탐침은 그냥 텍스트로 도착합니다). 내장 프리셋 자체에 들어 있는, 이미 퍼센트 인코딩된 줄은 예외로 적힌 그대로 나갑니다. `--encode`를 명시하면 기본 인코딩을 대체하며, 그 파이프라인이 모든 위치에 적용됩니다. `--prefix` / `--suffix` / `--case` / `--hash` / `--regex-replace`는 기본 인코딩을 대체하지 않으므로, 그 출력도 쿼리/폼 위치에서는 인코딩됩니다 |
 | Processors | `--prefix`, `--suffix`, `--encode` (`url`\|`urlall`\|`base64`\|`hex`), `--case` (`upper`\|`lower`), `--hash` (`md5`\|`sha1`\|`sha256`), `--regex-replace=/pat/rep/` (첫 글자가 구분자이므로 `#a/b#X#`처럼 쓰면 패턴에 `/`를 넣을 수 있습니다) |
-| Rate | `--concurrency` (20), `--rate=RPS`, `--throttle=MS`, `--timeout=SEC`, `--retries=N`, `--max-requests=N` (총 요청 상한. 재시도와 리다이렉트 홉도 포함), `--follow-redirects`, `--no-keep-alive`, `--no-backoff` (기본적으로 `429`, 또는 `Retry-After`가 붙은 `503`은 최대 30초 기다린 뒤 두 번까지 다시 보냅니다. 이 플래그는 그 응답을 그대로 행으로 남깁니다. 리미터 자체를 테스트하는 실행에 쓰세요), `--sse-events=N` / `--sse-time=SEC` (이벤트 스트림 응답은 기본적으로 이벤트 50개 / 5초에서 멈춥니다. `0`은 그 한도를 끕니다) |
+| Rate | `--concurrency` (20), `--rate=RPS`, `--throttle=MS`, `--timeout=SEC`, `--retries=N`, `--max-requests=N` (총 요청 상한. 재시도와 리다이렉트 홉은 포함하고, 스코프가 거부한 요청은 세지 않음), `--follow-redirects`, `--no-keep-alive`, `--no-backoff` (기본적으로 `429`, 또는 `Retry-After`가 붙은 `503`은 최대 30초 기다린 뒤 두 번까지 다시 보냅니다. 이 플래그는 그 응답을 그대로 행으로 남깁니다. 리미터 자체를 테스트하는 실행에 쓰세요), `--sse-events=N` / `--sse-time=SEC` (이벤트 스트림 응답은 기본적으로 이벤트 50개 / 5초에서 멈춥니다. `0`은 그 한도를 끕니다) |
 | Macro | `--macro=STEPS`는 후보 **앞에서** 저장된 Repeater 세션(`repeater list`의 id 또는 탭 이름, 쉼표 구분, 반복 가능)을 다시 실행해서, 회전하는 CSRF 토큰이나 nonce가 후보가 `$BIND.NAME`을 풀 때 항상 새 값이 되게 합니다. `--macro-every=request\|N\|off`(기본 `request`: 후보마다 새 값을 받고 그래서 스윕은 후보를 한 번에 하나씩 보냅니다. `N`은 값 하나를 N개의 후보가 공유하며 최대 N개까지 동시에 나갑니다). `--macro-expect=NAME`(반복 가능)은 그 바인딩을 다시 바인딩하지 못하면 매크로를 실패로 처리합니다. `--macro-on-failure=skip\|stop`(기본 `skip`: 후보를 보내지 않고, 연속 세 번 실패하면 실행을 끝냅니다). 단계는 활성 `--slot`으로 실행되고 History에 `src:macro`로 기록되며 `--max-requests`에 합산되고 `--rate`에 묶입니다. 이름을 지정한 프로젝트가 필요합니다. `--race=N`과 함께 쓰면 `--macro-every`는 N 이상이어야 합니다. [매크로로 회전하는 토큰 다루기](/ko/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro) 참고 |
 | Race | `--race=N`(2-100)은 요청 N개를 동시에 보냅니다. HTTP/1.1에서는 연결 N개를 열어 각 요청을 마지막 1바이트 직전까지 보낸 뒤 동시에 풀어 놓습니다(last-byte sync). HTTP/2와 HTTP/3에서는 묶음이 연결 하나를 함께 쓰고 패킷 하나로 완성됩니다. 위치를 표시하고 페이로드를 주면 스윕을 N개씩 묶어 차례로 보내고, 행마다 `group`이 붙습니다. 그렇지 않으면 요청 복사본 N개를 한 묶음으로 보냅니다. `--throttle`은 묶음 사이의 간격이고, `--stop-on`은 조건을 만족한 묶음까지 보낸 뒤 실행을 끝내며, 리다이렉트와 `--retries`, 429 대기는 적용되지 않습니다. `--race-warmup=FILE`은 레이스 요청을 붙잡기 전에 각 연결에서 이 원시 요청을 먼저 보내고 읽습니다 |
 | Framing | `--verbatim`은 템플릿을 쓰인 그대로 전송합니다. 토큰(`$ENV.KEY`, `$BIND.NAME`, `$GEN.*`)을 확장하지 않고, 단독 LF를 승격하지 않으며, 클라이언트 힌트를 붙이지 않고, HTTP/2나 HTTP/3에서 필드 이름을 소문자화하지 않으며(엄격한 오리진은 대문자 이름이 든 스트림을 리셋합니다), `Content-Length`도 그대로 둡니다. 페이로드 치환 후에도 재계산하지 않고, 길이 선언이 없는 본문에 추가하지도 않습니다 (CL / CL-TE 디싱크 페이로드용. `Content-Length`도 청크 `Transfer-Encoding`도 없는 본문은 오리진이 길이 0으로 읽으므로 경고합니다). `--no-update-content-length`는 이 중 `Content-Length` 부분만 끄며 토큰은 그대로 확장합니다. `--reframe-grpc`는 페이로드가 단항 gRPC 메시지에 삽입된 뒤 5바이트 길이 접두사를 다시 계산합니다(기본값은 꺼짐: 오래된 접두사는 고치지 않고 보고만 합니다) |
@@ -2309,6 +2309,7 @@ gori settings user-agents --reset        # 내장 목록으로 되돌리기
 ```bash
 gori settings export --sections network,scan_rules -o team-profile.json
 gori settings import team-profile.json --dry-run     # 무엇이 적용될지 미리 보기
+gori settings import team-profile.json --dry-run --diff
 gori settings import team-profile.json --sections network
 ```
 
@@ -2337,6 +2338,7 @@ rewriter  (can carry commands)
 | `--sections a,b` | 공통 | 쉼표로 구분한 섹션 이름, 최소 하나. export 기본값은 비밀을 담은 섹션을 제외한 전부, import 기본값은 파일에 있는 전부 |
 | `-o`, `--out FILE` | export | stdout 대신 파일로 기록 |
 | `--dry-run` | import | 적용될 섹션만 출력하고 아무것도 쓰지 않고 종료 |
+| `--diff` | import | `--dry-run`과 함께 사용해 변경되는 필드와 목록 교체 전후의 항목 수를 확인합니다 |
 | `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시나 재작성한 요청으로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
 | `--json` | tls-fingerprint | 리포트를 JSON으로 출력. 분해된 JA3 문자열과 `ja4_r`가 항상 포함됩니다 |
 | `--preset NAME` | tls-fingerprint | 전송 단위 `--tls-preset NAME` 오버라이드가 대신 보낼 것을 보고 (아래 참고) |
@@ -2347,6 +2349,10 @@ rewriter  (can carry commands)
 - **스칼라 오브젝트 섹션은 키 단위로 적용됩니다**: `network`, `editor`, `probe`. 프로필이 생략한 키는 현재 값을 유지하므로, `network.upstream_proxy`만 지정한 팀 프로필은 `bind_port`를 건드리지 않습니다.
 
 `export`는 공장 기본값 상태인 섹션을 쓰지 않으므로, 어떤 값이 기본값인 머신에서 export해도 그 값이 기본값이 아닌 머신에서 되돌려지지 않습니다. import가 무엇을 건드릴지는 `--dry-run`으로 확인하세요. 목록에 넣는 쪽으로 넉넉하게 판단하므로, 거기 없는 섹션은 아무 변화도 없습니다.
+
+`--dry-run --diff`는 가져올 설정을 메모리에서 적용해 현재 설정과 비교합니다. 예를 들어 `tabs  replace list (7 → 3)`은 탭 설정 7개가 3개로 교체된다는 뜻입니다. 항목 수가 같아도 내용이 달라지면 표시됩니다. 현재 값과 같은 필드만 지정한 섹션에는 `(unchanged)`가 붙습니다.
+
+명령어, 환경 변수 값, 목록 내용, 사용자 지정 테마 이름은 숨깁니다. 명령 실행이나 네트워크 설정에 관한 경고는 stderr에 요약해 표시합니다. 적용 전에 명령어 원문을 검토하려면 `--diff`를 빼고 `--dry-run`만 사용하세요.
 
 import는 TUI와 동일한 저장 경로를 거치므로 원자적 쓰기가 유지되고, 동시에 실행 중인 gori가 건드리지 않은 섹션에 한 편집이나 삭제를 덮어쓰지 않습니다. 파일에 있는 알 수 없는 섹션은 보고하고 무시합니다.
 
@@ -2382,7 +2388,7 @@ export가 그런 섹션을 담게 되면 `-o FILE`은 `0600`으로 생성되고,
 note: 5 entries in this profile run a local command (2 rewriter pipe, 1 scan_rules exec, 1 statusline sh -c, 1 editor exec) — whoever imports it runs them with their own privileges
 ```
 
-`import`는 argv까지 한 줄씩 나열하고, 확인을 받기 전까지 쓰지 않습니다. `--dry-run`도 같은 목록을 출력하며 어느 쪽이든 아무것도 쓰지 않습니다:
+`import`는 argv까지 한 줄씩 나열하고, 확인을 받기 전까지 쓰지 않습니다. `--dry-run`만 사용하면 설정을 쓰지 않고 같은 목록을 검토할 수 있습니다.
 
 ```
 $ gori settings import team-profile.json

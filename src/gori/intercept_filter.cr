@@ -233,16 +233,42 @@ module Gori
       "History, colour rules and MCP `query` answer it."
     end
 
-    # Everything a surface that SAVES a complete condition refuses: an unsupported field, or a
-    # `~` pattern that will not compile (`regex_term` turns it into a never-match, so
-    # `path~(echo` held nothing and `-path~(echo` held everything, silently).
+    # Everything a surface that SAVES a complete condition refuses: an unsupported field, a `~`
+    # pattern that will not compile (`regex_term` turns it into a never-match, so `path~(echo`
+    # held nothing and `-path~(echo` held everything, silently), a field nobody implements, and a
+    # term that says nothing. Colour rules and saved views refuse the same four.
     def self.refusal(source : String) : String?
       if bad = unsupported_field_reason(source)
         return bad
       end
       if bad = QL.invalid_regex_terms(source).first?
-        "`#{bad}` is not a valid regex — it would match nothing"
+        return "`#{bad}` is not a valid regex — it would match nothing"
       end
+      unknown_field_reason(source) || unusable_term_reason(source)
+    end
+
+    # An unknown field free-texts its whole token (`parse_term`), so `hsot:acme` never matched and
+    # `-hsot:acme` always did.
+    private def self.unknown_field_reason(source : String) : String?
+      bad = QL.fields_used(source).map(&.name).find { |n| !QL.known_field?(n) } || return nil
+      near = QL.suggest_field(bad).try { |n| FIELDS.includes?(QL.canonical_field(n)) ? n : nil }
+      "unknown field `#{bad}:` — #{near ? "did you mean `#{near}:`?" : "a live-message condition knows #{FIELDS.join(": ")}:"}"
+    end
+
+    # The first term that would be dropped (`parse_term` gave nil, which widens the condition) or
+    # that compares with a value its field never has: `status:>=foo` matched no message, and
+    # `-status:>=foo` matched every one.
+    private def self.unusable_term_reason(source : String) : String?
+      FilterAst.terms(FilterAst.parse(source)).each do |term|
+        next if term.text.empty?
+        parsed = parse_term(term)
+        why = case parsed.try(&.field)
+              when nil, :status, :port then QL.dropped_term_reason(term.text)
+              when :proto              then "proto is #{PROTO_VAL.join(" or ")} here" unless PROTO_VAL.includes?(parsed.try(&.value))
+              end
+        return "`#{term.source}` cannot be used — #{why}" if why
+      end
+      nil
     end
 
     # WHY the field in hand cannot be answered here, as the middle clause of that one sentence.

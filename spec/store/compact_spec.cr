@@ -172,6 +172,32 @@ describe "Gori::Store::CompactStats#after_bytes" do
 end
 
 describe "Gori::Store.compact" do
+  it "reclaims already freed pages without deleting any more data" do
+    with_project do |path|
+      store = Gori::Store.open(path)
+      begin
+        id = seed_flow_with_bodies(store, "/keep")
+        store.@db.exec("CREATE TABLE scratch (data BLOB)")
+        store.@db.exec("INSERT INTO scratch VALUES (zeroblob(1048576))")
+        store.@db.exec("DROP TABLE scratch")
+      ensure
+        store.close
+      end
+
+      result = Gori::Store.compact(path, Gori::Store::CompactPlan.new).not_nil!
+      result.vacuumed.should be_true
+      result.reclaimed_bytes.should be > 0
+      store = Gori::Store.open(path)
+      begin
+        store.count.should eq(1)
+        blob_len(store, "request_body", id).should eq(120_000)
+        blob_len(store, "response_body", id).should eq(300_000)
+      ensure
+        store.close
+      end
+    end
+  end
+
   {true, false}.each do |strip_request|
     it "strips only the #{strip_request ? "request" : "response"} body copies" do
       with_project do |path|

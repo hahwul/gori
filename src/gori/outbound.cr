@@ -55,9 +55,8 @@ module Gori
 
     # True for a Layer-2 refusal — the two strings `sweep_block` returns above and nothing
     # else does — or a request-budget one from `admit`. Such a refusal is PERMANENT for a retrying caller: the scope does not move
-    # between two attempts a `retry_pause` apart (a reload is throttled to `RELOAD_INTERVAL`),
-    # and `CappedBackend#send` charges the request cap BEFORE the gate refuses — so re-asking
-    # spends a second request for an answer that is already fixed.
+    # between two attempts a `retry_pause` apart (a reload is throttled to `RELOAD_INTERVAL`).
+    # It also never left gori, so `Fuzz::CappedBackend` charges it to no budget.
     #
     # ONE HOME, the same rule AGENTS.md states for `Codec::Http1.request_token_safe?`: this
     # predicate had three private copies (`Sequencer::Engine`/`Miner::Engine`'s

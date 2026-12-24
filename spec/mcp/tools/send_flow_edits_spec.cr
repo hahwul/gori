@@ -135,6 +135,46 @@ describe "MCP send_request — editing a stored flow" do
     end
   end
 
+  # `body:""` with no other blank re-sent the stored body, and the reply read as a clean send.
+  it "sends no body when that is what the call says" do
+    with_store do |store|
+      seen = Channel(String).new(4)
+      port = recording_origin(seen)
+      id = seed_order(store, port)
+      [%(,"body":""), %(,"body_base64":""), %(,"body":"","verbatim":true)].each do |args|
+        r = send_edited(store, id, args)
+        r["isError"]?.try(&.as_bool?).should_not be_true
+        seen.receive.should end_with("Content-Length: 0\r\n\r\n")
+      end
+      send_edited(store, id, %(,"body":"","method":"delete","headers":{"Content-Type":"text/plain"}))
+      wire = seen.receive
+      wire.should start_with("DELETE /orders?x=1 HTTP/1.1\r\n")
+      wire.should end_with("Content-Length: 0\r\n\r\n")
+    end
+  end
+
+  it "keeps the head of a stored request that had no body" do
+    with_store do |store|
+      seen = Channel(String).new(4)
+      port = recording_origin(seen)
+      head = "GET /a HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: port, method: "GET", target: "/a",
+        http_version: "HTTP/1.1", head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+      send_edited(store, id, %(,"body":""))
+      seen.receive.should eq(head)
+    end
+  end
+
+  it "refuses an empty body beside a saved session, which it cannot edit" do
+    with_store do |store|
+      id = store.insert_repeater("http://127.0.0.1:1", "POST /a HTTP/1.1\r\nHost: h\r\n\r\nx=1".to_slice, false, true, nil, 0)
+      r = tools_for(store).call("send_request", JSON.parse(%({"repeater_id":#{id},"allow_unscoped":true,"body":""})))
+      r.error_code.should eq("INVALID_ARGUMENT")
+      r.details.not_nil!["conflicting_fields"].as_a.map(&.as_s).should eq(%w[repeater_id body])
+    end
+  end
+
   it "links a saved repeater to the flow it recorded, not the unedited source" do
     with_store do |store|
       seen = Channel(String).new(4)

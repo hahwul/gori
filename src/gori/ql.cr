@@ -311,6 +311,9 @@ module Gori
       when "dur", "duration", "ttfb"
         return nil if duration_cond(value, field == "ttfb" ? "ttfb_us" : "duration_us")
         "duration expects a number or unit (e.g. >500ms, 1.5s)"
+      when "port"
+        return nil if port_cond(value)
+        "port expects a number (e.g. 8443, >=8000)"
       end
     end
 

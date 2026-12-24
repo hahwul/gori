@@ -15,14 +15,27 @@ module Gori
       # The edit arguments this call carries, in `SEND_FLOW_EDIT_ARGS` order; empty without a flow.
       private def flow_edits(h) : Array(String)
         return [] of String unless present?(h, "flow_id")
-        SEND_FLOW_EDIT_ARGS.select { |f| describes?(h, f) }
+        SEND_FLOW_EDIT_ARGS.select { |f| describes?(h, f) || (f == "body" && empty_body_named?(h)) }
+      end
+
+      # Whether an empty `body` in this call means "no body". A client that fills a whole schema
+      # sends the other request arguments empty beside it, and there it is absent (`describes?`).
+      # With no other blank it is what the caller asked for: dropping it re-sent the stored body,
+      # and the reply looked like a clean send of an empty one.
+      private def empty_body_named?(h) : Bool
+        return false if describes?(h, "body") || describes?(h, "body_base64")
+        blank = (SEND_SHAPING_ARGS | SEND_FLOW_EDIT_ARGS).select { |f| present?(h, f) && !describes?(h, f) }
+        !blank.empty? && (blank - %w[body body_base64]).empty?
       end
 
       private def edited_flow_request(h, id : Int64, stored : Bytes, verbatim : Bool) : EditedFlow
         return EditedFlow.new(stored, nil, false) if flow_edits(h).empty?
         boundary = Env.head_body_boundary(stored)
+        body = flow_edit_body(h)
+        # A capture with no body has none to take out, and keeps its head as it is.
+        body ||= "" if boundary < stored.size && empty_body_named?(h)
         wire, pinned = Repeater::RequestEdit.apply(stored[0, boundary], stored[boundary..],
-          flow_edit_headers(h, verbatim), flow_edit_body(h), nil, str_list(h, "remove_headers"),
+          flow_edit_headers(h, verbatim), body, nil, str_list(h, "remove_headers"),
           expand: !verbatim)
         if path = strict_str(h, "path").presence
           wire = Repeater::FlowRequest.replace_request_target(wire, flow_edit_path(path, verbatim)) ||
@@ -46,8 +59,8 @@ module Gori
         end
       end
 
-      # nil for an empty `body`, which a schema-filling client sends beside the one edit it means
-      # (`describes?`): the stored body stays.
+      # nil for an empty `body`: whether that is an edit or a blank a client filled in is the
+      # caller's question (`empty_body_named?`, `blank_edits_only`).
       private def flow_edit_body(h) : (Bytes | String)?
         body = RequestBuilder.body_arg(h)
         body.nil? || body.empty? ? nil : body

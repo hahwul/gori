@@ -103,7 +103,7 @@ describe Gori::MCP::Server do
     # each is forwarded by hand. An agent has no note row to read, so the tool refuses it.
     it "intercept_set_filter refuses a field the hold gate cannot answer" do
       with_store do |store|
-        %w[scope:in -scope:in scope~in].each do |q|
+        %w[scope:in -scope:in scope~in status:>=foo].each do |q|
           resp = mcp_drive(store, %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"intercept_set_filter","arguments":{"query":#{q.to_json}}}}))[0]["result"]
           resp["isError"].as_bool.should be_true, "#{q} should be refused"
           resp["structuredContent"]["error_code"].as_s.should eq("INVALID_ARGUMENT")
@@ -152,6 +152,11 @@ describe Gori::MCP::Server do
         bad = mcp_drive(store, upd)[0]["result"]
         bad["isError"].as_bool.should be_true
         bad["structuredContent"]["field"].as_s.should eq("when")
+        store.extract_rules.first.match_filter.should eq("path:/login")
+        # The value of a known field too: `-status:>=foo` captured from every response.
+        dropped = tools_for(store).call("update_extract_rule", JSON.parse(%({"id":#{id},"when":"-status:>=foo"})))
+        dropped.field.should eq("when")
+        dropped.text.should contain("status expects a number or class")
         store.extract_rules.first.match_filter.should eq("path:/login")
       end
     end

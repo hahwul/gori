@@ -607,7 +607,7 @@ module Gori
         # `describes?` and not `present?` — see its own comment. An `url: ""` from a client
         # that fills every declared property names no request, and refusing it would make this
         # gate fire on a call that means exactly one thing.
-        shaping = SEND_SHAPING_ARGS.select { |f| describes?(h, f) }
+        shaping = SEND_SHAPING_ARGS.select { |f| describes?(h, f) || (f == "body" && empty_body_named?(h)) }
         return nil if sources.size == 1 && shaping.empty?
         return nil if sources == %w[flow_id] && (shaping - SEND_FLOW_EDIT_ARGS).empty?
         err(send_conflict_message(sources, shaping), "INVALID_ARGUMENT",

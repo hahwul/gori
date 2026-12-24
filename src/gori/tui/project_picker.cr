@@ -1,5 +1,6 @@
 require "termisu"
 require "../capture_lock"
+require "../disk_space"
 require "../open_lock"
 require "../capture_status"
 require "../agent_presence"
@@ -1793,7 +1794,7 @@ module Gori::Tui
     # Confirm before the destructive run (compaction can't be undone). Stashes the
     # plan, then reuses the shared danger ConfirmDialog (committed via @confirm_kind).
     private def request_compress(ov : CompactOverlay) : Nil
-      return unless @compact_project
+      return unless project = @compact_project
       plan = ov.plan
       before = ov.stats.db_bytes
       after = ov.stats.after_bytes(plan)
@@ -1803,13 +1804,39 @@ module Gori::Tui
                else
                  change ? "Reclaim free space (VACUUM only): #{change}?" : "Reclaim free space (VACUUM only)?"
                end
+      lines = [detail, compression_space(DiskSpace.available(project.db_path), before)]
+      lines << "Selected data is permanently deleted before VACUUM." if plan.removes_data?
+      confirm_compression(plan, "COMPRESS PROJECT", lines, "compress")
+    end
+
+    # The new copy and journal can together need twice the original size.
+    # The actual amount depends on the plan and temporary volume, so warn
+    # without treating this estimate as either a requirement or a guarantee.
+    private def compression_space(free : Int64?, bytes : Int64) : String
+      need = bytes.clamp(0_i64, Int64::MAX // 2) * 2
+      label = free ? "#{Fmt.size(free)} free" : "Free space unknown"
+      label = "Low space: #{label}" if free && free < need
+      "#{label}. Temporary files may need ~#{Fmt.size(need)}."
+    end
+
+    private def confirm_compression(plan : Store::CompactPlan, title : String, lines : Array(String), button : String) : Nil
       @pending_compact = plan
-      @confirm = ConfirmDialog.new("COMPRESS PROJECT",
-        %(#{detail}\nThis permanently drops the selected data.),
-        confirm_label: "compress", cancel_label: "cancel", danger: true)
+      @confirm = ConfirmDialog.new(title, lines.join('\n'), confirm_label: button, danger: true)
       @confirm_kind = :compress
       @compact = nil
       @mode = :confirm
+    end
+
+    private def offer_reclaim(project : Project, plan : Store::CompactPlan, result : Store::CompactResult) : Nil
+      lines = [] of String
+      lines << "Selected data was permanently deleted." if plan.removes_data?
+      lines << "Disk space was not reclaimed."
+      lines << "Free up space before retrying." if result.vacuum_failure.try(&.disk_full?)
+      lines << compression_space(DiskSpace.available(project.db_path), result.after_bytes)
+      lines << "Retry VACUUM only? This will not delete any data."
+      # Never replay the previous strip or keep-newest plan. Re-enter through
+      # Store.compact so another opener still prevents the retry.
+      confirm_compression(Store::CompactPlan.new, "RECLAIM FAILED", lines, "retry")
     end
 
     # Run the compaction synchronously (the picker has no background jobs — mirrors
@@ -1827,9 +1854,9 @@ module Gori::Tui
               reclaimed = result.reclaimed_bytes > 0 ? "  (−#{Fmt.size(result.reclaimed_bytes)})" : ""
               set_flash(%(compressed "#{project.name}"  #{Fmt.size(result.before_bytes)} → #{Fmt.size(result.after_bytes)}#{reclaimed}), ok: true)
             else
-              # The strip committed but VACUUM failed (often low disk — it needs ~db-size
-              # scratch). Data WAS removed; only the OS reclaim was skipped.
-              set_flash(%(compressed "#{project.name}" — data removed, but disk not reclaimed (free up space and compress again)), ok: true)
+              reload_projects
+              offer_reclaim(project, plan, result)
+              return
             end
           else
             set_flash(%(can't compress "#{project.name}" — it's open in another window), ok: false)

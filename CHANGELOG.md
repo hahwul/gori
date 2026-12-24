@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- [Theme Playground](https://gori.hahwul.com/themes/) lets you preview, edit, generate and share themes, then download the JSON for `~/.gori/themes/`. Press `r` in the TUI theme picker to preview another installed theme at random (#2380).
+- **Compress** shows free disk space and warns when temporary files may not fit. If reclaiming space fails after deletion, **Retry** runs only VACUUM.
+
 - The OAST tab is faster and holds far less memory. A project with thousands of callbacks opens at once, a callback of several MB scrolls without lag, and a burst of callbacks or a large poll no longer freezes the screen (#2372).
 - OAST callbacks are no longer lost when you stop a listener or leave the project during a poll, or when the project database is busy. The tab says so, keeps them in memory and saves them again. A provider that answers with a log of more than 2,000 entries no longer announces all of them on every poll (#2372).
 - When an interactsh server no longer holds a session, for example after a restart, the error says so and that resuming the listener brings its payloads back (#2372).
@@ -13,6 +14,7 @@
 - The Repeater is faster. Typing in a 64 KB or larger request no longer lags, a project with many large tabs opens sooner, and a response shows as soon as it arrives. Past sends keep at most 64 MB per tab, so a tab sent many times against a large response holds fewer than 50 (#2361).
 - The Issues and Notes tabs stay fast in large projects. Issues no longer keeps every issue's notes in memory, captured traffic no longer makes either tab read everything again, and typing in or saving a large note does a fraction of the work (#2371).
 - Notes and an issue's notes are saved while you type, two seconds after you pause, so a closed terminal costs you a few seconds of text instead of all of it. `Esc` in Notes saves at once. `● unsaved` on the border means the text could not be saved, because another session changed it or the project is busy. (#2375)
+- [Theme Playground](https://gori.hahwul.com/themes/) lets you preview, edit, generate and share themes, then download the JSON for `~/.gori/themes/`. Press `r` in the TUI theme picker to preview another installed theme at random (#2380).
 - **Reopen closed tab** in `^P` brings back a Repeater, Fuzzer, Miner or Sequencer tab you closed in this window, with its request, config and name, and a Repeater tab's last response (#2355).
 - The Decoder, Sequencer and Comparer handle large inputs faster and hold less memory. The Comparer switches between request and response without comparing again, and the Sequencer's report over 50,000 tokens takes about a quarter of the time (#2360).
 - Typing in the Decoder's CHAIN re-runs only the steps from your edit on, so an `exec:` command that succeeded is not run again for every letter you type after it. `Enter`, with the completion list closed, runs the whole chain again (#2360).
@@ -21,6 +23,7 @@
 - The Sitemap can show only the endpoints you have not tested yet (`Space` `Z` `U`), and `Space` `f` lists every captured request of the selected host or path in History (#2353).
 - The Repeater puts `▾` on the border of a request or response that goes on below the pane, and a sub-tab gori named keeps the end of its path, as in `GET /api…/members` (#2353).
 - `⇧K` and `⇧J` move a payload set up or down in the Fuzzer's CONFIG card, which changes the position it feeds (#2353).
+- `gori settings import FILE --dry-run --diff` shows which fields would change and how many entries each list would replace. It hides command text and private values.
 - Project settings show `● unsaved` until an edit is applied. Clearing Bind Port, Bind IP, a timeout or the capture limit goes back to the global value, where it used to be refused as invalid (#2353).
 - Press a tab's number twice to go straight into it: `5 5` reaches the Repeater's panes, where it used to take `5` and `Enter` twice. The tab bar names the key. A saved Repeater session now opens on REQUEST instead of TARGET, and a new one still starts on TARGET (#2350).
 - Probe can group its findings by site. `Space` `Z` `C` goes from by check to by site to one row per finding. A site's row counts its findings by severity, the worst site comes first, and `c` on it dismisses the findings it shows (#2347).
@@ -32,6 +35,9 @@
 - When an agent or `gori run` rewrites and sends a request you have open in the Repeater, the new response arrives with it. The tab used to show the new request beside the old response (#2376).
 - Quitting or leaving a project names the edited Repeater tabs it cannot save, such as `Repeater (SAML): 1`. Those edits used to be lost without a word (#2376).
 - gori says how many bytes follow the last chunk of a chunked body, and a comparison no longer calls two messages identical when only those bytes differ (#2376).
+- A request the scope refuses no longer uses up `--max-requests`. A fuzz run whose first payloads were refused used to stop with its budget spent and nothing sent (#2379).
+- A minimized request whose body was removed says `Content-Length: 0`. It kept the old length, so sending it waited for a body that never came (#2379).
+- An extract rule's condition and an agent's or `gori run`'s intercept filter refuse an unknown field or a value that can never match, such as `status:>=foo`, and say why (#2379).
 - An object id test in Authorize names the identities it left out because no id was given for them. MCP `authorize_start` and its results used to list them as tested (#2376).
 - The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).
 - Finding a JWT or cookie signing secret is two to five times faster in the tabs, `gori run` and MCP. The JWT and Cookie tabs redraw large tokens and many sub-tabs faster, and a cookie crack stops when you change its input or close its sub-tab (#2357).
@@ -90,7 +96,7 @@
 - Param Miner warns that mining a `POST`, `PUT`, `PATCH` or `DELETE` writes to the target. After the run it reads the URL back, reports a field that was stored without being echoed with `stored` evidence, and names the fields to restore (#2315).
 - Authorize compares with the request as captured unless you mark a baseline. The first saved session slot used to become the baseline by itself, which could show a real access-control hole as `enforced`. If you captured as `admin` and saved an `admin` slot, mark that slot as the baseline (#2315).
 - `--save-as-repeater` and MCP `save_as_repeater` under a session slot save the request that slot sent. They used to save the original identity's headers beside the slot's response (#2315).
-- MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. It used to refuse them (#2318).
+- MCP `send_request{flow_id}` can change the captured request for one send: `method`, `path`, `headers`, `remove_headers` and `body`, with everything else sent as captured. `body: ""` sends no body. It used to refuse them (#2318, #2379).
 - Comparing one-line JSON bodies puts each member on its own line first, so one changed field is one changed line. This covers the Comparer, the Repeater diff, `gori run compare`, `gori run repeater … --diff` and MCP `compare_flows`. Duplicate keys, key order and `1` against `1.0` still show, and `--raw-lines` (MCP `raw_lines`) compares the lines as they are (#2318).
 - Encode part of a request in place: select text in the Repeater or the Fuzzer template, then `Ctrl-P` → Encode selection… to replace it with its URL, Base64, HTML or URL-decoded form (#2318).
 - Insert marker wraps the selection in `§…§` in the Repeater and the Fuzzer. With nothing selected it still drops a single `§` (#2318).

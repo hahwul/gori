@@ -130,6 +130,16 @@ describe "Fuzz::Engine — payloads sent in groups" do
     F.terminal_verdict(ran.done.progress, ran.done.stopped, 10_i64).should eq(F::Terminal::BudgetExhausted)
   end
 
+  it "takes nothing of max_requests for a member the gate refused" do
+    refused = R.new(Bytes.empty, nil, nil, 0_i64, Gori::Outbound::EXCLUDE_SWEEP_ERROR)
+    backend = GroupBackend.new(->(p : String) { p.to_i < 6 ? refused : GroupBackend.ok })
+    ran = drain(grouped_engine(backend, 20, F::Config.new(race_count: 4, max_requests: 5_i64)))
+    # 0–5 refused, then 6–10 sent: the group that held 4–7 left two on the budget.
+    backend.groups.flatten.last.should eq("10")
+    ran.done.progress.requests.should eq(5)
+    ran.done.progress.blocked.should eq(6)
+  end
+
   it "counts every group's warm-ups against max_requests" do
     backend = GroupBackend.new
     config = F::Config.new(race_count: 3, max_requests: 9_i64, race_warmup: "GET / HTTP/1.1\r\n\r\n".to_slice)

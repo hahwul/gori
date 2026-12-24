@@ -355,7 +355,7 @@ module Gori
     private SETTINGS_USAGE = "Usage: gori settings [--edit]\n" \
                              "       gori settings sections\n" \
                              "       gori settings export [--sections a,b] [-o FILE]\n" \
-                             "       gori settings import FILE [--sections a,b] [--dry-run]\n" \
+                             "       gori settings import FILE [--sections a,b] [--dry-run [--diff]]\n" \
                              "       gori settings env-syntax [bare|namespaced]\n" \
                              "       gori settings user-agents [--set FILE|- | --reset]\n" \
                              "       gori settings tls-fingerprint [HOST] [--json]"

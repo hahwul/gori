@@ -60,8 +60,8 @@ module Gori
     # these); `sent` is the real request count (always ≥ collected — misses + retries).
     # `sent` is REPLAYS completed — one per collected sample slot, and the numerator that
     # belongs against `goal`. `requests` is what actually went on the wire
-    # (`Fuzz::CappedBackend#sent`, the counter `max_requests` is enforced against): a retry
-    # costs one there and none in `sent`, so a `--retries 2` collection against a dead origin
+    # (`Fuzz::CappedBackend#sent`, the counter `max_requests` is enforced against): a replay the
+    # scope gate refused is not in it, and a retry costs one there and none in `sent`, so a `--retries 2` collection against a dead origin
     # reported "6 sent" for 18 real requests. Both are published because they answer
     # different questions — progress, and the load the run put on the target.
     record ProgressEvent, collected : Int32, sent : Int32, goal : Int32, errors : Int32,

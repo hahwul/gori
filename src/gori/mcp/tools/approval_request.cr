@@ -325,9 +325,7 @@ module Gori
         changes << "drops #{approval_names(dropped)}" unless dropped.empty?
         grpc = str_list(h, "grpc_fields").map(&.partition('=')[0])
         changes << "gRPC fields #{approval_names(grpc)}" unless grpc.empty?
-        if body = RequestBuilder.body_arg(h)
-          changes << "body #{Gori.plural(body.bytesize, "byte")}" unless body.empty?
-        end
+        approval_body_change(h).try { |c| changes << c }
         if as_type = str(h, "body_as").presence
           changes << "body as #{approval_clip(as_type, 20)}"
         end
@@ -338,6 +336,12 @@ module Gori
         frames = h["messages"]?.try(&.as_a?).try(&.size) || (describes?(h, "messages") ? 1 : 0)
         changes << Gori.plural(frames, "WebSocket message") if frames > 0
         changes
+      end
+
+      private def approval_body_change(h) : String?
+        body = RequestBuilder.body_arg(h) || return nil
+        return if body.empty? && !flow_edits(h).includes?("body")
+        "body #{Gori.plural(body.bytesize, "byte")}"
       end
 
       # The names in `authorize_start`'s identities. Their headers are credentials.
