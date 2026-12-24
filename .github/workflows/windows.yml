@@ -206,10 +206,11 @@ jobs:
           time.sleep(0.3)
           p.write("y")
           wait_for("copied GET /clipboard-check")
+          # Starting PowerShell takes a few seconds here, and once took more than ten.
           clipboard = subprocess.run(
               ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-Clipboard -Raw"],
-              check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=10,
+              check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=60,
           ).stdout
           if marker not in clipboard:
               sys.exit("the Windows clipboard did not contain the copied Unicode request")
