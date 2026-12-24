@@ -799,4 +799,16 @@ describe Gori::Sequencer::Stats do
       rows["Poker"].lchop("X=").to_f.should be_close(poker, 0.06)
     end
   end
+
+  # A large analysis lets other fibers run between its passes, and one of them may be the
+  # collector that owns the list.
+  it "reports the tokens it was handed when the list grows meanwhile" do
+    rng = Random.new(9)
+    tokens = Array.new(400) { rng.hex(512) }
+    ran = false
+    spawn { ran = true; tokens << "late" }
+    report = S.analyze(tokens)
+    ran.should be_true
+    {report.sample_count, report.usable_count}.should eq({400, 400})
+  end
 end

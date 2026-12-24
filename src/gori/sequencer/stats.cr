@@ -215,10 +215,20 @@ module Gori::Sequencer
       end
     end
 
+    # Region bytes from which `analyze` lets other fibers run between its passes (P6). Under it
+    # the whole report takes a few ms; 60 MB of tokens take a second.
+    YIELD_BYTES = 256 * 1024
+
+    private def self.breathe(bytes : Int) : Nil
+      Fiber.yield if bytes >= YIELD_BYTES
+    end
+
     def self.analyze(tokens : Array(String)) : Report
+      # Read once: a caller's live list may grow while `breathe` lets its collector run.
+      sample_count = tokens.size
       usable = tokens.reject(&.empty?)
       n = usable.size
-      return empty_report(tokens.size) if n == 0
+      return empty_report(sample_count) if n == 0
       small = n < SMALL_SAMPLE
 
       lengths = usable.map(&.bytesize)
@@ -257,6 +267,7 @@ module Gori::Sequencer
         end
       end
       total_bytes = region_bytes.size.to_i64
+      breathe(total_bytes)
 
       present = [] of UInt8
       gcounts.each_with_index { |c, i| present << i.to_u8 if c > 0 }
@@ -302,9 +313,11 @@ module Gori::Sequencer
       # start would score every column's bias against bytes from different logical fields.
       ones_at = symbol_bit_ones(usable, min_len, bps, idx_of, charset_size, aligned_from_end)
       bit_bias = ones_at.map { |ones| (ones.to_f / n - 0.5).abs }
+      breathe(total_bytes)
 
       # Every bit test but Spectral reads this ONE walk of the bitstream — see `BitScan`.
       bit_scan = scan_bits(region_bytes, idx_of, bps)
+      breathe(total_bytes)
       # Over the WHOLE tokens, not the region: whether one value follows another is a property
       # of the value an operator was issued, and a counter hidden behind a constant prefix is
       # exactly what `detect_sequential` already goes out of its way to find.
@@ -321,6 +334,7 @@ module Gori::Sequencer
       tests << gate_bits(longrun_test(bit_scan, small), pow2)
       tests << chi_square_test(gcounts, present, total_bytes, small)
       tests << serial_test(region_bytes, gcounts, idx_of, small)
+      breathe(total_bytes)
       tests << compression_test(region_bytes, total_bytes, charset_size, small)
       tests << gate_bits(bit_bias_test(ones_at, n, small, structural, bps), pow2)
       # The three NIST-style additions. Each reads the SAME symbol bitstream the four classic
@@ -336,7 +350,7 @@ module Gori::Sequencer
       rating = rate(effective, duplicate_count, seq, tests, small)
 
       Report.new(
-        sample_count: tokens.size, usable_count: n,
+        sample_count: sample_count, usable_count: n,
         min_len: min_len, max_len: len_max, variable_length: len_min != len_max,
         charset_size: charset_size, charset_label: charset_label,
         bits_per_char: bits_per_char, shannon_total: shannon_total,

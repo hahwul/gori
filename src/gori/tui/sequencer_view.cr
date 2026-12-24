@@ -468,19 +468,27 @@ module Gori::Tui
     def report : Sequencer::Stats::Report
       cached = @report
       return cached if cached && @report_rev == @samples_rev
-      # Analyze is O(n) with large transient allocations (a full symbol bitstream), so scale
-      # the mid-run recompute cadence with corpus size: a several-thousand-token paste rebuilds
-      # only a handful of times instead of every 25 samples. The post-run path (!@running) below
-      # still recomputes an exact final report.
+      # Analyze is O(n), so scale the mid-run recompute cadence with corpus size: a
+      # several-thousand-token paste rebuilds only a handful of times instead of every 25
+      # samples. And with what the last one took (`@report_due`): long tokens make a report over
+      # 100 samples cost what one over 50,000 session ids does. The post-run path (!@running)
+      # below still recomputes an exact final report.
       throttle = {REPORT_THROTTLE, @samples.size // 20}.max
-      return cached if cached && @running && (@samples_rev - @report_rev) < throttle
+      return cached if cached && @running &&
+                       ((@samples_rev - @report_rev) < throttle || Time.instant < @report_due)
+      started = Time.instant
       fresh = Sequencer::Stats.analyze(@samples.compact_map(&.token))
+      done = Time.instant
+      @report_due = done + (done - started) * REPORT_REST
       @report = fresh
       @report_rev = @samples_rev
       @report_samples = @samples.size
       fresh
     end
 
+    # How many times its own length a report is left alone for while the run goes on.
+    REPORT_REST = 20
+    @report_due : Time::Instant = Time.instant
     @report_samples = 0
     @body_focused = true # whether the tab's body holds focus, for the empty card's key routes
 

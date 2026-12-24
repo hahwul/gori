@@ -3,6 +3,7 @@ require "./extract"
 require "../fuzz/engine"
 require "../fuzz/matcher"
 require "../pacing"
+require "../plural"
 require "wait_group"
 
 module Gori::Sequencer
@@ -43,6 +44,7 @@ module Gori::Sequencer
     # Nudged whenever one settles, so the dispatcher can re-decide without polling.
     @settled : Channel(Nil)
     @last_dispatch : Time::Instant
+    @token_bytes = 0_i64
     @manual_size = -1 # `manual_tokens.size` when `@manual_total` was counted
     @manual_total = 0
     @token_re : Regex? = nil # Regex token descriptor compiled ONCE per run (see run_live)
@@ -189,6 +191,7 @@ module Gori::Sequencer
           break if @stopped
           break if @collected >= @config.goal
           break if @dispatched >= @config.max_sends
+          break if token_bytes_spent?
           break if backend.cap_reached?
           break unless pace(interval)
           # BEFORE the send: `jobs.send` yields when the buffer is full, and during that
@@ -213,6 +216,13 @@ module Gori::Sequencer
       end
 
       finished.wait
+      return unless token_bytes_spent? && @collected < @config.goal
+      @events.send(ErrorEvent.new("stopped at #{Gori.plural(@collected, "token")}: they add up to over " \
+                                  "#{@config.token_bytes_max // (1024 * 1024)} MiB, so the token location probably takes in too much"))
+    end
+
+    private def token_bytes_spent? : Bool
+      @token_bytes >= @config.token_bytes_max
     end
 
     # Hold the dispatch loop while enough samples are already IN FLIGHT to reach the goal.
@@ -286,6 +296,7 @@ module Gori::Sequencer
         @first_error ||= e unless e == Fuzz::CappedBackend::CAP_ERROR
       end
       @collected += 1 if token
+      @token_bytes += len
       # The gRPC CALL's real outcome — `status` above is 200 for every gRPC response, so
       # without this a live-replay collection against a target rejecting every call (an
       # expired session cookie, say) read as healthy on every sample. nil/nil (and free, past
