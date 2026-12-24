@@ -1227,6 +1227,17 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
     end
   end
 
+  it "probes a page only a shared cache keeps, as s-maxage says" do
+    with_store do |store|
+      page = ->(policy : String) {
+        probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: #{policy}\r\n\r\n", target: "/page", body: "<p>x</p>"))
+      }
+      page.call("max-age=0, s-maxage=600").should_not be_nil
+      page.call("s-maxage=0").should be_nil
+      page.call("max-age=0").should be_nil
+    end
+  end
+
   it "flags Medium when the probe host is reflected as an absolute-URL authority" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/page")

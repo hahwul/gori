@@ -1,6 +1,7 @@
 require "./rule"
 require "../../ascii_bytes"
 require "./cache_control"
+require "./cookies"
 require "../../media_type"
 
 module Gori
@@ -80,18 +81,19 @@ module Gori
           req.get_all("Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice) }
         end
 
+        # The edge's cookies are `Cookies.edge?`; the last lines are display settings a page keeps for
+        # visitors nobody signed in.
         TRACKING_COOKIES = {"_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_clck", "_clsk",
-                            "_uetsid", "_uetvid", "_ttp", "ajs_anonymous_id", "ajs_user_id",
+                            "_uetsid", "_uetvid", "_ttp", "_tt_enable_cookie", "ajs_anonymous_id", "ajs_user_id",
                             "optanonconsent", "optanonalertboxclosed", "cookieconsent_status",
-                            "__cf_bm", "__cflb", "_cfuvid", "cf_clearance", "awsalb", "awsalbcors",
-                            "awsalbtg", "awsalbtgcors", "awselb", "awselbcors", "arraffinity",
-                            "arraffinitysamesite", "_abck", "ak_bmsc", "bm_sz", "bm_sv", "bm_mi", "datadome",
                             "__gads", "__gpi", "__eoi", "hubspotutk", "__hstc", "__hssc", "__hssrc", "_dd_s",
                             "cookieconsent", "cookieyes-consent", "euconsent-v2", "__stripe_mid", "__stripe_sid",
                             "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
-                            "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2"}.map(&.to_slice)
-        TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_",
-                             "bigipserver", "incap_ses_", "visid_incap_", "nlbi_"}.map(&.to_slice)
+                            "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
+                            "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid",
+                            "lang", "language", "locale", "next_locale", "i18next", "theme", "tz", "timezone"}.map(&.to_slice)
+        TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
+                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_"}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
 
@@ -113,6 +115,7 @@ module Gori
         end
 
         private def self.tracking?(name : Bytes) : Bool
+          return true if Cookies.edge?(name)
           return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&
@@ -120,15 +123,29 @@ module Gori
         end
 
         # The same bytes for everyone, whatever cookie came along: the discovery documents of
-        # RFC 8615, and a `.json` FILE a web server read from disk (a translation bundle), which
-        # says so with `Last-Modified` and byte ranges. A request that sent `Authorization` keeps
-        # the finding, since the server may have checked it before opening the file.
+        # RFC 8615; a build artifact, whose name changes with its content (`public, immutable`); the
+        # data of a page Next.js rendered ahead of any request (`/_next/data/` with a shared
+        # lifetime); and a `.json` FILE a web server read from disk (a translation bundle), which
+        # says so with `Last-Modified` and byte ranges, or with nginx's ETag where its gzip filter
+        # took the ranges away. A request that sent `Authorization` keeps the finding, since the
+        # server may have checked it before opening the file.
         private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           return false if ctx.req.headers.get?("Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if path.starts_with?("/.well-known/")
-          path.ends_with?(".json") && !resp.headers.get?("Last-Modified").nil? &&
-            resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes"
+          parts = ctx.cache_control
+          return true if parts.includes?("public") && parts.includes?("immutable")
+          return false unless path.ends_with?(".json")
+          return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
+          return false unless modified = resp.headers.get?("Last-Modified")
+          resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" ||
+            nginx_file_tag?(resp.headers.get?("ETag"), modified)
+        end
+
+        # nginx tags a file `"<modified>-<size>"`, both in hex, weak once the answer is compressed.
+        private def nginx_file_tag?(etag : String?, modified : String) : Bool
+          stamp = etag.try(&.strip.lchop("W/").strip('"').partition('-')[0].to_i64?(16)) || return false
+          HTTP.parse_time(modified).try(&.to_unix) == stamp
         end
 
         private def success?(resp : Proxy::Codec::RawResponse) : Bool
@@ -151,14 +168,12 @@ module Gori
           end
           # The header was split once across ALL physical field lines. directive?/int are then
           # allocation-free name checks over that token list; `SharedCache` uses the same parser.
-          return "Cache-Control: public" if CacheControl.directive?(parts, "public")
-          if (n = CacheControl.int(parts, "s-maxage")) && n > 0
-            return "s-maxage=#{n}"
-          end
           max_age = CacheControl.int(parts, "max-age")
-          if (n = max_age) && n > 0
-            return "max-age=#{n}"
-          end
+          s_maxage = CacheControl.int(parts, "s-maxage")
+          return nil if stale_on_arrival?(parts, max_age, s_maxage)
+          return "Cache-Control: public" if CacheControl.directive?(parts, "public")
+          return "s-maxage=#{s_maxage}" if s_maxage.try(&.>(0))
+          return "max-age=#{max_age}" if max_age.try(&.>(0))
           # private/no-cache alone still lets a browser keep a copy (must revalidate at
           # best). For JSON APIs we want no-store; flag when neither no-cache nor max-age=0
           # is present either — pure `private` or empty directives.
@@ -166,6 +181,13 @@ module Gori
             return "private without no-store/no-cache"
           end
           nil
+        end
+
+        # Kept, but not reused without asking, by any cache: `public, max-age=0, must-revalidate`, which
+        # Vercel puts on every answer. `public` adds nothing to a lifetime of zero.
+        private def stale_on_arrival?(parts : Array(String), max_age : Int64?, s_maxage : Int64?) : Bool
+          return true if parts.includes?("no-cache")
+          max_age == 0 && (s_maxage.nil? || s_maxage == 0) && !CacheControl.serves_stale?(parts)
         end
 
         private def pragma_no_cache?(pragma : String?) : Bool

@@ -5,13 +5,13 @@ require "../../spec_helper"
 private def capture_flow(store, resp_head : String = "HTTP/1.1 200 OK\r\n\r\n", *,
                          scheme = "https", host = "acme.test", target = "/", status = 200,
                          content_type : String? = "text/html", body : String? = nil,
-                         method = "GET", req_headers = "") : Gori::Store::FlowDetail
+                         method = "GET", req_headers = "", version = "HTTP/1.1") : Gori::Store::FlowDetail
   head = String.build do |io|
     io << method << " " << target << " HTTP/1.1\r\nHost: " << host << "\r\n" << req_headers << "\r\n"
   end
   req = Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: scheme, host: host, port: scheme == "https" ? 443 : 80,
-    method: method, target: target, http_version: "HTTP/1.1", head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
+    method: method, target: target, http_version: version, head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
   store.update_response(Gori::Store::CapturedResponse.new(
     flow_id: id, status: status, head: resp_head.to_slice, body: body.try(&.to_slice),
@@ -87,6 +87,22 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
 
     # The browser reads the FIRST nosniff member and the whole XFO set, not the last field line.
+    # PHP answers a beacon with `text/html` and nothing in it, and in chunks no length says so.
+    it "asks no headers of an answer that has no page" do
+      with_store do |store|
+        named = ->(headers : String, body : String?) { codes(sec(store, resp_head: "HTTP/1.1 200 OK\r\n#{headers}\r\n", body: body)).includes?("missing_csp") }
+        chunked = "Transfer-Encoding: chunked\r\n"
+        named.call(chunked, "0\r\n\r\n").should be_false
+        named.call(chunked, "2\r\n\n\n\r\n0\r\n\r\n").should be_false
+        named.call(chunked, "8\r\n<p>x</p>\r\n0\r\n\r\n").should be_true
+        named.call("Content-Length: 0\r\n", nil).should be_false
+        sec(store, resp_head: "HTTP/2 200\r\n\r\n", version: "HTTP/2").map(&.code).should_not contain("missing_csp")
+        # Nothing says the body was empty: it may only not have been recorded.
+        named.call("", nil).should be_true
+        named.call("Content-Length: 7\r\n", nil).should be_true
+      end
+    end
+
     it "judges every field line, not only the last one" do
       with_store do |store|
         first_wins = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: nosniff\r\nX-Content-Type-Options: none\r\n\r\n"
@@ -125,6 +141,13 @@ describe Gori::Probe::Passive::SecurityHeaders do
       end
     end
 
+    it "does not enforce a meta policy that is commented out" do
+      with_store do |store|
+        page = %(<html><head><!-- <meta http-equiv="Content-Security-Policy" content="default-src 'self'"> --></head><body>x</body></html>)
+        codes(sec(store, resp_head: html_head, body: page)).should contain("missing_csp")
+      end
+    end
+
     it "ignores frame-ancestors in a meta policy and a meta tag outside the head" do
       with_store do |store|
         framing = %(<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-ancestors 'none'"></head><body></body></html>)
@@ -158,6 +181,26 @@ describe Gori::Probe::Passive::SecurityHeaders do
         weak = "HTTP/1.1 200 OK\r\nReferrer-Policy: strict-origin\r\n" \
                "Referrer-Policy: unsafe-url\r\n\r\n"
         codes(sec(store, resp_head: weak)).should contain("weak_referrer_policy")
+      end
+    end
+
+    # A static host that sets no headers leaves the policy to the page.
+    it "reads the page's own <meta name=referrer> where there is no header" do
+      with_store do |store|
+        found = ->(meta : String) {
+          codes(sec(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", body: "<html><head>#{meta}</head><body>x</body></html>"))
+            .select(&.in?("missing_referrer_policy", "weak_referrer_policy"))
+        }
+        found.call(%(<meta name="referrer" content="no-referrer">)).should be_empty
+        found.call(%(<META content='never' name=referrer>)).should be_empty
+        found.call(%(<meta name="referrer" content="always">)).should eq(["weak_referrer_policy"])
+        ["", %(<meta name="referrer" content="whatever">), %(<!-- <meta name="referrer" content="no-referrer"> -->),
+         %(<meta name="twitter:referrer" content="no-referrer">)].each do |meta|
+          found.call(meta).should eq(["missing_referrer_policy"]), meta
+        end
+        strict = "HTTP/1.1 200 OK\r\nReferrer-Policy: same-origin\r\n\r\n"
+        codes(sec(store, resp_head: strict, body: %(<head><meta name="referrer" content="always"></head>)))
+          .should_not contain("weak_referrer_policy") # the header is there, and stricter
       end
     end
 

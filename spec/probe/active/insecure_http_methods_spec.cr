@@ -117,4 +117,19 @@ describe Gori::Probe::Active::InsecureHttpMethods do
       key.call("/api/v1/users").should_not eq(key.call("/api/v2/users"))
     end
   end
+
+  it "asks once for the static files of one directory" do
+    with_store do |store|
+      key = ->(target : String, type : String) {
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: type)
+        probe.dedup_key(flow).should eq(probe.plan(flow).not_nil!.dedup_key)
+        probe.dedup_key(flow)
+      }
+      js = "application/javascript"
+      key.call("/js/app.js?v=3", js).should eq(key.call("/js/vendor.js", js))
+      key.call("/js/app.js", js).should_not eq(key.call("/js/app.css", "text/css"))
+      key.call("/js/app.js", js).should_not eq(key.call("/lib/app.js", js))
+      key.call("/files/a.json", "application/json").should_not eq(key.call("/files/b.json", "application/json"))
+    end
+  end
 end

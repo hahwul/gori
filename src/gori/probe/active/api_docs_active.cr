@@ -46,8 +46,12 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          n = PATHS.size + 1
-          n..n
+          1..PATHS.size + 1
+        end
+
+        # A control that never came, or that is a spec itself, drops every hit.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == 1 && (!Evidence.complete?(results[0]) || spec?(results[0]))
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?

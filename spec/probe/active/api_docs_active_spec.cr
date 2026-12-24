@@ -274,6 +274,14 @@ describe A::ApiDocsActive do
     end
   end
 
+  it "sends nothing after a control that is a spec itself" do
+    with_store do |store|
+      everywhere = ProbeSimOrigin.new(->(_req : String) { {"200 OK", JSON_CT, OPENAPI} })
+      run(store, everywhere).should be_empty
+      everywhere.wire.size.should eq(1)
+    end
+  end
+
   it "probes each origin once, with a dedup key equal to the plan's" do
     with_store do |store|
       a = page_flow(store, target: "/shop?x=1")
@@ -286,7 +294,7 @@ describe A::ApiDocsActive do
       probe_run_only(ID, page_flow(store, target: "/cart"), again, seen: seen).should be_empty
       again.wire.should be_empty
       rule.dedup_key(page_flow(store, host: "api.acme.test")).should_not eq(key)
-      rule.requests_per_flow.should eq(9..9)
+      rule.requests_per_flow.should eq(1..9)
     end
   end
 end

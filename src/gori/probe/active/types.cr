@@ -9,7 +9,9 @@ require "../../proxy/codec/content_decode"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "./insertion_points"
+require "./recent"
 require "../../json_spans"
+require "../../utf8"
 
 module Gori
   module Probe
@@ -556,10 +558,24 @@ module Gori
         # Decode + scrub the response body to text, capped at ANSWER_CAP. Scrubbing makes the
         # substring and PCRE scans byte-safe on an invalid-UTF-8 origin.
         protected def decoded_text(result : Repeater::Result) : String
-          decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body, ANSWER_CAP)
-          bytes = decoded || result.body
-          return "" if bytes.nil? || bytes.empty?
-          String.new(bytes[0, {bytes.size, ANSWER_CAP}.min]).scrub
+          decoded_text(result.head, result.body)
+        end
+
+        protected def decoded_text(head : Bytes, body : Bytes?) : String
+          return "" if body.nil? || body.empty?
+          return text_of(head, body) if body.size > TEXT_MEMO_BODY
+          TEXTS.fetch({head.to_unsafe, body.to_unsafe, body.size}) { text_of(head, body) }
+        end
+
+        # By the identity of bytes that are never written in place; the pointers keep them alive.
+        # A larger body is decoded each time rather than kept.
+        private TEXTS          = Recent({Pointer(UInt8), Pointer(UInt8), Int32}, String).new(8)
+        private TEXT_MEMO_BODY = 512 * 1024
+
+        private def text_of(head : Bytes, body : Bytes) : String
+          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, ANSWER_CAP)
+          bytes = decoded || body
+          Utf8.text(bytes[0, {bytes.size, ANSWER_CAP}.min])
         rescue
           ""
         end

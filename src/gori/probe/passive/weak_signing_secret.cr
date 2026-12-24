@@ -65,7 +65,11 @@ module Gori
           "your_jwt_secret", "jwt_secret", "jwt-secret", "dev", "development", "supersecret",
           "super secret key", "change-me", "changeit", "change_me", "s3cr3t", "mysecret",
           "my-secret-key", "flask-secret", "you-will-never-guess", "hard to guess string",
-          "secret-key-goes-here", "default",
+          "secret-key-goes-here", "default", "changethis", "secretKey", "mySecretKey", "my_secret_key",
+          "your_secret_key", "your_jwt_secret_key", "your-jwt-secret", "my-secret", "my_secret", "supersecretkey",
+          "super-secret", "super_secret", "jwtsecret", "jwtSecret", "JWT_SECRET", "TOP_SECRET", "topsecret", "thisismysecret",
+          # The key FastAPI's security tutorial signs with.
+          "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7",
           # Apache Superset's shipped keys (CVE-2023-27524), Airflow's, and self-hosted Supabase's.
           "\u0002\u0001thisismyscretkey\u0001\u0002\\e\\y\\y\\h", "CHANGE_ME_TO_A_COMPLEX_RANDOM_SECRET",
           "thisISaSECRET_1234", "YOUR_OWN_RANDOM_GENERATED_SECRET_KEY", "TEST_NON_DEV_SECRET",
@@ -138,7 +142,7 @@ module Gori
         # `value` without its scheme. The scheme is case-insensitive, some stacks spell it `JWT`, and
         # some send the token alone or put the whole `Bearer …` in a cookie (FastAPI's tutorial).
         private def bearer(value : String) : String
-          {"bearer ", "jwt ", "bearer%20"}.each do |scheme|
+          {"bearer ", "token ", "jwt ", "bearer%20"}.each do |scheme|
             return value.byte_slice(scheme.bytesize).strip if value.size > scheme.size && value[0, scheme.size].compare(scheme, case_insensitive: true) == 0
           end
           value

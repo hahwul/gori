@@ -1,4 +1,7 @@
 require "./types"
+require "./evidence"
+require "./differential"
+require "./path_normalization_bypass"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 
@@ -95,15 +98,22 @@ module Gori
           key_string(detail, method.upcase, target, opts.aggressive)
         end
 
-        # probe (spoofed headers), then the control (the request UNCHANGED) once the probe was served.
+        # probe (spoofed headers), then the control (the request UNCHANGED) once the probe was served,
+        # both again, and the spoofed headers on a path that does not exist.
         def requests_per_flow : Range(Int32, Int32)
-          1..2
+          1..5
         end
 
-        # A probe that was not served is a definite no, whatever the control says.
+        # The first leg that did not go as a bypass goes is a definite no.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          probe = results.first
-          !(probe.ok? && (200..299).includes?(probe_status(probe)))
+          results.size == 5 || !as_bypass?(results.last, results.size - 1)
+        end
+
+        # Even legs carry the headers and are served, odd ones do not and are denied.
+        private def as_bypass?(result : Repeater::Result, i : Int32) : Bool
+          return false unless result.ok?
+          status = probe_status(result)
+          i.even? ? (200..299).includes?(status) : denied_status?(status)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -118,32 +128,54 @@ module Gori
           # two legs differ in exactly one thing: whether our forged values are present.
           control = rebuild_with_headers(detail.request_head, detail.request_body,
             *ForbiddenBypass.bypass_edit(opts.aggressive, insert: false))
-          Plan.new(request, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive), [control])
+          Plan.new(request, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive),
+            [control, request, control, unknown_path(request)])
         end
 
-        # results = [probe, control]. Flag only when the spoofed request succeeded AND the control
-        # — the same request without the headers, sent right after — is still denied.
+        # The probe on a path the application does not have. A firewall that answers odd client-IP
+        # headers with a 200 challenge, or a tenant chosen by X-Forwarded-Host, does so there too.
+        private def unknown_path(request : Bytes) : Bytes
+          rebuild(request, nil) do |lines|
+            method, target, version = lines[0].split(' ', 3)
+            path = path_only(target)
+            lines[0] = "#{method} #{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]} #{version}"
+          end
+        end
+
+        # results = [probe, control, probe, control, probe on an unknown path]. Flag only when the
+        # spoofed request succeeded AND the control — the same request without the headers, sent
+        # right after — is still denied, twice in a row: one lucky pair is what a limiter that
+        # answers 403, or a pool with one backend that denies, gives by itself. No usable control ⇒
+        # no attribution.
+        #
+        # Only a flip INTO 2xx is a candidate bypass. A 3xx (login redirect) or another 4xx is
+        # ambiguous and would inflate false positives, so it is intentionally not flagged.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          probe = results[0]?
-          return [] of Detection unless probe && probe.ok?
-          status = probe_status(probe)
-          # Only a flip INTO 2xx is a candidate bypass. A 3xx (login redirect) or another 4xx is
-          # ambiguous and would inflate false positives, so it is intentionally not flagged.
-          return [] of Detection unless (200..299).includes?(status)
-          control = results[1]?
-          # No usable control ⇒ no attribution. Refuse rather than fall back to the captured
-          # status: that fallback IS the false positive this leg exists to remove.
-          return [] of Detection unless control && control.ok?
-          control_status = probe_status(control)
-          # The control succeeded too ⇒ the resource is simply open now (a transient/rate-limited
-          # 403 that cleared), and the headers proved nothing.
-          return [] of Detection unless denied_status?(control_status)
+          return [] of Detection unless results.size >= 4 && results.first(4).each_with_index.all? { |r, i| as_bypass?(r, i) }
+          return [] of Detection if results[4]?.try { |unknown| same_page?(plan, unknown, results[0]) }
+          status = probe_status(results[0])
+          control_status = probe_status(results[1])
           orig = detail.row.status
           [Detection.new("forbidden_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via spoofed client-IP header", Store::Severity::Medium,
             "#{orig} → #{status} with X-Forwarded-For/X-Real-IP=#{BYPASS_VALUE}; control without the headers still #{control_status}"[0, 120], detail.row.id)]
         rescue
           [] of Detection
+        end
+
+        # Whether the unknown path got what the gated one got. A limiter that cut in there hides it.
+        private def same_page?(plan : Plan, unknown : Repeater::Result, probe : Repeater::Result) : Bool
+          return false unless Evidence.complete?(unknown)
+          return true unless Evidence.answered?(unknown)
+          # Both paths go from both pages: a shell that loads `/admin/app.js` names the gated one
+          # whatever was asked for. The longer first, since it holds the other.
+          paths = {plan.followups[3], plan.request}.map { |r| path_only(Proxy::Codec::Http1.parse_request_line(r)[1]) }
+          a, b = {unknown, probe}.map do |result|
+            body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+            paths.each { |path| body = Differential.without_path(body, path) }
+            Differential.page(probe_status(result), body.to_slice)
+          end
+          a.same?(b)
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what

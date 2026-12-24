@@ -664,7 +664,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # (each after three controls, and the time-based rules repeat theirs),
       # path_normalization_bypass and forbidden_method_bypass add their controls.
       cap = {"request_smuggling" => 19, "backslash_powered" => 14, "sqli_boolean_based" => 29,
-             "nosql_operator_injection" => 17, "path_normalization_bypass" => 13, "forbidden_method_bypass" => 9,
+             "nosql_operator_injection" => 17, "path_normalization_bypass" => 17, "forbidden_method_bypass" => 10,
              "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
              "api_docs_active" => 9}[rule.info.id]? || 8
@@ -683,17 +683,17 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["nosql_operator_injection"].should eq(4..17)
     by_id["sqli_time_based"].should eq(6..18)
     # The bypass family each carry a control leg, so none of them is a single request:
-    # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2 and the first two
+    # forbidden_bypass probe+control, both again and the probe on an unknown path, url_rewrite_bypass probe+control+control2 and the first two
     # again (each goes out only while the ones before it show another page),
-    # path_normalization_bypass 6-7 variants, + up to six controls once a variant is served.
-    by_id["forbidden_bypass"].should eq(1..2)
+    # path_normalization_bypass 7-9 variants, + their controls once a variant is served.
+    by_id["forbidden_bypass"].should eq(1..5)
     by_id["url_rewrite_bypass"].should eq(1..5)
-    by_id["forbidden_method_bypass"].should eq(1..9)
-    by_id["jwt_signature_not_verified"].should eq(1..6)
+    by_id["forbidden_method_bypass"].should eq(1..10)
+    by_id["jwt_signature_not_verified"].should eq(1..7)
     by_id["lfi_param_traversal"].should eq(2..6)
     by_id["ssti"].should eq(1..2)
     by_id["cmd_injection"].should eq(1..2)
-    by_id["path_normalization_bypass"].should eq(6..13)
+    by_id["path_normalization_bypass"].should eq(6..17)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + the differential's 2 controls and 4 members = 19).
@@ -881,7 +881,8 @@ describe "Gori::Probe::Active early stops" do
   # {rule, capture status, target, what the origin answers in order (the last one repeats), requests}
   [
     {"forbidden_bypass", 403, "/admin", [denied], 1},
-    {"forbidden_bypass", 403, "/admin", [ok, denied], 2},
+    {"forbidden_bypass", 403, "/admin", [ok, denied], 3}, # the second probe was denied
+    {"forbidden_bypass", 403, "/admin", [ok], 2},         # the gate is open
     {"forbidden_method_bypass", 403, "/admin", [denied], 1},
     {"forbidden_method_bypass", 403, "/admin", [ok, denied], 3}, # then the leg on an unknown path
     {"forbidden_method_bypass", 403, "/admin", [ok], 2},         # the gate is open

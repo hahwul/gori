@@ -460,4 +460,11 @@ describe Gori::Probe::Passive::WeakSigningSecret do
     end
     run(req_headers: "Authorization: bearer #{jwt("a-long-random-value-no-list-holds-91b7")}\r\n").should be_empty
   end
+
+  it "tries the keys tutorials sign with, and a JWT sent as `Token`" do
+    fastapi = "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7"
+    [fastapi, "changethis", "my_secret_key", "TOP_SECRET"].each do |key|
+      run(req_headers: "Authorization: Token #{jwt(key)}\r\n").map(&.evidence).should eq(["Authorization: HS256"]), key
+    end
+  end
 end

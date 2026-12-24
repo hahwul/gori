@@ -297,6 +297,30 @@ describe A::CorsNullOrigin do
     end
   end
 
+  # A CDN gives every font, image and stylesheet `*`, or echoes the origin, and none holds a secret.
+  it "leaves a public static file alone, and a script written for the signed-in user not" do
+    with_store do |store|
+      file = ->(target : String, type : String, cookie : String) {
+        rule.dedup_key(probe_capture_flow(store, CAPTURED, host: "api.acme.com", target: target, content_type: type, req_headers: cookie))
+      }
+      session = "Cookie: session=8f3a0c1b2d4e5f60\r\n"
+      file.call("/f/inter.woff2", "font/woff2", "").should be_nil
+      file.call("/a.css", "text/css", session).should be_nil
+      file.call("/a.js", "application/javascript", "Cookie: _ga=GA1.1.2\r\n").should be_nil
+      file.call("/me.js", "application/javascript", session).should_not be_nil
+      file.call("/api/me", "application/json", "").should_not be_nil
+    end
+  end
+
+  # `*` with an Origin in the request is the endpoint's whole answer.
+  it "asks nothing of an endpoint that gave a real origin a *" do
+    with_store do |store|
+      star = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+      rule.plan(probe_capture_flow(store, star, req_headers: "Origin: https://app.acme.com\r\n")).should be_nil
+      rule.plan(probe_capture_flow(store, star)).should_not be_nil
+    end
+  end
+
   it "does not spend the host's null probe on an endpoint that answers every origin with *" do
     rule = Gori::Probe::Active::CorsNullOrigin.new
     with_store do |store|

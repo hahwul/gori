@@ -1,3 +1,4 @@
+require "base64"
 require "uri"
 require "./rule"
 require "./secrets"
@@ -20,9 +21,13 @@ module Gori
                           "secret", "clientsecret", "secretkey", "password", "passwd", "pwd",
                           "pass", "passphrase",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
-                          "privatetoken", "accesskey", "apitoken", "apisecret"}
-        MED_PARAMS = Set{"session", "sessionid", "sid"} # session identifiers
-        LOW_PARAMS = Set{"sig", "signature"}            # signed-URL params (frequently intentional)
+                          "privatetoken", "accesskey", "apitoken", "apisecret",
+                          "xapikey", "xaccesstoken", "xauthtoken", "secretaccesskey"}
+        # Session identifiers, and the token of a link sent by mail, which works once.
+        LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
+                          "invitationtoken", "unlocktoken"}
+        MED_PARAMS = Set{"session", "sessionid", "sid"} | LINK_TOKENS
+        LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
         # non-JWT values like `eyJx.yy.z`. A real signed JWT's signature is far longer.
@@ -52,6 +57,7 @@ module Gori
             norms.each_with_index.with_object({} of String => String) { |(name, i), acc| acc[name] ||= @pairs[i][1] }
           end
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
+          getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
 
           def initialize(@pairs : Array({String, String}))
           end
@@ -65,6 +71,9 @@ module Gori
         # (`?pass=weekend`) or a render pass (`?pass=2`).
         LOGIN_NAMES = Set{"user", "username", "usr", "uname", "login", "loginname", "email", "mail", "account",
                           "uid", "userid"}
+        # What stands beside a `pw`, which is otherwise a page's width: `id=…&pw=…` is how a Korean
+        # login form spells itself.
+        LOGIN_IDS = Set{"id", "loginid", "memid", "memberid", "mbid"}
 
         private def analytics_sid?(query : Query, value : String) : Bool
           return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
@@ -78,21 +87,55 @@ module Gori
         # and Maps load with it, and `secrets` rates it Low in a body for the same reason).
         class_getter public_google_key : Regex { /\AAIza[0-9A-Za-z_\-]{35}\z/ }
 
-        # A Mapbox PUBLIC token. It is JWT-shaped after `pk.`; the secret kind starts `sk.`.
-        MAPBOX_PUBLIC = "pk.eyJ"
-
         # What this parameter's value is worth, given what its name says (`tier`); nil for a value
         # that opens nothing.
         private def severity(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name, value = query.norms[idx], query.pairs[idx][1]
-          return if placeholder?(value) || value.starts_with?(MAPBOX_PUBLIC)
-          return if SecretInUrl.bare_pass.matches?(name) && !query.login?
-          return Store::Severity::Low if SecretInUrl.public_google_key.matches?(value) || firebase_download?(ctx, query)
+          return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(ctx, name, value)
+          return if other_word?(query, name, value)
+          return Store::Severity::Low if meant_for_a_page?(value) || firebase_download?(ctx, query)
           return tier unless name == "sid"
           return if analytics_sid?(query, value)
-          # Engine.IO names the polling transport it is on (Socket.IO sends this on every request).
-          # The id dies with the connection and is no login, but it does address a live one.
-          query.named?("eio", "transport") ? Store::Severity::Info : tier
+          # Engine.IO names the polling transport it is on (Socket.IO sends this on every request), and
+          # Google's WebChannel its version and request number (Firestore). The id dies with the
+          # connection and is no login, but it does address a live one.
+          query.named?("eio", "transport") || query.named?("ver", "rid") ? Store::Severity::Info : tier
+        end
+
+        # A password's name that is also another word: `pass=2` is a step, `pw=1280` a page's width.
+        private def other_word?(query : Query, name : String, value : String) : Bool
+          return !query.login? if SecretInUrl.bare_pass.matches?(name)
+          name == "pw" && (!query.login_id? || SecretInUrl.pixels.matches?(value))
+        end
+
+        # A key that ships in a page and is limited by what it may do there.
+        private def meant_for_a_page?(value : String) : Bool
+          SecretInUrl.public_google_key.matches?(value) || SecretInUrl.supabase_anon?(value)
+        end
+
+        # A value made to be read by every visitor: a Mapbox `pk.`, a Supabase, Stripe or PostHog
+        # publishable key, and the address of a crypto TOKEN, which is what `token=0x…` names.
+        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|pk_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
+        class_getter pixels : Regex { /\A\d{1,4}\z/ }
+
+        def self.public_value?(value : String) : Bool
+          public_key.matches?(value)
+        end
+
+        # The `anon` JWT of a Supabase project, which its docs put in the page: row-level security is
+        # what guards the data. `service_role` is the secret one.
+        def self.supabase_anon?(value : String) : Bool
+          return false unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
+          claims = Base64.decode_string(segment)
+          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"anon"))
+        rescue Base64::Error
+          false
+        end
+
+        # The Maps JavaScript API signs its own calls with a number of up to six digits.
+        private def maps_checksum?(ctx : Context, name : String, value : String) : Bool
+          name == "token" && value.size <= 6 && value.each_char.all?(&.ascii_number?) &&
+            ctx.host.compare("maps.googleapis.com", case_insensitive: true) == 0
         end
 
         # A Firebase Storage download link: its `token` is what makes the link work, like the
@@ -130,8 +173,8 @@ module Gori
         private def jwt_param(ctx : Context, query : Query) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
           query.pairs.each do |(n, v)|
-            next unless SecretInUrl.jwt_value.matches?(v) && !v.starts_with?(MAPBOX_PUBLIC)
-            next unless sev = jwt_severity(ctx, query, n)
+            next unless SecretInUrl.jwt_value.matches?(v) && !SecretInUrl.public_value?(v)
+            next unless sev = SecretInUrl.supabase_anon?(v) ? Store::Severity::Low : jwt_severity(ctx, query, n)
             best = {n, sev} if best.nil? || sev > best[1]
           end
           best
@@ -167,16 +210,16 @@ module Gori
         class_getter bare_pass : Regex { /\Apass\d?\z/ }
 
         private def password_param?(norm : String) : Bool
-          (norm.includes?("pass") || norm.includes?("pwd")) &&
+          (norm.includes?("pass") || norm.includes?("pw") || norm.includes?("pswd")) &&
             SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
         end
 
         # A name once lowercased and stripped of punctuation: the password words themselves with
         # whatever stands in front (`confirm_password`, `user[pwd]`), a number or a role behind
         # (`password1`, `password_new`), and `pass` only behind a word that makes it a password
-        # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not). `password_hint` and
-        # `password_strength` stay out.
-        class_getter password_word : Regex { /(?:(?:password|passwd|pwd)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase)\d?\z/ }
+        # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not), as is `pw` (`userPw`,
+        # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out.
+        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
 
         def self.password_name?(name : String) : Bool
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))
@@ -192,8 +235,11 @@ module Gori
         # without spinning up a PCRE match per parameter name.
         private def placeholder?(value : String) : Bool
           v = decode(value).strip
-          v.empty? || Secrets::PLACEHOLDER_VALUES.includes?(v.downcase)
+          v.empty? || Secrets::PLACEHOLDER_VALUES.includes?(v.downcase) || SecretInUrl.masked.matches?(v)
         end
+
+        # What a page shows in place of a password it will not print.
+        class_getter masked : Regex { Utf8.tolerant(/\A[*•●]+\z/) }
 
         def self.normalize(name : String) : String
           (URI.decode_www_form(name) rescue name).scrub.downcase.delete("-_")

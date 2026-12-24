@@ -24,6 +24,20 @@ describe Gori::Probe::Passive::Auth do
     end
   end
 
+  # `"Bearer " + localStorage.getItem("token")` before anyone signed in, and `curl -u :`.
+  it "does not read a header that was built from nothing as a credential" do
+    with_store do |store|
+      codes = ->(auth : String) do
+        probe_codes_of(probe_analyze(store, scheme: "http", req_headers: "Authorization: #{auth}\r\n",
+          resp_head: "HTTP/1.1 401 Unauthorized\r\n\r\n", status: 401)).select(&.in?("insecure_bearer_auth", "insecure_basic_auth"))
+      end
+      ["Bearer undefined", "Bearer null", "bearer NaN", "Token [object Object]", "Basic Og==",
+       "Basic #{Base64.strict_encode("undefined:undefined")}"].each { |auth| {auth, codes.call(auth)}.should eq({auth, [] of String}) }
+      codes.call("Bearer undefined1x9").should eq(["insecure_bearer_auth"])
+      codes.call("Basic #{Base64.strict_encode("null:hunter2")}").should eq(["insecure_basic_auth"])
+    end
+  end
+
   it "names the scheme it saw" do
     with_store do |store|
       probe_analyze(store, scheme: "http", req_headers: "Authorization: Token 9944b0\r\n", resp_head: "HTTP/1.1 200 OK\r\n\r\n")

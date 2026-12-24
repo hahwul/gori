@@ -70,6 +70,13 @@ describe Gori::Graphql do
     end
   end
 
+  describe ".endpoint_path?" do
+    it "reads the path, not a query that names one" do
+      {"/graphql", "/api/v1/GraphQL?op=me", "/x/gql"}.each { |t| GQL.endpoint_path?(t).should be_true, t }
+      {"/login?next=/graphql", "/x?p=/gql/", "/gqlx"}.each { |t| GQL.endpoint_path?(t).should be_false, t }
+    end
+  end
+
   describe ".from_query" do
     it "decodes query/operationName/variables from a GET target" do
       op = GQL.from_query("p?query=%7Bme%7D&operationName=Op&variables=%7B%22x%22%3A1%7D")

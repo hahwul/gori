@@ -144,4 +144,18 @@ describe Gori::Probe::Active::SsrfOast do
       rule.dedup_key(query, opts).should_not eq(rule.dedup_key(body, opts))
     end
   end
+
+  # One parameter is asked about. The server puts a return address in a Location and never opens it.
+  it "takes the URL the server fetches before the one the browser is sent to" do
+    with_store do |store|
+      name = ->(target : String) {
+        opts = Gori::Probe::Active::Options.new(oob: BodyMinter.new)
+        rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target), opts).not_nil!.params.map(&.name)
+      }
+      name.call("/p?returnUrl=https://a.test/&imageUrl=https://b.test/x.png").should eq(["imageUrl"])
+      name.call("/p?return_to=https://a.test/&x=https://b.test/").should eq(["x"])
+      name.call("/p?next=https://a.test/").should eq(["next"])
+      name.call("/p?a=https://a.test/&url=https://b.test/").should eq(["url"])
+    end
+  end
 end
