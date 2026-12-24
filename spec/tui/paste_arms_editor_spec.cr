@@ -186,8 +186,16 @@ describe "workbench inputs take a paste in bulk" do
       controller.paste_text("{}").should be_true
       s.payload.text.should end_with("{}")
 
+      # DECODE's SECRET too: by keys, the line break a secret was copied with would be the ↵
+      # that opens the wordlist picker. FORGE's has no such ↵ and keeps the key path.
+      s.pane = :secret
+      controller.accepts_bulk_paste?.should be_true
+      controller.paste_text("s3cret\n").should be_true
+      s.secret.should eq("s3cret")
+      controller.toggle_mode
       s.pane = :secret
       controller.accepts_bulk_paste?.should be_false
+      controller.paste_text("k").should be_false
     end
   end
 end
