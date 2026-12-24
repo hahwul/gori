@@ -374,6 +374,7 @@ private SPAWN_SITES = {
   "src/gori/tui/controllers/statusline_controller.cr" => {2, "statusline"}, # /bin/sh, or cmd.exe on Windows
   # NOT settings-derived: the program is discovered, hardcoded, or comes off the wire
   "src/gori/browser.cr"                  => {2, nil}, # a detected browser; certutil
+  "src/gori/disk_space.cr"               => {1, nil}, # system df for the project volume (#2381)
   "src/gori/tui/runner/external_open.cr" => {1, nil}, # hardcoded open/xdg-open
   "src/gori/update.cr"                   => {3, nil}, # tar, and the release manifest's own step
   "src/gori/update/channel.cr"           => {1, nil}, # the platform package manager
