@@ -51,7 +51,8 @@ module Gori
     def self.migrate_global_rules(*, from : Env::Syntax, to : Env::Syntax,
                                   env_names : Enumerable(String)? = nil,
                                   bind_names : Enumerable(String) = [] of String,
-                                  enabled_bind_names : Enumerable(String)? = nil) : GlobalReport?
+                                  enabled_bind_names : Enumerable(String)? = nil,
+                                  backup : Bool = true) : GlobalReport?
       return nil if from == to
       rules = Settings.rewriter_rules
       return nil if rules.empty?
@@ -71,9 +72,9 @@ module Gori
         rule.copy_with(replacement: String.new(after))
       end
       return nil if touched.zero?
-      backup = backup_settings_file(to)
+      path = backup_settings_file(to) if backup
       Settings.rewriter_rules = migrated
-      GlobalReport.new(from, to, touched, tokens, backup)
+      GlobalReport.new(from, to, touched, tokens, path)
     end
 
     # `settings.json.pre-namespaced-20260913-142530` beside the file, before the rules in it are

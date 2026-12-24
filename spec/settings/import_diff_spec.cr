@@ -1,0 +1,66 @@
+require "../support/settings"
+
+describe Gori::Settings, ".import_diff" do
+  it "applies the real section parser without changing the settings or writing a file" do
+    previous = Gori::Settings.path_override
+    path = File.tempname("gori-compare")
+    Gori::Settings.path_override = path
+    saved = Gori::Settings.export_document(Gori::Settings::SECTION_KEYS)
+    port = Gori::Settings.bind_port
+    raw = %({"network":{"bind_port":#{port}},"display":{"preview_body_kib":-42},"theme":"goriday","unknown":null})
+    diff = Gori::Settings.import_diff(JSON.parse(raw), ["network", "display", "unknown"]).changes
+    diff.keys.should eq(["network", "display"])
+    diff["network"].should be_empty
+    diff["display"].should eq(["display.preview_body_kib  #{Gori::Settings.preview_body_kib} → 1"])
+    Gori::Settings.export_document(Gori::Settings::SECTION_KEYS).should eq(saved)
+    File.exists?(path).should be_false
+  ensure
+    Gori::Settings.path_override = previous
+  end
+
+  it "shows built-in theme names but hides custom names and command text" do
+    old = Gori::Settings.theme
+    Gori::Settings.theme = "goridark"
+    themes = ["goridark", "goriday"]
+    root = JSON.parse(%({"theme":"goriday","editor":{"command":"private"}}))
+    diff = Gori::Settings.import_diff(root, builtin_themes: themes).changes
+    diff["theme"].should eq(["theme  goridark → goriday"])
+    diff["editor"].should eq(["editor.command  changed (values hidden)"])
+    hidden = Gori::Settings.import_diff(JSON.parse(%({"theme":"private"})), builtin_themes: themes).changes
+    hidden["theme"].should eq(["theme  changed (values hidden)"])
+    Gori::Settings.theme.should eq("goridark")
+  ensure
+    Gori::Settings.theme = old if old
+  end
+
+  it "counts list clears and replacements without disclosing keys, entries or ignored local settings" do
+    tabs = Gori::Settings.tab_prefs
+    env = Gori::Settings.env_vars
+    Gori::Settings.tab_prefs = [{"old", true}]
+    Gori::Settings.env_vars = [{"SECRET", "before"}]
+    root = JSON.parse(%({"tabs":[],"env":{"prefix":"!","vars":[{"key":"OTHER","value":"private"}]}}))
+    diff = Gori::Settings.import_diff(root).changes
+    diff["tabs"].should eq(["tabs  replace list (1 → 0)"])
+    diff["env"].should eq(["env.vars  replace list (1 → 1)"])
+    Gori::Settings.env_vars.should eq([{"SECRET", "before"}])
+    Gori::Settings.tab_prefs.should eq([{"old", true}])
+  ensure
+    Gori::Settings.tab_prefs = tabs if tabs
+    Gori::Settings.env_vars = env if env
+  end
+
+  it "keeps rejected values out of warnings, and restores state after a refusal" do
+    previous = Gori::Settings.warning_io
+    warnings = IO::Memory.new
+    Gori::Settings.warning_io = warnings
+    diff = Gori::Settings.import_diff(JSON.parse(%({"user_agents":"private"})))
+    diff.warning.should be_true
+    warnings.to_s.should be_empty
+    expect_raises(Gori::Error) do
+      Gori::Settings.import_diff(JSON.parse(%({"network":{"upstream_proxy":123}})))
+    end
+    Gori::Settings.warning_io.should be(warnings)
+  ensure
+    Gori::Settings.warning_io = previous
+  end
+end

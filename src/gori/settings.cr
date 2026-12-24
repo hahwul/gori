@@ -70,6 +70,7 @@ require "./settings/discover"
 require "./settings/update"
 require "./settings/fuzzer"
 require "./settings/redaction"
+require "./settings/import_diff"
 
 module Gori
   # Global, persisted user settings — the editable runtime CONFIG for one gori
@@ -176,7 +177,8 @@ module Gori
 
     # Load persisted values into the class properties. Tolerant: a missing or
     # malformed file leaves the defaults (or CLI-provided values) in place.
-    def self.load : Nil
+    # A profile diff must leave even a corrupt or pre-migration settings file alone.
+    def self.load(*, read_only : Bool = false) : Nil
       @@loaded_raw = nil
       @@loaded_preferences.clear
       @@mcp_features_malformed = false
@@ -219,10 +221,10 @@ module Gori
         end
         # "No file at the default path" and "no file at the path you named" are different facts —
         # see `explicit_path?`. Only the first one is a date gori may act on.
-        adopt_env_syntax_for_absent_key(absent_explicit: !@@load_unreadable && explicit_path?)
+        adopt_env_syntax_for_absent_key(read_only, absent_explicit: !@@load_unreadable && explicit_path?)
         return
       end
-      root = load_root(raw)
+      root = load_root(raw, read_only)
       unless root
         # If a peer repairs the file before we save, only changes relative to the
         # fallback state (including the recovered token grammar) belong to us.
@@ -285,7 +287,7 @@ module Gori
       @@loaded_preferences = root.as_h.select { |key, _| PREFERENCE_DEFAULTS.has_key?(key) }
       # LAST, so the re-base above describes the file as it was READ and the rewrite below is a
       # genuine change to the `env` and `rewriter` sections rather than a no-op the merge discards.
-      adopt_env_syntax_for_absent_key if env_syntax_origin.absent?
+      adopt_env_syntax_for_absent_key(read_only) if env_syntax_origin.absent?
     rescue
       # `serialize` raised. Every section from disk is already
       # applied by here, so the in-memory state is whole and `save` stays allowed — a
@@ -321,7 +323,7 @@ module Gori
     #
     # A failed write is not fatal: the grammar applies to this run either way, and the next start
     # re-derives the same answer from the same file.
-    private def self.adopt_env_syntax_for_absent_key(absent_explicit : Bool = false) : Nil
+    private def self.adopt_env_syntax_for_absent_key(read_only : Bool, absent_explicit : Bool = false) : Nil
       if absent_explicit
         self.env_syntax = UNREADABLE_ENV_SYNTAX
         self.env_syntax_origin = EnvSyntaxOrigin::Unreadable
@@ -345,7 +347,8 @@ module Gori
       # Bare is what absence already meant, so there is nothing to re-spell and nothing to write —
       # which is also what keeps a spec home (pinned bare) from growing a settings.json.
       return if target.bare?
-      report = EnvMigration.migrate_global_rules(from: Env::Syntax::Bare, to: target)
+      report = EnvMigration.migrate_global_rules(from: Env::Syntax::Bare, to: target, backup: !read_only)
+      return if read_only
       @@env_syntax_global_migration = report
       # ONLY when the rewrite actually moved a rule. A `load` that WRITES is not a read, and an
       # unconditional save here was one:
@@ -725,14 +728,14 @@ module Gori
     # knows to look for it. STDERR is safe on every surface — `gori mcp`'s purity invariant
     # is about STDOUT — and the TUI, which would lose it under the alt screen, reads
     # `load_warning` instead.
-    private def self.load_root(raw : String) : JSON::Any?
+    private def self.load_root(raw : String, read_only : Bool) : JSON::Any?
       JSON.parse(raw)
     rescue
       # 0600 like the file it is a copy of — it carries the same secrets verbatim. Whether
       # it landed decides the wording: pointing at a copy that isn't there is worse than
       # not mentioning one (write_private returns Nil, so track it with a flag).
       kept = false
-      unless raw.empty?
+      unless read_only || raw.empty?
         begin
           keep_corrupt(raw)
           kept = true
@@ -752,7 +755,7 @@ module Gori
         s << "settings.json is not valid JSON — using defaults for this run (#{path})"
         if kept
           s << "; your file is preserved at #{path}.corrupt"
-        elsif !raw.empty?
+        elsif !read_only && !raw.empty?
           s << "; could not back up the file to #{path}.corrupt — a save will retry first"
         end
         s << "; #{grammar_note}" if grammar_note
@@ -1752,7 +1755,21 @@ module Gori
     end
 
     def self.import_document(raw : String, only : Array(String)? = nil) : Array(String)
-      incoming = JSON.parse(raw).as_h
+      selected = apply_import(JSON.parse(raw).as_h, only)
+      # `save` REPORTS failure rather than raising, because a failed write must not crash the
+      # TUI. Discarding that here meant a full disk, a read-only filesystem or an unwritable
+      # config directory printed "imported N section(s)" and exited 0 with nothing persisted —
+      # the silent-success shape `gori settings` was just fixed to stop producing elsewhere.
+      # There is no TUI on this path; Gori::Error is the CLI's expected-error type and CLI.run
+      # turns it into a clean abort.
+      unless save
+        raise Error.new("settings were applied in memory but could not be written to #{path}")
+      end
+      selected
+    end
+
+    # Common to the preview and the writer. This updates process settings, but never saves.
+    private def self.apply_import(incoming : Hash(String, JSON::Any), only : Array(String)?) : Array(String)
       selected = incoming.keys.select do |k|
         (only.nil? || only.includes?(k)) && SECTION_KEYS.includes?(k)
       end
@@ -1769,15 +1786,6 @@ module Gori
       end
       apply_sections(JSON.parse(filtered))
       renumber_imported_ids(incoming, selected, counters, locals)
-      # `save` REPORTS failure rather than raising, because a failed write must not crash the
-      # TUI. Discarding that here meant a full disk, a read-only filesystem or an unwritable
-      # config directory printed "imported N section(s)" and exited 0 with nothing persisted —
-      # the silent-success shape `gori settings` was just fixed to stop producing elsewhere.
-      # There is no TUI on this path; Gori::Error is the CLI's expected-error type and CLI.run
-      # turns it into a clean abort.
-      unless save
-        raise Error.new("settings were applied in memory but could not be written to #{path}")
-      end
       selected
     end
 
