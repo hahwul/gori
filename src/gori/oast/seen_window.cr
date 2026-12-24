@@ -24,6 +24,25 @@ module Gori::Oast
       true
     end
 
+    # The items of one poll whose keys are new here, in order. A provider that keeps its log
+    # answers every poll with all of it, and one longer than `cap` pushed its own head out with
+    # its tail: every poll then announced the whole log again. So the last poll is always
+    # remembered whole, and what leaves first is what it no longer held.
+    def fresh(items : Array(T), & : T -> K) : Array(T) forall T
+      out = items.select do |item|
+        key = yield item
+        known = @seen.has_key?(key)
+        @seen.delete(key) if known
+        @seen[key] = nil
+        !known
+      end
+      keep = {@cap, items.size}.max
+      while @seen.size > keep
+        @seen.shift
+      end
+      out
+    end
+
     def includes?(key : K) : Bool
       @seen.has_key?(key)
     end

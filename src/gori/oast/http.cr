@@ -26,8 +26,9 @@ module Gori::Oast
   end
 
   # Production client over the shared routed HTTP transport.
-  # A fresh client per call, keyed on the URL's own origin — the poll cadence is seconds,
-  # not a hot path, and each provider may hit a different host.
+  # A fresh connection per call, keyed on the URL's own origin — the poll cadence is seconds,
+  # not a hot path, and each provider may hit a different host. What carries over is the trust
+  # store, which costs more to read than the rest of a poll put together.
   class HttpClient < Http
     TIMEOUT = 20.seconds
 
@@ -45,6 +46,8 @@ module Gori::Oast
     # time inside TIMEOUT: MCP's single tool fiber, `gori run oast` and the TUI poller all
     # waited on it. A real register or poll is one round trip and a few kilobytes.
     EXCHANGE_BUDGET = TIMEOUT * 3
+
+    @trust : OpenSSL::SSL::Context::Client?
 
     def initialize(@exchange_budget : Time::Span = EXCHANGE_BUDGET)
     end
@@ -73,8 +76,10 @@ module Gori::Oast
       client = begin
         Gori::HttpTransport.client(uri, verify_tls: true,
           connect_timeout: {TIMEOUT, @exchange_budget}.min, read_timeout: TIMEOUT,
-          deadline: Time.instant + @exchange_budget)
+          deadline: Time.instant + @exchange_budget, tls_context: trust_for(uri))
       rescue ex : Gori::HttpTransport::Error
+        # Read the CA bundle again next time: it is what the operator is about to fix.
+        @trust = nil if ex.kind.try(&.tls_verify?)
         raise ex.expired? ? deadline_error(method, host) : ex
       end
 
@@ -116,6 +121,11 @@ module Gori::Oast
       ensure
         client.close
       end
+    end
+
+    private def trust_for(uri : URI) : OpenSSL::SSL::Context::Client?
+      return unless uri.scheme.try(&.downcase) == "https"
+      @trust ||= Gori::HttpTransport.verifying_context
     end
 
     private def deadline_error(method : String, host : String) : ExchangeError

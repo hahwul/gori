@@ -75,6 +75,10 @@ module Gori::Oast
       true
     end
 
+    def hands_over_once? : Bool
+      true
+    end
+
     # `DELETE /api/bin/{binId}` — the bin IS the listener, so deleting it is what makes the
     # payloads minted from this session stop resolving. Bins expire on their own in ~30
     # minutes, which is why the missing teardown was easy to miss and is still not a reason to

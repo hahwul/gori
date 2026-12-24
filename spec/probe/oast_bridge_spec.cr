@@ -207,6 +207,33 @@ describe Gori::Probe::OutOfBand do
     end
   end
 
+  it "reads a project's callbacks a page at a time, and up to the one it started from" do
+    oob_store do |store|
+      page = Gori::Probe::OutOfBand::SWEEP_PAGE
+      tokens = [0, page - 1, page, page * 2 + 3].map { |i| {i, "corr12345678%012d" % i} }.to_h
+      tokens.each_value do |t|
+        store.insert_probe_oast_probe(t, t, 7_i64, "ssrf_oast", "ssrf_#{t}", Gori::Probe::Category::ACTIVE,
+          "Blind SSRF", Gori::Store::Severity::High, "acme.test", "https://acme.test/", nil, nil)
+      end
+      (page * 2 + 4).times do |i|
+        store.insert_oast_callback(7_i64, "u#{i}", "dns", nil, "10.0.0.1", tokens[i]? || "x", "r".to_slice, nil, i.to_i64)
+      end
+      dets, watermark = Gori::Probe::OutOfBand.sweep(store, 0_i64)
+      dets.map(&.code).should eq(tokens.values.map { |t| "ssrf_#{t}" })
+      watermark.should eq(store.newest_oast_callback_id)
+      Gori::Probe::OutOfBand.sweep(store, watermark).should eq({[] of Gori::Probe::Detection, watermark})
+    end
+  end
+
+  it "moves its watermark past callbacks no probe was waiting for" do
+    oob_store do |store|
+      store.newest_oast_callback_id.should eq(0)
+      Gori::Probe::OutOfBand.sweep(store, 0_i64)[1].should eq(0)
+      store.insert_oast_callback(7_i64, "u", "dns", nil, "10.0.0.1", "x", "r".to_slice, nil, 1_i64)
+      Gori::Probe::OutOfBand.sweep(store, 0_i64)[1].should eq(store.newest_oast_callback_id)
+    end
+  end
+
   it "mints against the most-recently-polled session, not merely the newest row" do
     oob_store do |store|
       old_id = store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corrold", "s", nil, nil)

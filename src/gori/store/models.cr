@@ -2157,6 +2157,23 @@ module Gori
       end
     end
 
+    # The same callback without its two raw sides, which are as large as whoever reached the
+    # listener chose: what a LIST of callbacks holds. `Store#oast_callback_raw` reads the rest.
+    struct OastCallbackRow
+      getter id : Int64
+      getter session_id : Int64
+      getter created_at : Int64
+      getter provider_uid : String
+      getter protocol : String
+      getter method : String?
+      getter source_ip : String?
+      getter full_id : String
+
+      def initialize(@id, @session_id, @created_at, @provider_uid, @protocol, @method,
+                     @source_ip, @full_id)
+      end
+    end
+
     enum FuzzRunDeleteStatus
       Deleted
       NotFound

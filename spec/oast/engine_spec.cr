@@ -229,6 +229,26 @@ describe Gori::Oast do
       i.raw_request.should contain("opcode: QUERY")
     end
 
+    # interactsh hands over a poll once and forgets it, so what one bad item costs is that item.
+    it "keeps the interactions around a malformed one, and lets other fibers run between them" do
+      provider = O::Interactsh.new("https://oast.pro")
+      session = O::Session.new(1_i64, O::ProviderKind::Interactsh, "https://oast.pro",
+        "abc123", "sec", private_key_pem: PRIV_PEM, registered: true)
+      data = Array.new(3000) { MSG_B64 } + ["not base64!", "", Base64.strict_encode("x" * 40), nil, MSG_B64]
+      turns = 0
+      polling = true
+      spawn do
+        while polling
+          turns += 1
+          Fiber.yield
+        end
+      end
+      results = provider.poll(FakeHttp.new("/poll", {"data" => data, "aes_key" => AESKEY_B64}.to_json), session)
+      polling = false
+      results.size.should eq(3001)
+      turns.should be > 1
+    end
+
     it "generates local payloads with the session id and a zbase32 nonce" do
       provider = O::Interactsh.new("https://oast.pro")
       correlation_id = "c6rj61aciaeutn2ae680"
@@ -628,6 +648,19 @@ describe Gori::Oast do
       session = O::Session.new(0_i64, O::ProviderKind::Interactsh, "https://oast.test", "corr", "sec")
       expect_raises(Gori::Error, /interactsh poll: HTTP 401 could not authenticate/) do
         O::Interactsh.new("https://oast.test").poll(StatusHttp.new(401, "could not authenticate"), session)
+      end
+    end
+
+    it "says how to get back a session the interactsh server has forgotten" do
+      session = O::Session.new(0_i64, O::ProviderKind::Interactsh, "https://oast.test", "corr", "sec")
+      provider = O::Interactsh.new("https://oast.test")
+      body = %({"error":"could not get interactions: could not get correlation-id from cache"})
+      expect_raises(Gori::Error, /no longer holds this session.* a resume registers .*HTTP 400 .*from cache/) do
+        provider.poll(StatusHttp.new(400, body), session)
+      end
+      wrong_secret = %({"error":"could not get interactions: invalid secret key passed for user"})
+      expect_raises(Gori::Error, /\Ainteractsh poll: HTTP 400 .*invalid secret key/) do
+        provider.poll(StatusHttp.new(400, wrong_secret), session)
       end
     end
   end

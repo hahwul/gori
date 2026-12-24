@@ -2399,7 +2399,7 @@ module Gori
         s = oast_session(h)
         return s if s.is_a?(Result)
         sid = str(h, "session_id")
-        fresh = s.provider.poll(s.http, s.session).select { |i| s.seen.add?(i.unique_id) }
+        fresh = s.seen.fresh(s.provider.poll(s.http, s.session), &.unique_id)
         # Queued BEFORE anything else can raise: they are marked seen and drained from the
         # provider, so the retryable error below must not be the last anyone hears of them.
         s.pending.concat(fresh.map { |i| oast_callback_json(i, s.kind_label) })
@@ -2408,7 +2408,7 @@ module Gori
         # oast_start handle has no row to file them under and stays ephemeral.
         if row = s.store_session_id
           store.touch_oast_session(row)
-          fresh.each { |i| Oast::Sessions.record_callback(store, row, i) }
+          Oast::Sessions.record_callbacks(store, row, fresh)
         end
         # Under REPLY_ROWS_BUDGET (#1659): a callback's bytes are sized by whoever hit the
         # listener, so the reply carries what fits and the rest stay pending for the next poll.

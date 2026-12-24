@@ -12,6 +12,27 @@ describe Gori::Oast::SeenWindow do
     w.add?("b").should be_false
     w.add?("a").should be_true # older than the window: shown again (the store dedups the row)
   end
+
+  it "answers what is new in a poll, in order, once" do
+    w = Gori::Oast::SeenWindow(String).new(10)
+    w.fresh(%w[a b a c], &.itself).should eq(%w[a b c])
+    w.fresh(%w[c d b], &.itself).should eq(%w[d])
+    w.fresh([] of String, &.itself).should be_empty
+  end
+
+  # custom-http, boast and webhook.site answer every poll with their whole log. One longer than
+  # the window used to be announced again, all of it, every five seconds.
+  it "remembers the last poll whole, however long, and forgets what it no longer held first" do
+    w = Gori::Oast::SeenWindow(String).new(3)
+    log = (1..8).map(&.to_s)
+    w.fresh(log, &.itself).should eq(log)
+    w.fresh(log, &.itself).should be_empty
+    w.fresh(log + ["9"], &.itself).should eq(["9"])
+    w.size.should eq(9)
+    w.fresh(["9", "1"], &.itself).should be_empty
+    w.size.should eq(3) # back to its cap, the last poll in it
+    w.fresh(["9", "1"], &.itself).should be_empty
+  end
 end
 
 describe Gori::Oast::Sessions do

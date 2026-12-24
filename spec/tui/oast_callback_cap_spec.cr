@@ -24,7 +24,8 @@ include Gori::Tui
 # The fix is a WINDOW, not a destructive trim: the newest `CALLBACK_CAP` rows are held in
 # memory, every evicted row is still in `oast_callbacks`, and the pane SAYS SO — a silent cap
 # in the one tab whose whole job is evidence is its own defect. These examples pin all three
-# halves: the buffer stops growing, `@seen` stops growing with it, and the operator can see it.
+# halves: the buffer stops growing, the dedup state does not grow in its place, and the operator
+# can see it.
 
 # The CA is the one slow part of standing a Session up (a root keypair), and it is pure
 # infrastructure here — no example asserts anything about it — so it is built once.
@@ -86,7 +87,7 @@ private def callbacks_pane(controller : OastController) : String
 end
 
 describe "Gori::Tui::OastController — the callback buffer is a bounded window" do
-  it "stops growing past CALLBACK_CAP, and stops @seen growing with it" do
+  it "stops growing past CALLBACK_CAP, with no dedup state growing in its place" do
     over = 50
     total = OastController::CALLBACK_CAP + over
     with_oast_controller do |controller, _host, session, sid|
@@ -94,9 +95,9 @@ describe "Gori::Tui::OastController — the callback buffer is a bounded window"
 
       # The defect: this was `total`, and one CbRow carries the full raw request AND response.
       controller.@callbacks.size.should eq(OastController::CALLBACK_CAP)
-      # @seen interned one uid per row in lockstep — capping the rows alone would have left
-      # the same unbounded growth behind, just with a smaller constant.
-      controller.@seen.size.should eq(OastController::CALLBACK_CAP)
+      # Dedup once interned one uid per row in lockstep — capping the rows alone would have left
+      # the same unbounded growth behind. The row id is what answers now, behind a watermark.
+      controller.@live_ids.should be_empty
       controller.@evicted.should eq(over)
 
       # A WINDOW, not a destructive trim: not one interaction left the project DB.
@@ -153,27 +154,27 @@ describe "Gori::Tui::OastController — the callback buffer is a bounded window"
       controller.on_enter # full reload: clears everything and re-folds the WHOLE table
 
       controller.@callbacks.size.should eq(OastController::CALLBACK_CAP)
-      controller.@seen.size.should eq(OastController::CALLBACK_CAP)
       # Recomputed from the table, not carried across — a revisit must not inflate the count.
       controller.@evicted.should eq(over)
       callbacks_pane(controller).should contain("#{over} older kept in the project DB")
     end
   end
 
-  it "keeps dedup sound: a uid still inside the window never appends a second row" do
+  it "keeps dedup sound: a uid the project DB holds never appends a second row" do
     with_oast_controller do |controller, _host, _session, sid|
       flood(controller, sid, OastController::CALLBACK_CAP + 50)
       before = controller.@callbacks.size
 
-      # The newest interaction, re-announced by the provider on the next poll. Its uid is
-      # inside the window, so @seen still holds it — trimming the OLD end is what preserves
-      # that, since reconcile only ever re-reads rows NEWER than the watermark.
-      controller.@oast_events.send(
-        Gori::Oast::CallbackEvent.new(sid, interaction(OastController::CALLBACK_CAP + 49)))
+      # The newest interaction, re-announced by the provider on the next poll — and the oldest,
+      # whose row left the window long ago.
+      [OastController::CALLBACK_CAP + 49, 0].each do |n|
+        controller.@oast_events.send(Gori::Oast::CallbackEvent.new(sid, interaction(n)))
+      end
       controller.drain_events
 
       controller.@callbacks.size.should eq(before)
       controller.@evicted.should eq(50)
+      controller.@hits[sid].should eq(before + 50)
     end
   end
 
@@ -181,9 +182,10 @@ describe "Gori::Tui::OastController — the callback buffer is a bounded window"
     total = OastController::CALLBACK_CAP + 50
     with_oast_controller do |controller, _host, _session, sid|
       flood(controller, sid, total)
-      # @seen used to BE the hit count (its size is the job note's "N hits"); now that it is
-      # windowed, the count is carried separately or the listener's progress would shrink as
-      # it kept receiving.
+      # The job note's "N hits": counted apart from the window, or the listener's progress
+      # would stand still as it kept receiving.
+      controller.@hits[sid].should eq(total)
+      controller.on_enter # and counted again from the table, which the window no longer covers
       controller.@hits[sid].should eq(total)
     end
   end
