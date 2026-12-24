@@ -5,13 +5,13 @@ cd "$(dirname "$0")/../.."
 
 unsupported() {
   if [[ $query == 1 ]]; then exit 0; fi
-  echo 'Needs Linux x86-64, Crystal 1.22.0, llvm-19 and libjemalloc2.' >&2
+  echo 'Needs Linux x86-64, Crystal 1.22.3, llvm-19 and libjemalloc2.' >&2
   exit 1
 }
 
 query=0
 if [[ ${1:-} == --path ]]; then query=1; fi
-[[ $(uname -sm) == 'Linux x86_64' && $(crystal env CRYSTAL_VERSION) == 1.22.0 ]] || unsupported
+[[ $(uname -sm) == 'Linux x86_64' && $(crystal env CRYSTAL_VERSION) == 1.22.3 ]] || unsupported
 command -v llc-19 >/dev/null || unsupported
 llvm=$(llvm-config-19 --version 2>/dev/null) || unsupported
 jemalloc=$(dpkg-query -W -f='${Version}' libjemalloc2 2>/dev/null) || unsupported

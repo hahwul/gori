@@ -1,4 +1,4 @@
-# A build-only frontend for scripts/run_specs.sh on Crystal 1.22.0.
+# A build-only frontend for scripts/run_specs.sh on Crystal 1.22.3.
 # Use the installed compiler sources without the docs and playground dependencies
 # that compiler/requires would pull in through the command line interface.
 require "log"

@@ -82,7 +82,7 @@ in shard 2. The runner applies the lower limit after assigning batches to CI.
 To inspect the plan without compiling, run `scripts/spec_shard.sh --batches spec`
 or `scripts/spec_shard.sh --plan 2 4` for that shard.
 
-On x86-64 Debian or Ubuntu with Crystal 1.22.0, install `llvm-19` and
+On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
 `libjemalloc2`, then run `just spec-compiler` once. This builds a tool from
 the installed Crystal sources. The first setup takes several minutes and
 doesn't compile any project code. Run the same command again after changing
