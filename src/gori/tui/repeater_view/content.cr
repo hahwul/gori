@@ -193,8 +193,13 @@ class Gori::Tui::RepeaterView
     if (prev = @prev_result) && prev.ok?
       Repeater::MessageDiff::Side.decoded(prev.head, prev.body)
     elsif @diffable
-      @original
+      @original.try(&.side)
     end
+  end
+
+  # Whether there is one, without decoding it.
+  private def diff_baseline? : Bool
+    @prev_result.try(&.ok?) || (@diffable && !@original.nil?)
   end
 
   private def build_target(scheme : String, host : String, port : Int32) : String

@@ -53,6 +53,31 @@ describe "Gori::Tui::RepeaterView send history" do
     view.send_history.first.request.should start_with("GET /2 ")
   end
 
+  it "keeps no more than SEND_HISTORY_BYTES of sends, and always the last one" do
+    view = RepeaterView.new
+    view.load_blank
+    body = Bytes.new(RepeaterView::SEND_HISTORY_BYTES // 4)
+    big = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, body, nil, 1_i64)
+    6.times do |i|
+      view.sent_request = {"https://a.test", "GET /#{i} HTTP/1.1\r\n\r\n", false, true, nil, false}
+      view.apply(big)
+    end
+    view.send_history.map(&.request.split[1]).should eq(%w[/3 /4 /5])
+    huge = Gori::Repeater::Result.new(big.head, Bytes.new(RepeaterView::SEND_HISTORY_BYTES + 1), nil, 1_i64)
+    view.apply(huge)
+    view.send_history.size.should eq(1)
+  end
+
+  it "asks for a quick look only while a young send is out" do
+    view = RepeaterView.new
+    view.load_blank
+    view.answer_due?.should be_false
+    view.inflight = true
+    view.answer_due?.should be_true
+    view.inflight_since = Time.instant - RepeaterView::ANSWER_DUE
+    view.answer_due?.should be_false
+  end
+
   it "refuses while a send is in flight, and records no refused send" do
     view = RepeaterView.new
     view.load_blank

@@ -674,7 +674,7 @@ class Gori::Tui::RepeaterView
     # shown: an errored send (its error lives in the response view) or no
     # baseline to compare against yet. Focus (target/request/response) is also
     # left untouched, keeping the user where they were.
-    @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline
+    @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline?
     resp_wrap_reset
     kept = nil unless @resp_mode == mode
     @scroll, @scroll_sub = kept || {0, 0}

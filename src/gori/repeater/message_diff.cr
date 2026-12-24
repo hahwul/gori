@@ -50,6 +50,19 @@ module Gori
         end
       end
 
+      # A captured message to diff against later, decoded when a diff first asks. The Repeater
+      # keeps one per tab from project open on, and most are never compared.
+      class Baseline
+        def initialize(@head : Bytes?, @body : Bytes?)
+        end
+
+        getter side : Side do
+          decoded = Side.decoded(@head, @body)
+          @body = nil # the decoded copy replaces it
+          decoded
+        end
+      end
+
       record Comparison,
         a : Array(String),
         b : Array(String),
