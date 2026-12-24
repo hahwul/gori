@@ -1,5 +1,6 @@
 require "../support/store"
 require "../../src/gori/dom"
+require "../support/dom_reports"
 
 private PAGE_HEAD = "GET /p?a=1 HTTP/1.1\r\nHost: app.test\r\nSec-Fetch-Dest: document\r\n" \
                     "Accept-Encoding: gzip, br\r\nIf-None-Match: \"e\"\r\n\r\n"
@@ -102,15 +103,34 @@ describe Gori::Dom::Hooks do
       hooks.report?("http://app.test#{hooks.script.path}").should be_true
       hooks.report(stale, "https", "app.test", 443, body)
       hooks.report(hooks.script.path, "https", "other.test", 443, body)
-      store.dom_events(Gori::Dom::Kind::Sink).should be_empty
       hooks.report(hooks.script.path, "https", "app.test", 8443, body)
       hooks.report(hooks.script.path, "https", "app.test", 8443, body)
+      await_reports(hooks, 2)
+      store.dom_event_count(Gori::Dom::Kind::Sink).should eq(1)
       row = store.dom_events(Gori::Dom::Kind::Sink).first
       row.page.should eq("https://app.test:8443/p")
       row.hits.should eq(4)
       hooks.reports.should eq(2)
       hooks.report(hooks.script.path, "https", "app.test", 443, "{".to_slice)
-      hooks.reports.should eq(2)
+      hooks.report(hooks.script.path, "https", "app.test", 443, body)
+      await_reports(hooks, 3)
+      hooks.reports.should eq(3)
+    end
+  end
+
+  # Over HTTP/2 the caller is the fiber that reads every stream of the connection.
+  it "takes reports without waiting for the store, and stores them all in order" do
+    with_hooks do |hooks, store|
+      hooks.enable
+      hooks.report(hooks.script.path, "https", "app.test", 443, %({"e":[{"k":"innerHTML","v":"first"}]}).to_slice)
+      store.dom_event_count(Gori::Dom::Kind::Sink).should eq(0) # nothing has run but this fiber
+      total = Gori::Dom::Hooks::INBOX * 2                       # more than it holds: the caller waits, nothing is lost
+      total.times do |i|
+        hooks.report(hooks.script.path, "https", "app.test", 443, %({"e":[{"k":"innerHTML","v":"v#{i}"}]}).to_slice)
+      end
+      await_reports(hooks, total + 1)
+      row = store.dom_events(Gori::Dom::Kind::Sink).first
+      {row.hits, row.value}.should eq({total + 1, "v#{total - 1}"})
     end
   end
 end

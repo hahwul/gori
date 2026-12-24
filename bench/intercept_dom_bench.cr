@@ -127,3 +127,44 @@ with_bench_store do |store|
     view.refilter
   end
 end
+
+# What the connection that carries a page's report waits for. Over HTTP/2 that is the one fiber
+# reading every stream of the connection.
+with_bench_store do |store|
+  scope = Gori::Scope.load(store)
+  scope.add("include", "host", "app.test")
+  hooks = Gori::Dom::Hooks.new(scope, store)
+  hooks.enable
+  take = ->(body : Bytes) { hooks.report(hooks.script.path, "https", "app.test", 443, body) }
+  item = ->(value : String) { {k: "innerHTML", f: "query:q", v: value, s: "render (https://app.test/a.js:1:2)", u: "https://app.test/p", n: 1} }
+  usual = {t: "", e: Array.new(5) { |i| item.call("<b>#{i}</b>" * 200) }, l: [] of String}.to_json.to_slice
+  full = {t: "", e: Array.new(60) { |i| item.call("<b>#{i}</b>" * 500) }, l: [] of String}.to_json.to_slice
+  handler = %q(function(e){ if (e.origin.indexOf("a") > -1) { /* c */ go("x\n", 'y', /z/g) } }) * 50
+  listeners = {t: "", e: [] of String, l: Array.new(55) { {s: "", h: handler, n: 1, o: "", m: "", u: ""} }}.to_json.to_slice
+  escapes = %({"t":"\\ud83d#{"\\n" * 127_000}"}).to_slice
+  capture = Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "app.test", port: 443, method: "POST",
+    target: "/x", http_version: "HTTP/1.1", head: "POST /x HTTP/1.1\r\n\r\n".to_slice, body: Bytes.new(256 * 1024, 0x61_u8),
+    source: Gori::FlowSource::Kind::Proxy)
+
+  # The time in `report` alone, with the reports before it stored.
+  time = ->(name : String, n : Int32, body : Bytes, queued : Int32) do
+    ms = 0.0
+    n.times do
+      queued.times { store.insert_flow_deferred(capture) }
+      t = Time.instant
+      take.call(body)
+      ms += (Time.instant - t).total_milliseconds
+      while hooks.@storing
+        sleep 1.millisecond
+      end
+      store.await_writes
+    end
+    puts "#{name.ljust(58)} #{(ms / n).round(3).to_s.rjust(10)} ms"
+  end
+  time.call("dom: take a page's usual report (5 writes)", 50, usual, 0)
+  time.call("dom: take one of #{full.size // 1024} KB (60 writes)", 10, full, 0)
+  time.call("dom: take one of #{listeners.size // 1024} KB (55 listeners)", 10, listeners, 0)
+  time.call("dom: take one of #{escapes.size // 1024} KB of escapes", 10, escapes, 0)
+  time.call("dom: take the usual one behind 50 queued captures", 10, usual, 50)
+  measure("dom: read #{escapes.size // 1024} KB of escapes", 10) { Gori::Dom::Report.parse(escapes, "https://app.test") }
+end

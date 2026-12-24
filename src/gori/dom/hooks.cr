@@ -20,11 +20,19 @@ module Gori
     # turning them on is the operator's act each time, and it needs an include rule: with none,
     # "in scope" would mean every site the browser visits.
     class Hooks < Proxy::PageHook
+      # Reports taken and not stored yet, each up to `MAX_REPORT` bytes. A connection that brings
+      # one more waits, so a page cannot fill memory with them.
+      INBOX = 32
+
+      private record Filed, base : String, host : String, body : Bytes
+
       getter script : Script
 
       def initialize(@scope : Scope, @store : Store, @script : Script = Script.new)
         @on = Atomic(Bool).new(false)
         @reports = Atomic(Int64).new(0_i64)
+        @inbox = Channel(Filed).new(INBOX)
+        @storing = false
       end
 
       # Whether the operator turned the hooks on. `active?` also needs a scope to act in.
@@ -75,9 +83,32 @@ module Gori
       def report(target : String, scheme : String, host : String, port : Int32, body : Bytes) : Nil
         # Another session's token: the page was hooked before this project opened.
         return unless Url.origin_path(target) == @script.path && active_for_host?(host)
-        entries = Report.parse(body, "#{scheme}://#{Url.authority(scheme, host, port)}", @script.tag.size)
+        @inbox.send(Filed.new("#{scheme}://#{Url.authority(scheme, host, port)}", host, body))
+        return if @storing
+        @storing = true
+        spawn(name: "gori-dom-reports") { store_filed }
+      end
+
+      # Store what the inbox holds, in order, and end. On a fiber of its own because a commit waits
+      # for the captures queued before it, and over HTTP/2 the caller is the one fiber that reads
+      # every stream of the connection (P6).
+      private def store_filed : Nil
+        loop do
+          select
+          when filed = @inbox.receive
+            store(filed)
+          else
+            break
+          end
+        end
+      ensure
+        @storing = false # nothing yields between the empty inbox and here
+      end
+
+      private def store(filed : Filed) : Nil
+        entries = Report.parse(filed.body, filed.base, @script.tag.size)
         return if entries.empty?
-        @store.record_dom_events(host, entries)
+        @store.record_dom_events(filed.host, entries)
         @reports.add(1_i64)
       rescue ex
         ::Log.warn(exception: ex) { "DOM hooks: a page report was not stored" }

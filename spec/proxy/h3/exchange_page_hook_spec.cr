@@ -3,6 +3,7 @@ require "../../spec_helper"
 {% skip_file if flag?(:without_http3) %}
 
 require "../../support/h3_proxy_rig"
+require "../../support/dom_reports"
 
 # The DOM hooks over HTTP/3, with a real client and origin on either side.
 
@@ -41,6 +42,7 @@ describe "H3::Exchange DOM hooks" do
 
         report = %({"e":[{"k":"innerHTML","f":"hash","v":"<b>","z":3,"s":"","u":"https://localhost/p#<b>","n":1}],"l":[]})
         H3ProxyRig.exchange(conn, H3ProxyRig.get(hooks.script.path, method: "POST"), report).status.should eq("204")
+        await_reports(hooks, 1)
         store.dom_event_count(Gori::Dom::Kind::Sink).should eq(1)
         origin.requests.map(&.path).should eq(["/p"])
         rig.sink.requests.size.should eq(1)
