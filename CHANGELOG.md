@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Compress** shows free disk space and warns when temporary files may not fit. If reclaiming space fails after deletion, **Retry** runs only VACUUM.
+
 - The OAST tab is faster and holds far less memory. A project with thousands of callbacks opens at once, a callback of several MB scrolls without lag, and a burst of callbacks or a large poll no longer freezes the screen (#2372).
 - OAST callbacks are no longer lost when you stop a listener or leave the project during a poll, or when the project database is busy. The tab says so, keeps them in memory and saves them again. A provider that answers with a log of more than 2,000 entries no longer announces all of them on every poll (#2372).
 - When an interactsh server no longer holds a session, for example after a restart, the error says so and that resuming the listener brings its payloads back (#2372).

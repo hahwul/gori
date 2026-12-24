@@ -804,6 +804,10 @@ A project opened over its cap (the cap lowered later, a project captured with `0
 
 Raising the cap takes effect on the next project open. Lowering it does not reclaim disk right away. Pruning frees pages for reuse inside the database file but does not shrink the file, so on-disk size drops only after a **Compress** from the project picker, which runs `VACUUM`.
 
+Before you confirm **Compress**, compare the free space on the project volume with the estimate for temporary files. The estimate allows for up to twice the database size. It is a warning, since temporary files may use another volume and the actual size varies. If free space is unknown, check it yourself before continuing.
+
+Compression permanently deletes the selected data before SQLite reclaims disk space. If that last step fails, **Retry** runs only `VACUUM`. It never repeats the deletions. Cancelling the retry leaves any completed deletions in place.
+
 Surfaces that do not own capture never prune, regardless of the cap: `gori mcp`'s store, a project opened only to count its objects for a delete preview, and a freshly created project.
 
 ### oast_providers

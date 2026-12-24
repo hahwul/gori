@@ -82,11 +82,18 @@ class Gori::Store
     end
   end
 
-  # On-disk size before and after a compaction, for the picker's result line. `vacuumed`
-  # is false when the strip committed but VACUUM (which needs ~db-size scratch) failed — the
-  # data WAS removed, only the OS-level reclaim was skipped, so the caller must not report
-  # "compress failed".
-  record CompactResult, before_bytes : Int64, after_bytes : Int64, vacuumed : Bool = true do
+  # The deletion transaction has already committed when VACUUM runs. Only
+  # SQLITE_FULL warrants telling the user to make room before retrying.
+  enum VacuumFailure
+    DiskFull
+    Other
+  end
+
+  record CompactResult, before_bytes : Int64, after_bytes : Int64, vacuum_failure : VacuumFailure? = nil do
+    def vacuumed : Bool
+      vacuum_failure.nil?
+    end
+
     def reclaimed_bytes : Int64
       {before_bytes - after_bytes, 0_i64}.max
     end
@@ -276,18 +283,20 @@ class Gori::Store
         # inside a transaction (see schema.cr) so it runs after the commit. The strip
         # is now durable, so a VACUUM failure (e.g. SQLITE_FULL — it needs ~db-size
         # scratch) must NOT re-raise as "compress failed": the data is already removed.
-        vacuumed = true
-        begin
+        failure = begin
           db.exec("VACUUM")
+          nil
+        rescue ex : SQLite3::Exception
+          ex.code == LibSQLite3::Code::FULL.value ? VacuumFailure::DiskFull : VacuumFailure::Other
         rescue
-          vacuumed = false
+          VacuumFailure::Other
         end
       ensure
         db.close
       end
       # VACUUM may recreate the -wal/-shm sidecars; re-tighten them to 0600.
       harden_permissions(path)
-      CompactResult.new(before, File.info(path).size, vacuumed)
+      CompactResult.new(before, File.info(path).size, failure)
     ensure
       open_guard.close
       lock.close
