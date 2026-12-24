@@ -365,7 +365,7 @@ module Gori::CLI
     abort "gori settings import: #{file} is not a settings document (expected a JSON object)" unless root.as_h?
 
     return run_settings_diff(root, sections, allow_commands) if diff
-    Settings.load
+    Settings.load(read_only: dry)
     # Settings gori could not load leave EVERY section at its factory default and the 3-way
     # merge without a base, so the `save` inside import_document writes those defaults over
     # the operator's real file — theme, env token values, hostname overrides, upstream rules,

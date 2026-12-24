@@ -1,11 +1,36 @@
 require "../spec_helper"
 
 module Gori::CLI
+  def self.settings_dry_run_for_spec(profile : String) : Nil
+    run_settings_import([profile, "--dry-run"])
+  end
+
   def self.settings_diff_for_spec(root : JSON::Any, only : Array(String)? = nil)
     output = IO::Memory.new
     warnings = IO::Memory.new
     run_settings_diff(root, only, false, output, warnings)
     {output.to_s, warnings.to_s}
+  end
+end
+
+describe "gori settings import --dry-run" do
+  it "leaves a corrupt local file and its previous backup untouched without --diff" do
+    previous = Gori::Settings.path_override
+    dir = File.tempname("gori-dry-run")
+    Dir.mkdir_p(dir)
+    path = File.join(dir, "settings.json")
+    profile = File.join(dir, "profile.json")
+    Gori::Settings.path_override = path
+    File.write(path, "{broken")
+    File.write("#{path}.corrupt", "previous backup")
+    File.write(profile, "{}")
+    Gori::CLI.settings_dry_run_for_spec(profile)
+    File.read(path).should eq("{broken")
+    File.read("#{path}.corrupt").should eq("previous backup")
+  ensure
+    Gori::Settings.path_override = previous
+    Gori::Settings.load
+    FileUtils.rm_rf(dir) if dir
   end
 end
 

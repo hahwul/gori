@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Compress** shows free disk space and warns when temporary files may not fit. If reclaiming space fails after deletion, **Retry** runs only VACUUM.
+- **Compress** warns about low disk space and stops if it detects a project change before deletion. If reclaiming space fails after deletion, **Retry** runs only VACUUM.
 
 - The OAST tab is faster and holds far less memory. A project with thousands of callbacks opens at once, a callback of several MB scrolls without lag, and a burst of callbacks or a large poll no longer freezes the screen (#2372).
 - OAST callbacks are no longer lost when you stop a listener or leave the project during a poll, or when the project database is busy. The tab says so, keeps them in memory and saves them again. A provider that answers with a log of more than 2,000 entries no longer announces all of them on every poll (#2372).
@@ -23,7 +23,7 @@
 - The Sitemap can show only the endpoints you have not tested yet (`Space` `Z` `U`), and `Space` `f` lists every captured request of the selected host or path in History (#2353).
 - The Repeater puts `▾` on the border of a request or response that goes on below the pane, and a sub-tab gori named keeps the end of its path, as in `GET /api…/members` (#2353).
 - `⇧K` and `⇧J` move a payload set up or down in the Fuzzer's CONFIG card, which changes the position it feeds (#2353).
-- `gori settings import FILE --dry-run --diff` shows which fields would change and how many entries each list would replace. It hides command text and private values.
+- `gori settings import FILE --dry-run --diff` shows which fields would change and how many entries each list would replace. Both preview modes leave local files untouched, and the diff hides command text and private values.
 - Project settings show `● unsaved` until an edit is applied. Clearing Bind Port, Bind IP, a timeout or the capture limit goes back to the global value, where it used to be refused as invalid (#2353).
 - Press a tab's number twice to go straight into it: `5 5` reaches the Repeater's panes, where it used to take `5` and `Enter` twice. The tab bar names the key. A saved Repeater session now opens on REQUEST instead of TARGET, and a new one still starts on TARGET (#2350).
 - Probe can group its findings by site. `Space` `Z` `C` goes from by check to by site to one row per finding. A site's row counts its findings by severity, the worst site comes first, and `c` on it dismisses the findings it shows (#2347).

@@ -2384,7 +2384,7 @@ The diff hides command text, environment values, list entries and custom theme n
 
 Import goes through the same writer the TUI uses, so it keeps the atomic write and cannot clobber a concurrently-running gori's edit to, or deletion of, a section it did not touch. Unrecognised sections in the file are reported and ignored.
 
-If gori cannot load your `settings.json` (unparseable, unreadable, or a `--config` pointing at something it cannot open), both `export` and `import` refuse, since every section would read as its factory default. Fix or remove the file first. An unparseable one is kept alongside it as `settings.json.corrupt`. `--dry-run` still runs, since it writes nothing, and says on stderr that the comparison is against defaults.
+If gori cannot load your `settings.json` (unparseable, unreadable, or a `--config` pointing at something it cannot open), both `export` and `import` refuse, since every section would read as its factory default. Fix or remove the file first. A regular import or export tries to back up an unparseable file as `settings.json.corrupt`. With or without `--diff`, `--dry-run` leaves the file and any existing backup untouched and reports on stderr that it is comparing against defaults.
 
 `env`, `decoder` and `oast_providers` are excluded from an export by default: `env` holds token values, `decoder` holds your saved chain library (open sub-tabs live in the project store, not here), and `oast_providers` holds self-hosted interactsh tokens. Name one in `--sections` (`--sections env`) to include it. `upstream_rules` is safe to share: it stores a username and an environment-variable *name*, never a password.
 

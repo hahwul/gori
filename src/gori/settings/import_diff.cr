@@ -71,6 +71,8 @@ module Gori::Settings
     end
 
     private def self.visible(path, value, themes) : String?
+      # serialize_redaction omits the disabled flag, even when other fields are present.
+      return "false" if path == "redaction.default" && value.nil?
       return unless value
       return value.to_s unless value.as_bool?.nil?
       return value.to_s if value.as_i64? && NUMBERS.includes?(path)

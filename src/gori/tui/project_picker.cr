@@ -206,6 +206,7 @@ module Gori::Tui
       # The picker holds no open Store, so it acts on the project's db file directly.
       @compact = nil.as(CompactOverlay?)
       @compact_project = nil.as(Project?)
+      @compact_source = nil.as(Store::CompactSource?)
       # ctrl-f: the cross-project flow search, and the flow a hit asked `run`'s caller to open
       # the chosen project on (see focus_flow_id).
       @search = resume_search
@@ -1245,6 +1246,7 @@ module Gori::Tui
       @pending_deletes = [] of Project
       @pending_compact = nil
       @compact_project = nil
+      @compact_source = nil
     end
 
     # --- marks (multi-select) -------------------------------------------------
@@ -1602,6 +1604,7 @@ module Gori::Tui
         @pending_deletes = [] of Project
         @pending_compact = nil
         @compact_project = nil
+        @compact_source = nil
       end
     end
 
@@ -1753,13 +1756,19 @@ module Gori::Tui
       # VACUUM path) instead of freezing on the stale frame.
       @mode = :measuring
       render
-      stats = begin
-        Store.measure(project.db_path)
+      preview = begin
+        Store.prepare_compact(project.db_path)
       rescue Gori::Error | IO::Error | DB::Error | SQLite3::Exception
         @mode = :list
         set_flash(%(can't read "#{project.name}" to compress), ok: false)
         return
       end
+      unless preview
+        @mode = :list
+        set_flash(%(can't compress "#{project.name}" — it's open in another window), ok: false)
+        return
+      end
+      stats, @compact_source = preview
       @compact_project = project
       @compact = CompactOverlay.new(project.name, stats)
       @mode = :compress
@@ -1845,11 +1854,12 @@ module Gori::Tui
     private def commit_compress : Nil
       project = @compact_project
       plan = @pending_compact
-      if project && plan
+      source = @compact_source
+      if project && plan && source
         @mode = :compressing
         render # paint the busy card before the blocking VACUUM
         begin
-          if result = Store.compact(project.db_path, plan)
+          if result = Store.compact(project.db_path, plan, source: source)
             if result.vacuumed
               reclaimed = result.reclaimed_bytes > 0 ? "  (−#{Fmt.size(result.reclaimed_bytes)})" : ""
               set_flash(%(compressed "#{project.name}"  #{Fmt.size(result.before_bytes)} → #{Fmt.size(result.after_bytes)}#{reclaimed}), ok: true)
@@ -1873,6 +1883,7 @@ module Gori::Tui
       @mode = :list
       @compact = nil
       @compact_project = nil
+      @compact_source = nil
     end
 
     private def compact_box(ov : CompactOverlay) : Rect?

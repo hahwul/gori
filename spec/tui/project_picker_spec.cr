@@ -24,6 +24,13 @@ private class ResizedProjectPicker < ProjectPicker
     @backend = MemoryBackend.new(width, height)
   end
 
+  def confirm_compress(project : Gori::Project, &) : Nil
+    start_compress(project)
+    request_compress(@compact.not_nil!)
+    yield
+    commit_compress
+  end
+
   def settled_frame(tick = 0) : MemoryBackend
     @art_frame = ART_ANIM_DONE
     @star_frame = tick
@@ -274,6 +281,25 @@ private class CompressProjectPicker < ProjectPicker
     backend = MemoryBackend.new(w, 1)
     confirm_hint(w, h).draw_centered(Screen.new(backend), 0, w)
     backend.row(0).strip
+  end
+end
+
+describe "ProjectPicker compression confirmation" do
+  it "does not apply a pending plan to a replacement database at the same path" do
+    root = File.tempname("gori-picker-replaced")
+    registry = Gori::ProjectRegistry.new(root)
+    project = registry.create("demo")
+    path = project.db_path
+    Gori::Store.open(path).close
+    picker = ResizedProjectPicker.new(registry, 80, 24)
+    picker.confirm_compress(project) do
+      File.rename(path, "#{path}.old")
+      File.copy("#{path}.old", path)
+    end
+    picker.@flash.to_s.should contain("changed")
+    File.read(path).should eq(File.read("#{path}.old"))
+  ensure
+    FileUtils.rm_rf(root) if root
   end
 end
 

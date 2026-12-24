@@ -2356,7 +2356,7 @@ rewriter  (can carry commands)
 
 import는 TUI와 동일한 저장 경로를 거치므로 원자적 쓰기가 유지되고, 동시에 실행 중인 gori가 건드리지 않은 섹션에 한 편집이나 삭제를 덮어쓰지 않습니다. 파일에 있는 알 수 없는 섹션은 보고하고 무시합니다.
 
-gori가 `settings.json`을 읽지 못하는 상태(파싱 실패, 권한 문제, `--config`가 열 수 없는 대상을 가리키는 경우)라면 모든 섹션이 공장 기본값으로 읽히므로 `export`와 `import` 모두 거부합니다. 먼저 파일을 고치거나 지우세요. 파싱되지 않은 원본은 옆에 `settings.json.corrupt`로 보관됩니다. `--dry-run`은 아무것도 쓰지 않으므로 그대로 실행되고, 비교 대상이 기본값이라는 사실을 stderr로 알려줍니다.
+gori가 `settings.json`을 읽지 못하는 상태(파싱 실패, 권한 문제, `--config`가 열 수 없는 대상을 가리키는 경우)라면 모든 섹션이 공장 기본값으로 읽히므로 `export`와 `import` 모두 거부합니다. 먼저 파일을 고치거나 지우세요. 일반 가져오기와 내보내기는 파싱할 수 없는 파일을 `settings.json.corrupt`로 백업하려고 합니다. `--dry-run`은 `--diff` 사용 여부와 관계없이 원본과 기존 백업을 그대로 두고 기본값과 비교한다는 안내를 stderr로 출력합니다.
 
 `env`, `decoder`, `oast_providers`는 export에서 기본 제외됩니다. `env`는 토큰 값을, `decoder`는 저장된 체인 라이브러리를(열려 있는 하위 탭은 여기가 아니라 프로젝트 저장소에 있습니다), `oast_providers`는 자체 호스팅 interactsh 토큰을 담기 때문입니다. 포함하려면 `--sections`에 이름을 적으세요(`--sections env`). `upstream_rules`는 공유해도 안전합니다. 사용자명과 환경변수 *이름*만 저장하고 비밀번호는 담지 않습니다.
 

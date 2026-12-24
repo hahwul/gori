@@ -172,6 +172,61 @@ describe "Gori::Store::CompactStats#after_bytes" do
 end
 
 describe "Gori::Store.compact" do
+  it "rejects a stale deletion plan but permits VACUUM on the same file after a write" do
+    with_project do |path|
+      Gori::Store.open(path).close
+      _, source = Gori::Store.prepare_compact(path).not_nil!
+      store = Gori::Store.open(path)
+      begin
+        Gori::Store.prepare_compact(path).should be_nil
+        seed_flow_with_bodies(store, "/new")
+      ensure
+        store.close
+      end
+      plan = Gori::Store::CompactPlan.new(response_bodies: true)
+      expect_raises(Gori::Error, /project changed/) do
+        Gori::Store.compact(path, plan, source: source)
+      end
+      retry_plan = Gori::Store::CompactPlan.new
+      Gori::Store.compact(path, retry_plan, source: source).not_nil!.vacuumed.should be_true
+      Gori::Store.measure(path).response_body_bytes.should eq(300_000)
+      fresh = Gori::Store::CompactSource.new(path)
+      Gori::Store.compact(path, plan, source: fresh).not_nil!.vacuumed.should be_true
+      Gori::Store.measure(path).response_body_bytes.should eq(0)
+    end
+  end
+
+  it "checks changes still in the WAL before deleting" do
+    with_project do |path|
+      Gori::Store.open(path).close
+      DB.open("sqlite3:#{path}") do |db|
+        db.exec("PRAGMA wal_autocheckpoint = 0")
+        db.exec("CREATE TABLE marker (n INTEGER)")
+        source = Gori::Store::CompactSource.new(path)
+        db.exec("INSERT INTO marker VALUES (1)")
+        expect_raises(Gori::Error, /project changed/) do
+          Gori::Store.compact(path, Gori::Store::CompactPlan.new(response_bodies: true), source: source)
+        end
+      end
+    end
+  end
+
+  it "refuses a VACUUM retry when the database disappeared or was replaced" do
+    with_project do |path|
+      Gori::Store.open(path).close
+      source = Gori::Store::CompactSource.new(path)
+      plan = Gori::Store::CompactPlan.new
+      File.rename(path, "#{path}.old")
+      expect_raises(Gori::Error, /no longer exists/) do
+        Gori::Store.compact(path, plan, source: source)
+      end
+      File.copy("#{path}.old", path)
+      expect_raises(Gori::Error, /project changed/) do
+        Gori::Store.compact(path, plan, source: source)
+      end
+    end
+  end
+
   it "reclaims already freed pages without deleting any more data" do
     with_project do |path|
       store = Gori::Store.open(path)
@@ -474,6 +529,7 @@ describe "Gori::Store.compact" do
       lock = Gori::CaptureLock.try_at(Gori::CaptureLock.path(File.dirname(path))).not_nil!
       begin
         plan = Gori::Store::CompactPlan.new(response_bodies: true)
+        Gori::Store.prepare_compact(path).should be_nil
         Gori::Store.compact(path, plan).should be_nil
         {% if flag?(:win32) %}
           alias_path = File.join(File.dirname(path), "GORI.DB")
