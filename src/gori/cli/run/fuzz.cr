@@ -506,7 +506,7 @@ module Gori
         # run, which can be long.
         payload_store.try(&.close)
         note_payload_from(command, plan.payload_reports)
-        note_request_macro(command, plan.request_macro_info)
+        note_request_macro(command, plan.request_macro_info, plan.config.request_macro)
         warn_fuzz_marks(plan)
         warn_fuzz_content_length(plan)
         warn_fuzz_unframed_body(plan)

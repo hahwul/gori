@@ -8001,3 +8001,16 @@ undone to its start was still guarded as edited, and went out with its Content-L
 - **The buffer is compared with the held bytes** after every edit, and before the Content-Length is
   brought in line: on a message held with a wrong length, the reflection would undo the undo.
 - **Equal bytes mean the untouched forward**, the one an unopened message gets.
+
+### 2026-12-24 — `body:` reads a chunked body reassembled (#2389)
+
+Refines: [P7](#p7), whose derived projections include the search index. gori stores the wire form, and
+the index tokenized it as it was, so a word on a chunk boundary matched neither half.
+
+- **Only well-formed chunk-size lines come out** (`ContentDecode.unframed`). What follows the last
+  chunk stays searchable, since a smuggled tail is what an operator looks for, and a body stored
+  without the framing its head declares is indexed as it is.
+- **`body~` and the index-free `body:` of a colour rule still read the stored bytes.** They run in
+  SQL over the BLOB, and `body~` is the way to search the framing itself.
+- **Flows indexed before keep their entries.** Re-indexing a large project on upgrade costs more
+  than the few words it would recover.

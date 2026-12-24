@@ -731,6 +731,34 @@ describe "MCP fuzz tools" do
     end
   end
 
+  # A misspelt or misplaced key was dropped and the run went ahead without it.
+  it "refuses a key nothing reads in a payload set or a processor, naming the ones it takes" do
+    with_store do |store|
+      tools = tools_for(store)
+      base = {
+        "template"       => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "url"            => "http://127.0.0.1:1",
+        "allow_unscoped" => true,
+      }
+      list = %([{"list":["a"]}])
+      [
+        [%([{"list":["a"],"encode":"url"}]), "[]", %(unknown list payload set key "encode" (expected list))],
+        [%([{"list":["a"],"file":"/x"}]), "[]", %(unknown list payload set key "file")],
+        [%([{"preset":"sqli","files":"/x"}]), "[]", %((expected preset, file))],
+        [%([{"payload_from":"host:a param-names","max_value":5}]), "[]", %(unknown payload_from payload set key "max_value")],
+        [%([{"numbers":{"from":1,"to":9,"steps":2}}]), "[]", %(unknown numbers key "steps" (expected from, to, step))],
+        [%([{"brute":{"charset":"ab","min":1,"length":3}}]), "[]", %(unknown brute key "length")],
+        [list, %([{"type":"encode","kind":"url","times":2}]), %(unknown encode processor key "times" (expected type, kind))],
+        [list, %([{"type":"prefix","value":"x"}]), %(unknown prefix processor key "value" (expected type, text))],
+      ].each do |(payloads, processors, message)|
+        text, bad = call_raw(tools, "fuzz_start",
+          base.merge({"payloads" => payloads, "processors" => processors}).to_json)
+        bad.should be_true
+        text.should contain(message)
+      end
+    end
+  end
+
   it "accepts structured object payload sets for numbers and brute" do
     port = start_origin
     with_store do |store|

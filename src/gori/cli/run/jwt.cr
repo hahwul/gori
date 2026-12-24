@@ -261,6 +261,8 @@ module Gori
                     token ? Jwt.signing_payload(token) : "{}"
                   end
         signed = Jwt.encode(header, payload, alg, secret)
+        # On STDERR, STDOUT being data: a forgotten --secret and `--secret ''` sign alike.
+        STDERR.puts "gori run jwt: note: signed with the empty secret" if alg.starts_with?("HS") && secret.empty?
         if format == :json
           puts JSON.build { |j| j.object { j.field "token", signed; j.field "alg", alg } }
         else

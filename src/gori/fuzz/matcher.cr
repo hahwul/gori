@@ -699,8 +699,13 @@ module Gori::Fuzz
       @calibrations = @calibrations.transform_values { |c| Calibration.new(c.samples.map(&.copy_with(body: nil))) }
     end
 
+    # An answer the run's match rule names by its own code (`--mc 429`) is the finding, not a
+    # payload that went untested. A class or range that happens to cover it (`4xx`, `200-499`)
+    # is not such a rule: its limited rows match and are still worth re-running.
     private def note_limited(raw : Repeater::Result) : Nil
-      @limited += 1 if raw.rate_limited?
+      return unless raw.rate_limited?
+      return if raw.response.try { |r| @match_status_c.try(&.any?(&.exactly?(r.status))) }
+      @limited += 1
     end
 
     # `resent_count` is the number of CONFIG-retry re-sends `Engine#run_one` made after a
@@ -1204,6 +1209,15 @@ module Gori::Fuzz
         InterceptFilter.status_match?(status, r)
       else
         status >= @a && status <= @b
+      end
+    end
+
+    # Does this term name `status` alone, rather than cover it in a class or a range?
+    def exactly?(status : Int32) : Bool
+      if r = @raw
+        r.lchop('=').to_i? == status
+      else
+        @a == status && @b == status
       end
     end
   end

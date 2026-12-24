@@ -260,6 +260,23 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "jwt_encode asks for a missing secret, and says when the empty one signed" do
+      with_store do |store|
+        tools = tools_for(store)
+        r = tools.call("jwt_encode", JSON.parse(%({"token":"#{jwt}"})))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        r.text.should contain("HS256 signs with 'secret'")
+
+        empty = JSON.parse(tools.call("jwt_encode", JSON.parse(%({"token":"#{jwt}","secret":""}))).text)
+        header, body, sig = empty["token"].as_s.split('.')
+        Gori::Jwt.sign("#{header}.#{body}", "HS256", "").should eq(sig)
+        empty["note"].as_s.should contain("empty secret")
+
+        JSON.parse(tools.call("jwt_encode", JSON.parse(%({"token":"#{jwt}","secret":"k"}))).text)["note"]?.should be_nil
+        tools.call("jwt_encode", JSON.parse(%({"token":"#{jwt}","alg":"none"}))).is_error.should be_false
+      end
+    end
+
     it "jwt_encode signs a payload-only request (no token/header) instead of erroring" do
       with_store do |store|
         call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jwt_encode","arguments":{"payload":"{\\"user\\":\\"admin\\"}","secret":"test"}}})

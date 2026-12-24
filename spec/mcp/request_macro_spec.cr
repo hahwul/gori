@@ -94,6 +94,25 @@ describe "MCP request-time macro" do
     origin.close
   end
 
+  it "says that steps with macro_every:0 do not run" do
+    origin = MacroTokenOrigin.new
+    with_macro_project(origin) do |store, _, _|
+      tools = tools_for(store)
+      off = {"macro_every" => JSON::Any.new(0_i64), "template" => JSON::Any.new("GET /submit?v=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")}
+      started = call_json(tools, "fuzz_start", fuzz_args(origin, off))
+      plan = started["request_macro"]
+      plan["cadence"].as_s.should eq("off")
+      plan["steps"].as_a.map(&.as_s).should eq(["csrf-fetch"])
+      plan["summary"].as_s.should contain("do not run")
+      wait_done(tools, "fuzz_status", started["job_id"].as_s)
+      origin.forms.should eq(0)
+      # No steps asked for, nothing to say.
+      bare = fuzz_args(origin, off.reject("macro_every")).reject("macro_steps")
+      call_json(tools, "fuzz_start", bare)["request_macro"]?.should be_nil
+    end
+    origin.close
+  end
+
   it "ends the job in error when the macro fails, and says why in the status" do
     origin = MacroTokenOrigin.new
     origin.form_status = 500

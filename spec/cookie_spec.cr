@@ -415,3 +415,14 @@ describe "Gori::Cookie.locate" do
     Gori::Cookie.locate("not-a-cookie").should be_nil
   end
 end
+
+describe "Gori::Cookie.algorithm_error" do
+  it "names an unknown algorithm, and one the format cannot sign with" do
+    {"flask", "rack"}.each do |format|
+      Gori::Cookie.algorithm_error(format, "sha1").should be_nil
+      Gori::Cookie.algorithm_error(format, "sha256").not_nil!.should contain("#{format} cookies are signed with sha1 only")
+    end
+    {"sha1", "sha256"}.each { |a| Gori::Cookie.algorithm_error("django", a).should be_nil }
+    {"flask", "django", nil}.each { |f| Gori::Cookie.algorithm_error(f, "md5").not_nil!.should contain("unknown algorithm") }
+  end
+end

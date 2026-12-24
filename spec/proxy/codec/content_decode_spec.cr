@@ -580,6 +580,26 @@ describe Gori::Proxy::Codec::ContentDecode do
     end
   end
 
+  describe ".unframed" do
+    it "takes out chunk framing and nothing else" do
+      head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_slice
+      text = ->(body : String) { String.new(Gori::Proxy::Codec::ContentDecode.unframed(head, body.to_slice)) }
+      text.call("3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n").should eq("abcde\r\n")
+      text.call("3\r\nabc\r\n0\r\nX-T: v\r\n\r\nGET /").should eq("abcX-T: v\r\n\r\nGET /")
+      text.call("3\r\nabc\r\n9\r\ncut").should eq("abccut") # a body cut mid-chunk
+      text.call("3\r\nabc\r\nZZ\r\nrest").should eq("abc\r\nZZ\r\nrest")
+      # Stored without the framing its head declares.
+      text.call(%({"a":1}\n)).should eq(%({"a":1}\n))
+      text.call("").should eq("")
+    end
+
+    it "hands back a body that is not chunk-framed" do
+      body = "3\r\nabc\r\n0\r\n\r\n".to_slice
+      Gori::Proxy::Codec::ContentDecode.unframed("HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n".to_slice, body).should be(body)
+      Gori::Proxy::Codec::ContentDecode.unframed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n".to_slice, body).should be(body)
+    end
+  end
+
   # A chunked body's trailer section (RFC 7230 §4.1.2) used to be captured by NEITHER half of
   # the projection: `dechunk` stops at the terminating 0-chunk and the rendered head stops at
   # the blank line before the body. The `Trailer:` announcement was still echoed, so the loss

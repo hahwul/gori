@@ -437,6 +437,11 @@ module Gori
         prev = store.probe_custom_rules.find { |r| r.id == row_id }
         return not_found("no custom rule with id '#{id}'") unless prev
 
+        # Blank is refused, not read as omitted: the old rule went on scanning under a reply that
+        # said it was updated. `gori run probe rules update` refuses it too.
+        if blank = Probe::CustomRule.blank_update_field(str(h, "title"), str(h, "pattern"))
+          return err("'#{blank}' must not be blank (omit it to keep the current #{blank})", "INVALID_ARGUMENT", field: blank)
+        end
         # Partial, like every other update_* tool: an omitted field keeps its stored value
         # rather than snapping back to create's default (string / info / response / body).
         fields = custom_rule_fields(h, prev)

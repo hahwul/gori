@@ -43,7 +43,7 @@ module Gori
             j.field "status", "running"
             emit_scope(j, sc)
             Miner.write_note(plan.request).try { |n| j.field "write_note", n }
-            emit_request_macro_plan(j, engine.request_macro.try(&.info(engine.concurrency)))
+            emit_request_macro_plan(j, engine.request_macro.try(&.info(engine.concurrency)), plan.config.request_macro)
             # What each `payload_from` name source read (#1352): flows and names counted, the
             # sensitive-value policy, what cut it short. Only when the run had one.
             unless project_reports.empty?

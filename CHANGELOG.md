@@ -45,6 +45,10 @@
 - gori says how many bytes follow the last chunk of a chunked body, and a comparison no longer calls two messages identical when only those bytes differ (#2376).
 - A request the scope refuses no longer uses up `--max-requests`. A fuzz run whose first payloads were refused used to stop with its budget spent and nothing sent (#2379).
 - A minimized request whose body was removed says `Content-Length: 0`. It kept the old length, so sending it waited for a body that never came (#2379).
+- `body:` finds a word that a chunk boundary cuts in a chunked body. This covers traffic captured from this version on; `body~` still reads the stored bytes, chunk-size lines included (#2389).
+- MCP no longer passes over what it did not do. `jwt_encode` asks for a missing `secret` instead of signing with an empty one, `update_*` tools refuse a call whose blank fields change nothing, a payload set or processor refuses a key it does not know, and `macro_every: 0` says that the steps do not run (#2389).
+- `cookie_verify`, `cookie_crack`, `cookie_forge` and `gori run cookie` refuse an `algorithm` that Flask and Rack cookies cannot be signed with. It used to be ignored, so "invalid" was about another algorithm (#2389).
+- A Fuzzer run that matches on 429 (`--mc 429`) no longer says that those payloads were not tested (#2389).
 - An extract rule's condition and an agent's or `gori run`'s intercept filter refuse an unknown field or a value that can never match, such as `status:>=foo`, and say why (#2379).
 - An object id test in Authorize names the identities it left out because no id was given for them. MCP `authorize_start` and its results used to list them as tested (#2376).
 - The JWT tab fills SECRET with the key that verified the token when you go to Encode, and warns when a token is signed with an empty key (#2327).

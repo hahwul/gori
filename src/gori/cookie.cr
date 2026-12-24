@@ -315,6 +315,17 @@ module Gori
       nil
     end
 
+    # Why a cookie of `format` cannot be signed with `algorithm`, or nil. Flask and Rack use
+    # HMAC-SHA1 and have no such knob, so a check asked for under SHA-256 has not been made:
+    # its "invalid" and "not found" would be about the wrong signature.
+    def algorithm_error(format : String?, algorithm : String) : String?
+      unless Django::SUPPORTED_ALGOS.includes?(algorithm)
+        return "unknown algorithm #{algorithm.inspect} (use #{Django::SUPPORTED_ALGOS.join("/")})"
+      end
+      return nil if format.nil? || format == "django" || algorithm == "sha1"
+      "#{format} cookies are signed with sha1 only; the algorithm can be chosen for Django"
+    end
+
     # --- internals ----------------------------------------------------------
 
     # The format name to dispatch on: the explicit `format` (validated) or the detected

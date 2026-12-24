@@ -81,13 +81,14 @@ module Gori
       # Build the forged cookie or raise CookieError with a caller-facing message. Rack takes
       # the opaque base64 `value`; Flask/Django take the session `payload` JSON.
       private def cookie_forge_build(format : String, secret : String, ts : Int64, h) : String
+        algorithm = cookie_algorithm(format, h)
         case format
         when "flask"
           Cookie::Flask.forge(forge_payload(h), secret, ts, salt: str(h, "salt") || Cookie::Flask::SALT)
         when "django"
           Cookie::Django.forge(forge_payload(h), secret, ts,
             salt: str(h, "salt") || Cookie::Django::DEFAULT_SALT,
-            algorithm: django_algorithm(h))
+            algorithm: algorithm || Cookie::Django::DEFAULT_ALGO)
         when "rack"
           data = (str(h, "value") || str(h, "payload")).try(&.presence) ||
                  raise Cookie::CookieError.new("rack forge needs 'value' (the base64 Marshal cookie value)")
@@ -114,35 +115,22 @@ module Gori
         f
       end
 
-      # The Django HMAC algorithm, validated the same way — it was read with NO check at all
-      # (`str(h, "algorithm") || DEFAULT_ALGO`), so `algorithm:"SHA256"` (a plausible casing)
-      # or `"sha512"` travelled down to `Django.hmac_algo` and surfaced as a raise from deep in
-      # the crypto path rather than a refusal naming the argument. Its sibling `format` on
-      # these same three tools has been validated all along. This no-cookie form (cookie_forge,
-      # which mints rather than reads) defaults to SHA-256; the verify/crack tools use
-      # `django_algorithm_for`, which auto-detects from the cookie they DO hold.
-      private def django_algorithm(h) : String
-        a = str(h, "algorithm").try(&.strip.downcase.presence)
-        a.nil? ? Cookie::Django::DEFAULT_ALGO : validate_django_algo(a)
+      # The 'algorithm' the call named, or nil: refused when the cookie's format cannot sign with
+      # it (`Cookie.algorithm_error`), Flask and Rack included, which used to drop it unread.
+      private def cookie_algorithm(format : String?, h) : String?
+        return nil unless a = str(h, "algorithm").try(&.strip.downcase.presence)
+        Cookie.algorithm_error(format, a).try { |why| raise Cookie::CookieError.new(why) }
+        a
       end
 
-      # The verify/crack form: an explicit 'algorithm' is validated and honored, but when it is
+      # The verify/crack form for Django: an explicit 'algorithm' is honored, but when it is
       # absent the algorithm is read off the cookie's own signature length (sha1 = 20 bytes,
       # sha256 = 32) instead of defaulting to sha256 — so a real SHA-1 `sessionid` does not come
       # back `valid:false` / uncracked under the sha256 default even with the correct secret.
       # Same "auto until you pin it" contract the Cookie tab's algorithm badge and `gori run
       # cookie` give; a cookie whose algorithm can't be told falls back to the default.
-      private def django_algorithm_for(cookie : String, h) : String
-        a = str(h, "algorithm").try(&.strip.downcase.presence)
-        return validate_django_algo(a) if a
-        Cookie.detect_django_algo(cookie) || Cookie::Django::DEFAULT_ALGO
-      end
-
-      private def validate_django_algo(a : String) : String
-        unless Cookie::Django::SUPPORTED_ALGOS.includes?(a)
-          raise Cookie::CookieError.new("unknown algorithm #{a.inspect} (use #{Cookie::Django::SUPPORTED_ALGOS.join("/")})")
-        end
-        a
+      private def django_algorithm_for(cookie : String, named : String?) : String
+        named || Cookie.detect_django_algo(cookie) || Cookie::Django::DEFAULT_ALGO
       end
 
       private def cookie_resolved_format(cookie : String, h) : String?
@@ -151,23 +139,27 @@ module Gori
 
       # Verify honoring the per-format salt/algorithm knobs (Flask salt; Django salt+algo).
       private def cookie_verify(cookie : String, secret : String, h) : Bool
-        case cookie_resolved_format(cookie, h)
+        format = cookie_resolved_format(cookie, h)
+        algorithm = cookie_algorithm(format, h)
+        case format
         when "flask" then Cookie::Flask.verify(cookie, secret, salt: str(h, "salt") || Cookie::Flask::SALT)
         when "rack"  then Cookie::Rack.verify(cookie, secret)
         when "django" then Cookie::Django.verify(cookie, secret,
           salt: str(h, "salt") || Cookie::Django::DEFAULT_SALT,
-          algorithm: django_algorithm_for(cookie, h))
+          algorithm: django_algorithm_for(cookie, algorithm))
         else raise Cookie::CookieError.new("unrecognized cookie format")
         end
       end
 
       private def cookie_crack(cookie : String, secrets, h) : String?
-        case cookie_resolved_format(cookie, h)
+        format = cookie_resolved_format(cookie, h)
+        algorithm = cookie_algorithm(format, h)
+        case format
         when "flask" then Cookie::Flask.crack(cookie, secrets, salt: str(h, "salt") || Cookie::Flask::SALT, stop: cancel_signal)
         when "rack"  then Cookie::Rack.crack(cookie, secrets, stop: cancel_signal)
         when "django" then Cookie::Django.crack(cookie, secrets,
           salt: str(h, "salt") || Cookie::Django::DEFAULT_SALT,
-          algorithm: django_algorithm_for(cookie, h), stop: cancel_signal)
+          algorithm: django_algorithm_for(cookie, algorithm), stop: cancel_signal)
         else raise Cookie::CookieError.new("unrecognized cookie format")
         end
       end

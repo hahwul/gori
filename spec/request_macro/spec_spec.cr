@@ -54,6 +54,13 @@ describe Gori::RequestMacro::Spec do
     RM::Spec.new.active?.should be_true # the steps are Plan.build's business, not the spec's
   end
 
+  it "has a line for steps that were turned off, and only for those" do
+    line = Gori::RequestMacro::Spec.new(["login", "csrf"], Gori::RequestMacro::Cadence.off).off_line
+    line.should eq("macro: login → csrf · off, so its steps do not run")
+    Gori::RequestMacro::Spec.new(["login"]).off_line.should be_nil
+    Gori::RequestMacro::Spec.new([] of String, Gori::RequestMacro::Cadence.off).off_line.should be_nil
+  end
+
   it "splits a comma list" do
     RM::Spec.parse_steps("3, csrf-fetch ,,#7").should eq(["3", "csrf-fetch", "#7"])
     RM::Spec.parse_steps(nil).should be_empty

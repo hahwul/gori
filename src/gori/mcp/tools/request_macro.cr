@@ -68,15 +68,16 @@ module Gori
 
       private def request_macro_every_doc(noun : String, race : Bool) : String
         doc = "how often the macro runs: \"request\" (default, before every #{noun}), N (one value shared by N #{noun}s), " \
-              "or \"off\" (steps kept, nothing run)."
+              "or \"off\"/0 (steps kept, nothing run)."
         return doc unless race
         doc + " With race_count, N must be at least the group size: the steps run before a group, which shares the value."
       end
 
       # The plan-time description of the stage, for the start reply — present only for a run
-      # that has a macro, so every other start reply is byte-identical to what it was.
-      private def emit_request_macro_plan(j : JSON::Builder, info : RequestMacro::Info?) : Nil
-        return unless info
+      # that has a macro, so every other start reply is byte-identical to what it was. `spec` is
+      # what the call asked for: steps it turned off are named as such.
+      private def emit_request_macro_plan(j : JSON::Builder, info : RequestMacro::Info?, spec : RequestMacro::Spec?) : Nil
+        return emit_request_macro_off(j, spec) unless info
         j.field "request_macro" do
           j.object do
             j.field "steps" do
@@ -89,6 +90,11 @@ module Gori
             j.field "summary", Serialize.text(info.line)
           end
         end
+      end
+
+      private def emit_request_macro_off(j : JSON::Builder, spec : RequestMacro::Spec?) : Nil
+        return unless spec && (line = spec.off_line)
+        j.field "request_macro", {steps: spec.steps.map { |s| Serialize.text(s) }, cadence: spec.cadence.token, summary: Serialize.text(line)}
       end
 
       # What the macro has done so far. Counts and the first failure's sentence — never a value.

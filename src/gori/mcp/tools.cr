@@ -1708,15 +1708,35 @@ module Gori
         "update_view"          => {"name", "scope"},
       }
 
+      # The fields a blank value leaves as they are, for the tools where nothing is cleared by a
+      # JSON null either. A client that fills every property it was shown sends "" for a kind or
+      # a colour, so a blank one beside a real change is ignored; alone it changes nothing, and
+      # used to be answered as a success. A blank title or pattern is the handler's to refuse.
+      BLANK_KEEPS = {
+        "update_color_rule"    => {"color", "style"},
+        "update_extract_rule"  => {"kind"},
+        "update_oast_provider" => {"name", "kind", "host"},
+        "update_probe_rule"    => {"side", "region", "match_kind", "severity"},
+        "update_rule"          => {"target", "part", "op", "match"},
+        "update_scope_rule"    => {"kind", "match_type"},
+      }
+
       # The refusal for an `update_*` call that names only its row, or nil. Run on the
-      # alias-folded arguments. Any other key counts as a change, JSON null included: on
-      # update_issue `flow_id: null` clears the link, so null is not "absent" here.
+      # alias-folded arguments. Any other key counts as a change, JSON null included, on a tool
+      # `BLANK_KEEPS` does not list: update_issue's `flow_id: null` clears the link.
       private def nothing_to_change(name : String, h : Hash(String, JSON::Any)) : Result?
         return nil unless selectors = UPDATE_SELECTORS[name]?
         # No row named at all is the handler's "missing required" refusal, not this one.
         return nil unless h.has_key?(selectors.first)
-        return nil if h.each_key.any? { |k| !selectors.includes?(k) && !k.starts_with?('_') }
+        keeps = BLANK_KEEPS[name]?
+        return nil if h.any? { |k, v| !selectors.includes?(k) && !k.starts_with?('_') && !keeps_field?(keeps, k, v) }
         nothing_to_change_refusal(name)
+      end
+
+      # Does `value` leave field `key` as it is? `keeps` is the tool's `BLANK_KEEPS` entry.
+      private def keeps_field?(keeps, key : String, value : JSON::Any) : Bool
+        return false unless keeps
+        value.raw.nil? || (keeps.includes?(key) && !!value.as_s?.try(&.blank?))
       end
 
       # The refusal itself, also returned by a handler whose given fields all resolved to
@@ -3711,9 +3731,9 @@ module Gori
       # ONLY frame this argument could ever produce.
       private def ws_out_messages_prop(desc : String? = nil) : JSON::Any
         d = desc || "outbound WebSocket messages"
-        d += ". A plain string (or array, or newline-separated string) is a TEXT frame. Other " \
-             "frames: an object {opcode, text|payload_base64|payload_hex, fin, rsv, mask, mask_key, " \
-             "declared_len} or a spec string \"opcode=ping,text=hi\" (opcode=text|bin|cont|close|" \
+        d += ". A string is TEXT frames, one per line, always. An array holds one frame per entry: a " \
+             "string is TEXT; for others, an object {opcode, text|payload_base64|payload_hex, fin, rsv, mask, " \
+             "mask_key, declared_len} or a spec string [\"opcode=ping,text=hi\"] (opcode=text|bin|cont|close|" \
              "ping|pong|0-15, fin=0|1, rsv=0-7, mask=0|1, mask_key=<hex>, len=<declared length>, " \
              "one of hex=|b64=|text=; text= runs to the end). declared_len/len sets the length " \
              "header independently of the payload"

@@ -70,4 +70,43 @@ describe "MCP update_* with nothing to change" do
       tools.call("update_rule", JSON.parse(%({}))).text.should_not contain("nothing to change")
     end
   end
+
+  # A blank kind or colour means "as it is", so alone it changes nothing; the reply said ok.
+  it "refuses a call whose every field is blank and kept, and applies a real one beside it" do
+    with_store do |store|
+      tools = tools_for(store)
+      probe = mcp_ok_json(tools, "create_probe_rule", %({"title":"t","pattern":"p","severity":"high"}))["id"].as_s
+      color = mcp_ok_json(tools, "create_color_rule", %({"when":"host:a","color":"red"}))["id"].as_i64
+      rule = mcp_ok_json(tools, "create_rule", %({"pattern":"ORIGINAL","replacement":"x"}))["id"].as_i64
+      {
+        {"update_probe_rule", %({"id":"#{probe}","side":"","region":"","match_kind":"","severity":" "})},
+        {"update_color_rule", %({"id":#{color},"color":"","style":""})},
+        {"update_color_rule", %({"id":#{color},"when":null})},
+        {"update_rule", %({"id":#{rule},"op":"","part":""})},
+      }.each do |name, args|
+        r = tools.call(name, JSON.parse(args))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        r.text.should start_with("nothing to change")
+      end
+
+      mcp_ok_json(tools, "update_probe_rule", %({"id":"#{probe}","title":"new","severity":""}))
+      stored = store.probe_custom_rules.first
+      {stored.title, stored.severity}.should eq({"new", Gori::Store::Severity::High})
+      # "" is a value where the field has a "none": it clears the label.
+      mcp_ok_json(tools, "update_color_rule", %({"id":#{color},"name":""}))
+    end
+  end
+
+  it "refuses a blank title or pattern on update_probe_rule, which kept the old one under a success" do
+    with_store do |store|
+      tools = tools_for(store)
+      id = mcp_ok_json(tools, "create_probe_rule", %({"title":"t","pattern":"p"}))["id"].as_s
+      {"title", "pattern"}.each do |field|
+        r = tools.call("update_probe_rule", JSON.parse(%({"id":"#{id}","severity":"high","#{field}":" "})))
+        r.error_code.should eq("INVALID_ARGUMENT")
+        r.text.should contain("'#{field}' must not be blank")
+      end
+      store.probe_custom_rules.first.severity.high?.should be_false
+    end
+  end
 end

@@ -79,3 +79,27 @@ describe "MCP cookie_decode — a value pasted from a header" do
     end
   end
 end
+
+describe "MCP cookie tools — an algorithm the format cannot sign with" do
+  # Flask and Rack sign with HMAC-SHA1 only. A named sha256 was dropped, so `valid:false` and
+  # `found:false` read as an answer about SHA-256.
+  it "refuses it on verify, crack and forge, and takes the one they use" do
+    with_store do |store|
+      tools = tools_for(store)
+      flask = Gori::Cookie::Flask.forge(%({"a":1}), SECRET, 1_700_000_000_i64)
+      rack = Gori::Cookie::Rack.forge("BAh7AA==", SECRET)
+      [flask, rack].each do |cookie|
+        r = verify(tools, cookie, SECRET, %(,"algorithm":"sha256"))
+        r.is_error.should be_true
+        r.text.should contain("signed with sha1 only")
+        crack(tools, cookie, [SECRET], %(,"algorithm":"sha256")).is_error.should be_true
+        verify(tools, cookie, SECRET, %(,"algorithm":"md5")).text.should contain("unknown algorithm")
+        JSON.parse(verify(tools, cookie, SECRET, %(,"algorithm":"SHA1")).text)["valid"].as_bool.should be_true
+        JSON.parse(verify(tools, cookie, SECRET, %(,"algorithm":"")).text)["valid"].as_bool.should be_true
+      end
+      forge = %({"format":"flask","payload":"{}","secret":"k","algorithm":"sha256"})
+      tools.call("cookie_forge", JSON.parse(forge)).is_error.should be_true
+      tools.call("cookie_forge", JSON.parse(forge.sub("flask", "django"))).is_error.should be_false
+    end
+  end
+end

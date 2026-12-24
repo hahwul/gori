@@ -112,6 +112,12 @@ describe "gori run cookie" do
       algo.call(FLASK, nil, "sha256", false).should eq("sha256")
       algo.call(RACK, "rack", "sha256", false).should eq("sha256")
     end
+
+    it "refuses a pinned algorithm that Flask and Rack cannot sign with" do
+      expect_raises(Gori::Cookie::CookieError, "flask cookies are signed with sha1 only") { algo.call(FLASK, nil, "sha256", true) }
+      expect_raises(Gori::Cookie::CookieError, "rack cookies are signed with sha1 only") { algo.call(RACK, "rack", "sha256", true) }
+      algo.call(FLASK, nil, "sha1", true).should eq("sha1")
+    end
   end
 end
 
