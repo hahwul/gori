@@ -7868,3 +7868,21 @@ kept 32 rows and failed the save, while the confirm card promised that every res
 - **Progress is a value, not an event in the queue.** A droppable event in a full queue keeps the
   oldest snapshot, so the consumer now asks for the counters when it is about to wait, and at most
   every 50 ms while it is not.
+
+### 2026-12-24 — An active scan is parallel across hosts, never within one (#2373)
+
+Refines: 2026-12-24 (#2359), where one silent host still cost every other host its turn.
+
+- **The host is the unit** (`Probe::Active::HostQueue`): one worker per host at a time, so a host
+  sees the requests it saw before, in the same order, and rate-limit, lockout and timing checks
+  keep the quiet target they assume. A host is the machine gori dials. Its ports share a turn, and
+  so do names a host override sends to one address. Names that DNS sends to one address do not: a
+  CDN would fold a whole project into one turn.
+- **Four, up to 16** (`probe.concurrency`). What grows with it is what a shared front end sees.
+- **A request smuggling pipeline goes out alone** (`WireSender`). It may leave half a request
+  behind a front end other hosts share, and one of gori's own requests would be answered for it.
+- **The number changes how long a headless scan takes, not what it reports.** The cap is charged
+  in capture order, a skipped flow's unit goes to the next in line, and the coverage samples name
+  the first endpoint of the scan rather than the first to fail.
+- **The live queue has a share per host**, so one busy or silent host cannot fill it. The manual
+  run keeps its own fiber and only shares the pipeline's lock.

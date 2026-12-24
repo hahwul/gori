@@ -67,6 +67,8 @@ module Gori
         persist = probe_persist_arg(h)
         return persist if persist.is_a?(Result)
 
+        concurrency = clamp(optional_int_arg(h, "concurrency"), Settings.probe_concurrency, Settings::PROBE_CONCURRENCY_MAX)
+
         opts = Probe::Active::Options.new(allow_unsafe: unsafe, aggressive: aggressive)
         ids = Probe::Scan.flow_ids(store, filter)
         # Cap only the ACTIVE sends (network volume); the request-free PASSIVE scan always
@@ -91,13 +93,13 @@ module Gori
         # one tool here whose runaway cost is a third party's server, and a cancel used to buy
         # only silence: the client stopped waiting and up to PROBE_ACTIVE_MAX_FLOWS flows of
         # real probes went out anyway. Polled between flows, so the bound is "at most one more
-        # flow's probes". Nothing is written mid-scan, so a stopped scan leaves no partial
+        # flow's probes" on each host at work. Nothing is written mid-scan, so a stopped scan leaves no partial
         # state to reconcile — and it is owed no response, so there is no partial report to
         # shape either.
         coverage = Probe::Active::Coverage.new if active
         found, repeater_n = Probe::Scan.scan_all(store, ids, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts, active_budget: budget, rules: rules,
-          stop: cancel_signal, persist: persist, coverage: coverage,
+          stop: cancel_signal, persist: persist, coverage: coverage, concurrency: concurrency,
           on_error: ->(_where : String, _ex : Exception) { scan_errors += 1; nil })
         capped = budget.exhausted?
 
@@ -766,6 +768,7 @@ module Gori
           s.field "unsafe", boolprop("with active:true, ALSO probe POST/PUT/PATCH/DELETE — may mutate server data")
           s.field "aggressive", boolprop("with active:true, raise caps and widen bypass sets (implies unsafe); authorized targets only")
           s.field "insecure", boolprop("with active:true, skip upstream TLS verification")
+          s.field "concurrency", intprop("with active:true, hosts probed at once, one request each (default #{Settings.probe_concurrency}, max #{Settings::PROBE_CONCURRENCY_MAX})")
           s.field "limit", limitprop("max issue groups to return", PROBE_SCAN_LIMIT)
           s.field "affected_limit", limitprop("affected URLs listed per row; affected_count stops at #{Store::PROBE_AFFECTED_CAP} (affected_capped:true)", PROBE_AFFECTED_LIMIT)
           s.field "persist", boolprop("also WRITE findings to the persisted list (probe_issues), merged by (code, host); refused under --read-only. Dismissed stays dismissed; rescans raise hit_count")

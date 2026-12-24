@@ -104,7 +104,7 @@ module Gori::Tui
       # Network
       Section.new(:network, "settings.network", "Network",
         "Edit the proxy bind address + upstream proxy", :network, :form,
-        keywords: %w[proxy port bind listen upstream socks]),
+        keywords: %w[proxy port bind listen upstream socks probe concurrency]),
       # Reachable via the Network section's "Host overrides" opener field, so it
       # keeps its palette verb but is not given its own tab row (in_tab: false). The
       # keywords keep the section's old name findable ("Hostnames").

@@ -45,7 +45,7 @@ end
 # no `http3:` and sent an HTTP/3 capture's field-framed crafts as HTTP/1.1 text.
 private def probe_sender_transport(version : String) : {Bool, Bool}
   sender = Gori::Probe::Active.sender(flow_detail("GET /a #{version}\r\nHost: t.test\r\n\r\n", version),
-    ungated_outbound, true, 1.second, nil)
+    ungated_outbound, true, 1.second, nil, Gori::Probe::Active::Wire.new)
   {sender.http2?, sender.http3?}
 ensure
   sender.try(&.close)

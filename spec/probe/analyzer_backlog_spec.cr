@@ -39,19 +39,32 @@ module Gori::Probe
       maybe_enqueue_active(detail)
     end
 
+    # The next queued task, taken by a worker that never comes back with it.
+    def backlog_take : ActiveTask
+      host, task = @active_jobs.take.not_nil!
+      @active_jobs.release(host)
+      task
+    end
+
     def backlog_run(task : ActiveTask) : Nil
-      run_active(task)
+      run_active(task, backlog_line)
     end
 
     # The worker's sender for `detail`'s origin, instead of one that dials.
     def backlog_sender(detail : Store::FlowDetail, sender : Gori::Fuzz::Sender) : Nil
-      worker_sender(detail)
-      @worker_sender = sender
+      worker_sender(detail, backlog_line)
+      backlog_line.sender = sender
     end
 
-    # Full, or drained to `size`, without a worker.
-    def backlog_active_waiting=(size : Int32)
-      @active_waiting = size
+    private def backlog_line : Line
+      @backlog_line ||= Line.new
+    end
+
+    # Fill `host`'s share of the queue with tasks for `id`.
+    def backlog_fill(id : Int64, host = "acme.test") : Nil
+      task = ActiveTask.new(id, Active::Options::DEFAULT, [] of String, {"https", host, 443})
+      while @active_jobs.push(host, task)
+      end
     end
   end
 end
@@ -232,16 +245,15 @@ describe "Probe::Analyzer active retry" do
       a = Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, true, overrides: overrides)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_offer(flow).should be_true
-      task = a.@active_jobs.receive
-      a.backlog_active_waiting = 0
+      task = a.backlog_take
       origin = Gori::Probe::Active::Breaker.origin(flow.row, overrides)
       Gori::Probe::Active::Breaker::SILENT_FLOWS.times { a.@breaker.unanswered(origin) }
       a.backlog_run(task)
       a.backlog_retry_active
-      a.@active_waiting.should eq(0)
+      a.@active_jobs.size.should eq(0)
       overrides.add("acme.test", "127.0.0.9").should be_true
       a.backlog_retry_active
-      a.@active_waiting.should eq(1)
+      a.@active_jobs.size.should eq(1)
       a.stop
     end
   end
@@ -251,15 +263,14 @@ describe "Probe::Analyzer active retry" do
     with_store do |store|
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
-      a.backlog_active_waiting = Analyzer::ACTIVE_QUEUE
-      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String, {"https", "acme.test", 443})) }
+      a.backlog_fill(flow.row.id)
+      a.@active_jobs.size.should eq(Analyzer::ACTIVE_QUEUE)
       a.backlog_offer(flow).should be_false
       store.delete_flow(flow.row.id)
       a.backlog_retry_active
       a.@active_retry.keys.should eq([flow.row.id])
 
-      a.@active_jobs.receive
-      a.backlog_active_waiting = Analyzer::ACTIVE_QUEUE - 1
+      a.backlog_take
       a.backlog_retry_active
       a.@active_retry.should be_empty
       a.stop
@@ -302,7 +313,7 @@ describe "Probe::Analyzer active retry" do
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_offer(flow).should be_true
-      task = a.@active_jobs.receive
+      task = a.backlog_take
       store.delete_flow(flow.row.id)
       a.backlog_run(task)
       a.@active_queued_keys.should be_empty
@@ -316,7 +327,7 @@ describe "Probe::Analyzer active retry" do
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_offer(flow).should be_true
-      task = a.@active_jobs.receive
+      task = a.backlog_take
       store.@db.exec("ALTER TABLE flows RENAME TO flows_away")
       a.backlog_run(task) # raising would end the worker
       a.@active_retry.keys.should eq([flow.row.id])
@@ -335,7 +346,7 @@ describe "Probe::Analyzer active retry" do
       flows.each { |f| a.backlog_offer(f).should be_true }
       silent = SilentSender.new(Gori::Fuzz::Origin.new("https", "acme.test", 443), ungated_outbound, false, false)
       a.backlog_sender(flows[0], silent)
-      tasks = flows.map { a.@active_jobs.receive }
+      tasks = flows.map { a.backlog_take }
 
       a.backlog_run(tasks[0])
       silent.sent.should eq(Gori::Probe::Active::Breaker::SILENT_PROBES + 1)
@@ -355,7 +366,6 @@ describe "Probe::Analyzer active retry" do
 
       # Nor is any of them read while the hold lasts; a deleted flow is only noticed by loading it.
       store.delete_flow(flows[3].row.id)
-      a.backlog_active_waiting = 0
       a.backlog_retry_active
       a.@active_retry.size.should eq(4)
       notices = [] of String

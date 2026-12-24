@@ -651,6 +651,30 @@ describe Gori::Settings do
     end
   end
 
+  it "round-trips the number of hosts probed at once and holds it to 1..16" do
+    dir = File.tempname("gori-settings-probehosts")
+    Dir.mkdir_p(dir)
+    prev = ENV["GORI_HOME"]?
+    begin
+      ENV["GORI_HOME"] = dir
+      Gori::Settings.probe_concurrency = 7
+      Gori::Settings.save.should be_true
+      Gori::Settings.probe_concurrency = 1
+      Gori::Settings.load
+      Gori::Settings.probe_concurrency.should eq(7)
+
+      { {0, 1}, {99, 16}, {-3, 1} }.each do |written, read|
+        File.write(Gori::Settings.path, %({"probe":{"concurrency":#{written}}}))
+        Gori::Settings.load
+        Gori::Settings.probe_concurrency.should eq(read)
+      end
+    ensure
+      prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
+      FileUtils.rm_rf(dir)
+      Gori::Settings.probe_concurrency = Gori::Settings::DEFAULT_PROBE_CONCURRENCY
+    end
+  end
+
   # settings:mouse "Drag release". The mode is clamped on the way IN and on the way OUT, the
   # stance every other enumerated setting takes: a hand-edited settings.json holding an unknown
   # word must not reach the drag path, and must not leave the settings row's ←/→ cycle looking

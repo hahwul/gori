@@ -265,6 +265,37 @@ describe SettingsView do
     end
   end
 
+  it "steps through the hosts Probe works on at once, keeps a number of the operator's own, and resets it" do
+    dir = File.tempname("gori-settings-probehosts")
+    Dir.mkdir_p(dir)
+    prev_home = ENV["GORI_HOME"]?
+    prev = Gori::Settings.probe_concurrency
+    row = SettingsView::NETWORK_FIELDS.index! { |f| f.label == "Probe hosts at once" }
+    begin
+      ENV["GORI_HOME"] = dir
+      Gori::Settings.probe_concurrency = 4
+      v = SettingsView.new
+      v.reload(:network)
+      row.times { v.move_field(1) }
+      v.toggle_or_move(1)
+      v.save
+      Gori::Settings.probe_concurrency.should eq(8)
+
+      Gori::Settings.probe_concurrency = 6 # from settings.json: not one of the steps
+      v.reload(:network)
+      v.save
+      Gori::Settings.probe_concurrency.should eq(6)
+
+      v.reset_to_defaults
+      v.save
+      Gori::Settings.probe_concurrency.should eq(Gori::Settings::DEFAULT_PROBE_CONCURRENCY)
+    ensure
+      prev_home ? (ENV["GORI_HOME"] = prev_home) : ENV.delete("GORI_HOME")
+      Gori::Settings.probe_concurrency = prev
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   # The same for the row after it (#1898), which shifted the passthrough field down by one.
   it "toggles Strip dictionary offer on, then resets it to the default on save" do
     dir = File.tempname("gori-settings-dictionary")

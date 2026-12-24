@@ -982,7 +982,7 @@ gori run probe -a
 
 `--severity`는 `info`\|`low`\|`medium`\|`high`\|`critical` 중 하나입니다. `--fail-on=LEVEL`은 스캔이 보고하는 이슈(`--severity`/`--category`/`--in-scope` 적용 후)가 LEVEL 이상이면 `3`으로 종료하게 하므로, CI 잡의 게이트로 쓸 수 있습니다. `--category`는 `headers`\|`cookies`\|`tech`\|`infoleak`\|`cors`\|`client`\|`active`\|`custom`입니다. `-a`/`--active`는 가벼운 액티브 검사도 포함하며, 응답을 받은 액티브 프로브가 하나도 없으면 `1`로 종료합니다. 프로젝트에 스코프가 없거나, 스코프가 다른 호스트를 가리키거나, 선택된 플로우가 없거나, 대상이 죽은 경우입니다. 보고서는 먼저 출력하고, `--fail-on`의 `3`이 우선합니다. `-q`/`--query`로 QL 필터를 겁니다. `--lenient`는 없는 필드 이름을 쓴 쿼리를 거절하지 않고 받아들입니다. `--in-scope`는 프로젝트 스코프 안 호스트의 이슈만 보고합니다. TUI의 `s` 렌즈로, `--active`/`--allow-unscoped`와 무관하게 옵트인입니다. 플로우는 여전히 모두 스캔됩니다.
 
-`--active`와 함께 쓰면 `--unsafe`는 안전하지 않은 메서드(`POST`/`PUT`/`PATCH`/`DELETE`)도 프로브하며, 이 재전송은 서버 데이터를 변경할 수 있습니다. `--aggressive`는 룰별 상한을 높이고 forbidden-bypass 헤더 집합을 넓히며 `--unsafe`도 함께 켭니다. 둘 다 `--allow-unscoped`를 함께 주지 않는 한 스코프 게이트를 따릅니다. `-k`/`--insecure-upstream`은 액티브 재전송의 업스트림 TLS 검증을 생략합니다. 인가된 대상에만 사용하세요.
+`--active`와 함께 쓰면 `--unsafe`는 안전하지 않은 메서드(`POST`/`PUT`/`PATCH`/`DELETE`)도 프로브하며, 이 재전송은 서버 데이터를 변경할 수 있습니다. `--aggressive`는 룰별 상한을 높이고 forbidden-bypass 헤더 집합을 넓히며 `--unsafe`도 함께 켭니다. 둘 다 `--allow-unscoped`를 함께 주지 않는 한 스코프 게이트를 따릅니다. `-k`/`--insecure-upstream`은 액티브 재전송의 업스트림 TLS 검증을 생략합니다. `--concurrency=N`은 동시에 검사할 호스트 수로, 1부터 16까지 줄 수 있고 기본값은 `probe.concurrency` 설정(`4`)입니다. 한 호스트에는 요청을 하나씩만 보냅니다. 인가된 대상에만 사용하세요.
 
 `probe`만 쓰면 스캔하고 출력합니다. `--persist`를 주면 찾은 결과를 라이브 스캐너와 같은 방식으로 합쳐 저장된 발견 항목에도 기록하므로, TUI로 연 적 없는 프로젝트에도 판정 목록이 생깁니다. 기록이 실패하면 보고서를 출력한 뒤 그렇다고 알리고 1로 종료합니다. TUI Probe 탭에 저장되는 발견 항목은 별도 명령으로 다룹니다.
 

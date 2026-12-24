@@ -690,7 +690,8 @@ Settings → **General** → **General**:
 ```json
 {
   "probe": {
-    "active_notify": "when-found"
+    "active_notify": "when-found",
+    "concurrency": 4
   }
 }
 ```
@@ -698,6 +699,7 @@ Settings → **General** → **General**:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `active_notify` | string | `"when-found"` | 액티브 스캔의 알림 시점: `"when-found"`, `"always"`, `"off"` |
+| `concurrency` | integer | `4` | 액티브 스캔이 동시에 검사하는 호스트 수, 1~16. 한 호스트에는 요청을 하나씩만 보냅니다 |
 
 ### discover {#discover}
 

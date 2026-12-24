@@ -92,7 +92,7 @@ module Gori
 
       # The arguments that make `probe_scan` send: every one of them is meaningful only with
       # `active: true`. spec/mcp/tool_filter_spec.cr holds the list to probe_scan's schema.
-      PROBE_SCAN_ACTIVE_ARGS = %w[active allow_unscoped unsafe aggressive insecure]
+      PROBE_SCAN_ACTIVE_ARGS = %w[active allow_unscoped unsafe aggressive insecure concurrency]
       RECON_WITHHELD         = {"probe_scan" => PROBE_SCAN_ACTIVE_ARGS}
 
       # Local note work in a single project. Keep project selection outside the session.

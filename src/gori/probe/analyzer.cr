@@ -12,9 +12,9 @@ require "../host_overrides"
 
 module Gori
   module Probe
-    # Orchestrates passive + active scanning. Owned by Session; runs two fibers off all hot
-    # paths: a passive fiber draining flow-completion events (analyze → upsert issues) and a
-    # single active-worker fiber that probes new in-scope flows for reflected params. The
+    # Orchestrates passive + active scanning. Owned by Session; runs its fibers off all hot
+    # paths: a passive fiber draining flow-completion events (analyze → upsert issues) and the
+    # active workers that probe new in-scope flows, one host each (`Active::HostQueue`). The
     # store writer only does an extra non-blocking publish to feed us; the TUI render loop
     # is never touched. Single-threaded scheduler ⇒ plain ivars need no locks.
     #
@@ -24,7 +24,8 @@ module Gori
     class Analyzer
       ANALYZED_CAP    = 10_000     # bound the seen-flow set (memory plateaus on long runs)
       ACTIVE_SEEN_CAP =  5_000     # bound the active dedup set
-      ACTIVE_QUEUE    =    128     # bounded active flow queue (retry on overflow)
+      ACTIVE_QUEUE    =    128     # flows of one host waiting for a worker (retry on overflow)
+      ACTIVE_QUEUED   =  1_024     # and of all hosts together
       ACTIVE_TIMEOUT  = 10.seconds # per-probe socket timeout
       # How long the active worker keeps its keep-alive sender after the queue goes quiet. Long
       # enough to span the gap between one flow's rules and the next flow's; short enough that
@@ -67,9 +68,20 @@ module Gori
       # matches nothing). nil when it could not be read.
       alias RuleConfigKey = {String?, Array(Store::ProbeCustomRule), Array(Settings::ScanRule)}
       @rule_config_key : RuleConfigKey? = nil
-      # The active worker's keep-alive sender and the dial it was built for. See `worker_sender`.
-      @worker_sender : Fuzz::Sender? = nil
-      @worker_sender_key : {String, String, Int32, {Bool, Bool}, Bool, String?}? = nil
+
+      # An active worker's keep-alive sender and the dial it was built for. See `worker_sender`.
+      private class Line
+        alias Dial = {String, String, Int32, {Bool, Bool}, Bool, String?}
+
+        property sender : Fuzz::Sender? = nil
+        property dial : Dial? = nil
+
+        def close : Nil
+          @sender.try(&.close)
+          @sender = nil
+          @dial = nil
+        end
+      end
 
       # One enabled active rule that WOULD run against a given flow, plus the request count it
       # sends. `active_estimate` returns these (empty when nothing applies) so the manual "Run
@@ -137,15 +149,15 @@ module Gori
         # has to be retried or the surface is never probed.
         @active_key_owner = {} of String => Int64
         @active_retry = {} of Int64 => Owed
-        @active_waiting = 0 # tasks in @active_jobs: a Channel does not tell its own size
         # Flows whose rules have already been asked for active work, so the catch-up sweep need
         # not load them again. What came of asking lives in @active_seen and @active_retry.
         @active_considered = Set(Int64).new
         @active_error_hosts = Set(String).new # rate-limit probe-failure notifications per host
         @h3_announced_hosts = Set(String).new # rate-limit Alt-Svc h3 event-feed entries per host
         @suppressed = Set(String).new         # "code|host" hard-deleted this session
-        @active_jobs = Channel(ActiveTask).new(ACTIVE_QUEUE)
-        @breaker = Active::Breaker.new(ACTIVE_TIMEOUT) # the worker's: a manual run has its own
+        @active_jobs = Active::HostQueue(ActiveTask).new(ACTIVE_QUEUED, ACTIVE_QUEUE) { Settings.probe_concurrency }
+        @breaker = Active::Breaker.new(ACTIVE_TIMEOUT) # the workers': a manual run has its own
+        @wire = Active::Wire.new                       # shared with the manual runs
         @events = Channel(Event).new(256)
         @running = false
         @stopped = false
@@ -404,7 +416,10 @@ module Gori
         load_suppressions
         @started_after = newest_flow_id
         spawn(name: "gori-probe") { supervise("passive analysis") { passive_loop } }
-        spawn(name: "gori-probe-active") { supervise("active scan") { active_loop } }
+        # As many as the setting may ask for: the queue lets no more of them work than it says now.
+        Settings::PROBE_CONCURRENCY_MAX.times do
+          spawn(name: "gori-probe-active") { supervise("active scan") { active_loop } }
+        end
         spawn(name: "gori-probe-catchup") { supervise("catch-up scan") { catch_up_loop } }
         spawn(name: "gori-probe-oob") { supervise("OAST poll") { oob_loop } }
         # Project already in an actively-probing mode (persisted) — probe recent in-scope History
@@ -767,16 +782,16 @@ module Gori
       end
 
       # Offer the flows that found no room, or found their surface queued for another flow, to the
-      # queue again. Only a flow with a free key is loaded, and none while the queue is full: every
+      # queue again. Only a flow with a free key is loaded, and none while its host has no room: every
       # tick used to read each of them whole to be told "still full" (1 s and 860 MB for a thousand
       # 200 KiB pages, on the proxy's thread).
       private def retry_active : Nil
         return if active_degraded?
         @active_retry.keys.each_slice(CATCHUP_SCAN) do |ids|
           ids.each do |id|
-            return if @stopped || !@mode.probes_actively? || active_queue_full?
+            return if @stopped || !@mode.probes_actively?
             next unless owed = @active_retry[id]?
-            next if @breaker.held?(active_origin(owed.site))
+            next if active_queue_full?(owed.site) || @breaker.held?(active_origin(owed.site))
             case owed_state(owed)
             in .settled? then @active_retry.delete(id)
             in .blocked? then next
@@ -810,8 +825,12 @@ module Gori
         Fiber.yield
       end
 
-      private def active_queue_full? : Bool
-        @active_waiting >= ACTIVE_QUEUE
+      private def active_queue_full?(site : Active::Breaker::Site) : Bool
+        @active_jobs.full?(active_host(site))
+      end
+
+      private def active_host(site : Active::Breaker::Site) : String
+        Active::HostQueue.host(site[1], @overrides)
       end
 
       # Does this flow belong on the PASSIVE feed — is it traffic gori observed, rather than
@@ -1021,8 +1040,6 @@ module Gori
         owed = admitted ? blocked : keys + blocked
         owed.empty? ? @active_retry.delete(id) : remember_owed(id, owed, Active::Breaker.site(detail.row))
         admitted
-      rescue Channel::ClosedError
-        false
       end
 
       # Fresh keys this flow may claim, and the keys it would have used that another queued task
@@ -1050,25 +1067,21 @@ module Gori
 
       private def enqueue_active(detail : Store::FlowDetail, opts : Active::Options,
                                  keys : Array(String)) : Bool
-        select
-        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, keys, Active::Breaker.site(detail.row)))
-          @active_waiting += 1
-          keys.each do |key|
-            @active_queued_keys << key
-            @active_key_owner[key] = detail.row.id
-          end
-          # Record admission immediately, as the old per-rule queue did. This makes a queued
-          # surface claimed before its first network send, so a slow origin cannot make callers
-          # observe a partially populated seen-set or enqueue duplicate work. release_active_task
-          # removes keys that never reached a plan (mode/config changed while waiting).
-          keys.each { |key| @active_seen << key }
-          trim(@active_seen, ACTIVE_SEEN_CAP)
-          true
-        else
-          # The producer never waits behind outbound I/O. The caller remembers the flow, so the
-          # retry can admit it once the worker drains the bounded queue.
-          false
+        site = Active::Breaker.site(detail.row)
+        # The producer never waits behind outbound I/O. The caller remembers the flow, so the
+        # retry can admit it once the workers drain the bounded queue.
+        return false unless @active_jobs.push(active_host(site), ActiveTask.new(detail.row.id, opts, keys, site))
+        keys.each do |key|
+          @active_queued_keys << key
+          @active_key_owner[key] = detail.row.id
         end
+        # Record admission immediately, as the old per-rule queue did. This makes a queued
+        # surface claimed before its first network send, so a slow origin cannot make callers
+        # observe a partially populated seen-set or enqueue duplicate work. release_active_task
+        # removes keys that never reached a plan (mode/config changed while waiting).
+        keys.each { |key| @active_seen << key }
+        trim(@active_seen, ACTIVE_SEEN_CAP)
+        true
       end
 
       # The Active::Options the AUTOMATIC pipeline runs with, derived from the live mode. ACTIVE
@@ -1094,8 +1107,9 @@ module Gori
         @store.recent_flows(ACTIVE_BACKFILL).each do |row|
           break if @stopped || !@mode.probes_actively?
           next unless row.state.complete? && active_eligible?(row)
-          if active_queue_full? # the retry loads it when there is room
-            remember_owed(row.id, nil, Active::Breaker.site(row))
+          site = Active::Breaker.site(row)
+          if active_queue_full?(site) # the retry loads it when there is room
+            remember_owed(row.id, nil, site)
             next
           end
           detail = load_flow(row.id)
@@ -1118,65 +1132,55 @@ module Gori
       # --- active fiber -----------------------------------------------------------------
 
       private def active_loop : Nil
-        loop do
-          task = if @worker_sender
-                   select
-                   when t = @active_jobs.receive?
-                     t
-                   when timeout(ACTIVE_IDLE)
-                     release_worker_sender
-                     next
-                   end
-                 else
-                   @active_jobs.receive?
-                 end
-          break if task.nil?
-          @active_waiting -= 1
-          run_active(task)
+        line = Line.new
+        until @active_jobs.closed?
+          unless taken = @active_jobs.take(line.sender && ACTIVE_IDLE)
+            line.close # quiet for a while, or the queue closed
+            next
+          end
+          host, task = taken
+          begin
+            run_active(task, line)
+          ensure
+            @active_jobs.release(host)
+          end
         end
-      rescue Channel::ClosedError
       ensure
-        release_worker_sender
+        line.try &.close
       end
 
-      # The worker's sender for `detail`'s origin, reused across FLOW TASKS. Each flow task runs
+      # A worker's sender for `detail`'s origin, reused across FLOW TASKS. Each flow task runs
       # all of its rules sequentially, so the sender amortises the handshake across the whole
       # surface. Rebuilt when the dial changes: another origin, the other protocol, the live `verify_upstream` toggle (read here, so a flip still takes
       # effect on the next probe), or the host's override address — a pool dials only once, so
       # without it an override the operator just added (prod → staging) kept riding the parked
       # socket to the old address for as long as tasks kept arriving. ConnPool parks only cleanly framed exchanges and checks a
       # parked socket for residue at checkout, so a rule's ambiguous-framing probe cannot leak
-      # into the next rule's response. Only the worker fiber touches it — the manual path
-      # (`run_active_now`) runs in its own fiber with its own sender.
-      private def worker_sender(detail : Store::FlowDetail) : Fuzz::Sender
+      # into the next rule's response. Only the worker's own fiber touches its line — the manual
+      # path (`run_active_now`) runs in its own fiber with its own sender.
+      private def worker_sender(detail : Store::FlowDetail, line : Line) : Fuzz::Sender
         row = detail.row
-        key = {row.scheme, row.host, row.port, Active.transport(detail), @verify_upstream,
-               @overrides.try(&.connect_address(row.host))}
-        if (s = @worker_sender) && @worker_sender_key == key
-          return s
+        dial = {row.scheme, row.host, row.port, Active.transport(detail), @verify_upstream,
+                @overrides.try(&.connect_address(row.host))}
+        if (sender = line.sender) && line.dial == dial
+          return sender
         end
-        release_worker_sender
-        @worker_sender_key = key
-        @worker_sender = new_sender(detail)
-      end
-
-      private def release_worker_sender : Nil
-        @worker_sender.try(&.close)
-        @worker_sender = nil
-        @worker_sender_key = nil
+        line.close
+        line.dial = dial
+        line.sender = new_sender(detail)
       end
 
       # The sender `Active.analyze` builds, so a flow's probes ride the same transport on the
       # live path as on a headless scan. The caller closes it.
       private def new_sender(detail : Store::FlowDetail) : Fuzz::Sender
-        Active.sender(detail, @outbound, @verify_upstream, ACTIVE_TIMEOUT, @overrides)
+        Active.sender(detail, @outbound, @verify_upstream, ACTIVE_TIMEOUT, @overrides, @wire)
       end
 
-      private def run_active(task : ActiveTask) : Nil
+      private def run_active(task : ActiveTask, line : Line) : Nil
         processed = Set(String).new
         return if @stopped # winding down: don't fire outbound probes (or touch a closing store)
         return unless @mode.probes_actively?
-        owed = @breaker.held?(active_origin(task.site)) || !probe_task(task, processed)
+        owed = @breaker.held?(active_origin(task.site)) || !probe_task(task, processed, line)
       rescue DB::Error | SQLite3::Exception
         owed = true # the flow could not be read; nothing was sent
       rescue ex
@@ -1198,9 +1202,9 @@ module Gori
 
       # Run every rule the task was admitted for, adding the key of each that sent something to
       # `processed`. False when the origin stopped answering and the rest is still owed.
-      private def probe_task(task : ActiveTask, processed : Set(String)) : Bool
+      private def probe_task(task : ActiveTask, processed : Set(String), line : Line) : Bool
         detail = load_flow(task.flow_id) || return true # deleted while it waited
-        sender = worker_sender(detail)
+        sender = worker_sender(detail, line)
         turn = @breaker.turn(active_origin(task.site), detail, sender)
         Active::RULES.each do |rule|
           break if turn.over?
