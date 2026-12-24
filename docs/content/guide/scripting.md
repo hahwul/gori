@@ -211,10 +211,12 @@ without firing their commands.
 Repeater's `Copy as…` menu and its Comparer slot). A `curl` line that omitted the hook
 would not reproduce the request.
 
-**The Decoder tab's chain is live, including while you type it.** Every edit re-runs the
-pipeline, and each prefix of a command you are
+**The Decoder tab's chain is live, including while you type it.** An edit in INPUT
+re-runs the whole pipeline, an edit in CHAIN re-runs it from the step you changed, and each prefix of a command you are
 typing is itself a complete command (`exec:rm -rf /tmp/x` runs `rm -rf /tmp` on the way). Compose
 the argv somewhere else and paste it, or point the step at a wrapper script you edit on disk.
+An `exec:` step that succeeded is not run again while you type the steps after it. `Enter` in CHAIN,
+with the completion list closed, runs the whole chain again.
 
 **A hook runs as you.** It is not sandboxed, and carries the same trust as a `--config` file
 or any other Rewriter rule. gori never invents a hook. Every hook is configuration a human

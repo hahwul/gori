@@ -42,8 +42,6 @@ module Gori::Tui
                    @response_head : Bytes? = nil, @response_body : Bytes? = nil,
                    @error : String? = nil, @text : Array(String)? = nil,
                    @request_cut : Bool = false, @response_cut : Bool = false)
-      @req_lines = nil.as(Array(String)?)
-      @resp_lines = nil.as(Array(String)?)
     end
 
     # A captured flow — the original (and still the most common) slot source.
@@ -105,16 +103,17 @@ module Gori::Tui
         request_cut: m.request_truncated?, response_cut: m.response_truncated?)
     end
 
-    # The display lines of the requested half. Memoized per half: a rebuild (rows +
-    # syntax overlay) and a theme reshade must not re-decode/-scrub/-split the same body.
+    # The display lines of the requested half, as many as a diff reads. For a slot that holds only
+    # text and for the sub-tab search; two messages are compared through `side`.
     def lines(pane : Symbol) : Array(String)
       if t = @text
         return t
       end
+      limit = Repeater::Diff::LINES_READ
       if pane == :request
-        @req_lines ||= Repeater::MessageLines.of(@request_head, @request_body, decode: false)
+        Repeater::MessageLines.of(@request_head, @request_body, decode: false, limit: limit)
       else
-        @resp_lines ||= Repeater::MessageLines.of(@response_head, @response_body, decode: true, error: @error)
+        Repeater::MessageLines.of(@response_head, @response_body, decode: true, error: @error, limit: limit)
       end
     end
 

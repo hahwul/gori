@@ -155,4 +155,25 @@ describe Gori::Repeater::MessageLines do
     a.last.should eq("— body line endings are CRLF —")
     Gori::Repeater::Diff.change_count(Gori::Repeater::Diff.lines(a, b)).should eq(4)
   end
+
+  it "splits as String#split does, whatever the bytes" do
+    rng = Random.new(11)
+    parts = ["a", "\n", "\r", "\r\n", "\xff", "\xe2\x82", "é", "\u{1F600}", "\0", " "]
+    500.times do
+      text = String.build { |io| rng.rand(12).times { io << parts.sample(rng) } }
+      Gori::Repeater::MessageLines.bytes_to_lines(text.to_slice)
+        .should eq text.scrub.split('\n').map(&.rstrip('\r'))
+    end
+  end
+
+  it "stops at `limit` with a plain prefix, and carries the notes when the message fits" do
+    head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    body = "a\r\nb\r\nc".to_slice
+    all = Gori::Repeater::MessageLines.of(head, body, decode: false)
+    all.last.should contain "line endings are CRLF"
+    (1..4).each do |n|
+      Gori::Repeater::MessageLines.of(head, body, decode: false, limit: n).should eq all.first(n)
+    end
+    Gori::Repeater::MessageLines.of(head, body, decode: false, limit: 5).should eq all
+  end
 end

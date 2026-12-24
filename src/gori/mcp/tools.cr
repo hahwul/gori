@@ -1448,9 +1448,17 @@ module Gori
           super(id, audit, db_path)
         end
 
+        # Kept until another token arrives: every `sequence_results` poll carries the report, and
+        # a finished job's never changes.
         def report : Sequencer::Stats::Report
-          Sequencer::Stats.analyze(@tokens)
+          held = @report
+          return held if held && @report_tokens == @tokens.size
+          @report_tokens = @tokens.size
+          @report = Sequencer::Stats.analyze(@tokens)
         end
+
+        @report : Sequencer::Stats::Report?
+        @report_tokens = 0
 
         private def halt : Nil
           @engine.stop

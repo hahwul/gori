@@ -41,6 +41,8 @@ module Gori::Tui
     # base64 of the prefix IS the prefix of the base64 (no phantom padding mid-row), and
     # far wider than any row: the draw clamps to the card.
     PREVIEW_BYTES = 3072
+    # What a preview reads of a step's output: the prefix and the character its cut may split.
+    STEP_KEEP = PREVIEW_BYTES + 4
 
     @prefer : Decoder::RenderAs? = nil # nil = auto
     @prefer_idx : Int32 = 0

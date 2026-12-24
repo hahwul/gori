@@ -20,6 +20,11 @@ module Gori
     module Diff
       MAX_LINES = 1500
 
+      # The most lines of one side `lines` ever reads: `drop_cut_tail` looks past the cut by at
+      # most the rows one side has in surplus, itself at most MAX_LINES. A caller may stop
+      # splitting a message here and get the same diff, and the same `truncated?`.
+      LINES_READ = 2 * MAX_LINES
+
       # Unchanged lines kept either side of a change when a diff is FOLDED — the unified-diff
       # default, and the number the Comparer tab, `gori run compare --context` and MCP
       # `compare_flows` all mean by "context". One constant because a fold that keeps three

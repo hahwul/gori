@@ -249,6 +249,22 @@ describe "Gori::Tui::SequencerView after a stopped collection" do
     view.begin_run
     view.stopped?.should be_false
   end
+
+  # "raise max requests to finish" is no help to a run an error ended with requests to spare.
+  it "does not call a run that ended in an error a budget hit" do
+    cfg = Q::Config.new(mode: Q::Mode::LiveReplay, token_loc: Q::TokenLoc.cookie("SID"), goal: 500)
+    cfg.max_requests = 1000_i64
+    view = Gori::Tui::SequencerView.new
+    view.load("http://t.test", "GET / HTTP/1.1\r\nHost: t.test\r\n\r\n".to_slice, false, nil, cfg)
+    view.begin_run
+    view.apply_progress(32, 32, 500, 0, 32_i64)
+    view.finish_run(failed: true)
+    view.finish_run # the DoneEvent behind it
+    view.budget_exhausted?.should be_false
+    view.begin_run
+    view.finish_run
+    view.budget_exhausted?.should be_true
+  end
 end
 
 describe "Gori::Tui::SequencerView run cleanup" do

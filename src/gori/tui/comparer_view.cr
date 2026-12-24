@@ -53,6 +53,14 @@ module Gori::Tui
       end
     end
 
+    # One half's diff: what was compared (the lines of both sides, whether the cap cut them,
+    # whether a minified JSON body was laid out first), its rows side by side, and whether the
+    # capture cap had already cut a body.
+    private record Half,
+      comparison : Repeater::MessageDiff::Comparison,
+      rows : Array(Repeater::SideBySide::Row),
+      source_cut : Bool
+
     def initialize
       @name = nil
       @slot_a = nil.as(ComparerSlot?)
@@ -70,8 +78,11 @@ module Gori::Tui
       # line comparable — an independent per-column offset would break that alignment.
       @xscroll = 0
       @fill_next = :a # the slot the next "Send to Comparer" fills (rings A → B → A …)
-      @rows_cache = nil.as(Array(Repeater::SideBySide::Row)?)
-      # The drawn projection of @rows_cache under the current fold setting. Separate from it
+      # What each half of the pair compares to, built when it is first shown and kept until a slot
+      # changes: ←/→ between REQ and RES would otherwise decode, split and diff two whole
+      # messages again on every press.
+      @halves = {} of Symbol => Half
+      # The drawn projection of the half's rows under the current fold setting. Separate from it
       # so toggling the fold re-lays the rows without re-running the diff.
       @display_cache = nil.as(Array(DisplayRow)?)
       # Collapse long runs of unchanged rows to a single marker (`f`). Off, which is what
@@ -84,10 +95,6 @@ module Gori::Tui
       @same_cache = {} of Int32 => Highlight::Line
       @word_cache = {} of Int32 => {Highlight::Line, Highlight::Line}
       @style_rev = Theme.revision
-      # What the diff compared: the lines of both sides, whether the cap cut them, and whether
-      # a minified JSON body was laid out first. Held with @rows_cache, which is built from it.
-      @comparison = nil.as(Repeater::MessageDiff::Comparison?)
-      @source_cut = false
       @changes = [] of Int32 # sorted indices in the current display
     end
 
@@ -114,8 +121,7 @@ module Gori::Tui
 
     # The ⌕ picker's searchable content: the REQUEST lines of both slots. Request-side only
     # — those are the memorable half (the header/param the operator chose to compare), and
-    # `lines(:request)` is the cheap projection (no body decode/scrub), memoized so this
-    # warms the very cache render is about to read.
+    # `lines(:request)` is the cheap projection (no body decode).
     def search_text : String
       [@slot_a, @slot_b].compact.flat_map(&.lines(:request)).join('\n')
     end
@@ -137,6 +143,7 @@ module Gori::Tui
       @fold = other.@fold
       @fill_next = other.@fill_next
       invalidate
+      @halves = other.@halves.dup # the same two slots, so the same diffs
     end
 
     # Reset to a blank pair (used when closing the last sub-tab).
@@ -239,7 +246,7 @@ module Gori::Tui
 
     def toggle_pane : Nil
       @pane = @pane == :response ? :request : :response
-      invalidate
+      reset_display
     end
 
     def fold? : Bool
@@ -280,7 +287,7 @@ module Gori::Tui
     # rows if they are not built yet.
     def truncated? : Bool
       rows
-      past_cap? || @source_cut
+      past_cap? || source_cut?
     end
 
     # Move the row cursor to the next (`dir` 1) or previous (−1) CHANGED row, wrapping at
@@ -318,7 +325,7 @@ module Gori::Tui
       return unless pane == :request || pane == :response
       return if @pane == pane
       @pane = pane
-      invalidate
+      reset_display
     end
 
     # The diff BODY: below the A/B header and the REQ⇄RES divider, above the footer. One
@@ -425,18 +432,21 @@ module Gori::Tui
       @xscroll
     end
 
-    # --- diff (memoized; rebuilt only on a slot/pane change) ----------------
+    # --- diff (one per half, rebuilt only on a slot change) -------------------
     # The rows hold plain text (theme-independent — colours are applied at draw
     # time), so the cache survives theme switches.
 
     private def invalidate(*, keep_column : Bool = false) : Nil
+      @halves.clear
+      reset_display(keep_column: keep_column)
+    end
+
+    # Everything that belongs to the rows on screen, for when others take their place.
+    private def reset_display(*, keep_column : Bool = false) : Nil
       @xscroll = 0 unless keep_column
       @fold_anchor = nil
-      @comparison = nil
-      @source_cut = false
       @changes.clear
       @rowsel.source(0, ->(_i : Int32) { "" }) # reset alone retains the old row provider
-      @rows_cache = nil
       @display_cache = nil
       reset_styles
       @rowsel.reset # a new pair (or the other half of it) renumbers every row
@@ -460,15 +470,21 @@ module Gori::Tui
     end
 
     private def rows : Array(Repeater::SideBySide::Row)
-      @rows_cache ||= build_rows
+      return [] of Repeater::SideBySide::Row unless (a = @slot_a) && (b = @slot_b)
+      half = @halves[@pane] ||= begin
+        cmp = compare(a, b)
+        Half.new(cmp, Repeater::SideBySide.rows(cmp.rows), a.cut?(@pane) || b.cut?(@pane))
+      end
+      half.rows
     end
 
-    private def build_rows : Array(Repeater::SideBySide::Row)
-      return [] of Repeater::SideBySide::Row unless (a = @slot_a) && (b = @slot_b)
-      cmp = compare(a, b)
-      @comparison = cmp
-      @source_cut = a.cut?(@pane) || b.cut?(@pane)
-      Repeater::SideBySide.rows(cmp.rows)
+    # nil until the half on screen is built.
+    private def comparison : Repeater::MessageDiff::Comparison?
+      @halves[@pane]?.try(&.comparison)
+    end
+
+    private def source_cut? : Bool
+      @halves[@pane]?.try(&.source_cut) == true
     end
 
     # The engine `gori run compare` and MCP `compare_flows` use, so one pair reads the same on
@@ -484,7 +500,7 @@ module Gori::Tui
     end
 
     private def past_cap? : Bool
-      @comparison.try(&.truncated?) == true
+      comparison.try(&.truncated?) == true
     end
 
     # The rows as drawn — see `DisplayRow`. Memoized separately from `rows` so a fold toggle
@@ -533,7 +549,7 @@ module Gori::Tui
       end
       syntax = @syntax ||= begin
         # The lines the rows index: re-indented JSON when the diff is of re-indented JSON.
-        al = @comparison.try(&.a) || [] of String
+        al = comparison.try(&.a) || [] of String
         request = @pane == :request
         Highlight.from_lines_windowed(al, request: request, env_tokens: request)
       end
@@ -727,12 +743,12 @@ module Gori::Tui
     private def draw_footer(screen : Screen, rect : Rect, y : Int32) : Nil
       return if y <= rect.y + 1 # no room: header + divider already fill the frame
       note = change_note
-      if laid_out = @comparison.try(&.short_note)
+      if laid_out = comparison.try(&.short_note)
         note += " · #{laid_out}"
       end
       note += " · folded" if @fold
       note += " · truncated to #{Repeater::Diff::MAX_LINES}/side" if past_cap?
-      note += " · body cut at capture" if @source_cut
+      note += " · body cut at capture" if source_cut?
       note += " · col #{@xscroll}" if @xscroll > 0                              # only when scrolled: otherwise it's noise
       screen.text(rect.x + 1, y, note, Theme.muted, width: {rect.w - 2, 1}.max) # pane + ←/→ moved to the divider selector
     end
@@ -743,7 +759,7 @@ module Gori::Tui
       # part", not "identical" (#1162) — the cap note below says where the cut is.
       note = if changed > 0
                "#{changed} changed line#{changed == 1 ? "" : "s"}"
-             elsif past_cap? || @source_cut
+             elsif past_cap? || source_cut?
                "no changes in the compared part"
              else
                "identical"
