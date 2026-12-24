@@ -1,4 +1,5 @@
 require "uri"
+require "../ascii_bytes"
 require "../filter_ast"
 require "../env"
 require "../store"
@@ -328,9 +329,17 @@ module Gori
       private def free_text(text : String, s : Subject) : Bool
         return true if text.empty?
         (s.name || "").downcase.includes?(text) ||
-          s.summary.downcase.includes?(text) ||
+          contains?(s.summary, text) ||
           s.target.downcase.includes?(text) ||
           s.tags.any?(&.downcase.includes?(text))
+      end
+
+      # `hay.downcase.includes?(lowered)` for a haystack that can be a whole note. A byte scan
+      # settles every hit it finds, and every miss over ASCII; only the case folding of other
+      # letters needs the lowered copy.
+      private def contains?(hay : String, lowered : String) : Bool
+        return true if AsciiBytes.contains_ci?(hay.to_slice, lowered.to_slice)
+        !AsciiBytes.ascii_only?(hay.to_slice) && hay.downcase.includes?(lowered)
       end
     end
   end

@@ -295,6 +295,85 @@ describe Gori::Tui::NotesView do
     end
   end
 
+  # A save over the document the list came from leaves nothing to merge back, so the poll after
+  # it (every save moves data_version) must not parse the whole set again.
+  it "remembers what it committed, and still merges a peer's part of a rebased save" do
+    with_store do |store|
+      view = NotesView.new
+      view.reload(store)
+      type(view, "one")
+      view.save(store).should be_true
+      view.reload(store)
+
+      type(view, " two")
+      view.save(store).should be_true
+      committed = store.setting("notes.docs").not_nil!
+      view.@merged_raw.not_nil!.raw.should eq(committed)
+      view.@known.not_nil!.should eq({committed, Gori::Notes.parse(committed).not_nil!})
+      view.reload(store)
+      view.@merged_raw.not_nil!.raw.should eq(committed)
+
+      peer = Gori::Notes.create(store, "from a peer").not_nil!
+      type(view, " three")
+      view.save(store).should be_true
+      view.count.should eq(1) # not on screen until the next poll
+      # A second save before it, over the document the first one committed.
+      type(view, " four")
+      view.save(store).should be_true
+      view.reload(store)
+      view.count.should eq(2)
+      view.note_at(1).not_nil!.id.should eq(peer)
+      view.current_text.should eq("one two three four")
+      saved_notes(store).should eq(["one two three four", "from a peer"])
+    end
+  end
+
+  it "does not look at the row again for captured traffic, and does for a peer" do
+    with_store do |store|
+      view = NotesView.new
+      Gori::Notes.create(store, "mine")
+      view.reload(store)
+      view.@merged_mark.should eq(store.edit_mark)
+      store.insert_event("agent", "agent_action", "info", "x")
+      store.edit_mark.should eq(view.@merged_mark)
+      Gori::Notes.create(store, "another")
+      view.reload(store)
+      view.count.should eq(2)
+      peer = Gori::Store.open(store.@db.query_one("SELECT file FROM pragma_database_list WHERE name = 'main'", as: String))
+      begin
+        Gori::Notes.create(peer, "a peer's")
+      ensure
+        peer.close
+      end
+      view.reload(store)
+      view.count.should eq(3)
+    end
+  end
+
+  it "answers the strip filter from memory until the filter or the note changes" do
+    with_store do |store|
+      Gori::Notes.create(store, "# Alpha\nabout idor")
+      Gori::Notes.create(store, "# Beta\nsecond")
+      view = NotesView.new
+      view.reload(store)
+      view.filter_hits("idor").should eq([true, false])
+      view.filter_hits("name:beta").should eq([false, true])
+      view.filter_hits("idor").should eq([true, false])
+      note = view.note_at(0).not_nil!
+      note.passes?(view.@filter) { raise "asked again" }.should be_true
+
+      view.switch_note(1)
+      type(view, "IDOR ")
+      view.filter_hits("idor").should eq([true, true])
+      view.undo
+      view.filter_hits("idor").should eq([true, false])
+      view.save(store).should be_true
+      Gori::Notes.update(store, view.note_at(0).not_nil!.id, "gone")
+      view.reload(store)
+      view.filter_hits("idor").should eq([false, false])
+    end
+  end
+
   it "skips the merge for an unchanged row, and still merges the next change" do
     with_store do |store|
       view = NotesView.new

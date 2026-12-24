@@ -1254,6 +1254,21 @@ module Gori
       nil
     end
 
+    # Stands still while nothing but captured traffic was committed, by this process or another,
+    # so a reader of issues, links or notes that finds it unmoved has nothing to read again.
+    # nil when it cannot be told: the caller must then assume a change. Read it BEFORE the rows
+    # it vouches for.
+    #
+    # Every generic write counts as an edit unless it is tagged `background:`, so a new writer
+    # that forgets this only costs a refresh. Another process's commit always counts, captured
+    # traffic included, because SQLite says that it happened and not what it was.
+    def edit_mark : {Int32, Int64, Int64}?
+      return nil if @writer_conn_suspect || !(conn = @writer_conn)
+      {@writer_conn_epoch, conn.scalar("PRAGMA data_version").as(Int64), @edit_commits}
+    rescue
+      nil
+    end
+
     # Earliest flow timestamp (unix MICROSECONDS — the flows.created_at unit) for
     # the "project creation" fallback in the Project tab (min(created_at) of
     # captured traffic; nil for brand new). Callers must divide by 1_000_000 for

@@ -17,6 +17,29 @@ private def marks_view(store, &)
 end
 
 describe Gori::Tui::IssuesView do
+  it "re-reads on a tick only when something was edited, and always on entry" do
+    with_store do |store|
+      store.insert_issue("first", Gori::Store::Severity::High, "a.test", nil)
+      view = IssuesView.new
+      view.refresh_from_peers(store, force: true)
+      rows = view.@all
+
+      store.insert_event("agent", "agent_action", "info", "x")
+      view.refresh_from_peers(store)
+      view.@all.should be(rows)
+      view.refresh_from_peers(store, force: true)
+      view.@all.should_not be(rows)
+
+      id = store.insert_issue("second", Gori::Store::Severity::Low, "a.test", nil)
+      view.refresh_from_peers(store)
+      view.@all.map(&.title).should eq(["first", "second"])
+      view.open_by_id(store, id)
+      store.update_issue(id, title: "renamed")
+      view.refresh_from_peers(store)
+      view.@detail.not_nil!.title.should eq("renamed")
+    end
+  end
+
   # Export writes what the list is pointing at: the marks, else the filtered rows, else all.
   it "names the export's issues: the marks, else the filter's rows, else every issue" do
     with_store do |store|

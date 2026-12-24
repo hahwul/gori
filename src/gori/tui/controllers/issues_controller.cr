@@ -846,7 +846,7 @@ module Gori::Tui
     end
 
     def on_enter : Nil
-      on_external_change
+      refresh(force: true)
     end
 
     # `refresh_detail` reloads the list too, so it REPLACES the bare reload this used to do
@@ -856,7 +856,11 @@ module Gori::Tui
     # with its own detail refresh. It is gated on `detail_open?` inside the view, not on an
     # overlay: an Issues detail is in-tab state, so `@host.overlay` is `:none` while it is up.
     def on_external_change : Nil
-      return unless @issues.refresh_detail(@host.session.store, announce: true)
+      refresh
+    end
+
+    private def refresh(*, force : Bool = false) : Nil
+      return unless @issues.refresh_from_peers(@host.session.store, force: force)
       # An INS buffer is never overwritten (refresh_detail leaves it alone and says so here).
       # Announce instead — the alternative is the operator finding out at `esc`, when the save
       # is refused for a reason nothing on screen had hinted at. Latched to once per distinct

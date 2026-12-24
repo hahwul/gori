@@ -106,6 +106,7 @@ module Gori::Tui
       # moved it), which during a live capture is ~1.3×/sec of the same warning.
       @notes_peer_seen = nil.as(String?)
       @loaded = false
+      @seen_mark = nil.as({Int32, Int64, Int64}?) # `Store#edit_mark` at the last tick's read
       # The `/` filter bar (mirrors History's QL bar but matches in memory).
       @query = ""
       @qcx = 0
@@ -1812,6 +1813,17 @@ module Gori::Tui
       return false unless announce && current.notes != @notes_peer_seen
       @notes_peer_seen = current.notes
       true
+    end
+
+    # `refresh_detail` for the data_version tick, which fires for this session's own captures
+    # too: a commit that edited nothing has nothing to show here, and the re-read is every
+    # issue in the project. `force` reads anyway, for an entry to the tab.
+    def refresh_from_peers(store : Store, *, force : Bool = false) : Bool
+      mark = store.edit_mark # before the rows it vouches for
+      return false if !force && mark && mark == @seen_mark
+      announced = refresh_detail(store, announce: true)
+      @seen_mark = mark
+      announced
     end
 
     # Preview a conflict for the exit prompts. The writer checks atomically at save time.

@@ -180,13 +180,14 @@ module Gori
     # Returns whether the write committed (false = store busy/locked/closing). Most callers
     # (high-frequency UI-state writes) ignore it; a caller that must confirm the value
     # persisted (an MCP mutation tool) checks it and surfaces PROJECT_BUSY on false.
-    def set_setting(key : String, value : String) : Bool
-      exec_task_ok ->(c : DB::Connection) {
+    def set_setting(key : String, value : String, *, background : Bool = false) : Bool
+      run = ->(c : DB::Connection) {
         c.exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?", key, value, value)
         # A scope flag moves the scope generation with it (`SCOPE_GENERATION_KEY`).
         c.exec(BUMP_SCOPE_GENERATION) if SCOPE_GENERATION_SETTINGS.includes?(key)
         nil
       }
+      exec_task_ok(run, background: background)
     end
 
     # Replace an existing value only if it still matches. A nonmatch succeeds without a write.

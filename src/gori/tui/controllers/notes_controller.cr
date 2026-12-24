@@ -365,6 +365,11 @@ module Gori::Tui
       end
     end
 
+    # A subject here is a whole note, so each answer is kept until its note is edited.
+    protected def subtab_filter_hits : Array(Bool)
+      @notes.filter_hits(@subtab_filter)
+    end
+
     # The ⌕ picker searches the WHOLE note body (capped), not just the 200-column detail
     # the drawn projection stops at: a note exists to be found by any word it holds, and
     # the words worth remembering are as often in paragraph three as the first line.

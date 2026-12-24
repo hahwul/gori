@@ -240,24 +240,31 @@ module Gori
       save_edits(store, mine, deleted, cur_id, next_id).try(&.doc)
     end
 
-    record SaveResult, doc : Doc, copies : Hash(Int64, Int64), kept : Int32
+    # `raw` is the text `doc` was committed as. `rebased` means another writer's document was
+    # underneath, so `doc` holds more than the caller's own list and edits.
+    record SaveResult, doc : Doc, copies : Hash(Int64, Int64), kept : Int32, raw : String, rebased : Bool
 
     # A session supplies the persisted text it edited. Compare it inside the same
-    # transaction that writes the document, and keep both versions when it changed.
+    # transaction that writes the document, and keep both versions when it changed. `known` is
+    # a row this session already parsed: parsing the whole set was most of every save, and the
+    # row is still that one unless another writer got there first.
     def self.save_edits(store : Store, mine : Array(NoteEntry), deleted : Set(Int64),
-                        cur_id : Int64?, next_id : Int64, *, baseline : Hash(Int64, String)? = nil) : SaveResult?
+                        cur_id : Int64?, next_id : Int64, *, baseline : Hash(Int64, String)? = nil,
+                        known : {String, Doc}? = nil) : SaveResult?
       legacy = store.setting(LEGACY_KEY)
       result = nil.as(SaveResult?)
       removed = Set(Int64).new
-      committed = store.mutate_setting(DOCS_KEY) do |raw|
-        before = doc_from(raw, legacy)
+      committed = store.mutate_setting(DOCS_KEY, known: known.try(&.[0])) do |raw|
+        mine_still = known if known && raw && raw.same?(known[0])
+        before = mine_still ? mine_still[1] : doc_from(raw, legacy)
         copies = {} of Int64 => Int64
         edits = baseline && !mine.empty? ? preserve_conflicts(before, mine, baseline, next_id, copies) : mine
         current = cur_id.try { |id| copies[id]? || id }
         kept = pending_deletes(before, deleted, baseline, removed)
         doc = merge(before, edits, removed, current, next_id)
-        result = SaveResult.new(doc, copies, kept)
-        serialize(doc.cur, doc.notes, doc.next_id)
+        fresh = serialize(doc.cur, doc.notes, doc.next_id)
+        result = SaveResult.new(doc, copies, kept, fresh, rebased: mine_still.nil?)
+        fresh
       end
       return nil unless committed
       drop_links(store, removed)
@@ -353,16 +360,21 @@ module Gori
 
     # Serialize a note set back to the "notes.docs" JSON value.
     def self.serialize(cur : Int32, notes : Array(NoteEntry), next_id : Int64) : String
-      JSON.build do |j|
-        j.object do
-          j.field "cur", cur
-          j.field "next_id", next_id
-          j.field "notes" do
-            j.array do
-              notes.each do |n|
-                j.object do
-                  j.field "id", n.id
-                  j.field "text", n.text
+      # Sized up front, with room for the escapes of ordinary prose: growing a buffer by
+      # doubling left as many bytes behind as the set holds.
+      size = notes.sum(0_i64) { |n| n.text.bytesize.to_i64 + 48 }
+      String.build((size + size // 16 + 64).clamp(0, Int32::MAX // 2).to_i) do |io|
+        JSON.build(io) do |j|
+          j.object do
+            j.field "cur", cur
+            j.field "next_id", next_id
+            j.field "notes" do
+              j.array do
+                notes.each do |n|
+                  j.object do
+                    j.field "id", n.id
+                    j.field "text", n.text
+                  end
                 end
               end
             end

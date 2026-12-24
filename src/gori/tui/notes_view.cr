@@ -9,6 +9,7 @@ require "./gutter"
 require "../store"
 require "../notes"
 require "../settings"
+require "../repeater/subtab_filter"
 require "./subtab_clone"
 require "./subtab_marks"
 
@@ -41,6 +42,10 @@ module Gori::Tui
       @blank_edits = -1
       @blank = true
 
+      @hit = false
+      @hit_edits = -1
+      @hit_filter : Repeater::SubtabFilter?
+
       def initialize(@id : Int64, text : String = "")
         @area = TextArea.new(text)
         # Soft wrap, like every other reading surface in the tree (the Repeater's request pane,
@@ -70,6 +75,17 @@ module Gori::Tui
           @label_edits = @area.edits
         end
         @label || "note #{idx + 1}"
+      end
+
+      # Whether this note passes `filter`, asked again only for another filter or after an
+      # edit: the strip asks several times a frame, and the subject is the whole text.
+      def passes?(filter : Repeater::SubtabFilter, & : -> Repeater::SubtabFilter::Subject) : Bool
+        unless @hit_edits == @area.edits && @hit_filter.same?(filter)
+          @hit = filter.matches?(yield)
+          @hit_edits = @area.edits
+          @hit_filter = filter
+        end
+        @hit
       end
 
       # Count the LF separators too, without joining an oversized editor
@@ -130,9 +146,15 @@ module Gori::Tui
       @mode = InputMode::Read
       @read = TextReadState.new
       # The document row and, only on fallback, the legacy row last merged — see
-      # `reload`. nil until the first merge, and dropped by every save: after one the list is
-      # this session's own edits, not a merge of any row, so the next reload has to merge.
+      # `reload`. nil until the first merge, and after a save whose document is not exactly the
+      # list on screen: the next reload has to merge that one.
       @merged_raw = nil.as(MergedRows?)
+      # `Store#edit_mark` as of the last look at the row.
+      @merged_mark = nil.as({Int32, Int64, Int64}?)
+      # The document row this session last read or committed, with what it parses to.
+      @known = nil.as({String, Notes::Doc}?)
+      @filter_query = ""
+      @filter = Repeater::SubtabFilter.parse("")
     end
 
     # Allocate a cross-session-unique note id. A random 63-bit id (not a shared
@@ -199,21 +221,33 @@ module Gori::Tui
     # (~1.3x a second during capture, every ~3 s idle), and the merge JSON-parses the whole set.
     # The shortcut holds because the list only
     # leaves "merged from `@merged_raw`" through a local change, which sets `@dirty` (and so
-    # returns above) until a save — and a save drops `@merged_raw`.
+    # returns above) until a save — and a save answers for `@merged_raw` itself (`apply_save`).
     #
     # The comparison runs in SQLite (`setting_is?`), so an unchanged set is not even copied
-    # out of the store.
+    # out of the store — and not at all while the only commits were captured traffic.
     def reload(store : Store) : Nil
       return if @dirty
-      return if @merged_raw.try(&.unchanged?(store))
+      mark = store.edit_mark # before the rows it vouches for
+      return if merged_already?(store, mark)
       raw = store.setting(Notes::DOCS_KEY)
-      doc = raw.try { |value| Notes.parse(value) }
+      doc = raw.try { |value| (known = @known) && known[0] == value ? known[1] : Notes.parse(value) }
+      @known = raw && doc ? {raw, doc} : nil
       legacy = store.setting(Notes::LEGACY_KEY) unless doc
       # The startup placeholder can share id 1 with a stored note. Preserve our selection
       # only once this view has loaded or saved that note.
       id = @notes[@current].id
       soft_merge_from(doc || Notes.doc_from(nil, legacy), @saved_texts.has_key?(id) ? id : nil)
       @merged_raw = MergedRows.new(raw, legacy, doc.nil?)
+      @merged_mark = mark
+    end
+
+    # Whether the stored rows are still the ones the list was merged from.
+    private def merged_already?(store : Store, mark : {Int32, Int64, Int64}?) : Bool
+      return false unless merged = @merged_raw
+      return true if mark && mark == @merged_mark
+      return false unless merged.unchanged?(store)
+      @merged_mark = mark
+      true
     end
 
     # Apply a loaded Doc onto the live note list by stable note id.
@@ -667,7 +701,8 @@ module Gori::Tui
       # and this session was told it had saved. The active note goes by stable ID — `@current`
       # is an index into THIS session's list, and the merged order is the persisted one plus
       # our appends. See Notes.merge.
-      result = Notes.save_edits(store, mine, @deleted_ids, @notes[@current]?.try(&.id), @next_id, baseline: @saved_texts)
+      result = Notes.save_edits(store, mine, @deleted_ids, @notes[@current]?.try(&.id), @next_id,
+        baseline: @saved_texts, known: @known)
       return false unless result
       apply_save(result, mine)
       true
@@ -701,8 +736,11 @@ module Gori::Tui
       # These closes have been resolved. Retrying them after a later reload
       # could delete a restored note with the same ID.
       @deleted_ids.clear
-      # The list is our edits now, not a merge of any stored row — see `reload`.
-      @merged_raw = nil
+      @known = {result.raw, merged}
+      # Saved over the very document the list was merged from, the list IS the committed one.
+      # Over a peer's, their part of it is not on screen yet — see `reload`.
+      on_screen = @merged_raw && !result.rebased && result.copies.empty? && result.kept == 0
+      @merged_raw = on_screen ? MergedRows.new(result.raw, nil, false) : nil
       # …and `@dirty` only comes down on a write that COMMITTED. Clearing it regardless meant
       # a rolled-back write (project busy) silently dropped the operator's notes: the flag was
       # the only thing that would have made a later exit path try again. Same correction as
@@ -766,6 +804,21 @@ module Gori::Tui
       @notes.map do |note|
         text = note_text(note)
         {Notes.title(text), text}
+      end
+    end
+
+    # Whether each note passes the strip filter `query`, in chip order.
+    def filter_hits(query : String) : Array(Bool)
+      if @filter_query != query
+        @filter_query = query
+        @filter = Repeater::SubtabFilter.parse(query)
+      end
+      filter = @filter
+      @notes.map do |note|
+        note.passes?(filter) do
+          text = note_text(note)
+          Repeater::SubtabFilter::Subject.new(Notes.title(text), text, "", "", [] of String)
+        end
       end
     end
 
