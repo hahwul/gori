@@ -81,6 +81,10 @@ module Gori::Discover
 
     # Headers reused from a captured History flow: parse the stored request head and
     # keep only headers that make sense on a fresh discovery GET (drop `DROP`).
+    #
+    # The pairs prefill the operator's own header editor, where a name resolves, so token text the
+    # capture holds is escaped: the crawl sends it as captured. A NAME meets only the send pass
+    # (`Sender` runs it over the whole block); `expand` never reads one.
     def self.from_flow(request_head : Bytes) : Array({String, String})
       req = Proxy::Codec::Http1.parse_request_head(request_head)
       out = [] of {String, String}
@@ -88,7 +92,7 @@ module Gori::Discover
         # gori's own h2 capture annotations are not headers any client sent.
         next if DROP.includes?(h.name.downcase) || Export::Curl::MARKER_HEADERS.includes?(h.name.downcase)
         next unless safe_value?(h.value)
-        out << {h.name, h.value}
+        out << {Env.escape_all(h.name, Env::SEND_OWNS), Env.escape_all(h.value)}
       end
       out
     end

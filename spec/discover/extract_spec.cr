@@ -384,6 +384,13 @@ describe Gori::Discover::Extract do
       E.base_href(%(<base href=/bare/>).to_slice).should eq("/bare/")
     end
 
+    # Every relative link on the page is resolved against it, and each result is kept.
+    it "gives up on a base no page means, without taking a later one instead" do
+      long = "/" + "a" * E::MAX_BASE + "/"
+      E.base_href(%(<head><base href="#{long}"><base href="/app/"></head>).to_slice).should eq("")
+      E.base_href(%(<head><base href="#{long[-E::MAX_BASE..]}"></head>).to_slice).should eq(long[-E::MAX_BASE..])
+    end
+
     it "ignores a <base> inside an HTML comment" do
       body = %(<html><head>\n<!-- legacy: <base href="/old/"> -->\n</head>) +
              %(<body><a href="page1">page1</a></body></html>)

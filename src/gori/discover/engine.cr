@@ -271,12 +271,11 @@ module Gori::Discover
     # already warns about; announcing the identity while sending none is that failure with a
     # receipt on top.
     def request_head(scheme : String, host : String, port : Int32, target : String) : Bytes
-      wire = build_get(scheme, host, port, target, binding_headers)
       # ONE generation across both passes (see `Repeater::Sender#wire`): a `$GEN.UUID` in a
       # `--header` and one in the active slot's overlay are the same fetch. Discover has no
       # per-send TLS preset, so the destination rule decides the UA family (#1153).
       gen = Gori::Env::Generation.for_dial(host, scheme)
-      wire = Gori::Env.expand_bindings(wire, resolve: Gori::Env::Owns::Gen, generation: gen) if @header_generators
+      wire = build_get(scheme, host, port, target, header_block(gen))
       Gori::Env.client_hints(Gori::Env.overlay_slot(wire, gen), gen)
     end
 
@@ -335,6 +334,16 @@ module Gori::Discover
       @resend_gate = gate # pools are made per origin on first use, and take it then
     end
 
+    # The operator's headers for one fetch. Resolved here and never over the built request: its
+    # target and `Host` came out of a page, where `$GEN.TOTP` in a link is the page's text.
+    #
+    # `$GEN` is minted per fetch, in the same pass as `$BIND`, so a `$GEN` spelled inside a value
+    # the target supplied stays that value.
+    private def header_block(generation : Gori::Env::Generation) : String
+      return binding_headers unless @header_generators
+      Gori::Env.expand_bindings(@header_block, resolve: Gori::Env::SEND_OWNS, generation: generation)
+    end
+
     # The header block with session bindings (#501) resolved, or nil when one of them is
     # declared and unbound (the caller then refuses, naming it).
     #
@@ -364,8 +373,8 @@ module Gori::Discover
         # A declared-but-unbound `$NAME` used to make this nil and refuse the fetch. It now
         # resolves to the literal token, `Env.unbound`'s policy everywhere: a `--header`
         # block is operator-authored text and `$` is a legal byte in one.
-        # GEN is deliberately excluded from this cache: it must be minted by `request_head`
-        # for every fetch, even when the same header block also contains a BIND token.
+        # GEN is deliberately excluded from this cache: `header_block` mints it for every fetch
+        # and does not come here when the block holds one.
         cached = Gori::Env.expand_bindings(@header_block, resolve: Gori::Env::Owns::Bind)
         @header_resolved = cached
       end
@@ -644,6 +653,11 @@ module Gori::Discover
     # them far past any real crawl. Once @seen hits this, consider_link stops tracking and
     # enqueuing new links: the run keeps draining what's in flight but adds nothing new.
     MAX_SEEN = 250_000
+    # The same ceiling in bytes, since the target chooses how long each of those URLs is.
+    MAX_SEEN_BYTES = 128 * 1024 * 1024
+    # The longest URL taken from a page. It is kept in @seen, in @templates and in its Task.
+    MAX_URL         = 8192
+    LINKS_PER_YIELD =  256
     # Setup error for a seed the Layer-2 gate refuses. A constant because it is the one
     # engine error a spec (and a surface) wants to recognize rather than merely display.
     SEED_BLOCKED = "seed blocked by scope (Sandbox or an exclude rule)"
@@ -791,6 +805,7 @@ module Gori::Discover
     # `consider_link`).
     @guessed = Set(String).new
     @templates : Hash(String, Int32)
+    @seen_bytes = 0_i64
     @dirs : Set(String)
     @dir_templates : Hash(String, Int32)
     # Directories `dir_template_admits?` declined, each once however many links named it.
@@ -1361,7 +1376,7 @@ module Gori::Discover
               base = bp
             end
           end
-          oc.links.each { |lnk| consider_link(task.depth, base, lnk) }
+          consider_links(task.depth, base, oc.links)
         end
       end
       # A `Location` is REMOTE-chosen, so a request-line breaker in it (SP, TAB, DEL, any C0) is
@@ -1697,7 +1712,15 @@ module Gori::Discover
         end
       end
       depth = hit.finding.depth + 1
-      links.each { |lnk| consider_link(depth, base, lnk) }
+      consider_links(depth, base, links)
+    end
+
+    # A page may name MAX_LINKS long URLs, half a second to judge, so other fibers get their turn.
+    private def consider_links(depth : Int32, base : Url::Parts, links : Array(RawLink)) : Nil
+      links.each_with_index do |link, i|
+        Fiber.yield if i > 0 && i % LINKS_PER_YIELD == 0
+        consider_link(depth, base, link)
+      end
     end
 
     # Record a crawled/declared page as a finding — skip 404/5xx noise, keep whatever
@@ -1814,11 +1837,11 @@ module Gori::Discover
       # links so @seen/@templates can't bloat on a pathological target (see MAX_SEEN). A URL
       # already in @seen is still cheap to skip below, so honour that first.
       abs = Url.resolve(base, link.href)
-      return unless abs
+      return if abs.nil? || abs.bytesize > MAX_URL
       p = Url.parse(abs)
       return unless p
       key = Url.visit_key(p)
-      return if @seen.size >= MAX_SEEN && !@seen.includes?(key)
+      return if (@seen.size >= MAX_SEEN || @seen_bytes >= MAX_SEEN_BYTES) && !@seen.includes?(key)
       if @seen.includes?(key)
         @dedup_suppressed += 1 unless recrawled_guess?(depth, p, key, link)
         return
@@ -1826,6 +1849,7 @@ module Gori::Discover
       tkey = Url.template_key(p)
       tc = (@templates[tkey]? || 0) + 1
       @templates[tkey] = tc
+      @seen_bytes += tkey.bytesize if tc == 1
       if tc > @config.template_saturation
         @template_suppressed += 1
         return
@@ -1833,6 +1857,7 @@ module Gori::Discover
       # One normalize for both the bound check and the enqueued Task (it was built twice).
       return unless norm = bounded_url(p)
       @seen << key
+      @seen_bytes += key.bytesize
       if @config.spider? && depth < @config.max_depth && @crawl_enqueued < @config.max_pages
         # An image, a font, a track, an archive: a real request and a full body download for
         # bytes `text_like?` then refuses to scan, so the fetch cannot produce a candidate and

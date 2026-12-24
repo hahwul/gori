@@ -373,7 +373,7 @@ module Gori
         # and over both handshakes (`replayable?`).
         is_ws = Repeater::WsEngine.replayable?(request)
 
-        if marker_chain_runs_commands?(request) && (denied = exec_refusal)
+        if (commands = marker_commands(request)) && (denied = exec_refusal(commands))
           return denied
         end
 
@@ -665,11 +665,11 @@ module Gori
       # A `§value¦chain§` in a stored request is the TUI Repeater's draft language, and the
       # operator's send runs its chain, `exec:` steps included. An agent may write the request
       # but not arm the command (DESIGN.md §7, 2026-10-11), so the `exec` gate is asked here, as
-      # `create_fuzzer` asks it of a template. The TUI offers to split a `%%%` group into a tab
-      # each, where a marker one request leaves open no longer covers the next one's.
-      private def marker_chain_runs_commands?(request : String) : Bool
-        texts = [request].concat(Repeater::LegacyGroup.split(request) || [] of String)
-        texts.any? { |text| Fuzz::Template.parse(text).runs_commands?(Decoder.shared_registry) }
+      # `create_fuzzer` asks it of a template.
+      #
+      # The chains that run one, or nil: the approval card names them.
+      private def marker_commands(request : String) : String?
+        Fuzz::Template.command_chains(request).join(" ; ").presence
       end
 
       @[Tool("update_repeater", gated: true, agent_action: true, permission: "write", feature: "repeater")]
@@ -694,7 +694,7 @@ module Gori
         end
 
         # Only a request this call writes: renaming a tab the operator armed is not arming it.
-        if request != String.new(existing.request) && marker_chain_runs_commands?(request) && (denied = exec_refusal)
+        if request != String.new(existing.request) && (commands = marker_commands(request)) && (denied = exec_refusal(commands))
           return with_event(denied, repeater_feed(id, target))
         end
 
@@ -742,6 +742,11 @@ module Gori
           return with_event(busy("repeater NOT updated (store busy or unwritable); it is unchanged"), repeater_feed(id, target))
         end
 
+        # What the session SENDS changed, so a slot that replays it on its own stops doing so.
+        # Here, before the writes below: each of them can refuse and return.
+        rewired = ws_msgs || target != existing.target || sni != existing.sni || request != String.new(existing.request)
+        disarmed = rewired ? disarm_slots_refreshing(id) : [] of String
+
         # These three are checked, but NOT with :466's wording: by the time they run the
         # request-side update has already COMMITTED, so "it is unchanged" would be a lie. Each
         # is its own writer batch, so the first rollback also means the ones after it were
@@ -774,9 +779,6 @@ module Gori
         end
 
         summary = repeater_summary(request)
-        # What the session SENDS changed, so a slot that replays it on its own stops doing so.
-        rewired = ws_msgs || target != existing.target || sni != existing.sni || request != String.new(existing.request)
-        disarmed = rewired ? disarm_slots_refreshing(id) : [] of String
 
         with_event(Result.new(JSON.build { |j|
           j.object do
@@ -1069,6 +1071,10 @@ module Gori
             details: JSON.parse({"missing" => missing}.to_json)), "flows #{feed_ids(flow_ids)}")
         end
 
+        if pending = bulk_exec_approval(flow_ids)
+          return pending
+        end
+
         keep_request_line = bool_arg(h, "keep_request_line", false)
         # An empty affix renames nothing, so it is absent: storing it would freeze the derived
         # label as a fixed name (a schema-filling client sends "" for what it leaves alone).
@@ -1088,7 +1094,8 @@ module Gori
           seed = seed_from_flow(flow, fid, keep_request_line, seed_ws_messages: true)
           # The `create_repeater` gate, per flow: a capture can carry a `§v¦exec:…§` too (an
           # imported HAR), and a session holding one is a command the operator's send can run.
-          if marker_chain_runs_commands?(seed.request) && (denied = exec_refusal)
+          # Refuses only while the group is off: `bulk_exec_approval` has asked already.
+          if (commands = marker_commands(seed.request)) && (denied = exec_refusal(commands))
             next failed << {fid, "its request holds a §…§ chain that runs a local command: #{denied.text}"}
           end
           id = store.insert_repeater(
@@ -1168,6 +1175,15 @@ module Gori
         end), repeaters_outcome("created", created_ids, failed_note), jump)
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
+      end
+
+      # One card naming every command the flows of a bulk call bring, before any session is made:
+      # "Allow once" lifts `exec` for the whole call, and a flow that needs no card would be
+      # seeded again by the retry.
+      private def bulk_exec_approval(flow_ids : Array(Int64)) : Result?
+        return nil unless approval_asks.includes?("exec")
+        commands = flows_commands(flow_ids)
+        commands.is_a?(String) ? exec_refusal(commands) : commands
       end
 
       # Delete several sessions by database id.

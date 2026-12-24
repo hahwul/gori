@@ -1,5 +1,6 @@
 require "socket"
 require "../../ascii_bytes"
+require "../../time_slice"
 require "./message"
 
 # Pure, byte-exact HTTP/1.1 head codec (sans-IO).
@@ -235,7 +236,10 @@ module Gori::Proxy::Codec::Http1
     # Whether a byte other than CR/LF has arrived (`scan_head_end`). Carried across reads: a peer
     # that sends nothing but blank lines must not have them all read again for each new one.
     content = false
+    fills = 0
     while buf.bytesize < max_bytes
+      fills += 1
+      TimeSlice.tick(fills)
       before = buf.bytesize
       if sock && (hs = head_started)
         arm_remaining(sock, deadline - (Time.instant - hs), idle)

@@ -1,4 +1,5 @@
 require "../decoder"
+require "../repeater/legacy_group"
 require "../proxy/ws/frame" # OP_TEXT — `auto_mark_payload` marks text frames only
 
 module Gori::Fuzz
@@ -380,6 +381,38 @@ module Gori::Fuzz
 
     def self.runs_commands?(positions : Array(Position), registry : Decoder::Registry) : Bool
       positions.any? { |pos| !pos.chain.empty? && Decoder.chain_runs_commands?(registry, pos.chain) }
+    end
+
+    # The chains behind that yes, for a surface that names them to whoever has to allow them.
+    def self.command_chains(positions : Array(Position), registry : Decoder::Registry) : Array(String)
+      positions.map(&.chain).select { |c| !c.empty? && Decoder.chain_runs_commands?(registry, c) }.uniq!
+    end
+
+    # The same chains in every request `text` holds: an old `%%%` group is split into a tab each,
+    # where a marker one request leaves open no longer covers the next one's.
+    def self.command_chains(text : String, registry : Decoder::Registry = Decoder.shared_registry) : Array(String)
+      return [] of String unless marker_bytes_in?(text.to_slice)
+      [text].concat(Repeater::LegacyGroup.split(text) || [] of String)
+        .flat_map { |t| command_chains(parse(t).positions, registry) }.uniq!
+    end
+
+    # The step of a `command_chains` entry to show whoever must allow it: the command itself,
+    # which the front of a long chain can push off the line.
+    def self.command_step(chain : String, registry : Decoder::Registry = Decoder.shared_registry) : String
+      Decoder.parse_spec(chain).find { |step| Decoder.chain_runs_commands?(registry, step) } || chain
+    end
+
+    # Which of `chains` the bytes a buffer was seeded from already spell. A page can write
+    # `§x¦exec:…§` itself, or `x¦exec:…` for a marker to close over, and neither is the
+    # operator's chain. Compared without whitespace and escapes, since `parse` folds both.
+    def self.captured_chains(chains : Array(String), captured : String) : Array(String)
+      return chains if chains.empty?
+      seed = chain_spelling(captured)
+      chains.select { |c| seed.includes?(chain_spelling("#{CHAIN_SEP}#{c}")) }
+    end
+
+    private def self.chain_spelling(s : String) : String
+      s.scrub.delete { |c| c.whitespace? || c == MARKER }.squeeze(CHAIN_SEP)
     end
 
     # Like `apply_chains`, but returns `{value, chain_error}` per payload: the transformed

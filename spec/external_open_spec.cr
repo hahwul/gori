@@ -77,10 +77,18 @@ describe Gori::ExternalOpen do
     end
 
     # macOS `open` hands a `.zip` to Archive Utility, which extracts the target's archive
-    # beside the preview, unbounded and without quarantine. An archive is opened as `.bin`.
+    # beside the preview, unbounded and without quarantine. It does the same with a `.bin`,
+    # going by the content, so on macOS an archive gets a suffix no app claims.
     it "never gives an archive an auto-extracting suffix" do
+      unclaimed = {{ flag?(:darwin) ? ".unknown" : ".bin" }}
       zip = Bytes[0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]
-      Gori::ExternalOpen.suffix_for(resp("application/zip"), zip).should eq(".bin")
+      tgz = Bytes[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]
+      {"application/zip", "application/octet-stream", nil}.each do |type|
+        Gori::ExternalOpen.suffix_for(resp(type), zip).should eq(unclaimed)
+      end
+      {"application/gzip", "application/x-tar", "application/macbinary"}.each do |type|
+        Gori::ExternalOpen.suffix_for(resp(type), tgz).should eq(unclaimed)
+      end
     end
 
     it "gives an unknown text/* type .txt" do
@@ -95,13 +103,13 @@ describe Gori::ExternalOpen do
       {"application/x-msdownload", "application/x-sh", "application/octet-stream",
        "x-thing/../../evil.html", "application/x-httpd-php", "text/html.exe"}.each do |ct|
         suffix = Gori::ExternalOpen.suffix_for(resp(ct), Bytes[0x4D, 0x5A, 0x00, 0x00])
-        {".txt", ".bin"}.should contain(suffix)
+        {".txt", Gori::ExternalOpen::BINARY_SUFFIX}.should contain(suffix)
       end
     end
 
     it "falls back on the body's shape when there is no Content-Type at all" do
       Gori::ExternalOpen.suffix_for(resp(nil), "plain text".to_slice).should eq(".txt")
-      Gori::ExternalOpen.suffix_for(resp(nil), Bytes[0x00, 0x01, 0x02]).should eq(".bin")
+      Gori::ExternalOpen.suffix_for(resp(nil), Bytes[0x00, 0x01, 0x02]).should eq(Gori::ExternalOpen::BINARY_SUFFIX)
     end
   end
 
@@ -149,10 +157,10 @@ describe Gori::ExternalOpen do
       end
     end
 
-    it "still calls a genuinely binary decoded body .bin" do
+    it "still calls a genuinely binary decoded body binary" do
       with_preview_home do
         r = Gori::ExternalOpen.write("flow-10", resp(nil), Bytes[0x00, 0x01, 0x02, 0x03])
-        File.extname(r.path).should eq(".bin")
+        File.extname(r.path).should eq(Gori::ExternalOpen::BINARY_SUFFIX)
       end
     end
 

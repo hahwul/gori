@@ -505,3 +505,86 @@ describe "Gori::Import::Oas servers[0].url" do
     end
   end
 end
+
+# A `$ref` puts one node behind any number of operations, so a small file multiplies: these were
+# seconds of a stopped process, or gigabytes.
+describe "Gori::Import::Oas ceilings" do
+  head = %("openapi":"3.0.0","servers":[{"url":"http://a.test"}])
+
+  it "stops at MAX_FLOWS and says first how much was left" do
+    methods = %w[get put post delete options head patch trace].map { |m| %("#{m}":{}) }.join(",")
+    paths = Array.new(6_500) { |i| %("/#{i}":{"$ref":"#/x"}) }.join(",")
+    with_spec(%({#{head},"x":{#{methods}},"paths":{"/bad":{"get":3},#{paths}}}), ".json") do |path|
+      result = Gori::Import::Oas.parse_file(path)
+      result.flows.size.should eq(Gori::Import::Oas::MAX_FLOWS)
+      result.notes.first.should eq("stopped at 50000 operations: 2000 more operations in the spec not imported")
+      result.notes.size.should be > 1
+    end
+  end
+
+  it "refuses a spec whose shared example fills more requests than the budget holds" do
+    paths = Array.new(200) { |i| %("/#{i}":{"post":{"$ref":"#/x"}}) }.join(",")
+    body = %({#{head},"x":{"requestBody":{"content":{"application/json":{"example":"#{"A" * 1_000_000}"}}}},"paths":{#{paths}}})
+    with_spec(body, ".json") do |path|
+      expect_raises(Gori::Error, /shared between requests/) { Gori::Import::Oas.parse_file(path) }
+    end
+  end
+
+  it "skips the one operation that copies a large value too often" do
+    body = %({#{head},"paths":{"#{"/{a}" * 200}":{"get":{"parameters":[{"in":"path","name":"a","example":"#{"B" * 100_000}"}]}},"/ok":{"get":{}}}})
+    with_spec(body, ".json") do |path|
+      result = Gori::Import::Oas.parse_file(path)
+      result.flows.map(&.request.target).should eq(["/ok"])
+      result.skipped.should eq(1)
+    end
+    server = %("servers":[{"url":"http://a.test/#{"{v}" * 200}","variables":{"v":{"default":"#{"B" * 100_000}"}}}])
+    with_spec(%({"openapi":"3.0.0",#{server},"paths":{"/ok":{"get":{}}}}), ".json") do |path|
+      expect_raises(Gori::Error, /expand past/) { Gori::Import::Oas.parse_file(path) }
+    end
+  end
+
+  it "bounds the shared nodes it looks at, whatever they leave behind" do
+    nulls = Array.new(6_000, "null").join(",")
+    params = Array.new(2_000) { |i| %({"name":"p#{i}","in":"query","required":true,"schema":{"$ref":"#/s"}}) }.join(",")
+    with_spec(%({#{head},"s":{"enum":[#{nulls}]},"paths":{"/a":{"get":{"parameters":[#{params}]}}}}), ".json") do |path|
+      expect_raises(Gori::Error, /steps to read/) { Gori::Import::Oas.parse_file(path) }
+    end
+  end
+
+  it "works out a reference that names nothing once, not on every operation" do
+    n = 250
+    properties = Array.new(n) { |i| %("p#{i}":{"$ref":"#/nope"}) }.join(",")
+    paths = Array.new(n) { |i| %("/#{i}":{"post":{"$ref":"#/x"}}) }.join(",")
+    op = %({"requestBody":{"content":{"application/json":{"schema":{"properties":{#{properties},"ok":{"type":"integer"}}}}}}})
+    with_spec(%({#{head},"x":#{op},"paths":{#{paths}}}), ".json") do |path|
+      before = GC.stats.total_bytes
+      flows = Gori::Import::Oas.parse_file(path).flows
+      (GC.stats.total_bytes - before).should be < 20_000_000
+      flows.size.should eq(n)
+      String.new(flows.last.request.body.not_nil!).should eq(%({"ok":0}))
+    end
+  end
+
+  it "fills a path in one pass, leaving an undeclared template and a doubled brace as written" do
+    params = %({"in":"path","name":"id","example":"a b"},{"in":"path","name":"un","example":"{id}"})
+    with_spec(%({#{head},"paths":{"/{id}/{{id}}/{other}/{un}/{id":{"get":{"parameters":[#{params}]}}}}), ".json") do |path|
+      Gori::Import::Oas.parse_file(path).flows.first.request.target
+        .should eq("/a%20b/{a%20b}/{other}/%7Bid%7D/{id")
+    end
+    n = 4_000
+    many = Array.new(n) { |i| %({"in":"path","name":"p#{i}","example":"#{i}"}) }.join(",")
+    with_spec(%({#{head},"paths":{"#{Array.new(n) { |i| "/{p#{i}}" }.join}":{"get":{"parameters":[#{many}]}}}}), ".json") do |path|
+      before = GC.stats.total_bytes
+      Gori::Import::Oas.parse_file(path).flows.first.request.target.should eq(Array.new(n) { |i| "/#{i}" }.join)
+      (GC.stats.total_bytes - before).should be < 40_000_000
+    end
+  end
+
+  # The stdlib refuses an alias bomb by counting aliases, so one long string named often passed.
+  it "refuses YAML aliases that write out to far more than the file" do
+    body = "openapi: 3.0.0\nservers: [{url: 'http://a.test'}]\npaths: {/a: {get: {}}}\nbig: &a #{"A" * 200_000}\nx: [#{Array.new(400, "*a").join(", ")}]\n"
+    with_spec(body, ".yaml") do |path|
+      expect_raises(Gori::Error, /expand to over/) { Gori::Import::Oas.parse_file(path) }
+    end
+  end
+end

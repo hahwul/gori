@@ -191,7 +191,7 @@ module Gori
         scrub = ->(t : String) { t.scrub }
         case format
         when :json
-          io.puts(JSON.build do |j|
+          io.puts CLI::Output.json_safe(JSON.build do |j|
             j.object do
               j.field("run") { fuzz_saved_run_json(j, run, store.fuzz_result_count(run.id)) }
               j.field("clusters") do
@@ -207,7 +207,7 @@ module Gori
           end)
         when :jsonl
           page.each do |c|
-            io.puts(JSON.build { |j| Fuzz::Clusters.emit(j, c, scrub, matched_only) { |rep| MCP::Serialize.fuzz_result(j, rep, include_sensitive: true) } })
+            io.puts CLI::Output.json_safe(JSON.build { |j| Fuzz::Clusters.emit(j, c, scrub, matched_only) { |rep| MCP::Serialize.fuzz_result(j, rep, include_sensitive: true) } })
           end
         else
           io.puts fuzz_saved_run_header(run)
@@ -234,7 +234,7 @@ module Gori
         cluster = clusters[id]? || not_found_abort("gori run fuzz show", "run ##{run.id} has no cluster #{Fuzz::Shape.hex(id)}")
         case format
         when :json
-          io.puts(JSON.build do |j|
+          io.puts CLI::Output.json_safe(JSON.build do |j|
             j.object do
               j.field("run") { fuzz_saved_run_json(j, run, store.fuzz_result_count(run.id)) }
               j.field("cluster") { Fuzz::Clusters.emit(j, cluster, ->(t : String) { t.scrub }, matched_only) { |rep| MCP::Serialize.fuzz_result(j, rep, include_sensitive: true) } }
@@ -246,7 +246,7 @@ module Gori
             end
           end)
         when :jsonl
-          rows.each { |r| io.puts CLI::Output.fuzz_row_json(r) }
+          rows.each { |r| io.puts CLI::Output.json_safe(CLI::Output.fuzz_row_json(r)) }
         else
           io.puts fuzz_saved_run_header(run)
           io.puts CLI::Output.fuzz_cluster_text(cluster, matched_only)

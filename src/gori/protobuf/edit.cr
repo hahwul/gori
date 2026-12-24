@@ -269,7 +269,9 @@ module Gori::Protobuf
     private def project(data : Bytes, schema : Schema, type : Schema::MessageType,
                         depth : Int32) : {Hash(String, JSON::Any), Set(UInt32)}
       groups = {} of UInt32 => Array(Protobuf::Field)
-      Protobuf.decode(data).fields.each { |f| (groups[f.number] ||= [] of Protobuf::Field) << f }
+      # This level only (`Lens.read` takes nested types from the schema). Decoding below it spends
+      # `MAX_TOTAL_FIELDS`, and a field past that end is one `from_json` would drop from the wire.
+      Protobuf.decode(data, max_depth: 0).fields.each { |f| (groups[f.number] ||= [] of Protobuf::Field) << f }
       obj = {} of String => JSON::Any
       shown = Set(UInt32).new
       groups.each do |n, fields|

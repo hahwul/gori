@@ -218,7 +218,12 @@ module Gori::Discover
     # a `</script>` cannot close a `<title>`.
     HEAD_TOKEN = /<!--|-->|<(script|style|textarea|title)\b|<\/(script|style|textarea|title)\s*>|<body\b|<\/head\b/i
 
-    # The document's own `<base href>`, or nil.
+    # The longest `<base href>` read. Every relative link on the page is resolved against it, so
+    # its length is multiplied by up to MAX_LINKS: a 200 KB one held the crawl for 19 s.
+    MAX_BASE = 2048
+
+    # The document's own `<base href>`, or nil. "" is one longer than MAX_BASE: declared, and
+    # resolving to nothing, so a caller falls back to the page's own URL as for any unusable base.
     #
     # FIRST match only: HTML 4.2.3 ignores every `<base href>` after the first one — including
     # a first one with an empty value, which is why `presence`'s nil ends the search rather
@@ -246,7 +251,7 @@ module Gori::Discover
         at = m.byte_begin(0)
         break if at >= cut                                 # past </head> or into <body>
         next if masked.any? { |(a, b)| at >= a && at < b } # inside a comment / <script> / <title>
-        found = (m[1]? || m[2]? || m[3]?).presence.try { |v| decode_refs(v) }
+        found = (m[1]? || m[2]? || m[3]?).presence.try { |v| v.bytesize > MAX_BASE ? "" : decode_refs(v) }
         break
       end
       found

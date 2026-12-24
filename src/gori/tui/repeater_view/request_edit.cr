@@ -66,6 +66,7 @@ class Gori::Tui::RepeaterView
     # First, on the text the undo produced: `mark_req_edit` may rewrite Content-Length.
     retarget_undone # an edit that moved TARGET takes it back with its request
     saml_variants_undone
+    markers_undone
     mark_req_edit
   end
 

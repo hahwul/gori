@@ -1285,6 +1285,19 @@ module Gori
       validation_error(match_type, pattern).nil?
     end
 
+    # Can the host of a captured flow be a host rule as it stands? Not with a `*`: any page can
+    # make the browser ask for `http://*/`, and as a rule that covers every host there is.
+    def self.captured_host_rule?(host : String) : Bool
+      !host.empty? && !host.includes?('*') && valid?("host", host)
+    end
+
+    # A host rule covers the names under it too, so one label from a captured flow (`com`) can
+    # cover a whole top-level domain. `localhost` holds only this machine.
+    def self.one_label?(host : String) : Bool
+      bare = HostPattern.normalize(host)
+      bare != "localhost" && !bare.includes?('.') && !bare.includes?(':')
+    end
+
     # Characters a request host can NEVER contain, so a host-type pattern carrying one can
     # never fire. Deliberately a BLACKLIST, not a hostname whitelist: an IDN target typed in
     # its unicode form, or a name with an underscore, is the operator's business — only the

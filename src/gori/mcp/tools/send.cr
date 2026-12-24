@@ -99,8 +99,8 @@ module Gori
           end
         # The saved session is a Repeater tab, so this is `create_repeater`'s gate, asked before
         # the send: a refusal must not follow a request that went out.
-        saves_chain = save && saved_chain?(plan, built.bytes)
-        denied = exec_refusal if saves_chain
+        saves_chain = save ? saved_chain(plan, built.bytes) : nil
+        denied = exec_refusal(saves_chain) if saves_chain
         return denied if denied
         gate = send_gate(ob, plan)
         return gate if gate.is_a?(Result)
@@ -124,8 +124,8 @@ module Gori
         h1_wire = plan.wire_bytes
         # With a session slot active the row holds the wire, so a header the slot sets, or a value
         # bound from a response, can bring a chain the draft did not have.
-        if save && !saves_chain && plan.h2_fields.nil? && saved_chain?(plan, plan.replay_request(h1_wire)) &&
-           (denied = exec_refusal)
+        if save && !saves_chain && plan.h2_fields.nil? &&
+           (commands = saved_chain(plan, plan.replay_request(h1_wire))) && (denied = exec_refusal(commands))
           discard_wire(ob)
           return denied
         end
@@ -1025,10 +1025,10 @@ module Gori
       end
 
       # Whether the session `persist_send_repeater` would store from `request` runs a command.
-      private def saved_chain?(plan : Repeater::Plan, request : Bytes) : Bool
+      private def saved_chain(plan : Repeater::Plan, request : Bytes) : String?
         stored = Repeater::SendPersistence.replayable_request(plan.h2_fields, plan.scheme, plan.host,
           plan.port, request, http3: plan.http3?)
-        marker_chain_runs_commands?(String.new(stored))
+        marker_commands(String.new(stored))
       end
 
       private def persist_send_repeater(h, save : Bool, built : RequestBuilder::Built,
@@ -1038,18 +1038,15 @@ module Gori
                                         *, sni : String? = nil, auto_cl : Bool = false,
                                         tls_preset : String? = nil, http3 : Bool = false) : {Int64?, Bool}
         return {nil, false} unless save
-        # Preserve the original source flow for a flow repeater; otherwise link
-        # the Repeater tab to the newly recorded History evidence. An EDITED flow links to the
-        # recorded one: the source no longer holds these bytes (`DraftMarkers.evidence?`).
-        flow_id = (flow_edits(h).empty? ? int(h, "flow_id") : nil) || recorded_flow_id
+        flow_id = kept_source_flow(h) || recorded_flow_id
         # These projections are shared with the CLI save path so both create a replayable row
         # and keep the original dial target and request bytes intact.
         # Prefer the Plan's expanded SNI (what this send actually used); the fallback retains
         # an explicit argument. Calling bare `send_sni(h)` as the only source dropped a
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
-          request, http2, auto_cl, flow_id, result, h2_fields,
-          sni: sni.presence || send_sni(h), tls_preset: tls_preset, http3: http3)
+          request, http2, auto_cl, flow_id || unrecorded_capture_ref(h, request), result, h2_fields,
+          sni: sni.presence.try { |s| Repeater::FlowRequest.escape_sni(s) } || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id
 
@@ -1066,6 +1063,24 @@ module Gori
             result.head, result.body, result.duration_us, http3)
         end
         {repeater_id, persisted.response_saved?}
+      end
+
+      # The flow a saved send came from, while it still holds the bytes sent; otherwise the tab
+      # links to the newly recorded History evidence. An EDITED or converted flow does not
+      # (`DraftMarkers.evidence?`): a conversion decodes a `$NAME` the source spelled `%24NAME`.
+      private def kept_source_flow(h) : Int64?
+        return nil if !flow_edits(h).empty? || describes?(h, "body_as") || bool_arg(h, "change_method", false)
+        int(h, "flow_id")
+      end
+
+      # What the row says about its bytes with neither flow to name (`Store.captured_ref`). After a
+      # conversion every name in it counts as the capture's, since a decoded one looks typed.
+      private def unrecorded_capture_ref(h, request : Bytes) : Int64?
+        source = int(h, "flow_id") || return nil
+        text = String.new(request)
+        return Store.captured_ref(text, text) if describes?(h, "body_as")
+        flow = store.get_flow(source)
+        Store.captured_ref(flow.try { |f| "#{String.new(f.request_head)}#{f.request_body.try { |b| String.new(b) }}" }, text)
       end
 
       # `wire` — not `built.bytes` — is the evidence: History is what `run show --format raw`

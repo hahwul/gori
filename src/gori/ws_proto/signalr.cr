@@ -61,6 +61,7 @@ module Gori
       # reads it), since `item`/`result`/`arguments` are shown: `JSON.parse` refused a record
       # over one number past Int64, and re-emitting a tree respelled `[1.0e2]` as `[100.0]`.
       private def hub_record(raw : String) : Decoded?
+        return nil unless RawJson.valid?(raw)
         h = RawJson.members(RawJson.tolerant(raw)).try(&.to_h) || return nil
         handshake(h, raw) || typed(h)
       rescue JSON::ParseException

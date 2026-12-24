@@ -41,6 +41,18 @@ describe "Gori::Probe::Triage.promote report carry-over" do
     end
   end
 
+  # The notes go into the Markdown report verbatim, where `![x](…)` is a request to whoever wrote it.
+  it "keeps a target's own text in the notes from being Markdown" do
+    issue = Gori::Store::ProbeIssue.new(7_i64, "tech_disclosure", "infoleak", "acme.test", "t",
+      Gori::Store::Severity::Info, Gori::Store::Status::Open, 1_i64,
+      ["https://acme.test/a_b?x[]=1", "https://acme.test/<img src=//e.test>"], nil,
+      "X-Powered-By: PHP ![x](http://e.test/i.png)\n## b", 1_i64, 1_i64)
+    notes = Gori::Probe::Triage.report_notes(issue, "Drop **the** header.")
+    notes.should contain("\nDetail: X-Powered-By: PHP !\\[x\\](http://e.test/i.png) ## b\n")
+    notes.should contain("\n- https://acme.test/a_b?x[]=1\n- `https://acme.test/<img src=//e.test>`")
+    notes.should contain("Drop **the** header.")
+  end
+
   it "links every affected URL's captured flow as evidence, the sample once" do
     with_store do |store|
       a = triage_flow(store, "/a?token=1")

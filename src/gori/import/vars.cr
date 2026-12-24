@@ -15,6 +15,58 @@ module Gori
 
       alias Table = Hash(String, String)
 
+      # A folder's own variables over the enclosing folder's. A lookup that misses falls back,
+      # so nothing is copied: a flattened table per folder is folders × variables, and a 900 KB
+      # export held 7 GB of them.
+      class Scope
+        getter depth : Int32
+        protected getter own : Table
+        protected getter outer : Scope?
+
+        # `nested` for tables that file an object's fields under dotted paths: a folder that
+        # redefines `api` replaces the whole object, so the enclosing `api.host` is hidden.
+        def initialize(@own : Table, @outer : Scope? = nil, @nested : Bool = false)
+          @depth = (@outer.try(&.depth) || 0) + 1
+        end
+
+        def []?(name : String) : String?
+          scope = self
+          while scope
+            value = scope.own[name]?
+            return value if value
+            return nil if scope.hides?(name)
+            scope = scope.outer
+          end
+        end
+
+        # Everything a lookup here can find, in one table.
+        def flatten : Table
+          outer = @outer
+          return @own.dup unless outer
+          table = outer.flatten
+          table.reject! { |name, _| hides?(name) } if @nested
+          table.merge!(@own)
+        end
+
+        protected def hides?(name : String) : Bool
+          @nested && Vars.under_key?(name, @own)
+        end
+      end
+
+      # Whether `name` is a dotted path under one of `table`'s keys. Only its first dots are
+      # looked at: each prefix is a hash of its own, and no real path has this many.
+      def self.under_key?(name : String, table : Hash(String, _)) : Bool
+        i = 0
+        MAX_DOTS.times do
+          return false unless i = name.byte_index('.'.ord, i)
+          return true if table.has_key?(name.byte_slice(0, i))
+          i += 1
+        end
+        false
+      end
+
+      MAX_DOTS = 64
+
       # A variable's VALUE may itself hold placeholders — `baseUrl = "https://{{host}}/api"`
       # is routine in real collections. One pass would leave `{{host}}` behind and the entry
       # would be skipped as "references variables not defined in the collection", naming a
@@ -35,16 +87,17 @@ module Gori
       # (the callers' per-entry rescue skips it) rather than built. Inside `per_entry` the
       # budget is the ENTRY's, shared by its URL, every header and the body: a variable that
       # expands to just under a per-value budget, used in 200 headers, is gigabytes too.
-      def self.expand(text : String, table : Table) : String
+      def self.expand(text : String, table : Table | Scope) : String
         out = text
-        budget = @@entry_budgets[Fiber.current]? || Budget.new
+        budget = @@entry_budgets[Fiber.current]? || Budget.new(0)
         MAX_PASSES.times do
           break unless out.includes?("{{")
           pass = out.gsub(PLACEHOLDER) do |full, m|
             value = table[m[1]]?
             next full unless value
-            budget.left -= value.bytesize - full.bytesize
-            raise Gori::Error.new("variables expand past #{MAX_GROWTH} bytes (a self-multiplying {{#{m[1]}}}?)") if budget.left < 0
+            budget.charge(value.bytesize, full.bytesize) do
+              "variables expand past #{Budget::MAX_ENTRY} bytes (a self-multiplying {{#{m[1]}}}?)"
+            end
             value
           end
           break if pass == out # nothing left this table can resolve
@@ -53,29 +106,26 @@ module Gori
         out
       end
 
-      # How many bytes expansion may add to one request, over all of its fields and passes.
-      # Far past any real collection's variables, and well short of what a self-multiplying
-      # one reaches.
-      MAX_GROWTH = 16 * 1024 * 1024
-
-      private class Budget
-        property left : Int64 = MAX_GROWTH.to_i64
-      end
-
       # Keyed by fiber: two imports can run at once (a TUI import beside an MCP one), and
       # each entry's scope belongs to the fiber walking it.
       @@entry_budgets = {} of Fiber => Budget
 
       # Run one import entry with a single growth budget for every `expand` inside it.
-      def self.per_entry(&)
+      def self.per_entry(budget : Budget, &)
         fiber = Fiber.current
         outer = @@entry_budgets[fiber]?
-        @@entry_budgets[fiber] = Budget.new
+        budget.start_entry
+        @@entry_budgets[fiber] = budget
         begin
           yield
         ensure
           outer ? (@@entry_budgets[fiber] = outer) : @@entry_budgets.delete(fiber)
         end
+      end
+
+      # Charge a value the current entry is about to copy in without `expand`.
+      def self.charge(added : Int32, removed : Int32) : Nil
+        @@entry_budgets[Fiber.current]?.try(&.charge(added, removed))
       end
 
       # The placeholder NAMES still present after `expand`. Callers use this both to reject

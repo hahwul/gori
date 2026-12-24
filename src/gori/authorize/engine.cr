@@ -317,7 +317,7 @@ module Gori
         head_request = row.method.upcase == "HEAD"
         # The captured SNI when it is not just the host (vhost routing, fronting): a replay without
         # it reaches a different virtual host and judges a request the capture never made.
-        sni = Repeater::FlowRequest.seed_sni(detail)
+        sni = Repeater::FlowRequest.captured_sni(detail)
         backend = (http3 ? @h3_backend_factory : nil).try(&.call(origin, sni)) ||
                   @backend_factory.call(origin, http2 || http3, sni)
         baseline_trial = nil.as(Trial?)

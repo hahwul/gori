@@ -123,6 +123,37 @@ describe Gori::Protobuf::Schema do
       s.message?("demo.Ghost").not_nil!.field?(1_u32).should be_nil
     end
 
+    # The server picks the package, and every declaration repeats it.
+    it "leaves out a declaration whose full name is too long to keep" do
+      fits = "p" * (Schema::MAX_NAME - 3)
+      set = [fits, fits + "p"].map do |package|
+        service = concat(pb_len(1, "S"), pb_len(2, concat(pb_len(1, "Do"), pb_len(2, ".M"), pb_len(3, ".M"))))
+        pb_len(1, concat(pb_len(1, "x.proto"), pb_len(2, package), pb_len(4, pb_len(1, "MM")),
+          pb_len(5, pb_len(1, "EE")), pb_len(6, service)))
+      end
+      s = Schema.parse(concat(set[0], set[1])).as(Schema)
+      s.messages.keys.should eq(["#{fits}.MM"])
+      s.enums.keys.should eq(["#{fits}.EE"])
+      s.methods.keys.should eq(["/#{fits}.S/Do", "/#{fits}p.S/Do"])
+      Schema.parse(set[1].dup).should be_a(Schema)
+    end
+
+    # The names must not change, and neither may the cost: a stray byte ending each level made
+    # every level decode all those below it, which was 40 times the work here.
+    it "reads nested messages that each end in a stray byte, at the cost of clean ones" do
+      nested = ->(tail : Bytes) do
+        leaf = pb_len(15, Bytes.new(150_000) { |i| i.even? ? 0x7a_u8 : 0_u8 })
+        m = concat(pb_len(1, "m"), leaf, leaf, leaf, leaf)
+        50.times { m = concat(pb_len(1, "m"), pb_len(3, m), tail) }
+        pb_len(1, concat(pb_len(1, "a.proto"), pb_len(4, m)))
+      end
+      started = Time.instant
+      s = Schema.parse(nested.call(Bytes[0xff])).as(Schema)
+      (Time.instant - started).should be < 1.second
+      s.messages.keys.should eq(Schema.parse(nested.call(Bytes.empty)).as(Schema).messages.keys)
+      s.messages.size.should eq(51)
+    end
+
     it "stops absorbing nested messages at MAX_NEST instead of recursing off the stack" do
       # `nested_type` (field 3) chained far deeper than the ceiling. Two bytes per level, so a
       # real file can carry hundreds of thousands — and `submessages` restarts the PARSE budget

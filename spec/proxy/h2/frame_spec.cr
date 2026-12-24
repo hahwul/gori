@@ -79,4 +79,24 @@ describe Gori::Proxy::H2::Frame do
     # ...but rejected when the caller asks for a tighter ceiling.
     expect_raises(Gori::Error, /too large/) { Frame.read(IO::Memory.new(wire), max_payload: 100) }
   end
+
+  describe "with a deadline" do
+    it "tells a wait between frames from one that broke off inside a frame" do
+      peer, socket = stream_pair
+      socket.read_timeout = 5.seconds
+      wire = Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, "abcd".to_slice).to_bytes
+      peer.write(wire)
+      Frame.read(socket, deadline: Time.instant + 5.seconds).not_nil!.wire_bytes.should eq(wire)
+
+      ex = expect_raises(IO::TimeoutError) { Frame.read(socket, deadline: Time.instant + 50.milliseconds) }
+      ex.should_not be_a(Frame::TornError)
+
+      peer.write(wire[0, 11])
+      expect_raises(Frame::TornError) { Frame.read(socket, deadline: Time.instant + 50.milliseconds) }
+      socket.read_timeout.should eq(5.seconds)
+    ensure
+      peer.try(&.close)
+      socket.try(&.close)
+    end
+  end
 end

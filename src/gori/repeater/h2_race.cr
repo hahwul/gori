@@ -323,6 +323,9 @@ module Gori
         blocks = HeaderBlockGate.new
 
         while remaining > 0
+          # The release is long done here. A timing pair is not disturbed either: the first
+          # `TimeSlice::GRACE` frames never yield, and two bodies at the read cap fit in them.
+          TimeSlice.tick(frames)
           frame = read_ordered_frame(io, progress, patience, hard, blocks, streams, started)
           break unless frame # idle / budget / socket drop — open streams left incomplete
           frames += 1
@@ -369,7 +372,7 @@ module Gori
         now = Time.instant
         return nil if now - progress >= patience || now >= hard
         begin
-          Frame.read(io)
+          Frame.read(io, deadline: hard)
         rescue IO::TimeoutError
           nil
         rescue IO::Error | Gori::Error | OpenSSL::Error

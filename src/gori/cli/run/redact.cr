@@ -128,7 +128,7 @@ module Gori
         end
         # Every report carries the SAME matcher's errors, so report them once.
         reports.first?.try(&.[1].pattern_errors).try &.each do |err|
-          io.puts "gori run #{command}: redaction pattern skipped, it does not compile — #{err}"
+          io.puts "gori run #{command}: redaction pattern skipped, it does not compile — #{CLI::Output.term_line(err)}"
         end
         unless choice.salt_persisted
           io.puts "gori run #{command}: the key behind the tags could not be saved to #{Paths.redaction_key_file}, " \

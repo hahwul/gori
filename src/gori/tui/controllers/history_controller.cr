@@ -866,14 +866,17 @@ module Gori::Tui
     # The row supplies the target, so there is nothing to prompt; it runs off the UI fiber,
     # through `Outbound.interactive` (Layer 1 waived because the operator picked the row,
     # Sandbox still hard-stopping the fetch), and the recovered references are STORED on the UI
-    # fiber (`apply_unpack`) so the send fiber never waits on the writer.
+    # fiber (`apply_unpack`) so the send fiber never waits on the writer. The operator picked the
+    # script, not the host its map names, so a map elsewhere is held to a configured scope.
     def unpack_sourcemap : Nil
       row = @history.selected_row
       return @host.status("source map: no flow selected") unless row
       return @host.status("source map: already unpacking") if @unpack_inflight
       detail = @host.session.store.get_flow(row.id)
       return @host.status("source map: flow no longer available") unless detail
-      outbound = Gori::Outbound.interactive(@host.session.scope)
+      scope = @host.session.scope
+      outbound = Gori::Outbound.interactive(scope)
+      elsewhere = -> { Gori::Outbound.cli(scope, false) }
       overrides = @host.session.host_overrides
       verify = Settings.verify_upstream?
       results = @unpack_results
@@ -884,7 +887,7 @@ module Gori::Tui
       spawn(name: "gori-sourcemap-unpack") do
         report = begin
           # `persist: false` — the store write is the UI fiber's, done in `apply_unpack`.
-          Gori::Sourcemap.unpack(store, detail, outbound, verify: verify, overrides: overrides, persist: false)
+          Gori::Sourcemap.unpack(store, detail, outbound, elsewhere: elsewhere, verify: verify, overrides: overrides, persist: false)
         rescue ex
           ::Log.error(exception: ex) { "sourcemap unpack fiber died" }
           Gori::Sourcemap::Report.empty(error: ex.message || "unpack failed")
@@ -912,14 +915,17 @@ module Gori::Tui
 
     private def apply_unpack(done : UnpackDone) : Nil
       report = done.report
+      elsewhere = report.elsewhere.try { |host| DisplayColumns.display_safe(host) }
       if err = report.error
-        return @host.status("source map ##{done.flow_id}: #{err}")
+        # A refusal names the host itself.
+        at = "#{elsewhere}: " if elsewhere && !err.starts_with?(Gori::Repeater::Sender::SCOPE_REFUSAL_PREFIX)
+        return @host.status("source map ##{done.flow_id}: #{at}#{DisplayColumns.display_safe(err)}")
       end
+      origin = "#{report.origin.try(&.to_s.downcase) || "parsed"}#{elsewhere.try { |host| " from #{host}" }}"
       if report.refs.empty?
-        return @host.status("source map ##{done.flow_id}: #{report.origin.try(&.to_s.downcase) || "parsed"}, no endpoints recovered")
+        return @host.status("source map ##{done.flow_id}: #{origin}, no endpoints recovered")
       end
       stored = @host.session.store.add_js_refs(done.flow_id, report.refs)
-      origin = report.origin.try(&.to_s.downcase) || "parsed"
       line = "source map ##{done.flow_id}: #{origin}, #{report.refs.size} endpoint#{report.refs.size == 1 ? "" : "s"} recovered"
       line += stored ? " — see the Sitemap's JS references (`J` to scan)" : " — but NOT stored (project busy), try again"
       @host.status(line)

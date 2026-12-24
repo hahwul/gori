@@ -819,6 +819,35 @@ private def start_h2_origin_restated_status(where : Symbol) : Int32
   port
 end
 
+# POST three bytes to an origin that opens with a zero stream window, sends `frames`, and only
+# then grants window and answers 200.
+private def post_to_flooding_origin(frames : Array(Frame::Header)) : Gori::Repeater::Result
+  origin = TCPServer.new("127.0.0.1", 0)
+  spawn do
+    conn = origin.accept
+    conn.read_timeout = 10.seconds
+    Frame.read_preface(conn)
+    send_server_preface(conn, Bytes[0, 4, 0, 0, 0, 0])
+    frames.each { |f| conn.write(f.to_bytes) }
+    conn.write(Frame::Header.new(Frame::Type::WindowUpdate.value, 0_u8, 1_u32, Bytes[0, 0, 0, 3]).to_bytes)
+    conn.flush
+    while f = Frame.read(conn)
+      break if f.frame_type == Frame::Type::Data
+    end
+    block = HPACK::Encoder.new.encode([{":status", "200"}])
+    conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, 1_u32, block).to_bytes)
+    conn.flush
+    Frame.read(conn) # until gori hangs up
+  rescue IO::Error | Gori::Error
+  ensure
+    conn.try(&.close) rescue nil
+    origin.close
+  end
+  Gori::Repeater::H2Engine.send("POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\n\r\nabc".to_slice,
+    scheme: "http", host: "127.0.0.1", port: origin.local_address.port, verify_upstream: false,
+    timeout: 5.seconds)
+end
+
 # An origin that DRIPS flow-control window: it advertises SETTINGS_INITIAL_WINDOW_SIZE 0 and
 # then grants `per_grant` bytes on the connection AND the stream every `interval`, `grants`
 # times, before closing. A throttling gateway looks like this, and so does a DoS-shaped answer
@@ -1885,6 +1914,40 @@ describe Gori::Repeater::H2Engine do
         # other two sentences may be reached for it.
         error.should_not contain("never granted")
         error.should_not contain("closed the connection")
+      end
+
+      it "says the origin stopped granting when it granted once and went quiet" do
+        seen = Channel(Int32).new(1)
+        port = start_h2_origin_drip(10, 20.milliseconds, 1, 200, seen)
+        result = Gori::Repeater::H2Engine.send_fields(
+          [{":method", "POST"}, {":path", "/once"}, {":scheme", "http"}, {":authority", "h"}],
+          ("F" * 200).to_slice,
+          scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false,
+          timeout: 700.milliseconds)
+
+        receive_within(seen).should eq(10)
+        result.error.to_s.should contain("only 10 of 200 request body bytes")
+        result.error.to_s.should contain("stopped granting flow-control window")
+      end
+
+      # Held frames used to be bounded by their count alone: 100,000 of up to 16 MiB each. The
+      # small ones carry less than the cap in payload and pass it by what holding them costs.
+      {"large" => {12, 1 << 20}, "small" => {90_000, 100}}.each do |what, (count, size)|
+        it "stops waiting once the origin has sent more #{what} frames than it is worth holding" do
+          filler = Frame::Header.new(Frame::Type::Data.value, 0_u8, 3_u32, Bytes.new(size))
+          result = post_to_flooding_origin(Array.new(count, filler))
+          result.error.to_s.should contain("only 0 of 3 request body bytes")
+          result.error.to_s.should contain("sent over 9 MiB of other frames while withholding")
+        end
+      end
+
+      it "does not hold unknown and PRIORITY frames, so they cost the send nothing" do
+        fillers = {0xfa_u8, Frame::Type::Priority.value}.map do |type|
+          Frame::Header.new(type, 0_u8, 0_u32, Bytes.new(1 << 20))
+        end
+        result = post_to_flooding_origin(Array.new(12) { |i| fillers[i % 2] })
+        result.error.should be_nil
+        result.response.try(&.status).should eq(200)
       end
 
       it "does NOT cut short a dripping origin that finishes inside the budget" do

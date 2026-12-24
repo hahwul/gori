@@ -9,6 +9,7 @@ require "../head_rewriter"
 require "../extractor"
 require "../../interceptor"
 require "../../host_overrides"
+require "../../time_slice"
 require "../socket_residue"
 require "../../outbound"
 require "../prefix_io"
@@ -1160,7 +1161,10 @@ module Gori::Proxy
       begin
         if sock
           buf = Bytes.new(512)
+          reads = 0_i64
           loop do
+            reads &+= 1
+            TimeSlice.tick(reads)
             left = deadline - Time.instant
             break if left <= Time::Span.zero
             sock.read_timeout = left
@@ -1908,7 +1912,11 @@ module Gori::Proxy
     # lands after the head went out is read as a disagreement and its response ends there.
     private def watch_client_abort(upstream : IO, latch : TeardownLatch, backstop : Bool) : Nil
       buf = Bytes.new(1)
-      while @io.read(buf) > 0
+      reads = 0_i64
+      loop do
+        reads &+= 1
+        TimeSlice.tick(reads) # before the read: a byte already read must reach the latch first
+        break if @io.read(buf) == 0
         next unless backstop
         next if buf[0] == 0x0d_u8 || buf[0] == 0x0a_u8
         latch.client_spoke = true

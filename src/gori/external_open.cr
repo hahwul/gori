@@ -31,7 +31,7 @@ module Gori
   # ## The extension is ours, never the target's
   #
   # The suffix comes from a fixed allowlist keyed on the response's own media type, and an
-  # unrecognised type falls to `.txt`/`.bin`. The file NAME is built from the flow id and a
+  # unrecognised type falls to `.txt`/`BINARY_SUFFIX`. The file NAME is built from the flow id and a
   # timestamp. No byte of either comes from the response, so a hostile `Content-Type` (or a
   # filename in a `Content-Disposition` this module never reads) cannot pick the extension the
   # desktop will dispatch on.
@@ -80,11 +80,17 @@ module Gori
     # "(truncated)" and the operator knows not to read the tail as the document's end.
     record Result, path : String, media : String?, bytes : Int32, truncated : Bool
 
+    # The suffix for bytes gori has no type for. macOS maps `.bin` to Archive Utility too (as
+    # MacBinary), which looks at the content and unpacks a zip or a tgz all the same, so there it
+    # is a suffix nothing claims: `open` refuses it, and the status line says where the file is.
+    # Not `.dat`: some third-party unpackers register it.
+    BINARY_SUFFIX = {{ flag?(:darwin) ? ".unknown" : ".bin" }}
+
     # Media type → suffix. An ALLOWLIST: a type absent here never picks its own extension.
     #
     # No archive types. `application/zip` used to map to `.zip`, and macOS `open` hands a `.zip`
     # to Archive Utility, which EXTRACTS it beside the preview — the target's tree, unbounded in
-    # size, written without a quarantine flag. An archive opens as the generic `.bin` instead.
+    # size, written without a quarantine flag. An archive gets `BINARY_SUFFIX` instead.
     #
     # Keyed on `MediaType.essence` (folded, parameters dropped), plus the structured-suffix
     # fallbacks below for the `+json` / `+xml` families, which is how a vendor type
@@ -127,12 +133,12 @@ module Gori
 
     # The suffix for a response head. `body` decides only the LAST resort, where there is no
     # usable media type at all: text-shaped bytes open as `.txt` (a viewer will show them),
-    # anything else as `.bin` (a viewer will not pretend to).
+    # anything else as `BINARY_SUFFIX` (a viewer will not pretend to).
     #
     # Hand it the body that will actually be WRITTEN — the decoded one. Judging the shape of
     # the still-compressed wire bytes answers the wrong question: a gzip stream's header holds
     # NULs, so a perfectly readable inflated document with no (or an unknown) `Content-Type`
-    # scored as binary and opened as `.bin`, which most desktop openers decline to render.
+    # scored as binary, which most desktop openers decline to render.
     def self.suffix_for(head : Bytes?, body : Bytes?) : String
       if e = MediaType.essence_of(head)
         if s = SUFFIXES[e]?
@@ -144,7 +150,7 @@ module Gori
         return ".xml" if e.ends_with?("+xml")
         return ".txt" if e.starts_with?("text/")
       end
-      text_shaped?(body) ? ".txt" : ".bin"
+      text_shaped?(body) ? ".txt" : BINARY_SUFFIX
     end
 
     # Write `body` (decoded against `head`) into the preview dir and return where it went.
@@ -248,7 +254,8 @@ module Gori
     #
     # Every entry, not only the regular files. gori writes files, but the DESKTOP writes back:
     # hand macOS an archive preview and `open` passes it to Archive Utility, which unpacks the
-    # tree beside it, IN here (why archives no longer get their own suffix, see `SUFFIXES`). A `File.file?` filter dropped those directories out of the sweep
+    # tree beside it, IN here (why no archive gets a suffix it claims, see `BINARY_SUFFIX`; an
+    # earlier gori left such trees behind). A `File.file?` filter dropped those directories out of the sweep
     # entirely, so they were never counted against `keep` and never deleted — a dir per archive
     # preview, accumulating under GORI_HOME forever, while the doc promises a bounded sweep.
     def self.prune(root : String, keep : Int32 = KEEP) : Nil
@@ -284,7 +291,7 @@ module Gori
     # Does the body look like text a viewer should try to render? Deliberately crude and
     # deliberately CONSERVATIVE about the answer it gives for free: a NUL in the first block
     # is the one signal that is never a false positive on real text, and everything else is
-    # left to open as `.bin`. This decides an extension, not an encoding.
+    # left to open as `BINARY_SUFFIX`. This decides an extension, not an encoding.
     private def self.text_shaped?(body : Bytes?) : Bool
       return false unless body && !body.empty?
       body[0, {body.size, 1024}.min].none?(&.zero?)

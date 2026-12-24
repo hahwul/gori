@@ -62,6 +62,49 @@ module Gori::CLI::Run
     o.in_scope = true
     sitemap_js_list(store, o)
   end
+
+  def self.sitemap_js_unpack_for_spec(store : Gori::Store, id : Int64) : Nil
+    o = SitemapJsArgs.new
+    o.unpack = id
+    o.allow_unscoped = true
+    path = store.@db.scalar("SELECT file FROM pragma_database_list WHERE name = 'main'").as(String)
+    sitemap_js_unpack(store, Gori::Project.new("spec", path), o)
+  end
+end
+
+describe "gori run sitemap js --unpack" do
+  it "does not take another origin's map under --allow-unscoped" do
+    server = TCPServer.new("127.0.0.1", 0)
+    hits = 0
+    spawn do
+      while conn = server.accept?
+        hits += 1
+        conn.close
+      end
+    end
+    with_store do |store|
+      Gori::Scope.load(store).add("include", "host", "shop.test")
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "shop.test", port: 443, method: "GET", target: "/app.js",
+        http_version: "HTTP/1.1", head: "GET /app.js HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_slice,
+        body: "//# sourceMappingURL=http://127.0.0.1:#{server.local_address.port}/a.map\n".to_slice,
+        content_type: "application/javascript"))
+      store.flush
+      Gori::CLI::Run.sitemap_js_unpack_for_spec(store, id)
+      hits.should eq(0)
+    end
+  ensure
+    server.try(&.close)
+  end
+
+  it "names another origin's host in the summary" do
+    report = Gori::Sourcemap::Report.new([] of Gori::Store::JsRef, "r", Gori::Sourcemap::Origin::Fetched,
+      1, false, false, false, nil, "cdn.test")
+    Gori::CLI::Run.sitemap_js_unpack_summary(7_i64, report).should start_with("--unpack #7: fetched source map from cdn.test, ")
+  end
 end
 
 describe "gori run sitemap js — --in-scope without scope rules" do

@@ -72,18 +72,19 @@ class Gori::Tui::RepeaterView
   def insert_marker : String
     return mark_hint unless markable?
     note = adopted_literals_note
+    before = @editor.text
     if span = marker_selection
       case refused = mark_selection(span, live: markers_live?)
       when String then return refused
       when nil
-        declare_markers
+        declare_markers(before)
         return "marked selection — #{Gori.plural(Fuzz::Template.parse(@editor.text).position_count, "position")}#{note}"
       end
     end
-    declare_markers
-    @editor.insert(Fuzz::Template::MARKER)
-    @editor.set_preedit("")
-    @dirty = true
+    if refused = place_marker
+      return refused
+    end
+    declare_markers(before)
     if @editor.text.count(Fuzz::Template::MARKER).odd?
       "marker opened — move the cursor and mark again to close the region#{note}"
     else
@@ -155,10 +156,44 @@ class Gori::Tui::RepeaterView
     !@field_list_mode && !markers_live? && Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
   end
 
-  private def declare_markers : Nil
+  # `before` is the text the declaring edit started from: an undo back to it un-declares
+  # (`markers_undone`), or a capture's own `§` stayed live in a buffer that looks untouched.
+  private def declare_markers(before : String = @editor.text) : Nil
     return if @markers_declared
     @markers_declared = true
+    @undeclared_text = before
     invalidate_marker_caches
+  end
+
+  private def markers_undone : Nil
+    return unless @evidence && @markers_declared && @undeclared_text == @editor.text
+    @markers_declared = false
+    invalidate_marker_caches
+  end
+
+  # The command steps in `expanded`, the marked bytes a send renders, that may have come with the
+  # capture. Marking anything makes every `§` in the buffer live, and a page can write
+  # `§x¦exec:…§`, so such a step waits until the operator saves it in the chain editor.
+  #
+  # Asked of the `¦`, which no chain is without, and not of the chain's text: converting the body
+  # decodes, joins and re-escapes that text (`CapturedText`).
+  private def captured_commands(expanded : Bytes) : Array(String)
+    seed = captured_seed
+    return [] of String unless seed && CapturedText.spells?(seed.to_slice, Fuzz::Template::CHAIN_SEP)
+    positions = Fuzz::Template.parse(String.new(expanded)).positions
+    Fuzz::Template.command_chains(positions, Decoder.shared_registry).reject { |c| @own_chains.includes?(c) }
+  end
+
+  # The same refusal for a tool that takes this buffer as its template (Send to Fuzzer).
+  def captured_command_refusal : String?
+    return nil if marker_regions.empty?
+    captured_command_refusal(marked_editor_bytes)
+  end
+
+  private def captured_command_refusal(expanded : Bytes) : String?
+    return nil unless chain = captured_commands(expanded).first?
+    step = SeededSession.clip(Fuzz::Template.command_step(chain), 32)
+    "#{step} may be the capture's own — {space:repeater.attach-chain} on its marker, then Enter, allows it"
   end
 
   # Re-derive provenance for a REOPENED evidence tab from the flow it was seeded off.
@@ -191,6 +226,7 @@ class Gori::Tui::RepeaterView
     return if (b = capture_body) && Fuzz::Template.marker_bytes_in?(b)
     return unless Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
     declare_markers
+    @undeclared_text = nil # no edit declared them, so there is none to undo back to
   end
 
   # The caches key on `@editor.edits`, which a pure state flip does not bump.

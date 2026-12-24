@@ -1147,7 +1147,7 @@ module Gori
         end
         capped = !view.decode_complete && view.decoded? && view.bytes.size >= Proxy::Codec::ContentDecode::MAX_OUT
         if json
-          io.puts show_find_json(d.row.id, request, pattern, f.from, view, page, capped, truncated)
+          io.puts CLI::Output.json_safe(show_find_json(d.row.id, request, pattern, f.from, view, page, capped, truncated))
         else
           page.matches.each { |m| io.puts "#{m.offset}\t#{m.length}\t#{m.snippet.inspect}" }
         end
@@ -1319,7 +1319,7 @@ module Gori
       # cut at the capture cap would be re-sent SHORT, and a SOCKET flow's command is the upgrade
       # handshake and none of the frames (`socket_curl_note`). The caveats the BYTES impose are
       # the serializer's and travel inside the command as `#` comments, so a paste still runs: a
-      # NUL no shell argument can carry (`Export::Curl.data_argument` / `nul_header_note`), and
+      # NUL no shell argument can carry (`Export::Curl.nul_body_note` / `nul_header_note`), and
       # the chunk framing curl would otherwise apply a second time.
       private def self.show_curl(detail : Store::FlowDetail, ws_msgs : Array(Store::WsMessage),
                                  io : IO = STDOUT) : Nil
@@ -1629,7 +1629,7 @@ module Gori
           puts ""
         end
         if req
-          puts "=== REQUEST (#{detail.http_version}) ==="
+          puts "=== REQUEST (#{CLI::Output.term_line(detail.http_version)}) ==="
           print_message_text(detail.request_head, display_body(detail.request_head, detail.request_body), detail.request_body, cap)
           puts "  [request body truncated]" if detail.request_body_truncated?
         end
@@ -1861,7 +1861,7 @@ module Gori
             j.field "flow" do
               CLI::Output.flow_row_fields(j, detail.row)
             end
-            j.field "http_version", detail.http_version
+            CLI::Output.json_captured(j, "http_version", detail.http_version)
             # The normalised cache signal (#1247), from the response head in hand — the same
             # `Gori::CacheStatus` classifier the QL `cache:` field and MCP `get_flow` use, so a
             # `gori run history -q cache:hit` listing and `gori run show` agree about a flow.

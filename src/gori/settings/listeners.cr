@@ -325,6 +325,11 @@ module Gori::Settings
     (local_host?(t) || wildcard_bind?(t)) && (local_host?(b) || wildcard_bind?(b))
   end
 
+  # Whether a socket bound on `host` answers this machine only.
+  def self.loopback_bind?(host : String) : Bool
+    local_host?(canonical_bind_host(host))
+  end
+
   # A loopback literal (the names are already folded onto theirs by `canonical_bind_host`).
   private def self.local_host?(h : String) : Bool
     !!(Socket::IPAddress.new(h, 0).loopback? rescue nil)

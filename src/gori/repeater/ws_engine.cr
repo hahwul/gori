@@ -6,6 +6,7 @@ require "../proxy/ws/handshake"
 require "./flow_request"
 require "./ws_deflate"
 require "./h2_ws_stream"
+require "../time_slice"
 require "./conn_pool" # `Result` scrubs its error with `ConnPool.transport_detail`
 
 module Gori
@@ -701,6 +702,7 @@ module Gori
       private def self.drain(io : IO, messages : Array(Message), idle : Time::Span,
                              st : DrainState) : Nil
         loop do
+          TimeSlice.tick(st.frames)
           # Count EVERY frame, not just completed messages: an origin flooding pings or
           # empty/non-fin fragments faster than `idle` trips neither the data caps nor
           # the read timeout, so this frame ceiling is what guarantees termination.

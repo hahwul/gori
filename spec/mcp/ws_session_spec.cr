@@ -86,6 +86,24 @@ private def eventually(timeout : Time::Span = 3.seconds, &) : Nil
 end
 
 describe "MCP ws_session tools" do
+  it "names the session and the origin it is connected to on a send's approval card" do
+    origin = echo_origin
+    begin
+      with_store do |store|
+        store.add_scope_rule("include", "host", "127.0.0.1")
+        store.add_mcp_host_grant("127.0.0.1").should be_true
+        tools = Gori::MCP::Tools.new(store, allow_actions: true, verify_upstream: false, asked_permissions: Set{"send"})
+        job_id = call_json(tools, "ws_session_open", %({"repeater_id":#{seed_ws_repeater(store, origin.port)}}))["job_id"].as_s
+        tools.call("ws_session_send", JSON.parse(%({"job_id":"#{job_id}","messages":["s3cret","b"]}))).error_code.should eq("APPROVAL_PENDING")
+        card = store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).last.detail.not_nil!
+        card.should start_with("Goes to: http://127.0.0.1:#{origin.port}\nThis call sets: 2 WebSocket messages · job_id #{job_id}\n")
+        call_json(tools, "stop_job", %({"job_id":"#{job_id}","wait":true}))
+      end
+    ensure
+      origin.close
+    end
+  end
+
   # A cancel between messages answers with what already went out, so a retry does not resend it.
   it "reports the messages a cancelled send already wrote" do
     origin = echo_origin

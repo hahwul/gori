@@ -6,6 +6,7 @@ require "./json_path"
 require "./raw_json"
 require "./plural"
 require "./utf8"
+require "./markdown"
 
 module Gori
   # An LLM API call as a display-time projection of one flow (#1590): OpenAI chat completions,
@@ -63,7 +64,7 @@ module Gori
       if events.empty?
         doc(Entity.bytes(resp_head, resp_body, MAX_BODY), "{").try { |(r, raw)| acc.feed(r, raw) }
       else
-        events.each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } }
+        feed_events(acc, events)
       end
       # `model` + `input` is also an embeddings or moderation request: only a Responses-shaped
       # reply (or none yet) makes it an LLM call.
@@ -79,22 +80,30 @@ module Gori
     def stream_reply(resp_head : Bytes?, decoded : Bytes) : String?
       return nil unless Sse.event_stream?(resp_head) && decoded.size <= MAX_BODY
       acc = Acc.new(CHAT, nil)
-      Sse.events(decoded).each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } }
+      feed_events(acc, Sse.events(decoded))
       acc.raw_reply if acc.shaped?
+    end
+
+    private def feed_events(acc : Acc, events : Array(Sse::Event)) : Nil
+      events.each { |e| doc(e.data, "{").try { |(r, raw)| acc.feed(r, raw) } if RawJson.valid?(e.data) }
     end
 
     # The call as a Markdown transcript for a report (#1912): each request message under its
     # role, then the reply. nil wherever `from_flow` is. Built for a copy menu or an export, so
-    # the pane's `from_flow` carries no message text.
+    # the pane's `from_flow` carries no message text. A message's text is Markdown as sent.
     def transcript(req_head : Bytes?, req_body : Bytes?, resp_head : Bytes?, resp_body : Bytes?) : String?
       req, raw = request(req_head, req_body) || return nil
       c = call(req, resp_head, resp_body) || return nil
       String.build do |io|
-        io << "# LLM call: " << summary(c)
-        messages(req, raw).each { |(role, text)| io << "\n\n## " << role << "\n\n" << text }
+        io << "# LLM call: " << Markdown.escape(summary(c))
+        messages(req, raw).each { |(role, text)| io << "\n\n## " << Markdown.escape(role) << "\n\n" << text }
         io << "\n\n## assistant" unless c.text.empty? && c.tool_calls.empty?
         io << "\n\n" << c.text unless c.text.empty?
-        c.tool_calls.each { |t| io << "\n\n### tool call: " << t.name << "\n\n```json\n" << t.arguments << "\n```" }
+        c.tool_calls.each do |t|
+          fence = Markdown.fence(t.arguments)
+          io << "\n\n### tool call: " << Markdown.escape(t.name)
+          io << "\n\n" << fence << "json\n" << t.arguments << '\n' << fence
+        end
         io << '\n'
       end
     end

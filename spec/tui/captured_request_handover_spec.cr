@@ -218,6 +218,53 @@ describe "captured bytes handed to a Repeater tab" do
   end
 end
 
+# The host is the page's too, and a tab's TARGET and SNI are fields `$ENV` resolves in.
+describe "a captured host handed to a tool" do
+  it "stays the captured host in every tab, and through a result reopened in the Repeater" do
+    namespaced do
+      TuiContract.with_session("captured-host") do |session|
+        id = session.store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "http", host: "$ENV.SECRET.evil.test", port: 80, method: "GET", target: "/p",
+          http_version: "HTTP/1.1", head: "GET /p?a=1 HTTP/1.1\r\nHost: $ENV.SECRET.evil.test\r\n\r\n".to_slice,
+          sni: "$ENV.TOKEN.sni.test", source: Gori::FlowSource::Kind::Proxy))
+        detail = session.store.get_flow(id).not_nil!
+        host = FakeHost.new(session)
+        mine = MinerController.new(host).build_seed_from_flow(id).not_nil!
+        seq = SequencerController.new(host).build_seed_from_flow(id).not_nil!
+        rep = RepeaterView.new
+        rep.load(detail)
+        fuzz = FuzzerView.new
+        fuzz.load(detail)
+        miner = MinerView.new
+        miner.load(mine.target, mine.request, mine.http2, mine.sni, Gori::Miner::Config.new, evidence: true)
+        sequencer = SequencerView.new
+        sequencer.load(seq.target, seq.request, seq.http2, seq.sni,
+          Gori::Sequencer::Config.new(mode: Gori::Sequencer::Mode::LiveReplay), evidence: true)
+
+        # `target_origin` is what a run saves and a result opens the Repeater on.
+        [rep.target, fuzz.target, fuzz.target_origin, miner.target_origin, sequencer.target_origin].each do |target|
+          Gori::Repeater::FlowRequest.dial_target(target).should eq({"http", "$ENV.SECRET.evil.test", 80})
+        end
+        [rep.sni_override, fuzz.sni_override, mine.sni, seq.sni].each do |sni|
+          Gori::Repeater::FlowRequest.dial_sni(sni).should eq("$ENV.TOKEN.sni.test")
+        end
+      end
+    end
+  end
+
+  it "leaves a token the operator typed as the target" do
+    namespaced do
+      req = "GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+      miner = MinerView.new
+      miner.load("http://$ENV.SECRET:81/x", req, false, nil, Gori::Miner::Config.new)
+      miner.target_origin.should eq("http://$ENV.SECRET:81")
+      sequencer = SequencerView.new
+      sequencer.load("$ENV.SECRET", req, false, nil, Gori::Sequencer::Config.new(mode: Gori::Sequencer::Mode::LiveReplay))
+      sequencer.target_origin.should eq("http://$ENV.SECRET:80")
+    end
+  end
+end
+
 describe "a captured Repeater tab handed to another tool" do
   held = "GET /a?c=$ENV.SECRET HTTP/1.1\r\nHost: h.test\r\n\r\n"
   typed = "GET /a?c=$ENV.SECRET&t=$ENV.TOKEN HTTP/1.1\r\nHost: h.test\r\n\r\n"

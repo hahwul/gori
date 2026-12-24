@@ -188,6 +188,16 @@ describe Gori::JsRefs do
       {r.scheme, r.host, r.port, r.path, r.base}.should eq({"https", "127.0.0.1", 8080, "/protorel", "absolute"})
     end
 
+    # Every reference keeps the host, so a page's 2 MB base was a copy of it for each literal.
+    it "takes a base too long to keep as no base, and calls the page's own URL a guess" do
+      with_store do |store|
+        html = %(<head><base href="https://#{"a" * Gori::Discover::Extract::MAX_BASE}.test/"></head><script>fetch("/api/cart")</script>)
+        id = jr_flow(store, "/shop", html, ctype: "text/html")
+        ref = JR.extract(store.get_flow(id).not_nil!).not_nil!.refs.first
+        {ref.host, ref.base}.should eq({"shop.test", "guessed"})
+      end
+    end
+
     it "keys on the query-less node path and keeps the query for a replay" do
       r = JR.resolve(JR::Literal.new("/api/search?q=", 0, 1, false, false), base, JR::Base::Page).as(Gori::Store::JsRef)
       r.path.should eq("/api/search")

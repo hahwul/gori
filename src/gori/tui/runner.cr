@@ -514,13 +514,14 @@ module Gori::Tui
     # the lock but the bind failed; the lock FILE could not be created (permissions, a
     # read-only volume — there is no other window, so "take over" would send the operator
     # hunting for one); or another live instance holds the lock.
-    def self.bind_error_line(err : String, lock_held : Bool, lock_unavailable : Bool, dir : String) : String
+    def self.bind_error_line(err : String, lock_held : Bool, lock_unavailable : Bool, dir : String,
+                             lock_fix : String? = nil) : String
       if lock_held
         # The port is taken, or the Listen IP does not resolve (`bind_host_error` allows a
         # hostname by design).
         "capture OFF — #{err}. History/Repeater work; #{bind_fix(err)} in settings (#{Hotkeys.retag("^P")}) then press c"
       elsif lock_unavailable
-        "capture OFF — cannot create the capture lock · check write permission on #{dir} (#{err})"
+        "capture OFF — cannot create the capture lock · #{lock_fix || "check write permission on #{dir}"} (#{err})"
       else
         "view-only — #{err}. History/Repeater work; press c to take over if it closed"
       end
@@ -558,7 +559,7 @@ module Gori::Tui
       # greeting for its 8 s, was cleared by the first key, and could not be read again.
       if err = @session.bind_error
         status(Runner.bind_error_line(err, @session.capturing_lock_held?, @session.capture_lock_unavailable?,
-          File.dirname(@session.project.capture_lock_path)), :error)
+          File.dirname(@session.project.capture_lock_path), @session.capture_lock_fix), :error)
       elsif fallback = Runner.port_fallback(requested, @session.proxy.port)
         # RECORDED, never written back into a config layer. This used to assign the fallback
         # into `Settings.project_bind_port` (a project override, which `apply_project_network`
@@ -5453,10 +5454,11 @@ module Gori::Tui
     # frame until it was done. The shape is `FuzzerController#fuzz_save_results`: the worker
     # fiber writes to the store and sends events; the shell applies them on its own fiber.
     #
-    # A HAR — the one import that gets big — is read and written as a stream (`Har.each_flow`
-    # paces itself, and `Import.import_har_stream` writes a chunk at a time), so the frame keeps
-    # drawing for the whole of it and the count on the chip is live. The other formats are
-    # small by nature and still parse in one call before their chunks go in.
+    # A HAR is read and written as a stream (`Har.each_flow` paces itself, and
+    # `Import.import_har_stream` writes a chunk at a time), so the count on the chip is live from
+    # the start. The other formats parse whole before their chunks go in, yielding on the way, so
+    # keys land in the middle of a parse: `@import_job` refuses a second import, and leaving the
+    # project sets `@import_cancel`, which the parse polls. The store is the one captured here.
     private def apply_import(kind : Symbol, label : String, path : String, endpoint : String? = nil) : Nil
       if @import_job
         @toast = "an import is already running — cancel it from the palette (Import: cancel) or wait"
@@ -6765,7 +6767,8 @@ module Gori::Tui
       # Starting capture re-binds the listener, which can fail (port in use / bad
       # address). Report it instead of crashing the TUI; capture stays off. A lock FILE that
       # could not be created at open raises here again, and a port is not its remedy.
-      fix = @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (#{Hotkeys.retag("^P")})"
+      fix = SidecarFile.fix(ex)
+      fix ||= @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (#{Hotkeys.retag("^P")})"
       @toast = "can't start capture: #{ex.message} — #{fix}"
     end
 
@@ -8238,6 +8241,7 @@ module Gori::Tui
     # proxy another instance holds.
     def self.capture_off_note(endpoint : Session::CaptureEndpoint) : String
       return "" if endpoint.listening
+      return " (another user's capture is not used)" if endpoint.foreign
       endpoint.peer? ? " (capture is off in the gori that holds this project)" : " (capture is off — start it with c)"
     end
 
@@ -8259,6 +8263,7 @@ module Gori::Tui
     # can restart it, and we never start capture as a side effect of opening a browser.
     def self.browser_proxy_problem(endpoint : Session::CaptureEndpoint) : String?
       return nil if endpoint.listening
+      return "the capture files here are another user's — not using them" if endpoint.foreign
       endpoint.peer? ? "proxy stopped — start it in the other gori window" : "proxy stopped — start capture with c, then retry"
     end
 

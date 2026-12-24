@@ -579,4 +579,32 @@ describe Gori::Import::Wsdl do
       end
     end
   end
+
+  # `MAX_BODY_NODES` counts elements; a wildcard writes a comment and counts as none. 90 KB of
+  # them behind one shared type took 4 GB.
+  it "skips an operation whose shared type writes more than the budget holds" do
+    result = parse(wsdl(
+      types: %(<s:complexType name="T"><s:sequence>#{"<s:any/>" * 1_000}</s:sequence></s:complexType>) +
+             %(<s:element name="Add"><s:complexType><s:sequence>) +
+             (0...600).join { |i| %(<s:element name="e#{i}" type="tns:T"/>) } +
+             %(</s:sequence></s:complexType></s:element><s:element name="Sub" type="s:int"/>),
+      messages: %(<wsdl:message name="AddIn"><wsdl:part name="p" element="tns:Add"/></wsdl:message>) +
+                %(<wsdl:message name="SubIn"><wsdl:part name="p" element="tns:Sub"/></wsdl:message>),
+      port_type: %(<wsdl:portType name="PT"><wsdl:operation name="Add"><wsdl:input message="tns:AddIn"/></wsdl:operation>) +
+                 %(<wsdl:operation name="Sub"><wsdl:input message="tns:SubIn"/></wsdl:operation></wsdl:portType>),
+      bindings: %(<wsdl:binding name="B" type="tns:PT"><soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>) +
+                %(<wsdl:operation name="Add"><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>) +
+                %(<wsdl:operation name="Sub"><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation></wsdl:binding>)))
+    result.flows.size.should eq(1)
+    result.skipped.should eq(1)
+    body_of(result).should contain("Sub")
+  end
+
+  # A repeat of an earlier request is dropped, so ports x operations never reached MAX_FLOWS.
+  it "bounds the operations it renders, not only the requests it keeps" do
+    ports = (0...1_500).join { |i| %(<wsdl:port name="P#{i}" binding="tns:B"><soap:address location="https://svc.test/"/></wsdl:port>) }
+    operations = %(<wsdl:operation name="Add"><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>) * 1_500
+    binding = %(<wsdl:binding name="B" type="tns:PT"><soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>#{operations}</wsdl:binding>)
+    expect_raises(Gori::Error, /expand to over/) { parse(wsdl(ports: ports, bindings: binding)) }
+  end
 end

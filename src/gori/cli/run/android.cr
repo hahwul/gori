@@ -95,13 +95,13 @@ module Gori
           abort "#{prefix}: adb reverse reaches the gori on this machine's loopback, and #{target.authority} " \
                 "is not on it — run gori on 127.0.0.1 (or all interfaces)"
         end
-        target.warnings.each { |w| STDERR.puts "#{prefix}: #{w}" }
+        target.warnings.each { |w| STDERR.puts "#{prefix}: #{CLI::Output.term_line(w)}" }
         hash = Proxy::Tls::Cert.read_pem(target.ca_cert_path).subject_hash_old
         plan = Android.plan_setup(picked.serial, device_port || target.port, target.port,
           target.ca_cert_path, hash, mode, probe)
         abort "#{prefix}: #{plan}" if plan.is_a?(String)
 
-        STDERR.puts "gori android setup · #{android_label(picked, probe)} → #{target.label} · #{mode.to_s.downcase} CA"
+        STDERR.puts "gori android setup · #{android_label(picked, probe)} → #{CLI::Output.term_line(target.label)} · #{mode.to_s.downcase} CA"
         ok = android_run(adb, plan, dry_run)
         # The port spelled out: a setup that failed before the proxy step left a reverse mapping
         # that a plain undo, reading the port off the device's proxy, cannot find.

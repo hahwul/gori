@@ -194,6 +194,65 @@ describe Gori::Repeater::H3Engine do
     end
   end
 
+  # Each wait on its own is short, so only a deadline over all of them ends the read.
+  {
+    "empty DATA frames"        => Bytes[0, 0],
+    "a HEADERS frame's bytes"  => Bytes[1, 0x40, 0xc8],
+    "an unknown frame's bytes" => Bytes[0x21, 0x40, 0xc8],
+  }.each do |what, first|
+    it "holds the timeout while the origin drips #{what}" do
+      H3Origin.open do |origin|
+        origin.raw do |stream|
+          stream.write_headers([H3Origin::Field.new(":status", "200")])
+          stream.write_raw(first)
+          100.times do
+            sleep 50.milliseconds
+            stream.write_raw(Bytes[0, 0])
+          end
+        rescue IO::Error
+          # gori gave the stream up, as it should
+        end
+        started = Time.instant
+        result = h3_send(origin, "GET / HTTP/1.1\r\nHost: t.example\r\n\r\n", timeout: 500.milliseconds)
+        (Time.instant - started).should be < 3.seconds
+        result.timed_out?.should be_true
+        result.response.try(&.status).should eq(200)
+
+        started = Time.instant
+        race = H3Engine.single_packet(Array.new(2) { "GET / HTTP/1.1\r\nHost: t.example\r\n\r\n".to_slice },
+          scheme: "https", host: "127.0.0.1", port: origin.port, verify_upstream: false,
+          sni: "localhost", timeout: 500.milliseconds)
+        (Time.instant - started).should be < 3.seconds
+        race.all?(&.timed_out?).should be_true
+      end
+    end
+  end
+
+  # Every byte is here before the read starts, so nothing in it waits: only `TimeSlice` can let
+  # another fiber in.
+  it "lets other fibers run while it skips a flood of empty DATA frames" do
+    H3Origin.open do |origin|
+      flood = Bytes.new(1_000_000) # type 0, length 0: 500,000 empty DATA frames
+      origin.raw do |stream|
+        stream.write_raw(flood)
+        stream.finish
+      end
+      conn, _ = H3Engine.dial("127.0.0.1", origin.port, false, "localhost", 5.seconds, nil, nil)
+      conn = conn.not_nil!
+      request = conn.h3.open_request(5.seconds)
+      request.write_headers([H3Origin::Field.new(":method", "GET")])
+      request.finish
+      until request.stream.buffered == flood.size
+        sleep 5.milliseconds
+      end
+      other_ran = false
+      spawn { other_ran = true }
+      request.read_event.should be_nil
+      other_ran.should be_true
+      conn.close
+    end
+  end
+
   it "stops an event stream at its bound and keeps the events read" do
     H3Origin.open do |origin|
       origin.on do |_request, stream|

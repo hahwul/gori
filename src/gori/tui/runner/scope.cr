@@ -20,8 +20,23 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return (@toast = "no flows left to add") if hosts.empty?
     # A host gori itself could not store as a rule — a flow captured with no Host header at
     # all, say — is named, not counted as added and not blamed on the store below.
-    hosts, unusable = hosts.map(&.strip).partition { |h| !h.empty? && Scope.valid?("host", h) }
+    hosts, unusable = hosts.map(&.strip).partition { |h| Scope.captured_host_rule?(h) }
     return (@toast = "no usable host on the selected flow#{ids.size == 1 ? "" : "s"}") if hosts.empty?
+    wide = hosts.select { |h| Scope.one_label?(h) && !scope_has_host_include?(h) }
+    return add_hosts_to_scope(hosts, unusable.size) if wide.empty?
+    confirm("ADD TO SCOPE", Runner.wide_scope_message(wide), confirm_label: "add", danger: true,
+      return_to: @overlay.to_sym) { add_hosts_to_scope(hosts, unusable.size) }
+  end
+
+  # What a host rule for `wide` lets in, for the operator to agree to before it is written.
+  def self.wide_scope_message(wide : Array(String)) : String
+    names = wide.first(3).map { |h| DisplayColumns.display_safe(h) }
+    more = wide.size > names.size ? " and #{wide.size - names.size} more" : ""
+    "Add #{names.join(", ")}#{more} to scope?\n" \
+    "A host rule covers every name under it: #{names.first} is also every host ending in .#{names.first}."
+  end
+
+  private def add_hosts_to_scope(hosts : Array(String), unusable : Int32) : Nil
     # `add` answers whether the rule LANDED and `enable` whether the lens flag COMMITTED;
     # both answers used to be discarded and the toast said "added <host> to scope" either way.
     # A busy or locked project was therefore told hosts were scoped while the scope had not
@@ -49,7 +64,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
         "already in scope: #{name_hosts(known)}"
       end
     msg += " · #{missing.size} NOT added (project busy)" unless missing.empty? || added.empty?
-    msg += " · #{unusable.size} skipped (not a host)" unless unusable.empty?
+    msg += " · #{unusable} skipped (not a host)" if unusable > 0
     msg += " · lens NOT enabled (project busy)" unless lens
     @toast = msg
   end

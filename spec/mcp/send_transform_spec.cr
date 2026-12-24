@@ -161,4 +161,33 @@ describe "MCP send_request change_method / body_as" do
       end
     end
   end
+
+  # The captured bytes spell `%24ENV.PASS`, so a row tied to that flow read the decoded name as typed.
+  it "saves a converted flow with its names still the capture's" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      {true, false}.each do |recorded|
+        with_store do |store|
+          origin = TransformOrigin.new
+          begin
+            body = "a=%24ENV.PASS&b=1"
+            id = store.insert_flow(Gori::Store::CapturedRequest.new(
+              created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: origin.port, method: "POST", target: "/",
+              http_version: "HTTP/1.1", source: Gori::FlowSource::Kind::Proxy, body: body.to_slice,
+              head: "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice))
+            r = tools_for(store).call("send_request", JSON.parse({"flow_id" => id, "body_as" => "json", "allow_unscoped" => true,
+                                                                  "save_as_repeater" => true, "record_history" => recorded}.to_json))
+            r.is_error.should be_false
+            row = store.repeaters.first
+            String.new(row.request).should contain(%({"a":"$ENV.PASS","b":"1"}))
+            row.captured?.should be_true
+            row.flow_id.should_not eq(id)
+            row.flow_id.nil?.should eq(!recorded)
+            Gori::Repeater::DraftMarkers.evidence?(store, row).should be_true
+          ensure
+            origin.close
+          end
+        end
+      end
+    end
+  end
 end

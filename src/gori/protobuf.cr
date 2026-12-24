@@ -27,6 +27,10 @@ module Gori
     # allocate unbounded Field arrays. Far above any realistic message.
     MAX_FIELDS = 100_000
 
+    # And for one decode, its nested messages included: MAX_FIELDS alone let 4 MB of siblings
+    # become 330 MB of fields.
+    MAX_TOTAL_FIELDS = 500_000
+
     # A tag's field-number half must fit here. UInt32::MAX rather than the spec's 2^29-1
     # because the job is the P7 contract, not conformance: past this the `to_u32` that turns
     # a tag into a field number RAISES, which is the one thing this module promises not to do.
@@ -249,7 +253,7 @@ module Gori
     # Decode a protobuf message body. Empty input is a complete empty message.
     # Never raises.
     def decode(data : Bytes, *, max_depth : Int32 = MAX_DEPTH) : Message
-      parse_message(data, 0, max_depth)
+      parse_message(data, 0, max_depth, Budget.new)
     end
 
     # True when `data` parses cleanly as a protobuf message: every byte is
@@ -257,20 +261,25 @@ module Gori
     # Used as the nested-message probe for length-delimited fields — a clean parse
     # is necessary but not exclusive of a string interpretation of the same bytes.
     def message?(data : Bytes, *, max_depth : Int32 = MAX_DEPTH) : Bool
-      m = parse_message(data, 0, max_depth)
+      m = parse_message(data, 0, max_depth, Budget.new)
       m.complete
     end
 
     # --- parser -------------------------------------------------------------
 
-    private def parse_message(data : Bytes, depth : Int32, max_depth : Int32) : Message
+    # The fields one decode may still read. A class, for every level to share.
+    private class Budget
+      property left : Int32 = MAX_TOTAL_FIELDS
+    end
+
+    private def parse_message(data : Bytes, depth : Int32, max_depth : Int32, budget : Budget) : Message
       return Message.new([] of Field, false) if depth > max_depth
       fields = [] of Field
       pos = 0
       complete = true
 
       while pos < data.size
-        if fields.size >= MAX_FIELDS
+        if fields.size >= MAX_FIELDS || budget.left <= 0
           complete = false
           break
         end
@@ -301,7 +310,8 @@ module Gori
           break
         end
 
-        field, pos, ok = read_field(data, pos, number, wt, depth, max_depth)
+        budget.left -= 1
+        field, pos, ok = read_field(data, pos, number, wt, depth, max_depth, budget)
         unless ok
           complete = false
           break
@@ -315,7 +325,7 @@ module Gori
     # Read one field's payload after its tag. Returns {field?, new_pos, ok}.
     # `field` is nil only when ok is false (caller discards it).
     private def read_field(data : Bytes, pos : Int32, number : UInt32, wt : WireType,
-                           depth : Int32, max_depth : Int32) : {Field?, Int32, Bool}
+                           depth : Int32, max_depth : Int32, budget : Budget) : {Field?, Int32, Bool}
       case wt
       in .varint?
         value, pos, ok = read_varint(data, pos)
@@ -332,7 +342,7 @@ module Gori
       in .length_delimited?
         payload, pos, ok = read_length_payload(data, pos)
         return {nil, pos, false} unless ok
-        {length_field(number, payload, depth, max_depth), pos, true}
+        {length_field(number, payload, depth, max_depth, budget), pos, true}
       in .start_group?
         # Deprecated group: consume until the matching end-group tag, don't
         # surface the interior as a nested tree.
@@ -359,18 +369,18 @@ module Gori
     # Build a length-delimited field: always keep the raw bytes; add `string`
     # when valid UTF-8; add `message` when the payload parses cleanly as nested
     # protobuf. All three may coexist — that is the ambiguity report.
-    private def length_field(number : UInt32, payload : Bytes, depth : Int32, max_depth : Int32) : Field
+    private def length_field(number : UInt32, payload : Bytes, depth : Int32, max_depth : Int32, budget : Budget) : Field
       str = utf8_string?(payload)
-      nested = nested_message?(payload, depth, max_depth)
+      nested = nested_message?(payload, depth, max_depth, budget)
       Field.new(number, WireType::LengthDelimited, bytes: payload, string: str, message: nested)
     end
 
     # Nested-message probe. Empty payload is a clean empty message. Depth is
     # checked before recursing so a chain of empty length-delimited fields can't
     # recurse past the ceiling either.
-    private def nested_message?(payload : Bytes, depth : Int32, max_depth : Int32) : Message?
+    private def nested_message?(payload : Bytes, depth : Int32, max_depth : Int32, budget : Budget) : Message?
       return nil if depth + 1 > max_depth
-      m = parse_message(payload, depth + 1, max_depth)
+      m = parse_message(payload, depth + 1, max_depth, budget)
       m.complete ? m : nil
     end
 

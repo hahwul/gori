@@ -1,6 +1,7 @@
 require "uri"
 require "../proxy/codec/http1"
 require "../static_asset"
+require "../url"
 
 module Gori::Discover
   # URL parsing, normalization, and the TWO keys that make trap prevention work:
@@ -16,7 +17,8 @@ module Gori::Discover
 
     # Parse an absolute http(s) URL into normalized Parts (host lowercased, path defaulted
     # to "/"), or nil for a non-http / hostless / unparseable URL — or for one whose HOST
-    # carries an octet that cannot be framed (`Codec::Http1.request_token_safe?`).
+    # is not a plain host once `URI.parse` has percent-decoded it (`Gori::Url.plain_host?`):
+    # an octet that cannot be framed, or a delimiter that re-spells the URL a gate judges.
     def self.parse(url : String) : Parts?
       uri = URI.parse(url) rescue return nil
       host = uri.host
@@ -31,7 +33,7 @@ module Gori::Discover
       # It is also the only line that can protect the CONNECT line: with an upstream proxy
       # configured, `Upstream.dial` writes `CONNECT #{host}:#{port} HTTP/1.1` out of this
       # host, and that line is synthesized far below any Discover gate.
-      return nil unless Proxy::Codec::Http1.request_token_safe?(host)
+      return nil unless Gori::Url.plain_host?(host)
       scheme = (uri.scheme || "http").downcase
       return nil unless scheme == "http" || scheme == "https"
       port = uri.port || (scheme == "https" ? 443 : 80)

@@ -343,6 +343,15 @@ describe Gori::Discover::Url do
         U.parse("http://ev\r\nil.test/a").should be_nil
       end
 
+      it "refuses a host that decodes to a URL delimiter" do
+        ["http://evil.test%2F.a.test/", "http://a.test%40evil.test/", "http://evil.test%3F.a.test/",
+         "http://evil.test%3A80.a.test/", "http://evil.test%5C.a.test/", "http://a%20b/"].each do |url|
+          U.parse(url).should be_nil, url
+        end
+        U.parse("http://%61.test/").not_nil!.host.should eq("a.test")
+        U.parse("http://[::1]:8080/x").not_nil!.host.should eq("[::1]")
+      end
+
       # #884. `gate_url` is the INCLUDE spelling and stays port-free (#407); `exclude_url` is
       # the EXCLUDE spelling and is `normalize` — the same string `FlowRow#url` and
       # `Gori::Url.request_url` produce, so ONE exclude rule reads the same on every surface.

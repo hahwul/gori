@@ -144,8 +144,8 @@ module Gori
     # its reason rides in the notes; when NOTHING came out, the refusal itself is the error,
     # since "no flows found" would hide the one reason there is. Returns the parse plus every
     # note, deduplicated.
-    def self.from_curl_text(text : String, prov : Provenance = Provenance.none) : {ParseResult, Array(String)}
-      parsed = Curl.parse(text)
+    def self.from_curl_text(text : String, prov : Provenance = Provenance.none, pace : Pace? = nil) : {ParseResult, Array(String)}
+      parsed = Curl.parse(text, pace: pace)
       if parsed.requests.empty?
         raise Gori::Error.new(parsed.skipped.first? || "the paste holds no curl command with a URL")
       end
@@ -154,6 +154,7 @@ module Gori
       pairs = [] of Builder::FlowPair
       refused = parsed.skipped.map { |why| "refused: #{why}" }
       parsed.requests.each do |req|
+        pace.try(&.tick)
         pairs << Raw.request_flow(now, "#{req.origin}/", req.head, req.body,
           source_surface: prov.surface, source_ref: prov.ref)
       rescue ex : Gori::Error
@@ -168,8 +169,8 @@ module Gori
     # `import_flows{kind:"curl", text}`, where there is no file to name. `ref` stands in for
     # the file name on each flow's provenance.
     def self.import_curl_text(store : Store, text : String, surface : FlowSource::Surface? = nil,
-                              ref : String = "curl") : Result
-      parsed, notes = from_curl_text(text, Provenance.new(surface, ref))
+                              ref : String = "curl", *, pace : Pace? = nil) : Result
+      parsed, notes = from_curl_text(text, Provenance.new(surface, ref), pace)
       raise Gori::Error.new("no flows imported — every curl command was refused") if parsed.flows.empty?
       committed, attempted = insert_all(store, parsed.flows)
       Result.new(committed, parsed.skipped, attempted, notes)
@@ -234,8 +235,8 @@ module Gori
     # A HAR is imported as it is READ: `Har.each_flow` walks the entries off the file one at a
     # time and this writes them a chunk at a time, so neither the parsed tree nor the flow
     # pairs of a 200 MB file are ever all in memory, and the fiber yields on the way (the
-    # walk paces itself; the store write does). The other formats are small by nature and
-    # keep the parse-then-insert shape.
+    # walk paces itself; the store write does). The other formats keep the parse-then-insert
+    # shape: they yield while they parse (`Pace`), and `Budget` bounds what they may hold.
     #
     # `progress` gets a nil total — a stream does not know its length. A file that turns out
     # to be invalid JSON PAST some entries has already had those written; the error says so,
@@ -285,13 +286,13 @@ module Gori
 
     # A file of curl commands: read whole (a paste is small), then the text path.
     private def self.import_curl_file(store : Store, path : String, surface : FlowSource::Surface?,
-                                      prov : Provenance) : Result
+                                      prov : Provenance, pace : Pace) : Result
       text = begin
         File.read(path).lchop('\u{FEFF}')
       rescue ex : File::Error
         raise Gori::Error.new("cannot read #{path}: #{ex.message}")
       end
-      import_curl_text(store, text, surface, prov.ref || "curl")
+      import_curl_text(store, text, surface, prov.ref || "curl", pace: pace)
     end
 
     # `surface` is which of gori's three faces asked for this import. Every imported flow is
@@ -328,16 +329,17 @@ module Gori
           raise Gori::Error.new("cannot read #{expanded}: #{ex.message}")
         end
       end
-      return import_curl_file(store, expanded, surface, prov) if kind == :curl
+      pace = Pace.new(cancelled)
+      return import_curl_file(store, expanded, surface, prov, pace) if kind == :curl
       parsed = begin
         case kind
         when :har      then Har.parse_file(expanded, prov)
-        when :urls     then Urls.parse_file(expanded, prov)
-        when :oas      then Oas.parse_file(expanded, prov)
-        when :postman  then Postman.parse_file(expanded, prov)
-        when :insomnia then Insomnia.parse_file(expanded, prov)
-        when :burp     then Burp.parse_file(expanded, prov)
-        when :wsdl     then Wsdl.parse_file(expanded, prov)
+        when :urls     then Urls.parse_file(expanded, prov, pace)
+        when :oas      then Oas.parse_file(expanded, prov, pace)
+        when :postman  then Postman.parse_file(expanded, prov, pace)
+        when :insomnia then Insomnia.parse_file(expanded, prov, pace)
+        when :burp     then Burp.parse_file(expanded, prov, pace)
+        when :wsdl     then Wsdl.parse_file(expanded, prov, pace)
         when :graphql  then Graphql.parse_file(expanded, endpoint, prov)
         else                raise Gori::Error.new("unknown import kind: #{kind}")
         end
@@ -347,6 +349,8 @@ module Gori
       raise_nothing_landed(expanded, parsed.skipped, parsed.notes.first?) if parsed.flows.empty?
       committed, attempted = insert_all(store, parsed.flows, cancelled: cancelled, progress: progress)
       Result.new(committed, parsed.skipped, attempted, parsed.notes)
+    rescue Pace::Cancelled
+      Result.new(0) # stopped before the first write; the caller, who cancelled, says so
     end
 
     # The warning for a file this project already imported under the same name, or nil. Asked

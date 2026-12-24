@@ -1,6 +1,15 @@
 require "termisu"
 
 module Gori::UnicodeReveal
+  # Codepoints that may draw as one glyph; `⟨…⟩` stands for the rest. A letter with a million
+  # accents is one grapheme, and all 2 MiB of it went into one cell on every frame. The longest
+  # emoji sequence has 10.
+  GLYPH_MAX = 64
+
+  # Codepoints of one grapheme worth classifying for the screen. Badges are 3 columns or more, so
+  # what comes after these is past the edge of any terminal, and a grapheme is never scrolled into.
+  SCREEN_MAX = 4096
+
   C0_NAMES = %w[
     NUL SOH STX ETX EOT ENQ ACK BEL BS TAB LF VT FF CR SO SI
     DLE DC1 DC2 DC3 DC4 NAK SYN ETB CAN EM SUB ESC FS GS RS US
@@ -106,7 +115,7 @@ module Gori::UnicodeReveal
 
     needs_badge = false
     text.each_grapheme do |grapheme|
-      next unless badged?(grapheme.to_s)
+      next unless grapheme.size > GLYPH_MAX || badged?(grapheme.to_s)
       needs_badge = true
       break
     end
@@ -114,11 +123,15 @@ module Gori::UnicodeReveal
 
     String.build do |io|
       text.each_grapheme do |grapheme|
+        run = 0
         each_verdict(grapheme.to_s) do |char, badge|
           if badge
             io << '⟨' << badge << '⟩'
-          else
+            run = 0
+          elsif (run += 1) <= GLYPH_MAX
             io << char
+          elsif run == GLYPH_MAX + 1
+            io << "⟨…⟩"
           end
         end
       end

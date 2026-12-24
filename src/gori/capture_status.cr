@@ -3,6 +3,7 @@ require "./bind_address"
 require "./capture_lock"
 require "./durable_file"
 require "./paths"
+require "./sidecar_file"
 
 module Gori
   # Per-project capture sidecar written by the session that holds the capture lock.
@@ -65,8 +66,30 @@ module Gori
         end
       end
       # 0644 is the fallback for a file that does not exist yet; this marker holds a bind
-      # address, not a secret, and the 0700 dir above is what keeps it private.
-      DurableFile.write(marker, payload, perm: File::Permissions.new(0o644))
+      # address, not a secret, and the 0700 dir above is what keeps it private. `follow: false`
+      # because a borrowed `--db` directory can carry a link under this name, and nobody links a
+      # marker on purpose: the write replaces the link, never the file it points at.
+      DurableFile.write(marker, payload, perm: File::Permissions.new(0o644), follow: false)
+    end
+
+    # This process's uid as `File::Info#owner_id` spells it, nil on Windows, which has none.
+    def self.uid : String?
+      {% if flag?(:win32) %}
+        nil
+      {% else %}
+        LibC.getuid.to_s
+      {% end %}
+    end
+
+    # The first of a capture's lock and marker that another user owns, nil when neither is. A
+    # `--db` database can sit in a folder others write to, and the marker names both the proxy a
+    # client is pointed at and the CA it is told to trust: only this user's own gori may.
+    def self.foreign_file(lock_path : String, marker : String, uid : String? = self.uid) : String?
+      return nil unless uid
+      {lock_path, marker}.find do |path|
+        info = File.info?(path, follow_symlinks: false) rescue nil
+        info && info.owner_id != uid
+      end
     end
 
     # The status of a capture another instance is running RIGHT NOW, nil when there is none
@@ -81,20 +104,30 @@ module Gori
     #
     # Do not ask this about a lock the calling instance holds itself: the probe cannot tell
     # that holder from another one.
-    def self.live_at(lock_path : String, marker : String) : Status?
+    #
+    # Another user's capture is no capture either (`foreign_file`).
+    def self.live_at(lock_path : String, marker : String, uid : String? = self.uid) : Status?
       return nil unless File.exists?(marker)
+      return nil if foreign_file(lock_path, marker, uid)
       return nil unless CaptureLock.held_at?(lock_path)
-      read_at(marker)
+      read_at(marker, uid)
     rescue
       # Informational, like the write side: a lock that cannot be probed is no capture to
       # report, and this is asked from a render path.
       nil
     end
 
-    # Parse a status file; nil on missing, corrupt, or partial writes.
-    def self.read_at(p : String) : Status?
+    # Parse a status file; nil on missing, corrupt, or partial writes, and on one `owner` (a uid)
+    # does not own. That is judged on the open file: the name can be swapped after `foreign_file`.
+    def self.read_at(p : String, owner : String? = nil) : Status?
       return nil unless File.exists?(p)
-      json = JSON.parse(File.read(p))
+      file = SidecarFile.open(p, "r")
+      json = begin
+        return nil if owner && file.info.owner_id != owner
+        JSON.parse(file)
+      ensure
+        file.close
+      end
       Status.new(
         host: json["host"].as_s,
         port: json["port"].as_i,

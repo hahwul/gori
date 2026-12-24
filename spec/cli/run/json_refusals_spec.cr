@@ -340,6 +340,8 @@ describe "gori run --json — every abort answers" do
     # The line first: with nobody reading stdout, the write of the object can end the process.
     body.index!("STDERR.puts message").should be < body.index!("puts object")
     body.should contain("if object && !answered?")
+    # A refusal can quote a captured host or a stored name; the object keeps the raw text.
+    body.index!("message = Output.term_safe_multiline(message)").should be < body.index!("STDERR.puts message")
     src[src.index!("def self.puts(")..][0, 200].should contain("self.answered = true")
     # Nothing else prints the object, and the top-level `abort`, which prints none, is not used.
     (glob_files(JsonRefusals::ROOT, "*.cr") << File.join(JsonRefusals::ROOT, "..", "run.cr")).each do |path|

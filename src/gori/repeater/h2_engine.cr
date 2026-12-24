@@ -7,6 +7,7 @@ require "../proxy/codec/http1"
 require "./engine"
 require "../url"
 require "../unicode_reveal"
+require "../time_slice"
 
 module Gori
   module Repeater
@@ -33,6 +34,9 @@ module Gori
       # unboundedly, and a streaming/over-large body has no aggregate ceiling.
       MAX_HEADER_BLOCK = 1 << 20         # 1 MiB
       MAX_BODY         = 8 * 1024 * 1024 # 8 MiB (repeater response read ceiling; independent of the proxy-capture cap)
+      # Frames kept for the response read while the request body waits for window: all that read
+      # would keep, a body and a header block. Past it gori stops waiting and stops the body.
+      MAX_HELD = MAX_BODY + MAX_HEADER_BLOCK
       # Hard ceiling on frames processed for one response. HEADERS/DATA are byte-capped
       # above, but non-terminal frames (PING/PRIORITY/WINDOW_UPDATE/SETTINGS on any stream)
       # are neither — a hostile origin can stream them forever without END_STREAM, and the
@@ -121,6 +125,9 @@ module Gori
         property? closed = false
         # A read reached a clean EOF: nothing more will ever arrive on this socket.
         property? eof = false
+        # A read ran out of time inside a frame (`Frame::TornError`): the socket is off its
+        # frame boundary, so the response read must not go back to it.
+        property? torn = false
         property goaway : String? = nil
         property rst : String? = nil
         # A GOAWAY whose last-stream-id still covers this stream (RFC 9113 §6.8): the origin
@@ -167,6 +174,8 @@ module Gori
         # invalidate a response that nonetheless arrived intact.
         property violation : String? = nil
         getter pending = [] of Frame::Header
+        # What `pending` costs to hold, counted against `MAX_HELD`.
+        getter held = 0_i64
         # Shared with `read_response` so the MAX_FRAMES hostile-origin ceiling counts the
         # frames absorbed during the write too.
         property frames = 0
@@ -178,6 +187,12 @@ module Gori
         property hpack_lost : String? = nil
         # Why gori stopped reading a response the origin was still sending (`FieldBudget`).
         property cut : String? = nil
+
+        # Keep `frame` for `read_response`.
+        def hold(frame : Frame::Header) : Nil
+          @pending << frame
+          @held += frame.payload.size + Frame::HELD_OVERHEAD
+        end
 
         # Bytes the peer will accept on this exchange's stream right now. Never negative: §6.9.2 lets a
         # SETTINGS shrink drive a window below zero, and that simply means "send nothing".
@@ -849,7 +864,7 @@ module Gori
         budget = AWAIT_SETTINGS_FRAMES
         while !flow.settings_seen? && !flow.closed? && budget > 0
           budget -= 1
-          break unless pump_once(io, flow)
+          break unless pump_once(io, flow, flow.expires_at)
         end
       end
 
@@ -872,15 +887,21 @@ module Gori
       # Read and dispatch ONE frame from the peer while the request is still being written.
       # SETTINGS/PING/WINDOW_UPDATE are handled here (they are the write loop's business);
       # everything else is stashed for `read_response`, which drains `pending` before it
-      # touches the socket. Returns false once the socket goes quiet.
-      private def self.pump_once(io : IO, flow : SendFlow) : Bool
+      # touches the socket. Returns false once the socket goes quiet, at `deadline`, or when
+      # `pending` is full.
+      private def self.pump_once(io : IO, flow : SendFlow, deadline : Time::Instant?) : Bool
+        return false if flow.held > MAX_HELD
+        TimeSlice.tick(flow.frames)
         frame = begin
           if flow.h1_answer = h1_answer(io, flow)
             flow.eof = true
             flow.closed = true
             return false
           end
-          Frame.read(io)
+          deadline ? Frame.read(io, deadline: deadline) : Frame.read(io)
+        rescue Frame::TornError
+          flow.torn = true
+          return false
         rescue IO::TimeoutError
           return false # idle, not dead — the caller decides whether that is fatal
         rescue IO::Error | Gori::Error | OpenSSL::Error
@@ -923,13 +944,13 @@ module Gori
             flow.goaway = goaway_reason(frame)
             flow.closed = true
           end
-          flow.pending << frame
+          flow.hold(frame)
         when Frame::Type::RstStream
           if frame.stream_id == flow.id
             flow.rst = rst_reason(frame)
             flow.closed = true
           end
-          flow.pending << frame
+          flow.hold(frame)
         when Frame::Type::Data, Frame::Type::Headers
           # The peer answered before we finished the body (a 413/431 rejection, say). The
           # stream is over: stop writing at it and go read what it said.
@@ -942,7 +963,7 @@ module Gori
           # here, and it excludes an interim 1xx for free: a 1xx cannot end the stream, so an
           # `Expect: 100-continue` origin still gets the body it asked to see.
           flow.closed = true if frame.stream_id == flow.id && frame.end_stream?
-          flow.pending << frame
+          flow.hold(frame)
           # Stashed DATA is CREDITED now, not when `read_response` drains it. An origin that
           # streams its answer while still reading the request (an echo, a streaming proxy)
           # grants request window only as its own response moves; withholding receive credit
@@ -954,8 +975,10 @@ module Gori
               credit(io, frame.end_stream? ? nil : flow.id, frame.payload.size)
             end
           end
+        when Frame::Type::Continuation, Frame::Type::PushPromise
+          flow.hold(frame)
         else
-          flow.pending << frame
+          # PRIORITY and unknown types: the response read has no use for them.
         end
         true
       end
@@ -1071,24 +1094,20 @@ module Gori
             # ~55 hours at 0.1 % CPU — no busy-spin, but no bound an operator can reason
             # about either. The deadline restarts on every DATA frame written below, so an
             # origin that drips window is never cut short by THIS clock: it bounds only a stall
-            # that makes no progress. One blocking `Frame.read` may already be in flight when it
-            # expires, so the true ceiling is `patience` plus that read's own idle bound.
+            # that makes no progress. A frame still arriving when a clock runs out is cut off
+            # there (`Frame::TornError`), so a frame sent a byte at a time cannot outlast it.
             deadline = Time.instant + flow.patience
-            # …and `flow.expires_at`, which does not restart, is what bounds the drip. It is
-            # checked SECOND on purpose: with an explicit `timeout` the two spans are the same
-            # number and the whole-exchange one is always the earlier instant, so testing it
-            # first would relabel every ordinary no-window stall as a budget expiry. A tie
-            # belongs to the per-stall clock; only a body that kept moving can outlive it.
+            # …and `flow.expires_at`, which does not restart, is what bounds the drip.
             hard = flow.expires_at
+            ends = hard && hard < deadline ? hard : deadline
             while flow.available <= 0 && !flow.closed?
               io.flush # the peer cannot grant window for frames still sitting in our buffer
-              break if Time.instant >= deadline
-              if hard && Time.instant >= hard
-                flow.budget_expired = true
-                break
-              end
-              break unless pump_once(io, flow)
+              break unless Time.instant < ends && pump_once(io, flow, ends)
             end
+            # Named as the cause only when it cut the stall clock short. With an explicit
+            # `timeout` the two spans are the same number, so for an origin that went quiet
+            # early they run out together, and "stopped granting" is the finding.
+            flow.budget_expired = true if Time.instant >= ends && deadline - ends > flow.patience / 10
           end
           break if flow.closed?
           break if flow.available <= 0
@@ -1121,6 +1140,10 @@ module Gori
         if flow.eof?
           "#{base} — the origin closed the connection before granting window for the rest " \
           "(RFC 9113 §6.9). The request was NOT fully sent."
+        elsif flow.held > MAX_HELD
+          "#{base} — the origin sent over #{MAX_HELD // (1024 * 1024)} MiB of other frames while " \
+          "withholding flow-control window for the rest (RFC 9113 §6.9), so gori stopped waiting. " \
+          "The request was NOT fully sent."
         elsif flow.granted == 0
           "#{base} — the origin never granted flow-control window for the rest (RFC 9113 §6.9): " \
           "its connection window is #{flow.conn} and its stream window #{flow.stream}. " \
@@ -1196,11 +1219,8 @@ module Gori
           floor > h ? floor : h
         end
         # The event-stream bound, once the final head says `text/event-stream` (see
-        # `StreamBound`). Its time axis shrinks the socket's read timeout the way `BoundedRead`
-        # does on h1, and `ensure` puts the idle one back for a connection a pool may park.
+        # `StreamBound`). Its time axis is one more deadline on the frame read.
         run = nil.as(StreamRun?)
-        sock = Proxy::SocketTuning.underlying_socket(io)
-        idle = sock.try(&.read_timeout)
 
         until done
           # A DATA frame `pump_once` stashed has already been credited — see there.
@@ -1218,12 +1238,15 @@ module Gori
             # what makes the caller's `timeout` a ceiling for the exchange rather than a gap
             # between frames. Both land on `timed_out`: from the socket's point of view the
             # origin was still holding it open with nothing more to say.
+            ends = read_hard
             if run && (left = run.remaining)
               break if left <= Time::Span.zero
-              sock.try(&.read_timeout = idle && idle < left ? idle : left)
+              bound = Time.instant + left
+              ends = bound if ends.nil? || bound < ends
             end
+            TimeSlice.tick(flow.frames)
             now = Time.instant
-            if now - progress >= flow.patience || (read_hard && now >= read_hard)
+            if flow.torn? || now - progress >= flow.patience || (read_hard && now >= read_hard)
               timed_out = true
               break
             end
@@ -1261,7 +1284,7 @@ module Gori
                 flow.eof = true
                 nil
               else
-                Frame.read(io)
+                ends ? Frame.read(io, deadline: ends) : Frame.read(io)
               end
             rescue IO::TimeoutError
               # The bound's own deadline is a stop, not the origin going silent.
@@ -1418,8 +1441,6 @@ module Gori
         Reply.new(status, headers, body.size == 0 ? nil : body.to_slice, clean_eos,
           goaway, rst, trailers, timed_out, final_seen, late_interim, trailer_pseudo,
           run.try(&.reason), run.try(&.times))
-      ensure
-        sock.try(&.read_timeout = idle) if run
       end
 
       # `HeaderBlockGate#check`, with a violation recorded on `flow` as the lost table it is:

@@ -68,7 +68,8 @@ module Gori
       # of strings and a close code, never re-emitted, so `RawJson.parse_typed`: an unpaired
       # surrogate escape (a cut emoji, `"\ud83d"`) made `JSON.parse` drop the whole frame.
       private def batch(rest : String) : Array(Decoded)?
-        return nil unless rest.starts_with?('[') # a word beginning with `a` is not a batch
+        # A word beginning with `a` is not a batch.
+        return nil unless rest.starts_with?('[') && RawJson.valid?(rest)
         arr = RawJson.parse_typed(rest).as_a? || return nil
         out = [] of Decoded
         arr.each do |v|
@@ -80,12 +81,12 @@ module Gori
       end
 
       private def single(rest : String) : Array(Decoded)?
-        return nil unless rest.starts_with?('"')
+        return nil unless rest.starts_with?('"') && RawJson.valid?(rest)
         [Decoded.new(kind: "message", payload: RawJson.parse_typed(rest).as_s? || return nil)]
       end
 
       private def closed(rest : String) : Array(Decoded)?
-        return nil unless rest.starts_with?('[')
+        return nil unless rest.starts_with?('[') && RawJson.valid?(rest)
         arr = RawJson.parse_typed(rest).as_a? || return nil
         code = arr[0]?.try(&.as_i64?) || return nil
         [Decoded.new(kind: "close", id: code.to_s, note: arr[1]?.try(&.as_s?))]

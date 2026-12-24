@@ -8,6 +8,7 @@ require "../head_rewriter"
 require "../extractor"
 require "../sink"
 require "../socket_tuning"
+require "../../time_slice"
 require "../../interceptor"
 
 module Gori::Proxy::H2
@@ -139,7 +140,10 @@ module Gori::Proxy::H2
     end
 
     private def pump_gated(src : IO, gate : StreamGate, origin : Bool) : Nil
+      frames = 0_i64
       loop do
+        frames &+= 1
+        TimeSlice.tick(frames)
         frame = next_frame(src, origin)
         break if frame.nil? || capture_stopped?
         gate.accept(frame)
@@ -182,8 +186,11 @@ module Gori::Proxy::H2
                 HeadRewrite.new(direction, rw, assembler, @host)
               end
       extract = direction == "in" ? extract_for(assembler) : nil
+      frames = 0_i64
       begin
         loop do
+          frames &+= 1
+          TimeSlice.tick(frames)
           frame = next_frame(src, origin)
           break if frame.nil? || capture_stopped?
           if heads

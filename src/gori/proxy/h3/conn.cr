@@ -1,3 +1,4 @@
+require "../../time_slice"
 require "./frame"
 require "./qpack"
 require "../quic/conn"
@@ -296,6 +297,7 @@ require "../quic/conn"
         section = @decoder.section(request.id, @config.max_field_section)
         pos = 0
         deadline = Time.instant + (request.stream.read_timeout || 30.seconds)
+        request.stream.read_deadline.try { |ends| deadline = ends if ends < deadline }
         loop do
           pos += section.feed(block + pos, true)
           break if section.done?
@@ -384,7 +386,10 @@ require "../quic/conn"
             note("the peer closed its control stream") unless dead?
           end
         when StreamType::QPACK_ENCODER
+          chunks = 0_i64
           loop do
+            chunks &+= 1
+            TimeSlice.tick(chunks)
             chunk = reader.read_some(65_536)
             break if chunk.empty?
             @decoder.read_encoder(chunk)
@@ -392,7 +397,10 @@ require "../quic/conn"
             qpack_progressed
           end
         when StreamType::QPACK_DECODER
+          chunks = 0_i64
           loop do
+            chunks &+= 1
+            TimeSlice.tick(chunks)
             chunk = reader.read_some(65_536)
             break if chunk.empty?
             @encode_lock.synchronize { @encoder.read_decoder(chunk) }
@@ -419,7 +427,10 @@ require "../quic/conn"
 
       private def read_control(reader : StreamReader) : Nil
         first = true
+        frames = 0_i64
         loop do
+          frames &+= 1
+          TimeSlice.tick(frames)
           type = reader.read_varint || break
           length = reader.read_varint || break
           note("the control stream opened with #{Frame.name(type)}, not SETTINGS") if first && type != Frame::SETTINGS
@@ -485,6 +496,7 @@ require "../quic/conn"
       property tap : Proc(UInt64, Bytes, Nil)?
 
       @data_left = 0_u64
+      @reads = 0_i64
       @reader : StreamReader
 
       def initialize(@conn : Conn, @stream : Quic::Stream)
@@ -497,6 +509,11 @@ require "../quic/conn"
 
       def read_timeout=(span : Time::Span?)
         @stream.read_timeout = span
+      end
+
+      # `Quic::Stream#read_deadline`: no read below, and no wait inside one, outlasts it.
+      def read_deadline=(at : Time::Instant?)
+        @stream.read_deadline = at
       end
 
       def write_timeout=(span : Time::Span?)
@@ -574,6 +591,8 @@ require "../quic/conn"
       # sees empty DATA frames, which produce no event.
       def read_event(& : UInt64, UInt64 ->) : Event?
         loop do
+          @reads &+= 1
+          TimeSlice.tick(@reads)
           if @data_left > 0
             chunk = @reader.read_some(Math.min(@data_left, 65_536_u64).to_i)
             raise Error.new("the stream ended inside a DATA frame, #{@data_left} bytes short", Code::FRAME_ERROR) if chunk.empty?

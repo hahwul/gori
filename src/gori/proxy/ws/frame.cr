@@ -1,5 +1,6 @@
 require "../h2/head_codec" # PROTOCOL_MARKER — see `extended_connect_request?`
 require "../grow_read"
+require "../../time_slice"
 
 module Gori::Proxy::WS
   # RFC 6455 opcodes.
@@ -435,7 +436,10 @@ module Gori::Proxy::WS
     return true if slice.size == 0
     begin
       off = 0
+      reads = 0
       while off < slice.size
+        reads += 1
+        TimeSlice.tick(reads, after: GrowRead::READ_GRACE)
         now = Time.instant
         raise IO::TimeoutError.new("websocket frame did not finish before the drain deadline") if now >= deadline
         remaining = deadline - now
@@ -486,7 +490,10 @@ module Gori::Proxy::WS
 
   def self.stream_payload(src : IO, len : UInt64, scratch : Bytes, & : Bytes -> Nil) : Bool
     left = len
+    reads = 0_i64
     while left > 0
+      reads &+= 1
+      TimeSlice.tick(reads, after: GrowRead::READ_GRACE)
       want = left < scratch.size ? left.to_i : scratch.size
       read = src.read(scratch[0, want])
       return false if read == 0 # truncated mid-payload

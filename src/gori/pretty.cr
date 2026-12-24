@@ -1,5 +1,6 @@
 require "json"
 require "./ascii_bytes"
+require "./multipart"
 require "./raw_json"
 require "./json_unicode"
 require "uri"
@@ -349,18 +350,17 @@ module Gori
       return nil unless boundary && !boundary.empty?
       parts = [] of String
       count = 0
-      MIME::Multipart.parse(IO::Memory.new(body), boundary) do |headers, io|
+      Multipart.each_part(body, boundary) do |headers, content|
         count += 1
         next if count > MAX_PARTS
-        pbody = io.gets_to_end
         parts << String.build do |s|
           s << "── part " << count << " ──\n"
           headers.each { |k, vs| vs.each { |v| s << k << ": " << v << "\n" } }
           s << "\n"
-          if pbody.valid_encoding? && pbody.bytesize <= PART_BODY_MAX
-            s << pbody
+          if content.size <= PART_BODY_MAX && Unicode.valid?(content)
+            s.write(content)
           else
-            s << "(binary, " << pbody.bytesize << " bytes)"
+            s << "(binary, " << content.size << " bytes)"
           end
         end
       end

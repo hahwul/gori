@@ -1296,6 +1296,24 @@ describe Gori::Tui::RepeaterView do
       view.markers_active?.should be_true   # and the markers render again on send
     end
 
+    it "keeps them live over an edit that is undone" do
+      view = RepeaterView.new
+      view.restore("http://a.test", marked, false, false, evidence: true)
+      view.adopt_capture_markers("GET /?q=hello HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, nil)
+      view.focus_pane(:request)
+      view.edit_insert('x')
+      view.edit_undo
+      view.request_text.should eq(marked)
+      view.markers_active?.should be_true
+    end
+
+    it "declares them beside an escaped § the capture sent and the buffer still holds" do
+      view = RepeaterView.new
+      view.restore("http://a.test", "GET /?q=§hello§&p=%C2%A75 HTTP/1.1\nHost: a.test\n\n", false, false, evidence: true)
+      view.adopt_capture_markers("GET /?q=hello&p=%C2%A75 HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, nil)
+      view.markers_active?.should be_true
+    end
+
     it "stays inert when the capture carried a § of its own — gori cannot tell them apart" do
       view = RepeaterView.new
       view.restore("http://a.test", marked, false, false, evidence: true)

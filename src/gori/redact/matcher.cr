@@ -296,7 +296,14 @@ module Gori
         when String
           # A string LEAF is where a pattern can still find something the names missed — a JWT
           # under a member nobody thought to list is the motivating case.
-          j.string apply_text_rules(raw, Matcher.pointer_string(tokens), hits, values_only: true)
+          # The pointer is spelled only for a hit: most leaves have none.
+          before = hits.size
+          clean = apply_text_rules(raw, "", hits, values_only: true)
+          if hits.size > before
+            path = Matcher.pointer_string(tokens)
+            (before...hits.size).each { |i| hits[i] = hits[i].copy_with(path: path) }
+          end
+          j.string clean
         when Nil
           j.null
         when Bool
@@ -539,11 +546,18 @@ module Gori
         s.split('/').map(&.gsub("~1", "/").gsub("~0", "~"))
       end
 
+      # A `Hit` keeps its pointer, and the body picks the member names in it, so it is cut here.
+      MAX_POINTER = 1024
+
       def self.pointer_string(tokens : Array({String, Bool})) : String
         return "" if tokens.empty?
         String.build do |io|
           tokens.each do |(t, _)|
-            io << '/' << t.gsub("~", "~0").gsub("/", "~1")
+            room = MAX_POINTER - io.bytesize
+            io << '/' << t.byte_slice(0, room).scrub("").gsub("~", "~0").gsub("/", "~1") if room > 0
+            next if t.bytesize <= room
+            io << '…'
+            break
           end
         end
       end

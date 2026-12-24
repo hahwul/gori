@@ -231,6 +231,17 @@ describe Gori::Protobuf do
     end
   end
 
+  # MAX_FIELDS is per message, so messages side by side multiplied it.
+  it "holds one budget for a message and everything nested in it" do
+    child = pb_len(1, Bytes.new(100_000) { |i| i.even? ? 0x08_u8 : 0_u8 })
+    body = IO::Memory.new
+    12.times { body.write(child) } # 600,000 fields, 50,000 each
+    m = PB.decode(body.to_slice)
+    m.complete.should be_false
+    m.fields.sum { |f| 1 + (f.message.try(&.fields.size) || 0) }.should be <= PB::MAX_TOTAL_FIELDS
+    PB.decode(child).fields.first.message.not_nil!.fields.size.should eq(50_000)
+  end
+
   describe "JSON projection" do
     it "emits every applicable length-delimited interpretation as sibling keys" do
       inner = pb_len(1, "alice")

@@ -81,6 +81,12 @@ describe "gori run retest" do
     line.should contain("flow #12")
   end
 
+  it "carries no raw control bytes from a stored assertion" do
+    line = Gori::CLI::Run.retest_result_line_for_spec(1, Gori::Store::RetestRole::Variant,
+      "v", "body~\e]0;PWN\a", Gori::Store::RetestOutcome::Fail, "no match", nil)
+    line.should contain("expect body~ ]0;PWN  → no match")
+  end
+
   it "leaves the flow column off a step whose send was not recorded" do
     line = Gori::CLI::Run.retest_result_line_for_spec(1, Gori::Store::RetestRole::Cleanup,
       "undo", "", Gori::Store::RetestOutcome::Skipped, "cleanup not run after a refused send", nil)

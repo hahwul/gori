@@ -2769,9 +2769,12 @@ module Gori
       # It gates what an agent AUTHORS or ARMS, not what the operator armed: a probe_scan still
       # runs the operator's enabled exec rules, as the capture pipeline already does over every
       # flow the agent sends.
-      private def exec_refusal(why : String = "it runs a local command") : Result?
+      #
+      # *what* is the command (or the text that carries it), for the card: "Allow create_rule?"
+      # without it asks the operator to approve a program they cannot see.
+      private def exec_refusal(what : String?, why : String = "it runs a local command") : Result?
         return permission_denied(@calling || "", "exec", why) if @denied_permissions.includes?("exec")
-        exec_approval
+        exec_approval(what)
       end
 
       # A distinct event kind keeps a refused call out of `recent_agent_actions`, which credits

@@ -166,8 +166,12 @@ module Gori::Tui
 
   # The CHAIN pane's commit/discard/key routing, identical in Repeater and Fuzzer. The includer
   # supplies `@editor : TextArea`, `@chain_pane : ChainPane`, `@chain_focused : Bool`,
-  # `@chain_marker_cursor : Int32` (where `focus_chain_pane` bound the pane) and `@dirty`.
+  # `@chain_marker_cursor : Int32` (where `focus_chain_pane` bound the pane), `@dirty` and
+  # `captured_seed` (the text a captured session was seeded from, else nil).
   module ChainPaneHost
+    # The chains the operator saved here with a key: theirs, whatever the capture spells.
+    @own_chains = Set(String).new
+
     def chain_hints : HintRow
       @chain_pane.shortcut_hints
     end
@@ -210,6 +214,36 @@ module Gori::Tui
       :close
     end
 
+    # One `§` at the caret, as one undo step. The press that closes a region over captured text
+    # escapes a `¦` the capture brought, as marking the same text as a selection does: closed
+    # with a bare `§`, a page's `x¦exec:…` would be the operator's chain. Returns why not.
+    private def place_marker : String?
+      if at = captured_chain_open
+        stop = @editor.cursor_offset
+        text = @editor.text
+        bare = "#{text[0, at]}#{text[(at + 1)..]}"
+        marked = Fuzz::Template.mark_span(bare, at, stop - 1, live: true)
+        return OPEN_BEFORE_MARK unless marked
+        @editor.replace_all_keeping_eols(marked, marked.size - (text.size - stop))
+      else
+        @editor.insert(Fuzz::Template::MARKER)
+      end
+      @editor.set_preedit("")
+      @dirty = true
+      nil
+    end
+
+    # Where the region a `§` at the caret would close opens, when its `¦chain` is the capture's.
+    private def captured_chain_open : Int32?
+      return nil unless seed = captured_seed
+      text, stop = @editor.text, @editor.cursor_offset
+      closed = "#{text[0, stop]}#{Fuzz::Template::MARKER}#{text[stop..]}"
+      span = Fuzz::Template.marked_spans(closed).find { |(_, b)| b == stop + 1 }
+      return nil unless span
+      chains = Fuzz::Template.parse(closed[span[0]..stop]).positions.map(&.chain).reject(&.empty?)
+      span[0] unless Fuzz::Template.captured_chains(chains, seed).empty?
+    end
+
     # Leave the CHAIN pane WITHOUT writing its edits back to the marker (esc =
     # cancel, the universal editor convention). The editor text was never touched
     # while the pane had focus — only commit_chain_pane writes — so dropping focus
@@ -230,6 +264,7 @@ module Gori::Tui
       if key.escape?
         discard_chain_pane
       elsif key.enter? || key.tab? || key.up?
+        @own_chains << @chain_pane.value.strip
         commit_chain_pane
       end
     end

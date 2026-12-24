@@ -71,12 +71,20 @@ describe Gori::UnicodeReveal do
     end
   end
 
+  it "draws 64 marks of one glyph and says there are more, still naming what hides behind them" do
+    max = Gori::UnicodeReveal::GLYPH_MAX
+    Gori::UnicodeReveal.visible("a" + "\u{0301}" * (max - 1)).should be_nil
+    shown = "a" + "\u{0301}" * (max - 1) + "⟨…⟩"
+    Gori::UnicodeReveal.visible("a" + "\u{0301}" * 5000).should eq(shown)
+    Gori::UnicodeReveal.visible("a" + "\u{0301}" * 5000 + "\u{200d}\u{0301}b").should eq("#{shown}⟨ZWJ⟩\u{0301}b")
+  end
+
   # UAX #29 lets one grapheme grow without bound (GB9 `× ZWJ`, GB9 `× Extend`, GB9a
   # `× SpacingMark`, GB11), and each shape below is a single cluster a target can put in one
   # body line. Classifying one used to rescan the whole cluster per ZWJ or VS16 (~78 s for the
   # emoji chain at this length). The bound is loose on purpose; it only catches the quadratic.
   {
-    "an emoji ZWJ chain"      => {"\u{1f468}\u{200d}" * 20_000, nil},
+    "an emoji ZWJ chain"      => {"\u{1f468}\u{200d}" * 20_000, "\u{1f468}\u{200d}" * 32 + "⟨…⟩"},
     "a run of ZWJ after text" => {"a" + "\u{200d}" * 20_000, "a" + "⟨ZWJ⟩" * 20_000},
     "SpacingMark+VS16 pairs"  => {"\u{0915}" + "\u{0903}\u{fe0f}" * 20_000, "\u{0915}" + "\u{0903}⟨VS16⟩" * 20_000},
   }.each do |shape, (input, shown)|

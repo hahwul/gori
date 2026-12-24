@@ -153,8 +153,8 @@ module Gori
             end
           end)
         else
-          STDERR.puts "intercept: #{live ? "LIVE" : "not live (stale heartbeat)"} · catch #{enabled ? "ON" : "OFF"} · direction #{direction}"
-          STDERR.puts "filter: #{filter.empty? ? "(none)" : filter}"
+          STDERR.puts "intercept: #{live ? "LIVE" : "not live (stale heartbeat)"} · catch #{enabled ? "ON" : "OFF"} · direction #{CLI::Output.term_line(direction)}"
+          STDERR.puts "filter: #{filter.empty? ? "(none)" : CLI::Output.term_line(filter)}"
           if items.empty?
             puts "No items currently held."
           else
@@ -186,7 +186,7 @@ module Gori
               # carried `age_seconds` since #123 (`Serialize.intercept_item_row`) and the TUI
               # queue draws it per row; the text listing — the one a human reads while
               # deciding what to release first — was the surface without a clock.
-              puts "##{r.item_id}  [#{r.kind}]  #{method} #{CLI::Output.term_safe(intercept_row_where(r))}  " \
+              puts "##{r.item_id}  [#{CLI::Output.term_line(r.kind)}]  #{method} #{CLI::Output.term_safe(intercept_row_where(r))}  " \
                    "(#{body.size}b body, held #{held_age_label(now_ms - r.held_at_ms)})#{chip}"
             end
           end
