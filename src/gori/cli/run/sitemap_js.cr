@@ -88,7 +88,7 @@ module Gori
             o.unpack = parse_count(v, "--unpack").to_i64
           end
           p.on("--allow-unscoped", "With --unpack: fetch the .map even when its host is outside (or without) the project scope") { o.allow_unscoped = true }
-          p.on("--insecure", "With --unpack: skip upstream TLS verification when fetching the .map") { o.insecure = true }
+          p.on("--insecure-upstream", "With --unpack: skip upstream TLS verification when fetching the .map") { o.insecure = true }
           p.on("-qQL", "--query=QL", "With --scan: only scan flows matching this QL query") { |v| o.query = once(o.query, v, "-q/--query") }
           p.on("--max-flows=N", "With --scan: newest responses to read (default #{JsRefs::DEFAULT_MAX_FLOWS})") do |v|
             o.max_flows = parse_count(v, "--max-flows")
