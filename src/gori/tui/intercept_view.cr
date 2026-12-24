@@ -201,7 +201,20 @@ module Gori::Tui
         @loaded_id = nil
         @editor_dirty = false
         @hex = nil # its bytes belonged to a hold that has left the queue
+        @editor.set_text("")
+        @editor.env_literal_source = nil
       end
+      release_preview
+    end
+
+    # The preview of a hold that has left the queue, let go now and not when the next message is
+    # held: until then a body of several MB would stay in memory behind an empty queue.
+    private def release_preview : Nil
+      return if (id = @detail_win_id).nil? || @items.any? { |it| it.id == id }
+      @detail_win = nil
+      @detail_win_id = nil
+      @preview.reset
+      @preview.source([] of String)
     end
 
     # The held item this editor has UNSAVED changes for, or nil.
@@ -569,12 +582,29 @@ module Gori::Tui
     #   * `unescape: Owns::None` — a `$$` in captured bytes is two bytes the client sent. The cost
     #     is that an operator's own `$$ENV.X` is forwarded as typed, as on every evidence path.
     #
-    # `Env.expand_wire` (byte-level, head-only CRLF) rather than `split('\n').join("\r\n")`: a
+    # `Env.normalize_wire` (byte-level, head-only CRLF) rather than `split('\n').join("\r\n")`: a
     # `$KEY` value carrying a CRLF would otherwise double into `\r\r\n`. Nothing resolves BIND
     # after this — a forward goes straight to the origin — so `$BIND.X` stays literal.
-    private def edited_wire : Bytes
-      Env.expand_wire(@editor.wire_text, resolve: Env::Owns::Env | Env::Owns::Gen,
-        unescape: Env::Owns::None, generation: @edit_generation, literal: @editor.env_literal_names)
+    private def edited_wire(text : String = @editor.wire_text) : Bytes
+      Env.normalize_wire(expand_edit(text))
+    end
+
+    private def expand_edit(text : String, vars : Hash(String, String) = Env.effective_vars) : String
+      Env.expand(text, vars, resolve: EDIT_OWNS, unescape: Env::Owns::None,
+        generation: @edit_generation, literal: @editor.env_literal_names)
+    end
+
+    EDIT_OWNS = Env::Owns::Env | Env::Owns::Gen
+
+    # How many bytes `edited_wire` has after the editor's first blank line. Line by line, since a
+    # token never spans two: joining a multi-MB held body to learn its length is what made each
+    # typed key cost tens of milliseconds and as many megabytes.
+    private def edited_body_size : Int32
+      vars = nil.as(Hash(String, String)?)
+      @editor.wire_body_size do |line|
+        next line.bytesize unless Env.may_contain_tokens?(line, EDIT_OWNS)
+        expand_edit(line, vars ||= Env.effective_vars).bytesize
+      end
     end
 
     def stop_edit : Nil
@@ -731,20 +761,21 @@ module Gori::Tui
     private def reflect_content_length_in_editor : Nil
       return unless @editing && @editor_dirty && @sync_content_length
       return if @loaded_ws # no head to update — see pending_edit
+      # A head with NO Content-Length line gets one from the forward (`add_when_missing`). Leave
+      # the buffer alone rather than inserting a line under the caret mid-keystroke.
+      idx = content_length_index || return
       # The forward's own bytes, so the pane measures what the socket gets — see `edited_wire`.
-      raw = edited_wire
-      synced = Fuzz::ContentLength.sync_edit(raw)
-      return if synced == raw # already agrees (or chunked / no boundary — sync no-ops)
-      synced_head = String.new(synced).split("\r\n\r\n", limit: 2).first
-      new_line = synced_head.split("\r\n").find { |l| content_length_line?(l) } || return
-      lines = @editor.lines_snapshot
-      head_end = lines.index(&.empty?) || lines.size
-      if idx = (0...head_end).find { |i| content_length_line?(lines[i]) }
-        @editor.replace_line(idx, new_line, fold: true) unless lines[idx] == new_line
+      # Nil when the line already agrees, or is one `sync_edit` keeps as written.
+      new_line = Fuzz::ContentLength.edited_line(edited_wire(@editor.wire_head), edited_body_size) || return
+      @editor.replace_line(idx, new_line, fold: true)
+    end
+
+    private def content_length_index : Int32?
+      @editor.each_line.each_with_index do |line, i|
+        return nil if line.empty? # the head ends here
+        return i if content_length_line?(line)
       end
-      # A head with NO Content-Length line got one spliced in by `add_when_missing`. Leave
-      # the buffer alone rather than inserting a line under the caret mid-keystroke; the
-      # forward still adds it, and the operator's head is unchanged either way.
+      nil
     end
 
     private def content_length_line?(line : String) : Bool
@@ -758,7 +789,8 @@ module Gori::Tui
     # `Interceptor::Item#edited_method_target`'s, shared with the agent bridge's receipt.
     def effective_method_target(it : Interceptor::Item) : {String, String}
       return {it.method, it.target} unless @loaded_id == it.id && @editor_dirty
-      it.edited_method_target(@editor.to_bytes)
+      # The first line alone: the queue asks for its row on every frame.
+      it.edited_method_target((@editor.each_line.first? || "").to_slice)
     end
 
     # A held message's text as it stands NOW, for a tool it is sent to without being forwarded
@@ -1628,8 +1660,8 @@ module Gori::Tui
     end
 
     private def http_window_for(it : Interceptor::Item, edited : Bool) : Highlight::Windowed
-      lines = edited ? @editor.lines_snapshot : String.new(it.raw).split('\n').map(&.rstrip('\r'))
-      Highlight.from_lines_windowed(lines, it.kind.request?)
+      return Highlight.from_lines_windowed(@editor.lines_snapshot, it.kind.request?) if edited
+      Highlight.from_bytes_windowed(it.raw, it.kind.request?)
     end
 
     # `@items` is the held queue the draw loop walks. It SHRINKS under a stale @scroll every

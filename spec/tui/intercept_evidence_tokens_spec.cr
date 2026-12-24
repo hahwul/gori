@@ -208,4 +208,42 @@ describe "InterceptView: a held message's own $ tokens (#1416)" do
       end
     end
   end
+
+  it "keeps the shown Content-Length current past an empty line that does not end the head" do
+    iet_interceptor do |ic|
+      view = held_request(ic, "POST /held HTTP/1.1\r\nContent-Length: 1\r\n\r\r\nX: 1\r\n\r\nabc")
+      touch_request_line(view)
+      view.editor_text.should contain("Content-Length: 3\r\n")
+      forwarded(view).should contain("Content-Length: 3\r\n")
+    end
+  end
+
+  # The pane measures the body without joining it, one line at a time.
+  it "shows the Content-Length the forward sends, whatever the lines and tokens are" do
+    {Gori::Env::Syntax::Namespaced => "ENV.", Gori::Env::Syntax::Bare => ""}.each do |syntax, ns|
+      with_env_syntax(syntax) do
+        with_vars([{"FOO", "one\ntwo"}, {"HDR", "a\r\nX-B: b"}, {"END", "a\n\nb"}]) do
+          iet_interceptor do |ic|
+            {"$#{ns}FOO", "$$#{ns}FOO", "$nope $#{ns}FOO$#{ns}FOO", "$GEN.UUID", "x"}.each do |typed|
+              {"h", "$#{ns}HDR", "$#{ns}END"}.each do |host|
+                view = held_request(ic, "POST /held HTTP/1.1\r\nHost: \r\nContent-Length: 1\r\n\r\na\rb\nc\r\n\r\n\n")
+                view.edit_move(1, 0)
+                view.edit_end
+                host.each_char { |c| view.edit_insert(c) }
+                4.times { view.edit_move(1, 0) }
+                view.edit_end
+                typed.each_char { |c| view.edit_insert(c) }
+                sent = forwarded(view)
+                shown = view.editor_text.lines.find(&.starts_with?("Content-Length: ")).not_nil!
+                sent.should contain("#{shown.chomp}\r\n")
+                size = sent.bytesize - Gori::Env.head_body_boundary(sent.to_slice)
+                shown.chomp.should eq("Content-Length: #{size}") unless host.ends_with?("END")
+                ic.drop(view.selected_id.not_nil!)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
 end

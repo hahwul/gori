@@ -70,8 +70,15 @@ class Gori::Tui::InterceptView
       size = h && @loaded_id == it.id && @editor_dirty ? h.len : it.raw.size
       return "<binary, #{size} bytes>"
     end
-    text = @loaded_id == it.id && @editor_dirty ? @editor.text : String.new(it.raw)
-    line = (text.split('\n', 2).first? || "").rstrip('\r')
+    line = if @loaded_id == it.id && @editor_dirty
+             (@editor.each_line.first? || "").rstrip('\r')
+           else
+             # Only as many bytes as the label can show: this runs per row on every frame, and a
+             # held message may be megabytes. Cut short, it is still longer than WS_LABEL_MAX.
+             start = it.raw[0, {it.raw.size, (WS_LABEL_MAX + 1) * 4}.min]
+             stop = start.index(0x0A_u8) || (start.size if start.size == it.raw.size)
+             stop ? String.new(start[0, stop]).rstrip('\r') : String.new(start)
+           end
     line.size > WS_LABEL_MAX ? "#{line[0, WS_LABEL_MAX]}…" : line
   end
 

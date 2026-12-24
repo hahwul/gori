@@ -41,6 +41,17 @@ module Gori::Fuzz
       sync(bytes, add_when_missing: true)
     end
 
+    # The Content-Length line `sync_edit` would put in place of the one a message has, or nil
+    # when it would leave that alone or there is none. `head` runs through the blank line at
+    # least, and `rest` is how many bytes of body follow it, so an editor can ask on every
+    # keystroke without joining the body.
+    def self.edited_line(head : Bytes, rest : Int32) : String?
+      sep, sep_w = Env.head_body_separator(head) || return nil
+      cl = find_cl_line(head, sep) || return nil
+      return nil if find_cl_line(head, sep, cl[1])
+      canon_line(head, sep, sep_w, cl, head.size - sep - sep_w + rest)
+    end
+
     # `after` — `Env.expand_wire` of `before` — re-framed when the expansion changed the BODY's
     # byte length. The Miner and Sequencer plans' shared policy.
     #
@@ -129,19 +140,26 @@ module Gori::Fuzz
                 eol.bytesize + CL_CANON.bytesize + body_len.to_s.bytesize}
       end
 
-      # CL present: a chunked request keeps its (unused) header verbatim (out of scope).
-      return {bytes, 0, 0} if chunked?(bytes, sep, eol)
+      canon = canon_line(bytes, sep, sep_w, cl, body_len, payloads) || return {bytes, 0, 0}
       ls, le = cl
-      return {bytes, 0, 0} if keep_cl_line?(bytes, payloads, ls, le)
-      # Skip the rebuild when the line is already exactly the canonical form we'd emit —
-      # same early-out as the old `lines[idx] == "Content-Length: #{body_len}"` guard.
-      canon = "#{CL_CANON}#{body_len}"
-      return {bytes, 0, 0} if bytes[ls, le - ls] == canon.to_slice
       # `[ls, le)` is replaced by `canon`, so `le` onwards moves. Offsets INSIDE the old line
       # have no image in the output at all — a payload spliced into the Content-Length VALUE
       # is what this pass overwrites, and the caller is told the region ends at `le`.
       {replace_cl(bytes, ls, le, sep, sep_w, body_start, body_len, canon), le,
        canon.bytesize - (le - ls)}
+    end
+
+    # The canonical line to replace `cl` with, or nil when it stays as written.
+    private def self.canon_line(bytes : Bytes, sep : Int32, sep_w : Int32, cl : {Int32, Int32}, body_len : Int32,
+                                payloads : Array({Int32, Int32}) = [] of {Int32, Int32}) : String?
+      # A chunked request keeps its (unused) header verbatim (out of scope).
+      return nil if chunked?(bytes, sep, sep_w == 4 ? "\r\n" : "\n")
+      ls, le = cl
+      return nil if keep_cl_line?(bytes, payloads, ls, le)
+      # Skip the rebuild when the line is already exactly the canonical form we'd emit —
+      # same early-out as the old `lines[idx] == "Content-Length: #{body_len}"` guard.
+      canon = "#{CL_CANON}#{body_len}"
+      canon unless bytes[ls, le - ls] == canon.to_slice
     end
 
     # Must the Content-Length line `[ls, le)` stay as written?

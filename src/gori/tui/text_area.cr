@@ -452,6 +452,29 @@ module Gori::Tui
       wire_text.to_slice
     end
 
+    # `wire_text` through the blank line that ends a message's head, terminator included, and the
+    # whole of it when no line is blank. For a caller that reads the head on every keystroke and
+    # must not copy the body to get it; `wire_body_size` answers for the rest.
+    def wire_head : String
+      stop = wire_head_lines
+      String.build { |io| stop.times { |i| io << @lines[i] << eol_at(i) } }
+    end
+
+    # How many bytes `wire_text` has after `wire_head`. The block sizes each line's text (its
+    # terminator is counted here), for an owner that expands the line before it is sent.
+    def wire_body_size(& : String -> Int32) : Int32
+      size = 0
+      (wire_head_lines...@lines.size).each { |i| size += yield(@lines[i]) + eol_at(i).bytesize }
+      size
+    end
+
+    # Lines through the one that ends the head. An empty line the wire ends in `\r\r\n` does not
+    # (`Env.head_body_separator`), and neither does one with nothing before it.
+    private def wire_head_lines : Int32
+      (1...@lines.size).each { |i| return i + 1 if @lines[i].empty? && eol_at(i).bytesize <= 2 }
+      @lines.size
+    end
+
     # Plain text (LF-joined) for non-wire uses (e.g. the Notes document).
     def text : String
       return @lines[0] if @lines.size == 1

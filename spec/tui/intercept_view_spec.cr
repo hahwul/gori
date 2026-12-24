@@ -1138,6 +1138,26 @@ describe "Intercept verbs (P1)" do
       end
     end
 
+    it "cuts a long first line to its first characters, before and after an edit" do
+      tmp_interceptor do |ic|
+        {"é" * 500 => "é" * 120 + "…", "é" * 120 + "\r\nrest" => "é" * 120, "é" * 121 => "é" * 120 + "…"}.each do |payload, label|
+          item = hold_ws(ic, payload)
+          view = InterceptView.new
+          view.reload(ic)
+          row = -> do
+            backend = MemoryBackend.new(600, 8)
+            view.render(Screen.new(backend), Rect.new(0, 0, 600, 8))
+            (0...8).map { |y| backend.row(y)[0, 200] }.find(&.includes?("WS↑")).not_nil!
+          end
+          row.call.should match(/ws  #{label}(?!é)/)
+          view.toggle_edit
+          view.edit_insert('x')
+          row.call.should contain("ws  x#{label[0, 119]}")
+          ic.drop(item.id)
+        end
+      end
+    end
+
     it "labels the server → client direction and its own badge" do
       tmp_interceptor do |ic|
         hold_ws(ic, "pushed", to_server: false)
@@ -1514,6 +1534,7 @@ describe "Intercept operator-edit flag" do
       ic.forward(id) # an MCP peer, or the reaper, settles it
       view.reload(ic)
       view.held_edit_id.should be_nil
+      view.editor_text.should eq("") # a held body can be megabytes
     end
   end
 end

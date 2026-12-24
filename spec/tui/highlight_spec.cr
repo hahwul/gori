@@ -930,6 +930,25 @@ describe "Highlight.from_lines_windowed vs from_lines" do
   end
 end
 
+describe "Highlight.from_bytes_windowed" do
+  it "draws and copies what from_lines_windowed does over the split text" do
+    {"", "GET / HTTP/1.1", "GET / HTTP/1.1\r\n", "GET / HTTP/1.1\r\nHost: a\r\n\r\n", "\r\nGET / HTTP/1.1\n\nx",
+     "HTTP/1.1 200 OK\nContent-Type: application/json\n\r\n{\"a\":1}\n\n\n[2]\r\n", "GET / HTTP/1.1\r\nA: b\r\r\n\r\nx\ry\r\r\n",
+    }.each do |raw|
+      {true, false}.each do |request|
+        want = Highlight.from_lines_windowed(raw.split('\n').map(&.rstrip('\r')), request)
+        got = Highlight.from_bytes_windowed(raw.to_slice, request)
+        got.total.should eq(want.total), raw.inspect
+        want.total.times do |i|
+          got.line_at(i).should eq(want.line_at(i))
+          got.plain_at(i).should eq(want.plain_at(i))
+        end
+      end
+    end
+    Highlight.from_bytes_windowed(Bytes[0x41, 0xFF, 0x0A, 0x0A, 0xFE], true).plain_at(2).should eq("\u{FFFD}")
+  end
+end
+
 describe "styled line cell boundaries" do
   it "skips empty runs before the first visible glyph in a single cell" do
     line = [Highlight::Span.new("", Theme.muted), Highlight::Span.new("abc", Theme.green)]
