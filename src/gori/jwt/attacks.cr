@@ -2,6 +2,7 @@ require "base64"
 require "json"
 require "./jwe"
 require "../raw_json"
+require "../secret_crack"
 
 module Gori
   # Testing-payload generator: given a JWT, produce the family of tampered tokens a tester
@@ -82,8 +83,8 @@ module Gori
       sig.empty? ? nil : sig
     end
 
-    # Does `secret` reproduce this token's OWN signature? The real verification, not a compare
-    # of the generated token against the input:
+    # The dictionary key that reproduces this token's OWN signature, or nil. The real
+    # verification, not a compare of the generated token against the input:
     #
     #   * over the ORIGINAL `header_seg.payload_seg`, never the re-serialized header —
     #     `header.dup.to_json` need not reproduce the captured header's byte order or spacing,
@@ -93,15 +94,16 @@ module Gori
     #     HS256 for an RS256/ES256 token, which is right for generating a downgrade PROBE and
     #     wrong for claiming a key was found — an HMAC coincidence over an RSA signature says
     #     nothing about the server's key. So: HS* only, and only the one the token declares.
-    private def hs_secret_verifies?(header, header_seg : String, payload_seg : String,
-                                    signature : String?, secret : String) : Bool
-      return false unless sig = signature
+    #
+    # Compared decoded, as `verify` does: a padded signature segment is the same signature.
+    private def signing_secret(header, header_seg : String, payload_seg : String, signature : String?) : String?
+      return nil unless sig = signature.try { |seg| decode_sig(seg) }
       declared = header["alg"]?.try(&.as_s?).try(&.upcase)
-      return false unless declared && HMAC_DIGEST.has_key?(declared)
-      # Decoded bytes, as `verify` compares: a padded signature segment is the same signature.
-      OpenSSL::HMAC.digest(HMAC_DIGEST[declared], secret, "#{header_seg}.#{payload_seg}") == decode_sig(sig)
-    rescue
-      false
+      return nil unless digest = declared.try { |alg| HMAC_DIGEST[alg]? }
+      input = "#{header_seg}.#{payload_seg}".to_slice
+      SecretCrack::Hmac.open(digest) do |hmac|
+        WEAK_SECRETS.find { |secret| hmac.digest(secret.to_slice, input) == sig }
+      end
     end
 
     # --- family 1: alg:none + signature strip ------------------------------------
@@ -139,13 +141,14 @@ module Gori
     private def weak_secret_family(list, header, payload_seg : String,
                                    signature : String?, header_seg : String) : Nil
       alg = weak_secret_alg(header)
+      h = header.dup
+      h["alg"] = JSON::Any.new(alg)
+      signing_input = "#{b64url(h.to_json)}.#{payload_seg}"
+      signed_with = signing_secret(header, header_seg, payload_seg, signature)
       WEAK_SECRETS.each do |secret|
-        h = header.dup
-        h["alg"] = JSON::Any.new(alg)
-        signing_input = "#{b64url(h.to_json)}.#{payload_seg}"
         shown = secret.empty? ? "(empty)" : secret
         named = secret.empty? ? "empty" : secret.inspect
-        found = hs_secret_verifies?(header, header_seg, payload_seg, signature, secret)
+        found = secret == signed_with
         note = if found
                  "SECRET FOUND — this token's own signature verifies with #{named}; " \
                  "forge any claims by re-signing with it (the JWT tab's ENCODE lens, `jwt_encode` " \

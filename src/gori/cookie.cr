@@ -242,11 +242,18 @@ module Gori
       raise CookieError.new("invalid payload JSON: #{ex.message}")
     end
 
-    # First of `secrets` whose signature (the block) matches `signature`, compared in
-    # constant time; nil when none does. The shared loop yields every 4Ki candidates or 10 ms
-    # so long lists and large signing inputs cannot hold up the proxy or the UI.
-    def first_signing(secrets, signature : String, stop : Proc(Bool)? = nil, & : String -> String) : String?
+    # First of `secrets` whose raw HMAC (the block) is `signature`; nil when none is.
+    def first_signing(secrets, signature : Bytes, stop : Proc(Bool)? = nil, & : String -> Bytes) : String?
       SecretCrack.search(secrets, signature, stop) { |secret| yield secret }.secret
+    end
+
+    # The raw bytes of a base64url signature segment, for `first_signing`. `verify` compares the
+    # TEXT, so any other spelling of the same bytes is empty here, which no HMAC equals.
+    def signature_bytes(seg : String) : Bytes
+      raw = b64decode(seg)
+      b64url(raw) == seg ? raw : Bytes.empty
+    rescue CookieError
+      Bytes.empty
     end
 
     BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

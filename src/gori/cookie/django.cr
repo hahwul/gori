@@ -69,8 +69,13 @@ module Gori
       def crack(cookie : String, secrets,
                 salt : String = DEFAULT_SALT, algorithm : String = DEFAULT_ALGO, *, stop : Proc(Bool)? = nil) : String?
         p = parse(cookie)
-        input = signing_input(p)
-        Cookie.first_signing(secrets, p.signature, stop) { |s| compute_sig(input, s, salt, algorithm) }
+        input = signing_input(p).to_slice
+        prefix = "#{salt}signer".to_slice # `derive_key`'s
+        SecretCrack::Hmac.open(hmac_algo(algorithm)) do |hmac|
+          Cookie.first_signing(secrets, Cookie.signature_bytes(p.signature), stop) do |s|
+            hmac.digest(hmac.hash(prefix, s.to_slice), input)
+          end
+        end
       end
 
       # Mint a fresh cookie from JSON payload + secret (uncompressed; always verifies).

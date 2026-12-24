@@ -309,8 +309,17 @@ describe Gori::Cookie do
     it "yields to other fibers during a long wordlist (the proxy keeps running)" do
       ran = false
       spawn { ran = true }
-      Gori::Cookie.crack(FLASK, Array.new(10_000) { |i| "w#{i}" }).should be_nil
+      Gori::Cookie.crack(FLASK, Array.new(100_000) { |i| "w#{i}" }).should be_nil
       ran.should be_true
+    end
+
+    # The last base64url character of a 20- or 32-byte signature has unused bits, so other
+    # characters decode to the same bytes. The framework compares the text and refuses them.
+    it "agrees with verify on a signature spelled another way" do
+      {FLASK.rchop('Q') + "R", FLASK + "="}.each do |respelled|
+        Gori::Cookie.verify(respelled, SECRET).should be_false
+        Gori::Cookie.crack(respelled, [SECRET]).should be_nil
+      end
     end
   end
 

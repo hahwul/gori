@@ -18,9 +18,9 @@ module Gori::Jwt
     if refusal = sig_shape_refusal(alg, signature)
       raise ForgeError.new(refusal.reason || "malformed signature")
     end
-    input = "#{parts[0]}.#{parts[1]}"
-    SecretCrack.search(secrets, b64url(signature), stop) do |secret|
-      b64url(OpenSSL::HMAC.digest(digest, secret, input))
+    input = "#{parts[0]}.#{parts[1]}".to_slice
+    SecretCrack::Hmac.open(digest) do |hmac|
+      SecretCrack.search(secrets, signature, stop) { |secret| hmac.digest(secret.to_slice, input) }
     end
   end
 end
