@@ -421,6 +421,8 @@ module Gori
           raise ex
         rescue ex
           report_unrecorded(detail, ex)
+        ensure
+          Fiber.yield # a large body takes milliseconds, and the proxy shares this thread
         end
         record(batch)
       end

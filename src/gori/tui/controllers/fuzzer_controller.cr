@@ -1164,7 +1164,8 @@ module Gori::Tui
         # The terminal progress is the only one carrying the run's FINAL wire count, so it
         # also replaces a snapshot still waiting for this drain. See `Fuzz::Progress#requests`.
         @run_progress.delete(v)
-        v.apply_progress(ev.progress)
+        # A run that failed to start has no count for the Jobs page to show.
+        @host.jobs.errored?(v.job_id) ? v.apply_progress(ev.progress) : apply_progress(v, ev.progress)
         # A setup ErrorEvent is followed by Done. Do not overwrite its durable status with
         # `done`; finish_job already applies the same errored-job guard to notifications.
         terminal = @host.jobs.errored?(v.job_id) ? "error" : v.terminal_status(ev.progress, ev.stopped, stop_reason: ev.stop_reason)
@@ -1361,7 +1362,8 @@ module Gori::Tui
         drain_events
         sleep 1.millisecond
       end
-      while drain_events
+      # Bounded too: another tab's fast sweep can refill the queue on every pass.
+      while Time.instant < deadline && drain_events
       end
       true
     end
@@ -1514,6 +1516,7 @@ module Gori::Tui
       # is consumed to the end, so the stopped engine unwinds and closes its pool.
       feed = @run_feed
       progress = @run_progress
+      cancelled = @cancelled_views
       generation = v.run_generation
       calibrate = engine.auto_calibrate? # the run's own config, not the form the operator keeps editing
       done_sent = false
@@ -1527,14 +1530,16 @@ module Gori::Tui
           when Fuzz::ProgressEvent
             progress[v] = ev.progress unless feed.detached?
           when Fuzz::ResultEvent
-            # A slow disk holds this fiber, and through the engine's queue the sweep, never the
-            # Runner (P6). A full or failed spool becomes unavailable, but the authorized sweep
-            # and bounded display continue. Say so at the FIRST
-            # rejection: from here the run can no longer be saved whole, and the operator who
-            # only learns that from "complete archive unavailable" at the end has already
-            # spent the sweep. Reported through the IO channel because the status line, like
-            # every view mutation, belongs to the Runner fiber.
-            if (run = spool_run) && !spool_lost && !run.append(ev.result)
+            # A slow disk holds this fiber, and through the engine's queue the sweep (P6). A full
+            # or failed spool becomes unavailable, but the authorized sweep and bounded display
+            # continue. Say so at the FIRST rejection: from here the run can no longer be saved
+            # whole, and the operator who only learns that from "complete archive unavailable" at
+            # the end has already spent the sweep. Reported through the IO channel because the
+            # status line, like every view mutation, belongs to the Runner fiber.
+            #
+            # A closing tab's spool is about to be deleted, and the Runner waits for this fiber:
+            # nothing more goes in.
+            if (run = spool_run) && !spool_lost && !cancelled.includes?(v) && !run.append(ev.result)
               spool_lost = true
               feed.deliver(io_events, SpoolLost.new(v, generation,
                 run.error || "the temporary archive stopped accepting results"))

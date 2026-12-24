@@ -710,6 +710,8 @@ describe "FuzzerController progress on a sweep faster than the drain" do
       shown.count { |n| 512 < n < 4000 }.should be >= 2
       v.result_count.should eq(4000)
       v.retained_result_count.should eq(4000)
+      job = ctl.@host.as(FakeHost).jobs.overview.find!(&.id.==(v.job_id))
+      job.status_line.should contain("4000/4000")
       ctl.stop_all
     end
   end

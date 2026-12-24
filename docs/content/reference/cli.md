@@ -779,7 +779,7 @@ Sources: `--flow=ID`, `--repeater=ID`, `--request=FILE`, or stdin. Positions: `�
 
 #### Permanent fuzz runs
 
-`gori run fuzz …` is ephemeral. Add the `save` verb before the same source/options to store every result permanently, with its complete rendered request, final wire request, response head, and response body:
+`gori run fuzz …` is ephemeral. Add the `save` verb before the same source/options to store every result permanently, with its complete rendered request, response head and response body, and the request as it went on the wire when that differs (a session slot, a `$NAME`, a new WebSocket key):
 
 ```bash
 gori run fuzz save 42 --auto --preset sqli
