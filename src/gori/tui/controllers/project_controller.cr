@@ -747,8 +747,8 @@ module Gori::Tui
       true
     end
 
-    def editor_undo : Bool
-      editor_pane? && @project_view.desc_read_undo
+    def editor_undo(redo : Bool = false) : Bool
+      editor_pane? && @project_view.undo(redo)
     end
 
     private def edit_desc_insert(ev : Termisu::Event::Key, key, c : Char?) : Nil
@@ -1282,12 +1282,8 @@ module Gori::Tui
       key = ev.key
       if key.enter?
         commit_project_settings(on_leave: false)
-      elsif key.left?
-        @project_view.set_move_cursor(-1)
-      elsif key.right?
-        @project_view.set_move_cursor(1)
-      elsif key.backspace?
-        @project_view.set_backspace
+      elsif act = LineEdit.field_action(ev)
+        @project_view.set_edit(act)
       elsif c = LineEdit.typed_char(ev)
         @project_view.set_input(c)
         @project_view.set_preedit("") # commit any preedit

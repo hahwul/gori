@@ -1040,7 +1040,7 @@ describe Gori::Tui::SitemapView do
       view.tag_targets.should eq([{"http://acme.test", "/a"}, {"http://acme.test", "/b"}])
       view.tag_buffer.should eq("old")
 
-      3.times { view.tag_backspace } # the seed is editable, like any pre-filled field
+      3.times { view.tag_edit(:backspace) } # the seed is editable, like any pre-filled field
       "auth".each_char { |c| view.tag_insert(c) }
       # What SitemapController#commit_tag does: the key names the origin, the tag the bare host.
       view.tag_targets.each { |(key, path)| store.set_sitemap_tag(view.tag_host(key).not_nil!, path, view.tag_buffer) }

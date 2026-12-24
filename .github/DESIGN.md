@@ -7831,3 +7831,21 @@ nothing there renders a marker.
 - A source map on another origin than its script is a URL the page chose, so it is judged like a
   redirect hop: only a configured scope that includes it lets it through, and `--allow-unscoped`,
   which the operator gave for the script, does not. MCP asks for the map's host by name.
+
+### 2026-12-24: redo, and undo in every input (#2356)
+
+Refines: the 2026-09-12 keyset entry and the R1 exemption for READ-mode edits (2026-10-02).
+
+- **`⇧U` in READ under both keysets, `^⇧Z` wherever it arrives.** `^R` is vim's redo and gori's
+  send, so it was never a candidate. `^⇧Z` alone would not do: many terminals send it as `^Z`,
+  which undoes one step more. They are two verbs, because `^⇧Z` answers in INSERT too and a
+  letter cannot.
+- **Redo joins `EDITOR_EDITS`.** The Repeater's menu spells Paste cURL `U`. A dropped `space`
+  redoes an edit the operator had undone, in the focused buffer, and undo takes it back.
+- **An undone step is kept as its inverse, not as a copy of the buffer** (`UndoState#restore`),
+  so redo costs what undo did and the two stacks have the same byte cap.
+- **One-line inputs share `LineUndo`.** The owner keeps the text. A value loaded over it from
+  elsewhere drops the history, so undo never brings back another session's TARGET.
+- **A retarget moves with its request, both ways.** Redoing a followed redirect brings back the
+  hop's request and its TARGET together, so neither step can leave the credentials of one origin
+  under the address of the other.

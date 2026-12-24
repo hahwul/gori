@@ -5228,7 +5228,7 @@ module Gori::Tui
       elsif key.enter?
         apply_rename(@rename_buffer)
         close_rename
-      elsif edited = prompt_edit(ev, @rename_buffer, @rename_cx)
+      elsif edited = prompt_edit(ev, @rename_buffer, @rename_cx, @prompt_undo)
         @rename_buffer, @rename_cx = edited
         @rename_preedit = "" # commit any IME preedit
       end
@@ -5271,6 +5271,7 @@ module Gori::Tui
       @rename_buffer = view.name || ""
       @rename_cx = @rename_buffer.size
       @rename_preedit = ""
+      @prompt_undo.clear
       @rename_open = true
     end
 
@@ -5323,6 +5324,7 @@ module Gori::Tui
       @tag_buffer = view.tags.join(" ")
       @tag_cx = @tag_buffer.size
       @tag_preedit = ""
+      @prompt_undo.clear
       @tag_edit_open = true
     end
 
@@ -5340,7 +5342,7 @@ module Gori::Tui
       elsif key.enter?
         apply_tag_edit(@tag_buffer)
         close_tag_edit
-      elsif edited = prompt_edit(ev, @tag_buffer, @tag_cx)
+      elsif edited = prompt_edit(ev, @tag_buffer, @tag_cx, @prompt_undo)
         @tag_buffer, @tag_cx = edited
         @tag_preedit = "" # commit any IME preedit
       end
@@ -7233,11 +7235,14 @@ module Gori::Tui
       @tabs[@active_tab]?.try(&.editor_exit_insert)
     end
 
-    # Says so when the pane has no undo rather than eating the key: READ-mode undo is new
-    # (the nine `^Z` guards are all INS-side), so "u did nothing" would otherwise read as a
-    # broken keyset rather than an empty stack.
+    # Both say so when there is nothing to step to rather than eating the key: "u did nothing"
+    # would otherwise read as a broken keyset rather than an empty stack.
     def editor_undo : Nil
-      status("nothing to undo in this pane") unless @tabs[@active_tab]?.try(&.editor_undo)
+      status("nothing to undo") unless @tabs[@active_tab]?.try(&.editor_undo)
+    end
+
+    def editor_redo : Nil
+      status("nothing to redo") unless @tabs[@active_tab]?.try(&.editor_undo(redo: true))
     end
 
     def editor_to_top : Nil

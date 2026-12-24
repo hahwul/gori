@@ -410,8 +410,14 @@ module Gori::Tui
       edit_if_changed(&.backspace)
     end
 
-    def undo : Nil
-      edit_if_changed(&.undo)
+    # `redo` puts back what the last undo took. False when there was nothing to step to. READ
+    # paints from the read cursor, so it adopts the caret the step restored.
+    def undo(redo : Bool = false) : Bool
+      ed = current.area
+      return false unless redo ? ed.redo : ed.undo
+      @dirty = true
+      @read.sync_from(ed) unless insert_mode?
+      true
     end
 
     private def edit_if_changed(& : TextArea -> Nil) : Nil

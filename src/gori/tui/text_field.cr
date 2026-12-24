@@ -1,7 +1,7 @@
 require "termisu"
 require "./screen"
 require "./line_edit"
-require "./undo_history"
+require "./line_undo"
 require "./theme"
 require "./line_field_read"
 
@@ -12,12 +12,6 @@ module Gori::Tui
   # full TextArea would be overkill. Rendering is the caller's job (the overlays
   # draw "label value" rows and place the block caret themselves).
   class TextField
-    record UndoState, value : String, caret : Int32 do
-      def retained_bytes : Int64
-        value.bytesize.to_i64
-      end
-    end
-
     getter value : String
     @word_press = nil.as({Int32, Int32, Int32?}?)
 
@@ -46,7 +40,7 @@ module Gori::Tui
 
     def initialize(@value : String = "")
       @caret = @value.size
-      @undo_stack = [] of UndoState
+      @history = LineUndo.new
       # The anchor half of the selection, shared with the Repeater/Fuzzer target rows so
       # there is ONE single-line selection model rather than a second one written here.
       @sel = LineFieldRead.new
@@ -83,7 +77,7 @@ module Gori::Tui
       @caret = Screen.cluster_start(v, (caret || v.size).clamp(0, v.size))
       @preedit = ""
       @sel.clear_selection # the old anchor indexes a string that no longer exists
-      @undo_stack.clear
+      @history.clear
     end
 
     # The focus arrived on a field a form filled in itself: select that value, so the first
@@ -98,7 +92,7 @@ module Gori::Tui
     end
 
     def insert(ch : Char) : Nil
-      push_undo
+      before, before_caret = @value, @caret
       # Keep the splice position: cutting a selection may join the surrounding clusters.
       if span = @sel.selection_span(@caret)
         from, to = selection_bounds(span)
@@ -116,41 +110,39 @@ module Gori::Tui
         self.value = @value.insert(at, ch)
       end
       @caret = at + 1
+      @history.note(before, before_caret, @value, @caret, typed: span ? nil : ch)
       @sel.clear_selection
       @preedit = ""
     end
 
-    # A selection outranks the single character either key would otherwise take. `push_undo`
-    # runs BEFORE the cut, so ^Z restores the selected run rather than the buffer that is
-    # already missing it.
+    # The text as it was before the block is one undo step, a selection the block cut included.
+    private def as_undo_step(&) : Nil
+      before, before_caret = @value, @caret
+      yield
+      @history.note(before, before_caret, @value, @caret)
+    end
+
+    # A selection outranks the single character either key would otherwise take.
     def backspace : Nil
       @caret = caret
-      if selection?
-        push_undo
-        delete_selection
-        return
+      as_undo_step do
+        next if delete_selection || @caret == 0
+        c = @caret.clamp(0, @value.size)
+        from = Screen.cluster_start(@value, c - 1)
+        self.value = LineEdit.cut(@value, from, c)
+        @caret = Screen.cluster_end(@value, from)
       end
-      return if @caret == 0
-      push_undo
-      c = @caret.clamp(0, @value.size)
-      from = Screen.cluster_start(@value, c - 1)
-      self.value = LineEdit.cut(@value, from, c)
-      @caret = Screen.cluster_end(@value, from)
     end
 
     def delete : Nil
       @caret = caret
-      if selection?
-        push_undo
-        delete_selection
-        return
+      as_undo_step do
+        c = @caret.clamp(0, @value.size)
+        next if delete_selection || c >= @value.size
+        to = Screen.cluster_end(@value, c + 1)
+        self.value = LineEdit.cut(@value, c, to)
+        @caret = Screen.cluster_end(@value, c)
       end
-      c = @caret.clamp(0, @value.size)
-      return if c >= @value.size
-      push_undo
-      to = Screen.cluster_end(@value, c + 1)
-      self.value = LineEdit.cut(@value, c, to)
-      @caret = Screen.cluster_end(@value, c)
     end
 
     # --- selection ------------------------------------------------------------
@@ -236,16 +228,14 @@ module Gori::Tui
     # went, like `backspace`'s guard.
     def delete_word_left : Bool
       @caret = caret
-      if selection?
-        push_undo
-        return delete_selection
+      return false if @caret == 0 && !selection?
+      as_undo_step do
+        next if delete_selection
+        from = @caret
+        move_to(LineEdit.word_left(@value, @caret), false)
+        self.value = LineEdit.cut(@value, @caret, from)
+        @caret = Screen.cluster_end(@value, @caret)
       end
-      return false if @caret == 0
-      push_undo
-      from = @caret
-      move_to(LineEdit.word_left(@value, @caret), false)
-      self.value = LineEdit.cut(@value, @caret, from)
-      @caret = Screen.cluster_end(@value, @caret)
       true
     end
 
@@ -253,10 +243,11 @@ module Gori::Tui
     def delete_to_start : Bool
       @caret = caret
       return false if @caret == 0
-      push_undo
-      @sel.clear_selection
-      self.value = @value[@caret..]
-      @caret = 0
+      as_undo_step do
+        @sel.clear_selection
+        self.value = @value[@caret..]
+        @caret = 0
+      end
       true
     end
 
@@ -273,19 +264,21 @@ module Gori::Tui
     # but the shift rule and the word rule are the same two, deliberately.
     #
     # ⌥ is the macOS spelling of the word modifier and ⌃ everywhere else; both are accepted,
-    # matching `handle_motion_key`. ^Z is checked before the word branch so the undo chord is
-    # not read as a modified letter.
+    # matching `handle_motion_key`. ^Z and ^⇧Z are checked before the word branch so neither
+    # is read as a modified letter.
     def handle_edit_key(ev : Termisu::Event::Key) : Bool
       key = ev.key
       shift = ev.shift?
       word = ev.ctrl? || ev.alt?
       shell = LineEdit.shell_action(ev)
+      step = LineEdit.history_action(ev)
       case
       when shell == :home            then home(shift)
       when shell == :end             then end_of_line(shift)
       when shell == :delete_to_start then delete_to_start
       when shell == :delete_word     then delete_word_left
-      when ev.ctrl? && key.lower_z?  then undo
+      when step == :undo             then undo
+      when step == :redo             then redo
       when word_delete_key?(ev)      then delete_word_left
       when word && key.left?         then word_left(shift)
       when word && key.right?        then word_right(shift)
@@ -411,16 +404,19 @@ module Gori::Tui
         prev_start: @last_start)
     end
 
-    private def push_undo : Nil
-      @undo_stack << UndoState.new(@value, @caret)
-      UndoHistory.trim(@undo_stack)
+    def undo : Nil
+      restore(@history.undo(@value, @caret))
     end
 
-    def undo : Nil
-      return if @undo_stack.empty?
-      state = @undo_stack.pop
-      self.value = state.value
-      @caret = state.caret.clamp(0, @value.size)
+    def redo : Nil
+      restore(@history.redo(@value, @caret))
+    end
+
+    private def restore(step : {String, Int32}?) : Nil
+      return unless step
+      text, caret = step
+      self.value = text
+      @caret = caret
       # Same reason `set` does it: restoring an earlier (usually SHORTER) value leaves any
       # live ⇧arrow anchor pointing past the new end, and `selection_span` does not clamp.
       # The next edit key then ran `@value[x1..]` with `x1 > size`, which raises IndexError

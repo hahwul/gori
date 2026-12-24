@@ -321,11 +321,14 @@ module Gori::Tui
         @read.move(@area, 0, 1)
         editor_enter_insert
         @status = "INS one column right (append) · esc goes back to READ"
-      when "editor.undo"
-        before = @area.edits
-        @area.undo
-        @read.sync_from(@area)
-        @status = @area.edits == before ? "nothing to undo" : "undone"
+      when "editor.undo", "editor.redo", "editor.redo-ctrl"
+        redo = id != "editor.undo"
+        if redo ? @area.redo : @area.undo
+          @read.sync_from(@area)
+          @status = redo ? "redone" : "undone"
+        else
+          @status = redo ? "nothing to redo" : "nothing to undo"
+        end
       else
         title = @registry[id]?.try(&.title) || id
         @status = "#{Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile)).full}: #{title} — opens in a real pane, not here"

@@ -532,10 +532,10 @@ gori's text panes are **modal**: `Esc` and `i` move between READ and INSERT, and
   <figcaption>Choose <strong>vim-ish</strong>, press <code>Tab</code> to enter the pad, then <code>Shift+V</code> to select a line. Your saved keyset stays the same.</figcaption>
 </figure>
 
-| Keyset | Select line | Delete line | Copy line | Paste | Undo | Find | Append | Top / bottom |
-|--------|-------------|-------------|-----------|-------|------|------|--------|--------------|
-| **helix-ish** (default) | `x` | `x` then `d` | `x` then `y` | `p` | `Ctrl-Z` | `Ctrl-F` | — | — |
-| **vim-ish** | `⇧V` | `dd` | `yy` | `p` | `u` | `/` | `a` | `g` / `⇧G` |
+| Keyset | Select line | Delete line | Copy line | Paste | Undo | Redo | Find | Append | Top / bottom |
+|--------|-------------|-------------|-----------|-------|------|------|------|--------|--------------|
+| **helix-ish** (default) | `x` | `x` then `d` | `x` then `y` | `p` | `Ctrl-Z` | `⇧U` | `Ctrl-F` | — | — |
+| **vim-ish** | `⇧V` | `dd` | `yy` | `p` | `u` | `⇧U` | `/` | `a` | `g` / `⇧G` |
 
 Everything not in that table is the same under both keysets, because gori already spells it the way vim does: `i` enters INSERT, `Esc` leaves it, `Ctrl-G` goes to a line, and arrows plus `Shift` extend a selection. In READ, `h` `j` `k` `l` move the caret in every text pane as the arrows do, and `⌥←` / `⌥→` (`Ctrl` on Linux and Windows) step a word. The delete and copy keys act on any selection too, not only on a line: under `vim-ish`, `⇧V` then `d` or `y` works as it does in vim.
 
@@ -553,6 +553,14 @@ These work in every text editor pane: the Repeater request, the Fuzzer template,
 - An edit made in READ is an ordinary edit, and the pane treats it as if you had typed it: the Repeater keeps `Content-Length` in step, the Fuzzer still guards its `§` markers, and an issue's notes are saved as `Esc` saves them. `Ctrl-Z` (`u` under `vim-ish`) undoes a delete in one step. A paste is undone the way a terminal paste in that pane is: in one step, except in the Project description and an issue's notes, which take a paste key by key and undo it line by line.
 - With nothing selected, `d` under `helix-ish` says so instead of deleting. Under `vim-ish` the first `d` or `y` waits for the second. Any other key cancels it, and `Esc` cancels it without a message. With nothing selected, `y` under `vim-ish` waits for `yy` rather than copying the whole pane, so use `Ctrl-Y` for that.
 - Read-only panes keep their own letters: `p` is still **Pretty bodies** in the Repeater response and the History detail.
+
+### Undo and redo {#undo}
+
+`Ctrl-Z` takes back the last edit in every place you can type: the text editors, `TARGET` and `SNI`, the `/` filter bars, the find, rename and tag prompts, form and settings fields, and the byte editors behind `Ctrl-X`. Typing is undone a word at a time.
+
+**Redo** puts the edit back. In an editor pane it is `⇧U` in READ. `Ctrl-⇧Z` works in READ, in INSERT and in the one-line fields, if your terminal reports it: some send plain `Ctrl-Z` for both, which undoes one more step. There, press `Esc` and then `⇧U`. A new edit clears what could be redone, and with nothing left the status line says `nothing to redo`.
+
+Each field has a history of its own, so undo in `TARGET` never changes the request. After **Follow redirect**, one undo or redo in the request moves the request and its target together.
 
 ### A keyset is a mapping, not an emulation
 
@@ -595,7 +603,7 @@ A few menu letters are also a `vim-ish` motion in an editor pane: Auto-mark `a` 
 
 ### What still works whatever you pick
 
-`Ctrl-Z` still undoes inside INSERT under `vim-ish`, because that guard runs before the keymap in every text editor. `Ctrl-F` still opens the find prompt, INSERT included. `/` is added in READ alongside it. `i` is refused with a message on a read-only pane that sits beside an editor (the Repeater response, the Fuzzer results, the Decoder output), under both keysets.
+`Ctrl-Z` still undoes inside INSERT under `vim-ish`, because that guard runs before the keymap in every text editor, and `⇧U` redoes in READ. `Ctrl-F` still opens the find prompt, INSERT included. `/` is added in READ alongside it. `i` is refused with a message on a read-only pane that sits beside an editor (the Repeater response, the Fuzzer results, the Decoder output), under both keysets.
 
 ## Reserved Keys {#reserved-keys}
 

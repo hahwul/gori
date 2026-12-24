@@ -729,24 +729,40 @@ module Gori::Tui
         cycle(1) if ch == ' '
         return
       end
-      v = @values[@focused]
-      c = @cursor.clamp(0, v.size)
-      @values[@focused] = "#{v[0, c]}#{ch}#{v[c..]}"
-      @cursor = c + 1
+      @values[@focused], @cursor = LineEdit.insert(ch, @values[@focused], @cursor, field_undo)
       @preedit = ""
       @status = nil
     end
 
     def backspace : Nil
-      return if bool_field? || choice_field? || opener_field? || readonly_field? || disabled_field?
-      v = @values[@focused]
-      # Clamp before the zero test: a save can shorten the value under the caret
-      # (`editor` is stripped), and `v[0, -1]` raises.
-      c = @cursor.clamp(0, v.size)
-      return if c == 0
-      @values[@focused] = "#{v[0, c - 1]}#{v[c..]}"
-      @cursor = c - 1
+      edit(:backspace)
+    end
+
+    # ⌫, Del, ^Z and ^⇧Z, or nil for a key that edits nothing.
+    def self.edit_action(ev : Termisu::Event::Key) : Symbol?
+      return :backspace if ev.key.backspace?
+      return :delete if ev.key.delete?
+      LineEdit.history_action(ev)
+    end
+
+    # One of those in a text field; the other rows are flipped back with the key that flipped them.
+    def edit(action : Symbol) : Nil
+      edit_text(action) if text_field?
+    end
+
+    # A save can shorten the value under the caret (`editor` is stripped); `LineEdit` clamps.
+    private def edit_text(action : Symbol) : Nil
+      text, @cursor = LineEdit.apply(action, @values[@focused], @cursor, field_undo)
+      return if text == @values[@focused]
+      @values[@focused] = text
       @status = nil
+    end
+
+    # One history per field, so ^Z never steps back into the row above.
+    @field_undo = {} of {Symbol, Int32} => LineUndo
+
+    private def field_undo : LineUndo
+      @field_undo[{@section, @focused}] ||= LineUndo.new
     end
 
     # Forward-delete (the Del key): remove the character UNDER the caret, leaving the
@@ -754,16 +770,11 @@ module Gori::Tui
     # No-op on toggle/choice/action rows or with the caret already at end-of-line.
     # `readonly_field?` belongs here for the same reason it does in `insert`/`backspace`:
     # a display row must swallow EVERY edit. Without it a ← (which falls through to
-    # move_cursor on a non-bool/non-choice row) pulls the caret off end-of-line, defeating
-    # the `c >= v.size` brake below — so Del would chew up the live summary and flip
+    # move_cursor on a non-bool/non-choice row) pulls the caret off end-of-line, where there
+    # is a character to delete — so Del would chew up the live summary and flip
     # `dirty?`, painting a spurious "● unsaved" for an edit the operator never made.
     def delete : Nil
-      return if bool_field? || choice_field? || opener_field? || readonly_field? || disabled_field?
-      v = @values[@focused]
-      c = @cursor.clamp(0, v.size)
-      return if c >= v.size
-      @values[@focused] = "#{v[0, c]}#{v[(c + 1)..]}"
-      @status = nil
+      edit(:delete)
     end
 
     # ←/→: a toggle field flips, a choice field cycles, a text field moves the caret.
@@ -1599,10 +1610,8 @@ module Gori::Tui
       elsif key.right?
         @view.toggle_or_move(1)
         preview
-      elsif key.backspace?
-        @view.backspace
-      elsif key.delete?
-        @view.delete
+      elsif act = SettingsView.edit_action(ev)
+        @view.edit(act)
       elsif c && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
         @view.insert(c)
         @view.set_preedit("")

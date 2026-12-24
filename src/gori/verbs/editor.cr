@@ -74,6 +74,18 @@ module Gori
         "editor.undo", "Undo", "Undo the last edit in this pane",
         Verb::Scope::Editor, [Verb::Chord.new("z", ctrl: true)],
         available: in_read, mnemonic: 'u') { |ctx| ctx.editor_undo; nil }
+      # `⇧U` under both keysets: a letter, so READ only, and INSERT types it.
+      r.register Verb::Definition.new(
+        "editor.redo", "Redo", "Put back the last edit undo took in this pane",
+        Verb::Scope::Editor, [Verb::Chord.new("u", shift: true)],
+        available: in_read, mnemonic: 'U') { |ctx| ctx.editor_redo; nil }
+      # `^⇧Z` as a verb of its own for `editor.insert-enter`'s reason, and because it answers in
+      # INSERT too: every INS ladder hands the keymap a modified chord it does not own. A
+      # terminal that cannot report it sends `^Z`, which is why READ has the letter.
+      r.register Verb::Definition.new(
+        "editor.redo-ctrl", "Redo (^⇧Z)", "Put back the last edit undo took in this pane",
+        Verb::Scope::Editor, [Verb::Chord.new("z", ctrl: true, shift: true)],
+        hidden: true, available: in_editor) { |ctx| ctx.editor_redo; nil }
       # Keyless by default. gori's READ panes have no bare top/bottom key today — Home/End are
       # LINE edges and ⌃Home/⌃End are the buffer ones — so `helix` adds nothing here; `vim`
       # spells them `g` and `⇧G`. `gg` is not expressible (see the keyset table), so `g` alone

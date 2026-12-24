@@ -630,8 +630,8 @@ module Gori::Tui
         @focus = :list
       when key.enter?
         ed.insert_newline
-      when ev.ctrl_z?
-        ed.undo
+      when step = LineEdit.history_action(ev)
+        ed.step_history(step)
         # Before plain ⌫, which would otherwise swallow the modified form as a one-character
         # delete on a terminal that reports ⌥⌫ as Backspace+Alt.
       when ed.word_delete_key?(ev)

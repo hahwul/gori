@@ -78,7 +78,7 @@ describe "startup port fallback" do
       # fields: host, port, protocol, proxy host, proxy port, destination, auth, user,
       # pass, connect, IDLE, cap
       view.select_setting(ProjectView::SETTINGS_FIELD_BASE + 10)
-      view.set_backspace.should be_true
+      view.set_edit(:backspace).should be_true
       view.set_input('9')
       view.settings_dirty?.should be_true
       view.settings_values[1].should eq("8080")

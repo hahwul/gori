@@ -291,7 +291,7 @@ module Gori::Tui
       c = ev.char || key.to_char
       if strip_chord(ev, c)
         # ^P / ^1-9 / ^N / ^W — answered before any pane sees the key.
-      elsif ev.ctrl_z? || editing_motion?(ev)
+      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev)
         # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane(ev, c)
       elsif ev.ctrl? || ev.alt?
@@ -386,7 +386,8 @@ module Gori::Tui
     private def edit_editor(ev : Termisu::Event::Key, c : Char?, ed : TextArea, &) : Nil
       key = ev.key
       case
-      when ev.ctrl_z? then ed.undo; yield
+      when step = LineEdit.history_action(ev)
+        yield if ed.step_history(step)
       when key.enter? then ed.insert_newline; yield
       # Before plain ⌫, which would swallow the modified form as a one-character delete.
       when ed.word_delete_key?(ev) then editor_motion(ev, ed) { yield }
@@ -580,13 +581,13 @@ module Gori::Tui
       true
     end
 
-    # READ-mode undo: the read cursor has to adopt the caret `undo` restored (READ paints
+    # Undo or redo: the read cursor has to adopt the caret the step restored (READ paints
     # from `input_read`), and the decode has to re-run over the buffer that came back.
-    def editor_undo : Bool
-      return false unless editor_read_mode?
+    def editor_undo(redo : Bool = false) : Bool
+      return false unless editor_pane?
       s = cur
-      s.input.undo
-      s.input_read.sync_from(s.input)
+      return false unless redo ? s.input.redo : s.input.undo
+      s.input_read.sync_from(s.input) if editor_read_mode?
       recompute_decode(s)
       true
     end

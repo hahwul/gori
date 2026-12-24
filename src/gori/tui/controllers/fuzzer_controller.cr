@@ -344,7 +344,7 @@ module Gori::Tui
         # Only the TEMPLATE pane has a text buffer; anywhere else ^Z is not ours, so it falls
         # through to the keymap rather than being silently swallowed.
         return false unless v.focus == :template
-        v.template_undo
+        v.chain_pane_active? ? v.handle_chain_pane_key(ev) : v.template_undo
       when :config then v.focus_config
       when :switch then switch_subtab(c)
       else              return false
@@ -367,9 +367,15 @@ module Gori::Tui
       when key.lower_p?         then :palette
       when key.lower_w?         then :close
       when key.lower_o?         then :config
-      when key.lower_z?         then :undo
+      when undo_chord?(ev)      then :undo
       when c && '1' <= c <= '9' then :switch
       end
+    end
+
+    # ^Z, and ^⇧Z too in the CHAIN pane; the template's redo is the keymap's (`editor.redo`).
+    private def undo_chord?(ev : Termisu::Event::Key) : Bool
+      step = LineEdit.history_action(ev)
+      step == :undo || (step == :redo && !!current_view.try(&.chain_pane_active?))
     end
 
     private def handle_escape(v : FuzzerView, ev : Termisu::Event::Key) : Nil
@@ -968,14 +974,18 @@ module Gori::Tui
       true
     end
 
-    # Template only: the target is a one-line field with no undo stack.
+    # Template only: the target is a one-line field, with nothing to encode in place.
     def selection_edit : SelectionEdit?
       current_view.try(&.selection_edit)
     end
 
-    def editor_undo : Bool
-      return false unless (v = current_view) && v.focus == :template
-      v.template_read_undo
+    def editor_undo(redo : Bool = false) : Bool
+      return false unless v = current_view
+      case v.focus
+      when :template then v.template_undo(redo)
+      when :target   then v.target_undo(redo)
+      else                false
+      end
     end
 
     def editor_to_top : Bool
