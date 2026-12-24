@@ -367,6 +367,16 @@ module Gori::Tui
     end
 
     def self.printable_ascii?(bytes : Bytes) : Bool
+      # Test eight cells at once, even on an unaligned slice of a scrolled line.
+      # A high bit marks non-ASCII, subtracting 0x20 flags controls, and adding
+      # one flags DEL. A borrow or carry can only start at an invalid byte, so
+      # it cannot change the answer for the whole word.
+      while bytes.size >= 8
+        word = IO::ByteFormat::SystemEndian.decode(UInt64, bytes)
+        flags = word | (word &- 0x2020202020202020_u64) | (word &+ 0x0101010101010101_u64)
+        return false unless (flags & 0x8080808080808080_u64).zero?
+        bytes += 8
+      end
       bytes.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
     end
 
