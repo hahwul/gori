@@ -43,6 +43,8 @@ module Gori::Sequencer
     # Nudged whenever one settles, so the dispatcher can re-decide without polling.
     @settled : Channel(Nil)
     @last_dispatch : Time::Instant
+    @manual_size = -1 # `manual_tokens.size` when `@manual_total` was counted
+    @manual_total = 0
     @token_re : Regex? = nil # Regex token descriptor compiled ONCE per run (see run_live)
 
     # Final per-run counters, read by a consumer AFTER `run` returns (the block form is
@@ -75,8 +77,18 @@ module Gori::Sequencer
     end
 
     # The progress denominator: the goal in live mode, the pasted-token count in manual.
+    #
+    # Asked once per progress event, so the pasted count is kept: recounting made a run of n
+    # tokens n² (1.4 s at 50,000). The list only ever grows (a paste into an open session), so
+    # its size says when to count again.
     def total : Int32
-      @config.mode.manual? ? @config.manual_tokens.count { |t| !t.empty? } : @config.goal
+      return @config.goal unless @config.mode.manual?
+      tokens = @config.manual_tokens
+      if tokens.size != @manual_size
+        @manual_size = tokens.size
+        @manual_total = tokens.count { |t| !t.empty? }
+      end
+      @manual_total
     end
 
     def start : Nil

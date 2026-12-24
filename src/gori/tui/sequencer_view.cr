@@ -728,14 +728,11 @@ module Gori::Tui
       end
     end
 
-    # Escape non-printables so a binary token can't corrupt the row, then truncate.
+    # Escape non-printables so a binary token can't corrupt the row, then truncate. Reads no
+    # further than the row: a token can be a whole response body, and this runs per row per frame.
     private def preview(tok : String, w : Int32) : String
-      clean = String.build do |io|
-        tok.each_char do |c|
-          io << (c.ascii_control? || c.ord > 0x7e ? '·' : c)
-        end
-      end
-      clean.size > w ? "#{clean[0, w - 1]}…" : clean
+      head = tok.each_char.first(w + 1).map { |c| c.ascii_control? || c.ord > 0x7e ? '·' : c }.to_a
+      head.size > w ? "#{head[0, w - 1].join}…" : head.join
     end
 
     # `cap` is the rows region — `inner.h - 1`, the column header above it is not scrolled —
@@ -777,7 +774,19 @@ module Gori::Tui
     # A flat display line for the analysis pane. `kind` ∈ :banner :kv :divider :test :spark.
     private record ALine, kind : Symbol, a : String, b : String, verdict : Sequencer::Stats::Verdict? = nil
 
+    # The rows of `rep` at this width, kept until either changes: a report over long tokens
+    # charts an entropy per position, and every frame and row gesture asks for these.
     private def analysis_lines(rep : Sequencer::Stats::Report, w : Int32) : Array(ALine)
+      key = {@report_rev, w}
+      return @analysis_rows if @analysis_key == key
+      @analysis_key = key
+      @analysis_rows = build_analysis_lines(rep, w)
+    end
+
+    @analysis_rows = [] of ALine
+    @analysis_key : {Int32, Int32}?
+
+    private def build_analysis_lines(rep : Sequencer::Stats::Report, w : Int32) : Array(ALine)
       lines = [] of ALine
       lines << ALine.new(:banner, rep.rating.label, rep.rationale)
       lines << ALine.new(:kv, "effective", "#{Fmt.bits(rep.effective_entropy)}")
