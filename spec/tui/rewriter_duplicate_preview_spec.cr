@@ -101,6 +101,40 @@ describe "Gori::Tui::RewriterController#preview_target" do
     end
   end
 
+  # The transform is kept between frames, so everything it reads has to be in what it is kept by.
+  it "redraws the output when a rule, the sample or a referenced variable changes, and only then" do
+    with_rewriter_controller do |ctl, _host, session|
+      output = -> do
+        ctl.render_body(Screen.new(MemoryBackend.new(100, 40)), Rect.new(0, 0, 100, 40), :body)
+        ctl.@out.copy_all
+      end
+      before = Gori::Settings.project_env_vars
+      begin
+        ctl.@preview_input.set_text("GET /one HTTP/1.1\r\nHost: a.test\r\n\r\nhi")
+        output.call.should contain("/one")
+        layout = ctl.@out.@line_at
+        output.call
+        ctl.@out.@line_at.should eq(layout) # not re-pointed: the pane keeps its wrap memo
+
+        ref = Gori::Env.spell("WHO", Gori::Env::Namespace::Env)
+        Gori::Settings.project_env_vars = [{"WHO", "first"}]
+        session.rules.add(Gori::Store::RuleTarget::Request, Gori::Store::RulePart::Head, "X-Who", ref,
+          op: Gori::Store::RuleOp::SetHeader)
+        output.call.should contain("X-Who: first")
+        Gori::Settings.project_env_vars = [{"WHO", "second"}]
+        Gori::Env.bump_highlight_rev
+        output.call.should contain("X-Who: second")
+        ctl.@preview_input.insert('Z')
+        output.call.should contain("ZGET")
+        session.rules.toggle(session.rules.rules.first.id)
+        output.call.should_not contain("X-Who")
+      ensure
+        Gori::Settings.project_env_vars = before
+        Gori::Env.bump_highlight_rev
+      end
+    end
+  end
+
   # …and the badge the side goes on has to say the OTHER half of "does this rule fire here".
   # An empty host matches only an UNSCOPED rule, and a response head carries no `Host:` line —
   # so a rule scoped `*.example.com` produces an unchanged pane, which reads exactly like a

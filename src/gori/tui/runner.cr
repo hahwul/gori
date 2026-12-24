@@ -1488,7 +1488,7 @@ module Gori::Tui
       # happened to walk into that tab — and a rule the operator DISABLED elsewhere went on
       # rewriting live traffic here for the rest of the session. Safe in place, like the rest:
       # the rule EDITOR is an overlay with its own buffer, and only the underlying snapshot
-      # moves. Both `#reload` calls are just `refresh` (one settings read + one table read).
+      # moves. Both `#reload` calls are one table read, and adopt nothing when it is unchanged.
       # Global Match&Replace lives in settings.json, not the project DB, so `Rules#reload`
       # alone would keep the process's startup snapshot of that section. Re-read it first.
       Settings.reload_rewriter_from_disk

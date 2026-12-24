@@ -54,6 +54,8 @@ module Gori::Tui
       @last_body = Rect.new(0, 0, 0, 0) # last content rect — click/wheel geometry
       # The host the last transform scoped rules on — see `preview_host`.
       @preview_host = ""
+      # What the OUTPUT pane was last computed from — see `sync_preview_out`.
+      @out_key = nil.as({Int32, Store::RuleTarget, UInt32, UInt32, UInt64}?)
       @filter = RowFilter.new # the RULES list's `/` bar
       @view.on_scroll = ->(pos : Scrollbars::Position) do
         @focus = :list
@@ -373,21 +375,27 @@ module Gori::Tui
         @view.list_row_capacity(inner), count)
     end
 
-    # Point the OUTPUT pane at the current transform. Recomputed rather than cached, exactly as
-    # the old per-frame call was — `transform_message` over one sample is cheap next to a frame,
-    # and any cache key would have to track the sample AND every enabled rule. Called from
-    # `render_rules` and from each selection/copy delegator, so a verb never reads a pane
-    # pointed at a stale transform.
+    # Point the OUTPUT pane at the current transform. Called from `render_rules` and from each
+    # selection/copy delegator, so a verb never reads a pane pointed at a stale transform; it
+    # recomputes only when something the transform reads has moved. The sample is what an operator
+    # pastes a multi-MB captured message into, and rewriting it on every frame also threw away the
+    # pane's wrap memo each time.
+    #
+    # The key is the whole input: the sample's text and side, the rule set, and what a `$NAME` in
+    # a replacement resolves to (env vars and their spelling on `Env.highlight_rev`, bound values
+    # and the active slot on `Env.binding_rev`). Hooks never run here, so nothing else feeds it.
     #
     # `target` is passed in by the render (which needs it for the badge anyway) so the frame
     # asks the sample which side it is exactly once. The sample is joined ONCE here and the
-    # host read off the same String: `TextArea#text` has no cache, and this is the pane an
-    # operator pastes a multi-MB captured message into.
+    # host read off the same String: `TextArea#text` has no cache.
     private def sync_preview_out(target : Store::RuleTarget = preview_target) : Nil
+      key = {@preview_input.edits, target, rules_engine.revision, Env.highlight_rev, Env.binding_rev}
+      return if key == @out_key
+      @out_key = key
       text = @preview_input.text
       @preview_host = host_from_sample(text)
-      # `run_hooks: false`: this runs per FRAME, and a `pipe` rule would fork the operator's
-      # command sixty times a second over a sample they are only looking at (#818). The pane
+      # `run_hooks: false`: this runs per keystroke in the sample, and a `pipe` rule would fork
+      # the operator's command each time over a message they are only looking at (#818). The pane
       # says which rules it left out rather than showing a transform that quietly is not the
       # one the proxy applies — the rule editor's own "affects N of M flows" line is where a
       # pipe rule's reach is answered.

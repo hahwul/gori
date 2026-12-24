@@ -56,6 +56,23 @@ describe "Gori::Rules peer-change tracking" do
     end
   end
 
+  it "moves the revision with the rule set, and leaves both alone when nothing changed" do
+    with_globals do
+      with_store do |store|
+        live = Gori::Rules.load(store)
+        add_rule(live, "mine")
+        held, rev = live.@rules, live.revision
+        live.reload
+        live.@rules.should be(held)
+        live.revision.should eq(rev)
+        add_rule(Gori::Rules.load(store), "theirs", Gori::Store::RuleScope::Global)
+        live.reload
+        live.revision.should_not eq(rev)
+        live.rules.map(&.name).should eq(["theirs", "mine"])
+      end
+    end
+  end
+
   it "says nothing about THIS session's own edits" do
     # The operator adding, toggling and reordering their own rules is not news to them, and each
     # of these is a `data_version` bump that the tick will reload right behind.

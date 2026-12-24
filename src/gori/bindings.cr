@@ -635,11 +635,18 @@ module Gori
     # The comparison is over `@rules` — the extract RULES — and never over `rows`, which carry the
     # extracted VALUES and therefore move on ordinary traffic. `rev` is unusable for the same
     # reason: it bumps on every successful bind.
+    #
+    # An unchanged rule set is left alone, `rev` and `Env.highlight_rev` included. The TUI's tick
+    # lands here ~1.3 times a second while anything commits, own captures included, and moving
+    # them each time re-styled every open editor, rebuilt `Rules#subst_snapshot` on the next
+    # message, and reset the once-per-revision reports below: a rule that found nothing wrote its
+    # `extract_miss` row again on every tick.
     def reload(announce : Bool = true) : Nil
       before = @mutex.synchronize { @rules }
-      refresh
+      after = @store.extract_rules
+      return if after == before
+      adopt(after)
       return unless announce
-      after = @mutex.synchronize { @rules }
       return unless change = RuleSetChange.between(before, after, ->(r : Store::ExtractRule) { r.id })
       @mutex.synchronize do
         @pending_peer_change = (held = @pending_peer_change) ? held.merge(change) : change
@@ -904,9 +911,11 @@ module Gori
 
     # The HOST-and-CONDITION half of `candidates`, without the slot test.
     private def matched(subject : InterceptFilter::Subject) : Array(Compiled)
+      host = HostPattern.normalize(subject.host)
       @mutex.synchronize do
         @compiled.select do |c|
-          c.rule.enabled? && Rules.host_matches?(c.rule.host, subject.host) && c.filter.matches?(subject)
+          c.rule.enabled? && (c.rule.host.empty? || Rules::HostGlob.of(c.rule.host).matches?(host)) &&
+            c.filter.matches?(subject)
         end
       end
     end
@@ -1016,6 +1025,9 @@ module Gori
                      now : Time) : Bool
       owner = (active && active.claims?(rule.name)) ? active.name : nil
       @mutex.synchronize do
+        # Deleted or renamed while an earlier rule's miss was being written, which yields. Bound
+        # now, the value would outlive its rule: nothing prunes the table until the next edit.
+        next false unless @rules.any? { |r| r.id == rule.id && r.name == rule.name }
         table = owner ? (@slot_values[owner] ||= {} of String => Bound) : @values
         prior = table[rule.name]?
         # Always re-stamped: `RequestMacro::Runner#settle` and `SessionRefresh#rebound_since`
@@ -1122,7 +1134,10 @@ module Gori
     end
 
     private def refresh : Nil
-      fresh = @store.extract_rules
+      adopt(@store.extract_rules)
+    end
+
+    private def adopt(fresh : Array(Store::ExtractRule)) : Nil
       compiled = compile(fresh)
       @mutex.synchronize do
         @rules = fresh
