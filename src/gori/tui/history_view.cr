@@ -1358,29 +1358,15 @@ module Gori::Tui
       newest = store.max_flow_id || 0_i64 # before the reads, like `prepare_search`
       return false unless found = extension_rows(store, request, through)
       fresh, moved = found
-      moved_ids = @inc_updated.to_a
+      same = fresh.empty? && @inc_updated.empty?
+      return false unless rows = same ? @rows : merged_rows(request.rank, fresh, moved)
       @inc_updated.clear
       @filter_dirty = false
       @inc_prepared = {request, newest, identity}
-      if fresh.empty? && moved_ids.empty?
+      if same
         @inc_base, @inc_prepared = @inc_prepared, nil
         @no_flows = false if newest > 0 # the project's first flow may be one this filter hides
         return true
-      end
-      by_id = {} of Int64 => Store::FlowRow
-      @rows.each { |r| by_id[r.id] = r }
-      moved_ids.each { |id| by_id.delete(id) }
-      moved.each { |r| by_id[r.id] = r }
-      fresh.each { |r| by_id[r.id] = r }
-      rows = by_id.values
-      if rank = request.rank
-        rows = rows.sort! { |a, b| rank.compare(a, b) }.first(PAGE)
-        # A full window ends at the lowest rank it could hold. Whatever now ranks below that
-        # (a row lost, or answered lower) may have to give way to a flow the window never had.
-        floor = @rows.last? if @inc_capped
-        return false if floor && (rows.size < PAGE || rank.compare(rows.last, floor) > 0)
-      else
-        rows = rows.sort_by! { |r| -r.id }.first(PAGE)
       end
       apply_search(SearchResult.new(rows, request.note, rows.empty? && store.recent_flows(1).empty?,
         rows.empty? ? empty_view_note(request.view, store) : nil))
@@ -1388,6 +1374,22 @@ module Gori::Tui
     rescue ex
       ::Log.warn { "history refresh failed: #{ex.message}" }
       false
+    end
+
+    # The applied rows brought up to date: the newest PAGE, or the top PAGE of a ranking. nil when
+    # a full ranked window can no longer tell. It ends at the lowest place it had, and whatever
+    # ranks below that now (a row lost, or answered lower) may have to give way to a flow the
+    # window never held.
+    private def merged_rows(rank : Store::Rank?, fresh : Array(Store::FlowRow),
+                            moved : Array(Store::FlowRow)) : Array(Store::FlowRow)?
+      by_id = {} of Int64 => Store::FlowRow
+      @rows.each { |r| by_id[r.id] = r unless @inc_updated.includes?(r.id) }
+      moved.each { |r| by_id[r.id] = r }
+      fresh.each { |r| by_id[r.id] = r }
+      return by_id.values.sort_by! { |r| -r.id }.first(PAGE) unless rank
+      rows = by_id.values.sort! { |a, b| rank.compare(a, b) }.first(PAGE)
+      floor = @rows.last? if @inc_capped
+      floor && (rows.size < PAGE || rank.compare(rows.last, floor) > 0) ? nil : rows
     end
 
     # The applied answer `refresh_filtered` may extend, or nil when only the whole question will do.
