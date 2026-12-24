@@ -177,8 +177,8 @@ module Gori::Miner
       # Wrap the backend so max_requests is enforced at every real send (baseline,
       # bucket, and confirm), not just as a racy pre-dispatch check.
       # …and inside the cap, a rate-limited answer becomes a retried error (`LimitBackend`).
-      limiter = LimitBackend.new(backend, @config)
-      @backend = Fuzz::CappedBackend.new(limiter, @config.max_requests)
+      @limiter = LimitBackend.new(backend, @config)
+      @backend = Fuzz::CappedBackend.new(@limiter, @config.max_requests)
       @seed = Inject::Seed.new(@base)
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
@@ -198,7 +198,8 @@ module Gori::Miner
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
-      limiter.stopped = -> { @stopped }
+      @limiter.stopped = -> { @stopped }
+      @limiter.pace = -> { pace(pace_interval) }
       # A gRPC method answers nothing to a GET, so there is no read-back to make there.
       @read_back = ReadBack.new if Miner.write_method(@base) &&
                                    !Proxy::H2::Grpc.grpc?(Inject.header_value(@base, "content-type"))
@@ -260,7 +261,8 @@ module Gori::Miner
       widths = Hash(Location, Int32).new
       @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
       report = Baseline.new(@backend, @base, @config, -> { @stopped },
-        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) }).calibrate(@config.locations, widths)
+        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) },
+        seed: @seed, limiter: @limiter).calibrate(@config.locations, widths)
       # A stop that landed DURING calibration, which the check above cannot catch: the predicate
       # handed to `Baseline` kept the remaining probes off the wire, so `report` describes a wave
       # that never finished. Publishing it would claim a baseline was established.
@@ -536,17 +538,22 @@ module Gori::Miner
         canary, name = reflected[i]
         settle(name, task.location, Evidence::Reflection, canary)
       end
-      resolve_rest(task.location, decision, remaining, bet)
+      resolve_rest(task, decision, remaining, bet)
     ensure
       bet.try(&.settle(false)) # a raise on the way here: the bucket is written off, pieces and all
     end
 
     # What is left of a bucket once its reflected names are settled: clean, one candidate to
-    # confirm, pieces to bisect — or, when the bucket could not be judged, untested.
-    private def resolve_rest(location : Location, decision : Decision, remaining : Array(String),
+    # confirm, pieces to bisect — or, when the bucket could not be judged, back on the queue.
+    # Once: its probe was answered and only the control was not, so the names have earned
+    # another look before a whole bucket is written off for one bad request.
+    private def resolve_rest(task : Task, decision : Decision, remaining : Array(String),
                              bet : Bet? = nil) : Array(Task)
       children = [] of Task
-      if err = decision.unjudged
+      location = task.location
+      if (err = decision.unjudged) && !task.requeued && !remaining.empty? && !@stopped && network_failure?(err)
+        children << Task.new(location, remaining, requeued: true)
+      elsif err = decision.unjudged
         # Counted even when every name reflected: the failed control is still a failed send.
         remaining.empty? ? count_confirm_error(err) : (lost(remaining.size, err) unless uncounted?(err))
       elsif decision.kind.none? || remaining.empty?
@@ -1050,6 +1057,16 @@ module Gori::Miner
       @run_notes << sentence
       @events.send(BaselineEvent.new(r.stable, r.warning, ([r.note] + @run_notes).compact.join("; ")))
     end
+
+    # Say once that the target is limiting the run: from here on it is as slow as the target
+    # allows, and nothing else on screen says why.
+    private def announce_limit : Nil
+      return if @limit_announced || @report.nil?
+      @limit_announced = true
+      announce("the target rate-limits this run, so it waits and sends again")
+    end
+
+    @limit_announced = false
 
     # Stop reading header names at `location`, and say so: every surface shows the baseline's
     # note, and a signal that was switched off mid-run is not something to learn from a count.
@@ -1615,7 +1632,7 @@ module Gori::Miner
     end
 
     private def send_with_retries(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Repeater::Result
-      attempts = 0
+      attempts = limited = 0
       failed = nil.as(Repeater::Result?)
       loop do
         raw = @backend.send(bytes, verbatim)
@@ -1627,6 +1644,12 @@ module Gori::Miner
           return raw
         end
         note_macro_abort if Gori::RequestMacro.failed?(raw.error)
+        if @limiter.patient?(raw.error, limited) && !@stopped
+          limited += 1
+          failed = raw
+          announce_limit
+          next # the send itself waits the back-off out
+        end
         # A PERMANENT refusal is not worth a retry. All three siblings exempt the cap
         # explicitly (`Fuzz::Engine#run_one`, `Discover`'s `send_with_retries`,
         # `Sequencer`'s), and miner had no exemption at all — so once `--max-requests` tripped,
@@ -1646,8 +1669,9 @@ module Gori::Miner
         # same reason, as `Sequencer::Engine#send_with_retries` and `Fuzz::Engine#run_one`.
         return raw if @stopped
         attempts += 1
-        sleep @config.retry_pause
-        return raw if @stopped
+        nap(@config.retry_pause)
+        # A retry is a request like any other, so it takes a rate slot like any other.
+        return raw unless pace(pace_interval)
       end
     end
 
