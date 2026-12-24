@@ -8038,3 +8038,21 @@ answer shows which values change on every request.
   a private upload looks like a logo from its URL.
 - The cache checks and object id tests pass `similar: Same` and check a match themselves. They get the
   summary rules, and not the second send.
+
+### 2026-12-25 — Authorize replays four flows at once, on connections no two identities share (#2394)
+
+Refines: `Engine.live`'s rule of a connection per send. Its reason is that NTLM and Negotiate sign in
+the connection, so one identity must not ride another's. Between flows of ONE identity it cost two
+round trips out of three.
+
+- **`Lane` holds one worker's connections, keyed by identity** as well as origin, transport and SNI.
+  A request with an NTLM or Negotiate credential, and an unsafe method, take a new one. Only a run
+  over many flows has lanes. A cache check still dials for each send.
+- **Flows run side by side (`Sweep`), identities do not.** The baseline comes first in each flow, and
+  results are handed over in selection order. An unsafe method waits for all before it and runs alone.
+  So does every flow while an identity's slot refreshes itself: the login can end the session another
+  flow is about to send, and its 401 would read as enforced.
+- **Four, and no setting.** A browser opens six connections to a host. `WINDOW` bounds how far the
+  others get ahead of a slow flow, since their answers wait in memory.
+- **A captured response body over 256 KB is not kept.** Only the sign-in form check needs it, and its
+  answer is taken first (`Round.lean`).

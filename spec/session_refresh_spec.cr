@@ -399,6 +399,23 @@ describe Gori::SessionRefresh do
     end
   end
 
+  it "says which slots a send may refresh, and nothing once its project is closed" do
+    with_refresh_env do |store|
+      refresh_fixture(store, 1, Policy.parse?("ttl=10m").not_nil!)
+      Gori::SessionRefresh.automatic?("admin").should be_true
+      Gori::SessionRefresh.automatic?("user").should be_false
+      Gori::SessionRefresh.automatic?("nobody").should be_false
+      # Authorize sends one flow at a time beside such a slot: a login may end the session that
+      # another flow is about to send.
+      row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "a.test", 443, "/", 200, 1_i64, Gori::Store::FlowState::Complete)
+      flow = Gori::Store::FlowDetail.new(row, "HTTP/1.1", "GET / HTTP/1.1\r\n\r\n".to_slice, nil, nil, nil)
+      Gori::Authorize::Sweep.alone?(flow, [Gori::Authorize::Identity.new("admin")]).should be_true
+      Gori::Authorize::Sweep.alone?(flow, [Gori::Authorize::Identity.new("user")]).should be_false
+      Gori::Env.layer = Gori::Bindings.load(store, Gori::SessionSlots.load(store))
+      Gori::SessionRefresh.automatic?("admin").should be_false
+    end
+  end
+
   it "cools down after an automatic failure and stops after the failure limit" do
     with_refresh_env do |store|
       seen = Seen.new

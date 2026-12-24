@@ -216,7 +216,7 @@ module Gori::Tui
     # outcomes carry an entry id, and a recycled id would let one land on somebody else's row.
     def add(detail : Store::FlowDetail, object_test : Authorize::ObjectIds::Test? = nil) : Int32
       id = (@next_id += 1)
-      @entries << Entry.new(id, detail, object_test)
+      @entries << Entry.new(id, Authorize::Round.lean(detail), object_test)
       touch
       # Land on the new seed — unless the lens hides it or a result is open, in which case the
       # cursor and scroll stay untouched on the row the operator is already reading. (Passive

@@ -67,6 +67,9 @@ module Gori::Tui
       @passive = false
       @passive_started = false
       @passive_seen = Set(String).new
+      # Flow ids: the ones the readout has counted, and the ones refused whatever changes.
+      @passive_counted = Set(Int64).new
+      @passive_refused = Set(Int64).new
       @passive_capped = false
       @passive_unscoped = Set(String).new
       @seeds = Channel(Store::FlowDetail).new(64)
@@ -347,13 +350,14 @@ module Gori::Tui
             break unless @passive
             next unless row.state.complete?
             next unless proxy_origin?(row) # same guard as the live feed — see start_passive_watcher
-            detail = store.get_flow(row.id)
-            next unless detail
             # Skip what is already queued HERE rather than letting `accept_seed` count it as a
             # duplicate: this loop re-offers the same 200 rows every 30s, so counting them made
             # the readout climb to thousands "seen" on an idle session and left `already queued`
             # permanently winning the skip tally — hiding the reason worth reading.
-            next if @passive_seen.includes?(Authorize::Passive.key(detail))
+            # Nor is a flow refused for what it is worth reading again.
+            next if @passive_refused.includes?(row.id) || @passive_seen.includes?(Authorize::Passive.key(row))
+            detail = store.get_flow(row.id)
+            next unless detail
             select
             when @seeds.send(detail)
             else
@@ -397,9 +401,12 @@ module Gori::Tui
     # Decide one flow the watcher handed over, COUNTING the outcome either way. Every refusal
     # is tallied by reason so the tab can say what passive is doing instead of appearing idle.
     private def accept_seed(detail : Store::FlowDetail) : Bool
-      @passive_seen_count += 1
+      # The sweep offers a flow again until it is queued or refused for good. It counts once.
+      first = @passive_counted.add?(detail.row.id)
+      @passive_seen_count += 1 if first
       if reason = Authorize::Passive.passive_skip_reason(detail, identities)
-        @passive_skips[reason] += 1
+        @passive_skips[reason] += 1 if first
+        @passive_refused << detail.row.id if Authorize::Passive.final?(reason)
         return false
       end
       # UNATTENDED sending is gated on the project's scope INCLUDE rules — the strict Layer 1
@@ -409,7 +416,7 @@ module Gori::Tui
       # engagement.
       if Outbound.allowlist(@host.session.scope)
            .check_request(detail.row.scheme, detail.row.host, detail.row.target, detail.row.port).blocked?
-        @passive_skips[:out_of_scope] += 1
+        @passive_skips[:out_of_scope] += 1 if first
         host = detail.row.host
         if @passive_unscoped.size < UNSCOPED_REPORT_CAP && @passive_unscoped.add?(host)
           @host.status("authorize: #{host} is outside project scope — passive replay only sends to scoped hosts")
@@ -580,6 +587,9 @@ module Gori::Tui
       true
     end
 
+    # An entry's id, its flow and its object id test, as the run fiber takes them.
+    private alias RunJob = {Int32, Store::FlowDetail, Authorize::ObjectIds::Test?}
+
     private def start(batch : Array(AuthorizeView::Entry)) : Nil
       # `identities`, not `@view.identities`: the loader is what reads the project's persisted
       # set, and the view is seeded with the built-in defaults at construction. Reading the
@@ -618,21 +628,27 @@ module Gori::Tui
         @host.status("authorize: replaying #{noun} under #{idents.size} identities…")
       end
       # Snapshot the details now — the background fiber must not touch the view.
-      jobs = batch.map { |e| {e.id, e.detail, e.object_test} }
+      jobs = batch.map { |e| {e.id, e.detail, e.object_test}.as(RunJob) }
       stop = -> { @view.stop_requested? }
       spawn(name: "authorize-run") do
         engine = Authorize::Engine.live(outbound, verify, overrides: overrides)
-        jobs.each do |(eid, detail, test)|
-          break if @view.stop_requested?
-          begin
-            # nil = the stop landed part-way through this request's identities, so it has no
-            # complete result and must not claim a verdict (see `Authorize::Engine#run`).
-            target = test ? Authorize::ObjectIds.run(engine, detail, test, idents, stop) : engine.run(detail, idents, stop)
-            if target
-              @events.send(Outcome.new(gen, eid, target: target))
-            end
-          rescue ex
-            @events.send(Outcome.new(gen, eid, error: ex.message || "authorize run failed"))
+        alone = ->(job : RunJob) { Authorize::Sweep.alone?(job[1], idents) }
+        work = ->(job : RunJob, lane : Authorize::Lane) {
+          if ids = job[2]
+            Authorize::ObjectIds.run(engine, job[1], ids, idents, stop)
+          else
+            engine.run(job[1], idents, stop, lane: lane)
+          end
+        }
+        Authorize::Sweep.run(engine, jobs, stop, alone, work) do |(eid, _, _), answer|
+          case answer
+          in Authorize::Target
+            @events.send(Outcome.new(gen, eid, target: answer))
+          in Exception
+            @events.send(Outcome.new(gen, eid, error: answer.message || "authorize run failed"))
+          in Nil
+            # The stop landed part-way through this request's identities, so it has no complete
+            # result and must not claim a verdict (see `Authorize::Engine#run`).
           end
         end
       rescue ex
@@ -840,6 +856,8 @@ module Gori::Tui
       @passive_seen.clear
       @passive_capped = false
       @passive_seen_count = 0
+      @passive_counted.clear
+      @passive_refused.clear
       @passive_skips.clear
       # The per-host "outside scope" notice goes with them. It is capped so a browse cannot
       # take the status line, and a cap that outlives the queue it was counting made the

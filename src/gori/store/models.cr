@@ -450,10 +450,22 @@ module Gori
       # When each SSE event of the response arrived, in µs from its head (`flow_event_times`,
       # #1631), keyed by event index. nil for any other response, or one captured untimed.
       property event_times : Array(Int64)? = nil
+      # Whether the response was a sign-in form, on a copy that no longer holds its body
+      # (`Authorize::Round.lean`). nil: read the body.
+      property? sign_in_form : Bool? = nil
 
       def initialize(@row, @http_version, @request_head, @request_body,
                      @response_head, @response_body, @h2_conn_id = nil, @h2_stream_id = nil,
                      @request_body_truncated = false, @response_body_truncated = false, @error = nil, @sni = nil)
+      end
+
+      # This flow for a caller that keeps many and is done with the response body, which is marked
+      # cut so nobody takes its absence for an empty answer.
+      def without_response_body : FlowDetail
+        lean = FlowDetail.new(@row, @http_version, @request_head, @request_body, @response_head, nil,
+          @h2_conn_id, @h2_stream_id, @request_body_truncated, true, @error, @sni)
+        lean.event_times = @event_times
+        lean
       end
 
       # Whether the capture cap cut the body on one side — `:request`, or anything else for

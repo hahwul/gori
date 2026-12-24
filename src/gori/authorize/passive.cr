@@ -242,7 +242,17 @@ module Gori
       # Keying on the endpoint means a session's tenth visit to `/orders` does not requeue it,
       # while `/orders?id=2` — a different resource — still gets its own row.
       def self.key(detail : Store::FlowDetail) : String
-        "#{detail.row.method.upcase} #{detail.row.url}"
+        key(detail.row)
+      end
+
+      def self.key(row : Store::FlowRow) : String
+        "#{row.method.upcase} #{row.url}"
+      end
+
+      # Is this refusal about the flow alone? It then holds whatever the identities and the scope
+      # become, and the flow need not be read again.
+      def self.final?(reason : Symbol) : Bool
+        reason.in?(:gori_originated, :unsafe_method, :ends_session, :nothing_private, :short_circuited)
       end
     end
   end

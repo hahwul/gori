@@ -6,6 +6,7 @@ require "../store"
 require "./engine"
 require "./identity"
 require "./object_ids"
+require "./sweep"
 require "./passive"
 require "../plural"
 
@@ -260,7 +261,8 @@ module Gori::Authorize
       limit > 0 && query_rows >= limit
     end
 
-    # Replay every target under every identity, yielding each finished `Target` as it lands.
+    # Replay every target under every identity, yielding each finished `Target` in selection order.
+    # Several flows are in flight at once (`Sweep`).
     # Returns the number of FLOWS replayed (each one is `identities.size` requests).
     #
     # THE send loop, here rather than once per surface: `stop` is polled between requests
@@ -281,22 +283,25 @@ module Gori::Authorize
             on_error : Proc(Store::FlowDetail, Exception, Nil)? = nil,
             & : Store::FlowDetail, Target ->) : Int32
       sent = 0
-      @targets.each do |detail|
-        break if stop.try(&.call)
-        begin
-          target = if test = @object_test
-                     ObjectIds.run(@engine, detail, test, @identities, stop)
-                   else
-                     @engine.run(detail, @identities, stop)
-                   end
-        rescue ex
-          raise ex unless handler = on_error
-          handler.call(detail, ex)
-          next
+      halted = stop || -> { false }
+      work = ->(detail : Store::FlowDetail, lane : Lane) {
+        if test = @object_test
+          ObjectIds.run(@engine, detail, test, @identities, stop)
+        else
+          @engine.run(detail, @identities, stop, lane: lane)
         end
-        next unless target
-        sent += 1
-        yield detail, target
+      }
+      alone = ->(detail : Store::FlowDetail) { Sweep.alone?(detail, @identities) }
+      Sweep.run(@engine, @targets, halted, alone, work) do |detail, answer|
+        case answer
+        in Target
+          sent += 1
+          yield detail, answer
+        in Exception
+          raise answer unless handler = on_error
+          handler.call(detail, answer)
+        in Nil
+        end
       end
       sent
     end
@@ -459,7 +464,7 @@ module Gori::Authorize
       # a duplicate is, or a typo'd id would make the run look complete (#1684).
       options.flow_ids.each do |id|
         if d = options.store.get_flow(id)
-          details << d
+          details << Round.lean(d)
         else
           missing << Skipped.new(id, "", "", :missing)
         end
@@ -471,7 +476,7 @@ module Gori::Authorize
         # search, so a row whose flow has since been pruned still used up one of the cap's
         # slots and still means the query may have had more to give.
         query_rows = rows.size
-        rows.each { |row| options.store.get_flow(row.id).try { |d| details << d } }
+        rows.each { |row| options.store.get_flow(row.id).try { |d| details << Round.lean(d) } }
       end
       if details.empty?
         raise PlanError.new(PlanError::Reason::NoFlows, "no captured flows matched the selection", query)

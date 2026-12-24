@@ -104,20 +104,21 @@ module Gori
       end
 
       # From a live send. `Repeater::Result` carries the raw head and the send error, `body` is
-      # its body decoded, and `url` is what the request asked for.
+      # its body decoded, and `url` is what the request asked for. `alike` is the summary of an
+      # answer with this same body, whose hashes are then not worked out again.
       def self.of(result : Repeater::Result, head_request : Bool = false, *, url : String? = nil,
-                  body : Bytes? = decoded_body(result)) : ResponseSummary
+                  body : Bytes? = decoded_body(result), alike : ResponseSummary? = nil) : ResponseSummary
         return new(nil, nil, 0_u64, error: result.error) unless result.ok?
         status = status_of(result.head)
         location = header_of(result, "location")
         length = header_of(result, "content-length").try(&.strip.to_i64?)
         etag = header_of(result, "etag").try(&.strip.presence)
         size = body.try(&.size.to_i64) || 0_i64
-        hash = body ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64
+        hash = alike.try(&.simhash) || (body ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64)
         code = body.try { |b| Refusal.stated_code(b) } if status.try(&.//(100)) == 2
         landing = Redirect.resolve(url, location)
         new(status, size, hash, location: location, content_length: length, etag: etag,
-          head_request: head_request, digest: body.try { |b| Digest::SHA256.digest(b) },
+          head_request: head_request, digest: alike.try(&.digest) || body.try { |b| Digest::SHA256.digest(b) },
           refusal: code.try { |c| "answered #{status} with error code #{c} in its body" },
           landing: landing, returns_here: Redirect.same_page?(url, landing))
       end

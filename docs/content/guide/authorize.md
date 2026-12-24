@@ -96,7 +96,9 @@ A run needs at least one identity besides the baseline, and all three surfaces r
 4. Read the table. The top pane is one row per request with an aggregate verdict. `⇥` drills into the selected request's identities in the bottom pane.
 5. Press `Enter` to [open the selected result](#reading-one-result) and read the response in full.
 
-Each identity gets its own connection, which costs a handshake per trial. Connection-oriented authentication (NTLM, Negotiate, common on internal engagements) authenticates the connection, not the message, so on a reused socket an identity that dropped `Cookie` would still be served the baseline's content, and the run would report a bypass that does not exist.
+A run replays up to four requests at once. The identities of one request still go out one after another, baseline first, and results arrive in the order you queued them. An unsafe method runs on its own, after everything before it. If one of the identities is a session slot that refreshes itself, requests go out one at a time.
+
+Connections are reused from request to request, but never between identities. Connection-oriented authentication (NTLM, Negotiate, common on internal engagements) authenticates the connection, not the message, so on a shared socket an identity that dropped `Cookie` would still be served the baseline's content, and the run would report a bypass that does not exist. A request that signs in that way always gets a new connection.
 
 `Ctrl-X` stops. The stop is polled between requests and between identities, so it takes effect at the next send. A request cut short mid-identity yields no verdict, so a partial set of trials never reads as "enforced". With [passive replay](#passive-replay) on, a stop also pauses passive replay until your next `Ctrl-R`, or until you switch passive off and on with `p`.
 
