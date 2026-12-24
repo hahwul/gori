@@ -7849,3 +7849,22 @@ Refines: the 2026-09-12 keyset entry and the R1 exemption for READ-mode edits (2
 - **A retarget moves with its request, both ways.** Redoing a followed redirect brings back the
   hop's request and its TARGET together, so neither step can leave the credentials of one origin
   under the address of the other.
+
+### 2026-12-24 — A fuzz archive waits for the disk, and a queue is bounded by bytes (#2361)
+
+Refines: P6. A result append used to refuse the row when four batches were waiting for SQLite, so
+that nothing on the way from the socket waited for a disk. The effect was that 100 answers of 2 MB
+kept 32 rows and failed the save, while the confirm card promised that every result is spooled.
+
+- **The append waits.** Its caller is the fiber that drains one run, so what slows down is that
+  sweep. The proxy, the Store writer's other callers and the render fiber never append. A refusal
+  is now a real failure: the disk is full, the byte budget is spent, or the writer died.
+- **Waiting needs a bound upstream.** Every queue of results is limited by bytes as well as by
+  rows (`Fuzz::ByteGate`), since 256 rows of a 2 MB response are half a gigabyte.
+- **The TUI spool runs with `synchronous=off`** (`Store.open(durable: false)`). SQLite's fsyncs run
+  on the one scheduler thread, and once the spool kept up with large responses they held the
+  proxy. The file dies with the process, so it has nothing to make durable. A project database, and
+  a run saved into one, keep `synchronous=normal`.
+- **Progress is a value, not an event in the queue.** A droppable event in a full queue keeps the
+  oldest snapshot, so the consumer now asks for the counters when it is about to wait, and at most
+  every 50 ms while it is not.
