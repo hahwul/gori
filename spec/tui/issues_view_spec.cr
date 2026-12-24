@@ -40,6 +40,31 @@ describe Gori::Tui::IssuesView do
     end
   end
 
+  it "lands a peer edit or delete the editor held back, once it no longer does" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil, notes: "mine")
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      view.enter_notes_insert!
+      store.update_issue(id, notes: "peer")
+      view.refresh_from_peers(store).should be_true
+      view.refresh_from_peers(store).should be_false # said once
+      view.notes_copy_all.should eq("mine")
+      view.exit_notes_insert!
+      view.refresh_from_peers(store) # nothing was committed since
+      view.notes_copy_all.should eq("peer")
+
+      view.enter_notes_insert!
+      view.notes_insert('x')
+      store.delete_issue(id)
+      view.refresh_from_peers(store)
+      view.detail_open?.should be_true
+      view.cancel_notes_edit
+      view.refresh_from_peers(store)
+      view.detail_open?.should be_false
+    end
+  end
+
   # Export writes what the list is pointing at: the marks, else the filtered rows, else all.
   it "names the export's issues: the marks, else the filter's rows, else every issue" do
     with_store do |store|

@@ -1839,8 +1839,16 @@ module Gori::Tui
       mark = store.edit_mark # before the rows it vouches for
       return false if !force && mark && mark == @seen_mark
       announced = refresh_detail(store, announce: true)
-      @seen_mark = mark
+      # What a draft held back still has to land once the draft is gone, with no new edit to
+      # say so.
+      @seen_mark = peer_edit_held? ? nil : mark
       announced
+    end
+
+    # Whether the open detail is behind the store because `refresh_detail` left its buffer alone.
+    private def peer_edit_held? : Bool
+      return false unless issue = @detail
+      issue.notes != @notes_stored || @all.none? { |row| row.id == issue.id }
     end
 
     # Preview a conflict for the exit prompts. The writer checks atomically at save time.
