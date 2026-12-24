@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Undone edits can be redone: `⇧U` in READ, or `Ctrl-⇧Z` where the terminal reports it. `Ctrl-Z` now also works in `TARGET` and `SNI`, the `/` filters, the find, rename and tag prompts, settings and form fields, and the byte editors, and takes back typing in one-line fields a word at a time (#2356).
+- The Repeater is faster. Typing in a 64 KB or larger request no longer lags, a project with many large tabs opens sooner, and a response shows as soon as it arrives. Past sends keep at most 64 MB per tab, so a tab sent many times against a large response holds fewer than 50 (#2361).
 - **Reopen closed tab** in `^P` brings back a Repeater, Fuzzer, Miner or Sequencer tab you closed in this window, with its request, config and name, and a Repeater tab's last response (#2355).
 - `gori run` takes the name a sibling command uses for the same flag: `--request` or `--request-file`, `--insecure`, `--unsafe` or `--unsafe-methods`, `--include-sensitive` for `--show-values`, and `send --target`. `send --flow 1` now names the command that resends a captured flow (#2354).
 - The Sitemap can show only the endpoints you have not tested yet (`Space` `Z` `U`), and `Space` `f` lists every captured request of the selected host or path in History (#2353).

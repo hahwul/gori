@@ -523,6 +523,12 @@ describe Gori::Repeater::WsEngine do
     it "is false for an ordinary request" do
       Gori::Proxy::WS.upgrade_request?("GET / HTTP/1.1\r\nHost: t\r\n\r\n").should be_false
     end
+
+    it "reads past a byte that is not UTF-8, and never into the body" do
+      Gori::Proxy::WS.upgrade_request?("GET /\xff HTTP/1.1\r\nX: \xff\r\nUpgrade: websocket\r\n\r\n\xff").should be_true
+      Gori::Proxy::WS.extended_connect_request?("CONNECT /\xff HTTP/2\r\nX: \xff\r\nX-Gori-Protocol: websocket\r\n\r\n").should be_true
+      Gori::Proxy::WS.extended_connect_request?("CONNECT / HTTP/2\r\nHost: t\r\n\r\nX-Gori-Protocol: websocket\r\n").should be_false
+    end
   end
   # The "out" transcript rows are appended before the flush and with no delivery evidence, so
   # an origin that closes right after the 101 produced `upgraded: true`, `error: null` and a
