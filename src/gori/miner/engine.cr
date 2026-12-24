@@ -359,7 +359,6 @@ module Gori::Miner
       # what keeps `@inflight` bounded by the pool size instead of by the queue's length.
       jobs = Channel(Task | Assist).new
       finished = WaitGroup.new(workers)
-      interval = pace_interval
       @inflight = 0
 
       workers.times do |i|
@@ -394,6 +393,14 @@ module Gori::Miner
         end
       end
 
+      dispatch(jobs)
+      jobs.close
+      finished.wait
+    end
+
+    # Hand the queue to the workers until it is empty with nothing outstanding, or the run ends.
+    private def dispatch(jobs : Channel(Task | Assist)) : Nil
+      interval = pace_interval
       until @stopped
         if job = @work.shift?
           next if moot?(job)
@@ -410,8 +417,6 @@ module Gori::Miner
           break # queue drained and nothing outstanding — the mine is complete
         end
       end
-      jobs.close
-      finished.wait
     end
 
     # Park until a worker reports a finished bucket.
@@ -544,19 +549,15 @@ module Gori::Miner
     end
 
     # What is left of a bucket once its reflected names are settled: clean, one candidate to
-    # confirm, pieces to bisect — or, when the bucket could not be judged, back on the queue.
-    # Once: its probe was answered and only the control was not, so the names have earned
-    # another look before a whole bucket is written off for one bad request.
+    # confirm, or pieces to bisect.
     private def resolve_rest(task : Task, decision : Decision, remaining : Array(String),
                              bet : Bet? = nil) : Array(Task)
+      if err = decision.unjudged
+        return unjudged_rest(task, remaining, err)
+      end
       children = [] of Task
       location = task.location
-      if (err = decision.unjudged) && !task.requeued && !remaining.empty? && !@stopped && network_failure?(err)
-        children << Task.new(location, remaining, requeued: true)
-      elsif err = decision.unjudged
-        # Counted even when every name reflected: the failed control is still a failed send.
-        remaining.empty? ? count_confirm_error(err) : (lost(remaining.size, err) unless uncounted?(err))
-      elsif decision.kind.none? || remaining.empty?
+      if decision.kind.none? || remaining.empty?
         mark_done(remaining.size) # no residual signal → these names are clean
       elsif remaining.size == 1
         settle(remaining[0], location, evidence_of(decision.kind), nil)
@@ -564,6 +565,19 @@ module Gori::Miner
         split(remaining).each { |slice| children << Task.new(location, slice) }
       end
       children
+    end
+
+    # The bucket's probe was answered but its control was not, so its names go back on the queue:
+    # one bad request is no reason to write a whole bucket off. Once — the second time it is.
+    private def unjudged_rest(task : Task, names : Array(String), err : String) : Array(Task)
+      if names.empty?
+        count_confirm_error(err) # every name reflected, and the control is still a failed send
+      elsif !task.requeued && !@stopped && network_failure?(err)
+        return [Task.new(task.location, names, requeued: true)]
+      elsif !uncounted?(err)
+        lost(names.size, err)
+      end
+      [] of Task
     end
 
     # A bucket's probe got no answer. Usually that is the target (down, slow) and the names are
@@ -849,14 +863,10 @@ module Gori::Miner
       # rate limiter's own code as its evidence. Two rounds have to agree now, at a cost of one
       # request per finding.
       majority = rounds // 2 + 1
-      hits = 0
-      last_status = nil.as(Int32?)
-      last_delta = 0_i64
-      last_canary = canary
-      last_grpc_status = nil.as(Int32?)
-      last_grpc_message = nil.as(String?)
-      failed = 0
-      answered = 0
+      hits = failed = answered = 0
+      # The last round that reproduced the signal, and the only one a finding quotes: a
+      # Confirmed finding's evidence can't come from a non-matching (flaky) round.
+      hit = nil.as(Round?)
       ref = r.reference_for(location)
       # The delta a finding REPORTS is measured from whatever it was compared against. Off a
       # width-matched control that is the control's own length: the confirm round carried
@@ -864,12 +874,7 @@ module Gori::Miner
       # CLI row and MCP all print as "observed length delta" would be the padding's bulk —
       # kilobytes on a page that answers a row per parameter — and not what the parameter did.
       anchor = ref ? ref.probe.metrics.length : r.base_length
-      # The first `majority` rounds are always needed, so they go out side by side. Each still
-      # sends its control after its own probe: that order is what shows the control any lasting
-      # change the probe saw.
-      wave = @wary || !eager? ? 0 : majority
-      early = Array(Round | String | Nil).new(wave, nil)
-      together(wave) { |i| early[i] = confirm_round(name, location, ref, evidence) }
+      early = first_rounds(majority) { confirm_round(name, location, ref, evidence) }
       rounds.times do |i|
         # A confirm round is a REQUEST, so the stop flag has to be read here and not only at
         # the top of the bucket: `process_bucket` checks it once on entry, and everything below
@@ -880,7 +885,7 @@ module Gori::Miner
         # whose confirmation never ran.
         #
         # The round reads it itself (`pace`) and answers nil once stopped.
-        round = i < wave ? early[i] : confirm_round(name, location, ref, evidence)
+        round = i < early.size ? early[i] : confirm_round(name, location, ref, evidence)
         break unless round
         if round.is_a?(String)
           failed += count_confirm_error(round)
@@ -898,20 +903,25 @@ module Gori::Miner
           # bucket's kind was decided with up to `bucket_size` other names in the request, and
           # a name whose effect is a status change can easily read as Length inside one. Report
           # what the name did alone.
-          evidence = evidence_of(decision.kind) unless evidence.reflection? || decision.kind.none?
-          # Only record status/delta from a round that actually reproduced the signal, so a
-          # Confirmed finding's reported evidence can't come from a non-matching (flaky) round.
-          last_status = round.probe.metrics.status
-          last_delta = round.probe.metrics.length - anchor
-          last_canary = round.canary if evidence.reflection?
-          last_grpc_status, last_grpc_message = round.grpc
+          evidence = evidence_of(decision.kind) unless evidence.reflection?
+          hit = round
           break if hits >= majority
         end
       end
-      return Confirmation.new(nil, answered, failed) if hits == 0
+      return Confirmation.new(nil, answered, failed) unless hit
+      metrics = hit.probe.metrics
       finding = Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
-        last_canary, last_status, last_delta, last_grpc_status, last_grpc_message)
+        evidence.reflection? ? hit.canary : canary, metrics.status, metrics.length - anchor, *hit.grpc)
       Confirmation.new(finding, answered, failed)
+    end
+
+    # The rounds a confirmation always needs, side by side; none when evidence is gathered one
+    # step at a time. Each still sends its control after its own probe: that order is what shows
+    # the control any lasting change the probe saw.
+    private def first_rounds(count : Int32, &round : -> Round | String?) : Array(Round | String?)
+      early = Array(Round | String?).new(@wary || !eager? ? 0 : count, nil)
+      together(early.size) { |i| early[i] = round.call }
+      early
     end
 
     # A bucket's verdict. A header-only one is checked against a fresh

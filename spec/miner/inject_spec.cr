@@ -372,9 +372,7 @@ describe Gori::Miner::Inject do
       spans.each { |(a, b)| String.new(bytes[a, b - a]).should eq("\"pMINE\":\"vCANARY\"") }
     end
 
-    # The CANARY fast path (`Inject.json_spans_by_canary`): the engine injects real canaries, so
-    # the spans are found by scanning the body for canary tokens rather than the whole fragment.
-    # The slow path above uses non-canary `vCANARY`; this covers the road the engine takes.
+    # As the engine sends it: real canaries, more than one name, more than one node.
     it "json: real canary values still yield exactly the per-node fragment spans" do
       c1 = M::Canary.fresh
       c2 = M::Canary.fresh

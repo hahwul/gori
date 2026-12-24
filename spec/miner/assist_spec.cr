@@ -122,7 +122,7 @@ describe "Gori::Miner::Engine: work side by side" do
   end
 
   it "bisects while the control is out without sending more than a run that waits for it" do
-    grow = %w(p7 p200)
+    grow = %w[p7 p200]
     # A cap this close to the run's size turns the head start off (`EAGER_ROOM`).
     waits = SlowBackend.new(origin, grow: grow)
     eager = SlowBackend.new(origin, grow: grow)

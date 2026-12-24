@@ -27,6 +27,11 @@ private class HeaderBackend < F::Backend
     query.split('&').reject(&.starts_with?("q=")).join { |pair| "#{pair.partition('=')[0]}: 1\r\n" }
   end
 
+  # A control is the request that carries a made-up name.
+  private def drops?(line : String) : Bool
+    @sent == @fail_at || (@sent >= @fail_controls_from && line.includes?("zz"))
+  end
+
   # What the secret, when it is in the request line, adds to the response head.
   private def secret_header(line : String) : String
     return "" unless (s = @secret) && (at = line.index("#{s}="))
@@ -46,7 +51,7 @@ private class HeaderBackend < F::Backend
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
     extra += "X-Cache: HIT\r\n" if @sent > @alternate_after && @sent.even?
     extra += "X-Count: many\r\n" if @count_params && line.count('=') > 1 # any injected parameter
-    return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if @sent == @fail_at || (@sent >= @fail_controls_from && line.includes?("zz"))
+    return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if drops?(line)
     if @sent == @bad_gateway_at
       head = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\n\r\n".to_slice
       return Gori::Repeater::Result.new(head, "bad".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
