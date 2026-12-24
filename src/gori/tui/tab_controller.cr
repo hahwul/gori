@@ -1534,8 +1534,21 @@ module Gori::Tui
       count = held ? " #{shown}/#{total} " : " #{total} "
       count_x = content.right - 2 - count.size
       return if count_x - (content.x + 2) < 14
-      draw_filter_rule_keys(screen, content.x + 2, y, count_x - 1, filter, find, held)
+      keys_end = draw_unsaved_mark(screen, count_x, y, content.x + 2)
+      draw_filter_rule_keys(screen, content.x + 2, y, keys_end - 1, filter, find, held)
       screen.text(count_x, y, count, shown == 0 ? Theme.red : Theme.muted, Theme.bg)
+    end
+
+    # `● unsaved` left of the count. Returns where the keys must end: the mark goes ahead of
+    # them, since the operator has other ways to find a key.
+    private def draw_unsaved_mark(screen : Screen, count_x : Int32, y : Int32, min_x : Int32) : Int32
+      return count_x unless unsaved_mark?
+      Frame.unsaved_badge(screen, count_x - 2, y, min_x)
+    end
+
+    # Whether this tab holds text that could not be stored (see `Autosave#blocked?`).
+    protected def unsaved_mark? : Bool
+      false
     end
 
     # Only the keys that do something: one chip has nothing to narrow, so it names the

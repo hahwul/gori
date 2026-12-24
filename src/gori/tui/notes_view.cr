@@ -4,6 +4,7 @@ require "./frame"
 require "./traffic_empty_state"
 require "./text_area"
 require "./input_mode"
+require "./autosave"
 require "./text_read_state"
 require "./gutter"
 require "../store"
@@ -19,7 +20,7 @@ module Gori::Tui
   # `^N` opens a new note, `^W` closes the current one, `^1-9` switches. Each
   # note defaults to READ (navigate/select/copy); i/↵ enters INS to type. The whole set
   # is persisted in the project's settings KV as JSON (key "notes.docs") and
-  # saved when you leave the editor, so it survives reopening the project.
+  # saved when typing pauses (`autosave`) and when you leave the editor.
   #
   # Backward compatibility: a project written by the single-note build stored a
   # plain-text document under the key "notes". On first load (when "notes.docs"
@@ -157,6 +158,8 @@ module Gori::Tui
       @current = 0
       @next_id = 2_i64
       @dirty = false
+      @edit_rev = 0                 # moves with every edit (see `touch`)
+      @saved_rev = 0                # `@edit_rev` as of the last committed save
       @cur_moved = false            # the active note changed since the last save (not an edit: see `switch_note`)
       @link_preview = ""            # resolved first-link line for the bottom strip (set by controller)
       @link_preview_note = 0_i64    # the note it was resolved for; 0 = none yet
@@ -390,14 +393,14 @@ module Gori::Tui
     def replace_current(text : String) : Nil
       return if current_text == TextArea.normalize_lf(text)
       current.area.replace_from_outside(text)
-      @dirty = true
+      touch
     end
 
     # Clear a note's text — the current one by default (the sub-tab stays open).
     def clear_current(note : Note = current) : Nil
       return if note_text(note).empty?
       note.area.set_text("")
-      @dirty = true
+      touch
     end
 
     getter mode : InputMode
@@ -455,9 +458,20 @@ module Gori::Tui
       @read.clear_selection
     end
 
+    private def touch : Nil
+      @dirty = true
+      @edit_rev &+= 1
+    end
+
+    # Moves with every edit and is nil when no edit is waiting to be saved. What the autosave
+    # watches, so it compares no text.
+    def unsaved_revision : Int32?
+      @edit_rev if @dirty && @edit_rev != @saved_rev
+    end
+
     def insert(ch : Char) : Nil
       current.area.insert(ch)
-      @dirty = true
+      touch
     end
 
     # Characters the last `insert` replaced — see TextArea#last_replaced.
@@ -467,7 +481,7 @@ module Gori::Tui
 
     def newline : Nil
       current.area.insert_newline
-      @dirty = true
+      touch
     end
 
     # ⌫, ⌦ and ⌃Z dirty the note only on a REAL buffer change. Each is a no-op somewhere — ⌫
@@ -486,7 +500,7 @@ module Gori::Tui
     def undo(redo : Bool = false) : Bool
       ed = current.area
       return false unless redo ? ed.redo : ed.undo
-      @dirty = true
+      touch
       @read.sync_from(ed) unless insert_mode?
       true
     end
@@ -495,7 +509,7 @@ module Gori::Tui
       ed = current.area
       before = ed.edits
       yield ed
-      @dirty = true if ed.edits != before
+      touch if ed.edits != before
     end
 
     def move(dr : Int32, dc : Int32) : Nil
@@ -515,7 +529,7 @@ module Gori::Tui
       ed = current.area
       before = ed.edits
       return false unless ed.handle_motion_key(ev)
-      @dirty = true if ed.edits != before
+      touch if ed.edits != before
       true
     end
 
@@ -623,7 +637,7 @@ module Gori::Tui
 
     def replace_matches(query : String, replacement : String) : Int32
       n = current.area.replace_matches(query, replacement)
-      @dirty = true if n > 0
+      touch if n > 0
       n
     end
 
@@ -640,6 +654,8 @@ module Gori::Tui
     def new_note : Nil
       @notes << Note.new(alloc_note_id)
       @current = @notes.size - 1
+      # Not `touch`: a blank note is stored when the operator moves on, as it always was, and
+      # not because they stopped to think.
       @dirty = true
     end
 
@@ -650,7 +666,7 @@ module Gori::Tui
     def set_current_text(text : String) : Nil
       return if current_text == TextArea.normalize_lf(text)
       current.area.set_text(text)
-      @dirty = true
+      touch
     end
 
     # Content-only clone of the active note into a new sibling (new id; no entity_links).
@@ -664,7 +680,7 @@ module Gori::Tui
       return unless src = note_at(idx)
       @notes << Note.new(alloc_note_id, note_text(src))
       @current = @notes.size - 1
-      @dirty = true
+      touch
     end
 
     # Close note `idx`. Returns the closed note's id (for link cleanup), or nil when nothing
@@ -685,7 +701,7 @@ module Gori::Tui
       # as "stay put" and land the operator on its neighbour.
       @current -= 1 if idx < @current
       @current = @current.clamp(0, @notes.size - 1)
-      @dirty = true
+      touch
       closed_id
     end
 
@@ -727,11 +743,7 @@ module Gori::Tui
       @saved_copy_count = 0
       @kept_count = 0
       return true unless @dirty || @cur_moved
-      mine = [] of Notes::NoteEntry
-      @notes.each do |n|
-        text = note_text(n)
-        mine << Notes::NoteEntry.new(n.id, text) unless @baseline[n.id]? == text
-      end
+      mine = edited_notes
       # `Notes.save` runs that merge INSIDE the write transaction. Merging against a set read
       # by a separate statement kept the promise only until a peer wrote between the two: the
       # document we then committed was built before their row landed, so their note was gone
@@ -743,6 +755,32 @@ module Gori::Tui
       return false unless result
       apply_save(result, mine)
       true
+    end
+
+    # `save` without the operator asking for it. Nothing they can see moves: not the mode, the
+    # caret, the undo history or a note's id. So where `save` would keep both versions by
+    # adding a note, this writes nothing and says so.
+    def autosave(store : Store) : Autosave::Result
+      mine = edited_notes
+      result = Notes.save_edits(store, mine, @deleted_ids, @notes[@current]?.try(&.id), @next_id,
+        baseline: @saved_texts, known: @known, background: true)
+      return Autosave::Result::Busy unless result
+      apply_save(result, mine)
+      Autosave::Result::Saved
+    rescue Notes::RevisionConflict
+      Autosave::Result::Conflict
+    rescue DB::Error | SQLite3::Exception
+      # It runs on the tick, where three raises end the session.
+      Autosave::Result::Busy
+    end
+
+    private def edited_notes : Array(Notes::NoteEntry)
+      mine = [] of Notes::NoteEntry
+      @notes.each do |n|
+        text = note_text(n)
+        mine << Notes::NoteEntry.new(n.id, text) unless @baseline[n.id]? == text
+      end
+      mine
     end
 
     private def apply_save(result : Notes::SaveResult, mine : Array(Notes::NoteEntry)) : Nil
@@ -784,6 +822,7 @@ module Gori::Tui
       # `ProjectView#save`.
       @notes.each { |note| note.saved_edits = note.edits }
       @dirty = false
+      @saved_rev = @edit_rev
       @cur_moved = false
     end
 

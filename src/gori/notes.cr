@@ -242,19 +242,29 @@ module Gori
 
     # `raw` is the text `doc` was committed as. `rebased` means another writer's document was
     # underneath, so `doc` holds more than the caller's own list and edits.
-    record SaveResult, doc : Doc, copies : Hash(Int64, Int64), kept : Int32, raw : String, rebased : Bool
+    record SaveResult, doc : Doc, copies : Hash(Int64, Int64), kept : Int32, raw : String, rebased : Bool do
+      # Another writer changed a note this save writes or closes.
+      def conflict? : Bool
+        kept > 0 || !copies.empty?
+      end
+    end
 
     # A session supplies the persisted text it edited. Compare it inside the same
     # transaction that writes the document, and keep both versions when it changed. `known` is
     # a row this session already parsed: parsing the whole set was most of every save, and the
     # row is still that one unless another writer got there first.
+    #
+    # `background` is a save the operator did not ask for. It never waits for another process's
+    # lock, and where another writer changed a note it would write or close, it writes nothing
+    # and raises `RevisionConflict`: a second copy of a note is for the operator to ask for.
     def self.save_edits(store : Store, mine : Array(NoteEntry), deleted : Set(Int64),
                         cur_id : Int64?, next_id : Int64, *, baseline : Hash(Int64, String)? = nil,
-                        known : {String, Doc}? = nil) : SaveResult?
+                        known : {String, Doc}? = nil, background : Bool = false) : SaveResult?
       legacy = store.setting(LEGACY_KEY)
       result = nil.as(SaveResult?)
       removed = Set(Int64).new
-      committed = store.mutate_setting(DOCS_KEY, known: known.try(&.[0])) do |raw|
+      refused = false
+      committed = store.mutate_setting(DOCS_KEY, known: known.try(&.[0]), wait: !background) do |raw|
         mine_still = known if known && raw && raw.same?(known[0])
         before = mine_still ? mine_still[1] : doc_from(raw, legacy)
         copies = {} of Int64 => Int64
@@ -263,10 +273,12 @@ module Gori
         kept = pending_deletes(before, deleted, baseline, removed)
         doc = merge(before, edits, removed, current, next_id)
         fresh = serialize(doc.cur, doc.notes, doc.next_id)
-        result = SaveResult.new(doc, copies, kept, fresh, rebased: mine_still.nil?)
-        fresh
+        result = saved = SaveResult.new(doc, copies, kept, fresh, rebased: mine_still.nil?)
+        refused = background && saved.conflict?
+        fresh unless refused
       end
       return nil unless committed
+      raise RevisionConflict.new if refused
       drop_links(store, removed)
       result
     end

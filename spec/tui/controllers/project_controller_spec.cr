@@ -450,7 +450,8 @@ describe "Project conflict and settings toasts" do
      ProjectController::DESC_CONFLICT, ProjectController::DESC_BUSY,
      IssuesController::NOTES_PEER_CHANGED, IssuesController::NOTES_REFUSED,
      IssuesController::NOTES_CONFLICT, IssuesController::NOTES_BUSY,
-     IssuesController::NOTES_ISSUE_DELETED}.each do |toast|
+     IssuesController::NOTES_ISSUE_DELETED, IssuesController::NOTES_PEER_DELETED,
+     NotesController::HELD_NOTICE}.each do |toast|
       toast.size.should be <= 59
     end
   end

@@ -1164,6 +1164,10 @@ module Gori
                      status = Status::Open, cvss : String? = nil)
         super(id, created_at, updated_at, title, severity, host, flow_id, status, cvss)
       end
+
+      def with_notes(notes : String) : Issue
+        Issue.new(id, created_at, updated_at, title, severity, host, flow_id, notes, status, cvss)
+      end
     end
 
     # A grouped Probe scan issue (V20): one row per distinct (code, host). Machine-found

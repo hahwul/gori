@@ -1,6 +1,7 @@
 require "../spec_helper"
 require "../support/tui_probes"
 require "../support/fake_host"
+require "../support/memory_backend"
 require "file_utils"
 require "../../src/gori/tui/controllers/issues_controller"
 require "../../src/gori/tui/controllers/intercept_controller"
@@ -489,19 +490,166 @@ describe "the Issues notes refusal, once the operator has read it" do
     end
   end
 
-  it "returns to the editor before a READ draft can be lost by closing the detail" do
-    with_issues_controller do |ctrl, host, store|
+  it "saves a READ draft when the detail closes" do
+    with_issues_controller do |ctrl, _host, store|
       id = open_issue(ctrl, store, notes: "original")
       ctrl.view.enter_notes_insert!
       type(ctrl, "mine ")
       ctrl.view.exit_notes_insert!
 
       ctrl.issue_close
+      ctrl.view.detail_open?.should be_false
+      store.get_issue(id).not_nil!.notes.should eq("mine original")
+    end
+  end
+
+  it "returns to the editor before a READ draft that cannot be saved is lost by closing the detail" do
+    with_issues_controller do |ctrl, host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      ctrl.view.exit_notes_insert!
+      store.update_issue(id, notes: "THEIRS")
+
+      ctrl.issue_close
       ctrl.view.detail_issue.not_nil!.id.should eq(id)
       ctrl.view.notes_insert_mode?.should be_true
       ctrl.view.notes_copy_all.should eq("mine original")
-      host.last_status.should contain("esc saves")
+      host.last_status.should eq(Gori::Tui::IssuesController::NOTES_REFUSED)
+      store.get_issue(id).not_nil!.notes.should eq("THEIRS")
+    end
+  end
+end
+
+# A tick now and one after the pause that saves.
+private def pause(ctrl : Gori::Tui::IssuesController) : Bool
+  now = Time.instant
+  ctrl.autosave(now)
+  ctrl.autosave(now + Gori::Tui::Autosave::IDLE)
+end
+
+private def notes_border(ctrl : Gori::Tui::IssuesController) : String
+  backend = MemoryBackend.new(80, 24)
+  ctrl.render_body(Screen.new(backend), Rect.new(0, 0, 80, 24), :body)
+  (0...24).map { |y| backend.row(y) }.find!(&.includes?("─ NOTES ─"))
+end
+
+describe "an issue's notes stored while they are typed" do
+  it "stores them once typing pauses and stays in INSERT, undo included" do
+    with_issues_controller do |ctrl, host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      pause(ctrl).should be_false # nothing to redraw
+      store.get_issue(id).not_nil!.notes.should eq("mine original")
+      ctrl.view.notes_insert_mode?.should be_true
+      ctrl.on_external_change # its own commit is not a peer's
+      host.statuses.should be_empty
+
+      ctrl.view.notes_undo.should be_true
+      ctrl.view.notes_copy_all.should_not eq("mine original")
+      pause(ctrl)
+      store.get_issue(id).not_nil!.notes.should eq(ctrl.view.notes_copy_all)
+    end
+  end
+
+  # The row the detail holds is older than the autosave until the next tick reads it again, and
+  # going back into INSERT re-seeds the editor from that row.
+  it "keeps the text when INSERT is left and entered again right after" do
+    with_issues_controller do |ctrl, _host, store|
+      open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      pause(ctrl)
+      ctrl.view.exit_notes_insert!
+      ctrl.view.enter_notes_insert!
+      ctrl.view.notes_copy_all.should eq("mine original")
+    end
+  end
+
+  it "stores a draft the READ/INS chip stepped out of" do
+    with_issues_controller do |ctrl, _host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      ctrl.view.exit_notes_insert!
+      pause(ctrl)
+      store.get_issue(id).not_nil!.notes.should eq("mine original")
+    end
+  end
+
+  it "masks a secret in what it stores, once, and leaves the typed text until esc" do
+    with_issues_controller do |ctrl, _host, store|
+      id = open_issue(ctrl, store)
+      previous = Gori::Settings.project_env_vars
+      Gori::Settings.project_env_vars = [{"CTOK", "TUINOTESECRET99"}]
+      begin
+        ctrl.view.enter_notes_insert!
+        type(ctrl, "Bearer TUINOTESECRET99")
+        pause(ctrl)
+        masked = "Bearer #{Gori::Env.spell("CTOK", Gori::Env::Namespace::Env)}"
+        saved = store.get_issue(id).not_nil!
+        saved.notes.should eq(masked)
+        ctrl.view.notes_copy_all.should eq("Bearer TUINOTESECRET99")
+
+        pause(ctrl)
+        store.get_issue(id).not_nil!.updated_at.should eq(saved.updated_at)
+
+        ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape))
+        ctrl.view.notes_copy_all.should eq(masked)
+        store.get_issue(id).not_nil!.notes.should eq(masked)
+      ensure
+        Gori::Settings.project_env_vars = previous
+      end
+    end
+  end
+
+  it "holds over a peer's rewrite, marks the card, and leaves the answer to esc" do
+    with_issues_controller do |ctrl, host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      store.update_issue(id, notes: "THEIRS")
+      pause(ctrl).should be_true
+      store.get_issue(id).not_nil!.notes.should eq("THEIRS")
+      notes_border(ctrl).should match(/─ ● unsaved ─ INS ╮/)
+
+      esc = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      ctrl.handle_detail_key(esc)
+      host.last_status.should eq(Gori::Tui::IssuesController::NOTES_CONFLICT)
+      ctrl.handle_detail_key(esc)
+      store.get_issue(id).not_nil!.notes.should eq("mine original")
+      ctrl.autosave(Time.instant).should be_true
+      notes_border(ctrl).should_not contain("unsaved")
+    end
+  end
+
+  # Peer text put back by the peer would let the next autosave through, under a prompt still
+  # offering the operator the choice.
+  it "stays out of the way of a conflict prompt" do
+    with_issues_controller do |ctrl, _host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      store.update_issue(id, notes: "THEIRS")
+      ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape))
+      store.update_issue(id, notes: "original")
+      pause(ctrl)
       store.get_issue(id).not_nil!.notes.should eq("original")
+    end
+  end
+
+  it "says a peer deleted the issue, without arming ^W" do
+    with_issues_controller do |ctrl, host, store|
+      id = open_issue(ctrl, store, notes: "original")
+      ctrl.view.enter_notes_insert!
+      type(ctrl, "mine ")
+      store.delete_issue(id)
+      pause(ctrl).should be_true
+      host.last_status.should eq(Gori::Tui::IssuesController::NOTES_PEER_DELETED)
+      ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl))
+      ctrl.view.notes_copy_all.should eq("mine original")
+      store.get_issue(id).should be_nil
     end
   end
 end

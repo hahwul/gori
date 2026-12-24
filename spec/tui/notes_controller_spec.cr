@@ -261,6 +261,98 @@ describe "Notes selection during a conflict save" do
   end
 end
 
+private def stored_notes(controller : NotesController) : Array(String)
+  Gori::Notes.load(controller.@host.session.store).notes.map(&.text)
+end
+
+private def type_note(controller : NotesController, text : String) : Nil
+  text.each_char do |c|
+    controller.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: c))
+  end
+end
+
+# A tick now and one after the pause that saves.
+private def pause(controller : NotesController) : Bool
+  now = Time.instant
+  controller.autosave(now)
+  controller.autosave(now + Autosave::IDLE)
+end
+
+private ESC_KEY = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+
+describe "Gori::Tui::NotesController — when a note is stored" do
+  it "stores it on the first esc, the one that only leaves INSERT" do
+    with_notes_controller do |controller|
+      type_note(controller, "typed")
+      stored_notes(controller).should_not contain("typed")
+      controller.handle_body_key(ESC_KEY)
+      controller.view.insert_mode?.should be_false
+      controller.@host.as(NotesFakeHost).focus_requests.should be_empty # still in the pane
+      stored_notes(controller).should contain("typed")
+    end
+  end
+
+  it "stores it once typing pauses, with nothing on screen moving" do
+    with_notes_controller do |controller|
+      type_note(controller, "ab")
+      id = controller.view.current_note_id
+      before = notes_rows(controller, 80, 12)
+      pause(controller).should be_false # nothing to redraw
+      stored_notes(controller).should contain("ab")
+      controller.view.insert_mode?.should be_true
+      controller.view.current_note_id.should eq(id)
+      notes_rows(controller, 80, 12).should eq(before)
+
+      # The caret and the undo history are where they were.
+      type_note(controller, "c")
+      controller.view.current_text.should eq("abc")
+      controller.view.undo.should be_true
+      controller.view.current_text.should_not contain("c")
+      pause(controller)
+      stored_notes(controller).should_not contain("ab")
+    end
+  end
+
+  it "does not store a note opened and left blank" do
+    with_notes_controller do |controller|
+      controller.save_notes
+      count = stored_notes(controller).size
+      controller.notes_new
+      pause(controller)
+      stored_notes(controller).size.should eq(count)
+      type_note(controller, "x")
+      pause(controller)
+      stored_notes(controller).size.should eq(count + 1)
+    end
+  end
+
+  it "holds a note another session changed, says so, and leaves both versions to esc" do
+    with_notes_controller do |controller|
+      host = controller.@host.as(NotesFakeHost)
+      controller.save_notes
+      id = controller.view.current_note_id
+      type_note(controller, "mine")
+      Gori::Notes.update(host.session.store, id, "theirs").should eq(Gori::Notes::Write::Committed)
+
+      pause(controller).should be_true
+      host.statuses.last.should eq(NotesController::HELD_NOTICE)
+      stored_notes(controller).should contain("theirs")
+      stored_notes(controller).should_not contain("mine")
+      controller.view.current_text.should eq("mine")
+      row = notes_rows(controller, 80, 12).find!(&.includes?("filter"))
+      row.should match(/─ ● unsaved ── 4 ──/)
+      # Still there with no room for the keys, and gone before it would cover the count.
+      notes_rows(controller, 30, 12).any?(&.includes?("● unsaved")).should be_true
+
+      controller.handle_body_key(ESC_KEY)
+      stored_notes(controller).should contain("theirs")
+      stored_notes(controller).should contain("mine")
+      controller.autosave(Time.instant).should be_true
+      notes_rows(controller, 80, 12).any?(&.includes?("unsaved")).should be_false
+    end
+  end
+end
+
 # The clear confirm answers for the note it NAMED: a peer reload under the modal can move the
 # selection to another note, which a "clear whatever is current" answer would wipe.
 describe "Gori::Tui::NotesController — clearing a note" do
