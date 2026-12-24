@@ -33,7 +33,12 @@
 - MCP `send_request` says what the project's rules did: `extracted` names each value an extract rule found, or why it found none, `skipped_rules` gives the reason a Match & Replace rule did not apply, and `sent_as_text` lists a `$BIND` name nothing filled in. `gori run` prints the last two on STDERR. Fuzz, mine, sequence and minimize runs report `sent_as_text` too, and a minimize that sent one no longer saves the trimmed request, which had lost its session header (#2327, #2376).
 - The Repeater keeps its place in the response when you send again, and `Ctrl-F` opens with your last search (#2327).
 - When an agent or `gori run` rewrites and sends a request you have open in the Repeater, the new response arrives with it. The tab used to show the new request beside the old response (#2376).
+- Saving a Repeater tab no longer overwrites what an agent or another window changed in it since you opened it. Both are kept, yours in a new tab next to it (#2385).
 - Quitting or leaving a project names the edited Repeater tabs it cannot save, such as `Repeater (SAML): 1`. Those edits used to be lost without a word (#2376).
+- **Run history** in the Fuzzer (`Ctrl-P`) also lists the runs an agent or `gori run fuzz save` stored, and opens one in a tab of its own with the first request it sent. It works with no Fuzzer tab open (#2385).
+- The byte editor and the hex views show 8 bytes a row in a pane too narrow for 16, where the last ones used to be cut off. After you leave the byte editor, `Ctrl-Z` takes back the byte edits, then the typing before them (#2385).
+- The Sitemap sends `/blog/` to the Repeater, where it used to say that the path had no captured request, and says how many of the marked paths it could not open (#2385).
+- A number typed in the sub-tab finder picks the tab with that number, before the tabs that only have the digit in their path (#2385).
 - gori says how many bytes follow the last chunk of a chunked body, and a comparison no longer calls two messages identical when only those bytes differ (#2376).
 - A request the scope refuses no longer uses up `--max-requests`. A fuzz run whose first payloads were refused used to stop with its budget spent and nothing sent (#2379).
 - A minimized request whose body was removed says `Content-Length: 0`. It kept the old length, so sending it waited for a body that never came (#2379).

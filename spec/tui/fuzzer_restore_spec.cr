@@ -29,7 +29,7 @@ private def with_fuzz_restore_project(session_count : Int32 = 1, &)
   end
 end
 
-private def seed_saved_fuzz_run(store : Gori::Store, session_id : Int64, label : String,
+private def seed_saved_fuzz_run(store : Gori::Store, session_id : Int64?, label : String,
                                 count : Int32 = 1, status : String = "done",
                                 keep : String = "all", stop_idx : Int64? = nil) : Int64
   run = store.insert_fuzz_run(session_id, "https://#{label}.test", "sniper", count.to_i64,
@@ -121,6 +121,58 @@ describe "FuzzerController saved-run restore" do
       controller.load_saved_run(older)
       drain_until(controller) { controller.current_view.not_nil!.saved_run_id == older }
       controller.current_view.not_nil!.result_count.should eq(1)
+    end
+  end
+
+  # MCP `save_results` and `gori run fuzz save` file runs under no session, and Run history
+  # listed the session's own only.
+  it "opens a run no session owns in a tab of its own, on the request it sent" do
+    with_fuzz_restore_project do |host, sessions|
+      store = host.session.store
+      own = seed_saved_fuzz_run(store, sessions[0], "own")
+      agent = seed_saved_fuzz_run(store, nil, "agent", 3)
+      controller = FuzzerController.new(host)
+      drain_until(controller) { controller.current_view.not_nil!.saved_run_id == own }
+      controller.saved_runs.map(&.id).should eq([agent, own])
+
+      controller.load_saved_run(agent)
+      controller.count.should eq(2)
+      view = controller.current_view.not_nil!
+      drain_until(controller) { view.saved_run_id == agent }
+      view.result_count.should eq(3)
+      view.target.should eq("https://agent.test")
+      view.template_text.should start_with("GET /agent/0 HTTP/1.1")
+      controller.view_at(0).not_nil!.saved_run_id.should eq(own) # the tab in front kept its own
+
+      controller.jump_subtab(0)
+      controller.load_saved_run(agent) # already open: the same tab again
+      controller.count.should eq(2)
+      controller.current_view.should eq(view)
+      store.get_fuzz_run(agent).not_nil!.session_id.should be_nil
+
+      # The next project open restores the tab without the run. Opening it again reuses that tab.
+      controller.save_all
+      reopened = FuzzerController.new(host)
+      reopened.count.should eq(2)
+      reopened.load_saved_run(agent)
+      reopened.count.should eq(2)
+      drain_until(reopened) { reopened.view_at(1).not_nil!.saved_run_id == agent }
+    end
+  end
+
+  it "opens one from an empty tab, and refuses one still running" do
+    with_fuzz_restore_project(0) do |host, _|
+      agent = seed_saved_fuzz_run(host.session.store, nil, "agent")
+      running = host.session.store.insert_fuzz_run(nil, "https://agent.test", "sniper", 1_i64,
+        status: "running", surface: "mcp")
+      controller = FuzzerController.new(host)
+      controller.count.should eq(0)
+      controller.load_saved_run(running)
+      host.statuses.last.should eq("saved fuzz run ##{running} is still running")
+      controller.count.should eq(0)
+      controller.load_saved_run(agent)
+      drain_until(controller) { controller.current_view.try(&.saved_run_id) == agent }
+      controller.count.should eq(1)
     end
   end
 

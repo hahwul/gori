@@ -75,10 +75,13 @@ class Gori::Tui::RepeaterView
       # edit can add, remove or retype a field under names it has already drawn (#828).
       invalidate_grpc_fields
     else
-      # Round-trips byte-exactly now: set_text keeps each line's terminator in @eols, and
+      # Round-trips byte-exactly now: the editor keeps each line's terminator in @eols, and
       # `String.new(Bytes)` does not scrub, so the hex buffer's bytes come back out of
       # `wire_bytes` unchanged — hex ⇄ text is no longer a one-way door.
-      @editor.set_text(String.new(h.to_bytes))
+      #
+      # One undo step for the whole visit, on top of the text edits made before it: `set_text`
+      # cleared those, so a single byte changed here left nothing for `^Z` to take back.
+      @editor.replace_from_outside(String.new(h.to_bytes))
       # …and back in text, auto-CL owns the length again: `finalize_wire` resyncs it on ^R, so
       # the visible header has to say the same number. This exit was the one buffer mutation
       # that did not reflect, and a hex edit that grew the body left `Content-Length: 4` on

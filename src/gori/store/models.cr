@@ -2037,6 +2037,12 @@ module Gori
       # no stored response.
       getter response_body_size : Int64?
 
+      # The columns `Store#update_repeater` writes, for telling whether a row still holds what
+      # its reader saw. Neither the label nor the answer: those have writes of their own.
+      def request_side
+        {@target, @request, @http2, @auto_content_length, @sni, @ws_keep_key, @ws_http_only, @tls_preset, @http3}
+      end
+
       def initialize(@id, @target, @request, @http2, @auto_content_length, flow_id : Int64?, @position,
                      @response_head = nil, @response_body = nil, @response_error = nil,
                      @response_duration_us = nil, @name = nil, @sni = nil,

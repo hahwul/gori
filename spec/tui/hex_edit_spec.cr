@@ -81,6 +81,32 @@ describe Gori::Tui::HexEdit do
     h.at_top?.should be_true
   end
 
+  # 120 columns leave the request pane 57: the 16th byte of a row was edited without being seen.
+  it "shows and walks 8 bytes per row in a pane too narrow for 16" do
+    h = HexEdit.new(Bytes.new(20, &.to_u8))
+    backend = MemoryBackend.new(100, 4)
+    rect = Rect.new(0, 0, 57, 4)
+    h.render(Screen.new(backend), rect, true, 0)
+    backend.row(0).should start_with("00000000  00 01 02 03 04 05 06 07")
+    backend.row(1).should start_with("00000008  08 09 0a 0b 0c 0d 0e 0f")
+    h.move(1, 0)
+    h.nib.should eq(16)
+    h.at_top?.should be_false
+    h.end_of_row
+    h.nib.should eq(31)
+    h.home
+    h.nib.should eq(16)
+    h.click_to_nibble(rect, 10 + 3, 2, 0) # row 2 starts at byte 16
+    h.nib.should eq(34)
+    ascii = backend.row(0).index!('|') + 1
+    h.click_to_nibble(rect, ascii + 7, 0, 0)
+    h.nib.should eq(14)
+
+    h.render(Screen.new(backend), Rect.new(0, 0, 100, 4), true, 0) # wide again
+    h.move(1, 0)
+    h.nib.should eq(40) # clamped to the append slot
+  end
+
   it "round-trips arbitrary bytes including 0x00 / 0xff" do
     h = HexEdit.new(Bytes[0x00, 0xff, 0x0a, 0x80])
     h.to_bytes.should eq(Bytes[0x00, 0xff, 0x0a, 0x80])

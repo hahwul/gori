@@ -1006,8 +1006,8 @@ module Gori
         available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :fuzzer && ctx.fuzzer_results_saveable? },
         intent: :export, menu: :palette) { |ctx| ctx.fuzz_save_results; nil }
       r.register Verb::Definition.new(
-        "fuzz.run-history", "Run history", "Open the permanent result sets saved for this fuzz session",
-        Verb::Scope::Fuzzer, available: fuzz_session, menu: :palette) { |ctx| ctx.fuzz_run_history; nil }
+        "fuzz.run-history", "Run history", "Open a saved result set: this session's, or one an agent or gori run saved",
+        Verb::Scope::Fuzzer, available: in_fuzzer, menu: :palette) { |ctx| ctx.fuzz_run_history; nil }
       # Send the selected result row (the request that produced it) to Repeater — the
       # Miner's mine.repeater for a fuzz result; gated on a selected row so it hides
       # before the first run. COMMON like the Miner's, so it survives the detail

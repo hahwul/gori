@@ -26,7 +26,19 @@ module Gori::Tui
   # source flow when opened from History (^R), or nil for a hand-authored blank request
   # (^N). `db_id` is the persisted `repeaters` row id (nil only transiently if the store
   # was closing) — the key the cross-session reconcile matches local tabs against.
-  record RepeaterTab, view : RepeaterView, flow_id : Int64?, db_id : Int64?
+  #
+  # A class, so a save that moves the tab to a row of its own (`save_beside_peer`) is seen by a
+  # send that already holds the tab.
+  class RepeaterTab
+    getter view : RepeaterView
+    getter flow_id : Int64?
+    property db_id : Int64?
+    # The row as this tab last read or wrote it: what its next save expects to still find.
+    property row : Store::RepeaterRecord?
+
+    def initialize(@view, @flow_id, @db_id, @row = nil)
+    end
+  end
 
   # The Repeater tab: a workbench of independent repeater sessions (sub-tabs). Owns the
   # @repeaters array, the active index, and the off-fiber result channel. The single
@@ -1822,7 +1834,7 @@ module Gori::Tui
       edited_mid_run = snapshot && view.request_text != snapshot
       if report.applicable? && !edited_mid_run
         view.replace_request(report.minimized_text)
-        persist_repeater_tab(tab) # persist even if the user switched sub-tabs while it ran
+        save_repeater_tab(tab) # persist even if the user switched sub-tabs while it ran
       end
       withheld = report.withheld
       note = if edited_mid_run
@@ -1837,28 +1849,6 @@ module Gori::Tui
       @host.notifications.push(level, "Minimize: #{note} on #{view.summary}",
         Jobs::Goto.new(:repeater, tab.db_id), source: "minimize")
       @host.status(note)
-    end
-
-    # Persist a specific tab's request edits (minimize can land on a tab that isn't current).
-    # Plain-text only — minimize is gated off WS/hex/decode, so no ws-message branch here.
-    private def persist_repeater_tab(tab : RepeaterTab) : Nil
-      return unless (id = tab.db_id) && tab.view.dirty?
-      v = tab.view
-      # Every column `update_repeater` writes, off the view — see the note on the sibling in
-      # `save_current_repeater`. Minimize is gated off WS tabs, so the two WS flags are
-      # normally false here; passing them keeps this call from being the one that clears a
-      # flag the OTHER surfaces preserve.
-      # Checked before `clear_dirty`, exactly like the WS-frames write in `save_repeater_tab`:
-      # a rolled-back UPDATE (a busy store, a peer holding the writer) leaves the row on its
-      # PREVIOUS bytes, and marking the tab clean over that lets the next reconcile poll paint
-      # the stale row back over the operator's edit. Leave it dirty so a later save retries.
-      unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
-               v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-               tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
-        @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
-        return
-      end
-      v.clear_dirty
     end
 
     # Build a synthetic FlowDetail from the active session's last HTTP send (the request as
@@ -1924,7 +1914,10 @@ module Gori::Tui
     # handshake. A `[gori]` advisory row is gori talking ABOUT the socket; replaying one would
     # put its own sentence on the wire as a client frame (CLI::Run.ws_seed_rows).
     private def persisted_ws_messages(id : Int64, text : String) : Array(Store::WsOutMessage)?
-      return unless Repeater::WsEngine.replayable?(text)
+      stored_ws_messages(id) if Repeater::WsEngine.replayable?(text)
+    end
+
+    private def stored_ws_messages(id : Int64) : Array(Store::WsOutMessage)
       CLI::Run.ws_seed_rows(@host.session.store.ws_messages_for_repeater(id))[0]
         .map { |m| Store::WsOutMessage.new(m.opcode, m.payload, m.shape) }
     end
@@ -1956,6 +1949,7 @@ module Gori::Tui
         v.tags = Repeater::Tags.parse(row.tags)
         next if repeater_tab_locked?(tab)
         sync_peer_request(v, row)
+        tab.row = row unless tab.row.try(&.request_side) == row.request_side
         adopt_peer_response(v, row) # after the request: the answer is for that one
       end
 
@@ -2010,7 +2004,7 @@ module Gori::Tui
       # One count per tab here — the marker has to be right on the first frame of every tab
       # the operator can land on.
       view.frozen_count = @host.session.store.evidence_count_for(Store::LinkRefKind::Repeater, r.id)
-      RepeaterTab.new(view, r.flow_id, r.id)
+      RepeaterTab.new(view, r.flow_id, r.id, r)
     end
 
     # `row` with its stored answer, or nil when it was never sent. `repeaters_meta` says which
@@ -2020,13 +2014,17 @@ module Gori::Tui
       @host.session.store.get_repeater_full(row.id)
     end
 
+    private def holds_row?(view : RepeaterView, row : Store::RepeaterRecord) : Bool
+      view.request_side_matches?(row.target, row.request, row.http2?,
+        row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
+        row.tls_preset, http3: row.http3?)
+    end
+
     # The request side a peer committed, into a tab nobody is editing here.
     private def sync_peer_request(view : RepeaterView, row : Store::RepeaterRecord) : Nil
       # Only re-apply when the PERSISTED request side actually changed (data_version
       # also bumps on capture/response writes, so most polls touch an identical row).
-      return if view.request_side_matches?(row.target, row.request, row.http2?,
-                  row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
-                  row.tls_preset, http3: row.http3?)
+      return if holds_row?(view, row)
       # Soft sync: request/target/flags only. Full restore() would reset the
       # focus and clear @result (no response BLOBs on this path) — that is the
       # "send then response vanishes / focus jumps" bug.
@@ -2125,7 +2123,7 @@ module Gori::Tui
         @host.status("graphql repeater: #{view.summary} — envelope + query/vars · #{shortcut_label("repeater.toggle-decoded")} switch · #{send_key} send · esc back")
       else
         view.load(detail)
-        @repeaters << RepeaterTab.new(view, id, persist_new_repeater(view, id))
+        @repeaters << new_tab(view, id, persist_new_repeater(view, id))
         # `⇧1-9`, not `^1-9`: Ctrl+digit carries no control character, so on many terminals the
         # jump never arrives at all — which is why docs/content/guide/hotkeys.md calls ⇧1-9 the
         # primary and the SUBTABS strip one keypress away says `⇧1-9 jump`. An arrival hint is
@@ -2141,7 +2139,7 @@ module Gori::Tui
     def repeater_new : Nil
       view = new_view
       view.load_blank
-      @repeaters << RepeaterTab.new(view, nil, persist_new_repeater(view, nil))
+      @repeaters << new_tab(view, nil, persist_new_repeater(view, nil))
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       @host.goto_tab(:repeater)
@@ -2175,7 +2173,7 @@ module Gori::Tui
           @host.status("repeater opened, but its “#{chip}” label was NOT saved (project busy)")
         end
       end
-      @repeaters << RepeaterTab.new(view, flow_id, db_id)
+      @repeaters << new_tab(view, flow_id, db_id)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       @host.goto_tab(:repeater)
@@ -2292,7 +2290,7 @@ module Gori::Tui
       db_id = view.session_only? ? nil : persist_new_repeater(view, nil)
       persist_clone_extras(db_id, view, stored_digest(src)) if db_id
       frames_lost = !persist_clone_frames(db_id, view)
-      @repeaters << RepeaterTab.new(view, nil, db_id)
+      @repeaters << new_tab(view, nil, db_id)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       frames_lost
@@ -2346,7 +2344,7 @@ module Gori::Tui
       frames_saved = persist_clone_frames(db_id, view)
       seed_repeater_original(view, flow_id)
       at = idx.clamp(0, @repeaters.size)
-      @repeaters.insert(at, RepeaterTab.new(view, flow_id, db_id))
+      @repeaters.insert(at, new_tab(view, flow_id, db_id))
       store.set_repeater_positions(@repeaters.compact_map(&.db_id)) if db_id
       @current_repeater_idx = at
       reveal_active_subtab
@@ -2364,6 +2362,11 @@ module Gori::Tui
       view.name.try { |n| store.set_repeater_name(id, n) }
       return unless (res = view.sent_result) && res.ok?
       store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest)
+    end
+
+    # A tab over the row `persist_new_repeater` just wrote (nil = not saved).
+    private def new_tab(view : RepeaterView, flow_id : Int64?, db_id : Int64?) : RepeaterTab
+      RepeaterTab.new(view, flow_id, db_id, db_id.try { |id| @host.session.store.get_repeater(id) })
     end
 
     # Insert a freshly-opened repeater tab into the store so it has a stable row id (the
@@ -2645,7 +2648,7 @@ module Gori::Tui
         if (id = db_id) && (name = view.name)
           @host.session.store.set_repeater_name(id, name)
         end
-        @repeaters << RepeaterTab.new(view, nil, db_id)
+        @repeaters << new_tab(view, nil, db_id)
         view.as(SubtabRef)
       end
       @current_repeater_idx = first
@@ -3890,57 +3893,101 @@ module Gori::Tui
     # a current-tab-only save the batch wrote four responses onto rows still holding their
     # PREVIOUS request bytes — a stored pair that never happened, and one every other surface
     # reads back as fact.
+    #
+    # A row someone else rewrote while this tab was being edited is not written over: see
+    # `save_beside_peer`.
     def save_repeater_tab(tab : RepeaterTab) : Bool
       return true unless (id = tab.db_id) && tab.view.dirty?
       v = tab.view
-      # `ws_content?`, NOT `ws_mode?`: this asks whether there are frames to write, and a tab
-      # sent as plain HTTP (`^V`) still HAS them. Asking the send-side question here meant
-      # flipping a WS tab to HTTP and leaving the tab dropped every captured frame it held —
-      # gori silently editing the operator's test case and reporting a successful save.
-      if v.ws_content?
-        # Persist the RAW handshake text (request_text = the editor's `$KEY` tokens, in the
-        # line endings the editor holds), NOT ws_upgrade_bytes (env-expanded): baking the
-        # expanded form in would write secrets to the DB and defeat the reconcile guard.
-        # Checked like the frames write below: a rolled-back request UPDATE that then marks the
-        # tab clean lets reconcile repaint the stale row over the edit.
-        unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
-                 v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
-          @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
-          return false
-        end
-        # Raw message lines too — the store masks secrets; env tokens re-expand on send.
-        # Checked, and BEFORE `ws_out_persisted`/`clear_dirty`: that write opens with
-        # `DELETE FROM ws_messages`, so a rolled-back batch (a busy store, a live capture
-        # holding the writer) leaves the session on its PREVIOUS frames. Marking the tab
-        # clean over that loses the authored ones outright — this runs on every path that
-        # LEAVES the editor, so there is no later save to retry from.
-        unless @host.session.store.update_repeater_ws_messages(id, v.ws_out_messages_raw)
-          @host.status("ws frames NOT saved (project busy) — leaving the tab dirty so the next save retries")
-          return false
-        end
-        v.ws_out_persisted
-      else
-        # `ws_keep_key` is passed on the NON-WebSocket branch too, and that is not belt and
-        # braces: `update_repeater` writes every column unconditionally with a `false` default,
-        # while `apply_request_fields` sets `@ws_keep_key` WITHOUT gating it on `is_ws` — so a
-        # session created as `repeater create --ws-keep-key -f plain.txt` (a non-upgrade request
-        # carrying the flag) reopened here, was edited, and had the flag silently written back
-        # as 0. Pre-existing; caught while threading `tls_preset` through the same call, which
-        # is the third column this hazard now covers. (`ws_http_only` is genuinely false on this
-        # branch — the view forces it false for a non-upgrade request — so it is passed for
-        # symmetry with the branch above rather than to preserve anything.)
-        # Checked before the shared `clear_dirty` below, for the reason `persist_repeater_tab`
-        # states: a discarded rollback marks the tab clean and reconcile repaints the old row.
-        unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
-                 v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?)
-          @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
+      return save_beside_peer(tab, id) if peer_ws_messages?(v, id)
+      # Every column `update_repeater` writes, off the view: it writes them all unconditionally,
+      # so one left out here clears what the row held (`ws_keep_key` on a request that is no
+      # upgrade, #844's `tls_preset`). The RAW request text, NOT ws_upgrade_bytes (env-expanded):
+      # baking the expanded form in would write secrets to the DB and defeat the reconcile guard.
+      #
+      # Checked before `clear_dirty`: a rolled-back UPDATE (a busy store, a peer holding the
+      # writer) leaves the row on its PREVIOUS bytes, and marking the tab clean over that lets
+      # the next reconcile poll paint the stale row back over the operator's edit.
+      unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
+               v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
+               tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?, expected: tab.row)
+        theirs = @host.session.store.get_repeater(id)
+        rewritten = theirs && tab.row.try(&.request_side) != theirs.request_side
+        return save_beside_peer(tab, id) if theirs && rewritten && !holds_row?(v, theirs)
+        unless rewritten # else the peer wrote what this tab holds
+          @host.status(SAVE_REFUSED)
           return false
         end
       end
+      tab.row = @host.session.store.get_repeater(id)
+      return false unless save_ws_messages(v, id)
       v.clear_dirty
       true
+    end
+
+    SAVE_REFUSED = "request NOT saved (project busy) — leaving the tab dirty so the next save retries"
+
+    # `ws_content?`, NOT `ws_mode?`: this asks whether there are frames to write, and a tab
+    # sent as plain HTTP (`^V`) still HAS them. Asking the send-side question here meant
+    # flipping a WS tab to HTTP and leaving the tab dropped every captured frame it held —
+    # gori silently editing the operator's test case and reporting a successful save.
+    #
+    # Raw message lines — the store masks secrets; env tokens re-expand on send.
+    # Checked, and BEFORE `ws_out_persisted`/`clear_dirty`: that write opens with
+    # `DELETE FROM ws_messages`, so a rolled-back batch (a busy store, a live capture
+    # holding the writer) leaves the session on its PREVIOUS frames. Marking the tab
+    # clean over that loses the authored ones outright — this runs on every path that
+    # LEAVES the editor, so there is no later save to retry from.
+    private def save_ws_messages(view : RepeaterView, id : Int64) : Bool
+      return true if persist_clone_frames(id, view)
+      @host.status("ws frames NOT saved (project busy) — leaving the tab dirty so the next save retries")
+      false
+    end
+
+    # Did someone else replace the frames of row `id` since this tab read them? They are rows of
+    # their own, so `update_repeater`'s check does not see them. None at all is a tab whose first
+    # frame write did not commit, not a peer's edit.
+    private def peer_ws_messages?(view : RepeaterView, id : Int64) : Bool
+      return false unless view.ws_content?
+      theirs = stored_ws_messages(id)
+      !theirs.empty? && theirs != view.ws_out_seed && theirs != view.ws_out_messages_raw
+    end
+
+    # Save a tab whose row an agent, `gori run` or a second gori rewrote while it was being edited
+    # here: both versions stay. Theirs keeps the row, which is the one they know by id, and this
+    # tab moves to a row of its own right after it. Notes answer the same conflict the same way.
+    # Nothing to ask, so a send, a tab switch and quitting go on as they would have.
+    #
+    # The strip itself is not touched: a caller may hold indices into it. `reconcile` shows the
+    # peer's version on the next poll.
+    private def save_beside_peer(tab : RepeaterTab, theirs : Int64) : Bool
+      v = tab.view
+      store = @host.session.store
+      unless id = persist_new_repeater(v, tab.flow_id)
+        @host.status(SAVE_REFUSED)
+        return false
+      end
+      v.name = SubtabClone.copy_name(v.name)
+      persist_clone_extras(id, v, shown_answer_digest(v, theirs))
+      store.set_repeater_tags(id, Repeater::Tags.serialize(v.tags)) unless v.tags.empty?
+      tab.db_id = id
+      tab.row = store.get_repeater(id)
+      store.set_repeater_positions(@repeaters.compact_map(&.db_id).flat_map { |i| i == id ? [theirs, id] : [i] })
+      v.frozen_count = 0 # those copies were frozen from the other row
+      @host.notifications.push(:warn, KEPT_BOTH, goto: Jobs::Goto.new(:repeater, id))
+      @host.status(KEPT_BOTH)
+      return false unless save_ws_messages(v, id)
+      v.clear_dirty
+      true
+    end
+
+    KEPT_BOTH = "request changed elsewhere — yours is in a new tab"
+
+    # What the answer on screen was sent for, when row `id` still holds that answer. The row's
+    # digest belongs to a peer's answer once they have sent it too.
+    private def shown_answer_digest(view : RepeaterView, id : Int64) : String?
+      return unless (shown = view.sent_result) && (stored = @host.session.store.get_repeater_full(id))
+      stored.response_request_sha256 if stored.response_head == shown.head && stored.response_duration_us == shown.duration_us
     end
 
     # A tab a cross-session reload must NOT overwrite/remove: actively edited, mid

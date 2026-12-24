@@ -1765,9 +1765,7 @@ module Gori::Tui
     end
 
     def saved_runs : Array(Store::FuzzRunRecord)
-      tab = current_tab_obj
-      id = tab.try(&.db_id)
-      id ? @host.session.store.fuzz_runs(id) : [] of Store::FuzzRunRecord
+      @host.session.store.fuzz_runs_for_tab(current_tab_obj.try(&.db_id))
     end
 
     # One automatic restore decision per persisted session for this project-open lifetime.
@@ -1790,23 +1788,70 @@ module Gori::Tui
     end
 
     def load_saved_run(id : Int64, replace_unsaved : Bool = false) : Nil
+      run = @host.session.store.get_fuzz_run(id)
+      return open_unowned_run(run) if run && run.session_id.nil?
       return unless tab = current_tab_obj
       session_id = tab.db_id || return
       view = tab.view
-      return @host.status("finish the current fuzz run before loading history") if view.running?
-      return @host.status("result I/O in progress — wait before loading history") if view.saving_results? || view.loading_results?
+      return if refuse_busy_load?(view)
       if view.results_saveable? && !replace_unsaved
         @host.confirm("REPLACE UNSAVED RESULTS",
           "Load saved run ##{id}?\n#{replace_unsaved_line(view)}",
           confirm_label: "load", danger: true) { load_saved_run(id, true) }
         return
       end
-      run = @host.session.store.get_fuzz_run(id)
       return @host.status("saved fuzz run ##{id} is gone") unless run && run.session_id == session_id
-      return @host.status("legacy fuzz run ##{id} has incomplete transport context — inspect it with `gori run fuzz show`") if run.legacy_snapshot?
-      return @host.status("saved fuzz run ##{id} is still #{run.status}") if run.status.in?("running", "saving")
+      return if refuse_unloadable?(run)
       @auto_load_considered.add(session_id)
       start_saved_run_load(tab, run)
+    end
+
+    private def refuse_busy_load?(view : FuzzerView) : Bool
+      if view.running?
+        @host.status("finish the current fuzz run before loading history")
+      elsif view.saving_results? || view.loading_results?
+        @host.status("result I/O in progress — wait before loading history")
+      else
+        return false
+      end
+      true
+    end
+
+    private def refuse_unloadable?(run : Store::FuzzRunRecord) : Bool
+      if run.legacy_snapshot?
+        @host.status("legacy fuzz run ##{run.id} has incomplete transport context — inspect it with `gori run fuzz show`")
+      elsif run.status.in?("running", "saving")
+        @host.status("saved fuzz run ##{run.id} is still #{run.status}")
+      else
+        return false
+      end
+      true
+    end
+
+    # A run no session owns opens in a tab of its own, on the first request it kept. In the tab
+    # in front its answers would stand under a template that never sent them. A tab already on
+    # that request with no results is reused: it is what an earlier visit to this run left, since
+    # a project open restores the tab and not a run its session does not own.
+    private def open_unowned_run(run : Store::FuzzRunRecord) : Nil
+      if idx = @sessions.index { |t| t.view.saved_run_id == run.id }
+        return jump_subtab(idx)
+      end
+      return if refuse_unloadable?(run)
+      view = first_request_view(run)
+      if idx = @sessions.index(&.view.idle_twin?(view))
+        jump_subtab(idx)
+      else
+        open_session(view, nil)
+      end
+      current_tab_obj.try { |tab| start_saved_run_load(tab, run) }
+    end
+
+    private def first_request_view(run : Store::FuzzRunRecord) : FuzzerView
+      request = ""
+      @host.session.store.each_fuzz_result_page(run.id, 1) { |row| request = String.new(row.request || Bytes.empty) }
+      view = new_fuzzer_view
+      view.load_request(run.target, request, run.http2?, run.sni || "", run.http3?, evidence: true)
+      view
     end
 
     private def start_saved_run_load(tab : FuzzerTab, run : Store::FuzzRunRecord,
@@ -1841,7 +1886,7 @@ module Gori::Tui
           cancelled = true
         end
         fresh = store.get_fuzz_run(id)
-        if !cancelled && fresh && fresh.session_id == session_id
+        if !cancelled && fresh && fresh.session_id == run.session_id
           completions.send(LoadDone.new(view, generation, job, session_id, automatic,
             fresh, window, nil, clusters))
         else
@@ -1877,7 +1922,7 @@ module Gori::Tui
         confirm_label: "delete", danger: true) do
         deleted = @host.session.store.delete_fuzz_run_result(id)
         if deleted.deleted?
-          current_view.try(&.forget_saved_run(id))
+          @sessions.each(&.view.forget_saved_run(id)) # a run no session owns has a tab of its own
           @host.status("deleted saved fuzz run ##{id} and #{deleted.deleted_results} results")
         else
           @host.status("saved run NOT deleted (#{deleted.status.to_s.underscore})")

@@ -117,6 +117,15 @@ module Gori
       list
     end
 
+    # What **Run history** offers a tab: its own session's runs, and those no session owns
+    # (`gori run fuzz save`, MCP `save_results`), which are listed nowhere else in the TUI.
+    def fuzz_runs_for_tab(session_id : Int64?) : Array(FuzzRunRecord)
+      list = [] of FuzzRunRecord
+      @db.query("SELECT #{FUZZ_RUN_COLS} FROM fuzz_runs WHERE session_id = ? OR session_id IS NULL ORDER BY id DESC",
+        session_id) { |rs| rs.each { list << read_fuzz_run(rs) } }
+      list
+    end
+
     def fuzz_run_count(session_id : Int64? = nil) : Int64
       if session_id
         @db.scalar("SELECT COUNT(*) FROM fuzz_runs WHERE session_id = ?", session_id).as(Int64)

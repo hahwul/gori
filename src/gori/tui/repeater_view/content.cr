@@ -4,6 +4,9 @@
 class Gori::Tui::RepeaterView
   # --- content ------------------------------------------------------------
 
+  # Bytes per response hex row, as the last frame drew them.
+  @resp_hex_cols : Int32 = HexView::COLS
+
   # The visible line count of the active response view (drives the scroll bound + the gauge).
   private def resp_line_count : Int32
     if resp_handshake_active?
@@ -13,7 +16,7 @@ class Gori::Tui::RepeaterView
     elsif @grpc_mode
       {grpc_transcript_lines.size, 1}.max
     elsif resp_hex_active?
-      (bytes = resp_hex_bytes) ? HexView.rows(bytes.size) : 1
+      (bytes = resp_hex_bytes) ? HexView.rows(bytes.size, @resp_hex_cols) : 1
     elsif @resp_mode == :diff
       diff_lines.size
     elsif @reveal && (rl = reveal_lines)

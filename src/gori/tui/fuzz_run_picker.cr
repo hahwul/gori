@@ -3,8 +3,9 @@ require "./fmt"
 require "../store"
 
 module Gori::Tui
-  # Saved runs for the active Fuzzer session. It deliberately reuses OverlayKind::Choice: the
-  # shell dispatches through the Overlay object, while the enum only names the modal tier.
+  # Saved runs for the active Fuzzer session, and those no session owns. It deliberately reuses
+  # OverlayKind::Choice: the shell dispatches through the Overlay object, while the enum only
+  # names the modal tier.
   class FuzzRunPicker < PickerOverlay
     record PendingAction, kind : Symbol, id : Int64
 
@@ -117,7 +118,9 @@ module Gori::Tui
       keep = row.filtered? ? " · keep:#{row.keep}" : ""
       # The result a `condition_met` run tripped on (issue #1270), the row a load lands beside.
       stop = FuzzerView.stop_chip(row.stop_idx)
-      label = "##{row.id}  #{row.status.upcase}#{stop} · #{proto} · #{row.mode}#{keep}"
+      # A run no session owns says who saved it and what it was sent to.
+      from = row.session_id ? "" : " · #{[row.surface, row.target].compact.join(' ')}"
+      label = "##{row.id}  #{row.status.upcase}#{stop} · #{proto} · #{row.mode}#{keep}#{from}"
       # No rule judged it: the short half of `hit_label`, since the label shares the row.
       stats = row.match_rules == false ? "#{row.sent} sent" : row.hit_label
       sx = box.right - 2 - stats.size

@@ -15,7 +15,7 @@ abstract class Gori::Verb::ExecContext
   abstract def fuzz_run : Nil                   # start the fuzz run
   abstract def fuzz_stop : Nil                  # stop the running fuzz
   abstract def fuzz_save_results : Nil          # persist the completed run's full result set
-  abstract def fuzz_run_history : Nil           # pick a previously saved run for this session
+  abstract def fuzz_run_history : Nil           # pick a saved run: this session's, or one an agent or `gori run` saved
   abstract def fuzzer_results_saveable? : Bool  # a completed, non-empty run can be persisted
   abstract def fuzz_new : Nil                   # open a blank fuzz session
   abstract def fuzz_automark : Nil              # auto-mark every request parameter

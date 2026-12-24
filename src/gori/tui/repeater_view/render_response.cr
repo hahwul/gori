@@ -297,9 +297,12 @@ class Gori::Tui::RepeaterView
 
   private def render_resp_hex(screen : Screen, body : Rect) : Nil
     if b = resp_hex_bytes
+      cols = HexView.cols(body.w)
+      @scroll = @scroll * @resp_hex_cols // cols # a resize keeps the same bytes on top
+      @resp_hex_cols = cols
       if @resend_unsettled
         @resend_unsettled = false
-        @scroll = @scroll.clamp(0, {HexView.rows(b.size) - body.h, 0}.max)
+        @scroll = @scroll.clamp(0, {HexView.rows(b.size, cols) - body.h, 0}.max)
       end
       HexView.render(screen, body, b, @scroll)
     elsif result = shown_result
