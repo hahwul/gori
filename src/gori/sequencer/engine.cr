@@ -190,10 +190,7 @@ module Gori::Sequencer
           # goal; see `await_outstanding` for what the old break cost.
           await_outstanding
           break if @stopped
-          break if @collected >= @config.goal
-          break if @dispatched >= @config.max_sends
-          break if token_bytes_spent?
-          break if backend.cap_reached?
+          break if limit_reached?(backend)
           break unless pace(interval)
           # BEFORE the send: `jobs.send` yields when the buffer is full, and during that
           # yield a worker can take this very job and settle it — decrementing a slot the
@@ -217,6 +214,15 @@ module Gori::Sequencer
       end
 
       finished.wait
+      report_byte_ceiling
+    end
+
+    private def limit_reached?(backend : Fuzz::CappedBackend) : Bool
+      @collected >= @config.goal || @dispatched >= @config.max_sends ||
+        token_bytes_spent? || backend.cap_reached?
+    end
+
+    private def report_byte_ceiling : Nil
       return if @stopped || !token_bytes_spent? || @collected >= @config.goal
       @events.send(ErrorEvent.new("stopped at #{Gori.plural(@collected, "token")}: they add up to over " \
                                   "#{@config.token_bytes_max // (1024 * 1024)} MiB, so the token location probably takes in too much"))

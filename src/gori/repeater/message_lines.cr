@@ -63,21 +63,21 @@ module Gori
             lines << "— binary body (#{b.size} bytes, sha256 #{short_digest(b)}) — not shown as text —"
           else
             return lines unless append_lines(lines, body_text.try(&.to_slice) || b, limit)
-            # A scrub maps every invalid byte to the same U+FFFD, so two bodies differing only
-            # in those bytes would split to identical lines. The digest line is what tells them
-            # apart; a valid-UTF-8 body never gets one.
-            unless Utf8.valid?(b)
-              lines << "— body is not valid UTF-8 (shown with �), sha256 #{short_digest(b)} —"
-            end
-            eol_note("body", b, crlf_expected: false).try { |n| lines << n }
+            append_notes(lines, "body", b, crlf_expected: false)
           end
         end
-        # The same identity line for the head: `X-Name: caf\xE9` and `caf\xE8` scrub alike.
-        if head && !Unicode.valid?(head)
-          lines << "— head is not valid UTF-8 (shown with �), sha256 #{short_digest(head)} —"
-        end
-        head.try { |h| eol_note("head", h, crlf_expected: true).try { |n| lines << n } }
+        append_notes(lines, "head", head, crlf_expected: true) if head
         lines
+      end
+
+      # A scrub maps every invalid byte to the same U+FFFD, so two bodies differing only in those
+      # bytes, or two heads (`X-Name: caf\xE9` and `caf\xE8`), would split to identical lines. The
+      # digest line is what tells them apart; valid UTF-8 never gets one.
+      private def append_notes(lines : Array(String), name : String, bytes : Bytes, *, crlf_expected : Bool) : Nil
+        unless Utf8.valid?(bytes)
+          lines << "— #{name} is not valid UTF-8 (shown with �), sha256 #{short_digest(bytes)} —"
+        end
+        eol_note(name, bytes, crlf_expected: crlf_expected).try { |n| lines << n }
       end
 
       # `append_lines` drops the CRs ending a line, so CRLF vs LF, or a CR moved from one line to
