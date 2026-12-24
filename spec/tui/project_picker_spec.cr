@@ -229,8 +229,18 @@ private class CompressProjectPicker < ProjectPicker
 
   def prepare(stats = Gori::Store::CompactStats.new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64)) : CompactOverlay
     @mode = :compress
-    @compact_project = Gori::Project.new("demo", "/demo/gori.db")
+    @compact_project = Gori::Project.new("demo", File.join(GORI_TEST_HOME, "missing", "gori.db"))
     @compact = CompactOverlay.new("demo", stats)
+  end
+
+  def space_hint(free : Int64?, bytes : Int64) : String
+    compression_space(free, bytes)
+  end
+
+  def retry_plan(plan : Gori::Store::CompactPlan, failure : Gori::Store::VacuumFailure) : Gori::Store::CompactPlan
+    result = Gori::Store::CompactResult.new(200_i64, 200_i64, failure)
+    offer_reclaim(@compact_project.not_nil!, plan, result)
+    @pending_compact.not_nil!
   end
 
   def confirm_message : String?
@@ -242,7 +252,8 @@ private class CompressProjectPicker < ProjectPicker
   end
 
   def press(key : Termisu::Input::Key) : Nil
-    handle_compress(Termisu::Event::Key.new(key))
+    event = Termisu::Event::Key.new(key)
+    @mode == :confirm ? handle_confirm(event) : handle_compress(event)
   end
 
   def set_list_mode : Nil
@@ -306,8 +317,42 @@ describe "ProjectPicker compression after a resize" do
       end
       overlay.set_selected(CompactOverlay::OPTIONS.size + 1)
       picker.press(Termisu::Input::Key::Enter)
-      picker.confirm_message.should eq("#{first_line}\nThis permanently drops the selected data.")
+      message = picker.confirm_message.not_nil!
+      message.lines.first.should eq(first_line)
+      message.should contain("Free space unknown")
+      message.includes?("permanently deleted").should eq(!vacuum_only)
     end
+  end
+
+  it "warns below the temporary space estimate and distinguishes an unknown volume" do
+    picker = CompressProjectPicker.allocate
+    picker.space_hint(199_i64, 100_i64).should eq("Low space: 199B free. Temporary files may need ~200B.")
+    picker.space_hint(200_i64, 100_i64).should eq("200B free. Temporary files may need ~200B.")
+    picker.space_hint(nil, Int64::MAX).should contain("Free space unknown")
+  end
+
+  it "discards every deletion option before retry and defaults to cancel" do
+    picker = CompressProjectPicker.allocate
+    picker.prepare
+    picker.resize(24)
+    plan = Gori::Store::CompactPlan.new(response_bodies: true, keep_flows: 1000)
+    picker.retry_plan(plan, Gori::Store::VacuumFailure::DiskFull).removes_data?.should be_false
+    message = picker.confirm_message.not_nil!
+    message.should contain("permanently deleted")
+    message.should contain("Free up space")
+    picker.press(Termisu::Input::Key::Enter)
+    picker.mode.should eq(:list)
+    picker.@pending_compact.should be_nil
+  end
+
+  it "does not claim deletion or disk exhaustion after an unrelated VACUUM-only failure" do
+    picker = CompressProjectPicker.allocate
+    picker.prepare
+    picker.retry_plan(Gori::Store::CompactPlan.new, Gori::Store::VacuumFailure::Other).removes_data?.should be_false
+    message = picker.confirm_message.not_nil!
+    message.should contain("Retry VACUUM only?")
+    message.should_not contain("permanently deleted")
+    message.should_not contain("Free up space")
   end
 
   it "still allows Escape while the card is hidden" do
