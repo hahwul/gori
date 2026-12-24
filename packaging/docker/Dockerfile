@@ -32,15 +32,19 @@ RUN apk add --no-cache \
       pcre2-dev gc-dev \
       cmake curl xz perl build-base
 
+# Pinned ngtcp2 and nghttp3, built against this image's OpenSSL when it is 3.5
+# or newer. Alpine's ngtcp2 package is the GnuTLS build, which is not the
+# adapter gori binds, so the image does not install it.
+# Keep this layer before shards and application sources so changes to either
+# reuse the native libraries. Only the toolchain and these scripts invalidate it.
+COPY scripts/build-quic-deps.sh scripts/ci-http3-setup.sh scripts/
+RUN scripts/ci-http3-setup.sh
+ENV PKG_CONFIG_PATH=/gori/.quic-deps/lib/pkgconfig
+
 COPY shard.yml shard.lock ./
 RUN shards install --production
 
 COPY . .
-# Pinned ngtcp2 and nghttp3, built against this image's OpenSSL when it is 3.5
-# or newer. Alpine's ngtcp2 package is the GnuTLS build, which is not the
-# adapter gori binds, so the image does not install it.
-RUN scripts/ci-http3-setup.sh
-ENV PKG_CONFIG_PATH=/gori/.quic-deps/lib/pkgconfig
 # `crystal build -o` does not create the output directory, and `bin/` is in
 # Dockerfile.dockerignore so `COPY . .` never brings one — without this mkdir the link
 # step dies with `ld: cannot open output file /gori/bin/gori`.
