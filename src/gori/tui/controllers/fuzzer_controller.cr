@@ -1840,6 +1840,15 @@ module Gori::Tui
     end
 
     # --- new / close / cross-tab seeds ---
+    # --- SeededToolTabs hooks, for its `reopen_session` ---
+    private def blank_view : FuzzerView
+      new_fuzzer_view
+    end
+
+    private def save_positions(ids : Array(Int64)) : Bool
+      @host.session.store.set_fuzz_session_positions(ids)
+    end
+
     private def new_fuzzer_view : FuzzerView
       view = FuzzerView.new
       view.set_registry(@host.session.registry)
@@ -2040,7 +2049,7 @@ module Gori::Tui
     def request_close : Nil
       return unless tab = current_tab_obj
       if refs = batch_subtab_refs
-        @host.confirm("DELETE FUZZ SESSIONS", "#{marked_subtab_question("Delete", refs)}\nEach template/config, its private temporary spool, and every saved run are deleted.",
+        @host.confirm("DELETE FUZZ SESSIONS", "#{marked_subtab_question("Delete", refs)}\nEvery saved run and unsaved result is deleted for good.\n#{keys("{space:fuzz.reopen}")} brings back the last #{ClosedSubtabs::LIMIT} templates and configs in this window.",
           confirm_label: "delete", danger: true) { close_marked_fuzzers(refs) }
         return
       end
@@ -2049,7 +2058,7 @@ module Gori::Tui
         return
       end
       ref = subtab_ref(@current_idx)
-      @host.confirm("DELETE FUZZ SESSION", "Delete fuzz session “#{tab.view.summary}” and its saved runs?\nIts template/config, private temporary spool, and every saved run are deleted.",
+      @host.confirm("DELETE FUZZ SESSION", "Delete fuzz session “#{tab.view.summary}” and its saved runs?\nIts unsaved results and every saved run are deleted for good.\n#{keys("{space:fuzz.reopen}")} brings back the template and config in this window.",
         confirm_label: "delete", danger: true) { close_named(ref) }
     end
 
@@ -2094,6 +2103,8 @@ module Gori::Tui
       return false if idx < 0 || idx >= @sessions.size
       tab = @sessions[idx]
       was_running = tab.view.running?
+      copy = blank_view
+      copy.reopen_from(tab.view)
       release_view_resources(tab.view, cancel: true)
       # Finish the job NOW: once the view leaves @sessions, no later event may own its spinner.
       @host.jobs.finish(tab.view.job_id, :stopped, "closed") if was_running
@@ -2103,6 +2114,9 @@ module Gori::Tui
       # transient failure and one that looks like the close simply did not work.
       orphaned = (id = tab.db_id) ? !@host.session.store.delete_fuzz_session(id) : false
       @sessions.delete_at(idx)
+      unless orphaned
+        closed_subtabs.remember(copy.label(Chrome::SUBTAB_LABEL_MAX), copy.held_bytes) { reopen_session(copy, tab.flow_id, idx) }
+      end
       # Closing a tab to the LEFT slides the active one down; a bare clamp would read that as
       # "stay put" and land the operator on its neighbour.
       @current_idx -= 1 if idx < @current_idx

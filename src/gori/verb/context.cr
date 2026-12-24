@@ -139,7 +139,8 @@ module Gori
       # reason the three above are — the shell routes to whichever strip is active — so the
       # nine chords are registered once instead of hand-rolled in seven controllers.
       abstract def subtab_jump(n : Int32) : Nil
-      abstract def subtab_filter_open : Nil # open the `/` sub-tab filter bar for the active tab (issue #121)
+      abstract def subtab_filter_open : Nil   # open the `/` sub-tab filter bar for the active tab (issue #121)
+      abstract def reopen_closed_subtab : Nil # bring back a sub-tab ^W closed in this window, as a new session
       # Sub-tab multi-select (#683). Generic, like the three above: the shell already routes
       # to whichever strip is active, so nine scopes' menu entries share one intent each
       # rather than widening this catalogue nine times over. The toggle joined them with the

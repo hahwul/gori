@@ -10,6 +10,7 @@ require "./subtab_marks"
 require "./repeater_send_card"
 require "./selection_ident"
 require "./controllers/tab_close"
+require "./controllers/closed_subtabs"
 require "./editor_pane"
 require "./screen"
 require "./line_edit"
@@ -475,6 +476,10 @@ module Gori::Tui
     # opts in by overriding `subtab_ref`; everything else here is derived, so a strip that
     # cannot name its sub-tabs' identity simply has no marks.
     @subtab_marks = SubtabMarks.new
+
+    # The sub-tabs closed in this window (Reopen closed tab). Only the tabs that register a
+    # `*.reopen` verb fill it; Notes keeps its own, which holds text alone.
+    getter closed_subtabs : ClosedSubtabs { ClosedSubtabs.new }
 
     def initialize(@host : Host)
     end

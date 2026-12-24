@@ -748,7 +748,7 @@ describe "FuzzerController#request_close over marked sub-tabs" do
       ctl.fuzz_new
       ctl.toggle_subtab_mark(0)
       ctl.request_close
-      ctl.@host.as(FakeHost).confirms.last[1].should start_with("Delete 1 sub-tab?\n#{ctl.subtab_labels[0]}\nEach template/config")
+      ctl.@host.as(FakeHost).confirms.last[1].should start_with("Delete 1 sub-tab?\n#{ctl.subtab_labels[0]}\nEvery saved run")
     end
   end
 end

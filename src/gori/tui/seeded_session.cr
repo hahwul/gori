@@ -52,6 +52,18 @@ module Gori::Tui
       @dirty = true
     end
 
+    # What Reopen closed tab brings back of `src`, a view of this same kind: its seed, config and
+    # name. Its results went with the tab.
+    def reopen_from(src) : Nil
+      load(src.target, src.request_bytes, src.http2?, src.sni_override, src.config, src.evidence?, src.http3?)
+      @name = src.name
+    end
+
+    # The bytes a closed tab keeps in memory.
+    def held_bytes : Int64
+      ClosedSubtabs.size_of(@request, @target, config_json)
+    end
+
     # `rec` is the view's own `Store::MinerSessionRecord` / `Store::SequencerSessionRecord`.
     def restore(rec) : Nil
       @target = rec.target

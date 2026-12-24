@@ -88,6 +88,9 @@ module Gori
         Verb::Scope::Sequencer, [Verb::Chord.new("w", ctrl: true)],
         available: in_seq, intent: :close, section: :subtab) { |ctx| ctx.sequencer_close_subtab; nil }
       r.register Verb::Definition.new(
+        "sequence.reopen", "Reopen closed tab", "Bring back a request and config closed in this window as a new tab, without its links",
+        Verb::Scope::Sequencer, available: in_seq, menu: :palette, keywords: %w[undo restore recover]) { |ctx| ctx.reopen_closed_subtab; nil }
+      r.register Verb::Definition.new(
         "sequence.find-subtab", "Search sub-tabs", "Filter the open sequencing sessions and jump to one",
         Verb::Scope::Sequencer,
         available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :sequencer && ctx.subtab_search_count >= 1 },

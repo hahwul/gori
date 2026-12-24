@@ -292,6 +292,14 @@ tabs in this project window. You can assign shortcuts in **Key Bindings**. On a 
 exit, gori saves only the last tab name for navigation. It opens that tab again if
 it is still on the tab bar. Temporary projects skip this step.
 
+In the Repeater, Fuzzer, Miner and Sequencer, search for **Reopen closed tab** to bring
+back a sub-tab you closed in this window. With more than one, a list asks which. It
+returns to its place as a new session with its request, target, protocol, name and tags.
+A Repeater tab also has its last response, and the other three their config. Issue and
+note links, Steps and session-slot connections, WebSocket transcripts and run results do
+not come back, and a Fuzzer session's saved runs are deleted for good. The window keeps
+the last 12 tabs of each tool in memory, up to 32 MiB, until you leave the project.
+
 In Notes, search for **Reopen closed note** to restore the most recently closed
 text as a new note without links. The window keeps up to 12 nonblank notes in
 memory, with an 8 MiB total limit. Closing the project ends recovery.
@@ -342,6 +350,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Sequencer | Export report (JSON)… | palette (**Export report** keeps `Space` `E`) |
 | Activity | Refresh feed | palette |
 | Notes | Go to line, Reopen closed note | palette |
+| Repeater · Fuzzer · Miner · Sequencer | Reopen closed tab | palette |
 
 ### One menu per tab, whatever has focus
 

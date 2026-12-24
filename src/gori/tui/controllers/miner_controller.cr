@@ -758,6 +758,14 @@ module Gori::Tui
     end
 
     # --- SeededToolTabs hooks ---
+    private def blank_view : MinerView
+      MinerView.new(@host.session.registry)
+    end
+
+    private def save_positions(ids : Array(Int64)) : Bool
+      @host.session.store.set_miner_session_positions(ids)
+    end
+
     private def session_rows
       @host.session.store.miner_sessions
     end
@@ -776,8 +784,8 @@ module Gori::Tui
       @mine_events
     end
 
-    private def close_wording : {String, String, String}
-      {"MINER", "mining", "results"}
+    private def close_wording : {String, String, String, String}
+      {"MINER", "mining", "results", "mine.reopen"}
     end
 
     private def update_session_row(id : Int64, v : MinerView, cfg : String) : Bool

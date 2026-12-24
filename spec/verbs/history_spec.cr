@@ -338,11 +338,11 @@ describe "Gori::Verbs.register_history" do
       verb_intents(r, "link.repeater.attach").should eq([:link_attach])
     end
 
-    it "leaves an empty Repeater tab the two ways to open a request, and nothing that needs one" do
+    it "leaves an empty Repeater tab the ways to open a request, and nothing that needs one" do
       ctx = on(:repeater)
       ctx.subtab_search_tab_count = 0
       repeater = r.select { |v| v.scope == Gori::Verb::Scope::Repeater && !v.hidden? && v.available?(ctx) }.map(&.id)
-      repeater.should eq(["repeater.new", "repeater.paste-curl"])
+      repeater.should eq(["repeater.new", "repeater.paste-curl", "repeater.reopen"])
     end
   end
 
@@ -383,11 +383,11 @@ describe "Gori::Verbs.register_history" do
       end
     end
 
-    it "leaves an empty Fuzzer tab New session, at level 1, and nothing that needs a session (#1840)" do
+    it "leaves an empty Fuzzer tab New session, at level 1, Reopen closed tab, and nothing that needs a session (#1840)" do
       ctx = on(:fuzzer)
       ctx.subtab_search_tab_count = 0
       fuzzer = r.select { |v| v.scope == Gori::Verb::Scope::Fuzzer && !v.hidden? && v.available?(ctx) }.map(&.id)
-      fuzzer.should eq(["fuzz.new"])
+      fuzzer.should eq(["fuzz.new", "fuzz.reopen"])
       # Pinned, so a pane view draws it beside Run rather than inside Sub-tabs….
       r.menu_keys("fuzz.new").should eq(['n'])
     end

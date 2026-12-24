@@ -720,4 +720,19 @@ class Gori::Tui::RepeaterView
     @request_mode = InputMode::Read
     @target_mode = InputMode::Read
   end
+
+  # What Reopen closed tab brings back of `src`: the content a duplicate takes, under the tab's
+  # own name and tags. The links, the send history and a WebSocket transcript went with the tab.
+  def reopen_from(src : RepeaterView) : Nil
+    duplicate_from(src)
+    @name = src.@name
+    @tags = src.tags.dup
+  end
+
+  # The bytes a closed tab keeps in memory.
+  def held_bytes : Int64
+    res = @result
+    ClosedSubtabs.size_of(request_text, @decoded.wire_text, @target, @grpc_payload, res.try(&.head), res.try(&.body)) +
+      ws_out_messages_raw.sum(0_i64, &.payload.size.to_i64)
+  end
 end

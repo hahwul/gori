@@ -535,7 +535,7 @@ module Gori::Tui
       # Manual sessions hold only pasted tokens (secrets) and an empty request — kept
       # purely in-memory (db_id nil), like ephemeral WS/gRPC repeaters. This also avoids a
       # NOT NULL constraint on the empty `request` blob, and honours "tokens never persist".
-      return nil if view.config.mode.manual?
+      return nil unless stored_session?(view)
       id = @host.session.store.insert_sequencer_session(view.target_origin, view.request_bytes, view.http2?,
         view.sni_override, view.config_json, flow_id || view.captured_ref, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
@@ -706,6 +706,18 @@ module Gori::Tui
     end
 
     # --- SeededToolTabs hooks ---
+    private def blank_view : SequencerView
+      SequencerView.new
+    end
+
+    private def stored_session?(view : SequencerView) : Bool
+      !view.config.mode.manual?
+    end
+
+    private def save_positions(ids : Array(Int64)) : Bool
+      @host.session.store.set_sequencer_session_positions(ids)
+    end
+
     private def session_rows
       @host.session.store.sequencer_sessions
     end
@@ -724,8 +736,8 @@ module Gori::Tui
       @seq_events
     end
 
-    private def close_wording : {String, String, String}
-      {"SEQUENCER", "sequencing", "collected tokens"}
+    private def close_wording : {String, String, String, String}
+      {"SEQUENCER", "sequencing", "collected tokens", "sequence.reopen"}
     end
 
     private def update_session_row(id : Int64, v : SequencerView, cfg : String) : Bool

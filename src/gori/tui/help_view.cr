@@ -160,6 +160,7 @@ module Gori::Tui
       {"REPEATER", [
         Item.new("^R", "send the request · with 2+ marked sub-tabs, pick how: separately, one connection, race, A/B timing", "repeater.send"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "Reopen closed tab — request, name, tags and response, in this window", "repeater.reopen"),
         Item.new("e", "rename the sub-tab (on the strip)"),
         Item.new("/", "filter sub-tabs (tag: name: host: method:)", "repeater.filter-subtabs"),
         Item.new("↹", "complete filter field/value while filtering"),
@@ -204,6 +205,7 @@ module Gori::Tui
       {"FUZZER", [
         Item.new("⇧I", "send a flow/repeater here (History/Repeater)"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "Reopen closed tab — template and config, in this window", "fuzz.reopen"),
         Item.new("{editor.insert} / {editor.insert-enter}", "enter INS (edit) on target/template · esc back to READ"),
         Item.new("space", "command menu (READ mode on target/template/results/detail)"),
         # NOT `y · O`. The `*.copy-all` verbs are gone — `Runner#read_copy` folds it into one
@@ -252,6 +254,7 @@ module Gori::Tui
         Item.new("↑/↓ · ↵", "findings: select · open detail"),
         Item.new("{space:mine.repeater}", "send the selected finding to Repeater (param injected)", "mine.repeater"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
+        Item.new("^P →", "Reopen closed tab — request and config, in this window", "mine.reopen"),
       ]},
       {"JWT", [
         Item.new("^T", "switch decode ⟷ encode", "jwt.toggle-mode"),
@@ -323,6 +326,7 @@ module Gori::Tui
         Item.new("↑/↓ · ↵", "samples: select · open detail"),
         Item.new("⇧E", "export report", "sequence.export"),
         Item.new("^W · e", "close · rename the sub-tab (on the strip)"),
+        Item.new("^P →", "Reopen closed tab — request and config, in this window", "sequence.reopen"),
       ]},
       {"COMPARER", [
         Item.new("{comparer.pick-a} · {comparer.pick-b}", "pick flow A · flow B"),
