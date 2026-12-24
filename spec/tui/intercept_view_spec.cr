@@ -1264,6 +1264,20 @@ describe "Intercept verbs (P1)" do
       end
     end
 
+    it "is no edit once ⌃Z has put a binary message's bytes back" do
+      tmp_interceptor do |ic|
+        hold_ws(ic, Bytes[0x00, 0xFF, 0x10, 0x82], binary: true)
+        view = InterceptView.new
+        view.reload(ic)
+        view.toggle_edit
+        view.hex_key(hex_ev(Termisu::Input::Key::Delete))
+        view.held_edit_id.should_not be_nil
+        view.hex_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl))
+        view.held_edit_id.should be_nil
+        view.pending_edit.should be_nil
+      end
+    end
+
     it "keeps the hex buffer across an Esc back to the queue, and drops it for another item" do
       tmp_interceptor do |ic|
         bin = hold_ws(ic, Bytes[0x01, 0x02], binary: true)

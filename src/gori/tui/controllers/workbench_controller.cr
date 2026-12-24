@@ -1,6 +1,7 @@
 require "../tab_controller"
 require "../workbench_view"
 require "../text_area"
+require "../line_edit"
 require "../input_mode"
 require "../text_read_state"
 require "../clipboard"
@@ -21,6 +22,7 @@ module Gori::Tui
     property secret : String = ""
     property secret_cx : Int32 = 0
     property secret_pre : String = ""
+    getter secret_undo : LineUndo = LineUndo.new
     property mode : Symbol = :decode # :decode | the tool's second lens (:encode / :forge)
     property pane : Symbol = :input
     # Cached results (recomputed on edit, never on the render hot path).
@@ -304,7 +306,7 @@ module Gori::Tui
       c = ev.char || key.to_char
       if strip_chord(ev, c)
         # ^P / ^1-9 / ^N / ^W — answered before any pane sees the key.
-      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev)
+      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev) || clears_line?(ev)
         # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane(ev, c)
       elsif ev.ctrl? || ev.alt?
@@ -319,6 +321,16 @@ module Gori::Tui
         return route_pane(ev, c)
       end
       true
+    end
+
+    # ^U in a one-line field. ^A, ^E and ^W are the tab's own chords here (alg, $EDITOR, close).
+    private def clears_line?(ev : Termisu::Event::Key) : Bool
+      LineEdit.shell_action(ev) == :delete_to_start && line_field?(cur)
+    end
+
+    # Is a one-line field focused, rather than an editor or a read-only pane?
+    private def line_field?(s : S) : Bool
+      s.pane == :secret
     end
 
     # The tab's own ⌃ chords: ^P the palette, ^1-9 a sub-tab, ^N a new session, ^W a close.
@@ -454,7 +466,7 @@ module Gori::Tui
       when .up?   then cross_pane(s, -1)
       when .down? then cross_pane(s, 1)
       else
-        text, cx, changed = line_field_key(ev, c, s.secret, s.secret_cx)
+        text, cx, changed = line_field_key(ev, c, s.secret, s.secret_cx, s.secret_undo)
         s.secret = text
         s.secret_cx = cx
         if changed
@@ -464,28 +476,21 @@ module Gori::Tui
       end
     end
 
-    # One printable-key step over a single-line field: `{new_text, new_caret, changed?}`. The
-    # SECRET field and the Cookie SALT field differ only in the field triplet and their
-    # recompute callback, so the cursor arithmetic (left/right/home/end/backspace/insert) is
-    # stated once here; up/down cross panes and are handled by the caller before this.
-    # `changed?` gates the recompute. A SECRET is a plain String + caret index, not a
-    # TextArea, so it has no band to grow.
-    private def line_field_key(ev : Termisu::Event::Key, c : Char?, text : String, cx : Int32) : {String, Int32, Bool}
-      key = ev.key
-      case
-      when key.left?  then {text, {cx - 1, 0}.max, false}
-      when key.right? then {text, {cx + 1, text.size}.min, false}
-      when key.home?  then {text, 0, false}
-      when key.end?   then {text, text.size, false}
-      when key.backspace?
-        cx > 0 ? {text[0, cx - 1] + text[cx..], cx - 1, true} : {text, cx, false}
+    # One key over a single-line field: `{new_text, new_caret, changed?}`. SECRET, KEY and the
+    # Cookie SALT differ only in what they hold and what they recompute, so the keys are
+    # `LineEdit`'s for all three, undo included; up/down cross panes and are handled by the
+    # caller before this. `changed?` gates the recompute. A SECRET is a plain String + caret
+    # index, not a TextArea, so it has no band to grow.
+    private def line_field_key(ev : Termisu::Event::Key, c : Char?, text : String, cx : Int32,
+                               undo : LineUndo) : {String, Int32, Bool}
+      if act = LineEdit.field_action(ev)
+        now, at = LineEdit.apply(act, text, cx, undo)
+      elsif c && plain_char?(ev, c)
+        now, at = LineEdit.insert(c, text, cx, undo)
       else
-        if c && !ev.ctrl? && !ev.alt? && !c.control?
-          {text[0, cx] + c.to_s + text[cx..], cx + 1, true}
-        else
-          {text, cx, false}
-        end
+        return {text, cx, false}
       end
+      {now, at, now != text}
     end
 
     # ---- read-only DECODED / OUTPUT panes ----

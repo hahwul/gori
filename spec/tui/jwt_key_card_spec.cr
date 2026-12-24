@@ -37,6 +37,10 @@ private def press(ctl : JwtController, key : Key, char : Char? = nil) : Nil
   ctl.handle_body_key(Termisu::Event::Key.new(key, char: char))
 end
 
+private def ctrl(ctl : JwtController, key : Key, more : Termisu::Input::Modifier = :none) : Nil
+  ctl.handle_body_key(Termisu::Event::Key.new(key, Termisu::Input::Modifier::Ctrl | more)).should be_true
+end
+
 private def type(ctl : JwtController, text : String) : Nil
   text.each_char { |c| press(ctl, Key.from_char(c), c) }
 end
@@ -463,6 +467,45 @@ describe "JWT tab: finding the secret" do
       press(ctl, Key::Backspace)
       screen(ctl)
       s.key_state.no_match?.should be_true
+    end
+  end
+
+  it "undoes and redoes typing, ^U and a paste, checking the token again each time" do
+    with_jwt_tab do |ctl, _host, _root|
+      s = open_key(ctl, hs("hunter2"))
+      type(ctl, "hunter2")
+      s.key_state.verified?.should be_true
+      ctrl(ctl, Key::LowerU)
+      s.key_text.should eq("")
+      s.key_state.verified?.should be_false
+      ctrl(ctl, Key::LowerZ)
+      s.key_text.should eq("hunter2")
+      s.key_state.verified?.should be_true
+
+      ctl.paste_text("-pasted\n").should be_true
+      s.key_text.should eq("hunter2-pasted")
+      ctrl(ctl, Key::LowerZ) # a paste is one step
+      s.key_text.should eq("hunter2")
+      ctrl(ctl, Key::LowerZ, Termisu::Input::Modifier::Shift)
+      s.key_text.should eq("hunter2-pasted")
+    end
+  end
+
+  it "keeps the bytes of a key that is not UTF-8 through an edit and its undo" do
+    with_jwt_tab do |ctl, host, root|
+      secret = String.new(Bytes[0x63, 0xE9, 0x66])
+      host.wordlist = write(root, "list.txt", "#{secret}\n")
+      s = open_key(ctl, hs(secret))
+      press(ctl, Key::Enter)
+      finish_search(ctl)
+      type(ctl, "x")
+      s.key_text.to_slice.should eq(Bytes[0x63, 0xE9, 0x66, 0x78])
+      press(ctl, Key::Backspace)
+      s.key_text.to_slice.should eq(secret.to_slice)
+      s.key_state.verified?.should be_true
+      ctrl(ctl, Key::LowerU)
+      ctrl(ctl, Key::LowerZ)
+      s.key_text.to_slice.should eq(secret.to_slice)
     end
   end
 

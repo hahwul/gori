@@ -163,7 +163,7 @@ module Gori::Tui
     def sitemap_toggle_untested : Nil
       @sitemap.toggle_untested
       reload
-      @host.status(@sitemap.untested? ? "untested only — History and saved runs count as tested" : "tested endpoints shown too")
+      @host.status(@sitemap.untested? ? "untested only — browsing and crawling do not count as tests" : "tested endpoints shown too")
     end
 
     def tab : Symbol

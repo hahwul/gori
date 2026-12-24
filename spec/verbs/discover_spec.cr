@@ -7,6 +7,7 @@ describe "Gori::Verbs.register_discover" do
 
   it "controls the current run from the Discover scope" do
     {"discover.run"   => :discover_run,
+     "discover.new"   => :discover_new,
      "discover.stop"  => :discover_stop,
      "discover.pause" => :discover_toggle_pause,
     }.each do |id, intent|
@@ -17,11 +18,11 @@ describe "Gori::Verbs.register_discover" do
 
   # `discover.run` stays: with no run it answers with where to start one, and a gated ^R
   # would be a silent key on the tab whose footer names it.
-  it "offers only Run and the strip escape while the RUNS list is empty" do
+  it "offers only the two starts and the strip escape while the RUNS list is empty" do
     ctx = FakeExecContext.new
     ctx.discover_has_run = false
     live = r.select { |v| v.scope == Gori::Verb::Scope::Discover && v.available?(ctx) }.map(&.id)
-    live.sort.should eq(["discover.run", "discover.to-menu"])
+    live.sort.should eq(["discover.new", "discover.run", "discover.to-menu"])
     ctx.discover_has_run = true
     r["discover.stop"].available?(ctx).should be_true
   end
@@ -36,6 +37,17 @@ describe "Gori::Verbs.register_discover" do
     r["app.palette"].chords.should eq([typed_chord("p", ctrl: true)])
     r["discover.run"].chords.should eq([typed_chord("r", ctrl: true)])
     r["discover.stop"].chords.should eq([typed_chord("x", ctrl: true)])
+  end
+
+  # ^R re-runs the selected row, so a finished run used to hide the typed URL until dismissed.
+  it "starts a new URL on `n`, whatever the RUNS list holds" do
+    r["discover.new"].chords.should eq([typed_chord("n")])
+    r["discover.new"].menu_key.should eq('n')
+    ctx = FakeExecContext.new
+    [true, false].each do |listed|
+      ctx.discover_has_run = listed
+      r["discover.new"].available?(ctx).should be_true
+    end
   end
 
   it "escapes back to the Sitemap/Discover strip, not the tab bar" do

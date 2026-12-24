@@ -14,6 +14,7 @@ module Gori::Tui
     property salt : String = ""
     property salt_cx : Int32 = 0
     property salt_pre : String = ""
+    getter salt_undo : LineUndo = LineUndo.new
     property format : String = "auto"      # auto | flask | rack | django
     property algorithm : String = "sha256" # sha256 | sha1 (Django only)
     # False until the operator cycles the algorithm by hand. While false, a Django cookie's
@@ -223,7 +224,7 @@ module Gori::Tui
       when .up?   then cross_pane(s, -1)
       when .down? then cross_pane(s, 1)
       else
-        text, cx, changed = line_field_key(ev, c, s.salt, s.salt_cx)
+        text, cx, changed = line_field_key(ev, c, s.salt, s.salt_cx, s.salt_undo)
         s.salt = text
         s.salt_cx = cx
         if changed
@@ -231,6 +232,10 @@ module Gori::Tui
           recompute_signature(s)
         end
       end
+    end
+
+    private def line_field?(s : CookieSession) : Bool
+      super || s.pane == :opts
     end
 
     private def on_secret_edit(s : CookieSession) : Nil
@@ -252,8 +257,10 @@ module Gori::Tui
       return super unless picks_wordlist?
       s = cur
       text = text.rstrip("\r\n")
-      s.secret = s.secret[0, s.secret_cx] + text + s.secret[s.secret_cx..]
+      was, cx = s.secret, s.secret_cx
+      s.secret = was[0, cx] + text + was[cx..]
       s.secret_cx += text.size
+      s.secret_undo.note(was, cx, s.secret, s.secret_cx)
       s.secret_pre = ""
       on_secret_edit(s)
       true
@@ -634,8 +641,10 @@ module Gori::Tui
       s.payload.set_text("")
       s.secret = ""
       s.secret_cx = 0
+      s.secret_undo.clear
       s.salt = ""
       s.salt_cx = 0
+      s.salt_undo.clear
       recompute_decode(s)
       recompute_output(s)
       @host.status("cleared")

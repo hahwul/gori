@@ -172,7 +172,7 @@ gori run mine <flow-id> \
 
 Miner가 숨은 입력값을 찾는다면, **Discover**는 숨은 엔드포인트를 찾습니다. 직접 눌러 보지 않은 링크까지 따라가며 사이트를 스파이더링하고, 링크되지 않은 디렉터리와 경로(`/admin`, `.git/config`, `/api/v2`)를 브루트포스합니다. **Target** 탭 아래 Sitemap 옆의 서브탭이며, 찾아낸 엔드포인트는 모두 그 Sitemap에 들어갑니다.
 
-지금 있는 자리에서 실행을 시작하세요. **Sitemap** 노드나 **History** 플로우에서 `Space` `>` `D`(**Send flow to…** → Sitemap에서는 **Discover here**, History에서는 **Discover from flow**)를 누르면 됩니다. 작은 팝업에서 탐색 방식(spider, bruteforce, 또는 기본값인 둘 다), 최대 깊이, 크롤 스코프, 동시성을 선택합니다. 실행은 백그라운드에서 진행됩니다. 하단 바에서 상태를 확인하고, Discover 서브탭에서 일시중지하거나 멈추며(`^X` 중지, `p` 일시중지), 완료 알림에서 결과로 바로 이동할 수 있습니다.
+지금 있는 자리에서 실행을 시작하세요. **Sitemap** 노드나 **History** 플로우에서 `Space` `>` `D`(**Send flow to…** → Sitemap에서는 **Discover here**, History에서는 **Discover from flow**)를 누르면 됩니다. 작은 팝업에서 탐색 방식(spider, bruteforce, 또는 기본값인 둘 다), 최대 깊이, 크롤 스코프, 동시성을 선택합니다. 아직 캡처하지 않은 대상이라면 Discover 서브탭에서 `n`을 누르고 URL을 입력하세요. 실행은 백그라운드에서 진행됩니다. 하단 바에서 상태를 확인하고, Discover 서브탭에서 일시중지하거나 멈추며(`^X` 중지, `p` 일시중지), 완료 알림에서 결과로 바로 이동할 수 있습니다.
 
 각 발견 항목은 Discover가 보낸 요청과 서버가 돌려준 응답까지 함께 저장되므로, FINDINGS 표에서 `Enter`(또는 `o`)를 누르면 History와 같은 상세 화면에서 그 교환이 열립니다. 헤더, 본문, JSON 정렬 보기가 같고, 거기서 `^R`로 Repeater에 보낼 수 있습니다. 헤드리스 실행과 MCP 실행도 같은 바이트를 저장하므로 `gori run show`나 `get_flow`로도 열립니다.
 

@@ -348,7 +348,7 @@ module Gori::Tui
         decoder_new
       elsif ev.ctrl? && key.lower_w?
         decoder_close
-      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev)
+      elsif ev.ctrl_z? || (LineEdit.history_action(ev) && !editor_pane?) || editing_motion?(ev) || clears_chain?(ev)
         # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane_keys(ev, c)
       elsif ev.ctrl? || ev.alt?
@@ -368,6 +368,11 @@ module Gori::Tui
         return route_pane_keys(ev, c)
       end
       true
+    end
+
+    # ^U in CHAIN, the one-line field here. ^A, ^E and ^W stay the tab's and the shell's chords.
+    private def clears_chain?(ev : Termisu::Event::Key) : Bool
+      cur.pane == :chain && LineEdit.shell_action(ev) == :delete_to_start
     end
 
     # The focused pane's own key handling — shared by the fall-through above and the ^Z arm.

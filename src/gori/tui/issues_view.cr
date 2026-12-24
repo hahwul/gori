@@ -81,7 +81,7 @@ module Gori::Tui
       # every `/` keystroke, and the cursor is already id-anchored across a reload (see
       # apply_filter), so an index-keyed set would silently retarget. A mark the current
       # filter hides stays marked (marked_hidden_count reports it); a mark whose issue is
-      # gone simply fails to resolve at the verb.
+      # gone goes with it at the next `reload`.
       @marks = Marks(Int64).new
       @notes_mode = InputMode::Read
       @notes_read = TextReadState.new
@@ -130,6 +130,9 @@ module Gori::Tui
 
     def reload(store : Store) : Nil
       @all = store.issue_rows
+      # An issue a peer deleted takes its mark along. Left behind, it counted as hidden by a
+      # filter that hid nothing, and every batch verb acted on it alone: on no issue at all.
+      @marks.keep(@all.map(&.id).to_set) unless @marks.empty?
       @preview_cache = nil
       @preview_notes = nil
       @host_pool = nil
@@ -803,8 +806,8 @@ module Gori::Tui
       @marks.size
     end
 
-    # Marks the current filter does NOT show (or whose issue a peer deleted). Surfaced next
-    # to the count so a set larger than what's on screen is never a surprise.
+    # Marks the current filter does NOT show. Surfaced next to the count so a set larger than
+    # what's on screen is never a surprise.
     def marked_hidden_count : Int32
       return 0 if @marks.empty?
       visible = 0
@@ -816,8 +819,6 @@ module Gori::Tui
     # order, so sorting ids is enough), issues are ordered by severity DESC, created_at DESC
     # — so the order has to come from the list itself. @all, not @issues: the unfiltered
     # store list is still in display order AND still places marks the active filter hides.
-    # An id missing from @all was deleted by a peer session; dropping it here is the same
-    # "a stale mark simply fails to resolve" rule the batch handlers follow.
     # The rows `y` copies from the LIST: the marks if any, else the cursor row — each as
     # `[severity] title (host)`, one per line.
     #
@@ -853,8 +854,6 @@ module Gori::Tui
     # What an export writes and how its card names it: the marks if any are set, else what
     # the filter shows, else nil: every issue. The marks win over the filter as they do for
     # every batch verb: a mark the filter hides is still one the operator chose.
-    # A mark whose issue a peer deleted resolves to nothing and counts as no mark: otherwise an
-    # all-stale mark set exports an empty list, refused as "no issues match the filter".
     def export_selection : {Array(Int64), String}?
       ids = marked_ids
       return {ids, Gori.plural(ids.size, "marked issue")} unless ids.empty?

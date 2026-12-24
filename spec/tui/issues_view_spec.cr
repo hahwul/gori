@@ -71,7 +71,6 @@ describe Gori::Tui::IssuesView do
       marks_view(store) do |view, ids|
         crit, high, _low, _info = ids
         view.export_selection.should be_nil # all — the runner counts them from the store
-        view.start_query
         "sev:>=high".each_char { |c| view.query_insert(c) }
         view.stop_query
         view.export_selection.should eq({[crit, high], "2 issues matching the filter"})
@@ -82,18 +81,27 @@ describe Gori::Tui::IssuesView do
     end
   end
 
-  # A peer deleting the only marked issue leaves a mark that resolves to nothing: it must not
-  # turn the export into an empty list (refused as "no issues match the filter").
-  it "exports everything when every mark is stale" do
+  # A mark left on an issue a peer deleted counted as "1 hidden" with no filter on, and every
+  # batch verb acted on it alone: on nothing.
+  it "drops the mark of an issue a peer deleted, and keeps one the filter hides" do
     with_store do |store|
       marks_view(store) do |view, ids|
-        _crit, high, _low, _info = ids
+        crit, high, _low, _info = ids
         view.select_index(1)
         view.toggle_mark
         store.delete_issue(high)
         view.reload(store)
-        view.mark_count.should eq(1) # the stale mark is kept, it just fails to resolve
+        view.mark_count.should eq(0)
+        view.marked_hidden_count.should eq(0)
+        view.target_ids.should eq([view.selected_id]) # the verbs are back on the cursor row
         view.export_selection.should be_nil
+
+        view.select_index(0)
+        view.toggle_mark
+        "severity:low".each_char { |c| view.query_insert(c) }
+        view.reload(store)
+        view.marked_hidden_count.should eq(1)
+        view.target_ids.should eq([crit])
       end
     end
   end
@@ -940,7 +948,6 @@ describe Gori::Tui::IssuesView do
         view.wheel_preview(5)
         view.reload(store)
         view.preview_scroll.should eq(5)
-        view.start_query
         "host:b".each_char { |c| view.query_insert(c) }
         view.stop_query
         view.preview_scroll.should eq(0)
@@ -976,7 +983,6 @@ describe Gori::Tui::IssuesView do
   it "preserves a filter when a jump target has disappeared" do
     with_store do |store|
       marks_view(store) do |view, ids|
-        view.start_query
         "host:b".each_char { |c| view.query_insert(c) }
         view.stop_query
         view.open_by_id(store, -1_i64).should be_false
@@ -1003,7 +1009,6 @@ describe Gori::Tui::IssuesView do
   it "copies each requested row once in display order even across a filter" do
     with_store do |store|
       marks_view(store) do |view, ids|
-        view.start_query
         "host:b".each_char { |c| view.query_insert(c) }
         view.stop_query
         view.copy_rows_text([ids.last, ids.first, ids.last, -1_i64]).should eq(

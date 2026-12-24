@@ -34,6 +34,7 @@ module Gori::Tui
     property key_text : String = ""
     property key_cx : Int32 = 0
     property key_pre : String = ""
+    getter key_undo : LineUndo = LineUndo.new
     # A wordlist found the EMPTY secret, which the field cannot tell from no key typed.
     property? key_empty_secret : Bool = false
     # The KEY that `carry_key` last put into SECRET, so a SECRET the operator then emptied (to
@@ -255,7 +256,7 @@ module Gori::Tui
       when .down?  then cross_pane(s, 1)
       when .enter? then ask_wordlist(s)
       else
-        text, cx, changed = line_field_key(ev, c, s.key_text, s.key_cx)
+        text, cx, changed = line_field_key(ev, c, s.key_text, s.key_cx, s.key_undo)
         return s.key_cx = cx unless changed
         s.set_key(text, cx)
         recompute_key(s)
@@ -272,13 +273,19 @@ module Gori::Tui
       return super unless key_focused?
       s = cur
       text = text.rstrip("\r\n") unless text.includes?("-----BEGIN")
-      s.set_key(s.key_text[0, s.key_cx] + text + s.key_text[s.key_cx..], s.key_cx + text.size)
+      was, cx = s.key_text, s.key_cx
+      s.set_key(was[0, cx] + text + was[cx..], cx + text.size)
+      s.key_undo.note(was, cx, s.key_text, s.key_cx)
       recompute_key(s)
       true
     end
 
     private def key_focused? : Bool
       cur.mode == :decode && cur.pane == :key
+    end
+
+    private def line_field?(s : JwtSession) : Bool
+      super || s.pane == :key
     end
 
     # Esc stops a running search before it leaves the card.
@@ -645,8 +652,10 @@ module Gori::Tui
       s.payload.set_text("")
       s.secret = ""
       s.secret_cx = 0
+      s.secret_undo.clear
       s.carried_key = nil
       s.set_key("")
+      s.key_undo.clear
       recompute_decode(s)
       recompute_output(s)
       @host.status("cleared")

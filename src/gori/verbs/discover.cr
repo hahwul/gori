@@ -3,16 +3,21 @@ require "../verb"
 module Gori
   module Verbs
     # Verbs for the Discover sub-tab (under Target). Runs are launched from the Sitemap/
-    # History space menu ("Discover here") — these control the current run in the sub-tab.
+    # History space menu ("Discover here") or on a typed URL (`discover.new`); the rest control
+    # the current run in the sub-tab.
     def self.register_discover(r : Verb::Registry) : Nil
-      # These act on a run or its findings, and a run can only be started from a host (Sitemap)
-      # or a flow (History). With the RUNS list empty they were dead rows on the tab's menu.
-      # `discover.run` is left ungated on purpose: with no run selected it opens the config
-      # popup on a typed URL (`Runner#discover_run`), so a target never captured starts here.
+      # These act on a run or its findings: with the RUNS list empty they were dead rows on the
+      # tab's menu. `discover.run` is left ungated on purpose: with no run selected it opens the
+      # config popup on a typed URL (`Runner#discover_run`), as `discover.new` always does.
       has_run = ->(ctx : Verb::ExecContext) { ctx.discover_has_run? }
       r.register Verb::Definition.new(
         "discover.run", "Run / re-run", "Start (or re-run) the selected discovery run",
         Verb::Scope::Discover, [Verb::Chord.new("r", ctrl: true)], intent: :run) { |ctx| ctx.discover_run; nil }
+
+      # ^R re-runs the selected row, so with a finished run listed a typed URL needs a key of its own.
+      r.register Verb::Definition.new(
+        "discover.new", "New run", "Start a discovery run on a URL you type",
+        Verb::Scope::Discover, [Verb::Chord.new("n")], intent: :new) { |ctx| ctx.discover_new; nil }
 
       r.register Verb::Definition.new(
         "discover.stop", "Stop", "Stop the selected discovery run (in-flight requests finish)",

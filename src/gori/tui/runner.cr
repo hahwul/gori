@@ -1737,6 +1737,8 @@ module Gori::Tui
       # single `d` would delete a line.
       pending_op = @editor_op
       @editor_op = nil
+      first_digit = @digit_press # spent the same way: any key between two digits parts them
+      @digit_press = nil
       # Deliberate quit: ^D (or ^C) must be pressed twice in a row — the first press
       # arms and hints in the status bar; any other key disarms. (Q no longer quits;
       # `q` still returns to the project picker.) Handled before everything else so
@@ -1856,6 +1858,7 @@ module Gori::Tui
       #
       # Routed through the keymap rather than calling `focus_visible_tab` directly, so the
       # family stays rebindable and a scoped digit binding would still win.
+      return if doubled_digit?(ev, first_digit)
       if tab_digit_family?(ev) && !text_input_active?
         return if dispatch_chord(ev)
       end
@@ -5698,6 +5701,7 @@ module Gori::Tui
       return unless t = tabs[n - 1]?
       if Runner.digit_enters?(@focus, @menu_more, @active_tab, t[0])
         focus_pane(:body)
+        @digit_press = @digit_press.try(&.copy_with(entered: true))
       else
         focus_tab(t[0], focus: :menu)
       end
@@ -5709,6 +5713,31 @@ module Gori::Tui
     # to the bar.
     def self.digit_enters?(focus : Symbol, menu_more : Bool, active : Symbol, tab : Symbol) : Bool
       focus == :menu && !menu_more && active == tab
+    end
+
+    # One press of a bare digit. `entered`: that press already went into the tab's body.
+    record DigitPress, char : Char, at : Time::Instant, entered : Bool = false do
+      # Two presses this close together are one `5 5`.
+      PAIR = 500.milliseconds
+
+      def doubled_by?(char : Char, at : Time::Instant) : Bool
+        @char == char && at - @at < PAIR
+      end
+    end
+
+    # The first half of a possible `5 5`, until the next key.
+    @digit_press : DigitPress? = nil
+
+    # Is `ev` the second half of a `5 5` whose first press already entered the body, because the
+    # operator stood on that tab's chip? Then it is spent here: climbing back to the bar would
+    # leave the keys after it to the app (`i` holds all traffic). It is asked ahead of the text
+    # gate, since the body entered may be a field. A later digit climbs to the bar as before.
+    private def doubled_digit?(ev : Termisu::Event::Key, first : DigitPress?) : Bool
+      return false unless tab_digit_family?(ev) && (c = ev.char || ev.key.to_char)
+      now = Time.instant
+      return first.entered if first && first.doubled_by?(c, now)
+      @digit_press = DigitPress.new(c, now)
+      false
     end
 
     # The verb of the digit that enters the active tab past its sub-tab strip. nil without a
