@@ -53,6 +53,8 @@ interactsh를 쓰면 gori가 로컬에서 RSA 키 쌍을 생성해 공개 키를
 | `↵` | 이 세션의 폴링 재개 |
 | `x` | 릴리스: 끝난 engagement의 서버 측 상태를 해제합니다. 콜백은 남습니다. |
 
+interactsh 서버는 재시작 등으로 등록 정보를 잃을 수 있습니다. 이때 폴링 오류가 서버에 세션이 더 이상 없다고 알려줍니다. `Ctrl-X`로 멈추고 `Shift-R`로 재개하면 같은 세션이 다시 등록되고, 심어둔 payload도 다시 resolve됩니다. 그 사이에 온 콜백은 유실됩니다.
+
 콜백은 프로젝트별로 보존되는 이력입니다. gori는 시작할 때 리스너를 재개하지 않으므로, 프로젝트를 다시 열어도 확인 없이 서드파티 provider에 다시 연결하지 않습니다.
 
 세 표면 모두 같은 세션을 재개합니다. `gori run oast list` / `resume` / `release`와 MCP `list_oast_sessions` / `oast_resume` / `oast_release`는 이 피커가 보여주는 것과 동일한 행을 다루고, 헤드리스로 재개한 리스너도 콜백을 프로젝트에 기록하므로 탭에서도 보입니다. `gori run oast listen`과 MCP `oast_start`는 기본적으로 임시입니다. 프로젝트 없이 등록하므로 그 등록은 프로세스와 함께 끝납니다. 다만 `--save` / `persist: true`를 주면 같은 행을 쓰기 때문에, 헤드리스나 에이전트가 띄운 리스너도 이 피커에 올라옵니다.

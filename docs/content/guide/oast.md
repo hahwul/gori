@@ -53,6 +53,8 @@ Many callbacks arrive late: a stored payload that only fires when someone opens 
 | `↵` | Resume polling this session |
 | `x` | Release it: deregister the server-side state for a finished engagement. Its callbacks stay. |
 
+An interactsh server can lose a registration, for example when it restarts. The poll error then says that the server no longer holds the session. Stop the listener with `Ctrl-X` and resume it with `Shift-R` to register the same session again, and the payloads you planted resolve again. Callbacks that arrived in between are lost.
+
 Callbacks are durable per-project history. gori does not resume a listener on startup, so reopening a project does not reconnect you to a third-party provider without asking.
 
 All three surfaces resume the same sessions. `gori run oast list` / `resume` / `release` and the MCP `list_oast_sessions` / `oast_resume` / `oast_release` act on the rows this picker shows, and a resumed headless listener writes its callbacks into the project, where the tab shows them too. `gori run oast listen` and MCP `oast_start` are ad-hoc by default. They register with no project behind them, and those registrations end with the process. `--save` / `persist: true` writes the same kind of row, so a headless or agent-driven listener lands in this picker too.

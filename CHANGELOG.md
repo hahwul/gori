@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The OAST tab is faster and holds far less memory. A project with thousands of callbacks opens at once, a callback of several MB scrolls without lag, and a burst of callbacks or a large poll no longer freezes the screen (#2372).
+- OAST callbacks are no longer lost when you stop a listener or leave the project during a poll, or when the project database is busy. The tab says so, keeps them in memory and saves them again. A provider that answers with a log of more than 2,000 entries no longer announces all of them on every poll (#2372).
+- When an interactsh server no longer holds a session, for example after a restart, the error says so and that resuming the listener brings its payloads back (#2372).
 - A Fuzzer run with large responses can be saved again. Its archive gave up as soon as answers arrived faster than the disk took them, so `Shift-E`, `gori run fuzz save` and MCP `save_results` lost the run (#2363).
 - The Fuzzer's count and time left stay current on a fast run, where they used to stop near 256. A run also takes less CPU, and less than half the memory when responses are large (#2363).
 - A saved Fuzzer result shows the request sent on the wire only when it differs from the one the run built. In JSON, `wire` is null otherwise (#2363).
