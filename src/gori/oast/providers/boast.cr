@@ -36,7 +36,7 @@ module Gori::Oast
       unless resp.status == 200
         raise Gori::Error.new("BOAST poll: HTTP #{resp.status} #{snippet(resp.body)}")
       end
-      array_field(parse_json(resp.body), "events").compact_map { |ev| to_interaction(ev) }
+      interactions(array_field(parse_json(resp.body), "events")) { |ev| to_interaction(ev) }
     end
 
     private def secret_headers : Hash(String, String)

@@ -129,6 +129,17 @@ module Gori::Oast
     # ---- shared helpers for the JSON providers ----
 
     # Parse a response body as JSON, or raise a clean engine error with a short snippet.
+    # Every interaction of one poll. A provider answers with all it holds, and turning thousands
+    # of them into rows is real work, so the TUI and the proxy get their turns in between (P6).
+    protected def interactions(items : Array(JSON::Any), & : JSON::Any -> Interaction?) : Array(Interaction)
+      out = [] of Interaction
+      items.each_with_index do |item, i|
+        TimeSlice.tick(i, after: 0)
+        (yield item).try { |interaction| out << interaction }
+      end
+      out
+    end
+
     protected def parse_json(body : String) : JSON::Any
       JSON.parse(body)
     rescue JSON::ParseException

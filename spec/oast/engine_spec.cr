@@ -229,6 +229,26 @@ describe Gori::Oast do
       i.raw_request.should contain("opcode: QUERY")
     end
 
+    # interactsh hands over a poll once and forgets it, so what one bad item costs is that item.
+    it "keeps the interactions around a malformed one, and lets other fibers run between them" do
+      provider = O::Interactsh.new("https://oast.pro")
+      session = O::Session.new(1_i64, O::ProviderKind::Interactsh, "https://oast.pro",
+        "abc123", "sec", private_key_pem: PRIV_PEM, registered: true)
+      data = Array.new(3000) { MSG_B64 } + ["not base64!", "", Base64.strict_encode("x" * 40), nil, MSG_B64]
+      turns = 0
+      polling = true
+      spawn do
+        while polling
+          turns += 1
+          Fiber.yield
+        end
+      end
+      results = provider.poll(FakeHttp.new("/poll", {"data" => data, "aes_key" => AESKEY_B64}.to_json), session)
+      polling = false
+      results.size.should eq(3001)
+      turns.should be > 1
+    end
+
     it "generates local payloads with the session id and a zbase32 nonce" do
       provider = O::Interactsh.new("https://oast.pro")
       correlation_id = "c6rj61aciaeutn2ae680"

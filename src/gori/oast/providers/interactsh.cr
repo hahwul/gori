@@ -80,22 +80,18 @@ module Gori::Oast
       raise Gori::Error.new("interactsh poll: session has no private key") unless rsa
       aes_key = rsa.oaep_sha256_decrypt(Base64.decode(aes_key_b64))
 
-      out = [] of Interaction
-      data.each do |item|
-        b64 = item.as_s?
-        next unless b64
+      interactions(data) do |item|
+        next unless b64 = item.as_s?
         # One malformed item must not sink the batch: interactsh delivers a whole poll at once and
         # marks it consumed server-side, so a raise out of Base64.decode / parse_json here would
         # drop the siblings that decoded fine. Skip the bad item; keep the good ones.
         begin
           plaintext = decrypt_interaction(session, aes_key, Base64.decode(b64))
-          next unless plaintext
-          out << to_interaction(parse_json(plaintext))
+          to_interaction(parse_json(plaintext)) if plaintext
         rescue
-          next
+          nil
         end
       end
-      out
     end
 
     def deregisters? : Bool

@@ -47,7 +47,7 @@ module Gori::Oast
       unless resp.status == 200
         raise Gori::Error.new("webhook.site poll: HTTP #{resp.status} #{snippet(resp.body)}")
       end
-      array_field(parse_json(resp.body), "data").compact_map { |it| to_interaction(it) }.reverse
+      interactions(array_field(parse_json(resp.body), "data")) { |it| to_interaction(it) }.reverse!
     end
 
     def deregisters? : Bool

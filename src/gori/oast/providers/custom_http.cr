@@ -61,7 +61,7 @@ module Gori::Oast
       unless resp.status == 200
         raise Gori::Error.new("custom-http poll: HTTP #{resp.status} #{snippet(resp.body)}")
       end
-      items_array(parse_json(resp.body)).compact_map { |it| to_interaction(it) }
+      interactions(items_array(parse_json(resp.body))) { |it| to_interaction(it) }
     end
 
     private def custom_headers : Hash(String, String)
