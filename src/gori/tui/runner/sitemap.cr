@@ -246,16 +246,23 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def sitemap_repeater_marked : Nil
     view = sitemap_controller.view
     wanted = view.target_keys.size
-    ids = view.target_endpoints.compact_map do |ep|
+    found = view.target_endpoints.compact_map do |ep|
       sitemap_flow_id(ep)
-    end.uniq!
+    end
+    ids = found.uniq
     if ids.empty?
       @toast = "no captured requests for the #{Gori.plural(wanted, "marked path")} — capture them, or use Discover"
       return
     end
     # One flow behind the whole set — a single mark, or N marks that share a representative
     # request — is not a batch: open it straight away, like the cursor row and History's ^R.
-    return repeater_flow(ids.first) if ids.size == 1
+    # A mark that found no request is still said.
+    if ids.size == 1
+      repeater_flow(ids.first)
+      missing = wanted - found.size
+      @toast = "opened 1 of #{wanted} marked paths — #{missing} #{missing == 1 ? "has" : "have"} no captured request" if missing > 0
+      return
+    end
     return unless targets = batch_within_cap(ids, "Repeater", subject: "endpoints")
     confirm("SEND TO REPEATER", "Open #{targets.size} endpoints as #{targets.size} Repeater sub-tabs?",
       confirm_label: "open", danger: false) do

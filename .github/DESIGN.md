@@ -7960,3 +7960,26 @@ matched no message, `-status:>=foo` matched every one, and both were saved as wo
   condition: an unknown field, a `status` or `port` that is not a number, a `proto` other than `ws`
   or `http`.
 - **Typing in the TUI's intercept bar is not refused.** A half-typed condition there is normal.
+
+### 2026-12-24 — A Repeater save never overwrites a peer's edit (#2384)
+
+A tab with unsaved edits does not take a peer's rewrite of its row, so that nothing the operator
+typed is lost. Its next save then wrote over the peer's version without a word.
+
+- **Both are kept, and nobody is asked.** The save compares the row with the version the tab last
+  read, inside its own write (`Store#update_repeater(expected:)`). When they differ, the peer's
+  version keeps the row and the operator's becomes a new tab right after it, as a note does.
+- **Every save path does the same**, leaving the tab, the project or the program included, since
+  the save on the way out is the one nobody watches.
+- **Only the request side counts.** A peer's stored answer is no conflict.
+
+### 2026-12-24 — Run history lists the runs no session owns (#2384)
+
+An agent's `save_results` and `gori run fuzz save` store runs under no Fuzzer session, and the TUI
+listed only the active session's own. The operator could not open what the agent had saved.
+
+- **They are listed on every tab, and on an empty one**, with who saved them and their target.
+- **One opens in a tab of its own**, on the first request it kept. Loaded into the tab in front, its
+  answers would stand under a template that never sent them.
+- **The run stays unowned.** A tab that claimed it would delete it on closing, as a tab does with its
+  own runs. So reopening the project does not restore it: only a session's own latest run is.

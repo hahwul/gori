@@ -933,3 +933,99 @@ describe "RepeaterController#temporary_sessions" do
     end
   end
 end
+
+# The tab held its own edits and saved them over a row an agent had rewritten in the meantime,
+# and neither side heard of it.
+describe "RepeaterController saving over a peer's edit" do
+  theirs = "GET /theirs HTTP/1.1\r\nHost: h.test\r\n\r\n"
+  mine = "GET /mine HTTP/1.1\r\nHost: h.test\r\n\r\n"
+  requests = ->(store : Gori::Store) { store.repeaters_meta.map { |r| {r.id, String.new(r.request)} } }
+
+  it "keeps both: the peer's on its row, this tab's on a new one right after it" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      ctl.repeater_from_request("https://h.test", HTTP_REQ, false, nil, name: "login")
+      ctl.repeater_from_request("https://h.test", HTTP_REQ, false, nil)
+      ctl.jump_subtab(0)
+      first, second = store.repeaters_meta.map(&.id)
+      tab_view = ctl.current_view.not_nil!
+      tab_view.replace_request(mine)
+      store.update_repeater(first, "https://h.test", theirs.to_slice, false, true).should be_true
+      ctl.reconcile
+      tab_view.request_text.should eq(mine) # an edited tab is not synced
+
+      ctl.save_all.should be_true
+      host.statuses.last.should eq(RepeaterController::KEPT_BOTH)
+      tab_view.dirty?.should be_false
+      new_id = ctl.current_session_db_id.not_nil!
+      requests.call(store).should eq([{first, theirs}, {new_id, mine}, {second, HTTP_REQ}])
+      store.get_repeater(new_id).not_nil!.name.should eq("login copy")
+
+      ctl.reconcile
+      ctl.count.should eq(3)
+      ctl.current_view.not_nil!.should be(tab_view)
+      ctl.view_at(0).not_nil!.request_text.should eq(theirs)
+
+      # From here on the tab is an ordinary one.
+      tab_view.replace_request("#{mine}again")
+      ctl.save_all.should be_true
+      store.repeaters_meta.size.should eq(3)
+    end
+  end
+
+  it "writes in place when nobody touched the row, however often it saves" do
+    with_repeater_controller(->(store : Gori::Store) {
+      # A length that disagrees with its body is reflected on open, so pane and row differ.
+      store.insert_repeater("https://h.test", "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: 9\r\n\r\nab".to_slice, false, true, nil, 0, "")
+      nil
+    }) do |ctl, host|
+      store = host.session.store
+      id = ctl.current_session_db_id.not_nil!
+      {"one", "two"}.each do |body|
+        ctl.current_view.not_nil!.replace_request("#{mine}#{body}")
+        # The label and the answer are written by others all the time, and are not the request.
+        store.set_repeater_name(id, body).should be_true
+        store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, nil, nil, 1_i64, request_sha256: nil).should be_true
+        ctl.save_all.should be_true
+        requests.call(store).should eq([{id, "#{mine}#{body}"}])
+      end
+    end
+  end
+
+  it "takes a peer's identical edit as saved" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      ctl.repeater_from_request("https://h.test", HTTP_REQ, false, nil)
+      id = ctl.current_session_db_id.not_nil!
+      ctl.current_view.not_nil!.replace_request(mine)
+      store.update_repeater(id, "https://h.test", mine.to_slice, false, true).should be_true
+      ctl.save_all.should be_true
+      requests.call(store).should eq([{id, mine}])
+    end
+  end
+
+  it "keeps a peer's frames too, which are rows of their own" do
+    text = ->(s : String) { [Gori::Store::WsOutMessage.text(s)] }
+    with_repeater_controller(->(store : Gori::Store) {
+      id = store.insert_repeater("https://ws.test", WS_REQ.to_slice, false, true, nil, 0)
+      store.update_repeater_ws_messages(id, [Gori::Store::WsOutMessage.text("seed")])
+      nil
+    }) do |ctl, host|
+      store = host.session.store
+      id = ctl.current_session_db_id.not_nil!
+      frames = ->(row : Int64) { store.ws_messages_for_repeater(row).map { |m| String.new(m.payload) } }
+      v = ctl.current_view.not_nil!
+      v.replace_request("#{WS_REQ}x")
+      ctl.save_all.should be_true
+      frames.call(id).should eq(["seed"]) # untouched by anyone else: saved in place
+
+      store.update_repeater_ws_messages(id, text.call("theirs")).should be_true
+      v.replace_request(WS_REQ)
+      ctl.save_all.should be_true
+      own = ctl.current_session_db_id.not_nil!
+      own.should_not eq(id)
+      frames.call(id).should eq(["theirs"])
+      frames.call(own).should eq(["seed"])
+    end
+  end
+end

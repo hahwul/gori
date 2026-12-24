@@ -76,6 +76,34 @@ describe "Store#representative_flow_id" do
     end
   end
 
+  # The tree drops a trailing slash, so `/blog/` is drawn as `/blog` and answered "no captured
+  # request for this path" for every send and open.
+  it "resolves a node whose capture ends in a slash, in both target forms" do
+    rf_store do |store|
+      blog = rf_insert(store, "/blog/")
+      query = rf_insert(store, "/list/?page=2")
+      abs = rf_insert(store, "http://127.0.0.1:19501/abs/")
+      Gori::Sitemap.node_path("/list/?page=2").should eq("/list?page=2")
+      store.representative_flow_id("127.0.0.1", "POST", "/blog").should eq(blog)
+      store.representative_flow_id("127.0.0.1", "POST", "/list?page=2").should eq(query)
+      store.representative_flow_id("127.0.0.1", "POST", "/list").should be_nil
+      store.representative_flow_id("127.0.0.1", "POST", "/abs").should eq(abs)
+
+      bare = rf_insert(store, "/blog")
+      rf_insert(store, "/blog/")
+      store.representative_flow_id("127.0.0.1", "POST", "/blog").should eq(bare) # the spelling drawn
+    end
+  end
+
+  it "resolves the root in both target forms" do
+    rf_store do |store|
+      id = rf_insert(store, "http://127.0.0.1:19501/")
+      store.representative_flow_id("127.0.0.1", "POST", "/").should eq(id)
+      root = rf_insert(store, "/")
+      store.representative_flow_id("127.0.0.1", "POST", "/").should eq(root)
+    end
+  end
+
   it "does not resolve a path that only happens to be a suffix of another target" do
     rf_store do |store|
       rf_insert(store, "http://127.0.0.1:19501/admin/panel")

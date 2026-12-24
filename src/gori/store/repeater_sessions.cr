@@ -48,7 +48,11 @@ module Gori
     # which only converges target/request/flags/position and never reads the
     # response (responses are personal per session). Response fields stay nil.
     def get_repeater(id : Int64) : RepeaterRecord?
-      @db.query("SELECT #{HEAD_COLS}, sni, name, ws_keep_key, ws_http_only, tls_preset, http3 FROM repeaters WHERE id = ?", id) do |rs|
+      repeater_row(@db, id)
+    end
+
+    private def repeater_row(db : DB::Database | DB::Connection, id : Int64) : RepeaterRecord?
+      db.query("SELECT #{HEAD_COLS}, sni, name, ws_keep_key, ws_http_only, tls_preset, http3 FROM repeaters WHERE id = ?", id) do |rs|
         return RepeaterRecord.new(*read_head(rs),
           sni: rs.read(String?), name: rs.read(String?), ws_keep_key: rs.read(Int32) != 0,
           ws_http_only: rs.read(Int32) != 0, tls_preset: rs.read(String?),
@@ -163,10 +167,16 @@ module Gori
     end
 
     # Returns whether the write committed (false = store busy/locked/closing).
+    #
+    # `expected` is the row as the caller last read it. When another writer changed its request
+    # side since, nothing is written and the answer is false, so an editor that was open the
+    # whole time cannot overwrite an edit it never showed. Checked in the write's own
+    # transaction. The caller tells this from a busy store by reading the row again.
     def update_repeater(id : Int64, target : String, request : Bytes, http2 : Bool, auto_cl : Bool,
                         sni : String? = nil, ws_keep_key : Bool = false,
                         ws_http_only : Bool = false, tls_preset : String? = nil,
-                        http3 : Bool = false, *, edited : Bool = false, typed_over : Bool = false) : Bool
+                        http3 : Bool = false, *, edited : Bool = false, typed_over : Bool = false,
+                        expected : RepeaterRecord? = nil) : Bool
       # Same guard as `insert_repeater`. The provenance has to be READ here (the caller does not
       # pass it), which is why the grammar comparison comes first: on the overwhelmingly common
       # write — this process and this database agreeing — `env_write` answers nil and no extra query
@@ -185,15 +195,25 @@ module Gori
       # `exec_task_row`, not `exec_task_ok`: a minimize `--apply` (CLI and MCP) reads this row,
       # spends seconds sending, and writes back — a peer that closed the tab in between must not
       # be answered "applied". See `update_repeater_response` for the same window on a send.
-      exec_task_row ->(c : DB::Connection) {
-        release_captured_ref(c, "repeaters", id) if typed_over
-        if edited
-          c.exec("UPDATE repeaters SET flow_id = NULL WHERE id = ? AND flow_id = #{CAPTURED} AND CAST(request AS BLOB) <> ?", id, request)
+      stale = false
+      written = exec_task_row ->(c : DB::Connection) {
+        stale = request_side_moved?(c, id, expected)
+        unless stale
+          release_captured_ref(c, "repeaters", id) if typed_over
+          if edited
+            c.exec("UPDATE repeaters SET flow_id = NULL WHERE id = ? AND flow_id = #{CAPTURED} AND CAST(request AS BLOB) <> ?", id, request)
+          end
+          c.exec("UPDATE repeaters SET target = ?, request = ?, http2 = ?, auto_content_length = ?, sni = ?, ws_keep_key = ?, ws_http_only = ?, tls_preset = ?, http3 = ?, updated_at = ? WHERE id = ?",
+            target, request, http2 ? 1 : 0, auto_cl ? 1 : 0, sni, ws_keep_key ? 1 : 0, ws_http_only ? 1 : 0, tls_preset, http3 ? 1 : 0, now_us, id)
         end
-        c.exec("UPDATE repeaters SET target = ?, request = ?, http2 = ?, auto_content_length = ?, sni = ?, ws_keep_key = ?, ws_http_only = ?, tls_preset = ?, http3 = ?, updated_at = ? WHERE id = ?",
-          target, request, http2 ? 1 : 0, auto_cl ? 1 : 0, sni, ws_keep_key ? 1 : 0, ws_http_only ? 1 : 0, tls_preset, http3 ? 1 : 0, now_us, id)
         nil
       }
+      written && !stale # `changes()` still counts the statement before, when this one was not run
+    end
+
+    private def request_side_moved?(c : DB::Connection, id : Int64, expected : RepeaterRecord?) : Bool
+      return false unless expected
+      repeater_row(c, id).try(&.request_side) != expected.request_side
     end
 
     # Does a session row with this id exist right now? A narrow read for a caller that was just

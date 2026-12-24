@@ -550,9 +550,12 @@ module Gori
     # a `LIKE '%…'` that no index can serve and that matches on a bare suffix ("/panel"
     # would resolve "/admin/panel"). The exact match stays the fast path and is served by
     # `idx_flows_sitemap`; only when it misses does the fallback scan this host+method's
-    # ABSOLUTE-form rows (the only ones that can normalize to something else) and compare
-    # through the very function that built the tree — one definition of "same endpoint",
-    # used by both sides.
+    # ABSOLUTE-form rows and compare through the very function that built the tree — one
+    # definition of "same endpoint", used by both sides.
+    #
+    # The tree also drops a trailing slash (`Sitemap.node_path`), so a capture of `/blog/` is the
+    # node `/blog`. That is the one other spelling an origin-form row can have, and a second
+    # index seek finds it.
     #
     # `scheme`/`port` pin the lookup to one ORIGIN — a Sitemap root is one (#1371), and without
     # them `/x` under `http://h:19022` resolved to whichever of `:19021`/`:19022`/`https:8443`
@@ -562,9 +565,10 @@ module Gori
     def representative_flow_id(host : String, method : String, target : String,
                                scheme : String? = nil, port : Int32? = nil) : Int64?
       origin_sql, origin_args = origin_predicate(scheme, port)
-      @db.query("SELECT id FROM flows WHERE host = ? AND method = ? AND target = ?#{origin_sql} " \
-                "ORDER BY (status IS NOT NULL) DESC, id DESC LIMIT 1",
-        args: [host, method, target] of DB::Any + origin_args) do |rs|
+      path, mark, query = target.partition('?')
+      @db.query("SELECT id FROM flows WHERE host = ? AND method = ? AND target IN (?, ?)#{origin_sql} " \
+                "ORDER BY (status IS NOT NULL) DESC, target = ? DESC, id DESC LIMIT 1",
+        args: [host, method, target, "#{path}/#{mark}#{query}"] of DB::Any + origin_args + [target] of DB::Any) do |rs|
         return rs.read(Int64) if rs.move_next
       end
       # Capped like its sibling `flow_id_for_url` (URL_LOOKUP_SCAN_CAP), which was capped and
@@ -573,12 +577,13 @@ module Gori
       # row that host ever produced, on the TUI fiber, for a keypress. The ORDER BY puts
       # answered flows and the newest first, so the representative is in the first handful if
       # it is anywhere; scanning past that was finding nothing, slowly.
+      node = Sitemap.node_path(target)
       @db.query("SELECT id, target FROM flows WHERE host = ? AND method = ? AND instr(target, '://') > 0#{origin_sql} " \
                 "ORDER BY (status IS NOT NULL) DESC, id DESC LIMIT #{URL_LOOKUP_SCAN_CAP}",
         args: [host, method] of DB::Any + origin_args) do |rs|
         rs.each do
           id = rs.read(Int64)
-          return id if Sitemap.normalize_path(rs.read(String)) == target
+          return id if Sitemap.node_path(rs.read(String)) == node
         end
       end
       nil

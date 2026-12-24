@@ -409,6 +409,7 @@ module Gori::Tui
       @reveal = false                        # 'w' shows whitespace/CR/LF as glyphs (smuggling)
       @reveal_lines = nil.as(Array(String)?) # cached revealed lines, keyed on the pane bytes ptr
       @reveal_lines_src = Pointer(UInt8).null
+      @detail_hex_cols = HexView::COLS         # bytes per hex row, as the last frame drew them
       @detail_hex = false                      # 'x' toggles a raw hex dump of the current pane (req/resp)
       @detail_hex_bytes = nil.as(Bytes?)       # cached combined head+body for the current pane (hex source)
       @pretty = Settings.pretty_bodies_default # 'p' pretty-prints bodies (display only); pushed from the runner
@@ -2998,7 +2999,7 @@ module Gori::Tui
 
     private def detail_scroll_max : Int32
       if @detail_hex && (bytes = detail_pane_bytes)
-        {HexView.rows(bytes.size) - 1, 0}.max
+        {HexView.rows(bytes.size, @detail_hex_cols) - 1, 0}.max
       elsif rl = shown_reveal_lines
         {rl.size - 1, 0}.max
       else
@@ -4251,8 +4252,11 @@ module Gori::Tui
       body = split_detail?(rect) ? render_split(screen, rect, focused, strip_focused, mode) : render_detail_chrome(screen, rect, focused, strip_focused, mode)
       if hex && (bytes = detail_pane_bytes)
         @detail_last_h = body.h # the page step (detail_page_rows) reads it in hex too
+        cols = HexView.cols(body.w)
+        @detail_scroll = @detail_scroll * @detail_hex_cols // cols # a resize keeps the same bytes on top
+        @detail_hex_cols = cols
         HexView.render(screen, body, bytes, @detail_scroll)
-        Frame.scroll_gauge(screen, body, HexView.rows(bytes.size), @detail_scroll, focused) { |pos| @detail_scroll = pos.top }
+        Frame.scroll_gauge(screen, body, HexView.rows(bytes.size, cols), @detail_scroll, focused) { |pos| @detail_scroll = pos.top }
         return
       end
       if ws && (rl = reveal_lines)

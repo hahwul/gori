@@ -11,8 +11,10 @@ module Gori::Tui
   # Byte-faithful — bytes never round-trip through a String here (only at the
   # RepeaterView boundary on enter/exit/persist, which is documented as lossy).
   class HexEdit
-    COLS = HexView::COLS # 16 bytes/row
     HEXD = "0123456789abcdef"
+
+    # Bytes per row, as the last frame drew them (`HexView.cols`): the cursor moves by it.
+    @cols : Int32 = HexView::COLS
 
     getter bytes : Array(UInt8)
     getter nib : Int32     # nibble cursor: 0..len*2 (len*2 = the append slot)
@@ -53,7 +55,7 @@ module Gori::Tui
     end
 
     def at_top? : Bool
-      @nib < COLS * 2 # cursor is in the first row
+      @nib < @cols * 2 # cursor is in the first row
     end
 
     # --- navigation (all clamp to 0..len*2) ---
@@ -69,7 +71,7 @@ module Gori::Tui
 
     def move_rows(dr : Int32) : Nil
       @half_typed = false
-      @nib = (@nib + dr * COLS * 2).clamp(0, len * 2)
+      @nib = (@nib + dr * @cols * 2).clamp(0, len * 2)
     end
 
     # Rows when `dr` is non-zero, else one nibble left/right by `dc`'s sign.
@@ -85,13 +87,13 @@ module Gori::Tui
 
     def home : Nil
       @half_typed = false
-      @nib = (@nib // 2 // COLS) * COLS * 2 # start of the current row
+      @nib = (@nib // 2 // @cols) * @cols * 2 # start of the current row
     end
 
     def end_of_row : Nil
       @half_typed = false
-      row = @nib // 2 // COLS
-      @nib = {(row * COLS + COLS) * 2 - 1, len * 2}.min
+      row = @nib // 2 // @cols
+      @nib = {(row * @cols + @cols) * 2 - 1, len * 2}.min
     end
 
     # Mouse: move the nibble cursor to a click, inverting draw_row's layout. `rect`
@@ -103,7 +105,7 @@ module Gori::Tui
       @half_typed = false
       row = scroll + (my - rect.y)
       return if row < 0
-      base = row * COLS # first byte index on the clicked row
+      base = row * @cols # first byte index on the clicked row
       if no = hex_nibble_col(rect.x, mx)
         @nib = (base * 2 + no).clamp(0, len * 2)
       elsif col = ascii_col(rect.x, mx)
@@ -115,7 +117,7 @@ module Gori::Tui
     # else nil. Mirrors draw_row's hx advance: high nibble at x+10+col*3 (+1 after the
     # byte-7 mid-row gap), low nibble one cell right.
     private def hex_nibble_col(x : Int32, mx : Int32) : Int32?
-      COLS.times do |col|
+      @cols.times do |col|
         hi = x + 10 + col * 3 + (col >= 8 ? 1 : 0)
         return col * 2 if mx == hi
         return col * 2 + 1 if mx == hi + 1
@@ -124,10 +126,10 @@ module Gori::Tui
     end
 
     # The byte column for an ASCII-gutter click, else nil. The ASCII chars start two
-    # columns past the hex block (the closing space + the '|' bar): x + 10 + COLS*3 + 1 + 2.
+    # columns past the hex block (the closing space + the '|' bar): x + 10 + @cols*3 + 1 + 2.
     private def ascii_col(x : Int32, mx : Int32) : Int32?
-      col = mx - (x + 10 + COLS * 3 + 1 + 2)
-      (0 <= col < COLS) ? col : nil
+      col = mx - (x + 10 + @cols * 3 + 1 + 2)
+      (0 <= col < @cols) ? col : nil
     end
 
     # --- edits (return true iff they mutated, so the caller marks dirty) ---
@@ -246,8 +248,9 @@ module Gori::Tui
     # (possibly adjusted) scroll so the caller persists scroll-to-cursor.
     def render(screen : Screen, rect : Rect, focused : Bool, scroll : Int32) : Int32
       return scroll if rect.w < 1 || rect.h < 1
-      cur_row = @nib // 2 // COLS
-      total = {HexView.rows(len), cur_row + 1}.max
+      @cols = HexView.cols(rect.w)
+      cur_row = @nib // 2 // @cols
+      total = {HexView.rows(len, @cols), cur_row + 1}.max
       # `scroll` is a PARAMETER the caller persists (`@scroll_req = h.render(…, @scroll_req)`),
       # so this is the shared derivation at its plainest — no ivar on either side, the pure
       # signature the module was written for. `total` is what the loop below breaks against.
@@ -262,13 +265,13 @@ module Gori::Tui
     end
 
     private def draw_row(screen : Screen, x : Int32, y : Int32, row : Int32, right : Int32, focused : Bool) : Nil
-      off = row * COLS
+      off = row * @cols
       cur_b = @nib // 2
       cur_hi = @nib.even?
       screen.text(x, y, "%08x" % off, Theme.muted, width: {right - x, 0}.max)
       hx = x + 10
       cursor_x = nil.as(Int32?)
-      (0...COLS).each do |col|
+      (0...@cols).each do |col|
         idx = off + col
         cur = focused && idx == cur_b
         if hx + 1 < right # don't draw past the pane edge
@@ -287,7 +290,7 @@ module Gori::Tui
       end
       # ASCII gutter: |....|, cursor byte inverted; clipped to the pane edge.
       ax = hx + 1
-      n = {len - off, 0}.max.clamp(0, COLS) # bytes shown on this row (0 on an empty/append row)
+      n = {len - off, 0}.max.clamp(0, @cols) # bytes shown on this row (0 on an empty/append row)
       screen.cell(ax, y, '|', Theme.muted) if ax < right
       (0...n).each do |col|
         cx = ax + 1 + col

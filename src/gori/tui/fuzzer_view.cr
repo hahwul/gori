@@ -601,6 +601,11 @@ module Gori::Tui
       @evidence ? @evidence_env_seed : nil
     end
 
+    # The same request as `other`, with nothing run or loaded here yet.
+    def idle_twin?(other : FuzzerView) : Bool
+      !running? && result_count == 0 && target == other.target && template_text == other.template_text
+    end
+
     # See `SeededSession#captured_ref`.
     def captured_ref : Int64?
       Store.captured_ref(captured_seed, template_text, markers: false)

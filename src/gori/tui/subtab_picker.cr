@@ -62,11 +62,13 @@ module Gori::Tui
     # `N:` stripped (subtab_search_rows), so without this arm the one name every chip
     # advertises was the one string the picker could not find. A widening only — the
     # substring arm still runs, so "8080" keeps matching a port in a request line.
-    # Resets the cursor to the top.
+    # Resets the cursor to the top, or to the row a lone number names: `2` finds every tab with
+    # a 2 in its URL as well, and `f 2 ↵` has to open tab 2 and not the first of those.
     protected def refilter : Nil
       terms = query.downcase.split.map { |t| {t, (m = t.match(/\A(\d+):?\z/)) ? m[1] : nil} }
       @filtered = terms.empty? ? @rows : @indexed.select { |(_, hay, num)| terms.all? { |(t, n)| hay.includes?(t) || n == num } }.map(&.first)
-      @selected = 0
+      lone = terms.size == 1 ? terms[0][1] : nil
+      @selected = lone.try { |n| @filtered.index { |row| (row.index + 1).to_s == n } } || 0
       @scroll = 0
     end
 

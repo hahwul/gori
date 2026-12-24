@@ -76,7 +76,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def fuzz_run_history : Nil
     rows = fuzzer_controller.saved_runs
     if rows.empty?
-      @toast = "no saved fuzz runs for this session"
+      @toast = "no saved fuzz runs"
       return
     end
     picker = Gori::Tui::FuzzRunPicker.new(rows)

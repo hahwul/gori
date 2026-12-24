@@ -354,6 +354,11 @@ class Gori::Tui::RepeaterView
     spliced
   end
 
+  # The frames as the row held them when this tab last read or wrote it.
+  def ws_out_seed : Array(Store::WsOutMessage)
+    @ws_out_seed
+  end
+
   @ws_raw_memo : {String, Array(Store::WsOutMessage), Array(Store::WsOutMessage)}? = nil
 
   private def ws_splice(lines : Array(String)) : Array(Store::WsOutMessage)

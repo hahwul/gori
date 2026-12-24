@@ -1568,6 +1568,29 @@ describe Gori::Tui::RepeaterView do
     end
   end
 
+  it "takes a hex visit back in one ^Z, and the typing before it after that" do
+    req = "POST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\nABCD"
+    view = RepeaterView.new
+    view.restore("http://127.0.0.1", req, false, true)
+    view.focus_pane(:request)
+    view.enter_request_insert!
+    view.edit_insert('Z')
+    typed = view.request_text
+    typed.should_not eq(req)
+    view.toggle_request_hex.should be_true
+    view.hex_key(hex_ev('4'))
+    view.hex_key(hex_ev('5'))
+    view.toggle_request_hex.should be_false
+    view.request_text.should eq("E#{typed[1..]}")
+    view.edit_undo
+    view.request_text.should eq(typed)
+    view.edit_undo
+    view.request_text.should eq(req)
+    view.edit_undo(redo: true)
+    view.edit_undo(redo: true)
+    view.request_text.should eq("E#{typed[1..]}")
+  end
+
   # #1427: a TYPED line carries the editor's bare LF, which text mode's ^R promotes to CRLF in
   # the head. Seeding hex from the raw line buffer made a pure peek change the wire — hex-mode
   # ^R sent `HTTP/1.1\nHost`, a bare-LF head text mode never sends.

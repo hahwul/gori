@@ -46,6 +46,19 @@ describe FuzzRunPicker do
     backend.contains?("7/7 hit").should be_true
   end
 
+  it "says who saved a run no session owns, and what it was sent to" do
+    own = Gori::Store::FuzzRunRecord.new(
+      1_i64, 2_i64, 3_i64, 4_i64, "https://own.test", "sniper",
+      1_i64, 1_i64, 1_i64, 0_i64, "done", surface: "tui", snapshot_version: 1)
+    agent = Gori::Store::FuzzRunRecord.new(
+      2_i64, nil, 3_i64, 4_i64, "https://agent.test", "sniper",
+      1_i64, 1_i64, 1_i64, 0_i64, "done", surface: "mcp", snapshot_version: 1)
+    backend = MemoryBackend.new(100, 20)
+    FuzzRunPicker.new([agent, own]).render(Screen.new(backend), Rect.new(0, 0, 100, 20))
+    backend.contains?("sniper · mcp https://agent.test").should be_true
+    backend.contains?("own.test").should be_false
+  end
+
   it "arms load/delete actions for the shell to run only after close" do
     run = Gori::Store::FuzzRunRecord.new(
       7_i64, 2_i64, 3_i64, 4_i64, "https://example.test", "sniper",

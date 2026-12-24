@@ -383,11 +383,11 @@ describe "Gori::Verbs.register_history" do
       end
     end
 
-    it "leaves an empty Fuzzer tab New session, at level 1, Reopen closed tab, and nothing that needs a session (#1840)" do
+    it "leaves an empty Fuzzer tab New session, at level 1, Reopen closed tab, Run history, and nothing that needs a session (#1840)" do
       ctx = on(:fuzzer)
       ctx.subtab_search_tab_count = 0
       fuzzer = r.select { |v| v.scope == Gori::Verb::Scope::Fuzzer && !v.hidden? && v.available?(ctx) }.map(&.id)
-      fuzzer.should eq(["fuzz.new", "fuzz.reopen"])
+      fuzzer.sort.should eq(["fuzz.new", "fuzz.reopen", "fuzz.run-history"]) # an agent's saved runs need none
       # Pinned, so a pane view draws it beside Run rather than inside Sub-tabs….
       r.menu_keys("fuzz.new").should eq(['n'])
     end

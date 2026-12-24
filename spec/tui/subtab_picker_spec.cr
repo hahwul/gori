@@ -71,6 +71,19 @@ describe Gori::Tui::SubtabPicker do
     p.selected_index.should eq(0) # the port, not "session 8080"
   end
 
+  it "opens the tab a lone number names, not an earlier one with that digit in its text" do
+    p = SubtabPicker.new("FIND SUB-TAB", [
+      SubtabPicker::Row.new(0, "login", "POST /v2/login"),
+      SubtabPicker::Row.new(1, "search", "GET /search"),
+      SubtabPicker::Row.new(2, "cart", "GET /v2/cart"),
+    ])
+    p.query_char('2')
+    p.entry_count.should eq(3) # still a widening: both v2 rows stay listed
+    p.selected_index.should eq(1)
+    " cart".each_char { |c| p.query_char(c) }
+    p.selected_index.should eq(2) # with another term it is a search again
+  end
+
   it "searches Row#extra (request content) without ever drawing it" do
     rows = [
       SubtabPicker::Row.new(0, "login", "POST /login https://app.example.com", "Authorization: Bearer sekret-tok"),
