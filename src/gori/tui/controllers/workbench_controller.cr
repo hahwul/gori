@@ -36,6 +36,19 @@ module Gori::Tui
       @payload = TextArea.new("")
     end
 
+    @verified_from : String? = nil
+    @verified_text : String = ""
+
+    # `decoded` with its last `mark` ("not verified") replaced, for the pane and both copy paths
+    # once the key verified. Made once per decode: the pane asks on every frame.
+    def verified_decoded(mark : String, instead : String) : String
+      return @verified_text if @verified_from.same?(@decoded)
+      @verified_from = @decoded
+      # The LAST occurrence: the token's own claims are printed above it and may hold the words.
+      i = @decoded.rindex(mark)
+      @verified_text = i ? "#{@decoded[0, i]}#{instead}#{@decoded[i + mark.size..]}" : @decoded
+    end
+
     # Home/End on the INPUT pane. They move the EDITOR's caret, so READ mode has to adopt the
     # result: `paint_read_chrome` paints purely from `input_read`, which nothing here was
     # updating — so both keys moved a caret nobody could see and left the painted block caret
