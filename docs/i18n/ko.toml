@@ -153,6 +153,7 @@ page_nav = "이어서 읽기"
 reference_kicker = "명령어 / 설정 / 쿼리"
 
 [playground]
+hex_error = "색상은 #1a2b3c처럼 16진수 여섯 자리로 입력하세요."
 import = "JSON 가져오기"
 copy = "JSON 복사"
 share = "링크 공유"

@@ -154,6 +154,7 @@ page_nav = "Continue reading"
 reference_kicker = "Commands / Configuration / Queries"
 
 [playground]
+hex_error = "Enter six hex digits, for example #1a2b3c."
 import = "Import JSON"
 copy = "Copy JSON"
 share = "Share"
