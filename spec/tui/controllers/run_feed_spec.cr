@@ -53,6 +53,38 @@ describe RunFeed do
     end
   end
 
+  describe "#deliver with bytes" do
+    it "waits for the reader to take what is queued once the rows weigh too much" do
+      feed = RunFeed.new
+      ch = Channel(Int32).new(8)
+      big = RunFeed::QUEUE_BYTES // 2 + 1
+      feed.deliver(ch, 1, big).should be_true
+      result = Channel(Bool).new(1)
+      spawn { result.send(feed.deliver(ch, 2, big)) }
+      Fiber.yield
+      ch.receive.should eq(1)
+      select
+      when v = ch.receive
+        fail("#{v} was queued beside a row it does not fit with")
+      else
+      end
+      feed.taken(big)
+      result.receive.should be_true
+      ch.receive.should eq(2)
+    end
+
+    it "wakes a sender waiting for room with false when detached" do
+      feed = RunFeed.new
+      ch = Channel(Int32).new(8)
+      feed.deliver(ch, 1, RunFeed::QUEUE_BYTES)
+      result = Channel(Bool).new(1)
+      spawn { result.send(feed.deliver(ch, 2, 1_i64)) }
+      Fiber.yield
+      feed.detach
+      result.receive.should be_false
+    end
+  end
+
   describe "#offer" do
     it "drops a value the full channel has no room for" do
       feed = RunFeed.new

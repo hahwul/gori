@@ -203,7 +203,7 @@ module Gori
       # seam, and THOSE are the bytes History has to hold: `--record-history` was writing the
       # template, so a sweep run as a slot recorded up to 5000 flows missing the very header
       # that produced the responses stored beside them. Retained on the same `keep_bodies` axis
-      # as `request`; nil when nothing rewrote the template.
+      # as `request`; nil when nothing rewrote the template (`Matcher#build` drops an equal copy).
       getter wire : Bytes?
       # This request is not the one the operator DECLARED, though it went out cleanly. Two
       # populations, and the sentence names which:
@@ -350,6 +350,11 @@ module Gori
 
       def interesting? : Bool
         matched? || !error.nil? || !chain_error.nil? || retried? || resent? || incomplete? || stop_hit?
+      end
+
+      # The message bytes this row retains: what a queue of rows is bounded by (`ByteGate`).
+      def held_bytes : Int64
+        {head, body, request, wire}.sum(0_i64) { |part| part.try(&.size) || 0 }
       end
 
       # The same row carrying its session's WebSocket facts. A copy-returning method rather
@@ -571,8 +576,8 @@ module Gori
     end
 
     # Engine → consumer events. A union (not a class hierarchy) so `Channel(Event)`
-    # carries them without boxing surprises. Progress is droppable (latest wins);
-    # Result/Done/Error are never dropped.
+    # carries them without boxing surprises. Progress is the counters as they are when the
+    # consumer takes it (`Engine#run`), never queued; Result/Done/Error are never dropped.
     record ProgressEvent, progress : Progress
     record ResultEvent, result : Result
     # `stop_reason` is set when the run's `stop_on` ended it (`Terminal::ConditionMet`) — a

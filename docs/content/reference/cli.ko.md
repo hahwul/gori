@@ -758,7 +758,7 @@ WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`�
 
 #### 영구 퍼즈 실행 {#permanent-fuzz-runs}
 
-`gori run fuzz …`는 일회성입니다. 같은 소스/옵션 앞에 `save` 동사를 붙이면 모든 결과를(완성된 렌더링 요청, 최종 와이어 요청, 응답 헤드, 응답 본문까지) 영구 저장합니다:
+`gori run fuzz …`는 일회성입니다. 같은 소스/옵션 앞에 `save` 동사를 붙이면 모든 결과를(완성된 렌더링 요청, 응답 헤드, 응답 본문, 그리고 실제로 나간 요청이 렌더링과 다르면(세션 슬롯, `$NAME`, 새 WebSocket 키) 그 요청까지) 영구 저장합니다:
 
 ```bash
 gori run fuzz save 42 --auto --preset sqli

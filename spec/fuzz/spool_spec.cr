@@ -42,6 +42,39 @@ describe Gori::Fuzz::Spool do
     end
   end
 
+  # A killed gori leaves its spool, up to 2 GiB of it, for the next one to remove.
+  it "tells a killed session's leftover from a live one by its lock" do
+    with_spool_root do |root|
+      Gori::Paths.ensure_dir(root)
+      dead, live = %w[dead live].map { |n| File.join(root, "#{Gori::Fuzz::Spool::DIR_PREFIX}#{n}") }
+      {dead, live}.each do |dir|
+        Dir.mkdir(dir, Gori::Paths::DIR_MODE)
+        File.write(File.join(dir, Gori::Fuzz::Spool::DB_NAME), "")
+      end
+      lock = Gori::OpenLock.try_shared(File.join(live, Gori::Fuzz::Spool::DB_NAME))
+      hour_ago = Time.utc - 1.hour
+      {dead, live}.each { |dir| File.utime(hour_ago, hour_ago, dir) }
+
+      spool = Gori::Fuzz::Spool.new(root)
+      spool.start(Gori::Fuzz::SavedRunMeta.new(nil, "https://killed.test", "sniper", 0_i64))
+      Dir.exists?(dead).should be_false
+      Dir.exists?(live).should be_true
+      spool.close
+      lock.try(&.close)
+    end
+  end
+
+  # Its writer shares the proxy's thread, and nothing reopens this file after a crash.
+  it "never waits for the disk, unlike a project" do
+    with_spool_root do |root|
+      spool = Gori::Fuzz::Spool.new(root)
+      run = spool.start(Gori::Fuzz::SavedRunMeta.new(nil, "https://sync.test", "sniper", 0_i64))
+      run.@store.@db.scalar("PRAGMA synchronous").should eq(0)
+      spool.close
+    end
+    with_store { |store| store.@db.scalar("PRAGMA synchronous").should eq(1) }
+  end
+
   it "refuses rows past the run's byte budget and reports the reason once" do
     with_spool_root do |root|
       spool = Gori::Fuzz::Spool.new(root)

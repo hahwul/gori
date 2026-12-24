@@ -30,9 +30,11 @@ module Gori
       match_rules : Bool? = nil
 
     # Bounded asynchronous writer shared by permanent saves and the temporary result spool.
-    # Live Result appends only serialize and offer a batch to this four-slot queue; they never
-    # wait for SQLite or for queue space. A rejected append is reported immediately and makes
-    # the run save_failed rather than silently dropping a result (P6/P7).
+    # An append only serializes and queues, until four batches wait for SQLite; then it waits for
+    # a slot. Its caller is the fiber that drains one run, so a disk slower than the target slows
+    # that sweep and neither the proxy nor the TUI (P6). It used to refuse the row instead, which
+    # failed the save of any run whose responses were large. A row the worker cannot take is
+    # reported at once and makes the run save_failed, never silently dropped (P7).
     class Persistence
       BATCH_SIZE         = 128
       BATCH_BYTES        = 8_i64 * 1024 * 1024
@@ -86,6 +88,7 @@ module Gori
         @worker_done = Channel(Nil).new(1)
         @worker_started = false
         @worker_stopped = true
+        @discard = false
         @terminal_requested = false
         @terminal_committed = nil.as(Bool?)
 
@@ -123,7 +126,11 @@ module Gori
       # Returns whether the worker actually left. False means it is STILL RUNNING against the
       # Store, so the owner must not close that Store — it has to outlive the fiber or be
       # abandoned with the files it holds.
-      def close(within : Time::Span = CLOSE_TIMEOUT) : Bool
+      #
+      # `discard` is for rows about to be deleted: the batches still queued are dropped rather
+      # than written, so the caller waits for the commit under way and not for four more.
+      def close(within : Time::Span = CLOSE_TIMEOUT, *, discard : Bool = false) : Bool
+        @discard ||= discard
         abort unless terminal?
         return true unless @worker_started && !@worker_stopped
         select
@@ -136,36 +143,24 @@ module Gori
         true
       end
 
-      # Live-engine path. It never waits for the Store writer or for this Persistence queue.
       def append(result : Result) : Bool
         return false unless accepting?
         # `keep: interesting` drops a row the archive does not keep — reported as ACCEPTED
-        # (true), not a failure: the caller's saturation/`spool_lost` signal is about the queue,
-        # and a policy-skipped row never touched it. `written` stays the count of ROWS STORED,
+        # (true), not a failure: the caller's `spool_lost` signal is about the archive, and a
+        # policy-skipped row never touched it. `written` stays the count of ROWS STORED,
         # which is what "N of M kept" reads off.
         return true unless @keep.keeps?(result)
-        try_append(self.class.write_row(result))
+        append(self.class.write_row(result))
       rescue ex
         fail_save(ex.message || "could not serialize a fuzz result")
         false
       end
 
-      # Prebuilt live row seam used by the TUI spool so conversion and byte accounting share
-      # one object. Unlike append(row) below, this remains strictly nonblocking.
-      def try_append(row : Store::FuzzResultWrite) : Bool
-        return false unless accepting?
-        append_live(row)
-      rescue ex
-        fail_save(ex.message || "could not queue a fuzz result")
-        false
-      end
-
-      # Post-run copy path (spool -> permanent Store). It may apply backpressure because no
-      # network/data-path fiber is waiting on it, and therefore never rejects merely because
-      # four earlier batches are still committing.
+      # A prebuilt row: the TUI spool's, whose byte accounting shares the object, and the
+      # spool -> permanent Store copy's.
       def append(row : Store::FuzzResultWrite) : Bool
         return false unless accepting?
-        append_wait(row)
+        append_row(row)
       rescue ex
         fail_save(ex.message || "could not queue a fuzz result")
         false
@@ -351,33 +346,10 @@ module Gori
         @worker_started && !failed? && !terminal?
       end
 
-      private def append_live(row : Store::FuzzResultWrite) : Bool
+      private def append_row(row : Store::FuzzResultWrite) : Bool
         bytes = self.class.row_bytes(row)
-        if must_split_before?(bytes)
-          return saturated unless enqueue_pending_live
-        end
-
-        # A row over the byte ceiling is legal only as its own transaction.
-        if bytes > @batch_bytes
-          return true if offer_live(Batch.new([row], bytes))
-          return saturated
-        end
-
-        @pending << row
-        @pending_bytes += bytes
-        if @pending.size >= @batch_size || @pending_bytes >= @batch_bytes
-          unless enqueue_pending_live
-            @pending.pop
-            @pending_bytes -= bytes
-            return saturated
-          end
-        end
-        true
-      end
-
-      private def append_wait(row : Store::FuzzResultWrite) : Bool
-        bytes = self.class.row_bytes(row)
-        return false if must_split_before?(bytes) && !enqueue_pending_wait
+        return false if must_split_before?(bytes) && !enqueue_pending
+        return false if terminal? # finished or aborted by another fiber during that wait
 
         if bytes > @batch_bytes
           send_command(Batch.new([row], bytes))
@@ -385,7 +357,7 @@ module Gori
           @pending << row
           @pending_bytes += bytes
           if @pending.size >= @batch_size || @pending_bytes >= @batch_bytes
-            enqueue_pending_wait
+            enqueue_pending
           else
             true
           end
@@ -397,44 +369,16 @@ module Gori
           (@pending.size >= @batch_size || @pending_bytes + next_bytes > @batch_bytes)
       end
 
-      private def enqueue_pending_live : Bool
+      private def enqueue_pending : Bool
         return true if @pending.empty?
-        rows = @pending
-        bytes = @pending_bytes
-        if offer_live(Batch.new(rows, bytes))
-          clear_pending
-          true
-        else
-          false
-        end
-      end
-
-      private def enqueue_pending_wait : Bool
-        return true if @pending.empty?
-        rows = @pending
-        bytes = @pending_bytes
-        if send_command(Batch.new(rows, bytes))
-          clear_pending
-          true
-        else
-          false
-        end
+        batch = Batch.new(@pending, @pending_bytes)
+        clear_pending # before the wait: an abort from another fiber would queue these rows again
+        send_command(batch)
       end
 
       private def clear_pending : Nil
         @pending = [] of Store::FuzzResultWrite
         @pending_bytes = 0_i64
-      end
-
-      private def offer_live(command : Command) : Bool
-        select
-        when @commands.send(command)
-          true
-        else
-          false
-        end
-      rescue Channel::ClosedError
-        false
       end
 
       private def send_command(command : Command) : Bool
@@ -445,16 +389,11 @@ module Gori
         false
       end
 
-      private def saturated : Bool
-        fail_save("fuzz persistence queue saturated (#{MAX_QUEUED_BATCHES} batches); live result was not accepted")
-        false
-      end
-
       private def finish_once(sent : Int64, matched : Int64, errors : Int64, status : String,
                               finished_at : Int64, stop_idx : Int64?) : Nil
         return if terminal?
         @terminal_requested = true
-        unless @worker_started && enqueue_pending_wait
+        unless @worker_started && enqueue_pending
           @terminal_committed = false
           return
         end
@@ -497,6 +436,7 @@ module Gori
       private def process(command : Command) : Bool
         case command
         when Batch
+          return false if @discard
           if @store.insert_fuzz_results(@run_id, command.rows)
             @written += command.rows.size
           else

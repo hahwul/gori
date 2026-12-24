@@ -404,7 +404,7 @@ module Gori::Proxy::Codec
     # 0-chunk, EOF, or a malformed size line, returning bytes recovered so far.
     # Public so the Match&Replace body path can rewrite the entity, not the wire form.
     def self.dechunk(body : Bytes) : Bytes
-      out = IO::Memory.new
+      out = IO::Memory.new(body.size) # the entity is never longer than its wire form
       scan_chunks(body) do |chunk|
         out.write(chunk)
         true
@@ -416,7 +416,7 @@ module Gori::Proxy::Codec
     # the scanner stops as soon as one byte beyond the caller's visible preview is known to
     # exist, so it never walks the remainder or its trailers.
     private def self.dechunk_bounded(body : Bytes, max_out : Int32) : {Bytes, Bool, Bool}
-      out = IO::Memory.new
+      out = IO::Memory.new({body.size, max_out}.min)
       capped = false
       trailer_pos = scan_chunks(body) do |chunk|
         remaining = max_out - out.bytesize

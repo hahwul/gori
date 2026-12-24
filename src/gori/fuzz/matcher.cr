@@ -758,11 +758,16 @@ module Gori::Fuzz
         incomplete: raw.incomplete?, extracted: extracts.try(&.first?),
         head: keep ? present(raw.head) : nil, body: keep ? raw.body : nil,
         request: keep ? present(job.bytes) : nil, retried: raw.retried?,
-        wire: keep ? raw.wire.try { |w| present(w) } : nil,
+        wire: keep ? rewritten(raw.wire, job.bytes) : nil,
         chain_error: job.chain_error,
         grpc_status: grpc_status, grpc_message: grpc_message,
         timed_out: raw.timed_out?, resent_count: resent_count, stop_hit: stop_hit,
         shape: shape, extracts: extracts, extractors: @extractors, bounded: raw.bounded)
+    end
+
+    # The bytes as sent, when the send seam changed the rendered ones (`Result#wire`).
+    private def rewritten(wire : Bytes?, rendered : Bytes) : Bytes?
+      present(wire) if wire && wire != rendered
     end
 
     # Count a rendered request whose gRPC framing a payload broke. Only reached while

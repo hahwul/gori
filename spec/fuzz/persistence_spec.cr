@@ -110,22 +110,64 @@ describe Gori::Fuzz::Persistence do
     end
   end
 
-  it "rejects rather than waiting when all four live batch slots are occupied" do
+  # It refused the fifth batch, and the run's save failed whenever responses came in faster
+  # than the disk took them: 100 answers of 2 MB kept 32 rows.
+  it "waits for a slot when all four batch slots are occupied, and keeps every row" do
     with_persistence_store do |store|
       saved = Gori::Fuzz::Persistence.new(store,
-        Gori::Fuzz::SavedRunMeta.new(nil, "http://busy.test", "sniper", 5_i64),
+        Gori::Fuzz::SavedRunMeta.new(nil, "http://busy.test", "sniper", 40_i64),
         batch_size: 1)
 
-      4.times { |i| saved.append(persistence_result(i.to_i64)).should be_true }
-      saved.append(persistence_result(4_i64)).should be_false
-      saved.error.to_s.should contain("queue saturated")
-
-      # finish drains the accepted prefix before recording the honest incomplete status.
-      saved.finish(5_i64, 0_i64, 0_i64, "done").should be_false
-      saved.written.should eq(4_i64)
-      store.fuzz_result_count(saved.run_id).should eq(4_i64)
-      store.get_fuzz_run(saved.run_id).not_nil!.status.should eq("save_failed")
+      40.times { |i| saved.append(persistence_result(i.to_i64)).should be_true }
+      saved.finish(40_i64, 0_i64, 0_i64, "done").should be_true
+      saved.error.should be_nil
+      saved.written.should eq(40_i64)
+      fuzz_result_page(store, saved.run_id).map(&.idx).should eq((0_i64...40_i64).to_a)
+      store.get_fuzz_run(saved.run_id).not_nil!.status.should eq("done")
     end
+  end
+
+  # Closing the tab aborts the run while its fiber waits for a slot.
+  it "queues a waiting batch once when another fiber aborts the run" do
+    with_persistence_store do |store|
+      saved = Gori::Fuzz::Persistence.new(store,
+        Gori::Fuzz::SavedRunMeta.new(nil, "http://closed.test", "sniper", 200_i64),
+        batch_size: 1)
+      accepted = [] of Bool
+      done = Channel(Nil).new
+      spawn do
+        200.times { |i| accepted << saved.append(persistence_result(i.to_i64)) }
+        done.send(nil)
+      end
+      until accepted.size > 0
+        Fiber.yield
+      end
+      waiting = accepted.size # the row it is holding, for want of a slot
+      waiting.should be < 200
+      saved.abort
+      done.receive
+
+      accepted.last.should be_false
+      fuzz_result_page(store, saved.run_id).map(&.idx).should eq((0_i64..waiting.to_i64).to_a)
+    end
+  end
+
+  # The spool of a closing tab: its rows are deleted next, and the Runner is waiting.
+  it "drops the queued batches on close(discard: true), and writes them otherwise" do
+    written = [true, false].map do |discard|
+      rows = -1_i64
+      with_persistence_store do |store|
+        saved = Gori::Fuzz::Persistence.new(store,
+          Gori::Fuzz::SavedRunMeta.new(nil, "http://closing.test", "sniper", 4_i64),
+          batch_size: 1)
+        4.times { |i| saved.append(persistence_result(i.to_i64)).should be_true }
+        saved.close(discard: discard).should be_true
+        rows = store.fuzz_result_count(saved.run_id)
+      end
+      rows
+    end
+    written[0].should be < 4
+    written[1].should eq(4)
   end
 
   it "does not wait on a locked SQLite writer from live append" do

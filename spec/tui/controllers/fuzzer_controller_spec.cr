@@ -691,6 +691,32 @@ private def detach_spec_engine(payloads : Int32, concurrency : Int32, delay : Ti
   Gori::Fuzz::Engine.new(gen, Gori::Fuzz::Matcher.new, OutlivesQuiesceBackend.new(delay), cfg)
 end
 
+describe "FuzzerController progress on a sweep faster than the drain" do
+  # Progress shared the rows' 256-slot channel and was dropped while that was full, so the
+  # header stood at `running 256/2000` for the whole run.
+  it "keeps the count moving, and counts every row once" do
+    with_fuzzer_controller do |ctl, _session|
+      ctl.fuzz_from_request("http://h", "GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n", false, nil)
+      v = ctl.current_view.not_nil!
+      ctl.start_run_with_engine_for_spec(v, detach_spec_engine(4000, 8, Time::Span.zero), 4000_i64)
+      shown = Set(Int64).new
+      deadline = Time.instant + 10.seconds
+      while v.running? && Time.instant < deadline
+        ctl.drain_events
+        shown << v.results_count_label[/running (\d+)\//, 1].to_i64 if v.running?
+        sleep 20.milliseconds # both 256-slot buffers are full by the next drain
+      end
+      v.running?.should be_false
+      shown.count { |n| 512 < n < 4000 }.should be >= 2
+      v.result_count.should eq(4000)
+      v.retained_result_count.should eq(4000)
+      job = ctl.@host.as(FakeHost).jobs.overview.find!(&.id.==(v.job_id))
+      job.status_line.should contain("4000/4000")
+      ctl.stop_all
+    end
+  end
+end
+
 describe "FuzzerController after stop_all" do
   # A key handled in the same tick as the exit reaches the controller after stop_all: a run
   # it starts would have no reader at all.
