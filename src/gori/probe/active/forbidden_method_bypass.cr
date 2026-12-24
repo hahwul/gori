@@ -50,18 +50,21 @@ module Gori
         # case leg (safe); + POST/PUT + override leg (allow_unsafe). The control and each leg on an
         # unknown path go out only when a leg was served.
         def requests_per_flow : Range(Int32, Int32)
-          1..9
+          1..10
         end
 
         # After the legs when none was served, after the control when the gate is open, and after
-        # the unknown path of the last served leg.
+        # the unknown path of the last served leg, where a not-found page that answers 2xx is asked
+        # for once more (`steady_soft?`).
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           legs = plan.params.size
           return false if results.size < legs
-          last = served_legs(plan, results).last? || return true
+          served = served_legs(plan, results)
+          last = served.last? || return true
           return false if results.size == legs
           return !denied_status?(probe_status(results[legs])) if results.size == legs + 1
-          results.size > legs + 1 + plan.params.index! { |p| p.name == last }
+          return false unless results.size > legs + 1 + plan.params.index! { |p| p.name == last }
+          soft_pages(plan, results).size != 1 || served.all? { |name| catch_all?(plan, results, name) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -82,7 +85,8 @@ module Gori
           requests << rebuild_method(detail.request_head, detail.request_body, method_up, target)
           # Then each leg on an unknown path, from results[params.size + 1].
           unknown = "#{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]}"
-          legs(detail, method_up, unknown, opts).each { |(_, bytes)| requests << bytes }
+          controls = legs(detail, method_up, unknown, opts).map { |(_, bytes)| bytes }
+          requests.concat(controls) << controls[0]
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
@@ -103,8 +107,8 @@ module Gori
           legs
         end
 
-        # results = [leg…, control, unknown path per leg…]. Flag when a leg flipped the denied status to 2xx AND the
-        # control (captured request) is still denied.
+        # results = [leg…, control, unknown path per leg…, the first of those again]. Flag when a leg
+        # flipped the denied status to 2xx AND the control (captured request) is still denied.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status.
@@ -114,6 +118,7 @@ module Gori
           return [] of Detection unless denied_status?(probe_status(control))
           orig = detail.row.status
           hits = served_legs(plan, results)
+          return [] of Detection unless steady_soft?(plan, results)
           hits.reject! { |name| catch_all?(plan, results, name) }
           hits.delete("override") unless override_attributable?(plan, results, hits, detail)
           return [] of Detection if hits.empty?
@@ -137,8 +142,22 @@ module Gori
           plan.params.each_with_index.compact_map do |param, i|
             r = results[i]?
             next unless r && r.ok? && (200..299).includes?(probe_status(r))
+            next if refused_in_words?(r)
             param.name if probe_status(r) == 204 || (body = r.body) && !body.empty? || head_leg?(plan, i)
           end.to_a
+        end
+
+        # `Invalid request method`, from a script that answers everything with 200. Short, since a page
+        # that serves the content may talk about methods as well.
+        METHOD_REFUSAL = /(?:invalid|unsupported|unknown|not[ _-]?(?:allowed|supported))#{WORD_GAP}(?:\w+#{WORD_GAP}){0,2}method|method#{WORD_GAP}?(?:\w+#{WORD_GAP}){0,3}(?:not[ _-]?(?:allowed|supported)|invalid|unsupported)/i
+
+        # Between two words of a sentence or an identifier (`METHOD_NOT_ALLOWED`), not between two
+        # members of a JSON object: `{"auth_method":"basic","invalid":0}` refuses nothing.
+        private WORD_GAP = /(?:[:.]?\s['"`]?|['"`]\s|[._-])/
+
+        private def refused_in_words?(result : Repeater::Result) : Bool
+          body = decoded_body(result.head, result.body) || return false
+          body.size < 2048 && METHOD_REFUSAL.matches?(Utf8.text(body))
         end
 
         private def head_leg?(plan : Plan, i : Int32) : Bool
@@ -152,7 +171,19 @@ module Gori
           i = plan.params.index! { |p| p.name == name }
           unknown = results[plan.params.size + 1 + i]?
           return false unless unknown && Evidence.complete?(unknown)
-          !Evidence.answered?(unknown) || page(unknown).same?(page(results[i]))
+          leg = page(results[i])
+          !Evidence.answered?(unknown) || page(unknown).same?(leg) || soft_pages(plan, results).any?(&.same?(leg))
+        end
+
+        # The pages unknown paths got with a 2xx. One that differs from the next (a shop fills its
+        # not-found page with random products) differs from the leg's as well, and proves nothing.
+        private def soft_pages(plan : Plan, results : Array(Repeater::Result)) : Array(Differential::Page)
+          results[(plan.params.size + 1)..].select { |r| Evidence.complete?(r) && (200..299).includes?(probe_status(r)) }.map { |r| page(r) }
+        end
+
+        private def steady_soft?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          pages = soft_pages(plan, results)
+          pages.all?(&.same?(pages[0]))
         end
 
         private def page(result : Repeater::Result) : Differential::Page

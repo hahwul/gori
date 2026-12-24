@@ -108,6 +108,44 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # A front end that keeps the token in a cookie and sends it as a bearer as well.
+  it "changes the token in every header that holds it" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account",
+        req_headers: "Authorization: Bearer #{PROBE_JWT}\r\nX-Trace: 1\r\nCookie: theme=dark; session=#{PROBE_JWT}\r\n")
+      claims = PROBE_JWT.split('.')[1]
+      # Reads the bearer, then the cookie, and checks neither signature.
+      origin = ProbeSimOrigin.new(->(req : String) {
+        req.includes?(".#{claims}.") ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "unauthorized"}
+      })
+      probe_run_only(ID, flow, origin).size.should eq(1)
+      origin.wire[2].should contain("X-Trace: 1\r\nCookie: theme=dark\r\n")
+      origin.wire[2].should_not contain(claims)
+      origin.wire[3].should_not contain(PROBE_JWT)
+    end
+  end
+
+  # `req.headers.authorization.split(' ')[1]`: no header, no answer.
+  it "takes a crash without the token as a refusal only when a value that is no token fails too" do
+    with_store do |store|
+      crashing = ->(reads : Bool) {
+        ProbeSimOrigin.new(->(req : String) {
+          token = token_in(req)
+          return {"500 Internal Server Error", "", "TypeError"} if token.nil?
+          return {"401 Unauthorized", "", "unauthorized"} if reads && token.split('.')[1]? != PROBE_JWT.split('.')[1]
+          {"200 OK", "", ACCOUNT}
+        })
+      }
+      trusting = crashing.call(true)
+      probe_run_only(ID, bearer_flow(store), trusting).size.should eq(1)
+      trusting.wire.size.should eq(7)
+      token_in(trusting.wire.last).should eq("gori")
+      # A public page that only happens to split the header.
+      probe_run_only(ID, bearer_flow(store), crashing.call(false)).should be_empty
+      rule.requests_per_flow.should eq(1..7)
+    end
+  end
+
   it "reads a token sent without a scheme, and drops the capture's validators" do
     with_store do |store|
       {PROBE_JWT, "JWT #{PROBE_JWT}"}.each do |value|

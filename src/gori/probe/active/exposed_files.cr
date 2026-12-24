@@ -63,8 +63,19 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          n = targets.size + 1
-          n..n
+          1..targets.size + 1
+        end
+
+        # A control that never came, or that has one of the formats, drops every hit.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.size == 1 && !usable_control?(results[0])
+        end
+
+        private def usable_control?(control : Repeater::Result) : Bool
+          return false unless Evidence.complete?(control)
+          return true unless served?(control)
+          body = body(control)
+          targets.none? { |t| matches?(t, control, body) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -81,9 +92,7 @@ module Gori
         # [control, one per TARGETS entry].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[0]?
-          return [] of Detection unless control && Evidence.complete?(control)
-          control_body = body(control)
-          return [] of Detection if served?(control) && targets.any? { |t| matches?(t, control, control_body) }
+          return [] of Detection unless control && usable_control?(control)
           base = origin_url(detail.row.url)
           out = [] of Detection
           targets.each_with_index do |t, i|
@@ -119,8 +128,8 @@ module Gori
             body.size >= DS_STORE_MAGIC.size && body[0, DS_STORE_MAGIC.size] == DS_STORE_MAGIC
           when ".env file"
             ct = response_content_type(result)
-            !Gori::MediaType.html_document?(ct) && !Gori::MediaType.javascript?(ct) &&
-              dotenv_file?(text(body))
+            return dotenv_lines?(text(body)) if Gori::MediaType.html_document?(ct)
+            !Gori::MediaType.javascript?(ct) && dotenv_file?(text(body))
           else
             sig = Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }
             !sig.nil? && sig[0].matches?(text(body))
@@ -133,16 +142,26 @@ module Gori
 
         # The body answered to `/.env` itself, so its structure can speak where the passive rule,
         # which sees every text response, needs one of a few well-known keys: at least two
-        # assignments, nothing that is not one, and one of them a secret that has a value.
+        # assignments, nothing that is not one, and one of them a secret that has a value. That holds
+        # under any label, and a server whose default type is `text/html` sends it as HTML.
         private def dotenv_file?(text : String) : Bool
-          return true if Passive::ExposedConfig.dotenv.matches?(text)
+          Passive::ExposedConfig.dotenv.matches?(text) || dotenv_lines?(text)
+        end
+
+        private def dotenv_lines?(text : String) : Bool
           lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') }
           # The scan prefix may have cut the last line.
           lines.pop if lines.size > 2 && text.bytesize >= Passive::ExposedConfig::SCAN_PREFIX
           return false if lines.size < 2
-          secret = false
+          secret = quoted = false
           lines.each do |line|
+            # A value in double quotes may run over lines (a PEM key).
+            if quoted
+              quoted = !line.ends_with?('"')
+              next
+            end
             m = ENV_LINE.match(line) || return false
+            quoted = m[2].starts_with?('"') && m[2].count('"') == 1
             value = m[2].strip(%q('" ))
             secret ||= ENV_SECRET.matches?(m[1]) && !value.empty? && value != "null" && !value.starts_with?('#')
           end
@@ -151,8 +170,13 @@ module Gori
 
         # The format the body has when it is the one `t` expects. A kind may vary its severity
         # by content (an actuator index that adds only metrics endpoints), so the label decides.
+        #
+        # `/metrics` was asked for, so the format is enough: an application that prints it itself
+        # (Flask's `return generate_latest()`) sends it as HTML.
         private def ops_kind(t : Target, result : Repeater::Result, body : Bytes) : Ops::Kind?
-          found = Ops.kind(Utf8.text(body), response_content_type(result))
+          text = Utf8.text(body)
+          return Ops::PROMETHEUS if t.ops == Ops::PROMETHEUS && Ops.prometheus?(text)
+          found = Ops.kind(text, response_content_type(result))
           found if found && found.label == t.ops.try(&.label)
         end
 

@@ -29,9 +29,9 @@ module Gori
       #     conventional SSRF names carrying a host-shaped value. A parameter that never held a
       #     URL is never rewritten to one.
       #
-      # Only the FIRST qualifying parameter is probed per flow: minting more payloads than the
-      # one that matters would spend the operator's interaction budget on noise, and a callback
-      # attributes to a single parameter anyway.
+      # Only ONE qualifying parameter is probed per flow, the likeliest to be fetched: minting more
+      # payloads than the one that matters would spend the operator's interaction budget on noise,
+      # and a callback attributes to a single parameter anyway.
       class SsrfOast < Rule
         # Query/body parameter names that conventionally carry a fetched URL. Checked only to
         # ADMIT a host-shaped value under a telling name; a value that is already a full URL
@@ -114,8 +114,20 @@ module Gori
           return nil if malformed || !method_allowed?(method.upcase, opts)
           locations = InsertionPoints.body_eligible?(detail) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
-          slot = surface.slots.first(opts.max_params).find { |s| ssrf_shaped?(s.key.scrub, s.value.scrub) }
+          slot = surface.slots.first(opts.max_params).select { |s| ssrf_shaped?(s.key.scrub, s.value.scrub) }
+            .min_by? { |s| fetch_rank(s.key.scrub) }
           slot ? {surface, slot} : nil
+        end
+
+        # Where the browser goes next, which the server puts in a Location and never fetches. One
+        # parameter is probed, so these give way: `?returnUrl=…&imageUrl=…` is asked about the image.
+        NAVIGATION = Set{"returnurl", "returnto", "returnuri", "return", "next", "redirect", "redirecturi", "redirecturl",
+                         "redirectto", "continue", "goto", "back", "backurl", "referer", "referrer", "ref", "successurl",
+                         "cancelurl", "postlogoutredirecturi"}
+
+        private def fetch_rank(name : String) : Int32
+          return 2 if NAVIGATION.includes?(name.downcase.delete("-_"))
+          SSRF_PARAMS.includes?(name.downcase) ? 0 : 1
         end
 
         # URL-shaped: the value is itself an absolute/scheme-relative URL (strongest signal, any

@@ -26,9 +26,9 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       plan.params.map(&.name).should eq(["case"])
       # The case-variant flips the first letter of the method; a case-sensitive ACL misses it.
       String.new(plan.request).each_line.first.should start_with("gET /admin ")
-      # The control is the captured request (GET) unchanged; then the leg on an unknown path.
+      # The control is the captured request (GET) unchanged; then the leg on an unknown path, twice.
       plan.followups.map { |r| String.new(r).each_line.first }.should eq([
-        "GET /admin HTTP/1.1", "gET /admin-gori-nx HTTP/1.1",
+        "GET /admin HTTP/1.1", "gET /admin-gori-nx HTTP/1.1", "gET /admin-gori-nx HTTP/1.1",
       ])
     end
   end
@@ -136,6 +136,37 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
         origin.wire.size.should eq(served ? 3 : 1)
         origin.wire.last.should start_with("gET /admin-gori-nx?id=7 ") if served
       end
+    end
+  end
+
+  # `{"error":"method not allowed"}` with a 200, from a handler that switches on the method.
+  it "does not fire on an answer that refuses the method in words" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/api/users", status: 401, content_type: nil)
+      { %({"error":"Method not allowed"}) => 0, %({"message":"Invalid request method"}) => 0, %({"error":"METHOD_NOT_ALLOWED"}) => 0,
+       "Method 'get' is not supported" => 0, %({"users":["alice","bob"]}) => 1, %({"auth_method":"basic","invalid":0}) => 1 }.each do |body, hits|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          return {"404 Not Found", "", "no route"} unless req.includes?(" /api/users ")
+          req.starts_with?("GET ") ? {"401 Unauthorized", "", "denied"} : {"200 OK", "", body}
+        })
+        probe_run_only("forbidden_method_bypass", denied, origin).size.should eq(hits), body
+      end
+    end
+  end
+
+  # A not-found page made of whatever the shop wants to sell next.
+  it "does not fire where one unknown path gets two pages" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
+      n = -1
+      offers = {"wool socks and a green raincoat for children who like puddles", "copper kettles, tea from Assam, four cups without saucers",
+                "a used bicycle frame, two tyres and the bell that came with it"}
+      shop = ProbeSimOrigin.new(->(req : String) {
+        return {"403 Forbidden", "", "denied"} if req.starts_with?("GET ")
+        {"200 OK", "", "<h1>#{offers[n = (n + 1) % 3]}</h1>"}
+      })
+      probe_run_only("forbidden_method_bypass", denied, shop).should be_empty
+      shop.wire.size.should eq(4)
     end
   end
 end

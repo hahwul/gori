@@ -671,27 +671,42 @@ describe "Gori::Probe::Passive (secret in URL)" do
   # protocol message. The same names with any other value keep their severity.
   it "judges the value once the name matched" do
     google = "AIza" + "SyD3f7Kq9LmN2pRsTuVwXyZ01234aBcDeFg"
+    supabase = ->(role : String) { Gori::Jwt.encode(%({"typ":"JWT"}), %({"iss":"supabase","role":"#{role}"}), "HS256", "k") }
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig"
     high = Gori::Store::Severity::High
     low = Gori::Store::Severity::Low
     cases = {
-      "/__/auth/iframe?apiKey=#{google}&appName=x"        => low,
-      "/v4/a.json?access_token=pk.eyJ1IjoiYWNtZSJ9.abcde" => nil,
-      "/v4/a.json?access_token=sk.eyJ1IjoiYWNtZSJ9.abcde" => high,
-      "/authorize?client_id=a&state=#{jwt}"               => nil,
-      "/cb?code=abc&state=#{jwt}"                         => nil,
-      "/cb?code=abc&state=#{jwt}&access_token=s3cr3t"     => high,
-      "/p?state=#{jwt}"                                   => high,
-      "/authorize?client_id=a&request=#{jwt}"             => nil,
-      "/p?request=#{jwt}"                                 => high,
-      "/logout?id_token_hint=#{jwt}"                      => low,
-      "/logout?id_token_hint=#{jwt}&token=s3cr3t"         => high,
-      "/cdn-cgi/access/login/a.test?meta=#{jwt}"          => nil,
-      "/p?meta=#{jwt}"                                    => high,
-      "/socket.io/?EIO=4&transport=polling&sid=aBcD12"    => Gori::Store::Severity::Info,
-      "/action/0?ti=1&Ver=2&mid=a-b&sid=c0ffee"           => nil,
-      "/i?e=pv&tv=js-3.5&duid=a&sid=b"                    => nil,
-      "/x?sid=aBcD12"                                     => Gori::Store::Severity::Medium,
+      "/__/auth/iframe?apiKey=#{google}&appName=x"         => low,
+      "/v4/a.json?access_token=pk.eyJ1IjoiYWNtZSJ9.abcde"  => nil,
+      "/v4/a.json?access_token=sk.eyJ1IjoiYWNtZSJ9.abcde"  => high,
+      "/authorize?client_id=a&state=#{jwt}"                => nil,
+      "/cb?code=abc&state=#{jwt}"                          => nil,
+      "/cb?code=abc&state=#{jwt}&access_token=s3cr3t"      => high,
+      "/p?state=#{jwt}"                                    => high,
+      "/authorize?client_id=a&request=#{jwt}"              => nil,
+      "/p?request=#{jwt}"                                  => high,
+      "/logout?id_token_hint=#{jwt}"                       => low,
+      "/logout?id_token_hint=#{jwt}&token=s3cr3t"          => high,
+      "/cdn-cgi/access/login/a.test?meta=#{jwt}"           => nil,
+      "/p?meta=#{jwt}"                                     => high,
+      "/socket.io/?EIO=4&transport=polling&sid=aBcD12"     => Gori::Store::Severity::Info,
+      "/action/0?ti=1&Ver=2&mid=a-b&sid=c0ffee"            => nil,
+      "/i?e=pv&tv=js-3.5&duid=a&sid=b"                     => nil,
+      "/x?sid=aBcD12"                                      => Gori::Store::Severity::Medium,
+      "/Listen/channel?VER=8&RID=rpc&SID=aBcD12"           => Gori::Store::Severity::Info,
+      "/reset?reset_password_token=Zk3x9Lq"                => Gori::Store::Severity::Medium,
+      "/unlock?unlock_token=Zk3x9Lq"                       => Gori::Store::Severity::Medium,
+      "/a?x-api-key=Zk3x9Lq"                               => high,
+      "/rest/v1/a?apikey=#{supabase.call("anon")}"         => low,
+      "/rest/v1/a?apikey=#{supabase.call("service_role")}" => high,
+      "/rest/v1/a?apikey=sb_publishable_abcdefghij"        => nil,
+      "/i?api_key=phc_abcdefghijklmnop"                    => nil,
+      "/price?token=0x#{"aB3f" * 10}"                      => nil,
+      "/price?token=0x#{"aB3f" * 9}"                       => high,
+      "/login?id=alice&pw=hunter2"                         => high,
+      "/ad?id=7&pw=1280"                                   => nil,
+      "/ad?w=300&pw=hunter2"                               => nil,
+      "/x?password=********"                               => nil,
     }
     with_store do |store|
       cases.each do |target, sev|
@@ -704,6 +719,13 @@ describe "Gori::Probe::Passive (secret in URL)" do
           target: "/v0/b/a/o/x.png?alt=media&token=1b9d6bcd").find(&.code.==("secret_in_url")).try(&.severity)
       end
       storage.call("firebasestorage.googleapis.com").should eq(low)
+      # The Maps JavaScript API signs each of its calls with a small number.
+      maps = ->(host : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", host: host, content_type: nil,
+          target: "/maps/api/js/ViewportInfoService.GetViewportInfo?token=117632").find(&.code.==("secret_in_url")).try(&.severity)
+      end
+      maps.call("maps.googleapis.com").should be_nil
+      maps.call("acme.test").should eq(high)
       storage.call("acme.test").should eq(high)
     end
   end
@@ -715,11 +737,12 @@ describe "Gori::Probe::Passive (secret in URL)" do
           content_type: nil)).includes?("secret_in_url")
       end
       ["user=a&pass=Hunter2", "userPassword=Hunter2", "new_password=Hunter2", "password_new=Hunter2",
-       "password1=Hunter2", "db_pass=Hunter2", "email=a%40b.c&pass=Hunter2", "passphrase=Hunter2", "user%5Bpassword%5D=Hunter2"].each do |q|
+       "password1=Hunter2", "db_pass=Hunter2", "email=a%40b.c&pass=Hunter2", "passphrase=Hunter2", "user%5Bpassword%5D=Hunter2",
+       "userPw=Hunter2", "pswd=Hunter2"].each do |q|
         {q, code.call(q)}.should eq({q, true})
       end
       ["pass=weekend&qty=2", "pass=2&frame=10", "change_password=success", "mustChangePassword=Y", "boarding_pass=1234", "bypass=x9", "compass=north", "password_hint=dog", "show_password=x",
-       "reset_password=start", "passport=M123", "pass_count=3x"].each do |q|
+       "reset_password=start", "passport=M123", "pass_count=3x", "pwa=yes", "pw_width=9x"].each do |q|
         {q, code.call(q)}.should eq({q, false})
       end
     end
@@ -989,7 +1012,8 @@ describe "Gori::Probe::Passive (new patterns)" do
       with_store do |store|
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
         ["__gads=ID", "hubspotutk=a", "_dd_s=rum", "_gcl_aw=GCL", "CookieConsent=x", "__stripe_mid=a",
-         "AMCV_0123%40AdobeOrg=1", "intercom-device-id-abc=1"].each do |cookie|
+         "AMCV_0123%40AdobeOrg=1", "intercom-device-id-abc=1", "_shopify_y=a", "cto_bundle=x", "ph_phc_abc_posthog=1",
+         "theme=dark; lang=ko", "TS01a2b3c4=x; GCLB=y"].each do |cookie|
           probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
             body: %({"stores":[]}), req_headers: "Cookie: #{cookie}\r\n")).should_not contain("cacheable_json")
         end
@@ -1007,6 +1031,16 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/locales/de.json?v=3", file, authed).should be_false
         code.call("/.well-known/openid-configuration", "Cache-Control: public, max-age=60\r\n", authed).should be_false
         code.call("/api/me.json", "", authed).should be_true
+        # nginx tags a file with its date and size, and drops the ranges when it compresses it.
+        dated = "Last-Modified: Tue, 01 Dec 2026 00:00:00 GMT\r\n"
+        stamp = Time.utc(2026, 12, 1).to_unix.to_s(16)
+        code.call("/locales/de.json", "#{dated}ETag: W/\"#{stamp}-1f\"\r\n", authed).should be_false
+        code.call("/api/me.json", "#{dated}ETag: W/\"5f-1f\"\r\n", authed).should be_true
+        code.call("/api/me.json", "#{dated}ETag: \"me\"\r\n", authed).should be_true
+        # A file whose name changes with its content, and a page Next.js rendered ahead of time.
+        code.call("/chunks/a1b2.json", "Cache-Control: public, max-age=31536000, immutable\r\n", authed).should be_false
+        code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false
+        code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true
         code.call("/api/me", file, authed).should be_true
         code.call("/export.json", file, "Authorization: Bearer x\r\n").should be_true
       end
@@ -1041,6 +1075,19 @@ describe "Gori::Probe::Passive (new patterns)" do
                     "Cache-Control: public\r\nCache-Control: extension=value\r\n\r\n"
         probe_codes_of(probe_analyze(store, resp_head: cacheable, content_type: "application/json",
           body: %({"me":1}), req_headers: authed)).should contain("cacheable_json")
+      end
+    end
+
+    # What Vercel puts on every answer. Any cache has to ask before it hands the copy out.
+    it "does not flag an answer that is stale on arrival" do
+      with_store do |store|
+        code = ->(policy : String) do
+          {policy, probe_codes_of(probe_analyze(store, content_type: "application/json", body: %({"me":1}), req_headers: authed,
+            resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: #{policy}\r\n\r\n")).includes?("cacheable_json")}
+        end
+        ["public, max-age=0, must-revalidate", "public, no-cache", "max-age=0, s-maxage=0",
+         "public, max-age=0, must-revalidate, stale-while-revalidate=600"].each { |p| code.call(p).should eq({p, false}) }
+        ["public, max-age=0, s-maxage=60", "public", "public, max-age=1", "public, max-age=0, stale-while-revalidate=600"].each { |p| code.call(p).should eq({p, true}) }
       end
     end
 

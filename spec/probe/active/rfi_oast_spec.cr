@@ -160,4 +160,11 @@ describe Gori::Probe::Active::RfiOast do
       findings.first.evidence.not_nil!.should contain("HTTP callback")
     end
   end
+
+  it "takes a parameter named for a file before a value with a slash in it" do
+    with_store do |store|
+      opts = Gori::Probe::Active::Options.new(oob: RfiMinter.new)
+      rule.plan(rfi_flow(store, "/r?tz=themes/seoul.php&page=home.php"), opts).not_nil!.params.map(&.name).should eq(["page"])
+    end
+  end
 end

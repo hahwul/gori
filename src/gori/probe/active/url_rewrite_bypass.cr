@@ -56,8 +56,8 @@ module Gori
           return true unless served?(results.first)
           case results.size
           when 1 then false
-          when 2 then !Evidence.complete?(results[1]) || page(results[1]).same_shape?(page(results.first))
-          else        !rewritten?(results)
+          when 2 then !Evidence.complete?(results[1]) || page(plan, results[1]).same_shape?(page(plan, results.first))
+          else        !rewritten?(plan, results)
           end
         end
 
@@ -71,12 +71,13 @@ module Gori
           method_up, path, orig_full = g
           probe = rebuild_root(detail.request_head, detail.request_body, orig_full)
           control = rebuild_root(detail.request_head, detail.request_body, nil)
-          Plan.new(probe, [] of Param, endpoint_key(detail, method_up, path), [control, control, probe, control])
+          Plan.new(probe, [Param.new("header", "X-Original-URL", orig_full)], endpoint_key(detail, method_up, path),
+            [control, control, probe, control])
         end
 
         # results = [probe, control, control, probe, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless results.size == 5 && rewritten?(results)
+          return [] of Detection unless results.size == 5 && rewritten?(plan, results)
           ps = probe_status(results.first)
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via URL-rewrite header", Store::Severity::Medium,
@@ -108,15 +109,19 @@ module Gori
         # Every probe so far got a page that the root does not serve. A root that differs from itself
         # makes the difference meaningless, and so does a cut answer: a TRUNCATED one (origin closed
         # early, or the capture ceiling) is `ok?` but its body is short of what the origin framed.
-        # The header ignored ⇒ the probe is just the plain-root response.
-        private def rewritten?(results : Array(Repeater::Result)) : Bool
+        # The header ignored ⇒ the probe is just the plain-root response. A root that draws part of its
+        # page at random is near itself most of the time and a little further off now and then, so a
+        # probe is held against every root, and the two probes against each other.
+        private def rewritten?(plan : Plan, results : Array(Repeater::Result)) : Bool
           return false unless results.all? { |r| Evidence.complete?(r) }
           probes, roots = results.each_with_index.partition { |(_, i)| i.divisible_by?(3) }
           return false unless probes.all? { |(r, _)| served?(r) }
-          root, *others = roots.map { |(r, _)| page(r) }
+          root, *others = plain = roots.map { |(r, _)| page(plan, r) }
           exact = others.all?(&.same_shape?(root))
           return false unless exact || others.all?(&.near?(root))
-          probes.none? { |(r, _)| exact ? page(r).same_shape?(root) : page(r).same?(root) }
+          served = probes.map { |(r, _)| page(plan, r) }
+          return false unless served.all?(&.same?(served[0]))
+          served.none? { |p| exact ? p.same_shape?(root) : plain.any? { |r| p.same?(r) } }
         end
 
         private def served?(result : Repeater::Result) : Bool
@@ -141,8 +146,13 @@ module Gori
           Fuzz::ContentLength.sync(request, false)
         end
 
-        private def page(result : Repeater::Result) : Differential::Page
-          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+        # With `/` for the path the probe named: an ASP.NET root prints it back as its own address
+        # (`/login?ReturnUrl=…`) and routes by the request line all the same.
+        private def page(plan : Plan, result : Repeater::Result) : Differential::Page
+          body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+          named = plan.params.first.canary
+          {named, path_only(named)}.each { |path| body = Differential.without_path(body, path, "/") }
+          Differential.page(probe_status(result), body.to_slice)
         end
       end
     end

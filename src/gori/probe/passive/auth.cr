@@ -1,5 +1,7 @@
+require "base64"
 require "socket"
 require "./rule"
+require "./secrets"
 
 module Gori
   module Probe
@@ -55,7 +57,14 @@ module Gori
           if separator.empty?
             return scheme.starts_with?("eyJ") && scheme.count('.') == 2 ? "a JWT with no scheme" : nil
           end
-          {"Bearer", "Token", "JWT"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless token.strip.empty?
+          {"Bearer", "Token", "JWT"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token)
+        end
+
+        # What a page sends before anyone signed in, when it builds the header from a variable that
+        # holds nothing yet: `Bearer undefined`, `Bearer null`, `Bearer [object Object]`.
+        private def unset?(value : String) : Bool
+          v = value.strip.downcase
+          v.empty? || v.in?("[object object]", "nan") || Secrets::PLACEHOLDER_VALUES.includes?(v)
         end
 
         # A WWW-Authenticate header may list several comma-separated challenges
@@ -96,8 +105,13 @@ module Gori
 
         private def basic_credentials?(value : String) : Bool
           scheme, separator, credentials = value.strip.partition(' ')
-          scheme.compare("Basic", case_insensitive: true) == 0 && !separator.empty? && !credentials.strip.empty?
+          return false unless scheme.compare("Basic", case_insensitive: true) == 0 && !separator.empty?
+          credentials = credentials.strip
+          !credentials.empty? && !credentials.in?(EMPTY_BASIC)
         end
+
+        # `:`, `undefined:undefined` and `null:null`, no name and no password.
+        private EMPTY_BASIC = {":", "undefined:undefined", "null:null"}.map { |pair| Base64.strict_encode(pair) }
 
         private def loopback?(host : String) : Bool
           h = host.downcase

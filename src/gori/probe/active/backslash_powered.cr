@@ -2,6 +2,8 @@ require "uri"
 require "./types"
 require "./differential"
 require "./insertion_points"
+require "./recent"
+require "../../utf8"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -213,8 +215,11 @@ module Gori
 
         private def answer(result : Repeater::Result) : Answer
           body = decoded_text(result)
-          Answer.new(Differential.answer(probe_status(result), result.head, body), error_signature_of(body), body.bytesize)
+          error = ERRORS.fetch(body) { error_signature_of(body) }
+          Answer.new(Differential.answer(probe_status(result), result.head, body), error, body.bytesize)
         end
+
+        private ERRORS = Recent(String, String?).new(8)
 
         # Known server-side interpreter/parser error fingerprints. Presence is a strong signal, but
         # it only STRENGTHENS the differential (severity/evidence) — the rule fires on the `\` vs

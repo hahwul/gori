@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./differential"
 require "./insertion_points"
 require "../../utf8"
 require "../../miner/types"
@@ -169,6 +170,9 @@ module Gori
         ANY_SIGNATURE = Utf8.tolerant(Regex.new((SIGNATURES + XPATH_SIGNATURES).map { |sig| Regex.escape(sig) }.join('|') + "|\\bORA-\\d{5}\\b",
           Regex::Options::IGNORE_CASE))
 
+        # The longest signature, and the characters around it that its `\b` looks at.
+        LONGEST = (SIGNATURES + XPATH_SIGNATURES).max_of(&.bytesize) + 4
+
         def info : RuleInfo
           RuleInfo.new("sqli_error_based", "Error-based SQL and XPath injection",
             "Appends a quote-breaking payload to each query, form or JSON parameter; flags a parameter where a " \
@@ -227,6 +231,7 @@ module Gori
         # signature each leaked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = baseline_text(results) || return [] of Detection
+          first = decoded_text(results[0]).to_slice
           base_low = nil.as(String?)
           sql = [] of String
           xpath = [] of String
@@ -235,7 +240,7 @@ module Gori
             probe = results[2 + i]?
             next unless probe && Evidence.complete?(probe)
             probe_body = decoded_text(probe)
-            next unless ANY_SIGNATURE.matches?(probe_body)
+            next unless ANY_SIGNATURE.matches?(Utf8.text(Differential.changed(probe_body.to_slice, first, LONGEST)))
             base_low ||= base_body.downcase
             if sig = new_db_error(probe_body, base_body, base_low)
               sql << "param `#{param.name}`: #{sig.inspect}"

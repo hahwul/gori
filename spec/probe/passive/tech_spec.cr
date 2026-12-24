@@ -145,4 +145,11 @@ describe Gori::Probe::Passive::Tech do
       end
     end
   end
+
+  it "names every X-Powered-By" do
+    with_store do |store|
+      flow = capture_flow(store, resp_headers: "X-Powered-By: Express\r\nX-Powered-By: \r\nX-Powered-By: ASP.NET\r\n")
+      Gori::Probe::Passive.analyze(flow).select(&.code.==("tech_powered_by")).map(&.evidence).should eq(["Express", "ASP.NET"])
+    end
+  end
 end

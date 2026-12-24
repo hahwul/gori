@@ -1,3 +1,4 @@
+require "socket"
 require "./rule"
 require "../active/look_alike"
 
@@ -58,12 +59,16 @@ module Gori
 
         # The browser says so (it knows the public suffixes, and that http and https are two sites),
         # and the names agree: a request whose Origin was edited by hand still carries the old
-        # `Sec-Fetch-Site`.
+        # `Sec-Fetch-Site`. A browser does not send that header to a plain http host, so there the
+        # names decide alone when the page is http as well.
         private def sibling_origin?(origin : String, ctx : Context) : Bool
-          return false unless ctx.req.headers.get_all("Sec-Fetch-Site") == ["same-site"]
-          host = origin.strip.scrub.downcase.match(%r{\Ahttps?://(\[[^\]]+\]|[^/:]+)(?::\d+)?\z}).try(&.[1]) || return false
-          own = ctx.host.downcase
-          host == own || Active::LookAlike.base_domain(host) == Active::LookAlike.base_domain(own)
+          m = origin.strip.scrub.downcase.match(%r{\A(https?)://(\[[^\]]+\]|[^/:]+)(?::\d+)?\z}) || return false
+          said = ctx.req.headers.get_all("Sec-Fetch-Site")
+          return false unless said == ["same-site"] || (said.empty? && ctx.scheme == "http" && m[1] == "http")
+          host, own = {m[2], ctx.host.downcase}.map(&.lchop('[').rchop(']'))
+          return true if host == own
+          return false if Socket::IPAddress.valid?(host) || Socket::IPAddress.valid?(own)
+          Active::LookAlike.base_domain(host) == Active::LookAlike.base_domain(own)
         end
 
         # https://fetch.spec.whatwg.org/#cors-protocol-and-credentials requires the

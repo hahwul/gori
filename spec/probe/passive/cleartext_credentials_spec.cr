@@ -101,6 +101,27 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  # `pw` alone is a page width as often; `id=…&pw=…` is how a Korean login form spells itself.
+  it "reads `pw` beside a login name, and `pswd` anywhere" do
+    with_store do |store|
+      form = ->(body : String) { {body, dets(store, req_body: body).any?(&.code.== "cleartext_credentials")} }
+      json = ->(body : String) { {body, dets(store, req_content_type: "application/json", req_body: body).any?(&.code.== "cleartext_credentials")} }
+      ["id=alice&pw=hunter2", "mb_id=alice&mb_password=hunter2", "userPw=hunter2", "pswd=hunter2",
+       "update_password=Tiger%2123", "reset_password=hunter2"].each { |b| form.call(b).should eq({b, true}) }
+      ["pw=1280&ph=720", "pwa=1", "forgot_password=Send", "change_password=Change+password", "reset_password=1"].each { |b| form.call(b).should eq({b, false}) }
+      [%({"loginId":"alice","pw":"hunter2"}), %({"user_id":"alice","pw":"hunter2"}), %({"mem-id" : "alice","pw":"hunter2"}), %({"userPw":"hunter2"})].each { |b| json.call(b).should eq({b, true}) }
+      %({"pw":"1280","ph":"720"}).try { |b| json.call(b).should eq({b, false}) }
+    end
+  end
+
+  it "does not flag a value the page masked" do
+    with_store do |store|
+      dets(store, req_body: "password=********").should be_empty
+      dets(store, req_content_type: "application/json", req_body: %({"password":"••••••••"})).should be_empty
+      dets(store, req_body: "password=***x").size.should eq(1)
+    end
+  end
+
   it "flags a JSON password member" do
     with_store do |store|
       found = dets(store, req_content_type: "application/json",

@@ -1,3 +1,6 @@
+require "html"
+require "uri"
+require "../../ascii_bytes"
 require "../../repeater/engine"
 require "../../discover/fingerprint"
 require "../../fuzz/shape"
@@ -5,6 +8,7 @@ require "../../utf8"
 require "../../proxy/codec/http1"
 require "../../repeater/flow_request"
 require "./evidence"
+require "./recent"
 
 module Gori
   module Probe
@@ -103,10 +107,62 @@ module Gori
         # `/home` or `/login?error=1` with the same empty body.
         def self.answer(status : Int32, head : Bytes, text : String) : Page
           text = "#{destination(head)}\n#{text}" if (300..399).includes?(status)
-          return page(status, text.to_slice) unless BUSTER_NAME.matches?(text)
-          text = text.gsub(BUSTER, "")
-          page(status, text.to_slice).copy_with(names_buster: BUSTER_NAME.matches?(text))
+          ANSWERS.fetch({status, text}) do
+            next page(status, text.to_slice) unless BUSTER_NAME.matches?(text)
+            shown = text.gsub(BUSTER, "")
+            page(status, shown.to_slice).copy_with(names_buster: BUSTER_NAME.matches?(shown))
+          end
         end
+
+        private ANSWERS = Recent({Int32, String}, Page).new(8)
+
+        # `body` without `path`, in the spellings a page prints it in: as sent, inside a JSON string, in
+        # the query of a link, HTML-escaped, and its last segment alone. A page that names what was
+        # asked for (a sign-in link with `?next=`, "admin was not found") is else a new page per path.
+        # `instead` takes its place, spelled the same way.
+        def self.without_path(body : String, path : String, instead : String = "") : String
+          spelled = SPELLINGS.map { |spell| {spell.call(path), spell.call(instead)} }
+          (spelled.to_a << {path.lchop('/'), ""} << {path.rpartition('/')[2], ""}).each do |(shown, other)|
+            next if shown.bytesize < 3 || AsciiBytes.index(body.to_slice, shown.to_slice).nil?
+            body = body.gsub(shown, other)
+          end
+          body
+        end
+
+        private SPELLINGS = {
+          ->(path : String) { path },
+          ->(path : String) { path.gsub("/", "\\/") },
+          ->(path : String) { path.gsub("/", "\\u002F") },
+          ->(path : String) { path.gsub("/", "&#x2F;") },
+          ->(path : String) { HTML.escape(path) },
+          ->(path : String) { URI.encode_www_form(path) },
+        }
+
+        # The part of `text` that `base` does not hold at the same distance from either end, with
+        # `margin` bytes on both sides. A word of at most `margin` bytes that is in `text` and not in
+        # `base` is in this part, and most answers to a probe differ from the page by one line.
+        def self.changed(text : Bytes, base : Bytes, margin : Int32) : Bytes
+          shared = {text.size, base.size}.min
+          head = 0
+          while head &+ BLOCK <= shared && text[head, BLOCK] == base[head, BLOCK]
+            head &+= BLOCK
+          end
+          while head < shared && text.unsafe_fetch(head) == base.unsafe_fetch(head)
+            head &+= 1
+          end
+          left = shared - head
+          tail = 0
+          while tail &+ BLOCK <= left && text[text.size - tail - BLOCK, BLOCK] == base[base.size - tail - BLOCK, BLOCK]
+            tail &+= BLOCK
+          end
+          while tail < left && text.unsafe_fetch(text.size - tail - 1) == base.unsafe_fetch(base.size - tail - 1)
+            tail &+= 1
+          end
+          from = {head - margin, 0}.max
+          text[from...{text.size - tail + margin, text.size}.min]
+        end
+
+        private BLOCK = 64
 
         # The path of `Location` and the names of its query parameters. Their values are state
         # tokens, return addresses and the probe's own echo.

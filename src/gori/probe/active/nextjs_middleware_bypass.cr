@@ -58,7 +58,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..3
+          1..5
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -71,27 +71,29 @@ module Gori
           path, refusal = gate(detail) || return nil
           head, body = detail.request_head, detail.request_body
           token = "gori#{Random::Secure.hex(8)}"
+          probe = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"])
+          control = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])
           Plan.new(rebuild_with_headers(head, body, DROP, [] of String),
             [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", path),
-            [rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"]),
-             rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])])
+            [probe, control, probe, control])
         end
 
-        # After [0] when the refusal does not reproduce, after [1] when the probe is not served.
+        # At the first leg that did not go as a bypass goes.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          base = results.first
-          return !refused_as_captured?(plan, base) if results.size == 1
-          !served?(results.last, base)
+          results.size == 5 || !as_bypass?(plan, results, results.size - 1)
+        end
+
+        # [refused, probe, control, probe, control]: a probe is served, everything else refused. Twice,
+        # since a pool with one backend that lets the request through gives one such pair by itself.
+        private def as_bypass?(plan : Plan, results : Array(Repeater::Result), i : Int32) : Bool
+          i.odd? ? served?(results[i], results[0]) : refused_as_captured?(plan, results[i])
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base, probe, control = results[0]?, results[1]?, results[2]?
-          return [] of Detection unless base && probe && control
-          return [] of Detection unless refused_as_captured?(plan, base) && served?(probe, base)
-          return [] of Detection unless refused_as_captured?(plan, control)
+          return [] of Detection unless results.size == 5 && (0...5).all? { |i| as_bypass?(plan, results, i) }
           [Detection.new("nextjs_middleware_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Next.js middleware bypassed with x-middleware-subrequest", Store::Severity::High,
-            "#{detail.row.status} → #{probe_status(probe)} with x-middleware-subrequest; a random value is still refused",
+            "#{detail.row.status} → #{probe_status(results[1])} with x-middleware-subrequest; a random value is still refused",
             detail.row.id, leg: 1)]
         rescue
           [] of Detection

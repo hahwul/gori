@@ -95,12 +95,34 @@ describe A::ExposedFiles do
     with_store do |store|
       docs = ProbeSimOrigin.new(->(req : String) {
         case path_of(req)
-        when "/.env"        then {"200 OK", "Content-Type: text/html\r\n", DOTENV}
+        when "/.env"        then {"200 OK", "Content-Type: text/html\r\n", "<h1>Settings</h1>\n<pre>\n#{DOTENV}</pre>\n"}
         when "/.git/config" then {"403 Forbidden", "Content-Type: text/plain\r\n", GIT_CONFIG}
         else                     {"404 Not Found", "", "nope"}
         end
       })
       probe_run_only(ID, page_flow(store), docs).should be_empty
+    end
+  end
+
+  # A server whose default type is `text/html` labels the file with it.
+  it "reads a .env labelled as HTML, and one that holds a key over several lines" do
+    with_store do |store|
+      pem = %(APP_ENV=production\nJWT_PRIVATE_KEY="-----BEGIN KEY-----\nbm90LWEtcmVhbC1rZXk\n-----END KEY-----"\nPORT=3000\n)
+      { {DOTENV, "text/html"}, {pem, "application/octet-stream"} }.each do |body, type|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          path_of(req) == "/.env" ? {"200 OK", "Content-Type: #{type}\r\n", body} : {"404 Not Found", "", "no"}
+        })
+        probe_run_only(ID, page_flow(store), origin).map(&.evidence).should eq([".env file"]), type
+      end
+    end
+  end
+
+  it "sends nothing after a control that rules every hit out" do
+    with_store do |store|
+      everywhere = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: text/plain\r\n", GIT_CONFIG} })
+      probe_run_only(ID, page_flow(store), everywhere).should be_empty
+      everywhere.wire.size.should eq(1)
+      rule.requests_per_flow.should eq(1..8)
     end
   end
 

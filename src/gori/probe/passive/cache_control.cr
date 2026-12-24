@@ -95,6 +95,13 @@ module Gori
           !!int(parts, "max-age").try { |n| n > 0 }
         end
 
+        # A copy past its lifetime still goes to the next client while the cache asks for a new one
+        # (`stale-while-revalidate`, RFC 5861), unless the server forbids that too.
+        def serves_stale?(parts : Array(String)) : Bool
+          return false if directive?(parts, "must-revalidate") || directive?(parts, "proxy-revalidate")
+          !!int(parts, "stale-while-revalidate").try(&.>(0))
+        end
+
         # Append the comma-separated tokens in one field value, respecting quoted-string and its
         # backslash escape. Cache-Control syntax is ASCII; `scrub` contains a hostile non-UTF-8
         # header to this projection without touching the captured wire bytes (P7).

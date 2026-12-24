@@ -1,4 +1,5 @@
 require "./types"
+require "../../ascii_bytes"
 require "../../media_type"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
@@ -94,20 +95,18 @@ module Gori
           return true if loc && (a = Active.url_authority(loc)) && a[0] == host
           return false unless html?(detail.row.content_type)
           return true if cacheable?(resp.headers.get?("Cache-Control").try(&.downcase))
-          body = decoded_body(detail.response_head, detail.response_body)
-          return false unless body
-          authority_reflection?(Utf8.text(body), host)
+          authority_reflection?(decoded_text(rhead, detail.response_body), host)
         end
 
         private def html?(ct : String?) : Bool
           Gori::MediaType.html_document?(ct)
         end
 
-        # `public` or a positive `max-age`, and not explicitly `no-store`/`private`.
+        # `public` or a positive `max-age` or `s-maxage`, and not explicitly `no-store`/`private`.
         private def cacheable?(cc : String?) : Bool
           return false unless cc
           return false if cc.includes?("no-store") || cc.includes?("private")
-          cc.includes?("public") || positive_max_age?(cc)
+          cc.includes?("public") || positive_age?(cc, "max-age=") || positive_age?(cc, "s-maxage=")
         end
 
         # Overflow-safe like the other three max-age readers in the probe engine
@@ -118,9 +117,9 @@ module Gori
         # the TUI event loop, so one hostile Cache-Control header ended the process.
         # RFC 9111 §1.2.2 says to clamp an oversized delta-seconds, so a value we cannot
         # represent still counts as a positive max-age rather than silently reading false.
-        private def positive_max_age?(cc : String) : Bool
-          idx = cc.index("max-age=") || return false
-          digits = cc[(idx + 8)..].each_char.take_while(&.ascii_number?).join
+        private def positive_age?(cc : String, directive : String) : Bool
+          idx = cc.index(directive) || return false
+          digits = cc[(idx + directive.size)..].each_char.take_while(&.ascii_number?).join
           return false if digits.empty?
           # nil == more digits than Int64 holds, which is unambiguously a positive age.
           (digits.to_i64? || Int64::MAX) > 0
@@ -138,7 +137,7 @@ module Gori
         private def authority_reflection?(text : String, token : String) : Bool
           bytes = text.to_slice
           start = 0
-          while pos = text.byte_index(token, start)
+          while pos = AsciiBytes.index(bytes, token.to_slice, start)
             start = pos + token.bytesize
             if pos >= 2 && bytes[pos - 1] == '/'.ord && bytes[pos - 2] == '/'.ord
               after = bytes[pos + token.bytesize]?.try(&.unsafe_chr)

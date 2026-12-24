@@ -25,6 +25,13 @@ describe Gori::Probe::Passive::Cookies do
     end
   end
 
+  it "reads an empty value as a deletion" do
+    with_store do |store|
+      ["sid=; Path=/", %(sid=""; Path=/), "sid= ; Path=/"].each { |c| cookie_codes(store, c).should_not contain("cookie_no_secure") }
+      cookie_codes(store, "sid=0; Path=/").should contain("cookie_no_secure")
+    end
+  end
+
   it "parses exact attribute names, whitespace, flag values and last SameSite" do
     with_store do |store|
       cookie_codes(store, "sid=x; SameSiteExtra=Lax").should contain("cookie_no_samesite")
@@ -83,10 +90,11 @@ describe Gori::Probe::Passive::Cookies do
         probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{name}=x; Path=/\r\n\r\n")
           .find!(&.code.==("cookie_no_secure")).severity
       }
-      %w[AWSALB AWSALBCORS AWSELB __cf_bm _cfuvid ARRAffinity BIGipServerpool_web incap_ses_123_456 datadome].each do |name|
+      %w[AWSALB AWSALBCORS AWSELB __cf_bm _cfuvid ARRAffinity BIGipServerpool_web incap_ses_123_456 datadome
+        GCLB GAESA pxcts _pxhd ApplicationGatewayAffinityCORS TS01a2b3c4 TS5bc5f3e3027].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Low), name
       end
-      %w[sid JSESSIONID auth_token _ga cf_token myawsalb].each do |name|
+      %w[sid JSESSIONID auth_token _ga cf_token myawsalb TSESSION TSabcdef TS01A2B3C4 TS_token].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Medium), name
       end
     end

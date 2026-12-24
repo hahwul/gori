@@ -20,7 +20,8 @@ module Gori
       #   * it runs only with a registered OAST minter, so a project without a listener does not
       #     spend requests on a check it cannot confirm;
       #   * it considers only an existing include-shaped slot — a URL/path/filename value, or a
-      #     conventional file/page/template/lang parameter — and probes the first one only;
+      #     conventional file/page/template/lang parameter — and probes one only, a conventional
+      #     name first;
       #   * the default method gate is GET/HEAD, while unsafe methods require the same explicit
       #     opt-in as SsrfOast; eligible form/JSON body slots are covered when that gate passes;
       #   * the generated URL carries a marker and a language-shaped wrapper in its query. A
@@ -97,9 +98,11 @@ module Gori
           return nil if malformed || !method_allowed?(method.upcase, opts)
           locations = InsertionPoints.body_eligible?(detail) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
-          slot = surface.slots.first(opts.max_params).find do |candidate|
+          fitting = surface.slots.first(opts.max_params).select do |candidate|
             rfi_shaped?(candidate.key.scrub, candidate.value.scrub)
           end
+          # A name that says file goes before a value that has a slash in it (`tz=Asia/Seoul`).
+          slot = fitting.find { |candidate| RFI_PARAMS.includes?(candidate.key.scrub.downcase) } || fitting.first?
           slot ? {surface, slot} : nil
         end
 
