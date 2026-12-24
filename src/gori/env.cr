@@ -1814,11 +1814,12 @@ module Gori
                     literal : Set(String)? = nil,
                     splice : (String, Int32 -> String)? = nil) : String
       return text if prefix.empty?
-      return text unless text.byte_index(prefix) # fast, lossless no-op when the prefix never occurs
-
       bytes = text.to_slice
+      return text unless contains_prefix?(bytes, prefix) # fast, lossless no-op when the prefix never occurs
+
       n = bytes.size
       plen = prefix.bytesize
+      sigil = prefix.to_slice[0]
       escapes = unescape_set(syntax, escape, resolve, unescape)
       buf = IO::Memory.new(n)
       i = 0
@@ -1836,12 +1837,13 @@ module Gori
             next
           end
         end
-        # The sigil test stays INLINE here rather than being left to the reader: this loop runs
-        # per BYTE of every request body on every send path, and a call per byte is not the same
-        # cost as a call per `$`.
+        # Copy up to the next sigil in one write: this runs over every request body on every send
+        # path, and on each keystroke in the Repeater, so a step per `$` and never one per byte.
         unless prefix_at?(bytes, prefix, i)
-          buf.write_byte(bytes[i])
-          i += 1
+          stop = bytes.index(sigil, i + 1) || n
+          stop = {stop, verbatim[vi][0]}.min if verbatim && vi < verbatim.size
+          buf.write(bytes[i, stop - i])
+          i = stop
           next
         end
         # A verbatim span starting ahead of `i` caps how far a token opened here may read: its
@@ -2012,7 +2014,7 @@ module Gori
                         prefix : String = Settings.env_prefix,
                         deferred : Array(String)? = declared_bindings) : Array(String)
       return [] of String if prefix.empty?
-      return [] of String unless text.byte_index(prefix) # same fast no-op as `expand`
+      return [] of String unless contains_prefix?(text.to_slice, prefix) # same fast no-op as `expand`
       # `deferred: nil` means "nothing in this text is deferred to a later pass" — and the ENV
       # pass this query pairs with (`expand`, `resolve: Owns::Env`) never resolves BIND. So a
       # `$BIND.X` here is reported whether or not it is BOUND: see `bind_resolvable`.
@@ -2032,7 +2034,7 @@ module Gori
     def self.token_names(text : String, prefix : String = Settings.env_prefix,
                          ns : Namespace? = nil) : Array(String)
       return [] of String if prefix.empty?
-      return [] of String unless text.byte_index(prefix)
+      return [] of String unless contains_prefix?(text.to_slice, prefix)
       empty = {} of String => String
       # The table is EMPTY, so `bind_resolvable` cannot change the answer either way: every ref
       # is a miss and every ref is listed.
@@ -2179,7 +2181,7 @@ module Gori
     def self.token_refs(text : String, prefix : String = Settings.env_prefix,
                         syntax : Syntax = Settings.env_syntax) : Array(Ref)
       refs = [] of Ref
-      return refs if prefix.empty? || !text.byte_index(prefix)
+      return refs if prefix.empty? || !contains_prefix?(text.to_slice, prefix)
       each_token(text.to_slice, prefix, syntax) do |found|
         refs << Ref.new(found.ns || Namespace::Env, found.name)
       end
@@ -2195,7 +2197,7 @@ module Gori
     # the plan's to take out, and `Fuzz::ContentLength.resync_expanded` frames the body after it.
     def self.escape_names(text : String, literal : Set(String), prefix : String = Settings.env_prefix,
                           syntax : Syntax = Settings.env_syntax) : String
-      return text if literal.empty? || prefix.empty? || !text.byte_index(prefix)
+      return text if literal.empty? || prefix.empty? || !contains_prefix?(text.to_slice, prefix)
       bytes = text.to_slice
       boundary = head_body_boundary(bytes)
       head = IO::Memory.new(boundary + 16)
@@ -2262,7 +2264,7 @@ module Gori
     def self.literal_keys(text : String, prefix : String = Settings.env_prefix,
                           syntax : Syntax = Settings.env_syntax) : Set(String)
       keys = Set(String).new
-      return keys if prefix.empty? || !text.byte_index(prefix)
+      return keys if prefix.empty? || !contains_prefix?(text.to_slice, prefix)
       each_token(text.to_slice, prefix, syntax) do |found|
         keys << found.name
         if ns = found.ns
