@@ -66,13 +66,15 @@ module Gori
     end
 
     # `deadline` covers the TLS handshake as well as the exchange: it caps the handshake's own
-    # ceiling, and a handshake it ends raises an `Error` that is `expired?`.
+    # ceiling, and a handshake it ends raises an `Error` that is `expired?`. `tls_context` is a
+    # `verifying_context` to reuse, and `verify_tls` then has no say.
     def self.client(uri : URI, *, verify_tls : Bool = true,
                     connect_timeout : Time::Span = Settings.connect_timeout,
                     read_timeout : Time::Span = Settings.io_timeout,
-                    deadline : Time::Instant? = nil) : HTTP::Client
+                    deadline : Time::Instant? = nil,
+                    tls_context : OpenSSL::SSL::Context::Client? = nil) : HTTP::Client
       host, tls, port = endpoint(uri)
-      io = routed_io(host, port, tls, verify_tls, connect_timeout, read_timeout, deadline)
+      io = routed_io(host, port, tls, tls_context || verify_tls, connect_timeout, read_timeout, deadline)
       build_client(io, host, port, tls, connect_timeout, read_timeout, deadline)
     rescue ex : Error
       raise ex
@@ -100,14 +102,15 @@ module Gori
       {host, tls, port}
     end
 
-    private def self.routed_io(host : String, port : Int32, tls : Bool, verify_tls : Bool,
+    private def self.routed_io(host : String, port : Int32, tls : Bool,
+                               trust : OpenSSL::SSL::Context::Client | Bool,
                                connect_timeout : Time::Span, read_timeout : Time::Span,
                                deadline : Time::Instant?) : IO
       tcp, dial_error = Proxy::Upstream.dial_result(host, port, connect_timeout, read_timeout,
         apply_host_overrides: false, origin_scheme: tls ? "https" : "http")
       raise dial_failure(host, port, dial_error) unless tcp
 
-      tls ? wrap_tls(tcp, host, port, verify_tls, read_timeout, deadline) : tcp
+      tls ? wrap_tls(tcp, host, port, trust, read_timeout, deadline) : tcp
     end
 
     # The pre-TLS legs. `dial_result` already knows WHICH one failed; this used to print only
@@ -145,8 +148,8 @@ module Gori
       client
     end
 
-    # `IO`, not `TCPSocket`: an `http+tls://` upstream proxy hands back a TLS socket to the
-    # proxy, and the origin's own TLS is then nested inside it (see Proxy::Upstream).
+    # The trust gori's service traffic verifies against. Reading the CA bundle takes milliseconds
+    # of the one thread everything shares, so a client that calls every few seconds keeps one.
     #
     # `apply_system_trust` runs unconditionally here, unlike `Upstream.client_context` which
     # skips it when SSL_CERT_FILE / SSL_CERT_DIR is set. That divergence is deliberate and this
@@ -156,18 +159,29 @@ module Gori
     # otherwise stop gori's own updater and OAST traffic from trusting the public roots it also
     # needs. Target traffic keeps the replace-the-store semantics operators expect of the
     # variable; gori's service traffic trusts the system roots plus whatever you name.
-    private def self.wrap_tls(tcp : IO, host : String, port : Int32, verify : Bool,
-                              io_timeout : Time::Span,
-                              deadline : Time::Instant?) : OpenSSL::SSL::Socket::Client
+    def self.verifying_context : OpenSSL::SSL::Context::Client
+      bare_context.tap { |context| Proxy::Upstream.apply_system_trust(context) }
+    end
+
+    private def self.bare_context : OpenSSL::SSL::Context::Client
       context = OpenSSL::SSL::Context::Client.new
       {% if OpenSSL.has_constant?(:KTLS) %}
         context.remove_options(OpenSSL::SSL::Options::ENABLE_KTLS) # see Proxy::Tls::ContextFactory.lean_server
       {% end %}
-      if verify
-        Proxy::Upstream.apply_system_trust(context)
-      else
-        context.verify_mode = OpenSSL::SSL::VerifyMode::NONE
-      end
+      context
+    end
+
+    # `IO`, not `TCPSocket`: an `http+tls://` upstream proxy hands back a TLS socket to the
+    # proxy, and the origin's own TLS is then nested inside it (see Proxy::Upstream).
+    private def self.wrap_tls(tcp : IO, host : String, port : Int32,
+                              trust : OpenSSL::SSL::Context::Client | Bool,
+                              io_timeout : Time::Span,
+                              deadline : Time::Instant?) : OpenSSL::SSL::Socket::Client
+      context = case trust
+                in OpenSSL::SSL::Context::Client then trust
+                in true                          then verifying_context
+                in false                         then bare_context.tap(&.verify_mode = OpenSSL::SSL::VerifyMode::NONE)
+                end
       # Under the target dialer's wall-clock ceiling: the per-read timeout alone let a
       # collector or updater host that drips its handshake hold the call for hours.
       handshake_io = Proxy::SocketTuning.underlying_socket(tcp) || tcp
