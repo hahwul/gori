@@ -1011,6 +1011,7 @@ describe Gori::Tui::IssuesView do
         id = store.insert_issue("doc", Gori::Store::Severity::Low, nil, nil, notes: notes)
         view = IssuesView.new
         view.reload(store)
+        view.refresh_preview(store)
         b = MemoryBackend.new(80, 44)
         rect = Rect.new(0, 0, 80, 44)
         view.render(Screen.new(b), rect)
@@ -1020,6 +1021,7 @@ describe Gori::Tui::IssuesView do
         b.contains?("+1000 more lines").should be_true
         store.update_issue(id, notes: "changed")
         view.reload(store)
+        view.refresh_preview(store)
         view.render(Screen.new(b), rect)
         b.contains?("changed").should be_true
       end
@@ -1098,6 +1100,36 @@ describe Gori::Tui::IssuesView do
     end
   end
 
+  it "previews the row under the cursor, and survives notes it cannot read" do
+    previous = Gori::Settings.issues_preview
+    begin
+      Gori::Settings.issues_preview = true
+      with_store do |store|
+        store.insert_issue("first", Gori::Store::Severity::High, nil, nil, notes: "alpha body")
+        store.insert_issue("second", Gori::Store::Severity::Low, nil, nil, notes: "")
+        view = IssuesView.new
+        view.reload(store)
+        shown = -> do
+          MemoryBackend.new(80, 44).tap { |b| view.render(Screen.new(b), Rect.new(0, 0, 80, 44)) }
+        end
+        shown.call.contains?("notes  (empty)").should be_false # not read is not empty
+        view.refresh_preview(store)
+        shown.call.contains?("alpha body").should be_true
+        view.move(1)
+        view.refresh_preview(store)
+        shown.call.contains?("alpha body").should be_false
+        shown.call.contains?("notes  (empty)").should be_true
+        view.move(-1)
+        store.@db.exec("ALTER TABLE issues RENAME TO issues_gone")
+        view.refresh_preview(store)
+        shown.call.contains?("first").should be_true
+        shown.call.contains?("notes  (empty)").should be_false
+      end
+    ensure
+      Gori::Settings.issues_preview = previous
+    end
+  end
+
   it "counts internal empty lines at the preview cutoff without counting trailing whitespace" do
     previous = Gori::Settings.issues_preview
     begin
@@ -1108,12 +1140,14 @@ describe Gori::Tui::IssuesView do
         view = IssuesView.new
         rect = Rect.new(0, 0, 80, 44)
         view.reload(store)
+        view.refresh_preview(store)
         b = MemoryBackend.new(80, 44)
         view.render(Screen.new(b), rect)
         b.contains?("last").should be_true
         b.contains?("more lines").should be_false
         store.update_issue(id, notes: notes + "\r\nnext")
         view.reload(store)
+        view.refresh_preview(store)
         view.render(Screen.new(b), rect)
         b.contains?("next").should be_false
         b.contains?("+1 more line").should be_true

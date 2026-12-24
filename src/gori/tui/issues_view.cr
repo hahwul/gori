@@ -66,8 +66,8 @@ module Gori::Tui
     property menu_registry : Verb::Registry? = nil
 
     def initialize
-      @all = [] of Store::Issue    # the raw store list (severity-desc)
-      @issues = [] of Store::Issue # the filtered/visible subset
+      @all = [] of Store::IssueRow    # the raw store list (severity-desc)
+      @issues = [] of Store::IssueRow # the filtered/visible subset
       @selected = 0
       @scroll = 0
       @detail = nil.as(Store::Issue?)
@@ -126,8 +126,9 @@ module Gori::Tui
     end
 
     def reload(store : Store) : Nil
-      @all = store.issues
+      @all = store.issue_rows
       @preview_cache = nil
+      @preview_notes = nil
       @host_pool = nil
       apply_filter
       @loaded = true
@@ -557,8 +558,9 @@ module Gori::Tui
         cancel_query
         idx = index_of(id) || return false
       end
+      issue = store.get_issue(id) || return false
       select_index(idx)
-      open_detail_issue(@issues[idx], store)
+      open_detail_issue(issue, store)
     end
 
     def close_detail : Nil
@@ -778,7 +780,7 @@ module Gori::Tui
     # The issue a delete would act on — the open detail, else the list selection — so the
     # Runner can name it in the confirm. Deliberately singular and mark-free: the detail is
     # pinned to ONE issue, and the plural path is target_ids.
-    def target_issue : Store::Issue?
+    def target_issue : Store::IssueBase?
       @detail || @issues[@selected]?
     end
 
@@ -833,7 +835,7 @@ module Gori::Tui
       end
     end
 
-    private def write_row(io : IO, issue : Store::Issue) : Nil
+    private def write_row(io : IO, issue : Store::IssueBase) : Nil
       io << '[' << issue.severity.label << "] " << issue.title
       if host = issue.host.try(&.presence)
         io << " (" << host << ')'
@@ -1365,6 +1367,21 @@ module Gori::Tui
     # A reload invalidates the data even if the cursor stays on the same id.
     # Cache one row only. Its colors also depend on the current theme.
     @preview_cache : {Int64, UInt32, Array({Color, String})}?
+    # The one writeup the list holds: the row under the cursor's. nil text when it could not
+    # be read.
+    @preview_notes : {Int64, String?}?
+
+    # Load the notes the preview is about to draw. Called before each list frame, because the
+    # view holds no store of its own; nothing is read again until the row or the data changes.
+    def refresh_preview(store : Store) : Nil
+      return unless preview_enabled? && (id = selected_id)
+      return if @preview_notes.try(&.[0]) == id
+      @preview_cache = nil
+      @preview_notes = {id, nil} # a failed read is not asked again on every frame
+      @preview_notes = {id, store.get_issue(id).try(&.notes)}
+    rescue ex : DB::Error | SQLite3::Exception
+      ::Log.warn(exception: ex) { "tui: could not read the notes of issue #{id}" }
+    end
 
     private def selected_preview_lines : Array({Color, String})?
       issue = @issues[@selected]? || return nil
@@ -1378,7 +1395,7 @@ module Gori::Tui
 
     private PREVIEW_NOTES_LINES = 12
 
-    private def issues_preview_lines(f : Store::Issue) : Array({Color, String})
+    private def issues_preview_lines(f : Store::IssueRow) : Array({Color, String})
       lines = [] of {Color, String}
       lines << {Theme.text_bright, "#{severity_badge(f.severity)}  #{f.title}"}
       host = f.host.try(&.presence) || "—"
@@ -1395,7 +1412,9 @@ module Gori::Tui
       else
         lines << {Theme.muted, "flow      (none — standalone issue)"}
       end
-      notes = f.notes.strip
+      text = @preview_notes.try { |(id, notes)| notes if id == f.id }
+      return lines unless text # not read, which is not the same as empty
+      notes = text.strip
       if notes.empty?
         lines << {Theme.muted, "notes  (empty)"}
       else
@@ -1788,11 +1807,9 @@ module Gori::Tui
     # the severity/status/notes it was opened with for as long as it stayed open, while the
     # LIST behind it (the only thing `on_external_change` refreshed) already showed the peer's.
     def refresh_detail(store : Store, *, announce : Bool = false) : Bool
-      # Take the detail and list from one snapshot, including filtered-out
-      # rows. A separate get_issue would also decode the same notes twice.
       reload(store)
       issue = @detail || return false
-      unless current = @all.find { |row| row.id == issue.id }
+      unless current = store.get_issue(issue.id)
         close_detail unless notes_dirty?
         return false
       end

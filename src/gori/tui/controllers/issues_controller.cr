@@ -379,7 +379,11 @@ module Gori::Tui
       # focused" and left the card that actually owns the keyboard with nothing to distinguish
       # it. The LIST page is the other case — neither the list nor its preview draws a card of
       # its own, so the shell outline IS the list's border and keeps the gold.
-      @issues.step_keys = step_key_labels if @issues.detail_open?
+      if @issues.detail_open?
+        @issues.step_keys = step_key_labels
+      else
+        @issues.refresh_preview(@host.session.store)
+      end
       shell = BodyChrome.shell_focused(focus, multi_pane: @issues.detail_open? && detail_card_lit?(rect))
       BodyChrome.framed(screen, rect, shell) { |inner| @issues.render(screen, inner, focused: focused) }
     end
