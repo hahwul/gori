@@ -48,3 +48,23 @@ describe "Gori::Store#ws_messages with a match" do
     end
   end
 end
+
+# The Probe reads a frame's first 64 KiB, and a frame may be 16 MiB.
+describe "Gori::Store#ws_messages_after with a payload_max" do
+  it "cuts only the payloads longer than it, an empty one included in the page" do
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "ws.test", port: 443,
+        method: "GET", target: "/s", http_version: "HTTP/1.1",
+        head: "GET /s HTTP/1.1\r\nHost: ws.test\r\n\r\n".to_slice, body: nil,
+        source: Gori::FlowSource::Kind::Proxy))
+      ["abcdef", "", "abcd", "xyz"].each { |t| store.insert_ws_message(id, "in", 2, t.to_slice) }
+
+      read = ->(rows : Array(Gori::Store::WsMessage)) { rows.map { |m| String.new(m.payload) } }
+      read.call(store.ws_messages_after(id, 0_i64, 9, payload_max: 4)).should eq(["abcd", "", "abcd", "xyz"])
+      read.call(store.ws_messages_after(id, 0_i64, 9)).should eq(["abcdef", "", "abcd", "xyz"])
+      match = Gori::QL.ws_match("abc").not_nil!
+      read.call(store.ws_messages_after(id, 0_i64, 1, match, payload_max: 4)).should eq(["abcd"])
+    end
+  end
+end
