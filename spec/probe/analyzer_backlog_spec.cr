@@ -39,6 +39,12 @@ module Gori::Probe
       run_active(task)
     end
 
+    # The worker's sender for `detail`'s origin, instead of one that dials.
+    def backlog_sender(detail : Store::FlowDetail, sender : Gori::Fuzz::Sender) : Nil
+      worker_sender(detail)
+      @worker_sender = sender
+    end
+
     # Full, or drained to `size`, without a worker.
     def backlog_active_waiting=(size : Int32)
       @active_waiting = size
@@ -47,6 +53,16 @@ module Gori::Probe
 end
 
 private alias Analyzer = Gori::Probe::Analyzer
+
+private class SilentSender < Gori::Fuzz::Sender
+  getter sent = 0
+
+  def send(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Gori::Repeater::Result
+    @sent += 1
+    Gori::Repeater::Result.new(Bytes.empty, nil, nil, Analyzer::ACTIVE_TIMEOUT.total_microseconds.to_i64,
+      "Read timed out", timed_out: true)
+  end
+end
 
 private HTML = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
 
@@ -194,7 +210,7 @@ describe "Probe::Analyzer active retry" do
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_active_waiting = Analyzer::ACTIVE_QUEUE
-      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String)) }
+      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String, "o")) }
       a.backlog_offer(flow).should be_false
       store.delete_flow(flow.row.id)
       a.backlog_retry_active
@@ -265,6 +281,46 @@ describe "Probe::Analyzer active retry" do
       a.@active_queued_keys.should be_empty
       a.@active_seen.should be_empty
       store.@db.exec("ALTER TABLE flows_away RENAME TO flows")
+      a.stop
+    end
+  end
+
+  # One dead host kept every other host's flows waiting for hours, a timeout per check.
+  it "puts off the flows of an origin that stopped answering, and keeps what they are owed" do
+    with_store do |store|
+      a = active_analyzer(store)
+      flows = (1..4).map { |i| probe_capture_flow(store, HTML, target: "/#{i}?q=mug", body: "x") }
+      flows.each { |f| a.backlog_offer(f).should be_true }
+      silent = SilentSender.new(Gori::Fuzz::Origin.new("https", "acme.test", 443), ungated_outbound, false, false)
+      a.backlog_sender(flows[0], silent)
+      tasks = flows.map { a.@active_jobs.receive }
+
+      a.backlog_run(tasks[0])
+      silent.sent.should eq(Gori::Probe::Active::Breaker::SILENT_PROBES + 1)
+      a.@active_retry[flows[0].row.id].keys.not_nil!.size.should eq(tasks[0].keys.size - 3)
+      a.backlog_run(tasks[1])
+      a.backlog_run(tasks[2])
+      silent.sent.should eq(6)
+      # Its own keys, on top of the per-host ones it was already waiting for `flows[0]` to settle.
+      owed = a.@active_retry[flows[2].row.id].keys.not_nil!
+      (tasks[2].keys - owed).should be_empty
+      owed.size.should be > tasks[2].keys.size
+
+      a.backlog_run(tasks[3]) # on hold by now: nothing is sent
+      silent.sent.should eq(6)
+      a.@active_retry.keys.sort!.should eq(flows.map(&.row.id))
+      a.@active_queued_keys.should be_empty
+
+      # Nor is any of them read while the hold lasts; a deleted flow is only noticed by loading it.
+      store.delete_flow(flows[3].row.id)
+      a.backlog_active_waiting = 0
+      a.backlog_retry_active
+      a.@active_retry.size.should eq(4)
+      notices = [] of String
+      while (e = a.events.receive?) && (notices << e.as(Gori::Probe::ErrorEvent).message)
+        break if notices.last.includes?("paused")
+      end
+      notices.last.should eq("Probe active scan on acme.test paused: no answer, trying again in 1 min")
       a.stop
     end
   end

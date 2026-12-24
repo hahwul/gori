@@ -796,7 +796,7 @@ module Gori::Probe
       sent = 0
       count.times do
         select
-        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, [] of String))
+        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, [] of String, "o"))
           @active_waiting += 1
           sent += 1
         else

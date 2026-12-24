@@ -42,6 +42,7 @@ require "./active/oauth_redirect_uri"
 require "./active/log4shell_oast"
 require "./active/sourcemap_active"
 require "./active/coverage"
+require "./active/breaker"
 require "./proof"
 require "../outbound"
 require "../scope"
@@ -235,6 +236,25 @@ module Gori
           overrides: overrides, http3: http3)
       end
 
+      # A refused or failed send is NOT an exception — `Fuzz::Sender` returns an
+      # errored Result for a sandbox block, an unbound binding, a connect failure —
+      # so `analyze`'s rescue cannot see it and `next` alone made it invisible. With
+      # Sandbox on and nothing in scope, EVERY probe was refused and the operator
+      # read `0 issues` / MCP emitted no `scan_errors` key at all: indistinguishable
+      # from a clean target. `Miner::Engine#first_error` and the TUI analyzer's
+      # `emit_active_error` both name this; probe active is the one automated sweep
+      # that never got the #491 treatment.
+      #
+      # Deduped per flow per reason: 14 rules refused for the same cause would
+      # otherwise push 14 identical rows at the caller for one flow.
+      private def self.report_refusal(result : Repeater::Result, detail : Store::FlowDetail, refusals : Set(String),
+                                      on_error : Proc(String, Exception, Nil)?) : Nil
+        err = result.error
+        if err && refusals.add?(err)
+          on_error.try &.call("flow #{detail.row.id}", Gori::Error.new(err))
+        end
+      end
+
       # Synchronously execute enabled Active rules against a flow (for headless / CLI scans).
       # `outbound` is the REQUIRED scope decision (Gori::Outbound): a Sandbox block or an
       # explicit exclude rule HARD-blocks the probe at the socket seam even when the caller
@@ -270,6 +290,9 @@ module Gori
       # out, under the same condition and for the same reason: the caller that owns a Store
       # records the canaries (`Probe::Planted.record`) for the second-order reflection rule.
       # `coverage` (optional) collects the checks that got no usable answer; see `Coverage`.
+      # `breaker` ends this flow's checks once the origin no longer answers; a scan passes its own,
+      # shared by every flow of it. The caller asks it `held?` before calling, and
+      # `in_doubt?` afterwards for whether this flow was cut short.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -283,7 +306,8 @@ module Gori
                        on_oob : Proc(String, OutOfBand::Candidate, Nil)? = nil,
                        on_plant : Proc(String, Array(Param), Nil)? = nil,
                        seen : Set(String)? = nil,
-                       coverage : Coverage? = nil) : Array(Detection)
+                       coverage : Coverage? = nil,
+                       breaker : Breaker = Breaker.new(timeout)) : Array(Detection)
         # A short-circuited flow is refused before a single probe is sent (#511). Its baseline
         # response came from a Match&Replace stub, not from the origin, so every differential
         # this builds would be measuring the rule — and the probes themselves WOULD reach the
@@ -301,7 +325,9 @@ module Gori
 
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
         refusals = Set(String).new
+        turn = breaker.turn(Breaker.origin(detail.row, overrides), detail, sender, opts)
         RULES.each do |rule|
+          break if turn.over?
           # `rule_disabled?` (not a bare `disabled.includes?`) so a DEFAULT-OFF rule is skipped
           # on a fresh project even though its id is absent from the set — see DEFAULT_DISABLED_RULES.
           next if Probe.rule_disabled?(rule.info.id, disabled)
@@ -330,23 +356,10 @@ module Gori
               plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
               on_plant.try &.call(rule.info.id, plan.params)
             end
+            turn.note(result)
             unless result.ok?
               coverage.try &.judged(rule, detail, [result], found: false)
-              # A refused or failed send is NOT an exception — `Fuzz::Sender` returns an
-              # errored Result for a sandbox block, an unbound binding, a connect failure —
-              # so the rescue below cannot see it and `next` alone made it invisible. With
-              # Sandbox on and nothing in scope, EVERY probe was refused and the operator
-              # read `0 issues` / MCP emitted no `scan_errors` key at all: indistinguishable
-              # from a clean target. `Miner::Engine#first_error` and the TUI analyzer's
-              # `emit_active_error` both name this; probe active is the one automated sweep
-              # that never got the #491 treatment.
-              #
-              # Deduped per flow per reason: 14 rules refused for the same cause would
-              # otherwise push 14 identical rows at the caller for one flow.
-              err = result.error
-              if err && refusals.add?(err)
-                on_error.try &.call("flow #{detail.row.id}", Gori::Error.new(err))
-              end
+              report_refusal(result, detail, refusals, on_error)
               next
             end
             results = [result]
