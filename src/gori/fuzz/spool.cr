@@ -17,8 +17,8 @@ module Gori
       # Ceiling on what ONE run may spool. The pane is bounded by FuzzerResultWindow and the
       # queue by Persistence, but nothing bounded the disk: with `keep_bodies: :all` a cluster
       # bomb writes every response body it gets, and the first thing to notice used to be a
-      # full home directory. Past this the archive is declared unavailable — the same outcome
-      # a saturated queue already produces — and the authorized sweep runs on (P6).
+      # full home directory. Past this the archive is declared unavailable and the authorized
+      # sweep runs on (P6).
       BYTE_BUDGET = 2_i64 * 1024 * 1024 * 1024
 
       # How long `close` may hold its caller (usually the render fiber) waiting for a reaper
@@ -128,7 +128,7 @@ module Gori
             @persistence.abort(reason: "fuzz spool budget exhausted (#{@byte_budget // (1024 * 1024)} MiB)")
             return false
           end
-          return false unless @persistence.try_append(row)
+          return false unless @persistence.append(row)
           @accepted_rows += 1
           @accepted_bytes += bytes
           true
