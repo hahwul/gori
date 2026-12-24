@@ -1049,6 +1049,7 @@ module Gori::Tui
         elsif pair = poll(@fuzz_events)
           n += 1
           v, ev = pair
+          @run_feed.taken(ev.result.held_bytes) if ev.is_a?(Fuzz::ResultEvent)
           next unless @sessions.any?(&.view.same?(v)) # session closed mid-run → drop
           apply_event(v, ev)
           applied = true
@@ -1526,8 +1527,9 @@ module Gori::Tui
           when Fuzz::ProgressEvent
             progress[v] = ev.progress unless feed.detached?
           when Fuzz::ResultEvent
-            # Temp persistence is non-blocking. A saturated/full spool becomes unavailable,
-            # but the authorized sweep and bounded display continue (P6). Say so at the FIRST
+            # A slow disk holds this fiber, and through the engine's queue the sweep, never the
+            # Runner (P6). A full or failed spool becomes unavailable, but the authorized sweep
+            # and bounded display continue. Say so at the FIRST
             # rejection: from here the run can no longer be saved whole, and the operator who
             # only learns that from "complete archive unavailable" at the end has already
             # spent the sweep. Reported through the IO channel because the status line, like
@@ -1537,7 +1539,7 @@ module Gori::Tui
               feed.deliver(io_events, SpoolLost.new(v, generation,
                 run.error || "the temporary archive stopped accepting results"))
             end
-            feed.deliver(events, {v, ev})
+            feed.deliver(events, {v, ev}, ev.result.held_bytes)
           when Fuzz::ErrorEvent
             error_sent = true
             feed.deliver(events, {v, ev})

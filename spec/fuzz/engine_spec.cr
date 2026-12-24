@@ -79,6 +79,46 @@ describe "Fuzz::Engine#run progress" do
   end
 end
 
+# One 8 MB body, answered at once.
+private class LargeBodyBackend < F::Backend
+  getter calls = 0
+  HEAD = "HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\n\r\n".to_slice
+  BODY = Bytes.new(8 * 1024 * 1024, 0x61_u8)
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @calls += 1
+    Gori::Repeater::Result.new(HEAD, BODY, Gori::Proxy::Codec::Http1.parse_response_head(HEAD), 1_i64).with_wire(bytes)
+  end
+end
+
+describe "Fuzz::Engine#run with large bodies" do
+  # The queue counted rows, so a slow consumer let 256 responses of any size pile up.
+  it "stops sending once the queued rows hold EVENT_BYTES" do
+    cfg = F::Config.new(concurrency: 2)
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new((1..24).map(&.to_s)))], cfg)
+    backend = LargeBodyBackend.new
+    engine = F::Engine.new(gen, F::Matcher.new, backend, cfg)
+    most = 0
+    rows = 0
+    wires = [] of Bytes?
+    engine.run do |ev|
+      next unless ev.is_a?(F::ResultEvent)
+      5.times { Fiber.yield } # let the workers go as far as they can
+      rows += 1
+      wires << ev.result.wire
+      most = {most, backend.calls - rows}.max
+    end
+    rows.should eq(24)
+    most.should be <= F::Engine::EVENT_BYTES // LargeBodyBackend::BODY.size + cfg.concurrency
+    wires.compact.should be_empty # the template went out unchanged, so there is no second copy
+  end
+end
+
 # Answers by call number: a transport error string, a status line, or a status line whose
 # body then failed (a head arrived, so the origin is there).
 private alias Answer = String | Int32 | {Int32, String}

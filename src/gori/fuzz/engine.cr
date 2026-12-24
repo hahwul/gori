@@ -1155,6 +1155,8 @@ module Gori::Fuzz
     include Gori::Pacing
 
     EVENT_BUFFER = 256
+    # The queued rows' share of memory, whatever their size (`ByteGate`).
+    EVENT_BYTES = 32_i64 * 1024 * 1024
     # How long a drain that never waits may go between two `ProgressEvent`s (see `run`).
     PROGRESS_INTERVAL = 50.milliseconds
     MAX_CONCURRENCY   = 1000 # hard ceiling on worker fibers / channel capacity
@@ -1244,6 +1246,7 @@ module Gori::Fuzz
       @concurrency = conc
       @jobs = Channel(Job).new(conc)
       @events = Channel(Event).new(EVENT_BUFFER)
+      @event_room = ByteGate.new(EVENT_BYTES)
       @finished = WaitGroup.new(conc)
       @sent = 0_i64
       @matched = 0_i64
@@ -1467,8 +1470,10 @@ module Gori::Fuzz
       start
       @progress_at = Time.instant
       while ev = next_event(idle)
-        # `Done` carries the final counters, so nothing is due after it.
-        @progress_due = false if ev.is_a?(DoneEvent)
+        case ev
+        when ResultEvent then @event_room.release(ev.result.held_bytes)
+        when DoneEvent   then @progress_due = false # it carries the final counters
+        end
         yield ev
       end
     end
@@ -1692,6 +1697,7 @@ module Gori::Fuzz
       # between, and an `after_matches` stop then named the earlier row as the Nth (#1270).
       check_stop_condition(result)
       check_unanswered(result)
+      @event_room.acquire(result.held_bytes)
       @events.send(ResultEvent.new(result)) # blocking — never drop a row
       @progress_due = true
     end
