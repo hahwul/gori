@@ -20,6 +20,8 @@ def check(page, prefix, width):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("h1").bounding_box()["y"] >= page.locator(".docs-header").bounding_box()["height"]
 
+    expect(page.locator("#history")).to_contain_text("METHOD")
+    expect(page.locator("#history")).to_contain_text("/preview")
     cards = page.locator(".pg-card")
     expect(cards).to_have_count(len(themes))
     page.locator('[data-filter="light"]').click()
@@ -27,9 +29,12 @@ def check(page, prefix, width):
     cards.filter(has_text="hanji").click()
     expect(page.locator("#base")).to_have_value("hanji")
     page.locator('[data-pane="settings"]').click()
-    expect(page.locator("#settings")).to_be_visible()
+    expect(page.locator("#settings")).to_contain_text("Appearance")
+    expect(page.locator("#settings")).to_contain_text("hanji")
     page.locator('[data-pane="detail"]').click()
-    expect(page.locator("#detail")).to_be_visible()
+    expect(page.locator("#detail")).to_contain_text("application/json")
+    expect(page.locator("#detail")).to_contain_text('"hanji"')
+    assert page.locator("#terminal").evaluate("el => el.scrollWidth <= el.clientWidth")
 
     page.locator('#fields button').first.click()
     page.locator("#random").click()
@@ -46,6 +51,12 @@ def check(page, prefix, width):
     expect(page.locator("#contrast ul")).to_contain_text("text_bright / accent_bg")
     page.locator("#reset").click()
     expect(page.locator("#contrast-ok")).to_be_visible()
+
+    page.locator('[data-group="syntax"]').click()
+    page.locator('input[aria-label="syn_header hex"]').fill("#123456")
+    header = page.locator("#detail span").filter(has_text="cache-control")
+    expect(header).to_have_css("color", "rgb(18, 52, 86)")
+    page.locator("#reset").click()
 
     page.locator('[data-group="text"]').click()
     entry = page.locator('[aria-label="accent hex"]')
@@ -118,5 +129,11 @@ if __name__ == "__main__":
         for prefix in ("/", "/ko/"):
             for width in (1440, 390):
                 check(page, prefix, width)
+        page.route("**/data/theme-samples.json", lambda route: route.abort())
+        page.goto("/themes/")
+        expect(page.locator("#preview-error")).to_be_visible()
+        page.locator("#base").select_option("hanji")
+        expect(page.locator("#color-bg")).to_have_value(themes["hanji"]["bg"])
+        expect(page.locator("#download")).to_be_enabled()
         assert not errors, errors
         browser.close()
