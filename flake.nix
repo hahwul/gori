@@ -93,24 +93,13 @@
           # `-Dwithout_http3` is the opt-out, and this package does not take it.
           nativeLibs = with pkgs; [ brotli zstd sqlite gmp ngtcp2 nghttp3 ];
 
-          # `lib/` and `bin/` are shards' working dirs: buildCrystalPackage populates
-          # `lib/` itself from packaging/nix/shards.nix, so a checkout that already ran
-          # `shards install` must not leak its copy into the sandbox. `docs/` is the website
-          # and is dropped so doc edits do not bust the build's input hash — except
-          # `docs/content/playbooks/`, which `src/gori/mcp/prompts.cr` embeds at compile
-          # time (#1596): a playbook edit changes the binary, so it busts the hash on purpose.
+          # Keep only binary inputs. Tests, packaging, native build artifacts and
+          # local state must not change the derivation's source hash. Playbooks are
+          # embedded by src/gori/mcp/prompts.cr and must remain build inputs.
           src = lib.cleanSourceWith {
             name = "gori-source";
             src = lib.cleanSource ./.;
-            filter = path: type:
-              let
-                base = baseNameOf (toString path);
-                rel = lib.removePrefix (toString ./. + "/") (toString path);
-                inDocs = rel == "docs" || lib.hasPrefix "docs/" rel;
-                playbooks = builtins.elem rel [ "docs" "docs/content" "docs/content/playbooks" ]
-                  || lib.hasPrefix "docs/content/playbooks/" rel;
-              in
-              !(type == "directory" && (base == "lib" || base == "bin")) && (!inDocs || playbooks);
+            filter = import ./packaging/nix/source-filter.nix { inherit lib; root = ./.; };
           };
         in
         crystal.buildCrystalPackage {
