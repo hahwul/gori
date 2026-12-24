@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `gori run` takes the name a sibling command uses for the same flag: `--request` or `--request-file`, `--insecure`, `--unsafe` or `--unsafe-methods`, `--include-sensitive` for `--show-values`, and `send --target`. `send --flow 1` now names the command that resends a captured flow (#2354).
 - The Sitemap can show only the endpoints you have not tested yet (`Space` `Z` `U`), and `Space` `f` lists every captured request of the selected host or path in History (#2353).
 - The Repeater puts `▾` on the border of a request or response that goes on below the pane, and a sub-tab gori named keeps the end of its path, as in `GET /api…/members` (#2353).
 - `⇧K` and `⇧J` move a payload set up or down in the Fuzzer's CONFIG card, which changes the position it feeds (#2353).

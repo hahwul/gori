@@ -63,6 +63,9 @@ module Gori
           p.on("--project=NAME", "Project whose network settings, scope and History to use (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
           p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--url=URL", "Absolute URL: scheme://host[:port]/path?query. With --request-*, only the origin is used") { |v| url = v }
+          CLI.alias_flag(p, "--target", "--url")
+          sibling_flag(p, "gori run send", "--flow") { |id| "to resend a captured flow: gori run repeater #{id}" }
+          sibling_flag(p, "gori run send", "--repeater") { |id| "to send a saved Repeater tab: gori run repeater send #{id}" }
           p.on("-XMETHOD", "--method=METHOD", "HTTP method (default GET, or POST when there is a body — as curl)") { |v| method = v }
           p.on("-HHEADER", "--header=HEADER", "Request header 'Name: value' (repeatable, sent in order). Host and Content-Length are added when you leave them out") { |v| headers << v }
           p.on("-dDATA", "--data=DATA", SEND_DATA_HELP) { |v| data << v }

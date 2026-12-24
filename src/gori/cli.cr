@@ -445,6 +445,18 @@ module Gori
       end
     end
 
+    # Let `name` answer for `flag`, which `p` already has: same value, same handler, and a note on
+    # `flag`'s own help row instead of a row of its own. A flag the command registered itself
+    # under `name` is left as it is.
+    def self.alias_flag(p : OptionParser, name : String, flag : String) : Nil
+      return if p.@handlers.has_key?(name)
+      return unless handler = p.@handlers[flag]?
+      p.@handlers[name] = handler
+      rows = p.@flags
+      row = rows.index(&.matches?(/\A\s*(?:-\S+,\s+)?#{Regex.escape(flag)}(?![\w-])/)) || return
+      rows[row] = "#{rows[row]} (alias: #{name})"
+    end
+
     # Refuse any leftover with `message`'s text (nil accepts them). Installed as the
     # `unknown_args` handler, which runs BEFORE `invalid_option` (both fire for an undeclared
     # flag), so the message also sees a stray FLAG first. Reads both halves: `after` is the run
