@@ -193,7 +193,14 @@ describe "HistoryView filtered refresh" do
 
   it "re-ranks the whole table once a full window's last place gets worse" do
     with_store do |store|
-      ids = (1..HistoryView::PAGE + 5).map { |i| fr_flow(store, "/r/#{i}").tap { |id| fr_timed(store, id, i) } }
+      first = fr_flow(store, "/r")
+      fr_timed(store, first, 1)
+      # The rest in one statement: a commit per flow made this the slowest example of the file.
+      cols = store.@db.query_all("SELECT name FROM pragma_table_info('flows') WHERE name <> 'id'", as: String)
+      store.@db.exec("WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?) " \
+                     "INSERT INTO flows (#{cols.join(", ")}) " \
+                     "SELECT #{cols.join(", ") { |c| c == "duration_us" ? "n.i * 1000" : c }} FROM flows, n WHERE id = ? ORDER BY n.i",
+        HistoryView::PAGE + 5, first)
       view = CountingHistory.new
       view.set_rank(Gori::Store::Rank::Slowest)
       view.reload(store)
@@ -208,8 +215,9 @@ describe "HistoryView filtered refresh" do
       view.rows.first.id.should eq(slow)
       view.rows.map(&.id).should eq(expected.call)
 
-      fr_timed(store, ids.last, 2) # below everything the window held: a flow under it moves up
-      fr_flush(view, store, [{ids.last, :updated}])
+      last = view.rows[1].id
+      fr_timed(store, last, 2) # below everything the window held: a flow under it moves up
+      fr_flush(view, store, [{last, :updated}])
       view.fetches.should eq(2)
       view.rows.map(&.id).should eq(expected.call)
     end
