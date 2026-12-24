@@ -3,15 +3,20 @@ require "../../src/gori/tui/highlight"
 
 include Gori::Tui
 
+private def styled(lines : Array(String)) : Array(Highlight::Line)
+  window = Highlight.markdown_windowed(lines)
+  Array.new(window.total) { |i| window.line_at(i) }
+end
+
 private def md(s : String) : Array(Highlight::Line)
-  Highlight.markdown(s.split('\n'))
+  styled(s.split('\n'))
 end
 
 private def joined(line : Highlight::Line) : String
   line.map(&.text).join
 end
 
-describe "Highlight.markdown" do
+describe "Highlight.markdown_windowed" do
   it "is strictly 1:1 — line count + each line's exact text preserved (editable/cursor-safe)" do
     src = [
       "# Title", "",
@@ -22,7 +27,7 @@ describe "Highlight.markdown" do
       "snake_case_var stays plain",
       "1. ordered ~~strike~~",
     ]
-    res = Highlight.markdown(src)
+    res = styled(src)
     res.size.should eq(src.size)
     src.each_with_index { |line, i| joined(res[i]).should eq(line) }
   end
@@ -38,6 +43,28 @@ describe "Highlight.markdown" do
     res = md("```\n**not bold**\n```")
     joined(res[1]).should eq("**not bold**")
     res[1].size.should eq(1) # not split into bold spans inside the fence
+  end
+
+  # A visible line is styled alone, so what it takes from the lines above is only their fences.
+  it "colours any one line as a walk from the top would" do
+    pieces = ["```", "~~~http", "  ```", "\u00a0~~~", "\t```x", "", " ", "``", "# h", "a **b**", "-", "~", "`x`", "한글 ```", "　```"]
+    random = Random.new(7)
+    40.times do
+      lines = Array.new(random.rand(1..30)) { pieces.sample(random) }
+      window = Highlight.markdown_windowed(lines)
+      inside = false
+      lines.each_with_index do |raw, i|
+        fence = raw.lstrip.starts_with?("```") || raw.lstrip.starts_with?("~~~")
+        line = window.line_at(i)
+        joined(line).should eq(raw)
+        if (fence || inside) && !raw.empty?
+          line.map(&.fg).should eq([fence ? Theme.syn_number : Theme.syn_string])
+        elsif !raw.empty?
+          line.should eq(md(raw)[0])
+        end
+        inside = !inside if fence
+      end
+    end
   end
 
   it "does NOT treat snake_case underscores as emphasis" do

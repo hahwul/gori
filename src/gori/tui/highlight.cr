@@ -166,7 +166,8 @@ module Gori::Tui
     # read-only windowed callers that never had the overlay keep rendering exactly as they do.
     record Windowed, head : Array(Line), body : BodyLines, kind : Symbol,
       env_tokens : Bool = false, literal : Set(String)? = nil,
-      decoded_ranges : Array(DecodedRange) = [] of DecodedRange do
+      decoded_ranges : Array(DecodedRange) = [] of DecodedRange,
+      fences : Array(Int32)? = nil do
       def total : Int32
         head.size + body.size
       end
@@ -177,7 +178,11 @@ module Gori::Tui
           line = head[i]
         else
           body_i = i - head.size
-          line = Highlight.body_styled(body[body_i], kind)
+          line = if marks = fences
+                   Highlight.markdown_styled(body[body_i], marks, body_i)
+                 else
+                   Highlight.body_styled(body[body_i], kind)
+                 end
           ranges = Highlight.decoded_ranges_for(decoded_ranges, body_i)
           line = Highlight.emphasize(line, ranges) unless ranges.empty?
         end
@@ -196,12 +201,6 @@ module Gori::Tui
       def plain_at(i : Int32) : String
         i < head.size ? Highlight.plain(head[i]) : body[i - head.size]
       end
-    end
-
-    # Wrap an already-styled array so a caller that must style eagerly (markdown, whose
-    # syntax spans lines) can hand back the same type as the windowed paths.
-    def self.eager_window(lines : Array(Line)) : Windowed
-      Windowed.new(lines, BodyLines.empty, :text)
     end
 
     # `kind` overrides the content-type-derived styling (used by Pretty when its
@@ -466,23 +465,33 @@ module Gori::Tui
     # visible (markers are coloured, not hidden/rendered) and the output is strictly
     # 1:1 with the input lines + span texts, so the editable buffer's cursor stays
     # aligned. Fenced code blocks (``` / ~~~) are tracked across lines.
-    def self.markdown(all : Array(String)) : Array(Line)
-      out = [] of Line
-      fence = false
-      all.each do |raw|
-        if md_fence?(raw)
-          out << (raw.empty? ? Line.new : [Span.new(raw, Theme.syn_number)])
-          fence = !fence
-        elsif fence
-          out << (raw.empty? ? Line.new : [Span.new(raw, Theme.syn_string)])
-        else
-          out << md_line(raw)
-        end
-      end
-      out
+    #
+    # Only the fences reach past their own line, so the window carries where they are and
+    # styles the rest a visible line at a time.
+    def self.markdown_windowed(all : Array(String)) : Windowed
+      fences = [] of Int32
+      all.each_with_index { |raw, i| fences << i if md_fence?(raw) }
+      Windowed.new([] of Line, BodyLines.from_array(all), :markdown, fences: fences)
     end
 
+    # Line `i` of a note whose fence lines are `fences`, ascending. An odd number of them above
+    # it means the line sits inside a block.
+    def self.markdown_styled(raw : String, fences : Array(Int32), i : Int32) : Line
+      above = fences.bsearch_index { |f| f >= i } || fences.size
+      if fences[above]? == i
+        raw.empty? ? Line.new : [Span.new(raw, Theme.syn_number)]
+      elsif above.odd?
+        raw.empty? ? Line.new : [Span.new(raw, Theme.syn_string)]
+      else
+        md_line(raw)
+      end
+    end
+
+    # Runs over every line of a note after each edit, so the byte that rules out nearly all of
+    # them is read before anything is stripped.
     private def self.md_fence?(raw : String) : Bool
+      first = raw.to_slice[0]?
+      return false if first.nil? || (first.in?(0x21_u8..0x7f_u8) && first != 0x60_u8 && first != 0x7e_u8)
       t = raw.lstrip
       t.starts_with?("```") || t.starts_with?("~~~")
     end
