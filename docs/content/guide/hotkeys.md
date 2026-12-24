@@ -327,6 +327,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Repeater | GraphQL: multiply operation (batched array) · GraphQL: multiply operation (aliased) · Edit gRPC message as JSON · Add gRPC field · Send WS message as binary (hex) | palette |
 | Fuzzer | Mark word · Edit decoder chain · Pretty-print template | `Ctrl-K` · `Ctrl-Q` · `Ctrl-U` |
 | Fuzzer | Add List payload set · Save results | `Ctrl-L` · `⇧E` |
+| Fuzzer | Move payload set up · Move payload set down (in CONFIG) | `⇧K` · `⇧J` |
 | Fuzzer | Run history | palette |
 | History | gRPC: reflect schema · Check cache for a session leak | palette |
 | Miner | Check cache poisoning | palette |
@@ -483,6 +484,7 @@ and stays out of both cards.
 | `t` · `z` | Comparer: requests/responses · fold unchanged | `o` · `b` | WebSocket live session · Engine.IO heartbeat |
 | `a` | Show all: Probe's closed findings, the Params tab's standard headers, the DOM tab's unmatched writes | | |
 | `C` | Probe: group by check (default), by site, or off | | |
+| `U` | Sitemap: [untested endpoints only](/guide/proxy/#untested) | | |
 | `S` | History detail: request beside response (on by default, saved) | | |
 | `r` | [Reflected values](/guide/proxy/#reflected-values) in a response, in the History detail and the Repeater (saved) | | |
 

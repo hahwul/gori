@@ -226,7 +226,9 @@ class Gori::Tui::RepeaterView
       next unless searching
       Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
     end
-    Frame.scroll_gauge(screen, body, total, @scroll, lit) { |pos| seek_response(pos.top) } if active
+    return unless active
+    Frame.scroll_gauge(screen, body, total, @scroll, lit) { |pos| seek_response(pos.top) }
+    Frame.more_below(screen, body, lit) if @resp_more_below
   end
 
   private def seek_response(top : Int32) : Nil
@@ -248,6 +250,7 @@ class Gori::Tui::RepeaterView
 
   private def render_response(screen : Screen, rect : Rect, focused : Bool) : Nil
     return if rect.w < 2 || rect.h < 2
+    @resp_more_below = false
     if ws_mode?
       handshake_rect, transcript_rect = ws_resp_split(rect)
       on_handshake = @resp_pane == :handshake
@@ -280,8 +283,16 @@ class Gori::Tui::RepeaterView
     else
       render_response_body(screen, body, focused)
     end
-    reflect_marks.try(&.draw_readout(screen, rect.bottom - 1, rect.x + 2, rect.right - 2, focused ? {@resp_cursor.cy, @resp_cursor.cx} : nil))
+    draw_response_border(screen, rect, body, focused)
+  end
+
+  # What rides the frame once the rows are drawn: the reflected-value readout, the scroll gauge
+  # and, at the right of the bottom border, the mark for rows below the pane.
+  private def draw_response_border(screen : Screen, rect : Rect, body : Rect, focused : Bool) : Nil
+    right = @resp_more_below ? body.right - Frame::MORE_BELOW.size : rect.right - 2
+    reflect_marks.try(&.draw_readout(screen, rect.bottom - 1, rect.x + 2, right, focused ? {@resp_cursor.cy, @resp_cursor.cx} : nil))
     Frame.scroll_gauge(screen, body, resp_line_count, @scroll, focused) { |pos| seek_response(pos.top) }
+    Frame.more_below(screen, body, focused) if @resp_more_below
   end
 
   private def render_resp_hex(screen : Screen, body : Rect) : Nil
@@ -356,7 +367,9 @@ class Gori::Tui::RepeaterView
         Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
       end
     end
-    Frame.scroll_gauge(screen, body, lines.size, @scroll, lit) { |pos| seek_response(pos.top) } if active
+    return unless active
+    Frame.scroll_gauge(screen, body, lines.size, @scroll, lit) { |pos| seek_response(pos.top) }
+    Frame.more_below(screen, body, lit) if @resp_more_below
   end
 
   # Windowed render of revealed (whitespace-visible) response lines.

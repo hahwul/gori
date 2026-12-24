@@ -916,6 +916,12 @@ module Gori::Tui
       settings_values != @set_baseline
     end
 
+    # Anything typed on the card that is not applied yet: what the hint row's Cancel would
+    # drop, and what leaving the card would apply.
+    def settings_pending? : Bool
+      settings_dirty? || protos_dirty?
+    end
+
     # Move between the pane's rows (keyboard ↑/↓ + wheel); clamps to the row range.
     def set_select(delta : Int32) : Nil
       @set_sel = (@set_sel + delta).clamp(0, SETTINGS_LABELS.size - 1)
@@ -2393,18 +2399,30 @@ module Gori::Tui
     # Describe the saved source, even when the row marker is offscreen.
     # A cleared override falls back to global. An empty field need not be valid.
     private def render_setting_scope(screen : Screen, rect : Rect) : Nil
+      min_x = render_setting_pending(screen, rect)
       fi = @set_sel - SETTINGS_FIELD_BASE
       if fi < 0 || fi == SETTINGS_PROTOS_FIELD || fi == SETTINGS_AUTH_INDEX || SETTINGS_PROJECT_ONLY_INDICES.includes?(fi)
         label = "project only"
       elsif @set_overridden[fi]
         label = "project override"
-        return if Frame.border_meta(screen, rect, "", "#{label} · removing it restores global")
+        return if Frame.border_meta(screen, rect, "", "#{label} · removing it restores global", min_x: min_x)
       else
-        return if Frame.border_meta(screen, rect, "", "project · inherits global")
+        return if Frame.border_meta(screen, rect, "", "project · inherits global", min_x: min_x)
         label = "inherits global"
       end
-      Frame.border_meta(screen, rect, "", label) ||
-        Frame.border_meta(screen, rect, "", "project")
+      Frame.border_meta(screen, rect, "", label, min_x: min_x) ||
+        Frame.border_meta(screen, rect, "", "project", min_x: min_x)
+    end
+
+    # ` ● unsaved · Enter applies ` at the left of the border while an edit waits. Enter does
+    # that on a text row only (on the others it flips the row), so elsewhere it names the other
+    # way in: leaving the card. The x the scope label must stay right of, or nil when clean.
+    private def render_setting_pending(screen : Screen, rect : Rect) : Int32?
+      return nil unless settings_pending?
+      room = rect.w - 4
+      label = [settings_text_row? ? " ● unsaved · Enter applies " : " ● unsaved · leaving applies ", " ● unsaved "]
+        .find { |text| Screen.draw_width(text) <= room } || return nil
+      screen.text(rect.x + 2, rect.y, label, Theme.yellow, Theme.bg)
     end
 
     # Rows scrolled off the TOP of the settings card, so render and hit-test agree.

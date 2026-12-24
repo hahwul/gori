@@ -196,9 +196,9 @@ describe Gori::Tui::SequencerView do
         Q::Config.new)
       view.request_line.should eq("PUT #{path} HTTP/1.1")
       view.request_method.should eq("PUT")
-      view.summary.should eq("PUT #{path}"[0, 31] + "…")
+      view.summary.should eq("PUT /#{"a" * 11}…#{"a" * 15}")
       view.summary(200).should eq("PUT #{path}")
-      view.label(10).should eq("PUT /aaaa…")
+      view.label(10).should eq("PUT /…aaaa")
       view.name = "  login  "
       view.label(18).should eq("login")
       view.sni_override.should eq("sni.test")

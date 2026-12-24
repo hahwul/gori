@@ -225,6 +225,7 @@ module Gori::Tui
         Item.new("^S", "SNI override (on the target)", "fuzz.toggle-sni"),
         Item.new("^O", "focus the config pane (payload sets · Mode · Together · Advanced)"),
         Item.new("config", "↑/↓ rows · ↵ edit a set / Add / Together / Advanced · → next Mode or size · Del remove a set"),
+        Item.new("{fuzz.set-up} · {fuzz.set-down}", "config: move the payload set up · down — set N feeds position §N"),
         Item.new("Together", "send the payloads N at once, group after group, to test a race; with no § mark, N copies"),
         Item.new("^L", "add a List payload set (one value per line, paste splits)", "fuzz.list-paste"),
         Item.new("set editor", "↹/↑↓ fields · List: ^S saves it as a wordlist · Project: captured data · esc applies"),
@@ -367,6 +368,8 @@ module Gori::Tui
         Item.new("{sitemap.toggle-grouping} · {scope.toggle-lens}", "fold groups · toggle scope"),
         Item.new("{space:sitemap.tag}", "tag"),
         Item.new("{space:sitemap.js-scan}", "JS scan"),
+        Item.new("{space:sitemap.show-history}", "every request of this path, in History"),
+        Item.new("{space:sitemap.toggle-untested}", "only what you have not tested yet"),
         # A Discover run's suppression counters (`Discover::RunStats`), under the tab they
         # are drawn on: abbreviations with no other legend.
         Item.new("fp-cut · dedup", "Discover: soft-404 look-alikes dropped · URLs already seen"),

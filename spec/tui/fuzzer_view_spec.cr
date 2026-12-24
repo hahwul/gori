@@ -837,6 +837,21 @@ describe Gori::Tui::FuzzerView do
       view.set_specs.first.value.should eq("b")
     end
 
+    it "moves the focused set past its neighbour and follows it" do
+      view = loaded_fuzzer
+      %w[a b c].each { |v| view.apply_set(nil, Gori::Tui::SetSpec.new(:list, v)) }
+      view.focus_config # row 0 = the first set
+      view.move_set(-1).should be_false
+      view.move_set(1).should be_true
+      view.set_specs.map(&.value).should eq(%w[b a c])
+      view.move_set(1).should be_true # the cursor went with it
+      view.set_specs.map(&.value).should eq(%w[b c a])
+      view.move_set(1).should be_false
+      view.form_move(1) # past the last set: the add row holds no set to move
+      view.move_set(-1).should be_false
+      view.set_specs.map(&.value).should eq(%w[b c a])
+    end
+
     it "run_request_count is P×N for Sniper over the marked positions" do
       view = FuzzerView.new
       view.load_request("https://h", "GET /?x=§1§ HTTP/1.1\r\nHost: h\r\n\r\n", false, "") # 1 position
@@ -2731,6 +2746,13 @@ describe "FuzzerView edits made while a run is going" do
   it("flags a set add") { expect_next_run_flag(&.apply_set(nil, SetSpec.new(:list, "b"))) }
   it("flags a set edit") { expect_next_run_flag(&.apply_set(0, SetSpec.new(:list, "c"))) }
   it("flags a set delete") { expect_next_run_flag { |v| v.focus_config; v.form_delete } }
+  it("flags a set move") do
+    expect_next_run_flag do |v|
+      v.apply_set(nil, SetSpec.new(:list, "b"))
+      v.focus_config
+      v.move_set(1)
+    end
+  end
   it("flags a mode change") { expect_next_run_flag(&.cycle_mode_forward) }
 
   it "does not flag an edit made while no run is going" do

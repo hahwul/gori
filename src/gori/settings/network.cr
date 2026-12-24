@@ -537,6 +537,9 @@ module Gori::Settings
   # One normalized hand-off from the Project Settings card to the Runner. Keeping auth and the
   # destination gate inside the value prevents the already-long positional save signature
   # growing tails whose order every test Host has to guess.
+  #
+  # `inherit` names the rows (`PROJECT_*_KEY`) the operator BLANKED: the field beside it carries
+  # the global value, and the row is dropped even where it pins that same value (`project_row`).
   record ProjectNetworkConfig,
     bind_host : String,
     bind_port : Int32,
@@ -545,7 +548,8 @@ module Gori::Settings
     connect_secs : Int32,
     io_secs : Int32,
     capture_mib : Int32,
-    destination_host : String = DEFAULT_PROJECT_UPSTREAM_DESTINATION
+    destination_host : String = DEFAULT_PROJECT_UPSTREAM_DESTINATION,
+    inherit : Array(String) = [] of String
 
   # Persist one Project Settings network edit and install the same values in the live runtime
   # layer. Auth deliberately pins the displayed upstream even when it equals the global: a
@@ -594,11 +598,12 @@ module Gori::Settings
     had_auth = !store.setting(PROJECT_UPSTREAM_AUTH_KEY).nil?
     upstream_row = auth ? config.upstream : project_row(store, PROJECT_UPSTREAM_KEY, config.upstream, upstream_proxy, keep: !had_auth)
     destination_row = destination == DEFAULT_PROJECT_UPSTREAM_DESTINATION ? nil : destination
-    bind_host_row = project_row(store, PROJECT_BIND_HOST_KEY, config.bind_host, bind_host)
-    bind_port_row = project_row(store, PROJECT_BIND_PORT_KEY, config.bind_port.to_s, bind_port.to_s)
-    connect_row = project_row(store, PROJECT_CONNECT_TIMEOUT_KEY, config.connect_secs.to_s, connect_timeout_secs.to_s)
-    io_row = project_row(store, PROJECT_IO_TIMEOUT_KEY, config.io_secs.to_s, io_timeout_secs.to_s)
-    cap_row = project_row(store, PROJECT_CAPTURE_MAX_KEY, config.capture_mib.to_s, capture_max_mib.to_s)
+    drop = config.inherit
+    bind_host_row = project_row(store, PROJECT_BIND_HOST_KEY, config.bind_host, bind_host, drop: drop)
+    bind_port_row = project_row(store, PROJECT_BIND_PORT_KEY, config.bind_port.to_s, bind_port.to_s, drop: drop)
+    connect_row = project_row(store, PROJECT_CONNECT_TIMEOUT_KEY, config.connect_secs.to_s, connect_timeout_secs.to_s, drop: drop)
+    io_row = project_row(store, PROJECT_IO_TIMEOUT_KEY, config.io_secs.to_s, io_timeout_secs.to_s, drop: drop)
+    cap_row = project_row(store, PROJECT_CAPTURE_MAX_KEY, config.capture_mib.to_s, capture_max_mib.to_s, drop: drop)
     # The pin, its credentials and the destination gate are ONE decision about where this
     # project's traffic goes. Written as three tasks, a busy row could commit the credentials
     # beside the address the project used to have — and the next open would send the secret
@@ -649,9 +654,11 @@ module Gori::Settings
   # it unchanged is the "left it alone" case. Folding it dropped the pin on a save of some other
   # field, and for the upstream that is a routing change: a `set upstream_proxy=` (dial DIRECT)
   # beside a blank global became "inherit", which sends the project through `upstream_rules` and
-  # `HTTPS_PROXY`. `keep: false` restores the plain fold.
+  # `HTTPS_PROXY`. `keep: false` restores the plain fold. A blanked field is the one thing that
+  # does say "inherit" outright, so a key in `drop` goes whatever it holds.
   private def self.project_row(store : Store, key : String, value : String, global : String,
-                               keep : Bool = true) : String?
+                               keep : Bool = true, drop : Array(String) = [] of String) : String?
+    return nil if drop.includes?(key)
     return value unless value == global
     keep && store.setting(key) == value ? value : nil
   end

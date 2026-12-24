@@ -128,6 +128,10 @@ module Gori
         "sitemap.toggle-js-refs", "Toggle JS references", "Show/hide the paths captured JavaScript references and no request reached",
         Verb::Scope::Sitemap, [] of Verb::Chord, intent: :js_refs, group: :view) { |ctx| ctx.sitemap_toggle_js_refs; nil }
 
+      r.register Verb::Definition.new(
+        "sitemap.toggle-untested", "Untested only", "Keep only the endpoints with no recorded Repeater, Fuzzer or agent flow and no saved fuzz run on/off",
+        Verb::Scope::Sitemap, [] of Verb::Chord, intent: :untested, group: :view, keywords: ["coverage"]) { |ctx| ctx.sitemap_toggle_untested; nil }
+
       # Toggle the scope lens from the Sitemap too (the lens key itself is the Global `s`).
       # scope_toggle_lens reloads the active sitemap, and the bar shows the `s scope` chip —
       # so the toggle is reachable where its effect is visible. Mnemonic 's' for the action
@@ -169,6 +173,12 @@ module Gori
       r.register Verb::Definition.new(
         "sitemap.open-flow", "Open flow", "Open the selected endpoint's captured request/response in History",
         Verb::Scope::Sitemap, [Verb::Chord.new("o")], intent: :open, group: :view) { |ctx| ctx.sitemap_open_flow; nil }
+
+      # 'f' for flows: `o` opens one, this lists them all. ('O' is the OAST payload on every tab.)
+      # Cursor-only for the same reason as `o`.
+      r.register Verb::Definition.new(
+        "sitemap.show-history", "Show in History", "List every captured request under the selected host or path in History",
+        Verb::Scope::Sitemap, [] of Verb::Chord, mnemonic: 'f', group: :view, keywords: ["flows", "requests"]) { |ctx| ctx.sitemap_show_history; nil }
 
       # `r` — send the selected endpoint (or every marked one) to Repeater, resolving a
       # representative captured flow per path.

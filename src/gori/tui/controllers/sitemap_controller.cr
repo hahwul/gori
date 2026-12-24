@@ -159,6 +159,13 @@ module Gori::Tui
       @host.status(@sitemap.js_refs? ? "JavaScript references shown" : "JavaScript references hidden")
     end
 
+    # `sitemap.toggle-untested` — keep only the endpoints no active tool has tested, then rebuild.
+    def sitemap_toggle_untested : Nil
+      @sitemap.toggle_untested
+      reload
+      @host.status(@sitemap.untested? ? "untested only — History and saved runs count as tested" : "tested endpoints shown too")
+    end
+
     def tab : Symbol
       :sitemap
     end
@@ -205,6 +212,7 @@ module Gori::Tui
       when "sitemap.toggle-grouping"   then SpaceMenu.on_off(@sitemap.grouping?)
       when "sitemap.toggle-query-fold" then SpaceMenu.on_off(@sitemap.fold_query?)
       when "sitemap.toggle-js-refs"    then SpaceMenu.on_off(@sitemap.js_refs?)
+      when "sitemap.toggle-untested"   then SpaceMenu.on_off(@sitemap.untested?)
       end
     end
 
@@ -316,9 +324,10 @@ module Gori::Tui
       return false if @sitemap.tagging?
       if chip = @sitemap.ql_chip_at(content, mx, my)
         case chip
-        when :scope  then @host.toggle_scope_lens
-        when :fold   then sitemap_toggle_grouping
-        when :static then @host.toggle_static_assets
+        when :scope    then @host.toggle_scope_lens
+        when :fold     then sitemap_toggle_grouping
+        when :untested then sitemap_toggle_untested
+        when :static   then @host.toggle_static_assets
         end
         return true
       end

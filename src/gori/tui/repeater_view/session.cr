@@ -95,17 +95,17 @@ class Gori::Tui::RepeaterView
     mark_req_edit
   end
 
-  # A short, human label for this repeater — "METHOD /path" from the request line,
-  # truncated to `max`. Used by the sub-tab strip, the open toast, and the close
-  # prompt: far more recognizable than the source flow's internal numeric id, and
-  # it tracks live as the request is edited.
+  # A short, human label for this repeater — "METHOD /path" from the request line, cut in
+  # the middle to `max` columns (`Chrome.clip_name`). Used by the sub-tab strip, the open
+  # toast, and the close prompt: far more recognizable than the source flow's internal
+  # numeric id, and it tracks live as the request is edited.
   def summary(max : Int32 = 28) : String
     line = field_list_summary || (@field_list_mode ? "field list" : (@editor.first_nonblank_line || "").strip)
     parts = line.split(' ')
     s = "#{parts[0]?} #{parts[1]?}".strip # METHOD + request-target (drop the HTTP/x.y)
     s = line if s.empty?
     return "new" if s.empty?
-    s.size > max ? "#{s[0, max - 1]}…" : s
+    Chrome.clip_name(s, max)
   end
 
   # The sub-tab chip label: the custom name if set (non-blank), else the

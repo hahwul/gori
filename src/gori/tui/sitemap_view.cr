@@ -229,8 +229,11 @@ module Gori::Tui
     # worker never reads view state, and off while a QL residual narrows the tree (a reference
     # is not a flow, so the query cannot judge it — see `JsRefs.attach!`). `tag:` terms keep
     # it on: they filter the built tree, reference nodes included.
+    #
+    # `untested` — keep only what no active tool has tested, by the same judgement as
+    # `gori run sitemap --untested` (`Sitemap::Coverage`).
     record ReloadPlan, positives : Array(String), negatives : Array(String), combined : QL::Filter,
-      js_refs : Bool = false
+      js_refs : Bool = false, untested : Bool = false
 
     # Whether a worker fetch is in flight — the empty-tree note says so instead of "no
     # endpoints match" while the previous tree stays up.
@@ -264,7 +267,7 @@ module Gori::Tui
         @loaded = true
         return
       end
-      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && !residual_has_terms?(residual))
+      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && !residual_has_terms?(residual), @untested)
     end
 
     # The flow filter a query's QL half compiles to — the scope lens, the hide-static lens AND the
@@ -291,6 +294,10 @@ module Gori::Tui
                      control : Store::QueryControl? = nil) : Fetched
       entries = store.sitemap_origin_entries(plan.combined, control: control)
       js = plan.js_refs ? store.js_ref_nodes[0] : [] of Store::JsRefNode
+      if plan.untested
+        gone = Sitemap::Coverage.load(store).reject_tested!(entries)
+        js = Sitemap::Coverage.untested_refs(js, gone)
+      end
       {entries, store.sitemap_tags, entries.empty? && store.recent_flows(1).empty?, js}
     end
 
@@ -526,6 +533,16 @@ module Gori::Tui
       @js_refs = !@js_refs
     end
 
+    @untested = false
+
+    def untested? : Bool
+      @untested
+    end
+
+    def toggle_untested : Nil
+      @untested = !@untested
+    end
+
     # The JavaScript reference under the cursor when the row is ONLY that — a path no request
     # reached — for `o` (open where it was read) and `r` (a bare GET in Repeater). nil on a row
     # with captured traffic, which those keys already serve from the flow.
@@ -571,10 +588,10 @@ module Gori::Tui
       @query
     end
 
-    # True when the tree is a filtered subset (a `/` query, the Scope lens or the hide-static
-    # lens is on).
+    # True when the tree is a filtered subset (a `/` query, the Scope lens, the hide-static
+    # lens or Untested only is on).
     def filtering? : Bool
-      !@query.blank? || (@scope.try(&.active?) == true) || @hide_static
+      !@query.blank? || (@scope.try(&.active?) == true) || @hide_static || @untested
     end
 
     # `QueryBarEdit`'s hook. The tree reloads on the controller's debounce, not here.
@@ -787,7 +804,7 @@ module Gori::Tui
     def selected_params_target : ParamsView::Target?
       return nil unless row = visible_rows[@selected]?
       root = row.root
-      return ParamsView::Target.new(root.host, nil, row.key, origin: root.origin) if row.depth == 0
+      return ParamsView::Target.new(root.host, origin_paths(root), row.key, origin: root.origin) if row.depth == 0
       node = row.node
       paths = Set(String).new
       collect_endpoint_paths(node, paths)
@@ -829,7 +846,7 @@ module Gori::Tui
         next unless o = origin_for(key[0])
         marked += 1
         if path.empty? # a host row: the whole origin, whatever else under it was marked
-          out[o] = nil
+          out[o] = origin_paths(node)
         elsif !out.has_key?(o) || (paths = out[o])
           set = paths || Set(String).new
           collect_endpoint_paths(node, set)
@@ -838,6 +855,13 @@ module Gori::Tui
       end
       return nil if out.empty?
       {out, "#{marked} marked path#{marked == 1 ? "" : "s"}"}
+    end
+
+    # What a host row stands for: nil for its whole origin. Under Untested only, the paths the
+    # tree still shows — no flow filter says "untested", so nil would take the tested ones too.
+    private def origin_paths(root : Node) : Set(String)?
+      return nil unless @untested
+      Set(String).new.tap { |paths| collect_endpoint_paths(root, paths) }
     end
 
     private def collect_endpoint_paths(node : Node, acc : Set(String)) : Nil
@@ -880,6 +904,28 @@ module Gori::Tui
       path = node.grouped && !node.query_fold ? node.fold_parent : node.path
       return nil unless path
       "#{row.key}#{path}"
+    end
+
+    # The History filter that lists the captured requests under the cursor row: the host, plus
+    # the path below depth 0 (a fold: its container, as `selected_url` reads it). The port joins
+    # only when the tree holds the host on another one. nil on an empty tree, on a fold with no
+    # container path, and on a row no request reached.
+    def selected_history_query : String?
+      return nil unless row = visible_rows[@selected]?
+      node, root = row.node, row.root
+      return nil if node.unrequested?
+      path = node.grouped && !node.query_fold ? node.fold_parent : node.path
+      return nil unless path
+      terms = ["host:#{FilterAst.quote(root.host)}"]
+      if port = root.origin.try(&.port)
+        terms << "port:#{port}" if @hosts.any? { |h| h.host == root.host && h.origin.try(&.port) != port }
+      end
+      if path == "/" # as a substring it is every path there is
+        terms << %(path~"^/([?]|$)")
+      elsif !path.empty?
+        terms << "path:#{FilterAst.quote(path)}"
+      end
+      terms.join(' ')
     end
 
     # One node's {host, method, target}, GET-preferred. A node with no captured method of
@@ -1131,7 +1177,11 @@ module Gori::Tui
           elsif !@query.blank?
             # An INVALID QL residual (all terms bad, or a broken regex) reads as "no
             # endpoints match" unless we say why — @query_note distinguishes it.
-            {@query_note || "no endpoints match", querying? ? "esc clears the filter" : "/ to edit the filter"}
+            {@query_note || (@untested ? "no untested endpoints match" : "no endpoints match"),
+             querying? ? "esc clears the filter" : "/ to edit the filter"}
+          elsif @untested
+            # Ahead of the lenses below: with them on too, turning this off still shows the most.
+            {"no untested endpoints", Hotkeys.expand_menu_paths(@registry, "{space:sitemap.toggle-untested} shows the tested ones too")}
           elsif @hide_static && @scope.try(&.active?) != true
             {"only static assets so far — they are hidden", "#{static_chip} shows static assets"}
           elsif filtering? # in-scope subset is empty (Scope lens, no QL query)
@@ -1484,6 +1534,7 @@ module Gori::Tui
       scope_key = key_label("scope.toggle-lens", "s")
       chips << (scope_on ? {:scope, "#{scope_key} scope:on(#{@scope.try(&.size) || 0})", Theme.accent} : {:scope, "#{scope_key} scope:off", Theme.muted})
       chips << {:fold, "#{key_label("sitemap.toggle-grouping", "g")}:fold", @grouping ? Theme.accent : Theme.muted}
+      chips << {:untested, "untested", Theme.accent} if @untested
       chips << {:static, "static:hidden", Theme.accent} if @hide_static # see HistoryView's
       chips << {:mark, mark_chip_text.not_nil!, Theme.accent} if mark_chip_text
       chips
@@ -1493,8 +1544,8 @@ module Gori::Tui
       Shortcut.badge(@registry, id, fallback)
     end
 
-    # Which filter-bar chip is under (mx, my) — :count | :scope | :fold | :static | :mark, or nil for a
-    # miss. Same geometry as the paint, off the same tagged list; nil while the bar is being
+    # Which filter-bar chip is under (mx, my) — :count | :scope | :fold | :untested | :static |
+    # :mark, or nil for a miss. Same geometry as the paint, off the same tagged list; nil while the bar is being
     # EDITED, where those cells hold the query text instead (see HistoryView#ql_chip_at).
     def ql_chip_at(rect : Rect, mx : Int32, my : Int32) : Symbol?
       return nil if @querying

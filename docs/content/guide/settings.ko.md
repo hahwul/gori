@@ -54,7 +54,7 @@ Settings 안에서는 `Ctrl-F`로 모든 그룹을 검색하고 `↵`로 선택�
 | **Network → Host overrides** | **Project → Hosts** | 같은 호스트 이름이 있으면 프로젝트 항목이 우선합니다. 이 항목을 지워도 전역 목록은 그대로 남습니다. |
 | **Variables → Prefix** | — | 자체 변수가 있는 프로젝트를 포함해 모든 프로젝트의 접두사가 바뀝니다. |
 
-**Project → Settings**에서 행을 선택하면 저장된 값의 출처가 보입니다. **inherits global**은 전역 기본값이 바뀌면 함께 바뀝니다. **project override**는 이 프로젝트에 따로 저장한 값으로, 해제하면 다시 전역값을 따릅니다. **project only**에는 상속할 전역값이 없습니다. 빈 값을 허용하지 않는 항목도 있으므로 저장 후 출처 표시를 확인하세요.
+**Project → Settings**에서 행을 선택하면 저장된 값의 출처가 보입니다. **inherits global**은 전역 기본값이 바뀌면 함께 바뀝니다. **project override**는 이 프로젝트에 따로 저장한 값으로, 해제하면 다시 전역값을 따릅니다. **project only**에는 상속할 전역값이 없습니다. 해제하려면 필드를 비우고 `Enter`를 누르세요. Bind IP, Bind Port, 두 타임아웃, 캡처 한도가 전역값으로 돌아갑니다. 아직 적용하지 않은 수정이 있으면 카드 테두리에 `● unsaved`가 표시됩니다.
 
 ## 필드 종류 {#field-types}
 

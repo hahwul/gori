@@ -7076,7 +7076,7 @@ module Gori::Tui
     # endpoint's token, a detail overlay shows one flow, the scope form edits one pattern,
     # and Params narrows to one row's subtree; the rest (query / fold / scope-lens) are
     # selection-independent, so a cursor note there would be noise.
-    SITEMAP_CURSOR_ONLY = {"sitemap.discover", "sitemap.sequence", "sitemap.open-flow", "sitemap.scope-add", "sitemap.params", "sitemap.fuzz"}
+    SITEMAP_CURSOR_ONLY = {"sitemap.discover", "sitemap.sequence", "sitemap.open-flow", "sitemap.show-history", "sitemap.scope-add", "sitemap.params", "sitemap.fuzz"}
 
     # Retitle the Sitemap's menu entries while marks are set, so the menu says what will
     # actually happen — "Tag 3 paths". MUST return nil when nothing is marked, so every
@@ -7405,7 +7405,9 @@ module Gori::Tui
     # per dial); rebind the running proxy immediately if the listen address changed
     # (existing connections are kept — only the accept socket moves). A failed
     # rebind (port in use / bad address) keeps the current bind.
-    private def apply_settings(save_msg : String) : String
+    #
+    # `moved_msg` leads the two lines about a listener that did move.
+    private def apply_settings(save_msg : String, moved_msg : String = "settings saved") : String
       # The `listeners` section has no TUI editor — it is hand-edited in settings.json — so a
       # save is one of the two moments gori holds both the running sockets and the edited file.
       # #509 could only announce the difference here; now it is applied, on the same
@@ -7434,10 +7436,10 @@ module Gori::Tui
         # BindAddress render — a wildcard bind must not tell them to type "0.0.0.0:8070".
         addr = BindAddress.display(proxy.host, proxy.port)
         if @session.capturing?
-          "settings saved — now listening on #{addr} (repoint your client)"
+          "#{moved_msg} — now listening on #{addr} (repoint your client)"
         else
           # capture is off: rebind only records the new address; the user starts it.
-          "settings saved — bind set to #{addr}; press c to start capture"
+          "#{moved_msg} — bind set to #{addr}; press c to start capture"
         end
       rescue ex
         "settings saved, but rebind failed: #{ex.message} (kept #{BindAddress.display(proxy.host, proxy.port)})"
@@ -7476,9 +7478,28 @@ module Gori::Tui
       # be the worse half of the trade. What must not happen is calling it saved. `apply_settings`
       # composes the rest of the sentence (rebound / on fallback / unchanged), so the warning
       # goes in front of whichever it picks.
-      applied = apply_settings(persisted ? "project network saved" : "project network applied")
+      follows = follows_global_note(config) if persisted
+      applied = apply_settings(follows || (persisted ? "project network saved" : "project network applied"), follows || "settings saved")
       line = persisted ? applied : "#{applied} — but NOT saved (project busy); it reverts when you reopen this project"
       {line, persisted}
+    end
+
+    # The rows a blanked field hands back to the global, as the toast names them.
+    FOLLOWS_GLOBAL = {
+      Settings::PROJECT_BIND_HOST_KEY       => {"Bind IP", ""},
+      Settings::PROJECT_BIND_PORT_KEY       => {"Bind port", ""},
+      Settings::PROJECT_CONNECT_TIMEOUT_KEY => {"Connect timeout", "s"},
+      Settings::PROJECT_IO_TIMEOUT_KEY      => {"Idle timeout", "s"},
+      Settings::PROJECT_CAPTURE_MAX_KEY     => {"Capture limit", " MiB"},
+    }
+
+    private def follows_global_note(config : Settings::ProjectNetworkConfig) : String?
+      rows = config.inherit.compact_map { |key| FOLLOWS_GLOBAL[key]?.try { |(name, unit)| {key, name, unit} } }
+      return nil if rows.empty?
+      return "#{rows.join(", ", &.[1])} follow global again" if rows.size > 1
+      key, name, unit = rows.first
+      value = Settings.project_network_key(key).try { |k| Settings.project_network_inherited(k) }
+      "#{name} follows global again: #{value}#{unit}"
     end
 
     # Persist + load this project's gRPC `.proto` schema path (#823) and report what came of
