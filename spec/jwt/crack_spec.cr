@@ -47,10 +47,10 @@ describe Gori::Jwt do
       token = Gori::Jwt.encode("{}", "{}", "HS512", "last")
       stop = false
       spawn { stop = true }
-      result = Gori::Jwt.crack(token, Array.new(10_000, "wrong"), stop: -> { stop })
+      result = Gori::Jwt.crack(token, Array.new(100_000, "wrong"), stop: -> { stop })
       result.stopped.should be_true
       result.tried.should be > 0
-      result.tried.should be < 10_000
+      result.tried.should be < 100_000
       result.secret.should be_nil
     end
   end

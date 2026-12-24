@@ -320,7 +320,7 @@ module Gori
         raise ForgeError.new("the token's payload segment is not base64url — refusing to re-sign without its claims")
       end
       begin
-        RawJson.reformat(text, "  ")
+        RawJson.display(text)
       rescue ex : JSON::ParseException
         raise ForgeError.new("the token's payload is not JSON (#{ex.message}) — refusing to re-sign without its claims")
       end
@@ -354,7 +354,7 @@ module Gori
 
     private def segment_json(seg : String?) : String
       return "" if seg.nil? || seg.empty?
-      RawJson.reformat(String.new(Base64.decode(seg)), "  ")
+      RawJson.display(String.new(Base64.decode(seg)))
     rescue
       ""
     end

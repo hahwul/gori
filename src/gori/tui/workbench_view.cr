@@ -16,6 +16,22 @@ module Gori::Tui
   # the SECRET/OPTIONS cards are each tool's own.
   abstract class WorkbenchView
     include SubtabRef # a sub-tab strip may hold a mark on this view (#683)
+
+    # A read-only card's text as lines, split once per text: the card is redrawn far more often
+    # than its text changes. The array is shared, so a caller that adds a line copies it first.
+    private class CardLines
+      @text : String = ""
+      @lines : Array(String) = [""]
+
+      def of(text : String) : Array(String)
+        return @lines if @text.same?(text)
+        @text = text
+        @lines = text.split('\n')
+      end
+    end
+
+    @dec_text = CardLines.new
+    @out_text = CardLines.new
     @registry : Verb::Registry? = nil
     # Custom sub-tab chip label (nil = derive from the token / cookie); set by rename.
     property name : String? = nil
@@ -134,7 +150,11 @@ module Gori::Tui
     end
 
     private def decoded_lines(decoded : String) : Array(String)
-      decoded.empty? ? [decoded_placeholder] : decoded.split('\n')
+      decoded.empty? ? [decoded_placeholder] : @dec_text.of(decoded)
+    end
+
+    private def output_lines(output : String, ok : Bool) : Array(String)
+      ok ? @out_text.of(output) : ["✗ #{output}"]
     end
 
     # The shared over-paint — see `TextReadState#paint_chrome`, which carries the reasoning

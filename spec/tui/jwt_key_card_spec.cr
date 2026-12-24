@@ -120,6 +120,36 @@ describe "JWT tab: the KEY card" do
     end
   end
 
+  it "generates the ATTACKS again only when the token or its public key changed" do
+    with_jwt_tab do |ctl, _, root|
+      s = open_key(ctl, hs("k3y"))
+      before = s.attacks
+      type(ctl, "k3y")
+      s.key_state.verified?.should be_true
+      s.attacks.should be(before)
+
+      s = open_key(ctl, Gori::Jwt.encode("{}", "{}", "RS256", JoseKeys::RSA))
+      before = s.attacks
+      type(ctl, write(root, "pub.pem", Gori::Jwt::Asym.public_spki_pem(JoseKeys::RSA)))
+      s.attacks.should_not be(before)
+      s.attacks.first.category.should eq("alg-confusion")
+      press(ctl, Key::Backspace) # the path names no key now
+      s.attacks.first.category.should_not eq("alg-confusion")
+    end
+  end
+
+  it "reads the chip's alg off the token INPUT holds, whatever header it was pasted with" do
+    with_jwt_tab do |ctl|
+      ctl.session_from_text("Authorization: Bearer #{hs("k")}")
+      ctl.subtab_labels.last.should contain("jwt HS256")
+      s = ctl.session_for_spec
+      s.input.set_text(Gori::Jwt.encode("{}", "{}", "HS512", "k"))
+      ctl.subtab_labels.last.should contain("jwt HS512")
+      s.input.set_text("  ")
+      ctl.subtab_labels.last.should contain("empty")
+    end
+  end
+
   it "takes a pasted PEM whole, and a pasted secret without its line break" do
     with_jwt_tab do |ctl, host|
       s = open_key(ctl, Gori::Jwt.encode("{}", "{}", "RS256", JoseKeys::RSA))
