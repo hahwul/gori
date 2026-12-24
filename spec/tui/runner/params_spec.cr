@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # Runner owns a live terminal and is not constructed by specs, so the wiring is pinned by source.
 private def params_mine_source : String

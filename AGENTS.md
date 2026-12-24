@@ -211,6 +211,7 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Task | Command |
 | --- | --- |
 | Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
+| Build with less memory | `just build light` omits debug info and prepares the shared compiler on supported Linux hosts. `just dev light` also launches the TUI. |
 | QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `just build` or `just test` sees it) |
 | Full suite | `just test` uses sequential batches. Rerun a crashing file with `just test-file` for a line-numbered backtrace. |
 | Local iteration with limited memory | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted edits or `just test-light spec/local_time_spec.cr` for one file. |
@@ -236,11 +237,12 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | packaging/nix/shards.nix drift | `just nix-shards-check` (`scripts/nix_shards_check.cr`) |
 
 `just test`, `just test-changed` and `just test-shard` use the CI runner.
-Builds under `spec/tui/` take up to 128 files or 2 MiB of spec source.
-Other builds take up to 256 files or 4 MiB. Oversized files build alone.
+Builds under `spec/tui/` take up to 88 files or 1.75 MiB of spec source.
+Batches that include TUI controller integration specs take up to 44 files.
+Other builds take up to 176 files or 3.5 MiB. Oversized files build alone.
 Use `GORI_SPEC_BATCH_FILES=64 just test` to reduce compiler load further.
-Stock builds use `--no-debug --single-module --threads 1`. Full Linux CI
-and x86-64 Linux checkouts prepared with `just spec-compiler` use up to four
+Stock builds use `--no-debug --single-module --threads 1`. Linux CI
+and x86-64 Linux checkouts prepared with `just build light` or `just spec-compiler` use up to four
 LLVM workers for batches over 20 files. See `.github/CONTRIBUTING.md` for
 setup and use `GORI_SPEC_COMPILER=0` to compare with stock Crystal.
 The compiler exits before the tests run. A direct `crystal spec` bypasses these limits.
@@ -263,7 +265,8 @@ Open a new database directly when testing initial creation or schema migration.
 
 What CI gates, and what it does not:
 
-- **Gated:** `shards build`, `scripts/run_specs.sh`, `crystal tool format --check src spec bench scripts eval`,
+- **Gated:** `scripts/build-light.sh --production`, `scripts/run_specs.sh`,
+  `crystal tool format --check src spec bench scripts eval`,
   `scripts/bench_check.sh` and `scripts/script_check.sh` (both run by `just typecheck`),
   `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
   shard.lock), and the native Windows build in `windows.yml`. On a pull request CI

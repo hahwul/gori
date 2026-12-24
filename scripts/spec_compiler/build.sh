@@ -3,14 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+mode=${1:-}
 unsupported() {
-  if [[ $query == 1 ]]; then exit 0; fi
+  if [[ $mode == --path || $mode == --if-supported ]]; then exit 0; fi
   echo 'Needs Linux x86-64, Crystal 1.22.3, llvm-19 and libjemalloc2.' >&2
   exit 1
 }
 
-query=0
-if [[ ${1:-} == --path ]]; then query=1; fi
 [[ $(uname -sm) == 'Linux x86_64' && $(crystal env CRYSTAL_VERSION) == 1.22.3 ]] || unsupported
 command -v llc-19 >/dev/null || unsupported
 llvm=$(llvm-config-19 --version 2>/dev/null) || unsupported
@@ -27,7 +26,8 @@ key=$(
 )
 target=bin/spec-compiler/${key%% *}
 if [[ -x $target ]]; then echo "$target"; exit 0; fi
-if (( query )); then exit 0; fi
+# Test runs only query the cache. A light app build can prepare it once.
+if [[ $mode == --path ]]; then exit 0; fi
 
 mkdir -p bin/spec-compiler
 tmp=$(mktemp -d bin/spec-compiler/build.XXXXXXXX)
@@ -35,8 +35,9 @@ trap 'rm -rf "$tmp"' EXIT
 # LLVM 19 exposes the functions used here through its shared C API.
 export LLVM_CONFIG=llvm-config-19 LLVM_LDFLAGS=-lLLVM-19 LLVM_TARGETS=X86
 export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-8}
+echo 'Preparing the local Crystal compiler (cached for subsequent builds and tests)' >&2
 crystal build scripts/spec_compiler/compiler.cr --no-debug --threads 4 -O2 \
   -Dwithout_playground -Dwithout_interpreter \
-  --link-flags="-Wl,--no-as-needed -l:libjemalloc.so.2 -Wl,--as-needed" -o "$tmp/compiler"
+  --link-flags="-Wl,--no-as-needed -l:libjemalloc.so.2 -Wl,--as-needed" -o "$tmp/compiler" >&2
 mv "$tmp/compiler" "$target"
 echo "$target"

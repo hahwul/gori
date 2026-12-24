@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - .github/workflows/ci.yml
+      - .github/actions/setup-build/action.yml
+      - justfile
+      - scripts/build-light.sh
+      - spec/scripts/build_quic_deps_spec.sh
       - shard.yml
       - shard.lock
       - "**/*.cr"
@@ -85,18 +89,20 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  # Keep setup-build, the cached compiler and the independent checks in sync.
+  CI_CRYSTAL_VERSION: '1.22.3'
 jobs:
   build-crystal:
-    runs-on: ubuntu-latest
+    needs: [spec-compiler, spec-libraries]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
-      - uses: crystal-lang/install-crystal@v1
+      - uses: ./.github/actions/setup-build
         with:
-          crystal: 1.22.3
+          crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
+          compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Check packaging/nix/shards.nix against shard.lock
         # The Nix flake builds from `packaging/nix/shards.nix`, which crystal2nix generates
         # from shard.lock (`just nix-shards`). Nothing forced the regeneration, and skipping
@@ -109,24 +115,6 @@ jobs:
         # this compares the two files directly instead: no Nix, no network, and it runs
         # before `shards install` because it reads nothing out of `lib/`.
         run: crystal run scripts/nix_shards_check.cr
-      - name: Install native link dependencies
-        # brotli/zstd are linked via `@[Link(pkg_config:)]` (proxy/codec), sqlite3
-        # via the sqlite3 shard. The rest (openssl, yaml, gmp, pcre2, gc, zlib)
-        # arrive as dependencies of the Crystal package itself.
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
-      - name: Cache QUIC libraries
-        uses: actions/cache@v4
-        with:
-          path: .quic-deps
-          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
-      - name: Set up HTTP/3 libraries
-        # Pinned ngtcp2 and nghttp3, against this runner's OpenSSL when it is
-        # 3.5 or newer and against a private OpenSSL 3.5.4 otherwise. The
-        # script writes PKG_CONFIG_PATH, and LD_LIBRARY_PATH when that private
-        # libssl is what the binary has to load.
-        run: scripts/ci-http3-setup.sh
       - name: Check QUIC library ABI
         # The Crystal bindings pass C structs by pointer. A successful link alone
         # cannot detect an offset change in the installed library headers.
@@ -145,14 +133,13 @@ jobs:
         # added or bumped in shard.yml with the lock left behind resolves fine here and
         # then installs something else on the next machine.
         run: shards install --production
-      - name: Build
+      - name: Build without debug info
         # Deliberately NO `-Dpreview_mt`. Store, Fuzz::Engine, Miner::Engine and
         # Store::SafeRegexp each document that their plain ivars and unguarded
         # counters are safe *because* gori runs on the single-threaded fiber
         # scheduler. Enabling MT here would build a binary those files do not
-        # describe. `--production` for the same reason as the step above — without it
-        # `shards build` runs its own install first and puts ameba straight back.
-        run: shards build --production
+        # describe. Keep the build's own dependency check frozen, too.
+        run: /usr/bin/time -f 'Build took %e s, peak RSS %M KiB' scripts/build-light.sh --production
   format:
     runs-on: ubuntu-latest
     steps:
@@ -168,7 +155,7 @@ jobs:
           # runs it, not of this repo — gating on two versions would ask the tree to be
           # a fixed point of two different formatters at once. Pin the one development
           # happens on; bump this line when that moves.
-          crystal: 1.22.3
+          crystal: ${{ env.CI_CRYSTAL_VERSION }}
       # No `shards install`, and the paths are explicit rather than a bare `--check`:
       # the bare form walks the whole working directory, which after an install means
       # gating on `lib/` — third-party code this repo cannot fix, breaking the build on
@@ -177,6 +164,11 @@ jobs:
         run: crystal tool format --check src spec bench scripts eval
       - name: Check spec runners
         run: bash spec/scripts/spec_runners_spec.sh
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+        with:
+          just-version: '1.59.0'
+      - name: Check build modes and native dependency setup
+        run: bash spec/scripts/build_quic_deps_spec.sh
   benchmarks:
     # Type-checks every harness in `bench/`, and (second step) every program in `scripts/` and `eval/`.
     # Nothing ran them before: `format` above only
@@ -200,7 +192,7 @@ jobs:
           # One version, for the same reason `format` pins one: the harnesses
           # compile against the same `src` that `build-crystal` already builds, so
           # an extra version here would re-test the compiler rather than this repo.
-          crystal: 1.22.3
+          crystal: ${{ env.CI_CRYSTAL_VERSION }}
       - name: Install native link dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
@@ -209,12 +201,15 @@ jobs:
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Type-check bench harnesses
-        # Each harness is an independent --no-codegen check. Keep four batches
-        # in flight on one runner. xargs fails if any batch fails.
+        # Several UI harnesses each retain over 2 GiB of compiler state.
+        # Limit concurrency and give the next file to the first free worker.
+        env:
+          GC_FREE_SPACE_DIVISOR: '8'
+          GC_MARKERS: '1'
         shell: bash
         run: |
           printf '%s\0' bench/*.cr |
-            xargs -0 -P 4 -n 3 scripts/bench_check.sh "bench harnesses" harnesses
+            xargs -0 -P 2 -n 1 scripts/bench_check.sh "bench harnesses" harnesses
       - name: Type-check scripts/ and eval/
         # Same failure mode, one directory over, and it had already happened: nothing in CI
         # compiled `scripts/*.cr`, so `seed_demo.cr` — the demo database every manual TUI
@@ -255,7 +250,7 @@ jobs:
         run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
-          crystal: 1.22.3
+          crystal: ${{ env.CI_CRYSTAL_VERSION }}
       - name: Install dependencies (with ameba)
         run: shards install
       - name: No changed file may gain ameba findings
@@ -288,64 +283,55 @@ jobs:
           echo "CI test scope: $mode"
 
   changed-tests:
-    needs: test-scope
+    needs: [test-scope, spec-compiler, spec-libraries]
     if: ${{ needs.test-scope.outputs.mode == 'changed' }}
     name: tests (changed)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
-      - uses: crystal-lang/install-crystal@v1
+      - uses: ./.github/actions/setup-build
         with:
-          crystal: 1.22.3
-      - name: Install native link dependencies
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
-      - name: Cache QUIC libraries
-        uses: actions/cache@v4
-        with:
-          path: .quic-deps
-          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
-      - name: Set up HTTP/3 libraries
-        run: scripts/ci-http3-setup.sh
+          crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
+          compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Run selected tests
         run: scripts/run_specs.sh ci changed 'HEAD^1'
 
-  # Prepare one compiler for all four runners. Its cache contains no application
-  # sources, test binaries or Crystal build cache. Small PRs skip this job.
+  # Build and test jobs share the same compiler. Prepare it in parallel with
+  # the native libraries. No project sources or test binaries enter this cache.
   spec-compiler:
-    needs: test-scope
-    if: ${{ needs.test-scope.outputs.mode == 'full' }}
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.toolchain.outputs.key }}
     steps:
       - uses: actions/checkout@v6
       - id: toolchain
+        # A cache hit needs only the candidate versions. Each consumer
+        # checks the installed toolchain again before using the compiler.
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends llvm-19 libjemalloc2
-          versions=$(dpkg-query -W llvm-19 libjemalloc2 | sha256sum | cut -d' ' -f1)
-          echo "key=spec-compiler-noble-$versions-${{ hashFiles('scripts/spec_compiler/**') }}" >> "$GITHUB_OUTPUT"
+          versions=$(LC_ALL=C apt-cache policy llvm-19 libjemalloc2 |
+            awk '$1 == "Candidate:" { print $2 }' | sha256sum | cut -d' ' -f1)
+          echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$versions-${{ hashFiles('scripts/spec_compiler/**') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: compiler
         with:
           path: bin/spec-compiler
           key: ${{ steps.toolchain.outputs.key }}
           lookup-only: true
+      - name: Install compiler dependencies
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: sudo apt-get install -y --no-install-recommends llvm-19 libjemalloc2
       - uses: crystal-lang/install-crystal@v1
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
-          crystal: 1.22.3
+          crystal: ${{ env.CI_CRYSTAL_VERSION }}
       - name: Build and verify spec compiler
         if: steps.compiler.outputs.cache-hit != 'true'
         run: |
@@ -356,8 +342,6 @@ jobs:
   # only the QUIC libraries, forcing every shard to rebuild OpenSSL. Prepare
   # the matching libraries once, in parallel with the compiler.
   spec-libraries:
-    needs: test-scope
-    if: ${{ needs.test-scope.outputs.mode == 'full' }}
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.libraries.outputs.key }}
@@ -391,30 +375,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
-      - uses: crystal-lang/install-crystal@v1
+      - uses: ./.github/actions/setup-build
         with:
-          crystal: 1.22.3
-      - name: Install native link dependencies
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2 time
-      - uses: actions/cache/restore@v4
-        with:
-          path: bin/spec-compiler
-          key: ${{ needs.spec-compiler.outputs.key }}
-      - name: Ensure spec compiler is available even after cache eviction
-        run: scripts/spec_compiler/build.sh
-      - name: Restore QUIC libraries
-        uses: actions/cache/restore@v4
-        with:
-          path: .quic-deps
-          key: ${{ needs.spec-libraries.outputs.key }}
-      - name: Set up HTTP/3 libraries
-        run: scripts/ci-http3-setup.sh
+          crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
+          compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production

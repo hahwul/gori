@@ -42,11 +42,10 @@ compile_specs() (
     exit 1
   fi
   if [[ -n $driver ]]; then
-    # Near the 128-file TUI limit the grouped specs retain more live
-    # compiler data. Collect sooner without taxing smaller selections.
+    # Even a half-size controller batch retains much of the application.
     if (( count > 128 )); then
       divisor=22
-    elif (( count >= 120 )); then
+    elif (( count >= 32 )); then
       divisor=16
     fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}

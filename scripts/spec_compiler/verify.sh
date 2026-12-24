@@ -2,7 +2,8 @@
 # Exercise the installed compiler on a self-contained batch before caching it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ -x $(scripts/spec_compiler/build.sh --path) ]]
+driver=$(scripts/spec_compiler/build.sh --path)
+[[ -x $driver ]]
 unset CRYSTAL_OPTS GORI_SPEC_BATCH_FILES GORI_SPEC_COMPILER
 tmp=$(mktemp -d bin/spec-check.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
@@ -54,3 +55,27 @@ if scripts/run_specs.sh ci "$tmp" 2>"$tmp/error"; then
   exit 1
 fi
 grep -q 'undefined_method' "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+
+# The app compiles from a file. Exercise relative imports, an external C
+# variable and a captured nilable across the cleanup and codegen passes.
+cat > "$tmp/helper.cr" <<'EOF'
+lib FixtureLib
+  $optind : Int32
+end
+
+def last_even(items)
+  value = nil
+  items.each { |item| value = item if item.even? }
+  ->{ value }
+end
+EOF
+cat > "$tmp/main.cr" <<'EOF'
+require "./helper"
+abort unless pointerof(FixtureLib.optind).value == FixtureLib.optind
+abort unless last_even([1, 3]).call.nil?
+puts last_even([2, 4, 5]).call
+EOF
+export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"
+export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH)"
+"$driver" "$tmp/app" "$tmp/main.cr" </dev/null
+[[ $("$tmp/app") == 4 ]]

@@ -50,6 +50,7 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 
 | Task | Examples |
 | --- | --- |
+| Build with less memory | `just build light` writes `bin/gori`. Use `just dev light` to build and launch it. |
 | Limit local compiler load | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted changes or `just test-light spec/local_time_spec.cr` for one file. |
 | Run isolated specs | `just test-isolated tui`, `just test-isolated settings`, or `just test-isolated all` includes only files using the smaller test helpers. |
 | Bound the number of files per compile | `just test-batched store 10` includes integration specs. Use `root` for the files directly under `spec/`, or `all` for the whole tree. |
@@ -58,6 +59,29 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 | Build and run a local image | `just image-build` and `just image-run` use Docker and `gori:dev`. For Apple container, use `just image-build container` and `just image-run container`. |
 | Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
 | Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
+
+### Build memory
+
+On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
+`libjemalloc2` for the low-memory compiler. Use `just build light` to build
+`bin/gori` or `just dev light` to build and launch it. Both keep the same
+HTTP/3 libraries as `just build` and omit debug info.
+
+The first light build spends a few minutes preparing a compiler from the
+installed Crystal sources. It is cached under `bin/spec-compiler` for later
+builds and large test batches. Run `just spec-compiler` to do only this setup.
+The compiler writes up to four bitcode files, then releases the typed program
+before LLVM compiles them in parallel. The temporary files are removed after
+linking. Linux CI shares this compiler and the native libraries across jobs.
+
+With other toolchains, custom `CRYSTAL_OPTS`, or `GORI_SPEC_COMPILER=0`,
+a light build falls back to `shards build --no-debug --single-module`.
+Its peak memory can be higher. Light builds use four GC markers and a
+`GC_FREE_SPACE_DIVISOR` of 12 with the prepared compiler or 8 with stock
+Crystal. Existing environment settings take precedence.
+
+Use the default `just build` for line numbers in backtraces or to reuse
+unchanged object files between source edits. Both modes write `bin/gori`.
 
 ### Full runs and compiler memory
 
@@ -69,11 +93,16 @@ limits still builds once.
 
 | Spec paths | Maximum files per build | Maximum spec source per build |
 | --- | ---: | ---: |
-| `spec/tui/` | 128 | 2 MiB |
-| Other specs | 256 | 4 MiB |
+| Batches with TUI controller integration specs | 44 | 1.75 MiB |
+| Other `spec/tui/` batches | 88 | 1.75 MiB |
+| Other specs | 176 | 3.5 MiB |
 
-A single file over its byte limit builds alone. Imports and generated code also
-affect peak memory, so these limits cannot guarantee a particular RAM usage.
+Batches with integration specs under `spec/tui/controllers/` use the smaller
+cap before shard assignment so CI can build the two halves in parallel.
+Controller specs marked as isolated in
+`scripts/spec_weights.tsv` do not trigger the extra split. A single file over
+its byte limit builds alone. Imports and generated code also affect peak
+memory, so these limits cannot guarantee a particular RAM usage.
 
 For a smaller build, set `GORI_SPEC_BATCH_FILES` to a number from 1 to 256.
 The path-specific limits still apply.
@@ -82,25 +111,16 @@ in shard 2. The runner applies the lower limit after assigning batches to CI.
 To inspect the plan without compiling, run `scripts/spec_shard.sh --batches spec`
 or `scripts/spec_shard.sh --plan 2 4` for that shard.
 
-On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
-`libjemalloc2`, then run `just spec-compiler` once. This builds a tool from
-the installed Crystal sources. The first setup takes several minutes and
-doesn't compile any project code. Run the same command again after changing
-the tool or upgrading its dependencies. Full Linux CI prepares and caches
-one copy for all four runners.
-
-With the tool installed, batches over 20 files use up to four LLVM modules.
-The compiler exits after writing bitcode, so LLVM can compile the modules in
-parallel without retaining the typed program. Allow extra temporary disk
-space for the bitcode and objects. The runner cleans them up on exit.
-Use `GORI_SPEC_COMPILER=0 just test` to use stock Crystal for comparison.
+Batches over 20 files can use the compiler prepared by `just build light`
+or `just spec-compiler`. Test runs only look for an existing installation.
+Run the setup again after changes to the tool or its dependencies.
+Use `GORI_SPEC_COMPILER=0 just test` to compare against stock Crystal.
 
 Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
-The optional compiler uses four GC markers. Its divisor is `8` below 120 files,
-`16` for 120–128 files and `22` above 128 files. This keeps the newly grouped
-TUI builds near the previous memory peak. An existing setting takes precedence.
+The prepared compiler uses four GC markers. Its divisor is `8` below 32 files,
+`16` for 32–128 files and `22` above 128 files. An existing setting takes precedence.
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses four independent shards. Windows
 prepares native dependencies once per runner and builds one static executable
@@ -112,17 +132,17 @@ application compile without adding a batch. It shifts the boundaries between
 neighbouring paths to reduce the largest TUI batch and keeps the paths in each
 batch sorted. It falls back to the usual packing if either limit would be exceeded.
 
-If regular specs just exceed a multiple of 256, the planner can save another
+If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
 into the light batch. It checks the combined batch against the stricter TUI
 limits, the remaining regular batches against their byte limit, and keeps
 enough batches for all requested runners.
 
-The planner assigns whole batches to runners using weighted source bytes
-(TUI bytes count twice) and measured example times. It estimates about 32 KiB
-of weighted source per second of compilation. Mixed batches use the TUI weight.
-Timing estimates only affect runner assignment. The on-disk file list
-determines which specs run.
+The planner assigns whole batches to runners. It estimates 150 seconds to
+compile the shared application in each batch unless all its specs are marked
+as isolated. It adds one second per 64 KiB of weighted source and the recorded
+example times. TUI and mixed batches count bytes twice. These estimates only
+affect runner assignment. The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -192,7 +212,9 @@ the runner can ask `crystal tool dependencies` which files each batch imports.
 
 - In a multi-batch run of `just test`, `test-changed` or `test-shard`, editing
   an existing `*_spec.cr` can leave other batches reusable if their file lists
-  stay the same. Application changes still invalidate all of these batches.
+  stay the same. This includes batches that import programs under `scripts/`
+  or `eval/`. Edits to those programs or application sources still invalidate
+  all of these batches.
 - The isolated unit, store and settings groups in `test-batched` and
   `test-isolated` can reuse executables after edits to unrelated `src/**/*.cr`
   and `*_spec.cr` files.
@@ -245,8 +267,8 @@ mv weights.tsv scripts/spec_weights.tsv
 The latest Linux inventory marks specs that avoid the application entry point
 with `light=1`. The generator takes the median file duration, dividing Windows times
 by four to account for its concurrent file workers. It rounds times of at
-least two seconds to whole seconds. Faster or unmeasured files use source
-size alone. New files follow the normal path and byte limits until the next
+least two seconds to whole seconds. Faster or unmeasured files contribute
+only to the compile estimate. New files follow the normal path and byte limits until the next
 refresh. Updating the snapshot triggers full CI on both platforms.
 
 ## Before you open a PR

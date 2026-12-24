@@ -100,9 +100,11 @@ def dependencies(source, files, sources, mode):
     paths = set(os.fsdecode(result.stdout).splitlines())
     if result.returncode or not paths.issuperset(files):
         return None
+    # Specs also import programs under scripts/ and eval/. Use the same
+    # inventory as snapshot() so excluded paths such as eval/out stay out.
+    if not paths.issubset(inputs()):
+        return None
     for path in paths:
-        if not path.startswith(("src/", "spec/", "lib/")) or not os.path.isfile(path):
-            return None
         if can_skip(path, mode) and path not in sources:
             return None
         # Literal non-Crystal assets are always hashed. A computed path
