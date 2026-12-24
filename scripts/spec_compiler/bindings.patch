@@ -33,3 +33,29 @@
 -      @enclosing_call.try &.propagate
 +      @observers.enclosing_call.try &.propagate
      end
+--- a/compiler/crystal/syntax/ast.cr
++++ b/compiler/crystal/syntax/ast.cr
+@@ -789,7 +789,6 @@
+     include SpecialVar
+
+     property name : String
+-    property doc : String?
+
+     def initialize(@name : String)
+     end
+@@ -1109,7 +1108,6 @@
+   class Assign < ASTNode
+     property target : ASTNode
+     property value : ASTNode
+-    property doc : String?
+
+     def initialize(@target, @value)
+     end
+@@ -1369,7 +1367,6 @@
+     property external_name : String
+     property default_value : ASTNode?
+     property restriction : ASTNode?
+-    property doc : String?
+     property parsed_annotations : Array(Annotation)?
+
+     def initialize(@name : String, @default_value : ASTNode? = nil, @restriction : ASTNode? = nil, external_name : String? = nil, @parsed_annotations : Array(Annotation)? = nil)

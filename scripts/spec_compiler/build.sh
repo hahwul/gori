@@ -33,7 +33,9 @@ mkdir -p bin/spec-compiler
 tmp=$(mktemp -d bin/spec-compiler/build.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-# Apply the layout change only to a private copy of the pinned compiler.
+# Apply layout changes only to a private copy of the pinned compiler.
+# This frontend never enables wants_doc. Variables, arguments and assignments
+# can inherit ASTNode's empty doc accessors, saving a pointer per node.
 # config.cr reads VERSION relative to the compiler source tree.
 command -v patch >/dev/null || unsupported
 crystal_path=$(crystal env CRYSTAL_PATH)
