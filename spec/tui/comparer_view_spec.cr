@@ -551,6 +551,42 @@ describe "ComparerView change navigation and folding" do
   end
 end
 
+# Each half's diff is kept, so what must hold is that no half outlives the pair it compared.
+describe "ComparerView kept halves" do
+  it "shows each half's own diff on every ←/→, and drops both with the pair" do
+    v = ComparerView.new
+    v.set_pair(flow("GET", "/a", body: "one\ntwo"), flow("GET", "/b", body: "one\n2"))
+    response = v.copy_all
+    v.toggle_pane
+    request = v.copy_all
+    request.should contain "GET /a"
+    v.toggle_pane
+    v.copy_all.should eq response
+    v.toggle_pane
+    v.copy_all.should eq request
+
+    v.swap
+    v.copy_all.should_not eq request
+    v.toggle_pane
+    v.copy_all.should_not eq response
+    v.set_slot(:a, flow("GET", "/c", body: "three"))
+    v.copy_all.should contain "three"
+    v.toggle_pane
+    v.copy_all.should contain "GET /c"
+  end
+
+  it "answers truncated? for the half on screen, not the one shown before it" do
+    long = Array.new(Gori::Repeater::Diff::MAX_LINES + 5) { |i| "l#{i}" }.join('\n')
+    v = ComparerView.new
+    v.set_pair(flow("GET", "/a", body: long), flow("GET", "/a", body: long))
+    v.truncated?.should be_true
+    v.toggle_pane
+    v.truncated?.should be_false
+    v.toggle_pane
+    v.truncated?.should be_true
+  end
+end
+
 describe "ComparerView meta readout" do
   it "prints each side's status/size/time and the A→B delta" do
     v = ComparerView.new

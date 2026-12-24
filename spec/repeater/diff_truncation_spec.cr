@@ -27,6 +27,20 @@ describe Gori::Repeater::Diff do
     end
   end
 
+  # `MessageDiff::Side#lines` stops splitting there, so nothing past it may reach the answer.
+  it "gives the same diff from the first LINES_READ lines as from all of them" do
+    rng = Random.new(7)
+    60.times do
+      a = Array.new(1400 + rng.rand(3000)) { |i| rng.rand(4) == 0 ? "dup" : "line #{i}" }
+      b = a.dup
+      rng.rand(1700).times { b.insert(rng.rand(b.size), "extra") } if rng.rand(2) == 0
+      4.times { b.delete_at(rng.rand(b.size)) }
+      short_a, short_b = a.first(Diff::LINES_READ), b.first(Diff::LINES_READ)
+      Diff.lines(short_a, short_b).should eq Diff.lines(a, b)
+      Diff.truncated?(short_a, short_b).should eq Diff.truncated?(a, b)
+    end
+  end
+
   # The reason the note matters: a difference living past the cut is invisible to both the
   # diff and the count, so `change_count == 0` cannot be read as "the responses match".
   it "reports zero changes for a difference past the cap" do
