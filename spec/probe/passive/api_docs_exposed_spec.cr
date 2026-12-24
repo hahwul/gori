@@ -64,4 +64,37 @@ describe Gori::Probe::Passive::ApiDocsExposed do
         .should_not contain("api_docs_exposed")
     end
   end
+
+  it "flags a specification in YAML, or served under a file's type" do
+    with_store do |store|
+      yaml = "# Shop\n---\nopenapi: 3.0.3\ninfo:\n  title: Shop\npaths:\n  /users:\n    get: {}\n"
+      flagged = ->(body : String, ct : String?) do
+        dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n#{ct ? "Content-Type: #{ct}\r\n" : ""}\r\n", content_type: ct, body: body)
+        probe_codes_of(dets).includes?("api_docs_exposed")
+      end
+      {"application/yaml", "text/plain", "application/octet-stream", "application/vnd.oai.openapi;version=3.0", nil}.each do |ct|
+        flagged.call(yaml, ct).should be_true, ct
+        flagged.call(%({"swagger":"2.0","paths":{}}), ct).should be_true, ct
+      end
+      flagged.call("Our API is described with\nopenapi: 3.0.3\npaths:\n", "text/plain").should be_false
+      flagged.call("openapi: 3.0.3\ninfo: the paths: are elsewhere\n", "text/plain").should be_false
+    end
+  end
+
+  it "flags the newer reference pages and GraphQL IDEs, not their names" do
+    with_store do |store|
+      {
+        %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                       => "Scalar API reference",
+        %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                           => "RapiDoc API reference",
+        %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                         => "Stoplight Elements API reference",
+        %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)         => "Apollo Sandbox (interactive)",
+        %(<script type="module">import{renderYogaGraphiQL}from'https://cdn.test/graphiql'</script>) => "GraphiQL (interactive)",
+        %(<script>AltairGraphQL.init({endpointURL:"/graphql"})</script>)                            => "Altair GraphQL (interactive)",
+      }.each do |body, label|
+        probe_analyze_html(store, body).select(&.code.==("api_docs_exposed")).map(&.evidence).should eq([label])
+      end
+      probe_codes_of(probe_analyze_html(store, "<p>We compared Scalar, RapiDoc, Altair and the Apollo Sandbox.</p>"))
+        .should_not contain("api_docs_exposed")
+    end
+  end
 end

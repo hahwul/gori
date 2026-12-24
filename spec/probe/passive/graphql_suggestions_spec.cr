@@ -91,4 +91,16 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
       end
     end
   end
+
+  it "reads the wording of graphql-ruby, graphql-core and async-graphql" do
+    with_store do |store|
+      [%q(Field 'nme' doesn't exist on type 'User' (Did you mean `name`?)),
+       %q(Unknown field \"nme\" on type \"User\". Did you mean \"name\"?),
+       %q(Field \u0027nme\u0027 is not defined by type \u0027UserInput\u0027. Did you mean \u0027name\u0027?),
+      ].each do |message|
+        body = %({"errors":[{"message":"#{message}"}]})
+        probe_codes_of(gql(store, body)).should contain("graphql_field_suggestions"), message
+      end
+    end
+  end
 end

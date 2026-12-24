@@ -74,4 +74,21 @@ describe Gori::Probe::Passive::CloudBucketListing do
       probe_codes_of(bucket(store, html, ct: "text/html")).should_not contain("cloud_bucket_listing")
     end
   end
+
+  it "flags a listing of folders, of versions and Firebase Storage's own" do
+    with_store do |store|
+      {
+        %(<?xml version="1.0"?><ListBucketResult><Name>b</Name><Delimiter>/</Delimiter><CommonPrefixes><Prefix>backups/</Prefix></CommonPrefixes></ListBucketResult>) => "S3-compatible ListBucketResult",
+        %(<ListVersionsResult><Name>b</Name><Version><Key>db.sql</Key><VersionId>1</VersionId></Version></ListVersionsResult>)                                        => "S3-compatible ListVersionsResult",
+        %({"prefixes":["users/"],"items":[{"name":"a.png","bucket":"shop.appspot.com"}]})                                                                             => "Firebase Storage list",
+      }.each do |body, label|
+        bucket(store, body, ct: body.starts_with?('{') ? "application/json" : "application/xml")
+          .select(&.code.==("cloud_bucket_listing")).map(&.evidence).should eq([label])
+      end
+      probe_codes_of(bucket(store, "<ListBucketResult><Name>b</Name></ListBucketResult>")).should_not contain("cloud_bucket_listing")
+      probe_codes_of(bucket(store, %({"prefixes":[],"items":[]}), ct: "application/json")).should_not contain("cloud_bucket_listing")
+      probe_codes_of(bucket(store, %({"prefixes":[],"items":[{"name":"a","bucket":"b"}]}), ct: "application/json",
+        req_headers: "Authorization: Firebase x\r\n")).should_not contain("cloud_bucket_listing")
+    end
+  end
 end

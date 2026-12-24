@@ -113,7 +113,7 @@ describe Gori::Probe::Passive::PrototypePollution do
     it "matches the other lodash pollution-prone APIs (mergeWith/defaultsDeep/set/setWith)" do
       with_store do |store|
         %w[mergeWith defaultsDeep set setWith].each do |fn|
-          js_dets(store, "_.#{fn}(a, b);").find(&.code.==("prototype_pollution"))
+          js_dets(store, "_.#{fn}(a, b, c);").find(&.code.==("prototype_pollution"))
             .not_nil!.evidence.should eq("lodash deep merge/set")
         end
       end
@@ -496,6 +496,88 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
       sent.call(%({"constructor": {"prototype": {"isAdmin": true}}})).should contain("prototype_pollution_param")
       sent.call(%({"constructor": {"name": "prototype"}})).should_not contain("prototype_pollution_param")
+    end
+  end
+
+  it "stays silent when an object is only linked to a prototype the code names" do
+    with_store do |store|
+      {
+        "t.mark=function(t){return Object.setPrototypeOf?Object.setPrototypeOf(t,w):(t.__proto__=w,s(t,f)),t};",
+        "const p = new.target.prototype;if (Object.setPrototypeOf) {Object.setPrototypeOf(this, p);} else {this.__proto__ = p;}",
+        "(e=new Uint8Array(t)).__proto__=c.prototype;",
+        "(s=c).prototype=Object.create(u.prototype),s.prototype.constructor=s,s.__proto__=u;",
+        "var a={a:!0},b={};try{return b.__proto__=a,b.a}catch(c){}",
+        "var t=Object.create(null);t.__proto__=!1;",
+        "x.__proto__ = null;",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+      {"x.__proto__ = a.prototype.b;", "x.__proto__ = nullable;", "x.__proto__ = {k: v};"}.each do |code|
+        proto_sink_count(js_dets(store, code)).should eq(1), code
+      end
+    end
+  end
+
+  it "flags a write through __proto__, but not a method added to it" do
+    with_store do |store|
+      {"o.__proto__[k]=v;", %(o["__proto__"][a[0]]=v;)}.each do |code|
+        js_dets(store, code).select(&.code.==("prototype_pollution")).map(&.evidence).should eq(["write through __proto__"]), code
+      end
+      {"[].__proto__.at=function(i){return this[i]};", "a.__proto__.f=(x)=>x;", "if(o.__proto__.x==1){}", "n(o.__proto__.constructor=c);"}.each do |code|
+        proto_sink_count(js_dets(store, code)).should eq(0), code
+      end
+    end
+  end
+
+  it "does not take a minifier's own `_` for lodash" do
+    with_store do |store|
+      {
+        "function H(e,r){_.set(e,r,!1)}var _=new M;",
+        "const _=new Map;_.set(l,p);",
+        "this.#_.set(t,i);",
+        "_=new URLSearchParams;_.set(k,t);",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+      {
+        "_.merge(cfg,JSON.parse(location.hash.slice(1)));",
+        "const _=require('lodash');_.set(o,p,v);",
+        "var _=n(96486);_.defaultsDeep(a,b);",
+        "window._.merge(a,b);",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+    end
+  end
+
+  it "reads Object.prototype[…] to its own bracket, and nothing inside a string" do
+    with_store do |store|
+      proto_sink_count(js_dets(store, "r=r[e]&&r[e]!==Object.prototype[e]?r[e]:r[e]={};")).should eq(0)
+      proto_sink_count(js_dets(store, "Object.prototype[a[0]]=v;")).should eq(1)
+      proto_sink_count(js_dets(store, %(var post={"body":"obj.__proto__ = x; $.extend(true, a, b)"};))).should eq(0)
+      proto_sink_count(js_dets(store, %(var post="obj.__proto__ = x";obj.__proto__ = y;))).should eq(1)
+    end
+  end
+
+  it "tells lodash from a minifier's own _ by the assignment in scope" do
+    with_store do |store|
+      {
+        %q(var _=(typeof window!=="undefined"?window["_"]:null);_.merge(cfg,q);),
+        %q(var _=typeof window!=="undefined"?window._:require("lodash");_.merge(cfg,q);),
+        %q(const _=(await import("lodash")).default;_.merge(cfg,q);),
+        %q(var _=root._;_.defaultsDeep(cfg,q);),
+        %q(function z(e){for(var _=0;_<e;_++)g(_)}_.merge(cfg,q);),
+        %q(function z(){_=new Map}_.set(cfg,path,q);),
+        "_\n  .merge(cfg,q);",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+      {
+        %q(_=new Map;_.set(a,b,c);),
+        %q(var _={};if(a){_.merge(a,b)}),
+        %q(var _=e.headers;_.set(k,v);),
+        %q(var _=e.headers;_.set(f(a,b),g(c,d));),
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+    end
+  end
+
+  it "reads a write through __proto__ only when its key can be chosen" do
+    with_store do |store|
+      proto_sink_count(js_dets(store, "o.__proto__[k]=v;")).should eq(1)
+      proto_sink_count(js_dets(store, "o.__proto__.ready=v;")).should eq(0)
+      proto_sink_count(js_dets(store, %(o.__proto__["ready"]=v;))).should eq(0)
     end
   end
 end

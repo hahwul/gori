@@ -38,23 +38,30 @@ module Gori
         # `../` anchor nginx opens its <pre> block with.
         class_getter structure : Array(Regex) do
           [
-            /<h1>\s*Index of \//i,
+            /<h[12][^>]*>\s*Index of \//i,
             /Parent Directory/i,
             /<a href="\.\.\/?">/i,
           ].map { |pattern| Utf8.tolerant(pattern) }
         end
 
-        # The other servers' index pages, each with the same two markers: a literal of the page,
-        # which is also the prefilter, and what must stand beside it. Python's `http.server` and
-        # Tomcat share a title, IIS names the parent directory in a way of its own, then Jetty and
-        # Express's serve-index. Go and Caddy have no marker a page could not hold by chance.
+        # The other servers' index pages, each with the same two markers: a literal of the page, which
+        # is also the prefilter, and what must stand beside it. Python's `http.server` and Tomcat share
+        # a title, IIS names the parent directory in a way of its own and has none to name at the root,
+        # then Jetty and Express's serve-index. Caddy has no marker a page could not hold by chance.
         class_getter others : Array({Regex, Regex, Regex}) do
           [
             {/irectory [Ll]isting [Ff]or \[?\//, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
             {/\[To Parent Directory\]/, /<title>[^<]* - \/[^<]*<\/title>/i, /\[To Parent Directory\]<\/A>/i},
+            {/ - \/<\/title>/, /<title>[^<]{1,255} - \/<\/title>/, /<H1>[^<]{1,255} - \/<\/H1><hr>/},
             {/Directory: \//, /<title>\s*Directory: \/[^<]*<\/title>/i, /<h1[^>]*>\s*Directory: \//i},
             {/listing directory \//, /<title>\s*listing directory \/[^<]*<\/title>/i, /<ul id="files"/i},
           ].map { |(needle, title, beside)| {Utf8.tolerant(needle), Utf8.tolerant(title), Utf8.tolerant(beside)} }
+        end
+
+        # Go's `http.FileServer` writes no title: its whole answer is a `<pre>` of links, one a line,
+        # behind the two lines newer versions open with.
+        class_getter go_index : Regex do
+          Utf8.tolerant(/\A(?:<!doctype html>\n<meta name="viewport" content="width=device-width">\n)?<pre>\n<a href="[^"\n]*">[^<\n]*<\/a>\n(?:<a href="|<\/pre>\n?\z)/)
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -63,7 +70,7 @@ module Gori
           # Only a served listing counts; a 403/404 error page can carry the same words.
           return unless (200..299).includes?(resp.status)
           text = ctx.body_text
-          return if text.nil? || !(autoindex?(text) || other_index?(text))
+          return if text.nil? || !(autoindex?(text) || other_index?(text) || DirectoryListing.go_index.matches?(text))
           acc << Detection.new("directory_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Directory listing enabled (auto-generated index)", Store::Severity::Low,
             "autoindex page", ctx.fid)

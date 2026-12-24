@@ -62,7 +62,7 @@ module Gori
         # in a script or a second form while the input that actually carries the blob is
         # `__VIEWSTATE`, and a whole-body test then labels the ASP.NET finding as JSF.
         class_getter viewstate_input : Regex do
-          Utf8.tolerant(/<input\b(?=[^<>]*\bname\s*=\s*["'](__VIEWSTATE|javax\.faces\.ViewState)["'])[^<>]*\bvalue\s*=\s*["']([^"']*)["']/i)
+          Utf8.tolerant(/<input\b(?=[^<>]*\bname\s*=\s*["'](__VIEWSTATE|(?:javax|jakarta)\.faces\.ViewState)["'])[^<>]*\bvalue\s*=\s*["']([^"']*)["']/i)
         end
 
         # Cheap gate in front of VIEWSTATE_INPUT, whose `<input\b(?=…` opening gives PCRE no
@@ -82,7 +82,7 @@ module Gori
         #
         # Opening on the literal the names share, with the rest looked back for: the two-name
         # alternation cost 7.8µs over an 18 KB page, this 0.7µs.
-        class_getter viewstate_marker : Regex { Utf8.tolerant(/ViewState(?<=__VIEWSTATE|javax\.faces\.ViewState)/i) }
+        class_getter viewstate_marker : Regex { Utf8.tolerant(/ViewState(?<=__VIEWSTATE|javax\.faces\.ViewState|jakarta\.faces\.ViewState)/i) }
 
         MAX_VIEWSTATE_B64 = 21_848 # 16 KiB decoded, in base64 characters
 
@@ -202,7 +202,7 @@ module Gori
         # evidence string stays stable across flows — evidence for this code ACCUMULATES per
         # (code, host), so a casing variant would otherwise split into a second entry.
         private def field_label(name : String) : String
-          name.compare("javax.faces.ViewState", case_insensitive: true) == 0 ? "javax.faces.ViewState" : "__VIEWSTATE"
+          {"javax.faces.ViewState", "jakarta.faces.ViewState"}.find { |jsf| name.compare(jsf, case_insensitive: true) == 0 } || "__VIEWSTATE"
         end
 
         # Classify one VALUE by its serialized magic, trying the raw form and — for the query /
@@ -221,7 +221,22 @@ module Gori
             return "PHP serialized object" if SerializedObject.php_object.matches?(v)
             return "PHP serialized array" if SerializedObject.php_array.matches?(v)
             return "Java serialized object" if SerializedObject.java_hex.matches?(v)
+            if (v.starts_with?("Tzo") || v.starts_with?("YTo")) && (kind = php_in_base64(v))
+              return kind
+            end
           end
+          nil
+        end
+
+        # The same PHP headers behind base64 (`O:` is `Tzo`, `a:` is `YTo`), how a framework that
+        # keeps a serialized value in a cookie usually writes it. Only the head is decoded.
+        private def php_in_base64(value : String) : String?
+          head = value.byte_slice(0, {value.bytesize, 400}.min).tr("-_", "+/")
+          run = head.to_slice.index { |b| !(b.chr.ascii_alphanumeric? || b === '+' || b === '/') } || head.bytesize
+          text = Base64.decode_string(head.byte_slice(0, run // 4 * 4)).scrub
+          return "PHP serialized object" if SerializedObject.php_object.matches?(text)
+          "PHP serialized array" if SerializedObject.php_array.matches?(text)
+        rescue Base64::Error
           nil
         end
 

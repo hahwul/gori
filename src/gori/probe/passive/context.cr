@@ -51,6 +51,7 @@ module Gori
         @client_scripts_nocomment : Array(String)?
         @client_code : Array(String)?
         @client_source_index : Array(JsScan::SourceIndex)?
+        @client_taint_index : Array(JsScan::SourceIndex)?
         @subresource_tags : Array({Int32, String})?
         @ct_low : String?
         @ct_low_done = false
@@ -436,6 +437,13 @@ module Gori
         # DomXss and Cspt: it is the costliest part of either pass (~0.5ms on a 256 KiB bundle).
         def client_source_index : Array(JsScan::SourceIndex)
           @client_source_index ||= client_code.map { |c| JsScan.source_spans(c) }
+        end
+
+        # `client_source_index`, with `e.data` in it only for a script that listens for messages.
+        def client_taint_index : Array(JsScan::SourceIndex)
+          @client_taint_index ||= client_source_index.map_with_index do |index, i|
+            Cspt.messages?(index, self, i) ? index : index.reject { |(_, label)| label == JsScan::MESSAGE_DATA }
+          end
         end
 
         # The fragments with ONLY comments blanked (string/template CONTENTS kept). The

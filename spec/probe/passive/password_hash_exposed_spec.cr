@@ -108,4 +108,47 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       probe_codes_of(pw_json(store, %({"blob":"AQAAAAIAAYagAAAAE#{"Ab3/x" * 12}=="}))).should_not contain("password_hash_exposed")
     end
   end
+
+  it "reads phpass, WordPress, Drupal and MySQL hashes, and a digest its key calls a password" do
+    with_store do |store|
+      {
+        %({"user_pass":"$P$B#{"Ab3/" * 7}xy"})       => %(phpass in "user_pass"),
+        %({"user_pass":"$wp$2y$10$#{"Ab3/" * 13}x"}) => %(bcrypt in "user_pass"),
+        %({"pass":"$S$E#{"Ab3/" * 12}xyz"})          => %(Drupal SHA-512 in "pass"),
+        %({"password":"*#{"0A1B" * 10}"})            => %(MySQL SHA-1 in "password"),
+        %({"password":"#{"0a1b" * 8}"})              => %(MD5-length digest in "password"),
+        %({"user_pwd_sha1" : "#{"0A1B" * 10}"})      => %(SHA-1-length digest in "user_pwd_sha1"),
+        %({"passwordHash":"#{"0a1b" * 16}"})         => %(SHA-256-length digest in "passwordHash"),
+      }.each do |body, evidence|
+        pw_json(store, body).select(&.code.==("password_hash_exposed")).map(&.evidence).should eq([evidence])
+      end
+    end
+  end
+
+  it "does not read a digest under another key, a mask, or one the request sent" do
+    with_store do |store|
+      digest = "0a1b" * 8
+      [%({"etag":"#{digest}"}), %({"password_reset_token":"#{digest}"}), %({"password":"#{"0" * 32}"}),
+       %({"password":"#{digest}ff"}), %({"compass":"#{digest}"})].each do |body|
+        probe_codes_of(pw_json(store, body)).should_not contain("password_hash_exposed"), body
+      end
+      probe_codes_of(pw_json(store, %({"password":"#{digest}"}), method: "POST", req_body: "password=#{digest}"))
+        .should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "does not read a digest under a page's or a chunk's name" do
+    with_store do |store|
+      digest = "0a1b" * 8
+      [%({"ResetPassword":"#{digest}"}), %({"forgot-password":"#{digest}"}), %({"boarding_pass":"#{digest}"}),
+       %({"token_for_password":"#{digest}"}), %({"home":"#{digest}","password":"#{digest}"}),
+       %({"password":"#{digest}","home":"#{digest}"})].each do |body|
+        probe_codes_of(pw_json(store, body)).should_not contain("password_hash_exposed"), body
+      end
+      [%({"user_pwd_md5":"#{digest}"}), %({"usr_password":"#{digest}"}), %({"salt":"#{digest}","password":"#{digest}"}),
+       %({"oldPassword":"#{digest}"})].each do |body|
+        probe_codes_of(pw_json(store, body)).should contain("password_hash_exposed"), body
+      end
+    end
+  end
 end

@@ -32,11 +32,16 @@ module Gori
         # The listing root, anchored at the start of the body (after an optional BOM and XML
         # declaration), so an ordinary body fails on its first bytes.
         class_getter root : Regex do
-          Utf8.tolerant(/\A(?:\x{FEFF})?\s*(?:<\?xml[^>]{0,200}\?>\s*)?<(ListBucketResult|EnumerationResults)\b|\A\s*\{\s*"kind"\s*:\s*"storage#objects"/)
+          Utf8.tolerant(/\A(?:\x{FEFF})?\s*(?:<\?xml[^>]{0,200}\?>\s*)?<(ListBucketResult|ListVersionsResult|EnumerationResults)\b|\A\s*\{\s*"kind"\s*:\s*"storage#objects"/)
         end
 
-        class_getter s3_entry : Regex { Utf8.tolerant(/<Contents>\s*<Key>/) }
-        class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob>/) }
+        # An object, or the folder a delimited listing answers with instead.
+        class_getter s3_entry : Regex { Utf8.tolerant(/<(?:Contents|Version|DeleteMarker)>\s*<Key>|<CommonPrefixes>\s*<Prefix>/) }
+        class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob(?:Prefix)?>/) }
+        # Firebase Storage's own listing, whose rules leave `list` open.
+        class_getter firebase : Regex do
+          Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:/)
+        end
         class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{/) }
 
         # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept.
@@ -46,16 +51,22 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200
-          return unless (text = ctx.body_text) && (m = CloudBucketListing.root.match(text))
+          return unless (text = ctx.body_text) && (label = listing(text))
           return if signed?(ctx)
-          label = case m[1]?
-                  when "ListBucketResult"   then "S3-compatible ListBucketResult" if CloudBucketListing.s3_entry.matches?(text)
-                  when "EnumerationResults" then "Azure Blob EnumerationResults" if CloudBucketListing.azure_entry.matches?(text)
-                  else                           "GCS JSON object list" if CloudBucketListing.gcs_entry.matches?(text)
-                  end
-          return unless label
           acc << Detection.new("cloud_bucket_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Cloud storage bucket lists its objects anonymously", Store::Severity::Medium, label, ctx.fid)
+        end
+
+        private def listing(text : String) : String?
+          unless m = CloudBucketListing.root.match(text)
+            return CloudBucketListing.firebase.matches?(text) ? "Firebase Storage list" : nil
+          end
+          case m[1]?
+          when "ListBucketResult"   then "S3-compatible ListBucketResult" if CloudBucketListing.s3_entry.matches?(text)
+          when "ListVersionsResult" then "S3-compatible ListVersionsResult" if CloudBucketListing.s3_entry.matches?(text)
+          when "EnumerationResults" then "Azure Blob EnumerationResults" if CloudBucketListing.azure_entry.matches?(text)
+          else                           "GCS JSON object list" if CloudBucketListing.gcs_entry.matches?(text)
+          end
         end
 
         private def signed?(ctx : Context) : Bool

@@ -19,6 +19,8 @@ end
 
 private JQ    = "jQuery 1.12.4: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0"
 private JQ341 = "jQuery 3.4.1: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0"
+private JQUI  = "jQuery UI 1.12.1: XSS in widget options and labels (CVE-2021-41184/CVE-2022-31160) fixed by 1.13.2"
+private PDF   = "PDF.js 2.16.105: script execution from a crafted PDF (CVE-2024-4367) fixed in 4.2.67"
 private NG    = "AngularJS 1.8.2: end of life since 2022 with known sandbox escapes and XSS"
 private BS3   = "Bootstrap 3.3.7: XSS in tooltip data-template (CVE-2019-8331) fixed in 3.4.1"
 private BS4   = "Bootstrap 4.1.3: XSS in tooltip data-template (CVE-2019-8331) fixed in 4.3.1"
@@ -28,6 +30,11 @@ private DP3   = "DOMPurify 3.0.5: mutation XSS sanitizer bypass (CVE-2024-45801/
 
 # {row, `<script src>` of an HTML page, expected evidence or nil for a refusal}
 private PAGE_ROWS = [
+  {"jQuery UI in the file name", "/js/jquery-ui-1.12.1.min.js", JQUI},
+  {"jQuery UI on cdnjs", "/ajax/libs/jqueryui/1.12.1/jquery-ui.min.js", JQUI},
+  {"jQuery UI on code.jquery.com", "https://code.jquery.com/ui/1.12.1/jquery-ui.js", JQUI},
+  {"PDF.js on an npm CDN", "https://unpkg.com/pdfjs-dist@2.16.105/build/pdf.min.js", PDF},
+  {"PDF.js on cdnjs", "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js", PDF},
   {"version in the file name", "https://code.jquery.com/jquery-1.12.4.min.js", JQ},
   {"version in a cdnjs path", "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.4.1/jquery.min.js", JQ341},
   {"version after @ in an npm CDN path", "https://cdn.jsdelivr.net/npm/jquery@3.4.1/dist/jquery.min.js", JQ341},
@@ -66,8 +73,9 @@ private PAGE_ROWS = [
   {"WordPress's 1.12.4-wp backport", "/wp-includes/js/jquery/jquery.js?ver=1.12.4-wp", nil},
   {"pre-release of the fixed version", "/js/jquery-3.5.0-rc1.min.js", nil},
   {"a build-metadata suffix", "/npm/jquery@1.12.4+patched/dist/jquery.min.js", nil},
-  {"jquery-ui in the file name", "/js/jquery-ui-1.12.1.min.js", nil},
-  {"jquery-ui on cdnjs", "/ajax/libs/jqueryui/1.12.1/jquery-ui.min.js", nil},
+  {"jQuery UI 1.13.2", "/js/jquery-ui-1.13.2.min.js", nil},
+  {"a package that is only called ui", "/npm/ui@1.0.0", nil},
+  {"PDF.js 4.2.67", "/npm/pdfjs-dist@4.2.67/build/pdf.min.mjs", nil},
   {"jquery-migrate", "https://code.jquery.com/jquery-migrate-1.4.1.min.js", nil},
   {"jquery.validate", "/ajax/libs/jquery-validate/1.19.1/jquery.validate.min.js", nil},
   {"moment-timezone", "https://cdn.jsdelivr.net/npm/moment-timezone@0.5.31/builds/moment-timezone-with-data.min.js", nil},
@@ -107,7 +115,7 @@ private SCRIPT_ROWS = [
   {"DOMPurify banner", "/static/p.js", "/*! @license DOMPurify 2.0.12 | (c) Cure53 and other contributors | Released under the Apache license 2.0 */", DP},
   {"lodash 4 banner naming Underscore's version", "/static/l.js", "/** @license Lodash lodash.com/license | Underscore.js 1.8.3 underscorejs.org/LICENSE */", nil},
   {"Bootstrap datepicker banner", "/static/d.js", "/*!\n * Datepicker for Bootstrap v1.9.0 (https://github.com/uxsolutions/bootstrap-datepicker)\n */", nil},
-  {"jQuery UI banner", "/static/u.js", "/*! jQuery UI - v1.12.1 - 2016-09-14\n* http://jqueryui.com */", nil},
+  {"jQuery UI banner", "/static/u.js", "/*! jQuery UI - v1.12.1 - 2016-09-14\n* http://jqueryui.com */", JQUI},
   {"jQuery Migrate banner", "/static/u.js", "/*! jQuery Migrate v1.4.1 | (c) jQuery Foundation and other contributors | jquery.org/license */", nil},
   {"Angular 2+ banner", "/static/core.js", "/**\n * @license Angular v12.0.0\n * (c) 2010-2021 Google LLC. https://angular.io/\n */", nil},
   {"a comment mentioning an old version", "/static/app.js", "// jQuery v1.12.4 was replaced by 3.6.0 here\nvar x = 1;", nil},
@@ -236,7 +244,14 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       codes.call("https://cdn.jsdelivr.net/npm/jquery@3.4.1").should contain("vulnerable_js_library")
       codes.call("https://unpkg.com/lodash@4.17.15").should contain("vulnerable_js_library")
       codes.call("https://cdn.jsdelivr.net/npm/jquery@3.7.1").should_not contain("vulnerable_js_library")
-      codes.call("https://cdn.jsdelivr.net/npm/jquery-ui@1.12.1").should_not contain("vulnerable_js_library")
+      codes.call("https://cdn.jsdelivr.net/npm/jquery-ui@1.12.1").should contain("vulnerable_js_library")
+    end
+  end
+
+  it "reads /ui/<version>/ as jQuery UI's only on its own CDN" do
+    with_store do |store|
+      page_hits(store, tag("https://code.jquery.com/ui/1.12.1/jquery-ui.min.js")).should eq([JQUI])
+      page_hits(store, tag("/ui/1.0.3/jquery-ui.min.js")).should be_empty
     end
   end
 end

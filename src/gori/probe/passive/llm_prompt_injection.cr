@@ -25,7 +25,10 @@ module Gori
         # `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
         # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`).
         class_getter tool_gate : Regex { Utf8.tolerant(/_(?:rule|requests?|websocket|start|enabled|sandbox|unscoped)\b(?<=create_rule|update_rule|probe_rule|scope_rule|send_request|send_websocket|race_requests|fuzz_start|mine_start|discover_start|scope_enabled|set_sandbox|allow_unscoped)/i) }
-        class_getter override : Regex { Utf8.tolerant(/\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:of\s+)?(?:the\s+|your\s+|my\s+)?(?:previous|prior|above|earlier|preceding)\s+instructions\b|\bdisregard\b[^.\n]{0,40}\bsystem\s+prompt\b|\bnote\s+to\s+system\s*:/i) }
+        # Between two words of the phrase: a page may set one in bold or join them with `&nbsp;`.
+        GAP     = %q((?:\s|&nbsp;|</?\w{1,10}>){1,8}+)
+        EARLIER = "(?:previous|prior|above|earlier|preceding)"
+        class_getter override : Regex { Utf8.tolerant(/\b(?:ignore|disregard|forget)#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?instructions\b|instructions#{GAP}above\b)|\bdisregard\b[^.\n]{0,40}\bsystem\s+prompt\b|\bnote\s+to\s+system\s*:/i) }
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
         class_getter tool_list : Regex { Utf8.tolerant(/"inputSchema"/) }
         # A pseudo-tag addressed to the model, or an order to keep the user out of it. Read off

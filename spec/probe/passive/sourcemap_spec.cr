@@ -106,4 +106,25 @@ describe Gori::Probe::Passive::SourceMap do
       maps(store, resp_head: head, body: body).first.evidence.should eq("gz.js.map")
     end
   end
+
+  it "takes the reference the bundler appended, not one in a string or a template" do
+    with_store do |store|
+      maps(store, body: %q(code += "\n//# sourceMappingURL=index.js.map\n"; out = `//# sourceMappingURL=${file}.map`;).to_slice).should be_empty
+      maps(store, body: %q(s.push('//# sourceMappingURL=foo.js.map');).to_slice).should be_empty
+      found = maps(store, body: "x='//# sourceMappingURL=lib.js.map';\n//# sourceMappingURL=lib.js.map\nf()\n//# sourceMappingURL=app.4f2a.js.map?v=$1".to_slice)
+      found.map(&.evidence).should eq(["app.4f2a.js.map?v=$1"])
+      maps(store, body: "/*# sourceMappingURL=app.js.map */".to_slice).map(&.evidence).should eq(["app.js.map"])
+      inline = "//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozfQ=="
+      maps(store, body: inline.to_slice).map(&.evidence).should eq(["inline data: URI"])
+    end
+  end
+
+  it "survives a reference with no end, and a run of them" do
+    with_store do |store|
+      maps(store, body: "//# sourceMappingURL=#{"a" * 60_000}\"".to_slice).should be_empty
+      {"//#sourceMappingURL=a", "//#sourceMappingURL=$a", "//#sourceMappingURL=data:a"}.each do |piece|
+        Time.measure { Gori::Probe::Passive::SourceMap.comment(piece * 10_000 + "\"").should be_nil }.total_seconds.should be < 3.0
+      end
+    end
+  end
 end

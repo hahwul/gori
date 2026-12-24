@@ -74,10 +74,10 @@ module Gori
         # holds `calls`.
         private def self.reach(bytes : Bytes, calls : Array(Call), use : Use, label : String,
                                lo : Int32, b : Int32, e : Int32, hi : Int32) : Reach
-          return Reach::No if judged?(bytes, calls, lo, b, e, hi)
+          return Reach::No if judged?(bytes, calls, lo, b, e, hi) || lookup_key?(bytes, lo, b)
           reach = cleaned(bytes, calls, use, b)
           return reach unless use.navigation? && reach.yes?
-          steers?(bytes, calls, label, b, e, hi) ? reach : Reach::No
+          steers?(bytes, calls, label, lo, b, e, hi) ? reach : Reach::No
         end
 
         # What the calls around the source leave of it. Innermost first: `decodeURIComponent(
@@ -101,6 +101,92 @@ module Gori
 
         EMPTY_STRING = 2 # `""`
 
+        # `routes[location.pathname]`: the source only picks one of the values the app wrote.
+        private def self.lookup_key?(bytes : Bytes, lo : Int32, b : Int32) : Bool
+          each_around(bytes, lo, b) do |i|
+            next unless bytes[i] == '['.ord
+            stop = skip_space_back(bytes, i, lo)
+            return true if stop > lo && (bytes[stop - 1].in?(')'.ord, ']'.ord) || ident_char?(bytes[stop - 1].unsafe_chr))
+          end
+          false
+        end
+
+        # A function written in place, and whether it takes the answer of a request:
+        # `.then(e=>`, `.done(function(e){`, `success:function(e){`. The groups are that, and its
+        # first parameter (of a function, then of an arrow).
+        class_getter callback : Regex { Utf8.tolerant(/((?:\.(?:then|done|success|always|subscribe)\s*\(|\b(?:success|complete)\s*:)\s*\(?\s*)?(?:async\b\s*)?(?:function\b[^()]{0,80}\(\s*([\w$]+)|\(?\s*([\w$]+)\s*(?:,[^()=]{0,80})?\)?\s*=>)/) }
+        CALLBACK_WINDOW = 400
+        # `e.data` read back to its callback, per script. The rest stay sources.
+        MAX_CALLBACKS = 256
+
+        # A script's source index while its sinks are judged. An `e.data` that a request answers with is
+        # taken out only once some `e.data` has reached a sink, which few scripts come to.
+        class LiveSources
+          getter index : SourceIndex
+
+          def initialize(@code : String, @index : SourceIndex)
+            @settled = false
+          end
+
+          # The source the block finds in the index, asked again when it was such an `e.data`.
+          def find(& : SourceIndex -> String?) : String?
+            found = nil
+            loop do
+              found = yield @index
+              break if @settled || found != MESSAGE_DATA
+              @settled = true
+              @index = JsScan.without_responses(@code, @index)
+            end
+            found
+          end
+        end
+
+        # `index` without the `e.data` that a request answers with.
+        def self.without_responses(code : String, index : SourceIndex) : SourceIndex
+          at = index.index { |(_, label)| label == MESSAGE_DATA } || return index
+          left = index.dup
+          spans = index[at][0]
+          read = 0
+          spans = spans.select { |(b, _)| (read += 1) > MAX_CALLBACKS || !response?(code.to_slice, b) }
+          spans.empty? ? left.delete_at(at) : (left[at] = {spans, MESSAGE_DATA})
+          left
+        end
+
+        # Is the `e.data` at `b` the body of a response? `axios.get(u).then(e=>…e.data…)`, in a script
+        # that also listens for messages. The callback must still be open there: a message handler
+        # often sends a request of its own first, whose callback has an `e` too.
+        private def self.response?(bytes : Bytes, b : Int32) : Bool
+          name = bytes[b, word_end(bytes, b, bytes.size) - b]
+          from = {b - CALLBACK_WINDOW, 0}.max
+          response = false
+          Utf8.text(bytes[from, b - from]).scan(JsScan.callback) do |m|
+            next unless (m[2]? || m[3]?).try(&.to_slice) == name
+            at = from + m.byte_end(0)
+            at = bytes.index('{'.ord.to_u8, at) || next if m[2]? # still in the parameters
+            next unless at < b < handler_end(bytes, at)
+            response = !m[1]?.nil? && !awaits_message?(bytes, from + m.byte_begin(0), from)
+          end
+          response
+        end
+
+        # `new Promise(r=>addEventListener("message",r)).then(e=>…)`: is the call that the `.then` at
+        # `at` follows one that waits for a message?
+        private def self.awaits_message?(bytes : Bytes, at : Int32, from : Int32) : Bool
+          return false unless bytes[at] == '.'.ord
+          depth = 0
+          i = at
+          while (i -= 1) >= from
+            case bytes[i]
+            when ')'.ord then depth += 1
+            when '('.ord then break if (depth -= 1) <= 0
+            end
+          end
+          i = {i, from}.max
+          !AsciiBytes.index_ci(bytes[i, at - i], ADD_LISTENER).nil?
+        end
+
+        ADD_LISTENER = "addeventlistener".to_slice
+
         private def self.percent_encoded(reach : Reach, use : Use) : Reach
           return Reach::No if use.navigation? || use.request?
           use.markup? && reach.yes? ? Reach::Encoded : reach
@@ -110,15 +196,17 @@ module Gori
         # relative file on its own, a whole origin, or a scheme that opens another program. Not a
         # lone `"/"`, which `/evil.test` turns into another host, nor a literal that is only compared
         # (`"/login"===location.pathname?next:"/"`).
+        # The page's own path does it too, with a query behind it.
         class_getter own_host : Regex do
-          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):)})
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()})
         end
 
+        class_getter own_path : Regex { /(?:\$\{)?(?:[\w$]+\??\.)*location\??\.pathname/ }
         OWN_HOST_WINDOW = 120
 
         # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
         # `.substring(location.protocol.length)` of an http→https redirect.
-        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
 
         URL_PART_WINDOW = 120
 
@@ -126,14 +214,43 @@ module Gori
         # (`location.href = location.href.split("?")[0]`) or carrying the query along whole
         # (`"/login" + location.search`) stays on a URL the app wrote. A value taken OUT of the URL
         # (`.slice(1)`, `.split("next=")[1]`) or handed to a call
-        # (`new URL(location.href).searchParams.get(…)`) does not.
-        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Bool
+        # (`new URL(location.href).searchParams.get(…)`) does not. Of a whole URL, a call gives back the
+        # URL with something changed in it (`updateParam(location.href,"page",2)`), unless it is named
+        # for taking a value out or one is taken from its result. `"".concat(…)` is Babel's `+`.
+        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
           whole_url = WHOLE_URL.includes?(label)
           return true unless whole_url || label.in?("location.search", "location.hash")
-          return true if calls.any? { |call| !call.kind.condition? && call.holds?(b) }
+          return true if calls.any? do |call|
+                           next false if call.kind.condition? || !call.holds?(b) || word_before?(bytes, lo, call.open, CONCAT)
+                           !whole_url || takes_out?(bytes, lo, b, call, hi)
+                         end
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || part_taken?(bytes, k, hi)
+        end
+
+        # What is read off a parsed URL: `new URL(location.href).searchParams.get("next")`,
+        # `url.parse(location.href,true).query.next`, `/next=(.*)/.exec(location.href)[1]`.
+        class_getter url_member : Regex { Utf8.tolerant(/\A\s*(?:\??\.\s*(?:(?:searchParams|query|search|hash|params?)\b(?!\s*=(?!=))|(?:get\w*|attr)\s*\()|\[)/) }
+        # The same off a parser that gives the parameters themselves: `qs.parse(location.href).next`.
+        class_getter parsed_member : Regex { Utf8.tolerant(/\A\s*\??\.\s*(?!(?:href|origin|host\w*|port|protocol|path\w*|toString|source|length)\b)[\w$]+(?!\s*=(?!=))/) }
+        # A function named for the value it finds in a URL, not for what it does to the URL.
+        class_getter value_getter : Regex { /param|quer|extract|\bexec\b|\bmatch\b|(?:url|query)vars?|\Aget\z|\Agup\z|\Aqs\z|\Aget\w*(?:redirect|return|next|dest|target|goto|callback|key|value|qs|arg)/i }
+        class_getter url_editor : Regex { /\A_*(?:set|update|upsert|replace|add|remove|delete|clear|change|strip|clean|toggle|append|insert|build|make|create|with|merge|edit|modify|stringify|serialize)/i }
+
+        private def self.takes_out?(bytes : Bytes, lo : Int32, b : Int32, call : Call, hi : Int32) : Bool
+          stop = skip_space_back(bytes, call.open, lo)
+          start = word_start(bytes, stop, lo)
+          name = String.new(bytes[start, stop - start])
+          return true if JsScan.value_getter.matches?(name) && !JsScan.url_editor.matches?(name)
+          after = skip_space(bytes, call.close + 1, hi)
+          while after < hi && bytes[after] == ')'.ord && groups_only?(bytes, lo, b, after) # `(new URL(…)).searchParams`
+            after = skip_space(bytes, after + 1, hi)
+          end
+          return false unless after < hi
+          rest = Utf8.text(bytes[after, {hi - after, URL_PART_WINDOW}.min])
+          JsScan.url_part.matches?(rest) || JsScan.url_member.matches?(rest) ||
+            (name.matches?(/parse/i) && JsScan.parsed_member.matches?(rest))
         end
 
         # Does what follows a whole URL at `e` take a part out of it? A short copy, not a match at an
@@ -161,6 +278,9 @@ module Gori
           "decodeURIComponent" => CallKind::Decoder, "decodeURI" => CallKind::Decoder, "unescape" => CallKind::Decoder,
           "sanitize" => CallKind::Markup, "sanitizeHtml" => CallKind::Markup, "sanitizeHTML" => CallKind::Markup,
           "escape" => CallKind::Markup, "escapeHtml" => CallKind::Markup, "escapeHTML" => CallKind::Markup,
+          "esc" => CallKind::Markup, "escape_html" => CallKind::Markup, "htmlEscape" => CallKind::Markup,
+          "htmlEncode" => CallKind::Markup, "encodeHTML" => CallKind::Markup, "encodeHtml" => CallKind::Markup,
+          "filterXSS" => CallKind::Markup,
           "text" => CallKind::Markup, "parseInt" => CallKind::Number, "parseFloat" => CallKind::Number,
           "Number" => CallKind::Number, "test" => CallKind::Number,
           "fetch" => CallKind::Request, "get" => CallKind::Request, "post" => CallKind::Request,
@@ -219,10 +339,17 @@ module Gori
           word = bytes[(start = word_start(bytes, stop, lo)), stop - start]
           return nil if word.empty? || word == RETURN
           CALL_KINDS.each { |(name, kind)| return kind if name == word }
+          return CallKind::Number if word.in?(MIN, MAX) && word_before?(bytes, lo, start - 1, MATH)
+          return CallKind::Markup if word == ENCODE && word_before?(bytes, lo, start - 1, HE)
           CallKind::Plain
         end
 
         RETURN = "return".to_slice
+        MATH   = "Math".to_slice
+        MIN    = "min".to_slice
+        MAX    = "max".to_slice
+        HE     = "he".to_slice # the `he` library's `he.encode(…)`
+        ENCODE = "encode".to_slice
 
         # Methods that say something about a string and give none of it back.
         MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt"}.map(&.to_slice)
@@ -236,10 +363,30 @@ module Gori
           loop do
             k, measured = member_end(bytes, k, hi)
             return true if measured || tested_at?(bytes, k, hi)
+            k = default_end(bytes, k, hi)
             return false unless k < hi && bytes[k] == ')'.ord
-            return false unless calls.any? { |call| call.close == k && !call.kind.condition? }
+            return false unless groups_only?(bytes, lo, b, k) || calls.any? { |call| call.close == k && !call.kind.condition? }
             k += 1
           end
+        end
+
+        # Past a literal a missing value falls back to (`(location.hash||"#home")==="#home"`), or `k`.
+        private def self.default_end(bytes : Bytes, k : Int32, hi : Int32) : Int32
+          return k unless k + 1 < hi && bytes[k].in?('|'.ord, '?'.ord) && bytes[k + 1] == bytes[k]
+          i = skip_space(bytes, k + 2, hi)
+          return k unless i < hi && bytes[i].in?('"'.ord, '\''.ord)
+          quote = bytes[i]
+          i = skip_space(bytes, i + 1, hi) # a string is blank here
+          i < hi && bytes[i] == quote ? skip_space(bytes, i + 1, hi) : k
+        end
+
+        # Is the `)` at `k` that of a plain group around the source at `b`, not of a call?
+        private def self.groups_only?(bytes : Bytes, lo : Int32, b : Int32, k : Int32) : Bool
+          each_around(bytes, lo, b) do |i|
+            return false if bytes[i] == '='.ord && operator_start(bytes, lo, i) # it is kept under a name
+            return call_kind(bytes, lo, i).nil? if bytes[i] == '('.ord && close_of(bytes, i, k + 1) == k + 1
+          end
+          false
         end
 
         # `"#debug"===window.location.hash`
@@ -376,7 +523,7 @@ module Gori
           each_around(bytes, lo, b) do |i|
             if bytes[i] == '('.ord
               return true if call_carries?(bytes, lo, i, b, e, hi)
-            elsif at = operator_start(bytes, lo, i)
+            elsif bytes[i] == '='.ord && (at = operator_start(bytes, lo, i))
               return true if assigns?(bytes, lo, at, e, hi)
               return false if (names += 1) == MAX_NAMES
             end
@@ -384,8 +531,8 @@ module Gori
           false
         end
 
-        # Walks back from the source at `b` and yields each `(` that is open around it and each `=` in
-        # front of it, but not one left of a `,`, which is another expression.
+        # Walks back from the source at `b` and yields each `(` and `[` that is open around it and each
+        # `=` in front of it, but not one left of a `,`, which is another expression.
         private def self.each_around(bytes : Bytes, lo : Int32, b : Int32, & : Int32 ->) : Nil
           closers = [] of UInt8 # of the brackets closed on the way, not yet opened
           other = false         # left of a `,`, until the bracket around both
@@ -398,7 +545,7 @@ module Gori
               closers << c
             elsif c.in?('('.ord, '['.ord)
               next unless opens(closers, c)
-              yield i if c == '('.ord
+              yield i
               other = false
             elsif closers.empty?
               other = true if c == ','.ord

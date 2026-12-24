@@ -1,4 +1,5 @@
 require "./rule"
+require "./js_scan"
 require "../../ascii_bytes"
 require "../../proxy/codec/content_decode"
 
@@ -28,24 +29,79 @@ module Gori
         # links its two parameters (`function (d, b) { d.__proto__ = b; }`). It sets the prototype of
         # the one object it was given. Read back from each assignment over a bounded window, which
         # holds the longest of them (Babel 6's `_inherits`).
-        class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*[\w$]*/) }
+        class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*([\w$]*)/) }
         class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])\1\s*\.__proto__\s*=\s*\2\z/) }
         HELPER_WINDOW = 800
         # Assignments read before the script is reported as it stands.
         MAX_ASSIGNMENTS = 64
 
-        # Is every `x.__proto__ =` in `code` such a helper?
-        def self.only_inherits?(code : String) : Bool
+        # What else only links one object to a prototype the code names: a class's own (`e.__proto__ =
+        # Buffer.prototype`), a literal (`t.__proto__ = null`), the fallback of `Object.setPrototypeOf`
+        # or of `new.target`, and Babel's `_inheritsLoose` written in place
+        # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`), or asks whether the browser can
+        # (Closure's `try{return b.__proto__=a,b.a}`).
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\})\s*(?:[;,)}\n]|\z))/) }
+        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
+        FALLBACK_WINDOW = 200
+
+        # Is every `x.__proto__ =` in `code` one of these?
+        def self.only_links?(code : String) : Bool
           bytes = code.to_slice
           count = 0
           code.scan(proto_assignment) do |m|
-            stop = m.byte_end(0)
-            return false if (count += 1) > MAX_ASSIGNMENTS || (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
-            from = {m.byte_begin(0) - HELPER_WINDOW, 0}.max
-            return false unless inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
+            return false if (count += 1) > MAX_ASSIGNMENTS || !links?(bytes, m.byte_begin(0), m.byte_begin(1), m.byte_end(0))
           end
           true
         end
+
+        # Does the assignment at [at, stop), whose value starts at `value`, only link?
+        private def self.links?(bytes : Bytes, at : Int32, value : Int32, stop : Int32) : Bool
+          return true if named_prototype.matches?(Utf8.text(bytes[value, {FALLBACK_WINDOW, bytes.size - value}.min]))
+          near = {at - FALLBACK_WINDOW, 0}.max
+          return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
+          return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
+          from = {at - HELPER_WINDOW, 0}.max
+          inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
+        end
+
+        LODASH = "lodash deep merge/set"
+
+        # An assignment to `_`. Group 1 when the value is something of the script's own, which a
+        # minifier called that (`_=new Map`, `_={}`, `_=0`, `_=e=>`).
+        class_getter underscore_assigned : Regex { Utf8.tolerant(/(?<![\w$.#])_\s*=(?!=)\s*(new\b|[\d"'`\[{!]|-\d|(?:async|function|null|void|true|false|document|class)\b|[\w$]+\s*=>|\([\w$,\s]*\)\s*=>)?/) }
+        MAX_UNDERSCORES = 256
+
+        # Is the `_` of every lodash call in `code` the script's own? The assignment that counts is the
+        # last one in scope before the call, or else the first behind it.
+        def self.own_underscore?(re : Regex, kept : String, stripped : String) : Bool
+          return false unless kept.bytesize == stripped.bytesize
+          live = stripped.to_slice
+          assigned = [] of {Int32, Bool}
+          stripped.scan(underscore_assigned) do |m|
+            break if assigned.size == MAX_UNDERSCORES
+            assigned << {m.byte_begin(0), !m[1]?.nil?}
+          end
+          return false if assigned.none?(&.[1])
+          tried = 0
+          kept.scan(re) do |m|
+            at = m.byte_begin(0)
+            next if live[at] == ' '.ord
+            return false if (tried += 1) > MAX_CALLS
+            return false unless assignment_for(assigned, live, at).try(&.[1])
+          end
+          true
+        end
+
+        private def self.assignment_for(assigned : Array({Int32, Bool}), live : Bytes, at : Int32) : {Int32, Bool}?
+          behind = assigned.index { |(start, _)| start > at } || assigned.size
+          reaches = ->(entry : {Int32, Bool}) { (entry[0] - at).abs <= SCOPE_WINDOW && JsScan.in_scope?(live, entry[0], at) }
+          assigned[{behind - NEAR_ASSIGNMENTS, 0}.max...behind].reverse_each.find(&reaches) ||
+            assigned[behind, NEAR_ASSIGNMENTS].find(&reaches)
+        end
+
+        MAX_CALLS        =    8
+        NEAR_ASSIGNMENTS =   16
+        SCOPE_WINDOW     = 4000
 
         # Assignment into a prototype key, dot or (possibly quoted) bracket form, plus the
         # deep-merge/assign APIs most commonly behind real CVEs.
@@ -53,11 +109,17 @@ module Gori
           ([
             {/\.__proto__\s*=(?!=)/, PROTO_ASSIGNMENT},
             {/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)/, "__proto__ key assignment"},
+            # `o.__proto__[k] = v` writes into the prototype itself. Adding a method is a polyfill, and a
+            # name spelled out (`o.__proto__.ready = 1`) is nobody else's to choose.
+            {/\.__proto__\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__"},
+            {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__"},
             {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write"},
-            {/\bObject\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write"},
+            {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write"},
             {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge"},
-            # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside.
-            {/(?:(?<![\w$.])|(?<=\bwindow\.)|(?<=\bself\.)|(?<=\bglobalThis\.))_\s*\.\s*(?:(?:merge|mergeWith|defaultsDeep)\s*\(|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,))/, "lodash deep merge/set"},
+            # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
+            # of two arguments is a Map's or a header list's.
+            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\(|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!(?:[^(),]|\((?:[^()]|\([^()]*+\))*+\)){0,200}+,(?:[^(),]|\((?:[^()]|\([^()]*+\))*+\)){0,200}+\)))/, LODASH},
+            {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH}, # `_` and its chain on lines of their own
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
@@ -79,11 +141,13 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           check_request(ctx, acc)
           seen = Set(String).new
-          ctx.client_scripts_nocomment.each do |code| # keep string keys, drop comments (no commented-out-code FPs)
+          ctx.client_scripts_nocomment.each_with_index do |code, i| # keep string keys, drop comments (no commented-out-code FPs)
             PrototypePollution.sink_patterns.each do |(re, label)|
-              next unless re.matches?(code)
-              next if label == PROTO_ASSIGNMENT && PrototypePollution.only_inherits?(code)
-              next unless seen.add?(label)
+              next if seen.includes?(label) || !re.matches?(code)
+              next unless JsScan.live_match?(re, code, ctx.client_code[i])
+              next if label == PROTO_ASSIGNMENT && PrototypePollution.only_links?(code)
+              next if label == LODASH && PrototypePollution.own_underscore?(re, code, ctx.client_code[i])
+              seen << label
               acc << Detection.new("prototype_pollution", Category::CLIENT, ctx.host, ctx.url,
                 "Prototype-pollution sink in client script", Store::Severity::Low, label, ctx.fid)
             end

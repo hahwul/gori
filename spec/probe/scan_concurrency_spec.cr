@@ -192,7 +192,7 @@ describe "Probe::Scan over several hosts" do
 
   it "asks for the source map of the next script when the first one carries its own" do
     with_origin do |origin, store|
-      ids = {"/js/101.js" => "data:application/json;base64,e30=", "/js/202.js" => "202.js.map", "/js/303.js" => "303.js.map"}.map do |path, map|
+      ids = {"/js/101.js" => "data:application/json;base64,eyJ2ZXJzaW9uIjozfQ==", "/js/202.js" => "202.js.map", "/js/303.js" => "303.js.map"}.map do |path, map|
         seed(store, origin.port, "localhost", path, "run()\n//# sourceMappingURL=#{map}", "text/javascript")
       end
       rules = Gori::Probe::Active::RULES.map(&.info.id)

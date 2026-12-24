@@ -28,11 +28,7 @@ module Gori
           return if scripts.empty?
           seen = Set(String).new
           scripts.each_with_index do |code, i|
-            index = ctx.client_source_index[i]
-            unless Cspt.messages?(index, ctx.client_scripts_nocomment[i])
-              index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA }
-            end
-            JsScan.source_sink_pairs(code, index, ctx.client_scripts_nocomment[i]).each do |(src, sink)|
+            JsScan.source_sink_pairs(code, ctx.client_taint_index[i], ctx.client_scripts_nocomment[i]).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).
               next unless seen.add?("#{src} #{sink}")

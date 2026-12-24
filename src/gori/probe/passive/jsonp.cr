@@ -13,7 +13,7 @@ module Gori
       # Three signals, all required:
       #   * a GET with a known callback parameter and a `Cookie` header. `Authorization` does not count: a `<script>` tag never sends it, so
       #     a Bearer-authenticated JSONP response is not readable by another origin.
-      #   * a JavaScript response whose body is exactly that call: `cb(…)`, optionally behind the
+      #   * a response the browser runs as a script (`runs_as_script?`) whose body is exactly that call: `cb(…)`, optionally behind the
       #     `/**/` prefix and the `typeof cb === 'function' &&` guard Express and Rails emit. The
       #     callee must equal the parameter value, so a reflected `alert(1)//` never matches.
       #   * the argument parses as a non-empty JSON object or array that is not an error envelope.
@@ -38,22 +38,32 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status) && ctx.js?
+          return unless (resp = ctx.response) && runs_as_script?(ctx, resp)
           params = credentialed_callbacks(ctx)
           return if params.empty?
           # The CLIENT_BODY_CAP text, the cap `body_capped?` measures for a JS flow, so a payload
           # past 64 KiB is still read to its closing `)`.
           return if ctx.body_capped?
-          return unless (text = ctx.client_body_text) && (m = Jsonp.call_head.match(text))
+          return unless (text = ctx.client_body_text || ctx.body_text) && (m = Jsonp.call_head.match(text))
           # The parameter the body calls, not the first one with a callback-ish name: `cb` is
           # also a common cache-buster and can precede the real `callback`.
           return unless param = params.find { |(_, v)| v == m[3] }
           name, value = param
-          return unless m[1]?.nil? || m[1] == value
-          return unless data_payload?(text.byte_slice(m.byte_end(0)))
+          return unless (m[1]? || value) == value && data_payload?(text.byte_slice(m.byte_end(0)))
           acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
             "JSONP response readable by any origin", Store::Severity::Low,
             "#{name} parameter, Cookie sent", ctx.fid)
+        end
+
+        # What a browser runs from a `<script>` tag: a successful answer in a JavaScript type, and
+        # without `nosniff` a type that says nothing (an old handler that prints the call as
+        # `text/html`, or names no type). A JSON type stays out: Chrome's response blocking withholds it
+        # from the page.
+        private def runs_as_script?(ctx : Context, resp) : Bool
+          return false unless (200..299).includes?(resp.status)
+          return true if ctx.js?
+          return false unless ctx.html? || ctx.content_type.nil? || Gori::MediaType.essence(ctx.ct_low || "") == "text/plain"
+          resp.headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
         end
 
         NO_CALLBACKS = [] of {String, String}

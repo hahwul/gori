@@ -93,4 +93,43 @@ describe Gori::Probe::Passive::InternalHostLeak do
       leaks(store, "X-Forwarded-For: 10.0.0.9\r\nX-Backend-Server: web03.corp\r\n").size.should eq(1)
     end
   end
+
+  it "leaves a version, the client's own address, a file name and a network's name alone" do
+    with_store do |store|
+      ["X-App-Version: 10.2.1.15", "X-Build-Number: 10.4.2.118", "Server: WebLogic/10.3.6.0",
+       "X-Remote-Addr: 10.8.0.6", "X-Envoy-External-Address: 10.8.0.6", "Fastly-Client-IP: 10.8.0.6",
+       %(Content-Disposition: attachment; filename="settings.local"),
+       "Content-Security-Policy: frame-ancestors http://10.0.0.0/8"].each do |line|
+        leaks(store, "#{line}\r\n").should be_empty, line
+      end
+      leaks(store, "Server: web01.corp\r\n").map(&.evidence).should eq(["Server: web01.corp"])
+    end
+  end
+
+  it "decodes the backend in a BIG-IP persistence cookie" do
+    with_store do |store|
+      leaks(store, "Set-Cookie: BIGipServerweb=1677787402.20480.0000; path=/\r\n").map(&.evidence)
+        .should eq(["Set-Cookie: 10.1.1.100:80 (BIG-IP cookie)"])
+      leaks(store, "Set-Cookie: BIGipServerweb=rd1o00000000000000000000ffffc0a80a14o8080; path=/\r\n").map(&.evidence)
+        .should eq(["Set-Cookie: 192.168.10.20:8080 (BIG-IP cookie)"])
+      # A public address, a number no address has, and an encrypted cookie.
+      leaks(store, "Set-Cookie: BIGipServerweb=134744072.20480.0000\r\n").should be_empty
+      leaks(store, "Set-Cookie: BIGipServerweb=9999999999.20480.0000\r\n").should be_empty
+      leaks(store, "Set-Cookie: BIGipServerweb=!7Kx2f1Zq==\r\n").should be_empty
+    end
+  end
+
+  it "takes four numbers for a version only where one stands" do
+    with_store do |store|
+      {"X-Build-Host: 10.0.1.5"                => "X-Build-Host: 10.0.1.5",
+       "X-Rebuild-From: http://10.2.3.4:8080/" => "X-Rebuild-From: 10.2.3.4",
+       "Server: 10.1.2.3"                      => "Server: 10.1.2.3",
+       "Server: web01 (10.0.1.5)"              => "Server: 10.0.1.5"}.each do |header, evidence|
+        leaks(store, "#{header}\r\n").map(&.evidence).should eq([evidence]), header
+      end
+      {"Server: WebLogic/10.3.6.0", "X-Powered-By: WebLogic Server 10.3.6.0", "X-App-Version: 10.4.2.1"}.each do |header|
+        leaks(store, "#{header}\r\n").should be_empty, header
+      end
+    end
+  end
 end

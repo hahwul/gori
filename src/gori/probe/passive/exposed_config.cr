@@ -30,8 +30,9 @@ module Gori
             Category::INFOLEAK)
         end
 
-        PHPINFO   = "phpinfo() output"
-        WP_CONFIG = "wp-config.php credentials"
+        PHPINFO      = "phpinfo() output"
+        WP_CONFIG    = "wp-config.php credentials"
+        ACTUATOR_ENV = "Spring actuator env"
 
         # {confirming pattern, evidence label, severity}.
         #
@@ -49,8 +50,9 @@ module Gori
         class_getter signatures : Array({Regex, String, Store::Severity}) do
           [
             # A `.git/config`: the `[core]` section header is immediately followed by the
-            # repository format version. A prose mention of "[core]" cannot produce that pair.
-            {/\[core\][^\[]{0,80}repositoryformatversion\s*=/,
+            # repository format version. A prose mention of "[core]" cannot produce that pair, and
+            # one that quotes the file (an advisory, an issue served as JSON) opens with its own text.
+            {/\A\x{FEFF}?\s*+(?:[#;][^\n]*+\n\s*+)*+(?=\[)[\s\S]{0,4096}?\[core\][^\[]{0,80}repositoryformatversion\s*=/,
              ".git/config", Store::Severity::High},
             # phpinfo() output. The <title> is emitted by the function itself and is not something
             # a page merely DISCUSSING phpinfo would carry; the PHP Version table row confirms it.
@@ -58,17 +60,22 @@ module Gori
             {/<title>(?:PHP [^<\s]{1,40} - )?phpinfo\(\)<\/title>/i,
              PHPINFO, Store::Severity::Medium},
             # An Apache/nginx password file: `user:$apr1$…` (or bcrypt / SHA-512 crypt). The hash
-            # prefix is the anchor — a bare `user:password` line would match nothing here. `^` under
-            # `/m`, not `(?:\A|\n)`: the same positions, and PCRE can skip from newline to newline
-            # (see `BodyLeaks.error_signatures`), 6.1µs to 1.0µs over the 16 KiB prefix.
-            {/^[\w.\-]{1,64}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/m,
+            # prefix is the anchor — a bare `user:password` line would match nothing here. Every line
+            # up to it is a record too (`daemon:*:18375:…` in a shadow file, `{SHA}…:Bob Smith`) or a
+            # comment, so a README or a compose file that quotes one is out.
+            {/\A\x{FEFF}?(?:(?:(?:#|(?![\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,/,
              WP_CONFIG, Store::Severity::High},
-            # Spring Boot Actuator /env (or /configprops): the response envelope is distinctive.
+            # Spring Boot Actuator /env: the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,
-             "Spring actuator env", Store::Severity::Medium},
+             ACTUATOR_ENV, Store::Severity::Medium},
+            # The same from Boot 1, and /configprops, whose beans each carry their prefix.
+            {/\A\s*+\{\s*"profiles"\s*:\s*\[[^\]]{0,400}\]\s*,\s*"server\.ports"\s*:/,
+             ACTUATOR_ENV, Store::Severity::Medium},
+            {/\A\s*+\{\s*"contexts"\s*:\s*\{[^{}]{1,200}\{\s*"beans"\s*:\s*\{[^{}]{1,300}\{\s*"prefix"\s*:\s*"[^"]{1,200}"\s*,\s*"properties"\s*:/,
+             "Spring actuator configprops", Store::Severity::Medium},
           ].map { |(pattern, label, severity)| {Utf8.tolerant(pattern), label, severity} }
         end
 
@@ -87,13 +94,62 @@ module Gori
         # empty `APP_KEY=` matched on the next line. Empty, `null`, an empty quoted string and a
         # trailing comment are what a stock `.env.example` ships (Laravel's has all but the last).
         # `^` under `/m` for the reason `.htpasswd` has it (27.1µs to 4.3µs over 18 KB).
-        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))[^\s#]/m) }
+        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))(?!["']?(?:#{SLOT}))[^\s#]/m) }
+
+        # A value that is a slot for one: a shell or template expression, or a placeholder.
+        # `my-secret-pw` and `<b0gus` are passwords people do set.
+        SLOT = %q(\$[\x28{]|\{\{|<[^<>\r\n]{1,80}>|%[\x28{]|(?i:change[_\-]?me|your[_\-]|x{3,}(?![^\s"'\-x])|replace[_\-]|\*{3}))
 
         # What a `.env` opens with: an assignment, after blank lines, comments and the `[section]` of
         # the same keys in an ini file. A Markdown page, an
         # `llms.txt`, a React Server Components payload or an install script that quotes one opens
         # with its own text. Possessive, so a long run of comments is walked once.
         class_getter dotenv_open : Regex { Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:(?:[#;]|\/\/)[^\n]*+|\[[\w .\-]++\][ \t]*+)?+\r?\n)*+[ \t]*+(?:export[ \t]+)?[A-Za-z_][\w.\-]*[ \t]*=/) }
+
+        # A line of a `.env`: `KEY=value` with an optional `export`.
+        class_getter env_line : Regex { /\A(?:export\s+)?([A-Z][A-Z0-9_.\-]*)\s*=\s*(.*)\z/i }
+        class_getter env_secret : Regex { /SECRET|PASSWORD|PASSWD|_PASS\z|TOKEN|_KEY\z|_URI\z|DATABASE_URL|_DSN\z/i }
+
+        # The structure alone: at least two assignments, nothing that is not one, and one of them a
+        # secret that has a value. `Active::ExposedFiles`, whose body answered to `/.env` itself,
+        # needs no more.
+        def self.dotenv_lines?(text : String) : Bool
+          secret_line?(text) { |key, value| env_secret.matches?(key) && !value.empty? && value != "null" && !value.starts_with?('#') }
+        end
+
+        # The same for a body nobody asked for by that name. It must open as one does, name the
+        # secret as an environment variable or a Spring property, and give it a value with a digit
+        # and no space: a language file is `KEY=value` lines too, and its `LOGIN_PASSWORD` is a label.
+        def self.dotenv_shape?(text : String) : Bool
+          return false unless dotenv_open.matches?(text) && dotenv_secret.matches?(text)
+          secret_line?(text) { |key, value| secret_key.matches?(key) && secret_value.matches?(value) }
+        end
+
+        class_getter secret_key : Regex { /\A(?:[A-Z][A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|SECRET_KEY_ID)|SECRET|PASSWORD|spring\.[\w.\-]*(?:password|secret))\z/ }
+        class_getter secret_value : Regex { /\A(?!#{SLOT})(?=[^\s\d]*\d)[^\s"']{8,}\z/ }
+        class_getter dotenv_secret : Regex { Utf8.tolerant(/(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|password|secret)[ \t]*=[ \t]*["']?[^\s"'#]/) }
+
+        # Every line is an assignment, a comment or an ini section, there are two of the first, and
+        # the block accepts one of them. A value in double quotes may run over lines (a PEM key).
+        private def self.secret_line?(text : String, & : String, String -> Bool) : Bool
+          lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') || l.starts_with?(';') || l.starts_with?("//") || ini_section.matches?(l) }
+          # The scan prefix may have cut the last line.
+          lines.pop if lines.size > 2 && text.bytesize >= SCAN_PREFIX
+          return false if lines.size < 2
+          secret = quoted = false
+          lines.each do |line|
+            if quoted
+              quoted = !line.ends_with?('"')
+              next
+            end
+            m = env_line.match(line) || return false
+            quoted = m[2].starts_with?('"') && m[2].count('"') == 1
+            secret ||= yield m[1], m[2].strip(%q('" ))
+          end
+          secret
+        end
+
+        class_getter ini_section : Regex { /\A\[[\w .\-]+\]\z/ }
 
         # Every artifact here DECLARES ITSELF in its opening bytes: `[core]` opens a git config,
         # `<title>phpinfo()</title>` is in the document head, an `.htpasswd` record is line one,
@@ -135,7 +191,8 @@ module Gori
         # what makes the loose `KEY=value` shape safe to match at all.
         private def check_dotenv(ctx : Context, acc : Array(Detection), text : String) : Nil
           return if ctx.html? || ctx.js?
-          return unless ExposedConfig.dotenv.matches?(text) && ExposedConfig.dotenv_open.matches?(text)
+          return unless ExposedConfig.dotenv_open.matches?(text)
+          return unless ExposedConfig.dotenv.matches?(text) || ExposedConfig.dotenv_shape?(text)
           acc << det(ctx, ".env file", Store::Severity::High)
         end
 

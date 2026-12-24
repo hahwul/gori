@@ -14,6 +14,8 @@ module Gori
       module Secrets
         PLACEHOLDER_VALUES = Set{"true", "false", "0", "1", "on", "off", "yes", "no", "null", "undefined"}
 
+        AWS_KEY_ID = "AWS access key id"
+
         # What separates the lines of a PEM block in a served page (see "private key block" below).
         PEM_BREAK = %q((?:[\s"'`+,]|\\+[nr]|<br ?/?>|&#1[03];)++)
 
@@ -55,7 +57,7 @@ module Gori
             # line is the downloaded `rootkey.csv`, so only the one inside a query is screened.
             {/\b(?:AKIA|ASIA)(?!IOSFODNN7EXAMPLE\b|I44QH8DHBEXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
-              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})/x, "AWS access key id"},
+              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})/x, AWS_KEY_ID},
             {/\bgh(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
@@ -133,7 +135,8 @@ module Gori
             {/\bdo[opr]_v1_[a-f0-9]{64}\b/, "DigitalOcean token"},
             # Azure Storage connection string — AccountKey is the credential; the surrounding
             # DefaultEndpointsProtocol/AccountName literals make it unmistakable.
-            {/AccountKey=[A-Za-z0-9+\/]{86}==/, "Azure Storage account key"},
+            # .NET's JSON writers escape `+` and `=`.
+            {/AccountKey(?:=|\\u003[Dd])(?:[A-Za-z0-9+\/]|\\u002[Bb]|\\\/){86}(?:==|(?:\\u003[Dd]){2})/, "Azure Storage account key"},
             {/SharedAccessKey=[A-Za-z0-9+\/]{43}=(?![A-Za-z0-9+\/=])/, "Azure Service Bus key"},
             # Vendor keys with a prefix of their own and a fixed shape, none of them meant for a
             # page. A format with a weak prefix (`dapi`, `r8_`, `key-`) is left out.

@@ -1,5 +1,6 @@
 require "./rule"
 require "./js_scan"
+require "./post_message"
 
 module Gori
   module Probe
@@ -20,11 +21,36 @@ module Gori
 
         # A message listener, read from the comment-stripped view (the event name is a string).
         # Only then does `e.data` count as postMessage data.
-        class_getter message_listener : Regex { Utf8.tolerant(/addEventListener\s*\(\s*["'`]message["'`]|\bonmessage\b/) }
+        class_getter message_listener : Regex { Utf8.tolerant(/((?:addEventListener|attachEvent)\s*\(\s*["'`](?:on)?message["'`])|\bonmessage\s*=(?!=)/) }
+        # A listener's object with one peer, by its name or by what it is made from.
+        class_getter peer_name : Regex { /port|worker|socket|channel|source|stream|\A(?:ws|es|sse|p[12])\z/i }
+        class_getter peer_made : Regex { Utf8.tolerant(/([\w$]+)\s*=\s*new\s+[\w$.]*(?:Socket|Worker|Channel|EventSource)\b/) }
+        MAX_LISTENERS = 64
 
-        # Does `e.data` in this script come from a message? `kept` is its comment-stripped view.
-        def self.messages?(index : JsScan::SourceIndex, kept : String) : Bool
-          index.any? { |(_, label)| label == JsScan::MESSAGE_DATA } && Cspt.message_listener.matches?(kept)
+        # Does `e.data` in script `i` come from a message to the window? A port, a socket and a worker
+        # have one peer the script chose, and React's scheduler puts a port's listener in every bundle.
+        def self.messages?(index : JsScan::SourceIndex, ctx : Context, i : Int32) : Bool
+          return false unless index.any? { |(_, label)| label == JsScan::MESSAGE_DATA }
+          kept = ctx.client_scripts_nocomment[i]
+          bytes = kept.to_slice
+          worker = nil
+          read = 0
+          kept.scan(message_listener) do |m|
+            return true if (read += 1) > MAX_LISTENERS
+            receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
+            next if !JsScan.window?(receiver) && (m[1]?.nil? || peer?(kept, receiver))
+            return true unless PostMessage.own_scope?(receiver)
+            worker = PostMessage.worker?(ctx.client_code[i], ctx) if worker.nil?
+            return true unless worker
+          end
+          false
+        end
+
+        # A window under a name of its own (`w` of `(function(w,d){…})(window,document)`) still counts.
+        private def self.peer?(kept : String, receiver : String?) : Bool
+          return true if receiver.nil? || receiver.empty? || peer_name.matches?(receiver)
+          kept.scan(peer_made) { |m| return true if m[1] == receiver }
+          false
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -32,9 +58,7 @@ module Gori
           return if scripts.empty? # before the Set: most flows carry no script
           seen = Set({String, String}).new
           scripts.each_with_index do |code, i|
-            index = ctx.client_source_index[i]
-            messages = Cspt.messages?(index, ctx.client_scripts_nocomment[i])
-            JsScan.request_source_pairs(code, index, messages, ctx.client_scripts_nocomment[i]).each do |(src, sink)|
+            JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, ctx.client_scripts_nocomment[i]).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,
                 "Possible client-side path traversal (#{sink})", Store::Severity::Low,

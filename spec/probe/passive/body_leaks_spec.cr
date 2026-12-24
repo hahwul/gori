@@ -189,4 +189,96 @@ describe Gori::Probe::Passive::BodyLeaks do
       end
     end
   end
+
+  it "reads any package's exception on an error response, not in a page about one" do
+    with_store do |store|
+      {
+        "org.postgresql.util.PSQLException: ERROR: relation \"x\" does not exist",
+        %({"exception":"org.springframework.dao.DataIntegrityViolationException","message":"x"}),
+        "Request processing failed; nested exception is java.io.FileNotFoundException: /srv/a (No such file)",
+        "java.util.Map$NoSuchEntryException\r\n\tat x",
+      }.each do |body|
+        leaks(store, body, 500).should contain("Java exception"), body
+        leaks(store, body, 200).should_not contain("Java exception"), body
+      end
+      leaks(store, "see org.postgresql.util.PSQLException for details", 500).should_not contain("Java exception")
+      leaks(store, %({"exception":"NotFound"}), 500).should be_empty
+      leaks(store, "java.lang.IllegalStateException: boom", 500).should eq(["Java exception"])
+    end
+  end
+
+  it "reads a database driver's own class in front of the server's message" do
+    with_store do |store|
+      {
+        "PG::UndefinedTable: ERROR:  relation \"x\" does not exist"                           => "PostgreSQL error",
+        "(psycopg2.errors.UndefinedColumn) column \"x\" does not exist"                       => "PostgreSQL error",
+        "Mysql2::Error: Unknown column 'x' in 'where clause'"                                 => "MySQL error",
+        "<font>Microsoft OLE DB Provider for SQL Server</font> <font>error '80040e14'</font>" => "OLE DB error",
+      }.each do |body, label|
+        leaks(store, body).should eq([label])
+      end
+    end
+  end
+
+  it "reads a credential past the first 64 KiB of a page or a bundle" do
+    with_store do |store|
+      body = "var a=1;" * 20_000 + %(k="#{PROBE_AWS_KEY_ID}")
+      dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/javascript", body: body)
+      dets.select(&.code.==("secret_in_body")).map(&.evidence).should eq(["AWS access key id"])
+    end
+  end
+
+  it "rates the keys AWS issues to a browser Low, and the same keys elsewhere High" do
+    with_store do |store|
+      temporary = "ASIA" + PROBE_AWS_KEY_ID[4..]
+      rate = ->(host : String, body : String) do
+        det = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/json", host: host, body: body)
+          .find(&.code.==("secret_in_body")).not_nil!
+        return {det.severity, det.evidence}
+      end
+      low = {Gori::Store::Severity::Low, "temporary AWS credentials"}
+      high = {Gori::Store::Severity::High, "AWS access key id"}
+      body = %({"Credentials":{"AccessKeyId":"#{temporary}"}})
+      rate.call("cognito-identity.us-east-1.amazonaws.com", body).should eq(low)
+      rate.call("sts.amazonaws.com", body).should eq(low)
+      rate.call("acme.test", body).should eq(high)
+      rate.call("sts.amazonaws.com.evil.test", body).should eq(high)
+      rate.call("sts.amazonaws.com", %({"k":"#{PROBE_AWS_KEY_ID}","t":"#{temporary}"})).should eq(high)
+    end
+  end
+
+  it "does not report the name of a private range as an address" do
+    with_store do |store|
+      ip = ->(body : String) do
+        probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence)
+      end
+      ip.call("<p>We block 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16.</p>").should be_empty
+      ip.call("<p>10.0.0.0/8 holds 10.20.3.4</p>").should eq(["10.20.3.4"])
+    end
+  end
+
+  it "does not report a loopback URL as cleartext content" do
+    with_store do |store|
+      codes = {"mixed_content", "mixed_passive", "insecure_form_action"}
+      found = ->(host : String) do
+        body = %(<script src="http://#{host}/a.js"></script><img src="http://#{host}/a.png"><form action="http://#{host}/a">)
+        probe_codes_of(probe_analyze_html(store, body)).select(&.in?(codes)).sort!
+      end
+      {"localhost:35729", "127.0.0.1", "[::1]:3000"}.each { |host| found.call(host).should be_empty, host }
+      {"localhost.example", "cdn.example", "127.0.0.1.example"}.each { |host| found.call(host).should eq(codes.to_a.sort), host }
+    end
+  end
+
+  it "reports a javascript: URL that runs something, not one that does nothing or navigates" do
+    with_store do |store|
+      flagged = ->(js : String) { probe_codes_of(probe_analyze_html(store, %(<a href="javascript:#{js}">x</a>))).includes?("inline_js_uri") }
+      {"false", "undefined;", "{}", "0", "(void 0)", "%20void(0)", "return false;", "//", "//nop", "/**/", "#", "history.back()", "history.go(-1);",
+       "window.print()", "location.reload()", "__doPostBack('ctl00$a','')", "__doPostBack(&#39;a&#39;,&#39;&#39;)"}.each do |js|
+        flagged.call(js).should be_false, js
+      end
+      {"alert(1)", "doIt(location.hash)", "falsey()", "//%0aalert(1)", "history.back();alert(1)", "0||alert(1)", "/**/alert(1)", "print(document.cookie)"}.each do |js|
+        flagged.call(js).should be_true, js
+      end
+    end
+  end
 end

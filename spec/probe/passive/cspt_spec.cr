@@ -69,4 +69,33 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %(fetch("/api/user/1");)).should be_empty
     end
   end
+
+  it "does not take the page's own origin or Babel's empty string for an app's prefix" do
+    with_store do |store|
+      {
+        %q(fetch(location.origin+location.pathname);),
+        %q(fetch("".concat(location.pathname,"?_rsc=1"));),
+        %q(fetch("".concat(location.origin).concat(location.pathname,"?page=2"));),
+      }.each { |code| cspt_dets(store, code).should be_empty, code }
+      cspt_dets(store, %q(fetch("/api".concat(location.pathname));)).size.should eq(1)
+      cspt_dets(store, %q(fetch(location.origin+"/api"+location.pathname);)).size.should eq(1)
+    end
+  end
+
+  it "reads a router hook called the way a bundler writes it" do
+    with_store do |store|
+      cspt_dets(store, "fetch(`/api/u/${(0,r.useParams)().id}`);").map(&.evidence).should eq(["useParams() → fetch"])
+    end
+  end
+
+  it "does not take a worker's or a port's message for the window's" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        target: "/w.js", content_type: "application/javascript",
+        body: "self.onmessage=async e=>{self.postMessage(await fetch(e.data.url))};")
+      probe_check(Gori::Probe::Passive::Cspt.new, detail).should be_empty
+      cspt_dets(store, "n.port1.onmessage=w;axios.get('/api/me').then(e=>axios.get('/api/users/'+e.data.id));").should be_empty
+      cspt_dets(store, "window.addEventListener('message',e=>{fetch(e.data.url)});").size.should eq(1)
+    end
+  end
 end
