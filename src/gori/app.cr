@@ -346,7 +346,7 @@ module Gori
         fix, code = if session.capturing_lock_held?
                       {"check --listen, or free the port (another program may hold it) or pass --port.", "INTERNAL"}
                     elsif session.capture_lock_unavailable?
-                      {"check write permission on the project dir.", "INTERNAL"}
+                      {"#{session.capture_lock_fix || "check write permission on the project dir"}.", "INTERNAL"}
                     else
                       {"close that instance first.", "PROJECT_BUSY"}
                     end

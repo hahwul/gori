@@ -100,6 +100,8 @@ module Gori
     # read-only volume) rather than another instance holding it: no other window exists, so
     # "take over when it closes" is the wrong advice.
     property? capture_lock_unavailable : Bool = false
+    # With it, the remedy when write permission is not the problem (`SidecarFile.fix`).
+    property capture_lock_fix : String? = nil
 
     # Why the live proxy isn't listening (e.g. "port in use"), or nil when capture
     # is up. The project still opens for History/Repeater/Sitemap/etc. — only live
@@ -197,6 +199,7 @@ module Gori
         # is taken). The bind itself stays NON-FATAL: History/Repeater/Sitemap/Issues
         # all read the store / dial upstream directly and don't need the listener.
         lock_unavailable = false
+        lock_fix = nil.as(String?)
         bind_error =
           begin
             lock = CaptureLock.try_at(project.capture_lock_path)
@@ -232,6 +235,7 @@ module Gori
             lock.try(&.close) rescue nil
             lock = nil
             lock_unavailable = true
+            lock_fix = SidecarFile.fix(ex)
             ex.message || "could not open the project capture lock"
           end
         if lock
@@ -258,6 +262,7 @@ module Gori
         session.orphaned_on_open = orphaned || 0
         session.over_retention_on_open = store.flows_over_retention
         session.capture_lock_unavailable = lock_unavailable
+        session.capture_lock_fix = lock_fix
         session.sync_capture_status!
         session
       rescue ex
@@ -569,9 +574,10 @@ module Gori
 
     # Where a client reaches this project's proxy: the address to dial, whether anything
     # answers there, and the root CA that proxy signs with. `peer?` says the proxy is another
-    # instance's, which this window watches but cannot stop.
+    # instance's, which this window watches but cannot stop. `foreign` says another user's capture
+    # files are in the way, so a holder there may be is not reported (`CaptureStatus.foreign_file`).
     record CaptureEndpoint, host : String, port : Int32, listening : Bool,
-      ca_cert_path : String, peer : Bool do
+      ca_cert_path : String, peer : Bool, foreign : Bool = false do
       def peer? : Bool
         peer
       end
@@ -598,10 +604,12 @@ module Gori
             status.ca_cert_path || @ca.ca_cert_path, peer: true)
         end
       end
-      CaptureEndpoint.new(@proxy.host, @proxy.port, capturing?, @ca.ca_cert_path, peer: false)
+      CaptureEndpoint.new(@proxy.host, @proxy.port, capturing?, @ca.ca_cert_path, peer: false,
+        foreign: !capturing_lock_held? && @peer_foreign)
     end
 
     @peer_capture : {Time::Instant, CaptureStatus::Status?}? = nil
+    @peer_foreign = false
     # The marker last found with nobody holding its lock: what a killed capture leaves.
     @dead_marker : File::Info? = nil
 
@@ -615,12 +623,14 @@ module Gori
       if (cached = @peer_capture) && now - cached[0] < PEER_CAPTURE_TTL
         return cached[1]
       end
-      marker = File.info?(@project.capture_status_path)
+      # The link itself, never its target: a link loop under this name raises out of a frame.
+      marker = File.info?(@project.capture_status_path, follow_symlinks: false) rescue nil
       status = nil
-      if marker && !Session.same_marker?(marker, @dead_marker)
+      if marker && marker.file? && !Session.same_marker?(marker, @dead_marker)
         status = CaptureStatus.live_at(@project.capture_lock_path, @project.capture_status_path)
         @dead_marker = status ? nil : marker
       end
+      @peer_foreign = !CaptureStatus.foreign_file(@project.capture_lock_path, @project.capture_status_path).nil?
       @peer_capture = {now, status}
       status
     end

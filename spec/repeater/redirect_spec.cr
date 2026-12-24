@@ -236,5 +236,40 @@ describe Gori::Repeater::Redirect do
       end
       refusal!(req, 302, "/a§b§").reason.should contain("expand")
     end
+
+    # `refusal!` passes no wire base, as the Repeater tab does: its hop is a draft that expands.
+    it "refuses a host that is token text only once it is percent-decoded" do
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        ["http://%24ENV.SECRET.evil.test/x", "https://%24ENV%2ESECRET.evil.test/x", "//%24GEN.TOTP.evil.test/x",
+         "http://%24BIND.TOKEN.evil.test/", "http://%24%24ENV.SECRET.evil.test/"].each do |loc|
+          refusal!(req, 302, loc).reason.should contain("expand"), loc
+        end
+        hop!(req, 302, "http://%62.test/x").host.should eq("b.test")
+      end
+      refusal!(req, 302, "http://%24SECRET.evil.test/x").reason.should contain("expand")
+      refusal!(req, 302, "http://%C2%A7a%C2%A7.evil.test/x").reason.should contain("expand")
+    end
+
+    it "reads the operator's own token prefix in a decoded host" do
+      Gori::Settings.env_prefix = "@@"
+      begin
+        with_env_syntax(Gori::Env::Syntax::Namespaced) do
+          refusal!(req, 302, "http://%40%40ENV.SECRET.evil.test/x").reason.should_not be_empty
+        end
+        Gori::Settings.env_prefix = "~~"
+        with_env_syntax(Gori::Env::Syntax::Namespaced) do
+          refusal!(req, 302, "http://%7E%7EENV.SECRET.evil.test/x").reason.should contain("expand")
+        end
+      ensure
+        Gori::Settings.env_prefix = "$"
+      end
+    end
+
+    it "refuses a decoded host that is more than a host" do
+      ["http://b.test%2Fx.a.test/", "http://a.test%40b.test/", "http://b.test%3Fx/", "http://b.test%23x/",
+       "http://b.test%5Cx/", "http://b%20c.test/", "http://b.test%3A80.a.test/", "http://%2524ENV.X/"].each do |loc|
+        refusal!(req, 302, loc).reason.should contain("not a plain host"), loc
+      end
+    end
   end
 end

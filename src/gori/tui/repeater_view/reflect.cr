@@ -18,9 +18,9 @@ class Gori::Tui::RepeaterView
   private def reflect_content_length_in_editor(allow_hooks : Bool = false) : Nil
     return unless reflects_length?
     # `allow_hooks` is what an explicit gesture (`^L`) passes; see `marker_chain_runs_command?`.
-    # Not even on `^L` when the send would refuse the buffer's env splice (an env-supplied
-    # command among them): without `allow_hooks` any command has been declined already.
-    return if allow_hooks ? env_splice_refused? : marker_chain_runs_command?
+    # Not even on `^L` when the send would refuse the buffer (`marked_request_bytes`): without
+    # `allow_hooks` any command has been declined already.
+    return if allow_hooks ? marked_send_refused? : marker_chain_runs_command?
 
     new_line = synced_length_line || return
     lines = @editor.lines_snapshot
@@ -85,11 +85,12 @@ class Gori::Tui::RepeaterView
     Fuzz::Template.parse(String.new(marked_editor_bytes)).runs_commands?(Decoder.shared_registry)
   end
 
-  # Would the send refuse this buffer's env splice (`marked_request_bytes`)? Then nothing may run
-  # its chains for the reflection either.
-  private def env_splice_refused? : Bool
+  # Would the send refuse what this buffer expands to (`marked_request_bytes`)? Then nothing may
+  # run its chains for the reflection either.
+  private def marked_send_refused? : Bool
     return false if marker_regions.empty?
-    !marker_env_refusal(marked_editor_bytes).nil?
+    bytes = marked_editor_bytes
+    !marker_env_refusal(bytes).nil? || !captured_commands(bytes).empty?
   end
 
   # Whether a `Content-Length:` line carries a plain decimal value and nothing else — the

@@ -1,5 +1,6 @@
 require "./lib"
 require "./stream"
+require "../../unicode_reveal"
 
 {% unless flag?(:without_http3) %}
   module Gori::Proxy::Quic
@@ -511,7 +512,10 @@ require "./stream"
 
       private def peer_close_error : Quic::Error
         cc = LibNgtcp2.conn_get_ccerr(@conn).value
-        reason = cc.reasonlen > 0 && !cc.reason.null? ? String.new(Bytes.new(cc.reason, cc.reasonlen)).scrub : ""
+        reason = cc.reasonlen > 0 && !cc.reason.null? ? String.new(Bytes.new(cc.reason, cc.reasonlen)).scrub.strip : ""
+        # The PEER's bytes, in a message every surface prints as a send's error: the controls are
+        # badged here, once, as `H2Engine.goaway_reason` does.
+        reason = UnicodeReveal.visible(reason) || reason
         application = cc.type == LibNgtcp2::CCERR_TYPE_APPLICATION
         detail = reason.empty? ? "" : " (#{reason})"
         if application
@@ -606,6 +610,9 @@ require "./stream"
           break if n == 0
           transmit(@tx[0, n], pointerof(ps))
           return if @dead
+          # A full send buffer parked this fiber, and the reader may have given ngtcp2 a later time
+          # since: it aborts the process on a clock that runs backwards.
+          ts = Quic.now
           # The pacer's allowance for one burst. The timer fiber resumes the rest at the time
           # `ngtcp2_conn_update_pkt_tx_time` schedules below.
           sent += n.to_u64

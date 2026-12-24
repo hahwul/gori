@@ -3,6 +3,7 @@ require "./message_gate"
 require "./live"
 require "../sink"
 require "../socket_tuning"
+require "../../time_slice"
 require "../head_rewriter"
 require "../../interceptor"
 
@@ -482,7 +483,10 @@ module Gori::Proxy::WS
       ending = Ending::Eof
       shape = MessageShape.new
       controls = 0
+      frames = 0_i64
       loop do
+        frames &+= 1
+        TimeSlice.tick(frames)
         h = WS.read_header(src) || break
         # A new data message arriving while the previous one never sent its FIN is an RFC 6455
         # §5.4 violation. `capture_frame` only emits on FIN, so without this the two messages
@@ -714,7 +718,10 @@ module Gori::Proxy::WS
       # Same contract as `Relay.pump`: HOW this direction ended (see `Ending`).
       def run : Ending
         ending = Ending::Eof
+        frames = 0_i64
         loop do
+          frames &+= 1
+          TimeSlice.tick(frames) # between frames, like the header read: `@in_frame` is false
           h = WS.read_header(@src) || break
           case step(h)
           when Step::Closed

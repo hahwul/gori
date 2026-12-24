@@ -31,10 +31,11 @@ module Gori
       # host like `send_websocket`. `ws_session_send` is NOT here: it rides the socket the open
       # already admitted and runs no scope check, so it asks per call under `send` (if asked).
       # `ws_inject` checks the flow's host through `scope_blocked`, so it names the host too.
+      # `unpack_sourcemap` dials a host the captured page chose (`Sourcemap::Report#pending`).
       HOST_APPROVED_TOOLS = Set{"send_request", "race_requests", "timing_requests", "send_websocket",
                                 "ws_session_open", "ws_inject", "fuzz_start", "mine_start", "sequence_start",
                                 "minimize_repeater", "cache_deception_check", "cache_poisoning_check", "grpc_reflect",
-                                "probe_confirm"}
+                                "probe_confirm", "unpack_sourcemap"}
 
       # Calls that follow up on something an approval already started, and never ask: the
       # read-only pollers, and stopping a job or a listener — refusing a stop until the
@@ -49,6 +50,8 @@ module Gori
 
       APPROVAL_HOST_SHOWN =  80
       APPROVAL_FACT_MAX   = 120
+      # A command decides more than any other fact on a card, so it gets the room to be read.
+      APPROVAL_COMMAND_MAX = 600
 
       @asked_permissions = Set(String).new
       @approvals = {} of Int64 => PendingApproval
@@ -94,14 +97,21 @@ module Gori
       private def approval_fact_keys(name : String, h : Hash(String, JSON::Any)) : Array(String)
         declared = declared_args[name]? || return [] of String
         keys = h.keys.select { |k| declared.includes?(k) }
-        return keys if TOOL_PERMISSIONS[name]? == "scope" || FENCE_TOOLS.includes?(name)
+        return keys if approval_facts_whole?(name)
         bool_value(h["allow_unscoped"]?) ? keys & APPROVAL_TARGET_ARGS : [] of String
+      end
+
+      # A fence writer's card shows its arguments whole, so nothing else on it lists them.
+      private def approval_facts_whole?(name : String) : Bool
+        TOOL_PERMISSIONS[name]? == "scope" || FENCE_TOOLS.includes?(name)
       end
 
       # The arguments that say where a waived call goes.
       APPROVAL_TARGET_ARGS = %w[url urls target flow_id flow_ids repeater_id]
 
       @calling_facts = nil.as(String?)
+      # What an `exec` card is about, set only while `exec_approval` writes one.
+      @calling_command = nil.as(String?)
       # The arguments of the call in flight, read again only if a card is written for it.
       @calling_args = {} of String => JSON::Any
 
@@ -149,8 +159,12 @@ module Gori
 
       # `exec`'s half: asked from `exec_refusal`, inside the handler that is about to accept a
       # command.
-      private def exec_approval : Result?
-        approval_asks.includes?("exec") ? pending_approval(["exec"]) : nil
+      private def exec_approval(what : String?) : Result?
+        return nil unless approval_asks.includes?("exec")
+        @calling_command = what
+        pending_approval(["exec"])
+      ensure
+        @calling_command = nil
       end
 
       # A Layer-1 refusal the operator could lift (`Outbound::Verdict#pending`), from
@@ -179,12 +193,25 @@ module Gori
         # Counted before the card is written, as `AgentPresence.tui_windows?` asks.
         windows = AgentPresence.tui_windows?(@db_path)
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_request(tool, @calling_args)), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_shown(tool, host_card: !host.nil?)), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
             "as an operator message with in_reply_to = #{approval.id}, retry this same call unchanged.#{approval_reach(windows)}",
           "APPROVAL_PENDING", retryable: true, details: approval_details(approval, windows))
+      end
+
+      # What the card says the call does: the command first, since it is what an `exec` answer
+      # allows, then the request.
+      private def approval_shown(tool : String, host_card : Bool) : String?
+        command = @calling_command.try do |c|
+          "Runs or serves: #{approval_clip(c, APPROVAL_COMMAND_MAX)}#{" (cut, #{c.size} characters in all)" if approval_command_cut?(c)}"
+        end
+        [command, approval_request(tool, @calling_args, host_card)].compact.join('\n').presence
+      end
+
+      private def approval_command_cut?(command : String) : Bool
+        approval_clip(command, Int32::MAX).size > APPROVAL_COMMAND_MAX
       end
 
       # What to add when the card may be in front of nobody: "waiting" alone reads as if

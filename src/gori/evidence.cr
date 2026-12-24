@@ -303,11 +303,13 @@ module Gori
     # ORIGIN the tab dials — `{scheme, host, port}` as `FlowRequest.parse_target` reads them,
     # not the target string verbatim, because the sender ignores any path typed there and a
     # tab whose target reads `https://a.test/api` still sends `GET /login` to `/login`;
+    # the host as the tab spells it, since a duplicate of this copy dials it again;
     # anything else (`*`, an authority-form CONNECT) is shown beside it rather than glued on.
     def self.repeater_url(target_field : String, target : String) : String
       return target if Url.absolute_form?(target)
       scheme, host, port = Repeater::FlowRequest.parse_target(target_field)
-      origin = host.empty? ? target_field : Repeater::FlowRequest.build_target(scheme, host, port)
+      spelled = Repeater::FlowRequest.authority(scheme, Repeater::FlowRequest.spelled_host(target_field), port)
+      origin = host.empty? ? target_field : "#{scheme}://#{spelled}"
       return "#{origin}#{target}" if target.starts_with?('/')
       target.empty? ? origin : "#{origin} #{target}"
     end

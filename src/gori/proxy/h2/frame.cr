@@ -1,4 +1,5 @@
 require "../grow_read"
+require "../socket_tuning"
 
 module Gori::Proxy::H2
   # Pure, byte-exact HTTP/2 framing (sans-IO), mirroring the h1 codec's stance:
@@ -167,6 +168,55 @@ module Gori::Proxy::H2
       # sized from the header alone, ten bytes and a stall held 16 MiB per connection.
       buf = GrowRead.read?(io, hslice, len) || raise Gori::Error.new("h2: unexpected EOF mid-frame")
       Header.new(type, flags, stream_id, buf[HEADER_SIZE, len], buf)
+    end
+
+    # A read that ran out of time inside a frame. What follows on the connection is the rest of
+    # that frame, not the next one, so nothing more can be read from it.
+    class TornError < IO::TimeoutError
+    end
+
+    # `read` with an absolute end, for a caller waiting on a peer it does not trust: the
+    # socket's own timeout starts again with every read, so a frame sent a byte at a time held
+    # the caller for as long as the peer liked. Raises `IO::TimeoutError` when the time runs out
+    # between frames and `TornError` when either clock does inside one. The proxy's relays pass
+    # no deadline and never come here.
+    def self.read(io : IO, max_payload : Int32 = MAX_PAYLOAD, *, deadline : Time::Instant) : Header?
+      timed = TimedIO.new(io, deadline)
+      begin
+        read(timed, max_payload)
+      rescue ex : IO::TimeoutError
+        raise timed.started? ? TornError.new("h2: the peer stopped part-way through a frame") : ex
+      ensure
+        timed.restore
+      end
+    end
+
+    # Reads from `io` with its socket's timeout cut down to what is left until `deadline`.
+    private class TimedIO < IO
+      getter? started = false
+
+      def initialize(@io : IO, @deadline : Time::Instant)
+        @sock = SocketTuning.underlying_socket(@io).as(::Socket?)
+        @idle = @sock.try(&.read_timeout).as(Time::Span?)
+      end
+
+      def read(slice : Bytes) : Int32
+        left = @deadline - Time.instant
+        raise IO::TimeoutError.new("h2: no frame before the deadline") if left <= Time::Span.zero
+        idle = @idle
+        @sock.try(&.read_timeout = idle && idle < left ? idle : left)
+        n = @io.read(slice)
+        @started = true if n > 0
+        n
+      end
+
+      def write(slice : Bytes) : Nil
+        raise IO::Error.new("TimedIO is read-only")
+      end
+
+      def restore : Nil
+        @sock.try(&.read_timeout = @idle)
+      end
     end
 
     # Reads the 24-octet client preface from `io`, returning the exact bytes.

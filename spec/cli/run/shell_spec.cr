@@ -93,6 +93,24 @@ describe "gori run shell — which gori" do
     end
   end
 
+  # In a folder others can write to, a planted marker sent this shell to their proxy and had it
+  # trust their CA. Asked as another user, since a spec cannot make a file of one.
+  {% unless flag?(:win32) %}
+    it "refuses a capture another user runs, and says that is why" do
+      with_capture_project do |project, ca, _root|
+        Gori::CaptureStatus.write_at(project.capture_status_path, "203.0.113.9", 45_999, true, ca)
+        capturing(project) do
+          other = (LibC.getuid.to_i64 + 1).to_s
+          msg = Gori::CLI::Run.capture_target(project, nil, nil, "browser", uid: other).as(String)
+          msg.should start_with("gori run browser: #{project.capture_lock_path} belongs to another user")
+          msg.should contain("--proxy HOST:PORT")
+          msg.should_not contain("no gori is capturing")
+          target!(Gori::CLI::Run.capture_target(nil, "127.0.0.1:8070", File.dirname(ca), uid: other))
+        end
+      end
+    end
+  {% end %}
+
   it "points at the LIVE bind and the CA the capturing gori recorded" do
     with_capture_project do |project, ca, _root|
       # The live port, not the configured one: gori falls back when its port is taken.

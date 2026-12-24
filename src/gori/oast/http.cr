@@ -1,6 +1,7 @@
 require "http/client"
 require "uri"
 require "../http_transport"
+require "../time_slice"
 
 module Gori::Oast
   # The outbound-HTTP seam every provider talks through. Abstracting it lets specs drive
@@ -128,7 +129,10 @@ module Gori::Oast
       mem = IO::Memory.new
       buf = Bytes.new(64 * 1024)
       total = 0_i64
+      reads = 0
       loop do
+        reads += 1
+        TimeSlice.tick(reads)
         n = io.read(buf)
         break if n == 0
         total += n

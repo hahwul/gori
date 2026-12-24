@@ -6,6 +6,7 @@ require "../ascii_bytes"
 require "../env"
 require "../form_data"
 require "../media_type"
+require "../multipart"
 require "../raw_json"
 require "../import/xml_mini"
 require "../proxy/codec/http1"
@@ -100,6 +101,10 @@ module Gori::Repeater
     MAX_BODY = FormData::MAX_BODY
     # JSON / XML nesting the walk follows before refusing (well past any real request body).
     MAX_DEPTH = 64
+
+    # The most bytes of field names a flattened JSON body may spell. Each field repeats the names
+    # of everything that holds it, so one long name over a large array is the product of the two.
+    MAX_FLAT_NAMES = 32 * 1024 * 1024
 
     def apply(text : String, spec : Spec) : Outcome
       apply(text, change_method: spec.change_method, body_as: spec.body_as, sync_length: spec.sync_length,
@@ -642,21 +647,31 @@ module Gori::Repeater
     # has no spelling as a pair and is refused, naming it.
     private def flatten(members : Array({String, Value})) : Array({String, String})
       pairs = [] of {String, String}
-      members.each { |(name, value)| flatten_into(pairs, name, value) }
+      spelled = 0_i64
+      members.each do |(name, value)|
+        flatten_into(name, value) do |field, text|
+          spelled += field.bytesize
+          if spelled > MAX_FLAT_NAMES
+            raise Refused.new("its field names would take over #{MAX_FLAT_NAMES // (1024 * 1024)} MiB as a form: a long name holds too many values")
+          end
+          pairs << {field, text}
+          nil
+        end
+      end
       pairs
     end
 
-    private def flatten_into(pairs : Array({String, String}), name : String, value : Value) : Nil
+    private def flatten_into(name : String, value : Value, &add : String, String -> Nil) : Nil
       case value.kind
       in Value::Kind::Text, Value::Kind::Literal
-        pairs << {name, value.text}
+        add.call(name, value.text)
       in Value::Kind::Object
         raise Refused.new("#{name.inspect} is an empty object, which has no spelling as a field") if value.members.empty?
-        value.members.each { |(k, v)| flatten_into(pairs, "#{name}[#{k}]", v) }
+        value.members.each { |(k, v)| flatten_into("#{name}[#{k}]", v, &add) }
       in Value::Kind::Array
         raise Refused.new("#{name.inspect} is an empty array, which has no spelling as a field") if value.items.empty?
         value.items.each_with_index do |item, i|
-          flatten_into(pairs, item.scalar? ? "#{name}[]" : "#{name}[#{i}]", item)
+          flatten_into(item.scalar? ? "#{name}[]" : "#{name}[#{i}]", item, &add)
         end
       end
     end
@@ -782,6 +797,7 @@ module Gori::Repeater
         raise Refused.new("only multipart/form-data converts, not #{MediaType.essence(ct)}")
       end
       boundary = MediaType.boundary(ct) || raise Refused.new("the multipart Content-Type has no boundary")
+      raise Refused.new("the multipart boundary is too long") if boundary.bytesize > Multipart::MAX_BOUNDARY
       # A typed body ends its lines in LF; the parser needs the CRLF a sent body will have
       # (`FlowRequest.normalize_multipart_body`, the send path's own rule for such a draft).
       data = body.includes?("\r\n") ? body.to_slice : Env.normalize_crlf(body.to_slice)
@@ -789,10 +805,10 @@ module Gori::Repeater
       members = [] of {String, Value}
       count = 0
       begin
-        MIME::Multipart.parse(IO::Memory.new(data), boundary) do |headers, io|
+        Multipart.each_part(data, boundary) do |headers, content|
           count += 1
           raise Refused.new("the body has more than #{FormData::MAX_PARTS} parts") if count > FormData::MAX_PARTS
-          members << multipart_part(headers, io.gets_to_end, count)
+          members << multipart_part(headers, String.new(content), count)
         end
       rescue ex : Refused
         raise ex

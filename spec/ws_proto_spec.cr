@@ -137,6 +137,14 @@ describe Gori::WsProto do
       elapsed.should be < 1.5.seconds
     end
 
+    # A raise per record: 64 of them in each of 10,000 frames stopped the scheduler for 21 s.
+    # 2,000 frames took over 4 s.
+    it "reads past frames of broken records without raising for each one" do
+      msgs = [frame(%({"type":6}) + RS)] + Array.new(2_000) { frame(("[" + RS) * 64) }
+      elapsed = Time.measure { WP.from_messages(msgs).map(&.kind).should eq(["ping"]) }
+      elapsed.should be < 1.5.seconds
+    end
+
     it "requires the record separator, so ordinary JSON is not a hub message" do
       WP::SignalR.decode(%({"type":1,"target":"A","arguments":[]}).to_slice).should be_nil
       decode([%({"type":1,"target":"A","arguments":[]})]).should be_empty

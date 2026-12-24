@@ -108,9 +108,10 @@ module Gori
           @hard = @started + @patience * H2Engine::DEFAULT_BUDGET_FACTOR
         end
 
-        # Arm the socket for the next read with the time left. Once either bound has passed it
-        # raises the `IO::TimeoutError` the read would have, so both land in one rescue arm.
-        def arm : Nil
+        # When the next frame must be in, for `Frame.read`; the socket is armed with the same
+        # time left. Once either bound has passed it raises the `IO::TimeoutError` the read
+        # would have, so both land in one rescue arm.
+        def arm : Time::Instant
           now = Time.instant
           stall = @patience - (now - @progress)
           whole = @hard - now
@@ -120,6 +121,7 @@ module Gori
             raise IO::TimeoutError.new("HTTP/2 handshake deadline")
           end
           @sock.try(&.read_timeout = left)
+          now + left
         end
 
         def frame! : Nil
@@ -303,8 +305,7 @@ module Gori
         while budget > 0
           budget -= 1
           frame = begin
-            clock.arm
-            Frame.read(io)
+            Frame.read(io, deadline: clock.arm)
           rescue IO::TimeoutError
             return {false, clock.timed_out(host, port, no_settings,
               "the origin at #{host}:#{port} sent no HTTP/2 SETTINGS frame before the read " \
@@ -383,8 +384,7 @@ module Gori
                            "frames without answering the extended CONNECT")
           end
           frame = begin
-            clock.arm
-            Frame.read(io)
+            Frame.read(io, deadline: clock.arm)
           rescue IO::TimeoutError
             return refused(clock.timed_out(host, port, unanswered,
               "the origin at #{host}:#{port} did not answer the RFC 8441 extended CONNECT " \
@@ -660,8 +660,15 @@ module Gori
       # peer's initial window never went out against an origin that was granting window
       # perfectly well.
       private def pump_once : Nil
+        TimeSlice.tick(@frames)
         frame = begin
-          Frame.read(@io)
+          # One frame's own bound, not the caller's: cutting a frame that is still arriving
+          # costs the connection, and both callers check their budget after each one.
+          Frame.read(@io, deadline: Time.instant + {@flow.patience, @read_timeout || @flow.patience}.max)
+        rescue Frame::TornError
+          @eof = true
+          raise IO::Error.new("the origin stopped part-way through an HTTP/2 frame, so nothing " \
+                              "after it on this connection could be read")
         rescue Gori::Error
           # `read_exact`'s "unexpected EOF mid-frame" — a FIN that landed inside a frame rather
           # than on its boundary. That is end-of-data, and `WsEngine` reads an EOF as the peer

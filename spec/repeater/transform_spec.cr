@@ -199,6 +199,12 @@ describe Gori::Repeater::Transform do
                                                  "X-A: 1\r\nCONTENT-LENGTH: 3\r\nX-B: 2\r\n\r\na=1")
     end
 
+    # Every value repeats the name that holds it: this 1 MB body would be 25 GB of names.
+    it "refuses a JSON body whose names would multiply past the ceiling" do
+      body = %({"#{"k" * 500_000}":[#{(["1"] * 50_000).join(',')}]})
+      refused { convert(json_post(body), TF::Encoding::Form) }.should contain("a long name holds too many values")
+    end
+
     it "sync_length false leaves Content-Length alone, and never adds one" do
       req = json_post(%({"a":1}))
       head_of(convert(req, TF::Encoding::Form, sync_length: false)).should contain("Content-Length: 7")

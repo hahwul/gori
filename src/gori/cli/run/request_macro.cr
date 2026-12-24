@@ -94,7 +94,7 @@ module Gori
       # What the macro will do to the run, said before it starts. On STDERR — STDOUT is data.
       private def self.note_request_macro(cmd : String, info : RequestMacro::Info?) : Nil
         return unless info
-        STDERR.puts "#{cmd}: #{info.line}"
+        STDERR.puts "#{cmd}: #{CLI::Output.term_line(info.line)}"
       end
 
       # What it did, said after. Always for a run that had one: "0 failed" is the line that says the

@@ -24,9 +24,17 @@ module Gori
       # collection is 32 folders deep.
       MAX_DEPTH = 32
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
+      # What every node of one collection is read with, and what it is read into.
+      private record Run, now : Int64, prov : Provenance, budget : Budget, pace : Pace,
+        pairs : Array(Builder::FlowPair), missing : Set(String), skips : Skips
+
+      # A node's `auth`, its parameters read once: every request under a folder signs with them.
+      private record Auth, type : String, params : Vars::Table
+
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
+        raw = File.read(path).lchop('\u{FEFF}')
         doc = begin
-          JSON.parse(File.read(path).lchop('\u{FEFF}'))
+          pace.json(raw)
         rescue ex : JSON::ParseException
           raise Gori::Error.new("Postman collection is not valid JSON: #{ex.message}")
         end
@@ -41,8 +49,8 @@ module Gori
         pairs = [] of Builder::FlowPair
         missing = Set(String).new
         skips = Skips.new
-        walk(items, Vars.merge!(Vars::Table.new, root["variable"]?), root["auth"]?,
-          0, now, pairs, missing, prov, skips)
+        run = Run.new(now, prov, Budget.new(raw.bytesize), pace, pairs, missing, skips)
+        walk(items, Vars::Scope.new(Vars.merge!(Vars::Table.new, root["variable"]?)), own_auth(root), 0, run)
 
         # A collection whose `{{baseUrl}}` lives in a separate ENVIRONMENT file resolves to
         # nothing, and the generic "all N entries were skipped as malformed" would blame the
@@ -55,18 +63,18 @@ module Gori
 
       # Depth-first over the item tree. Folders (an `item` array) may scope their own
       # `variable`/`auth`, both of which the nearest ancestor loses to.
-      private def self.walk(items : Array(JSON::Any), vars : Vars::Table, auth : JSON::Any?,
-                            depth : Int32, now : Int64,
-                            pairs : Array(Builder::FlowPair), missing : Set(String),
-                            prov : Provenance, skips : Skips) : Nil
+      private def self.walk(items : Array(JSON::Any), vars : Vars::Scope, auth : Auth?,
+                            depth : Int32, run : Run) : Nil
         return if depth > MAX_DEPTH
         items.each do |node|
+          run.pace.tick
           h = node.as_h?
           next unless h
-          scoped = h["variable"]? ? Vars.merge!(vars.dup, h["variable"]) : vars
+          own = Vars.merge!(Vars::Table.new, h["variable"]?)
+          scoped = own.empty? ? vars : Vars::Scope.new(own, vars)
           scoped_auth = own_auth(h) || auth
           if kids = h["item"]?.try(&.as_a?)
-            walk(kids, scoped, scoped_auth, depth + 1, now, pairs, missing, prov, skips)
+            walk(kids, scoped, scoped_auth, depth + 1, run)
             next
           end
           req = h["request"]?
@@ -75,22 +83,30 @@ module Gori
           # rather than aborting the collection — the contract every import parser shares.
           begin
             notes = [] of String
-            pairs << Vars.per_entry { request_to_flow(now, req, scoped, scoped_auth, missing, prov, notes) }
-            notes.each { |n| skips.note("request #{h["name"]?.try(&.as_s?).to_s.inspect}: #{n}") }
+            pair = Vars.per_entry(run.budget) { request_to_flow(run.now, req, scoped, scoped_auth, run.missing, run.prov, notes) }
+            run.budget.spend(pair)
+            run.pairs << pair
+            notes.each { |n| run.skips.note("request #{h["name"]?.try(&.as_s?).to_s.inspect}: #{n}") }
+          rescue ex : Budget::Exceeded | Pace::Cancelled
+            raise ex
           rescue ex
-            skips.add("request #{h["name"]?.try(&.as_s?).to_s.inspect}", ex)
+            run.skips.add("request #{h["name"]?.try(&.as_s?).to_s.inspect}", ex)
           end
         end
       end
 
       # A node's own `auth`, nil when absent OR `null`: Postman reads `"auth": null` as
       # inherit, and a JSON null is a truthy `JSON::Any` that shadowed the ancestor's auth.
-      private def self.own_auth(h : Hash(String, JSON::Any)) : JSON::Any?
-        h["auth"]?.try { |a| a.raw.nil? ? nil : a }
+      private def self.own_auth(h : Hash(String, JSON::Any)) : Auth?
+        node = h["auth"]?
+        return nil if node.nil? || node.raw.nil?
+        fields = node.as_h?
+        type = fields.try(&.["type"]?).to_s
+        Auth.new(type, auth_params(fields.try(&.[type]?)))
       end
 
-      private def self.request_to_flow(now : Int64, req : JSON::Any, vars : Vars::Table,
-                                       auth : JSON::Any?, missing : Set(String),
+      private def self.request_to_flow(now : Int64, req : JSON::Any, vars : Vars::Scope,
+                                       auth : Auth?, missing : Set(String),
                                        prov : Provenance, notes : Array(String)) : Builder::FlowPair
         # `"request": "https://example.com/x"` is legal shorthand for a bare GET.
         if s = req.as_s?
@@ -117,7 +133,7 @@ module Gori
 
       # --- URL -----------------------------------------------------------------
 
-      private def self.url_of(node : JSON::Any?, vars : Vars::Table, missing : Set(String)) : String
+      private def self.url_of(node : JSON::Any?, vars : Vars::Scope, missing : Set(String)) : String
         raise Gori::Error.new("request has no url") unless node
         if s = node.as_s?
           return resolve_url(s, vars, missing)
@@ -129,7 +145,7 @@ module Gori
         fill_path_params(resolve_url(raw, vars, missing), h["variable"]?, vars)
       end
 
-      private def self.resolve_url(raw : String, vars : Vars::Table, missing : Set(String)) : String
+      private def self.resolve_url(raw : String, vars : Vars::Scope, missing : Set(String)) : String
         # `https://{{baseUrl}}/x` would otherwise be STORED with a literal host of
         # `{{baseUrl}}` — a flow that can never be sent, indistinguishable in History from a
         # real one. `Builder::HOST_VALID` now refuses that host as well, but this branch is
@@ -181,7 +197,7 @@ module Gori
       PATH_PARAM  = /:([A-Za-z_][A-Za-z0-9_-]*)/
       SCHEME_NAME = /\A[a-z][a-z0-9+.-]*\z/i
 
-      private def self.fill_path_params(url : String, node : JSON::Any?, vars : Vars::Table) : String
+      private def self.fill_path_params(url : String, node : JSON::Any?, vars : Vars::Table | Vars::Scope) : String
         table = Vars.merge!(Vars::Table.new, node)
         return url if table.empty?
 
@@ -192,7 +208,11 @@ module Gori
         # character boundary — a character slice would shift after a non-ASCII segment.
         start, path_end = bounds
         path = url.byte_slice(start, path_end - start)
-        replaced = path.gsub(PATH_PARAM) { |full, m| table[m[1]]?.try { |v| Vars.expand(v, vars) } || full }
+        replaced = path.gsub(PATH_PARAM) do |full, m|
+          next full unless value = table[m[1]]?
+          Vars.charge(value.bytesize, full.bytesize)
+          Vars.expand(value, vars)
+        end
         "#{url.byte_slice(0, start)}#{replaced}#{url.byte_slice(path_end)}"
       end
 
@@ -224,7 +244,7 @@ module Gori
 
       # --- headers / body / auth ------------------------------------------------
 
-      private def self.header_list(node : JSON::Any?, vars : Vars::Table) : Builder::Headers
+      private def self.header_list(node : JSON::Any?, vars : Vars::Scope) : Builder::Headers
         list = Builder::Headers.new
         return list unless node
         # v2.0 permits one raw "Name: value\n…" blob instead of the array.
@@ -249,7 +269,7 @@ module Gori
         list
       end
 
-      private def self.body_of(node : JSON::Any?, vars : Vars::Table, notes : Array(String)) : {Bytes?, String?}
+      private def self.body_of(node : JSON::Any?, vars : Vars::Scope, notes : Array(String)) : {Bytes?, String?}
         h = node.try(&.as_h?)
         return {nil, nil} unless h
         return {nil, nil} if h["disabled"]?.try(&.as_bool?) == true
@@ -286,7 +306,7 @@ module Gori
         end
       end
 
-      private def self.kv_pairs(node : JSON::Any?, vars : Vars::Table) : Array({String, String})
+      private def self.kv_pairs(node : JSON::Any?, vars : Vars::Scope) : Array({String, String})
         arr = node.try(&.as_a?)
         return [] of {String, String} unless arr
         arr.compact_map do |item|
@@ -299,7 +319,7 @@ module Gori
         end
       end
 
-      private def self.graphql(node : JSON::Any?, vars : Vars::Table) : {Bytes?, String?}
+      private def self.graphql(node : JSON::Any?, vars : Vars::Scope) : {Bytes?, String?}
         h = node.try(&.as_h?)
         return {nil, nil} unless h
         query = Vars.expand(Vars.value_to_s(h["query"]?), vars)
@@ -323,8 +343,11 @@ module Gori
         {body.to_slice, "application/json"}
       end
 
+      # The parameters `auth_headers` reads, whatever else the list holds.
+      AUTH_PARAMS = {"token", "username", "password", "in", "key", "value"}
+
       # v2.1 stores auth params as `[{key, value, type}]`; v2.0 as a plain object.
-      private def self.auth_params(node : JSON::Any?, vars : Vars::Table) : Vars::Table
+      private def self.auth_params(node : JSON::Any?) : Vars::Table
         table = Vars::Table.new
         return table unless node
         if node.as_a?
@@ -332,19 +355,14 @@ module Gori
         elsif h = node.as_h?
           h.each { |k, v| table[k] = Vars.value_to_s(v) }
         end
-        expanded = Vars::Table.new
-        table.each { |k, v| expanded[k] = Vars.expand(v, vars) }
-        expanded
+        table.select(AUTH_PARAMS) # a new table: `select!` keeps room for every field it dropped
       end
 
-      private def self.auth_headers(node : JSON::Any?, vars : Vars::Table) : Builder::Headers
+      private def self.auth_headers(auth : Auth?, vars : Vars::Scope) : Builder::Headers
         list = Builder::Headers.new
-        h = node.try(&.as_h?)
-        return list unless h
-        type = h["type"]?.to_s
-        return list if type.empty? || type == "noauth"
-        p = auth_params(h[type]?, vars)
-        case type
+        return list unless auth
+        p = auth.params.transform_values { |v| Vars.expand(v, vars) }
+        case auth.type
         when "bearer"
           # An empty token signs nothing in Postman, rather than sending `Bearer `.
           token = p["token"]?.presence

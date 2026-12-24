@@ -739,9 +739,9 @@ module Gori
         g = plan.grpc_fields || return
         named = g.fields.map(&.label).join(" · ")
         STDERR.puts "gori run fuzz: note: gRPC field position#{g.fields.size == 1 ? "" : "s"} " \
-                    "#{named} — through #{g.method_path} → #{g.message_type}. Every other byte of " \
+                    "#{CLI::Output.term_line("#{named} — through #{g.method_path} → #{g.message_type}")}. Every other byte of " \
                     "the message is copied from the capture and the 5-byte length prefix follows " \
-                    "the message it now describes#{g.encoding.try { |e| " (the compressed seed is inflated, and each changed message re-compressed as #{e})" }}"
+                    "the message it now describes#{g.encoding.try { |e| " (the compressed seed is inflated, and each changed message re-compressed as #{CLI::Output.term_line(e)})" }}"
         # …and the OTHER length declaration, when the operator turned its resync off. A
         # re-encoded message is a different size, so `--verbatim` here means every request in
         # the sweep declares the CAPTURE's body length and is rejected at the HTTP framing layer
@@ -1120,7 +1120,7 @@ module Gori
               # event so `error` cannot be immediately overwritten by `done`.
               had_error = true
               STDOUT.flush
-              STDERR.puts "fuzz error: #{ev.message}"
+              STDERR.puts "fuzz error: #{CLI::Output.term_line(ev.message)}"
             end
             now = Time.instant
             if now - flushed_at >= STREAM_FLUSH
@@ -1241,7 +1241,7 @@ module Gori
         # scrolled back to — says which handshake produced it. Only on https: a plaintext leg
         # sends no ClientHello, and printing a preset there would name a hello nobody sent.
         tls = tls_preset && scheme == "https" ? " · tls #{tls_preset}" : ""
-        STDERR.puts "fuzzing #{scheme}://#{host}:#{port} · #{total || "?"} requests · #{engine.label}#{groups}#{tls}"
+        STDERR.puts "fuzzing #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{total || "?"} requests · #{engine.label}#{groups}#{tls}"
         # Judged on what the run can SEND, not the candidate count: `--max-requests` is a hard
         # cap, so a capped run of a huge set is as bounded as a small one (#1209).
         bound = Fuzz.request_bound(total, max_requests, engine.macro_requests(total))
@@ -1307,7 +1307,7 @@ module Gori
         return unless p.ws_notes > 0
         STDERR.puts "gori run fuzz: note: #{p.ws_notes} WebSocket " \
                     "session#{p.ws_notes == 1 ? "" : "s"} reported an advisory" \
-                    "#{p.ws_note_reason ? " — first: #{p.ws_note_reason}" : ""}"
+                    "#{p.ws_note_reason.try { |r| " — first: #{CLI::Output.term_line(r)}" }}"
       end
 
       # `matched` is already the race's win signal the moment `--mc`/`--fc` names the success
@@ -1363,7 +1363,7 @@ module Gori
 
         if (blocked = ev.progress.blocked) > 0
           note = ev.progress.blocked_reason
-          STDERR.puts "blocked · #{blocked} refused before the socket#{note ? " — #{note}" : ""}"
+          STDERR.puts "blocked · #{blocked} refused before the socket#{note.try { |n| " — #{CLI::Output.term_line(n)}" }}"
         end
         print_pool_connections(pool)
       end

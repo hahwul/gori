@@ -80,7 +80,8 @@ module Gori
         return nil unless (0x31..0x39).includes?(payload[code])
         last = payload.rindex { |b| !b.in?(9_u8, 10_u8, 13_u8, 32_u8) } || return nil
         return nil unless payload[last] == ']'.ord
-        RawJson.tolerant(String.new(payload).scrub)
+        raw = String.new(payload).scrub
+        RawJson.tolerant(raw) if RawJson.valid?(raw)
       end
 
       private def messagepack(payload : Bytes, tags : Array(UInt8)) : String?

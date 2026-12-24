@@ -321,6 +321,29 @@ describe "Gori::Store.open on a file that is not a gori project (#1171)" do
   end
 end
 
+describe "Gori::Store.open through a linked database" do
+  it "tightens the sidecars SQLite made, not a link beside the --db path" do
+    posix_only!("File.symlink needs Developer Mode")
+    with_foreign_file do |dir|
+      Dir.mkdir(File.join(dir, "sub"))
+      real, link = File.join(dir, "sub", "real.db"), File.join(dir, "x.db")
+      tool = File.join(dir, "tool.sh")
+      File.write(tool, "#!/bin/sh\n")
+      File.chmod(tool, 0o755)
+      Gori::Store.open(real).close
+      File.symlink(real, link)
+      File.symlink(tool, "#{link}-wal")
+      store = Gori::Store.open(link)
+      begin
+        File.info(tool).permissions.value.should eq(0o755)
+        File.info("#{real}-wal").permissions.value.should eq(0o600)
+      ensure
+        store.close
+      end
+    end
+  end
+end
+
 describe "Gori::Store.open at the current schema version" do
   it "opens a db already at VERSION without raising" do
     # `current == VERSION` must migrate nothing and refuse nothing: the `>` in the runner's

@@ -813,10 +813,14 @@ module Gori
     # file is copied out. Best-effort (the owner-only 0700 project dir is the primary guard,
     # and it covers a sidecar SQLite may (re)create later that we can't chmod here); mirrors
     # cert_authority.cr locking the CA key. `:memory:`/absent paths just no-op via the rescue.
+    #
+    # The sidecars are named after the RESOLVED database, as SQLite names them. Beside a `--db`
+    # that is itself a link, `<link>-wal` is not SQLite's file, and chmod would follow it.
     private def self.harden_permissions(path : String) : Nil
-      File.chmod(path, 0o600) rescue nil
-      File.chmod("#{path}-wal", 0o600) rescue nil
-      File.chmod("#{path}-shm", 0o600) rescue nil
+      real = Paths.real_file(path)
+      File.chmod(real, 0o600) rescue nil
+      File.chmod("#{real}-wal", 0o600) rescue nil
+      File.chmod("#{real}-shm", 0o600) rescue nil
     end
 
     # Count of write batches that failed (e.g. disk full) — surfaced in the TUI

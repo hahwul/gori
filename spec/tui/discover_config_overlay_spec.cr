@@ -202,6 +202,18 @@ describe "Gori::Tui::DiscoverSeed.build" do
     DiscoverSeed.build(o, ["/notes", "/notes/"]).choices.should eq([{"/notes/", "#{o}/notes/"}, {"/", "#{o}/"}])
   end
 
+  # `Discover::Plan` expands its seed, and this one is a URL somebody else wrote.
+  it "spells token text in a captured URL so the plan keeps it" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      seed = DiscoverSeed.build("http://$ENV.KEY.evil.test", ["/$ENV.KEY/a", "/odata/$metadata"])
+      seed.choices.map(&.[1]).each { |url| Gori::Env.token_names(url).should be_empty }
+      seed.choices.map(&.[0]).should eq(["/$ENV.KEY/a/", "/odata/$metadata/", "/"])
+      parts = Gori::Discover::Url.parse(Gori::Env.expand(seed.choices[0][1])).not_nil!
+      parts.host.should eq("$env.key.evil.test")
+      DiscoverSeed.build("http://a.test", ["/odata/$metadata"]).choices[0][1].should eq("http://a.test/odata/$metadata/")
+    end
+  end
+
   # Any dot used to read as a file, so a dotted DIRECTORY lost its own subtree and the default
   # start target became its parent: a wider crawl than the endpoint the operator picked.
   it "keeps a dotted directory segment as a directory" do

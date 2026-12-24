@@ -172,7 +172,7 @@ module Gori
       # whole frame over one number past Int64 (a uint64 id in an event's data), and re-emitting
       # a tree would respell `1.0e2` as `100.0`. The decoded payload keeps the wire's digits.
       private def json_array(s : String) : Array(String)?
-        return nil unless s.starts_with?('[')
+        return nil unless s.starts_with?('[') && RawJson.valid?(s)
         RawJson.elements(RawJson.tolerant(s))
       rescue JSON::ParseException
         nil
@@ -181,7 +181,7 @@ module Gori
       # Read, never re-emitted, so `RawJson.parse_typed`: a number past Int64 does not hide
       # `sid`, and is not taken for one.
       private def json_object(s : String) : Hash(String, JSON::Any)?
-        return nil unless s.starts_with?('{')
+        return nil unless s.starts_with?('{') && RawJson.valid?(s)
         RawJson.parse_typed(s).as_h?
       rescue JSON::ParseException
         nil

@@ -22,7 +22,13 @@ module Gori
         profiles : Array(Profile) = [] of Profile
 
       def self.project_scope(store : Store?) : ProjectScope
-        raw = store.try(&.setting(Store::REDACTION_KEY)) || return ProjectScope.new
+        parse_scope(store.try(&.setting(Store::REDACTION_KEY)))
+      end
+
+      # The row as stored, for a reader with no `Store` open on it (an archive's import notice),
+      # so what it says about a project is what `resolve` will do with it.
+      def self.parse_scope(raw : String?) : ProjectScope
+        return ProjectScope.new unless raw
         node = begin
           JSON.parse(raw)
         rescue JSON::ParseException

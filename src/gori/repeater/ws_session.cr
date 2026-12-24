@@ -1,6 +1,7 @@
 require "base64"
 require "json"
 require "./ws_engine"
+require "../time_slice"
 
 module Gori
   module Repeater
@@ -408,7 +409,10 @@ module Gori
       # The ONE reader. Nothing raises out of it: each way it ends becomes `close_reason`,
       # and the `ensure` hangs up and releases `close`.
       private def read_loop : Nil
+        frames = 0_i64
         loop do
+          frames &+= 1
+          TimeSlice.tick(frames)
           header = Proxy::WS.read_header(@io)
           break end_with("the connection ended") unless header
           if header.len > Proxy::WS::MAX_FRAME

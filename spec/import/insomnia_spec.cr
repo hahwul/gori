@@ -273,4 +273,51 @@ describe Gori::Import::Insomnia do
       end
     end
   end
+
+  # What a folder's own environment hides and what it leaves, through folders that set nothing.
+  it "looks a name up through every enclosing folder, nearest first" do
+    result = parse(<<-JSON)
+      {"_type": "export", "resources": [
+        {"_id": "e", "_type": "environment", "data": {"api": {"host": "base", "port": 1}, "top": "t", "x.y": "dotted"}},
+        {"_id": "f1", "_type": "request_group", "environment": {"mid": "m", "top": "f1"}},
+        {"_id": "f2", "_type": "request_group", "parentId": "f1", "environment": {}},
+        {"_id": "f3", "_type": "request_group", "parentId": "f2", "environment": {"api": {"host": "f3"}, "x": "whole"}},
+        {"_type": "request", "parentId": "f2", "url": "http://a.test/{{ _.api.host }}/{{ _.api.port }}/{{ _.top }}/{{ _.mid }}/{{ _.x.y }}"},
+        {"_type": "request", "parentId": "f3", "url": "http://a.test/{{ _.api.host }}/{{ _.top }}/{{ _.mid }}/{{ _.x }}"},
+        {"_type": "request", "parentId": "f3", "url": "http://a.test/", "headers": [{"name": "P", "value": "{{ _.api.port }}{{ _.x.y }}"}]}]}
+      JSON
+    result.flows.map(&.request.target).first(2).should eq(["/base/1/f1/m/dotted", "/f3/f1/m/whole"])
+    heads(result)[2].should contain("P: {{ _.api.port }}{{ _.x.y }}")
+  end
+
+  it "keeps the same precedence past the depth where the scopes are flattened" do
+    folders = (0...150).map do |i|
+      %({"_id": "f#{i}", "_type": "request_group", "parentId": "f#{i - 1}", "environment": {"v#{i}": "#{i}", "last": "#{i}", "o": {"k#{i}": "#{i}"}}})
+    end
+    result = parse(<<-JSON)
+      {"_type": "export", "resources": [{"_id": "e", "_type": "environment", "data": {"base": "b", "last": "none"}},
+        #{folders.join(",")},
+        {"_type": "request", "parentId": "f149", "url": "http://a.test/{{ _.base }}/{{ _.v0 }}/{{ _.v90 }}/{{ _.last }}/{{ _.o.k149 }}",
+         "headers": [{"name": "H", "value": "{{ _.o.k3 }}"}]}]}
+      JSON
+    result.flows.first.request.target.should eq("/b/0/90/149/149")
+    heads(result).first.should contain("H: {{ _.o.k3 }}")
+  end
+
+  # One flattened table per folder was folders x variables: a 900 KB export held 7 GB.
+  it "holds one copy of the environment, not one per folder" do
+    n = 2_000
+    vars = Array.new(n) { |i| %("v#{i}": "x") }.join(",")
+    folders = Array.new(n) { |i| %({"_id": "f#{i}", "_type": "request_group", "environment": {"z": "1"}}, {"_type": "request", "parentId": "f#{i}", "url": "http://a.test/"}) }.join(",")
+    json = %({"_type": "export", "resources": [{"_id": "e", "_type": "environment", "data": {#{vars}}}, #{folders}]})
+    before = GC.stats.total_bytes
+    parse(json).flows.size.should eq(n)
+    (GC.stats.total_bytes - before).should be < 30_000_000
+  end
+
+  it "refuses an export whose shared value fills more requests than the budget holds" do
+    requests = Array.new(200, %({"_type": "request", "url": "http://a.test/", "headers": [{"name": "A", "value": "{{ _.big }}"}]})).join(",")
+    json = %({"_type": "export", "resources": [{"_id": "e", "_type": "environment", "data": {"big": "#{"A" * 1_000_000}"}}, #{requests}]})
+    expect_raises(Gori::Import::Budget::Exceeded, /shared between requests/) { parse(json) }
+  end
 end

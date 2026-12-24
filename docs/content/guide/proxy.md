@@ -536,7 +536,7 @@ For example, `/ status:5xx` → `Shift-T` → `Space` → `d` deletes every erro
 | Repeater / Fuzzer | `Ctrl-R` / `Shift-I` | One sub-tab per flow (max 20) |
 | Mine parameters | `Space` `>` `m` | One config popup, one session per flow (max 20) |
 | Run active scan | `Space` `A` | The request estimate is summed across the set |
-| Add host to scope | `Space` `H` | Hosts deduplicated: 12 flows on 2 hosts adds 2 rules |
+| Add host to scope | `Space` `H` | Hosts deduplicated: 12 flows on 2 hosts adds 2 rules. A one-label host such as `com` asks first, because a host rule covers every name under it |
 | Send to Comparer | `Space` `>` `c` | Exactly 2 marked fills A (older) and B (newer) directly |
 
 Marks survive a filter change, a re-sort, and leaving the tab and coming back. The count chip tells you how many are currently off-screen. Anything that sends traffic still asks first and honours scope per request. Marking changes only the request count. A few actions stay single-target (opening the detail, the Sequencer, opening a response in the browser, mocking a response). The first three say `(cursor)` in the menu while marks are set.
@@ -576,7 +576,7 @@ It works in three places:
 
 **The body is decoded, the headers are not included.** gori stores wire bytes, so most stored responses are gzip/br/zstd. A `file://` URL carries no `Content-Encoding`, so the preview holds the inflated document. Only the body goes in the file. The headers are already on screen in the pane you invoked it from.
 
-**The extension is gori's, never the target's.** It comes from a fixed allowlist keyed on the response's media type (`text/html` → `.html`, `image/png` → `.png`, an `application/vnd.api+json` → `.json`), and anything unrecognised becomes `.txt` or `.bin`. A hostile `Content-Type` cannot pick what your desktop dispatches on. The file *name* is built from the flow id and a timestamp, so no captured byte reaches it either.
+**The extension is gori's, never the target's.** It comes from a fixed allowlist keyed on the response's media type (`text/html` → `.html`, `image/png` → `.png`, an `application/vnd.api+json` → `.json`), and anything unrecognised becomes `.txt` or `.bin` (`.unknown` on macOS, where a `.bin` archive would be unpacked by Archive Utility). A hostile `Content-Type` cannot pick what your desktop dispatches on. The file *name* is built from the flow id and a timestamp, so no captured byte reaches it either.
 
 **Relative assets will not load.** gori does not inject a `<base href>`, which would make the page fetch its CSS and JS from the live origin. A page whose assets are relative renders unstyled. This shows what the *response* said. Point the [proxied browser](#clients-without-proxy) at the URL to see what the *site* looks like.
 

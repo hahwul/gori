@@ -1,3 +1,4 @@
+require "../time_slice"
 require "./socket_tuning"
 
 module Gori::Proxy
@@ -130,11 +131,14 @@ module Gori::Proxy
 
     private def self.copy(src : IO, dst : IO, transfer : Transfer) : Nil
       buf = Bytes.new(BUFSIZE)
+      reads = 0_i64
       while (n = src.read(buf)) > 0
         dst.write(buf[0, n])
         dst.flush
         transfer.delivered(n)
         @@forwarded &+= n
+        reads &+= 1
+        TimeSlice.tick(reads)
       end
       transfer.eof = true
     rescue

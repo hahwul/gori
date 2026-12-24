@@ -427,4 +427,24 @@ describe Gori::Import::Burp do
     head = String.new(parse(xml).flows.first.request.head)
     head.should eq("GET /e?a=1&b=2&c=AB&d=&bogus; HTTP/1.1\r\nHost: target.test\r\n\r\n")
   end
+
+  # Each section used to search for the close tag again from its own end, so 64 KB of empty ones
+  # held the process for 5 s.
+  it "reads an element of many CDATA sections in time that grows with its size" do
+    cost = ->(sections : Int32) do
+      xml = items(%(<item><url>http://target.test/</url><request>GET / HTTP/1.1\r\n\r\n#{"<![CDATA[]]>" * sections}</request></item>))
+      Array.new(3) { Time.measure { parse(xml).flows.size.should eq(1) } }.min
+    end
+    small = cost.call(1_500)
+    (cost.call(12_000) / small).should be < 32 # 8 times the sections; quadratic is 64
+  end
+
+  it "finds the close tag past several CDATA sections that each hold one" do
+    message = "GET /</request> HTTP/1.1\r\nHost: target.test\r\nX: </request>\r\n\r\n"
+    head, tail = message.split("X: ", 2)
+    xml = items(%(<item><url>http://target.test/</url><request><![CDATA[#{head}]]><![CDATA[X: #{tail}]]></request></item>))
+    stored = String.new(parse(xml).flows.first.request.head)
+    stored.should start_with(head)
+    stored.should end_with("X: #{tail}")
+  end
 end

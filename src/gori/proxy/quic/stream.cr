@@ -28,6 +28,9 @@ require "./error"
       property? queued : Bool = false
       property? blocked : Bool = false
       property read_timeout : Time::Span?
+      # An absolute end to reading, over whatever `read_timeout` allows each wait. Checked for
+      # bytes already here too, so a peer that never pauses is held to it as well.
+      property read_deadline : Time::Instant?
       property write_timeout : Time::Span?
       # The application error code the peer reset its sending side with (RESET_STREAM).
       getter reset_code : UInt64?
@@ -101,6 +104,7 @@ require "./error"
       # finished its side. The slice is this stream's own buffer handed over, not a copy.
       def read_chunk(max : Int32 = Int32::MAX) : Bytes
         loop do
+          span = read_span
           chunk = read_available(max)
           return chunk unless chunk.empty?
           return Bytes.empty if @rx_fin
@@ -111,8 +115,16 @@ require "./error"
             raise error
           end
           raise Quic::Error.new(:stream, "the stream closed before the peer finished it") if @finished || @abandoned
-          wait(@rx_signal, @read_timeout, "read")
+          wait(@rx_signal, span, "read")
         end
+      end
+
+      # How long the next read may wait: `read_timeout`, or what is left of `read_deadline`.
+      private def read_span : Time::Span?
+        ends = @read_deadline || return @read_timeout
+        left = ends - Time.instant
+        raise IO::TimeoutError.new("QUIC stream read timed out") if left <= Time::Span.zero
+        (idle = @read_timeout) && idle < left ? idle : left
       end
 
       # Wait up to `span` for a read that would not block: bytes, the peer's FIN, a reset, or

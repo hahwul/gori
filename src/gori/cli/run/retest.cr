@@ -528,7 +528,7 @@ module Gori
       private def self.retest_result_line(position : Int32, role : Store::RetestRole, label : String,
                                           assertion : String, outcome : Store::RetestOutcome,
                                           detail : String, flow_id : Int64?) : String
-        expect = assertion.empty? ? "—" : assertion
+        expect = assertion.empty? ? "—" : Output.term_line(assertion)
         flow = flow_id ? "  flow ##{flow_id}" : ""
         "  #{position}  #{role.label.ljust(8)}  #{outcome.label.upcase.ljust(12)}  " \
         "#{Output.term_line(label)}  expect #{expect}  → #{Output.term_line(detail)}#{flow}"

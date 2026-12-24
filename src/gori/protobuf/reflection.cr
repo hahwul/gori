@@ -171,7 +171,7 @@ module Gori::Protobuf
       # service imports comes back once per service) or when the byte ceiling stops it.
       def add(blob : Bytes) : Bool
         return false if @bytes + blob.size > MAX_BYTES
-        m = Protobuf.decode(blob, max_depth: Schema::MAX_DEPTH)
+        m = Protobuf.decode(blob, max_depth: Schema::DECODE_DEPTH)
         # A file whose name will not parse is kept under a synthetic key rather than dropped:
         # its message declarations are real, and the only thing lost is dependency matching.
         name = Schema.text(m, FILE_NAME) || "<unnamed ##{@files.size + 1}>"
@@ -569,7 +569,7 @@ module Gori::Protobuf
         if plain.is_a?(String)
           return {none, Failure.new("#{service} returned a COMPRESSED message: #{plain}", FailureKind::Answered)}
         end
-        out << Protobuf.decode(plain, max_depth: Schema::MAX_DEPTH)
+        out << Protobuf.decode(plain, max_depth: Schema::DECODE_DEPTH)
       end
       {out, nil}
     end
@@ -621,7 +621,7 @@ module Gori::Protobuf
     # `FileDescriptorProto.name` off raw octets — the key files are held under, and what a
     # spec asserts a returned blob actually is.
     def file_name(blob : Bytes) : String?
-      Schema.text(Protobuf.decode(blob, max_depth: Schema::MAX_DEPTH), FILE_NAME)
+      Schema.text(Protobuf.decode(blob, max_depth: Schema::DECODE_DEPTH), FILE_NAME)
     end
 
     # The FileDescriptorSet gori caches and parses: each FileDescriptorProto as field 1,

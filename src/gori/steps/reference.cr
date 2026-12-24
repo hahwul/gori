@@ -36,6 +36,7 @@ module Gori::Steps
       # Holders whose members come and go on every run, as the paths of those members begin:
       # `rows[`, `carts.`.
       @open = Set(String).new
+      @inside = {} of String => Bool # `open?` per holder: the values of one list share it
       learn_facts(@facts, @again)
       mine = JsonFacts.parse(@text)
       again = JsonFacts.parse(@again_text)
@@ -152,11 +153,21 @@ module Gori::Steps
     private def open?(key : String) : Bool
       return false if @open.empty?
       return true if @open.includes?("") && numbered?(key, 0)
-      key.each_char.with_index.any? { |c, i| c.in?('.', '[') && @open.includes?(key[0..i]) && numbered?(key, i + 1) }
+      at = key.to_slice.rindex(&.in?(0x2e_u8, 0x5b_u8)) || return false # '.' or '['
+      return true if numbered?(key, at + 1) && @open.includes?(key.byte_slice(0, at + 1))
+      holder = key.byte_slice(0, at)
+      known = @inside[holder]?
+      known.nil? ? (@inside[holder] = open?(holder)) : known
     end
 
+    # Does the step at byte `at` hold a digit?
     private def numbered?(key : String, at : Int32) : Bool
-      key.each_char.skip(at).take_while { |c| !c.in?('.', '[', ']') }.any? { |c| c.ascii_number? || c == '*' }
+      key.to_slice[at..].each do |byte|
+        c = byte.unsafe_chr
+        return false if c.in?('.', '[', ']')
+        return true if c.ascii_number? || c == '*'
+      end
+      false
     end
 
     protected def self.kind(raw : String) : Symbol
@@ -174,7 +185,7 @@ module Gori::Steps
       # A value that one of them was not read far enough to have is not a change.
       both = theirs.values.select { |key, _| mine.values.has_key?(key) }
       compare_facts(mine.values.select { |key, _| both.has_key?(key) }, @json_again.try(&.values), both, changes)
-      "the JSON is long; only its first #{JsonFacts::MAX_VALUES} values were compared"
+      "the JSON is long; only its first #{JsonFacts::MAX_VALUES} values, at paths up to #{JsonFacts::MAX_PATH} bytes, were compared"
     end
 
     private def compare_text(text : String, changes : Array(Change)) : String?
@@ -252,6 +263,7 @@ module Gori::Steps
       list = a.list?(holder) || b.list?(holder)
       return unless list || ids?(a.names(holder).to_set | b.names(holder).to_set)
       @unsteady << BodyText.legible(holder.presence || "$")
+      @inside.clear
       @open << "#{holder.presence || "$"}["
       @open << (holder.empty? ? "" : "#{holder}.") unless list
     end

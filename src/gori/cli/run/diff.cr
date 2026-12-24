@@ -90,7 +90,7 @@ module Gori
       private def self.warn_unscoped_sides(report : Gori::Diff::Report) : Nil
         [report.a, report.b].each do |side|
           next unless side.scope_rules.empty?
-          STDERR.puts "gori run diff: --in-scope, but '#{side.label}' has no scope rules — " \
+          STDERR.puts "gori run diff: --in-scope, but '#{terminal_project_name(side.label)}' has no scope rules — " \
                       "nothing on that side is in scope"
         end
       end

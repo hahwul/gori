@@ -78,6 +78,11 @@ module Gori
         return err("endpoint applies only to GraphQL imports", "INVALID_ARGUMENT", field: "endpoint") if endpoint && kind != :graphql
         return err("pass 'path' or 'text', not both", "INVALID_ARGUMENT", field: "text") if text && path
         return Import.import_text(store, kind, text, Gori::FlowSource::Surface::Mcp, endpoint: endpoint) if text
+        if path && gori_private_file?(Path[path].expand(home: true).to_s)
+          return err("refusing to import gori's settings file or one inside gori's home (#{Paths.home_dir}), which holds " \
+                     "every project's database. Put the file in another directory, or pass its content as 'text'",
+            "INVALID_ARGUMENT", field: "path")
+        end
         return Import.import_file(store, kind, path, Gori::FlowSource::Surface::Mcp, endpoint: endpoint) if path
         err("missing required 'path' or 'text'", "INVALID_ARGUMENT", field: "path")
       end

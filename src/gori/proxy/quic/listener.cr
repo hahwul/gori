@@ -1,3 +1,4 @@
+require "../../time_slice"
 require "./conn"
 require "./tls"
 
@@ -51,6 +52,7 @@ require "./tls"
       # Read datagrams until the socket closes. Blocks: run it in its own fiber.
       def run : Nil
         buf = Bytes.new(65_536)
+        packets = 0_i64
         until @closed
           n, from = @socket.receive(buf)
           begin
@@ -59,6 +61,8 @@ require "./tls"
             # One bad datagram, or one connection's failure, is never the listener's.
             ::Log.debug(exception: ex) { "quic listener: datagram from #{from} dropped" }
           end
+          packets &+= 1
+          TimeSlice.tick(packets)
         end
       rescue ex : IO::Error
         ::Log.warn(exception: ex) { "quic listener on #{@local_address} stopped" } unless @closed

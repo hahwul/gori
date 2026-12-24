@@ -6,6 +6,7 @@ require "../../settings"
 require "../../authorize/passive"
 require "../../authorize/history_record"
 require "../../flow_mapper"
+require "../../markdown"
 require "../../plural"
 require "../comparer_slot"
 
@@ -1335,12 +1336,12 @@ module Gori::Tui
 
     private def issue_notes(entry : AuthorizeView::Entry, target : Authorize::Target) : String
       String.build do |io|
-        io << entry.method << ' ' << entry.detail.row.url << " replayed under each identity in Authorize"
+        io << Markdown.exact(entry.method) << ' ' << Markdown.exact(entry.detail.row.url) << " replayed under each identity in Authorize"
         target.object_position.try { |at| io << ", with each object id in " << at }
         io << ".\n\n"
         target.trials.each do |t|
-          io << "- " << t.identity
-          t.object.try { |id| io << ", id " << id }
+          io << "- " << Markdown.escape(t.identity)
+          t.object.try { |id| io << ", id " << Markdown.exact(id) }
           io << ": " << (t.sent? ? "#{t.meta.line} · #{t.verdict.label}" : "not sent") << '\n'
         end
       end

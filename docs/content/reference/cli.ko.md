@@ -207,7 +207,7 @@ eval "$(gori run shell --print)"          # 지금 쓰는 셸에 적용할 expor
 gori run shell --print --shell fish | source
 ```
 
-주소는 프로젝트를 캡처 중인 gori에서 가져오고(포트 폴백 뒤에도 실제 포트), CA는 그 gori가 서명에 쓰는 것을 씁니다. 프로젝트를 캡처하는 gori가 없으면 `--proxy`로 주소를 주지 않는 한 거부합니다. 캡처가 일시정지 상태면 경고하고 진행합니다. 루트 CA에 Python 3.13+ 같은 엄격한 클라이언트가 요구하는 subjectKeyIdentifier나 keyUsage 확장이 없을 때도 경고하며 `gori ca regenerate`를 알려 줍니다.
+주소는 프로젝트를 캡처 중인 gori에서 가져오고(포트 폴백 뒤에도 실제 포트), CA는 그 gori가 서명에 쓰는 것을 씁니다. 프로젝트를 캡처하는 gori가 없으면 `--proxy`로 주소를 주지 않는 한 거부합니다. 프로젝트의 캡처 파일이 다른 사용자의 것일 때도 이유를 밝히고 거부합니다. 그 파일이 셸이 신뢰할 프록시와 CA를 정하기 때문입니다. 캡처가 일시정지 상태면 경고하고 진행합니다. 루트 CA에 Python 3.13+ 같은 엄격한 클라이언트가 요구하는 subjectKeyIdentifier나 keyUsage 확장이 없을 때도 경고하며 `gori ca regenerate`를 알려 줍니다.
 
 | Option | Description |
 |--------|-------------|
@@ -366,6 +366,7 @@ gori run show <flow-id> --format raw
 - **헤드는 정제된 본문을 설명하도록 고쳐집니다.** `Content-Length`가 다시 쓰이고, 읽기 위해 압축을 풀거나 청크를 해제해야 했던 본문에서는 `Content-Encoding` / `Transfer-Encoding`이 빠집니다(STDERR로 알립니다).
 - **gori가 읽을 수 없는 본문은 전부 보류됩니다.** 유효한 UTF-8이 아닌 본문과 모든 `multipart/*`가 여기에 해당합니다(gori는 아직 파트를 분해하지 않으므로 업로드된 파일과 폼 필드를 구분할 수 없습니다). 자리표시자에 빠진 바이트 수와 이유가 적힙니다.
 - **파싱되지 않는 본문에는 보수적인 텍스트 패스를 적용합니다.** 프로파일의 패턴, 필드 이름을 `"name": "value"` / `name=value` 텍스트 규칙으로 다시 표현한 것(잘린 값도 허용), 어디에 나타나든 모호하지 않은 두 가지 내장 형태(JWS/JWE 컴팩트 직렬화와 PEM `PRIVATE KEY` 블록)입니다.
+- **다른 문법 안의 필드 이름은 찾지 못합니다.** XML 요소(`<password>…</password>`), HTML input의 `value`, GraphQL 인자(`password:"…"`), JSON 문자열이나 폼 값 안에 든 JSON의 값은 그대로 남습니다. 이런 본문은 공유하기 전에 직접 읽어 보거나, 프로파일에 `--pattern`을 추가하세요.
 
 모든 주의사항과 개수는 STDERR로 나가고 STDOUT은 문서로 남습니다. 그래서 `gori run show 42 --format har --redact > evidence.har`는 여전히 순수한 HAR입니다.
 
@@ -1414,7 +1415,7 @@ report-generator | gori run issues update 7 --status confirmed --notes-stdin
 
 `--format sarif`는 [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) 로그를 씁니다. GitHub code scanning, DefectDojo, Azure DevOps가 읽는 형식입니다. 이슈 하나가 result 하나가 되며, severity는 SARIF `level`로 매핑되고(5단계 원본은 `rank`와 룰의 `security-severity`에 보존), `false-positive`/`resolved` 상태는 `suppression`으로 나가 정리한 이슈가 다시 열린 것으로 보이지 않습니다. 연결된 플로우는 실제 헤더와 (디코딩·64 KiB 상한) 본문을 담은 `webRequest`/`webResponse`로 함께 실립니다.
 
-`issues show <id> --format nuclei`는 이슈 하나를 [Nuclei](https://docs.projectdiscovery.io/templates/introduction) 템플릿으로 씁니다. gori가 없는 CI 작업이나 팀도 같은 검증을 다시 돌릴 수 있습니다. 요청은 이슈의 첫 retest `variant` 단계가 있으면 그것을 쓰며, 손으로 입력한 헤더는 CRLF로 바꿉니다. `--include-sensitive`를 주지 않으면 `$ENV`·바인딩 토큰은 적힌 그대로 두고 노트로 알리며, 주면 retest가 보내는 그대로 값을 채웁니다(값이 없는 바인딩은 거부). 그런 단계가 없으면 이슈를 만든 플로우를 캡처한 그대로 씁니다. `raw:` 형식에 캡처한 그대로 들어가며, 대상과 같은 `Host` 값과 absolute-form의 `scheme://authority`만 `{{Hostname}}` / `{{RootURL}}`로 바뀌고(접힌 `Host`나 끝에 공백이 있는 `Host`는 그대로) 헤더 줄바꿈은 LF로 적힙니다. HTTP/2·HTTP/3 캡처의 요청 줄은 `HTTP/1.1`로 적습니다. 그 버전 토큰은 gori가 프레임을 h1 모양으로 옮긴 것이기 때문입니다. UTF-8이 아니거나, 헤더에 단독 CR/LF가 있거나, 헤더가 CRLF CRLF로 끝나지 않는 요청은 거부합니다. 상태 코드 매처는 항상 들어갑니다(저장된 응답이 retest `status:` 기대값을 만족하면 그 기대값, 아니면 저장된 응답의 코드). `word` 매처는 저장된 응답이 그 경로에서 retest `json:<path>=<value>` 기대값을 만족하고, 값이 4자 이상이며 JSON 불리언·null·숫자가 아닐 때만 추가하고, 없으면 상태 코드만 본다는 사실을 STDERR와 주석으로 알립니다. `--include-sensitive`를 주지 않으면 인증 헤더 값과 프로젝트 마스킹 프로필이 가리는 본문 값·단어는 템플릿에 들어가지 않으며, 프로필이 기대값을 가렸으면 노트로 알립니다. gori는 템플릿을 실행하지 않습니다.
+`issues show <id> --format nuclei`는 이슈 하나를 [Nuclei](https://docs.projectdiscovery.io/templates/introduction) 템플릿으로 씁니다. gori가 없는 CI 작업이나 팀도 같은 검증을 다시 돌릴 수 있습니다. 요청은 이슈의 첫 retest `variant` 단계가 있으면 그것을 쓰며, 손으로 입력한 헤더는 CRLF로 바꿉니다. `--include-sensitive`를 주지 않으면 `$ENV`·바인딩 토큰은 적힌 그대로 두고 노트로 알리며, 주면 retest가 보내는 그대로 값을 채웁니다(값이 없는 바인딩은 거부). 그런 단계가 없으면 이슈를 만든 플로우를 캡처한 그대로 씁니다. `raw:` 형식에 캡처한 그대로 들어가며, 대상과 같은 `Host` 값과 absolute-form의 `scheme://authority`만 `{{Hostname}}` / `{{RootURL}}`로 바뀌고(접힌 `Host`나 끝에 공백이 있는 `Host`는 그대로) 헤더 줄바꿈은 LF로 적힙니다. HTTP/2·HTTP/3 캡처의 요청 줄은 `HTTP/1.1`로 적습니다. 그 버전 토큰은 gori가 프레임을 h1 모양으로 옮긴 것이기 때문입니다. UTF-8이 아니거나, 헤더에 단독 CR/LF가 있거나, 헤더가 CRLF CRLF로 끝나지 않는 요청은 거부합니다. Nuclei가 애너테이션으로 읽는 줄(`@Host:`, `@tls-sni:`, `@timeout:`, `@once`)이 있는 요청도 거부합니다. `@Host:`는 요청을 다른 호스트로 보내기 때문입니다. 상태 코드 매처는 항상 들어갑니다(저장된 응답이 retest `status:` 기대값을 만족하면 그 기대값, 아니면 저장된 응답의 코드). `word` 매처는 저장된 응답이 그 경로에서 retest `json:<path>=<value>` 기대값을 만족하고, 값이 4자 이상이며 JSON 불리언·null·숫자가 아닐 때만 추가하고, 없으면 상태 코드만 본다는 사실을 STDERR와 주석으로 알립니다. `--include-sensitive`를 주지 않으면 인증 헤더 값과 프로젝트 마스킹 프로필이 가리는 본문 값·단어는 템플릿에 들어가지 않으며, 프로필이 기대값을 가렸으면 노트로 알립니다. gori는 템플릿을 실행하지 않습니다.
 
 이 로그에서 자격 증명 헤더 값은 기본적으로 가려지며, 무언가 가려졌으면 메시지에 `gori/sensitiveHeadersRedacted: true`가 붙습니다. `history --format json`, `evidence show`와 같은 기본값입니다. `--include-sensitive`를 주면 캡처된 값을 씁니다. 반복된 헤더는 그 필드가 허용하는 방식으로 합칩니다. 리스트 값은 `, `로, `Cookie` 쌍은 `; `로 잇습니다. `Set-Cookie`는 합칠 수 없으므로 필드들을 줄바꿈으로 이어 쓰고, 메시지의 `gori/setCookie` 속성에도 필드마다 하나씩 나열합니다.
 
@@ -1959,7 +1960,9 @@ gori run project import engagement.gori --name "API test copy"
 
 프로젝트를 만들기 전에 아카이브의 flow·세션 슬롯·env 변수 개수와 프로젝트 업스트림 자격증명 설정 여부를 stderr에 출력합니다. 기존 표시 이름·디렉터리 slug·짧은 id와 충돌하면 거부하며, 거부 메시지에서 해결책으로 `--name`을 안내합니다. 가져온 프로젝트에는 새 짧은 id가 발급되며 로컬 워크스페이스 바인딩과 잠금 파일은 포함되지 않습니다. 이전 DB 스키마는 프로젝트를 처음 열 때 마이그레이션합니다. 현재 빌드가 지원하는 것보다 새로운 스키마는 거부합니다. 가져온 프로젝트는 목록에 추가되지만 자동으로 열리지는 않습니다.
 
-사본은 데이터로만 들어옵니다. 가져오기는 프로젝트 네트워크 설정(`net.*`), 호스트 오버라이드, Rewriter/Colormarker 전역 규칙 오버라이드, Probe 모드를 버리고, 모든 세션 슬롯의 자동 갱신을 끄며, `pipe` 규칙·파일 기반 short-circuit 규칙·`exec` 커스텀 probe 규칙을 비활성화합니다. 그 밖에 켜져 있는 Rewriter·추출 규칙은 그대로 켜져 있어 사본이 캡처를 시작하면 바로 트래픽에 적용되므로, gori가 그 개수를 알려 주고 아카이브가 기본 마스킹을 끄는 경우에도 알려 줍니다. 테이블이나 열 이름의 대소문자가 다른 아카이브는 거부합니다. 검토한 뒤 신뢰하는 것만 다시 켜세요.
+사본은 데이터로만 들어옵니다. 가져오기는 프로젝트 네트워크 설정(`net.*`), 호스트 오버라이드, Rewriter/Colormarker 전역 규칙 오버라이드, Probe 모드를 버리고, 모든 세션 슬롯의 자동 갱신을 끄며, `pipe` 규칙·파일 기반 short-circuit 규칙·`exec` 커스텀 probe 규칙을 비활성화합니다. 그 밖에 켜져 있는 Rewriter·추출 규칙은 그대로 켜져 있어 사본이 캡처를 시작하면 바로 트래픽에 적용되므로, gori가 그 개수를 알려 주고 아카이브가 기본 마스킹을 끄거나 자체 마스킹 프로필을 가져오는 경우에도 알려 줍니다. 테이블이나 열 이름의 대소문자가 다른 아카이브는 거부합니다. 검토한 뒤 신뢰하는 것만 다시 켜세요.
+
+아카이브의 프로젝트 설명은 가져온 것으로 표시되어 남습니다. 직접 설명을 쓰기 전까지(`project describe` 또는 Project 탭) MCP는 그 설명을 운영자의 지침이 아니라 데이터로 에이전트에 전달합니다.
 
 #### project delete {#project-delete}
 
@@ -2334,7 +2337,7 @@ rewriter  (can carry commands)
 | `--sections a,b` | 공통 | 쉼표로 구분한 섹션 이름, 최소 하나. export 기본값은 비밀을 담은 섹션을 제외한 전부, import 기본값은 파일에 있는 전부 |
 | `-o`, `--out FILE` | export | stdout 대신 파일로 기록 |
 | `--dry-run` | import | 적용될 섹션만 출력하고 아무것도 쓰지 않고 종료 |
-| `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
+| `--allow-commands` | import | 외부 명령을 실행하거나, 로컬 파일을 제공하거나, 환경 변수를 프록시나 재작성한 요청으로 보내는 룰을 적용합니다. 프로필이 그런 룰을 담고 있으면 필수입니다. 없으면 import는 거부되고 아무것도 쓰이지 않습니다 |
 | `--json` | tls-fingerprint | 리포트를 JSON으로 출력. 분해된 JA3 문자열과 `ja4_r`가 항상 포함됩니다 |
 | `--preset NAME` | tls-fingerprint | 전송 단위 `--tls-preset NAME` 오버라이드가 대신 보낼 것을 보고 (아래 참고) |
 
@@ -2371,7 +2374,7 @@ export가 그런 섹션을 담게 되면 `-o FILE`은 `0600`으로 생성되고,
 
 앞의 셋은 [프로세스 훅](/ko/guide/scripting/#process-hooks)입니다. 다섯 중 위험이 가장 큰 것은 `statusline`입니다. argv exec이 아니라 완전한 셸을 쓰고, 같은 섹션에 자기 `enabled`를 들고 있어 프로필 하나로 바로 활성화되며, 트래픽 없이 타이머만으로 실행됩니다. `editor`는 프로필이 값을 지정했을 때만 보고합니다. 비어 있으면 gori는 받는 쪽의 `$VISUAL`/`$EDITOR`/`vi`로 넘어갑니다.
 
-명령을 실행하지는 않지만 같은 방식으로 나열되고 차단되는 형태가 둘 더 있으며, `env`와 `file` 행으로 표시됩니다. `password_env`가 있는 `upstream_rules` 항목(gori가 내 머신에서 그 변수를 읽어 프로필이 지정한 프록시로 보냅니다)과 `body_file`이 있는 `rewriter` short-circuit(매칭된 호스트의 페이지에 로컬 파일을, `respond: dir`이면 디렉터리를 제공합니다)입니다.
+명령을 실행하지는 않지만 같은 방식으로 나열되고 차단되는 형태가 셋 더 있으며, `env`와 `file` 행으로 표시됩니다. `password_env`가 있는 `upstream_rules` 항목(gori가 내 머신에서 그 변수를 읽어 프로필이 지정한 프록시로 보냅니다), 치환 값에 `$ENV`나 `$BIND` 토큰이 있는 `rewriter` 룰(내 머신에 저장된 값을 룰이 매칭하는 호스트로 가는 트래픽에 써 넣습니다), 그리고 `body_file`이 있는 `rewriter` short-circuit(매칭된 호스트의 페이지에 로컬 파일을, `respond: dir`이면 디렉터리를 제공합니다)입니다.
 
 `export`는 개수를 stderr로 알리고, stdout의 프로필은 깨끗하게 둡니다:
 
@@ -2393,7 +2396,7 @@ importing them is the same trust decision as running the author's script
 gori settings import: refused — the 5 entries listed above run a local command with your privileges. Read them, then pass --allow-commands. Nothing was written.
 ```
 
-명령을 읽고 나서 `--allow-commands`를 주세요. 대화형 프롬프트는 없으므로 이 플래그가 확인 절차입니다. 프로필이 담고는 있지만 꺼둔 항목은 `[disabled]`로 표시됩니다. 누군가 켜기 전까지는 아무것도 실행하지 않지만, 파일에는 여전히 들어 있습니다. `--sections`로 범위를 좁히면 이 판단도 함께 좁아집니다. `network`만 적용하는 import는 아무것도 활성화하지 않으므로 항목을 나열하지도, 플래그를 요구하지도 않습니다.
+명령을 읽고 나서 `--allow-commands`를 주세요. 대화형 프롬프트는 없으므로 이 플래그가 확인 절차입니다. 프로필이 담고는 있지만 꺼둔 항목은 `[disabled]`로 표시됩니다. 누군가 켜기 전까지는 아무것도 실행하지 않지만, 파일에는 여전히 들어 있습니다. `--sections`로 범위를 좁히면 이 판단도 함께 좁아집니다. `network`만 적용하는 import는 아무것도 활성화하지 않으므로 항목을 나열하지도, 플래그를 요구하지도 않습니다. 다만 프로필이 인증서 검증을 끄거나, 새 업스트림 프록시로 트래픽을 보내거나, 프록시나 리스너를 루프백 밖에 바인드하면 안내를 출력합니다.
 
 ### `gori settings tls-fingerprint` {#gori-settings-tls-fingerprint}
 

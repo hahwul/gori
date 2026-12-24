@@ -174,7 +174,10 @@ module Gori
 
         getter declarations : Array({String, String})
 
-        def initialize(@schemas : Schemas)
+        # `budget` is charged for the markup as it is written and for the schema nodes read:
+        # MAX_BODY_NODES counts elements, whatever a type they share holds beside them (a
+        # 90 KB WSDL whose one type was a list of `<any/>` took 4 GB).
+        def initialize(@schemas : Schemas, @budget : Budget)
           @prefixes = {} of String => String
           @used = Set(String).new(["soapenv"])
           @declarations = [] of {String, String}
@@ -296,6 +299,7 @@ module Gori
         # else xsd:anyType.
         private def decl_content(decl : Node, owner_ns : String, depth : Int32,
                                  level : Int32, path : Trail) : Content
+          @budget.spend(decl.attrs.size + decl.children.size)
           inline = decl.element?(XSD_NS, "complexType") || decl.element?(XSD_NS, "simpleType")
           return content_of(nil, inline, owner_ns, depth, level, path) if inline
           ty = decl.qname_attr?("type")
@@ -317,6 +321,7 @@ module Gori
             return Content.new(children: comment_line(depth, "unresolved type #{qn_s(type_qn)}#{hint_for(type_qn[0])}"))
           end
           return Content.new(text: "string") unless type_node
+          @budget.spend(type_node.children.size)
           if type_qn
             step = Step.new(false, type_qn)
             if path.includes?(step)
@@ -422,6 +427,7 @@ module Gori
 
         private def particles_of(nodes : Array(Node), owner_ns : String, depth : Int32,
                                  level : Int32, path : Trail) : String
+          @budget.spend(nodes.size)
           String.build do |io|
             nodes.each do |c|
               next unless c.uri == XSD_NS
@@ -478,6 +484,8 @@ module Gori
         private def render(tag : String, content : Content, depth : Int32,
                            reps : Int32, extra : String = "") : String
           pad = "  " * depth
+          own = 2 * (pad.bytesize + tag.bytesize) + content.attrs.bytesize + extra.bytesize + (content.text.try(&.bytesize) || 0)
+          @budget.charge(reps.to_i64 * own + (reps - 1).to_i64 * content.children.bytesize)
           String.build do |io|
             reps.times do
               charge
@@ -494,6 +502,7 @@ module Gori
         end
 
         private def comment_line(depth : Int32, message : String) : String
+          @budget.charge(2 * depth + message.bytesize)
           "#{"  " * depth}<!-- #{message.gsub("--", "- -")} -->\n"
         end
 

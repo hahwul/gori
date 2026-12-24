@@ -32,7 +32,7 @@ module Gori
       end
 
       # A captured string for a COMMENT or prose note inside generated code — `# note: …` in
-      # Python, `# header '…' omitted` in a shell command, `<!-- … -->` in the CSRF page. A
+      # Python, `<!-- … -->` in the CSRF page (a shell command's has `shell_note`). A
       # comment is not a literal, so the language does no unescaping there and nothing has to
       # round-trip; what matters is that the bytes cannot END the comment. They could: a header
       # name survives a Burp XML / raw-request / archive import byte-exact (P7), and a bare CR
@@ -47,6 +47,42 @@ module Gori
         bytes = s.to_slice
         return s if bytes.all? { |b| 0x20_u8 <= b <= 0x7e_u8 }
         String.build { |io| bytes.each { |b| double_quoted_byte(io, b) } }
+      end
+
+      # A note printed beside a generated SHELL command, as one `#` line. `text` may hold captured
+      # bytes; the caller does not escape them.
+      #
+      # `comment` is not enough here, because a `#` line is not a comment everywhere: a zsh without
+      # INTERACTIVE_COMMENTS (macOS's default) runs it as a command named `#`. "command not found:
+      # #" is harmless only while the rest of the line is plain words, and a captured `|sh|` was a
+      # pipe. So every byte a shell could act on becomes `\xNN`, whoever wrote it — word a note
+      # without quotes, parentheses or semicolons and it stays readable.
+      def self.shell_note(text : String) : String
+        String.build do |io|
+          io << "# "
+          text.to_slice.each do |b|
+            if shell_plain?(b)
+              io.write_byte(b)
+            else
+              io << "\\x" << b.to_s(16).rjust(2, '0')
+            end
+          end
+        end
+      end
+
+      private def self.shell_plain?(b : UInt8) : Bool
+        return true if 0x61 <= b <= 0x7a || 0x41 <= b <= 0x5a || 0x30 <= b <= 0x39
+        " ._/:+,-%@".to_slice.includes?(b)
+      end
+
+      # `command` with its notes below it. Each note is a line of its own and the command ends
+      # before the first: continued with ` \` onto a `#` line, the note's words were more arguments
+      # of the command in the zsh `shell_note` is about.
+      def self.with_shell_notes(command : String, notes : Array(String)) : String
+        String.build do |io|
+          io << command
+          notes.each { |note| io << '\n' << shell_note(note) }
+        end
       end
 
       # Emit one CHARACTER into a `"…"` literal for a JS string the ENGINE re-encodes on its way

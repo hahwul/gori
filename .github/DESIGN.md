@@ -7803,3 +7803,31 @@ six of the nine default tabs took three keys to reach a pane: `5 ↵ ↵`.
   name the digit on a tab with a strip. Without one, `↵` is as short and already named.
 - **A saved Repeater session opens on REQUEST**, as one sent from History does. TARGET stays the
   start of a `^N` session only, whose URL is a placeholder.
+
+### 2026-12-24 — An archive's description is data, not the operator's guidance (#2352)
+
+Refines: 2026-11-17 (#1911). A project description reaches an agent as guidance from whoever set
+the project up, and an imported archive's was written by whoever packed it. Import keeps the text
+for the operator and stores its digest beside it (`Project::IMPORTED_DESCRIPTION_KEY`); while the
+two match, the handshake and `description_note` call it data from an archive. A digest rather than
+a flag, so a write from any surface, or from an older gori, ends the mark with nothing to clear.
+
+### 2026-12-24 — A captured chain runs once the operator has opened it (#2352)
+
+Refines: 2026-12-23 (captured bytes keep their provenance). A capture's `§` is inert until the
+operator marks something in that tab, and then every `§` in the buffer is live, a page's own
+`§x¦exec:…§` included. The send is now refused, naming the command, until the operator opens that
+marker's chain and saves it. Pasted curl text asks with a second `Enter`, since the paste is
+where the marker comes in. `gori run repeater create` prints a note and does not refuse, because
+nothing there renders a marker.
+
+- Every command waits in a tab whose capture holds a `¦`, raw or behind an escape
+  (`CapturedText`), the operator's own included until they save it once. Comparing the text of
+  the two did not hold: a page can leave `x¦exec:…` for the operator's `§` to close over, and
+  **Convert body to…** decodes, joins and re-escapes what it wrote. Counting how many escapes a
+  conversion had used up did not hold either: a page adds escapes of escapes, and an operator who
+  types over an escaped value looks the same. The row of such a tab stays a capture once its flow
+  is deleted.
+- A source map on another origin than its script is a URL the page chose, so it is judged like a
+  redirect hop: only a configured scope that includes it lets it through, and `--allow-unscoped`,
+  which the operator gave for the script, does not. MCP asks for the map's host by name.

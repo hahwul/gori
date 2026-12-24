@@ -87,7 +87,7 @@ module Gori
           p.on("--unpack=FLOW_ID", "ACTIVE: fetch the source map FLOW_ID points at (//# sourceMappingURL) and store the endpoints hidden in its original sources") do |v|
             o.unpack = parse_count(v, "--unpack").to_i64
           end
-          p.on("--allow-unscoped", "With --unpack: fetch the .map even when its host is outside (or without) the project scope") { o.allow_unscoped = true }
+          p.on("--allow-unscoped", "With --unpack: fetch the .map even when it is outside (or without) the project scope; one on another origin than its script still needs the scope") { o.allow_unscoped = true }
           p.on("--insecure-upstream", "With --unpack: skip upstream TLS verification when fetching the .map") { o.insecure = true }
           p.on("-qQL", "--query=QL", "With --scan: only scan flows matching this QL query") { |v| o.query = once(o.query, v, "-q/--query") }
           p.on("--max-flows=N", "With --scan: newest responses to read (default #{JsRefs::DEFAULT_MAX_FLOWS})") do |v|
@@ -129,27 +129,35 @@ module Gori
 
       # ACTIVE: fetch (or inline-parse) a flow's source map and store the endpoints its original
       # sources reveal. The one active path of this command — the scope gate it goes through is
-      # the project's, waivable with --allow-unscoped, Sandbox still applying.
+      # the project's, waivable with --allow-unscoped, Sandbox still applying. The waiver does not
+      # reach a map on another origin than its script, as it does not reach a redirect hop.
       private def self.sitemap_js_unpack(store : Store, project : Project, o : SitemapJsArgs) : Nil
         return unless id = o.unpack
         detail = store.get_flow(id)
         return (STDERR.puts "gori run sitemap js: --unpack: no flow with id #{id}") unless detail
         overrides = Gori::HostOverrides.load(store)
         outbound = project_outbound(project, o.allow_unscoped?)
+        elsewhere = nil.as(Gori::Outbound?)
+        strict = -> : Gori::Outbound do
+          ob = project_outbound(project, false)
+          ob.waiver = nil
+          elsewhere = ob
+        end
         report = begin
-          Gori::Sourcemap.unpack(store, detail, outbound, verify: !o.insecure?, overrides: overrides)
+          Gori::Sourcemap.unpack(store, detail, outbound, elsewhere: strict, verify: !o.insecure?, overrides: overrides)
         ensure
           outbound.close
+          elsewhere.try(&.close)
         end
-        STDERR.puts "gori run sitemap js: #{sitemap_js_unpack_summary(id, report)}"
+        STDERR.puts "gori run sitemap js: #{CLI::Output.term_line(sitemap_js_unpack_summary(id, report))}"
       end
 
       def self.sitemap_js_unpack_summary(id : Int64, r : Gori::Sourcemap::Report) : String
         if err = r.error
-          return "--unpack ##{id}: #{err}"
+          return "--unpack ##{id}: #{CLI::Output.term_line(err)}"
         end
         origin = r.origin.try(&.to_s.downcase) || "parsed"
-        parts = ["--unpack ##{id}: #{origin} source map",
+        parts = ["--unpack ##{id}: #{origin} source map#{r.elsewhere.try { |host| " from #{host}" }}",
                  "#{r.sources} source#{r.sources == 1 ? "" : "s"}",
                  Gori.plural(r.refs.size, "endpoint")]
         parts << "stored" if r.stored

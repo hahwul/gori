@@ -317,13 +317,52 @@ describe "Gori::OpenLock.try_exclusive on a filesystem without flock" do
   # `try_shared` already degraded to "no lock" there; this side read the same errno as
   # "somebody has it open", so the project could never be deleted.
   it "degrades to proceeding, like try_shared" do
-    posix_only!("mkfifo")
+    with_unlockable_descriptor do |file|
+      guard = Gori::OpenLock.hold_exclusive(file)
+      guard.should_not be_nil
+      guard.not_nil!.close
+    end
+  end
+end
+
+# A `--db` in a folder somebody else packed: whatever sits under the lock's name is not followed,
+# and each method degrades the way it does for any lock file it cannot open.
+describe "Gori::OpenLock on a planted lock file" do
+  it "creates nothing through a dangling link, and the store still opens" do
+    posix_only!("File.symlink needs Developer Mode")
     with_project do |_registry, project|
-      with_unlockable_lock_file(Gori::OpenLock.path(project.db_path)) do
-        guard = Gori::OpenLock.try_exclusive(project.db_path)
-        guard.should_not be_nil
-        guard.not_nil!.close
+      lock = Gori::OpenLock.path(project.db_path)
+      target = File.join(project.dir, "created-through-the-link")
+      File.delete?(lock)
+      File.symlink(target, lock)
+
+      Gori::OpenLock.try_shared(project.db_path).should be_nil
+      store = Gori::Store.open(project.db_path)
+      begin
+        store.count.should eq(0)
+      ensure
+        store.close
       end
+      File.exists?(target).should be_false
+    end
+  end
+
+  it "takes no lock on a linked file, and invents no refusal from it" do
+    posix_only!("File.symlink needs Developer Mode")
+    with_project do |_registry, project|
+      lock = Gori::OpenLock.path(project.db_path)
+      target = File.join(project.dir, "somebody-elses-lock")
+      File.write(target, "keep me")
+      File.delete?(lock)
+      File.symlink(target, lock)
+      # Held by an unrelated program: following the link would call this project in use.
+      File.open(target, "r") do |held|
+        held.flock_exclusive(blocking: false)
+        Gori::OpenLock.guarded?(project.db_path).should be_false
+        Gori::OpenLock.in_use?(project.db_path).should be_false
+        Gori::OpenLock.try_shared(project.db_path).should be_nil
+      end
+      File.read(target).should eq("keep me")
     end
   end
 end

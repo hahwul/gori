@@ -9,7 +9,51 @@ module Gori
       HTTP_METHODS  = %w[get post put patch delete head options trace]
       MAX_REF_DEPTH = 64
 
+      # Requests one spec may become. Well above the largest published specs (a cloud vendor's
+      # whole API is around 20 000 operations): nine methods behind one shared path item are 25
+      # bytes per path, so a 1 MB file otherwise put 350 000 rows in History.
+      MAX_FLOWS = 50_000
+
       private class RemoteReference < Gori::Error
+      end
+
+      # The document, and what reading it may still cost. A `$ref` puts one node behind any number
+      # of operations, so work and output are both products of two parts of the file.
+      private class Spec
+        # Parameters, properties, references and list members looked at, over the whole file: 5 000
+        # operations of 2 000 each. Output has its own ceiling (`Budget`); this bounds what is
+        # read and leaves nothing behind, an optional parameter or an enum of nulls.
+        MAX_STEPS = 10_000_000
+
+        getter root : JSON::Any
+        # What each `$ref` came to, and the ones that name nothing usable: working one out is a
+        # walk from the root, and a raise for a bad one, in every operation that shares it.
+        getter refs = {} of String => JSON::Any
+        getter bad_refs = Set(String).new
+
+        def initialize(@root : JSON::Any, @budget : Budget, @pace : Pace)
+          @steps = 0
+        end
+
+        delegate :[]?, to: @root
+        delegate charge, json, spend, start_entry, to: @budget
+        delegate tick, to: @pace
+
+        def step(n : Int32 = 1) : Nil
+          before = @steps
+          @steps += n
+          if @steps > MAX_STEPS
+            raise Budget::Exceeded.new("the OpenAPI spec takes over #{MAX_STEPS} steps to read " \
+                                       "(its operations share too many parameters or schemas)")
+          end
+          @pace.tick if before >> 8 != @steps >> 8
+        end
+
+        # `text`, charged as one more copy of it.
+        def copy(text : String) : String
+          charge(text.bytesize)
+          text
+        end
       end
 
       # Whether *path* holds an OpenAPI 3 or Swagger 2.0 document, for a surface about to
@@ -26,13 +70,14 @@ module Gori
         false
       end
 
-      def self.parse_file(path : String, prov : Provenance = Provenance.none) : ParseResult
-        spec = spec_file(path)
+      def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
+        root = spec_file(path, pace)
         # A valid-JSON-but-wrong-shape spec (top-level array/scalar) must yield a clean
         # Gori::Error, not the raw Exception JSON::Any#[](String) throws on a non-Hash —
         # cmd_import only rescues Gori::Error. Guarding here also makes the later
         # spec["servers"]/["security"]/["components"] accesses safe (spec is a Hash).
-        raise Gori::Error.new("OpenAPI spec is not a JSON object") unless spec.as_h?
+        raise Gori::Error.new("OpenAPI spec is not a JSON object") unless root.as_h?
+        spec = Spec.new(root, Budget.new(File.size(path)), pace)
         paths = spec["paths"]?
         raise Gori::Error.new("OpenAPI spec missing paths") unless paths
         # A `paths` that isn't an object (null / string / array) is a malformed spec, not
@@ -45,30 +90,44 @@ module Gori
         now = Time.utc.to_unix * 1_000_000
         pairs = [] of Builder::FlowPair
         skips = Skips.new
+        dropped = 0
         # `url_path`, not `path`: the enclosing method's `path` is the SPEC FILE on disk, and a
         # block parameter named `path` shadows it for the whole loop body.
         paths_h.each do |url_path, item|
+          spec.tick
           resolved_item = resolve_path_item(spec, item)
           unless resolved_item
             skips.add("path #{url_path}", "unresolvable path item")
             next
           end
           HTTP_METHODS.each do |m|
+            if pairs.size >= MAX_FLOWS
+              dropped += 1 if resolved_item[m]? rescue nil
+              next
+            end
+            spec.step
+            spec.start_entry
             flow, why = import_operation(now, base, url_path.to_s, m, resolved_item,
               spec, swagger2, schemes, root_security, prov)
             if flow
+              spec.spend(flow)
               pairs << flow
             elsif why
+              spec.step(FAILED)
               skips.add("#{m.upcase} #{url_path}", why)
             end
           end
         end
-        skips.result(pairs)
+        result = skips.result(pairs)
+        return result if dropped == 0
+        # FIRST, so neither the notes' own cap nor a toast that shows one note can hide it.
+        capped = "stopped at #{MAX_FLOWS} operations: #{Gori.plural(dropped, "more operation")} in the spec not imported"
+        result.copy_with(notes: [capped] + result.notes)
       end
 
-      private def self.resolve_path_item(spec : JSON::Any, item : JSON::Any) : JSON::Any?
+      private def self.resolve_path_item(spec : Spec, item : JSON::Any) : JSON::Any?
         resolve_ref(spec, item)
-      rescue ex : RemoteReference
+      rescue ex : RemoteReference | Budget::Exceeded | Pace::Cancelled
         raise ex
       rescue
         nil
@@ -77,7 +136,7 @@ module Gori
       # Return why the operation was skipped separately from the optional flow: a missing
       # method is ordinary (nil), while a malformed operation is a counted skip.
       private def self.import_operation(now : Int64, base : String, url_path : String,
-                                        method : String, item : JSON::Any, spec : JSON::Any,
+                                        method : String, item : JSON::Any, spec : Spec,
                                         swagger2 : Bool, schemes : Hash(String, String),
                                         root_security : JSON::Any?, prov : Provenance) : Tuple(Builder::FlowPair?, String?)
         # External references are reported to the operator instead of being counted as skips.
@@ -87,24 +146,27 @@ module Gori
         # OpenAPI 3 lets an operation or a path item name its own servers, overriding the
         # root list — gori's own export writes one per path when a capture spans hosts.
         unless swagger2
-          base = local_server_url(op.as_h?.try(&.["servers"]?)) ||
-                 local_server_url(item.as_h?.try(&.["servers"]?)) || base
+          base = local_server_url(spec, op.as_h?.try(&.["servers"]?)) ||
+                 local_server_url(spec, item.as_h?.try(&.["servers"]?)) || base
         end
         {operation_to_flow(now, base, url_path, method, op, item, spec, swagger2,
           schemes, root_security, prov), nil}
-      rescue ex : RemoteReference
+      rescue ex : RemoteReference | Budget::Exceeded | Pace::Cancelled
         raise ex
       rescue ex
         {nil, ex.message.presence || ex.class.name}
       end
 
-      private def self.spec_file(path : String) : JSON::Any
+      private def self.spec_file(path : String, pace : Pace = Pace.new) : JSON::Any
         raw = File.read(path).lchop('\u{FEFF}')
         json_raw = case File.extname(path).downcase
                    when ".yaml", ".yml"
                      begin
                        yaml_prescan!(raw)
-                       YAML.parse(raw).to_json
+                       # An alias is a pointer until it is written out, and the stdlib guard below
+                       # counts aliases, not the bytes each stands for. Twice the source leaves
+                       # room for the quotes and brackets YAML does without.
+                       Budget.new(raw.bytesize.to_i64 * 2, MAX_ALIASED).document(YAML.parse(raw))
                      rescue ex : YAML::ParseException
                        raise Gori::Error.new("OpenAPI spec is not valid YAML: #{ex.message}")
                      rescue ex : JSON::Error
@@ -133,10 +195,14 @@ module Gori
                    else
                      raw
                    end
-        JSON.parse(json_raw)
+        pace.json(json_raw)
       rescue ex : JSON::ParseException
         raise Gori::Error.new("OpenAPI spec is not valid JSON: #{ex.message}")
       end
+
+      # Bytes a YAML spec's aliases may add. Below `Budget::MAX_GROWTH` because the tree parsed
+      # out of them costs about ten times as much.
+      MAX_ALIASED = 32 * 1024 * 1024
 
       # Refuse, before `YAML.parse`, a mapping key that is not a scalar. `YAML.parse` inserts
       # every key into a Hash, and comparing two keys that are CYCLIC sequences
@@ -145,7 +211,8 @@ module Gori
       # OpenAPI keys are strings, so nothing real is lost. The walk is iterative and over
       # `YAML::Nodes`, where an alias is a node pointing at its anchor rather than a copy of
       # it, so it visits each written node once and never follows a cycle. (An alias bomb
-      # needs no guard here: the stdlib pull parser refuses "excessive aliasing" itself.)
+      # needs no guard here: the stdlib pull parser refuses "excessive aliasing" itself, and
+      # `spec_file` caps what the rest write out to.)
       private def self.yaml_prescan!(raw : String) : Nil
         stack = YAML::Nodes.parse(raw).nodes.dup
         while node = stack.pop?
@@ -164,8 +231,8 @@ module Gori
         end
       end
 
-      private def self.server_base(spec : JSON::Any) : String
-        server_url(spec["servers"]?) ||
+      private def self.server_base(spec : Spec) : String
+        server_url(spec, spec["servers"]?) ||
           raise Gori::Error.new("OpenAPI spec missing servers — add a servers[0].url block")
       end
 
@@ -173,13 +240,21 @@ module Gori
       # keep the root: a relative (`/v2`) entry, or a templated one naming a variable it gives no
       # `default` for, is valid OpenAPI but names no host by itself, and used to import against
       # the root server — so it still does, rather than skipping the operation.
-      private def self.local_server_url(servers : JSON::Any?) : String?
-        server_url(servers) rescue nil
+      private def self.local_server_url(spec : Spec, servers : JSON::Any?) : String?
+        return nil unless servers
+        spec.step(20) # a URL parse, on every operation the list is shared by
+        begin
+          server_url(spec, servers)
+        rescue ex : Budget::Exceeded | Pace::Cancelled
+          raise ex
+        rescue
+          nil
+        end
       end
 
       # `servers[0].url` of a root, path-item or operation `servers` list, or nil when the
       # list is absent or empty.
-      private def self.server_url(servers : JSON::Any?) : String?
+      private def self.server_url(spec : Spec, servers : JSON::Any?) : String?
         if servers && (arr = servers.as_a?) && (first = arr[0]?)
           # `servers: ["https://api.example.com"]` is a common YAML shorthand but not the
           # OpenAPI shape, and `as_a?` proves only that the ELEMENT exists, not that it is an
@@ -193,7 +268,7 @@ module Gori
           # `JSON.parse` hands raw bytes through unchecked, and the variable gsub below is PCRE,
           # which RAISES on invalid UTF-8 — outside the per-operation rescue.
           raise Gori::Error.new("OpenAPI servers[0].url is not valid UTF-8") unless url.valid_encoding?
-          url = substitute_server_variables(url, first_h["variables"]?)
+          url = substitute_server_variables(spec, spec.copy(url), first_h["variables"]?)
           # A relative server URL ("/v3", "./v3", "../v3", "v3") has no host authority:
           # every generated request would prepend "https://" onto it, either yielding an
           # empty host ("https:///v3/...") or a bogus one ("https://./v3/..." → host
@@ -228,7 +303,7 @@ module Gori
       # path. A spec that leaves `default` out (it is required, but common in the wild) and lists
       # an `enum` gets its first member — the one value it names. A variable with neither names
       # no URL, so it is refused rather than guessed.
-      private def self.substitute_server_variables(url : String, variables : JSON::Any?) : String
+      private def self.substitute_server_variables(spec : Spec, url : String, variables : JSON::Any?) : String
         return url unless url.includes?('{')
         vars = variables.try(&.as_h?)
         url.gsub(SERVER_VARIABLE) do |_, match|
@@ -236,14 +311,15 @@ module Gori
           var = vars.try(&.[name]?).try(&.as_h?)
           chosen = var.try(&.["default"]?) || var.try(&.["enum"]?).try(&.as_a?).try(&.first?)
           value = chosen.try { |d| d.as_s? || (d.raw.is_a?(Int64 | Float64) ? d.to_json : nil) }
-          value || raise Gori::Error.new(
-            %(OpenAPI servers[0].url variable {#{name}} has no default — add servers[0].variables.#{name}.default))
+          raise Gori::Error.new(
+            %(OpenAPI servers[0].url variable {#{name}} has no default — add servers[0].variables.#{name}.default)) unless value
+          spec.copy(value)
         end
       end
 
       # Swagger 2.0 puts the authority and base path in separate root fields. Its `schemes`
       # list is optional; when absent, HTTPS is the safest usable default for a local template.
-      private def self.swagger2_base(spec : JSON::Any) : String
+      private def self.swagger2_base(spec : Spec) : String
         host = spec["host"]?.try(&.as_s?).try(&.presence) ||
                raise Gori::Error.new("Swagger 2.0 spec missing host — add a host value")
         scheme = spec["schemes"]?.try(&.as_a?).try(&.first?).try(&.as_s?).try(&.downcase) || "https"
@@ -262,7 +338,7 @@ module Gori
 
       private def self.operation_to_flow(created_at : Int64, base : String, path : String,
                                          method : String, op : JSON::Any, item : JSON::Any,
-                                         spec : JSON::Any, swagger2 : Bool,
+                                         spec : Spec, swagger2 : Bool,
                                          schemes : Hash(String, String),
                                          root_security : JSON::Any?,
                                          prov : Provenance) : Builder::FlowPair
@@ -278,7 +354,7 @@ module Gori
         ct, body = request_payload(spec, op, params, swagger2)
         headers << {"Content-Type", ct} if ct
         headers.concat(header_params(spec, params))
-        security_headers(op, root_security, schemes).each { |name| headers << {name, "PLACEHOLDER"} }
+        security_headers(spec, op, root_security, schemes).each { |name| headers << {name, "PLACEHOLDER"} }
         Builder.pending_request(created_at, url, method.upcase, headers, body,
           source_surface: prov.surface, source_ref: prov.ref)
       end
@@ -289,11 +365,11 @@ module Gori
         "#{b}#{p}"
       end
 
-      private def self.request_payload(spec : JSON::Any, op : JSON::Any,
+      private def self.request_payload(spec : Spec, op : JSON::Any,
                                        params : Array(JSON::Any), swagger2 : Bool) : {String?, Bytes?}
         if swagger2
           if body_param = params.find { |p| p["in"]?.to_s == "body" }
-            content_type = consumes(spec, op).first? || "application/json"
+            content_type = consumes(spec, op) || "application/json"
             return {content_type, body_stub(spec, body_param["schema"]?, content_type)}
           end
           form_params = params.select { |p| p["in"]?.to_s == "formData" }
@@ -304,7 +380,7 @@ module Gori
       end
 
       # An OpenAPI 3 operation's `requestBody`, as the media type it prefers and a body for it.
-      private def self.request_body_payload(spec : JSON::Any, op : JSON::Any) : {String?, Bytes?}
+      private def self.request_body_payload(spec : Spec, op : JSON::Any) : {String?, Bytes?}
         request_body = op["requestBody"]?
         return {nil, nil} unless request_body
         request_body = resolve_ref(spec, request_body)
@@ -312,13 +388,13 @@ module Gori
         return {nil, nil} unless content_node
         content = content_node.as_h? ||
                   raise Gori::Error.new("OpenAPI requestBody content is not an object")
-        media_type = content.has_key?("application/json") ? "application/json" : content.keys.first?
+        media_type = content.has_key?("application/json") ? "application/json" : content.first_key?
         return {nil, nil} unless media_type
         media = resolve_ref(spec, content[media_type]).as_h? ||
                 raise Gori::Error.new("OpenAPI requestBody content #{media_type} is not an object")
         schema = media["schema"]?
         # The author's own example beats anything synthesized from the schema.
-        if (example = media_example(spec, media)) && (bytes = example_body(example, media_type))
+        if (example = media_example(spec, media)) && (bytes = example_body(spec, example, media_type))
           return {media_type, bytes}
         end
         case form_kind(media_type)
@@ -334,12 +410,12 @@ module Gori
 
       # A media type's `example`, else the `value` of the first usable entry of its `examples`
       # map (an Example Object, possibly a local `$ref`; an `externalValue` is not fetched).
-      private def self.media_example(spec : JSON::Any, media : Hash(String, JSON::Any)) : JSON::Any?
+      private def self.media_example(spec : Spec, media : Hash(String, JSON::Any)) : JSON::Any?
         if (example = media["example"]?) && !example.raw.nil?
           return example
         end
         media["examples"]?.try(&.as_h?).try &.each_value do |entry|
-          object = (resolve_ref(spec, entry).as_h? rescue nil)
+          object = resolve?(spec, entry).try(&.as_h?)
           value = object.try(&.["value"]?)
           return value if value && !value.raw.nil?
         end
@@ -349,8 +425,8 @@ module Gori
       # The bytes an example stands for in `media_type`, or nil when it cannot be one — a
       # multipart example is a string whose boundary gori cannot know, so it is rebuilt from the
       # schema instead.
-      private def self.example_body(example : JSON::Any, media_type : String) : Bytes?
-        return example.to_json.to_slice if json_media_type?(media_type)
+      private def self.example_body(spec : Spec, example : JSON::Any, media_type : String) : Bytes?
+        return spec.json(example).to_slice if json_media_type?(media_type)
         kind = form_kind(media_type)
         return nil if kind == :multipart
         if kind == :urlencoded && (object = example.as_h?)
@@ -369,7 +445,7 @@ module Gori
       end
 
       # Merge path-item + operation parameters, operation winning on a name+location clash.
-      private def self.merge_params(spec : JSON::Any, item : JSON::Any,
+      private def self.merge_params(spec : Spec, item : JSON::Any,
                                     op : JSON::Any) : Array(JSON::Any)
         merged = {} of Tuple(String, String) => JSON::Any
         {item["parameters"]?, op["parameters"]?}.each do |node|
@@ -379,6 +455,7 @@ module Gori
             p = resolve_ref(spec, raw_param)
             next unless p.as_h?
             name = p["name"]?.to_s
+            spec.step(1 + name.bytesize // LONG_NAME)
             loc = p["in"]?.to_s
             next if name.empty? || loc.empty?
             merged[{name, loc}] = p
@@ -389,21 +466,44 @@ module Gori
 
       # Path params are required by definition; fill every declared {name} regardless of a
       # `required` flag (specs frequently omit it). Undeclared {templates} pass through.
-      private def self.fill_path_params(spec : JSON::Any, path : String,
+      private def self.fill_path_params(spec : Spec, path : String,
                                         params : Array(JSON::Any)) : String
-        result = path
+        values = {} of String => String
         params.each do |p|
           next unless p["in"]?.to_s == "path"
           name = p["name"]?.to_s
           next if name.empty?
           # Encoded: an author's example (`john doe`, `a#b`) is a segment value, and a raw space
           # or `#` would break the request line or cut the path.
-          result = result.gsub("{#{name}}", URI.encode_path_segment(sample_value(spec, p)))
+          values[name] = URI.encode_path_segment(sample_value(spec, p))
         end
-        result
+        values.empty? ? path : fill_templates(spec, path, values)
       end
 
-      private def self.query_string(spec : JSON::Any, params : Array(JSON::Any)) : String
+      # Every `{name}` of `path` that `values` holds, in one pass over its BYTES: a replace per
+      # parameter read the whole path each time, and a Regex would refuse one that is not UTF-8.
+      private def self.fill_templates(spec : Spec, path : String, values : Hash(String, String)) : String
+        bytes = path.to_slice
+        String.build(path.bytesize) do |io|
+          done = 0
+          open = nil.as(Int32?)
+          bytes.each_with_index do |byte, i|
+            case byte
+            when 0x7b_u8 then open = i # `{`; the last one before the `}` is the name's
+            when 0x7d_u8
+              if open && (value = values[path.byte_slice(open + 1, i - open - 1)]?)
+                io.write(bytes[done, open - done])
+                io << spec.copy(value)
+                done = i + 1
+              end
+              open = nil
+            end
+          end
+          io.write(bytes[done..])
+        end
+      end
+
+      private def self.query_string(spec : Spec, params : Array(JSON::Any)) : String
         URI::Params.build do |f|
           params.each do |p|
             next unless p["in"]?.to_s == "query"
@@ -415,7 +515,7 @@ module Gori
         end
       end
 
-      private def self.header_params(spec : JSON::Any, params : Array(JSON::Any)) : Builder::Headers
+      private def self.header_params(spec : Spec, params : Array(JSON::Any)) : Builder::Headers
         params.compact_map do |p|
           next unless p["in"]?.to_s == "header"
           next unless required?(p)
@@ -429,16 +529,21 @@ module Gori
         p["required"]?.try(&.as_bool?) == true
       end
 
+      # A parameter's value as text, charged: many parameters can name one large example.
+      private def self.sample_value(spec : Spec, p : JSON::Any) : String
+        spec.copy(uncharged_sample(spec, p))
+      end
+
       # The author's own value beats a synthesized one, as it does for a body: the parameter's
       # `example`/`examples` (Swagger 2: its `default`/`enum`), then its schema's. A `sort=sort`
       # where the spec says `enum: [asc, desc]` is a template the server answers with a 400.
-      private def self.sample_value(spec : JSON::Any, p : JSON::Any) : String
+      private def self.uncharged_sample(spec : Spec, p : JSON::Any) : String
         schema_node = p["schema"]?
         schema = schema_node ? resolve_ref(spec, schema_node).as_h? : nil
         # The first candidate that HAS a text spelling: an object example or a null enum member
         # must not hide the schema's usable value behind it.
         param = p.as_h?
-        {param.try { |h| media_example(spec, h) }, param.try { |h| given_sample(h) }, schema.try { |h| given_sample(h) }}.each do |given|
+        {param.try { |h| media_example(spec, h) }, param.try { |h| given_sample(spec, h) }, schema.try { |h| given_sample(spec, h) }}.each do |given|
           if text = given.try { |g| param_text(g) }
             return text
           end
@@ -475,27 +580,28 @@ module Gori
         property left : Int32 = MAX_SAMPLE_NODES
       end
 
-      private def self.body_stub(spec : JSON::Any, schema_node : JSON::Any?, content_type : String) : Bytes?
+      private def self.body_stub(spec : Spec, schema_node : JSON::Any?, content_type : String) : Bytes?
         return nil unless json_media_type?(content_type)
         return %({}).to_slice unless schema_node
         schema = resolve_ref(spec, schema_node)
         schema.as_h? || raise Gori::Error.new("OpenAPI body schema is not an object")
-        (json_sample(spec, schema, nil, 0, SampleBudget.new) || JSON::Any.new({} of String => JSON::Any)).to_json.to_slice
+        sample = json_sample(spec, schema, nil, 0, SampleBudget.new) || JSON::Any.new({} of String => JSON::Any)
+        spec.json(sample).to_slice
       end
 
       # A placeholder JSON value for `schema`: its `example`, `default` or first `enum` value, else
       # one by `type` — an object gets each of its `properties` in turn (a string property holds
       # its own name, as a generated parameter does). A property whose schema cannot be read is
       # left out rather than failing the whole operation, since the body is only a template.
-      private def self.json_sample(spec : JSON::Any, schema : JSON::Any, name : String?,
+      private def self.json_sample(spec : Spec, schema : JSON::Any, name : String?,
                                    depth : Int32, budget : SampleBudget) : JSON::Any?
         budget.left -= 1
         object = schema.as_h?
         return nil unless object
-        if given = given_sample(object)
+        if given = given_sample(spec, object)
           return given
         end
-        case schema_type(object)
+        case schema_type(spec, object)
         when "array"             then JSON::Any.new([] of JSON::Any)
         when "string"            then JSON::Any.new(name || "")
         when "integer", "number" then JSON::Any.new(0_i64)
@@ -505,22 +611,27 @@ module Gori
       end
 
       # The value a schema names for itself: its `example`, `default` or first `enum` entry.
-      private def self.given_sample(object : Hash(String, JSON::Any)) : JSON::Any?
+      private def self.given_sample(spec : Spec, object : Hash(String, JSON::Any)) : JSON::Any?
         {"example", "default"}.each do |key|
           value = object[key]?
           return value if value && !value.raw.nil?
         end
-        object["enum"]?.try(&.as_a?).try(&.find { |v| !v.raw.nil? })
+        object["enum"]?.try(&.as_a?).try &.each do |value|
+          return value unless value.raw.nil?
+          spec.step
+        end
+        nil
       end
 
-      private def self.object_sample(spec : JSON::Any, object : Hash(String, JSON::Any),
+      private def self.object_sample(spec : Spec, object : Hash(String, JSON::Any),
                                      depth : Int32, budget : SampleBudget) : JSON::Any
         fields = {} of String => JSON::Any
         properties = object["properties"]?.try(&.as_h?)
         if properties && depth < MAX_SAMPLE_DEPTH
           properties.each do |key, node|
             break if budget.left <= 0
-            value = (json_sample(spec, resolve_ref(spec, node), key, depth + 1, budget) rescue nil)
+            spec.step
+            value = resolve?(spec, node).try { |schema| json_sample(spec, schema, key, depth + 1, budget) }
             fields[key] = value if value
           end
         end
@@ -528,10 +639,15 @@ module Gori
       end
 
       # A schema's `type`, taking the first non-null one of an OpenAPI 3.1 type list.
-      private def self.schema_type(object : Hash(String, JSON::Any)) : String?
+      private def self.schema_type(spec : Spec, object : Hash(String, JSON::Any)) : String?
         node = object["type"]?
         return nil unless node
-        node.as_s? || node.as_a?.try(&.compact_map(&.as_s?).find { |t| t != "null" })
+        node.as_s?.try { |s| return s }
+        node.as_a?.try &.each do |type|
+          spec.step
+          type.as_s?.try { |s| return s unless s == "null" }
+        end
+        nil
       end
 
       private def self.json_media_type?(content_type : String) : Bool
@@ -539,14 +655,19 @@ module Gori
         media_type == "application/json" || media_type.ends_with?("+json")
       end
 
-      private def self.consumes(spec : JSON::Any, op : JSON::Any) : Array(String)
+      # The first media type a Swagger 2 operation says it consumes, else the first the root does.
+      private def self.consumes(spec : Spec, op : JSON::Any) : String?
         node = op["consumes"]? || spec["consumes"]?
-        node.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+        node.try(&.as_a?).try &.each do |type|
+          spec.step
+          type.as_s?.try { |s| return s }
+        end
+        nil
       end
 
-      private def self.form_data_payload(spec : JSON::Any, op : JSON::Any,
+      private def self.form_data_payload(spec : Spec, op : JSON::Any,
                                          params : Array(JSON::Any)) : {String?, Bytes?}
-        content_type = consumes(spec, op).first? || "application/x-www-form-urlencoded"
+        content_type = consumes(spec, op) || "application/x-www-form-urlencoded"
         fields = params.map do |p|
           FormField.new(p["name"]?.to_s, sample_value(spec, p), p["type"]?.try(&.as_s?) == "file")
         end
@@ -573,12 +694,12 @@ module Gori
       # The fields of an OpenAPI 3 form body: each of the schema's `properties`, valued from the
       # schema-level `example` object, the property's own `example` or `default`, or a
       # placeholder by type. A `format: binary` (or `base64`) string is a file part.
-      private def self.schema_form_fields(spec : JSON::Any, schema_node : JSON::Any?) : Array(FormField)
+      private def self.schema_form_fields(spec : Spec, schema_node : JSON::Any?) : Array(FormField)
         return [] of FormField unless schema_node
         # A schema this cannot read — a remote or dangling `$ref`, or not an object — leaves the
         # form empty, as the operation imported before form bodies were built at all. Raising
         # here skipped the operation, and a remote ref aborted the whole import.
-        schema = (resolve_ref(spec, schema_node).as_h? rescue nil)
+        schema = resolve?(spec, schema_node).try(&.as_h?)
         return [] of FormField unless schema
         properties = schema["properties"]?.try(&.as_h?)
         return [] of FormField unless properties
@@ -588,14 +709,15 @@ module Gori
 
       # One form property: the schema-level example's value for it, else its own `example` or
       # `default`, else a placeholder by type.
-      private def self.form_field(spec : JSON::Any, name : String, node : JSON::Any,
+      private def self.form_field(spec : Spec, name : String, node : JSON::Any,
                                   example : JSON::Any?) : FormField
-        property = (resolve_ref(spec, node).as_h? rescue nil)
-        type = property.try { |h| schema_type(h) }
+        spec.step
+        property = resolve?(spec, node).try(&.as_h?)
+        type = property.try { |h| schema_type(spec, h) }
         format = property.try(&.["format"]?).try(&.as_s?)
         value = example || property.try(&.["example"]?) || property.try(&.["default"]?)
         value = nil if value.try(&.raw.nil?)
-        text = value ? (value.as_s? || value.to_json) : scalar_sample(type, name)
+        text = value ? (value.as_s?.try { |s| spec.copy(s) } || spec.json(value)) : scalar_sample(type, name)
         FormField.new(name, text, type == "string" && (format == "binary" || format == "base64"))
       end
 
@@ -625,9 +747,34 @@ module Gori
       # so resolving their entire child tree would incorrectly reject otherwise usable body
       # stubs. A chain of refs is tracked explicitly to stop cycles and remote refs are named
       # rather than fetched from the network.
-      private def self.resolve_ref(root : JSON::Any, node : JSON::Any,
-                                   chain : Array(String) = [] of String) : JSON::Any
-        reference = node.as_h?.try { |h| h["$ref"]?.try(&.as_s?) }
+      private def self.resolve_ref(spec : Spec, node : JSON::Any) : JSON::Any
+        reference = reference_of(node)
+        return node unless reference
+        spec.step(1 + reference.bytesize // LONG_NAME)
+        spec.refs[reference]? || (spec.refs[reference] = follow_ref(spec, node, [] of String))
+      end
+
+      # `node` resolved, or nil when it cannot be, for a reader that does without it.
+      private def self.resolve?(spec : Spec, node : JSON::Any) : JSON::Any?
+        reference = reference_of(node)
+        if reference && spec.bad_refs.includes?(reference)
+          spec.step
+          return nil
+        end
+        resolve_ref(spec, node)
+      rescue ex : Budget::Exceeded | Pace::Cancelled
+        raise ex
+      rescue
+        spec.bad_refs << reference if reference
+        nil
+      end
+
+      private def self.reference_of(node : JSON::Any) : String?
+        node.as_h?.try { |h| h["$ref"]?.try(&.as_s?) }
+      end
+
+      private def self.follow_ref(spec : Spec, node : JSON::Any, chain : Array(String)) : JSON::Any
+        reference = reference_of(node)
         return node unless reference
         unless reference == "#" || reference.starts_with?("#/")
           if reference.starts_with?('#')
@@ -638,12 +785,18 @@ module Gori
         raise Gori::Error.new("OpenAPI $ref chain exceeds #{MAX_REF_DEPTH} references") if chain.size >= MAX_REF_DEPTH
         raise Gori::Error.new("OpenAPI $ref cycle: #{(chain + [reference]).join(" -> ")}") if chain.includes?(reference)
         target = if reference == "#"
-                   root
+                   spec.root
                  else
-                   resolve_pointer(root, reference)
+                   resolve_pointer(spec.root, reference)
                  end
-        resolve_ref(root, target, chain + [reference])
+        follow_ref(spec, target, chain + [reference])
       end
+
+      # Bytes of a name or a reference that cost as much to read as one more of them.
+      LONG_NAME = 256
+
+      # Steps an operation that is skipped costs: a raise is some hundred lookups.
+      FAILED = 100
 
       private def self.resolve_pointer(root : JSON::Any, reference : String) : JSON::Any
         node = root
@@ -669,7 +822,7 @@ module Gori
       # Swagger 2 securityDefinitions entry that is a header-borne API key. Bounded on purpose:
       # apiKey-in-query/cookie and non-apiKey schemes (http bearer, oauth2, openIdConnect) are
       # NOT seeded.
-      private def self.api_key_header_schemes(spec : JSON::Any) : Hash(String, String)
+      private def self.api_key_header_schemes(spec : Spec) : Hash(String, String)
         result = {} of String => String
         definitions = if spec["swagger"]?.try(&.as_s?) == "2.0"
                         spec["securityDefinitions"]?.try(&.as_h?)
@@ -691,7 +844,7 @@ module Gori
 
       # Effective security = operation-level `security` (which may be [] to opt OUT) else
       # the root-level `security`. Returns the header names to seed.
-      private def self.security_headers(op : JSON::Any, root_security : JSON::Any?,
+      private def self.security_headers(spec : Spec, op : JSON::Any, root_security : JSON::Any?,
                                         schemes : Hash(String, String)) : Array(String)
         return [] of String if schemes.empty?
         effective = op["security"]? || root_security
@@ -699,9 +852,11 @@ module Gori
         return [] of String unless reqs
         names = [] of String
         reqs.each do |req|
+          spec.step
           h = req.as_h?
           next unless h
           h.each_key do |scheme_name|
+            spec.step
             header = schemes[scheme_name]?
             names << header if header
           end

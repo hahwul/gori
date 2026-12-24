@@ -543,12 +543,12 @@ module Gori
         hits = store.oast_callback_count(id)
         payload = bound.provider.generate_payload(bound.session)
         if json
-          io.puts Oast::Present.payload(payload, id, label).to_json
+          io.puts CLI::Output.json_safe(Oast::Present.payload(payload, id, label).to_json)
           self.answered = true # written past `Run.puts`
         else
-          err.puts "resumed session ##{id} on #{bound.session.host} (#{bound.label}) — " \
+          err.puts "resumed session ##{id} on #{CLI::Output.term_line(bound.session.host)} (#{CLI::Output.term_line(bound.label)}) — " \
                    "#{Gori.plural(hits, "callback")} on file; payload:"
-          io.puts payload
+          io.puts CLI::Output.term_line(payload)
           err.puts "waiting for callbacks (Ctrl-C to stop)…" unless once
         end
         io.flush
@@ -594,7 +594,7 @@ module Gori
       private def self.oast_emit_callback(io : IO, i : Oast::Interaction, label : String,
                                           json : Bool) : Nil
         if json
-          io.puts Oast::Present.interaction(i, label).to_json
+          io.puts CLI::Output.json_safe(Oast::Present.interaction(i, label).to_json)
         else
           io.puts oast_interaction_line(i)
         end
@@ -889,7 +889,7 @@ module Gori
         if json
           puts Oast::Present.payload(payload, store ? session_row : nil, kind.label).to_json
         else
-          puts payload
+          puts CLI::Output.term_line(payload) # part of it is the provider server's
         end
         STDERR.puts "saved as session ##{session_row} — its registration is KEPT on exit " \
                     "(`gori run oast resume #{session_row}` to pick it up, `release` to drop it)" if store

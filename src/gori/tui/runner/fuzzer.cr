@@ -45,6 +45,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if why = v.field_list_refusal
       return @toast = "fuzzer: #{why}"
     end
+    if why = v.captured_command_refusal
+      return @toast = "fuzzer: #{Hotkeys.expand_menu_paths(@session.registry, why)}"
+    end
     fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override, v.http3?,
       captured: v.captured_seed)
   end

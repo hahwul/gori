@@ -57,7 +57,7 @@ describe Gori::Export::Httpie do
 
   it "drops a header whose backslash httpie's own escape cannot survive, and names it" do
     cmd = httpie("GET /x HTTP/1.1\r\nHost: h.test\r\nX-Back: a\\=b\r\nX-Ok: v\r\n\r\n", "https://h.test")
-    cmd.should contain("# header 'X-Back' omitted")
+    cmd.should contain("# header X-Back omitted")
     cmd.should_not contain("X-Back:")
     cmd.should contain("'X-Ok:v'")
     cmd.lines.last.lstrip.should start_with("#")
@@ -106,7 +106,7 @@ describe Gori::Export::Httpie do
 
   it "omits a method that is not valid UTF-8 instead of failing the export" do
     cmd = httpie(String.new("G\xffT /x HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice), "https://h.test")
-    cmd.lines.first.should eq("http 'https://h.test/x' \\")
+    cmd.lines.first.should eq("http 'https://h.test/x'")
     cmd.should contain("# method omitted")
   end
 
@@ -121,11 +121,13 @@ describe Gori::Export::Httpie do
     cmd.should contain("# body omitted")
     # The way back in is stdin. The hint used to read `--raw < FILE` "with --format raw", but
     # `--raw` takes the body as its argument and `--format raw` prints the head as well.
-    cmd.should contain("add `< FILE` after the last item above these notes")
+    cmd.should contain("add a stdin redirect from it to the end of the command above")
     cmd.should_not contain("--raw <")
     cmd.should_not contain("--format raw")
-    # LAST line: the note is a comment, so it swallows the ` \` that would continue the command.
-    cmd.lines.last.lstrip.should start_with("#")
+    # LAST line, and the command ends before it: a zsh without INTERACTIVE_COMMENTS would read a
+    # continued note as more items.
+    cmd.lines.last.should start_with("#")
+    cmd.lines[-2].should_not end_with('\\')
   end
 
   # httpie is Python: argv arrives through `surrogateescape`, so a byte that is not valid UTF-8
@@ -141,7 +143,7 @@ describe Gori::Export::Httpie do
       io.write_byte(0xe9_u8)
       io << "\r\nX-Ok: v\r\n\r\n"
       cmd = httpie(String.new(io.to_slice), "https://h.test")
-      cmd.should contain("# header 'X-Latin1' omitted")
+      cmd.should contain("# header X-Latin1 omitted")
       cmd.should contain("not valid UTF-8")
       cmd.should_not contain("X-Latin1:caf")
       cmd.should contain("'X-Ok:v'")
@@ -199,9 +201,23 @@ describe Gori::Export::Httpie do
   # its name cannot carry a raw CR / LF / ESC there.
   it "escapes the header name in an omitted-header note" do
     cmd = httpie("GET /x HTTP/1.1\r\nHost: h.test\r\nX\e]0;p\a\rY: be\u0000fore\r\n\r\n", "https://h.test")
-    cmd.should contain("# header 'X\\x1b]0;p\\x07\\rY' omitted")
+    cmd.should contain("# header X\\x1b\\x5d0\\x3bp\\x07\\x0dY omitted")
     cmd.should_not contain('\e')
     cmd.should_not contain('\r')
+  end
+
+  # Chrome sends this name. In a stock macOS zsh the note was part of the command, and the name
+  # piped the clipboard into erb.
+  it "writes a hostile header name in a note as words no shell acts on" do
+    io = IO::Memory.new
+    io << "GET /x HTTP/1.1\r\nHost: h.test\r\nx'|pbpaste|erb|'y: "
+    io.write_byte(0xff_u8)
+    io << "\r\nX=|sh|: a\\=b\r\n\r\n"
+    lines = httpie(String.new(io.to_slice), "https://h.test").lines
+    lines.first.should eq("http 'GET' 'https://h.test/x'")
+    lines.size.should eq(3)
+    lines[1..].each &.should match(%r{\A# (?:[A-Za-z0-9 ._/:+,%@-]|\\x[0-9a-f]{2})+\z})
+    lines[1].should contain("# header x\\x27\\x7cpbpaste\\x7cerb\\x7c\\x27y omitted")
   end
 
   it "ANSI-C quotes a header value carrying control bytes" do

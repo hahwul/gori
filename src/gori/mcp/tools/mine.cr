@@ -13,7 +13,7 @@ module Gori
       @[Tool("mine_start", gated: true, agent_action: true, env_refresh: true,
         requires: ["mine_status", "mine_results", "mine_stop"], permission: "send", feature: "miner")]
       private def mine_start(h) : Result
-        if str(h, "hook").presence && (denied = exec_refusal)
+        if (hook = str(h, "hook").presence) && (denied = exec_refusal(hook))
           return denied
         end
         ob = outbound(bool_arg(h, "allow_unscoped", false))

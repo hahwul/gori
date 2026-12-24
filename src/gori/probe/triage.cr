@@ -1,4 +1,5 @@
 require "../store"
+require "../markdown"
 require "./planted"
 require "./passive/second_order_reflection"
 
@@ -75,8 +76,9 @@ module Gori
 
       # The promoted issue's NOTES body: everything the finding knew that the Issue's own
       # columns cannot hold — the rule's text, CWE, detail and every affected URL — so the
-      # issue is report-ready without reopening the finding (#1377). Plain text: notes are
-      # edited in place and copied verbatim into the Markdown report. `description` is the
+      # issue is report-ready without reopening the finding (#1377). Notes are edited in place and
+      # copied verbatim into the Markdown report, where nothing tells a captured byte from the
+      # operator's own Markdown any more, so captured text is escaped here. `description` is the
       # built-in remediation, or a custom rule's own description (`description_for`).
       def report_notes(issue : Store::ProbeIssue, description : String) : String
         String.build do |io|
@@ -88,7 +90,7 @@ module Gori
             io << '\n'
           end
           if ev = issue.evidence.presence
-            io << "\nDetail: " << ev << '\n'
+            io << "\nDetail: " << Markdown.escape(ev) << '\n'
           end
           unless description.empty?
             io << '\n' << (issue.code.starts_with?("custom_") ? "Description" : "Remediation") << ":\n"
@@ -96,7 +98,7 @@ module Gori
           end
           unless issue.affected.empty?
             io << "\nAffected URLs (" << issue.affected.size << "):\n"
-            issue.affected.each { |url| io << "- " << url << '\n' }
+            issue.affected.each { |url| io << "- " << Markdown.exact(url) << '\n' }
           end
         end.chomp
       end

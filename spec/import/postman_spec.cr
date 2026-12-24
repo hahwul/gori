@@ -435,4 +435,38 @@ describe Gori::Import::Postman do
       end
     end
   end
+
+  # The per-request budget lets each of these through: 200 requests of 1 MB each from a 1 MB file.
+  it "refuses a collection whose shared value fills more requests than the budget holds" do
+    big = "A" * 1_000_000
+    requests = Array.new(200, %({"request": {"url": "http://a.test/", "body": {"mode": "raw", "raw": "{{v}}"}}})).join(",")
+    variable = %("variable": [{"key": "v", "value": "#{big}"}])
+    expect_raises(Gori::Error, /shared between requests/) { parse(%({"info": {}, #{variable}, "item": [#{requests}]})) }
+    # An inherited literal token is copied without a variable being expanded.
+    auth = %("auth": {"type": "bearer", "bearer": [{"key": "token", "value": "#{big}"}]})
+    bare = Array.new(200, %({"request": {"url": "http://a.test/"}})).join(",")
+    expect_raises(Gori::Error, /shared between requests/) { parse(%({"info": {}, #{auth}, "item": [#{bare}]})) }
+  end
+
+  it "charges a path variable for every segment that names it" do
+    url = "http://a.test#{"/:a" * 200}"
+    result = parse(<<-JSON)
+      {"info": {}, "item": [{"request": {"url": {"raw": "http://a.test/:a", "variable": [{"key": "a", "value": "1"}]}}},
+        {"request": {"url": {"raw": "#{url}", "variable": [{"key": "a", "value": "#{"B" * 100_000}"}]}}}]}
+      JSON
+    result.flows.map(&.request.target).should eq(["/1"])
+    result.skipped.should eq(1)
+  end
+
+  # Every request copied the inherited auth's whole parameter list to read one field of it.
+  it "reads an inherited auth's parameters once" do
+    n = 1_500
+    extra = Array.new(n) { |i| %({"key": "k#{i}", "value": "1"}) }.join(",")
+    requests = Array.new(n, %({"request": {"url": "http://a.test/"}})).join(",")
+    json = %({"info": {}, "auth": {"type": "bearer", "bearer": [#{extra}, {"key": "token", "value": "T"}]}, "item": [#{requests}]})
+    before = GC.stats.total_bytes
+    result = parse(json)
+    (GC.stats.total_bytes - before).should be < 40_000_000
+    heads(result).uniq!.should eq(["GET / HTTP/1.1\r\nHost: a.test\r\nAuthorization: Bearer T\r\n\r\n"])
+  end
 end

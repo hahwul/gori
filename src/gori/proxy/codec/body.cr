@@ -1,3 +1,4 @@
+require "../../time_slice"
 require "./message"
 require "./http1"
 
@@ -316,12 +317,15 @@ module Gori::Proxy::Codec
     # call (the same argument copy_chunked already uses across its chunks).
     # A body-less frame (None) never touches the buffer, so a bodyless request never allocates.
     def self.stream(src : IO, dst : IO, framing : BodyFraming, length : Int64, tee : IO, buf : Bytes? = nil) : Bool
+      reads = 0_i64 # of the whole body, so a chunked one counts across its chunks
       complete =
         case framing
-        in BodyFraming::None           then true
-        in BodyFraming::Length         then copy_n(src, dst, tee, length, buf)
-        in BodyFraming::CloseDelimited then (copy_until_eof(src, dst, tee, buf); true) # EOF is the framing
-        in BodyFraming::Chunked        then copy_chunked(src, dst, tee, buf)
+        in BodyFraming::None   then true
+        in BodyFraming::Length then copy_n(src, dst, tee, length, buf) { reads &+= 1; TimeSlice.tick(reads) }
+        in BodyFraming::CloseDelimited
+          copy_until_eof(src, dst, tee, buf) { reads &+= 1; TimeSlice.tick(reads) }
+          true # EOF is the framing
+        in BodyFraming::Chunked then copy_chunked(src, dst, tee, buf) { reads &+= 1; TimeSlice.tick(reads) }
         end
       dst.flush
       complete
@@ -523,12 +527,15 @@ module Gori::Proxy::Codec
     # copy_chunked's chunks passes it in (a chunked body used to allocate a fresh 64 KiB
     # per chunk — a 100 MB response in 16 KB chunks churned ~400 MB of throwaway buffers).
     # Safe to share: a body is pumped one direction on one fiber, so chunks copy sequentially.
-    private def self.copy_n(src : IO, dst : IO, tee : IO, n : Int64, buf : Bytes? = nil) : Bool
+    #
+    # The block runs before each read, here and in the two loops below: `stream`'s time slice.
+    private def self.copy_n(src : IO, dst : IO, tee : IO, n : Int64, buf : Bytes?, & : -> Nil) : Bool
       cbuf = buf || Bytes.new(BUFSIZE)
       cap = cbuf.size # a caller may pass a right-sized (sub-BUFSIZE) buffer — bound the read to IT, not the constant
       remaining = n
       while remaining > 0
         want = remaining < cap ? remaining.to_i : cap
+        yield
         read = src.read(cbuf[0, want])
         break if read == 0 # premature EOF
         @@streamed &+= read
@@ -540,9 +547,12 @@ module Gori::Proxy::Codec
       remaining == 0
     end
 
-    private def self.copy_until_eof(src : IO, dst : IO, tee : IO, buf : Bytes? = nil) : Nil
+    private def self.copy_until_eof(src : IO, dst : IO, tee : IO, buf : Bytes?, & : -> Nil) : Nil
       cbuf = buf || Bytes.new(BUFSIZE)
-      while (read = src.read(cbuf)) > 0
+      loop do
+        yield
+        read = src.read(cbuf)
+        break if read == 0
         @@streamed &+= read
         slice = cbuf[0, read]
         dst.write(slice)
@@ -552,7 +562,7 @@ module Gori::Proxy::Codec
 
     # Returns true once the terminating 0-length chunk is seen; false if the
     # source EOF'd mid-stream (a truncated chunked body).
-    private def self.copy_chunked(src : IO, dst : IO, tee : IO, buf : Bytes? = nil) : Bool
+    private def self.copy_chunked(src : IO, dst : IO, tee : IO, buf : Bytes?, & : -> Nil) : Bool
       cbuf = buf || Bytes.new(BUFSIZE) # reused across every chunk's copy_n (see copy_n)
       # ONE reused scratch for every chunk-size + trailer line of this body: read_crlf_line
       # fills+returns a view into it instead of a fresh IO::Memory + dup per line (a long
@@ -594,7 +604,7 @@ module Gori::Proxy::Codec
           end
           return true # terminating chunk reached
         end
-        return false unless copy_n(src, dst, tee, size, cbuf)              # truncated mid-chunk
+        return false unless copy_n(src, dst, tee, size, cbuf) { yield }    # truncated mid-chunk
         return false unless copy_chunk_terminator(src, dst, tee, line_buf) # bad/absent chunk-data terminator → desync
       end
     end

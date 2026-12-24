@@ -1,3 +1,5 @@
+require "./sidecar_file"
+
 module Gori
   # Advisory capture lock keyed on the DB FILE. The FIRST live instance to open a
   # database holds a lock file (BSD flock) for the session's lifetime; a SECOND
@@ -48,8 +50,8 @@ module Gori
     # CaptureLock (the caller MUST keep it alive for the session and `close` it on session
     # end) when this instance is the capturer, or nil when another LIVE instance already holds
     # it. A flock this filesystem does not support yields a lock holding nothing; any other
-    # failure (can't create the dir, open EACCES, …) is RE-RAISED. Neither is ever mistaken
-    # for "someone else holds it".
+    # failure (can't create the dir, open EACCES, a link or a FIFO in the lock file's place, …)
+    # is RE-RAISED. Neither is ever mistaken for "someone else holds it".
     def self.try_at(lock_path : String) : CaptureLock?
       dir = File.dirname(lock_path)
       # `Paths.ensure_dir`, not a bare `Dir.mkdir_p` — the same call, with the same argument,
@@ -61,25 +63,28 @@ module Gori
       # existing dir. `tighten: false` here for the same reason it is there: a `--db` project
       # can borrow a parent directory that is not gori's to chmod.
       Paths.ensure_dir(dir, tighten: false) # a headless Project has no registry mkdir
-      file = File.open(lock_path, "w")
-      begin
-        file.flock_exclusive(blocking: false) # => Nil on success; RAISES IO::Error if held
-        new(file)
-      rescue ex : IO::Error
-        # Only EAGAIN is "someone else holds it". Any other flock errno (ENOTSUP/ENOLCK on an
-        # NFS `nolocks` or FUSE mount) means flock does not work here: capture anyway, as the
-        # header says — the port probe is the fallback — rather than open every session
-        # view-only and make the project undeletable with no other gori running.
-        return new(file) unless OpenLock.contention?(ex)
-        file.close rescue nil # contended — release our fd, no leak
-        nil
-      rescue ex
-        file.close rescue nil # open/other failure: don't masquerade as "held"
-        raise ex
-      end
+      hold(SidecarFile.open(lock_path, "a"))
     end
 
-    def initialize(@file : File)
+    # `try_at` once the lock file is open. Public so a spec can hand it a descriptor whose flock
+    # fails.
+    def self.hold(file : IO::FileDescriptor) : CaptureLock?
+      file.flock_exclusive(blocking: false) # => Nil on success; RAISES IO::Error if held
+      new(file)
+    rescue ex : IO::Error
+      # Only EAGAIN is "someone else holds it". Any other flock errno (ENOTSUP/ENOLCK on an
+      # NFS `nolocks` or FUSE mount) means flock does not work here: capture anyway, as the
+      # header says — the port probe is the fallback — rather than open every session
+      # view-only and make the project undeletable with no other gori running.
+      return new(file) unless OpenLock.contention?(ex)
+      file.close rescue nil # contended — release our fd, no leak
+      nil
+    rescue ex
+      file.close rescue nil # other failure: don't masquerade as "held"
+      raise ex
+    end
+
+    def initialize(@file : IO::FileDescriptor)
     end
 
     # Release the flock (closing the fd is enough; the explicit unlock is belt-and-

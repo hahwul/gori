@@ -420,7 +420,7 @@ module Gori::Tui
         cookies = Sequencer::Extract.candidate_cookies(raw)
         headers = Sequencer::Extract.candidate_headers(raw)
       end
-      SequenceSeed.new(built.target, built.bytes, built.http2, detail.sni, id,
+      SequenceSeed.new(built.target, built.bytes, built.http2, built.sni, id,
         SeededSession.request_summary(built.bytes), Sequencer::Mode::LiveReplay, loc, cookies, headers,
         http3: built.http3)
     end

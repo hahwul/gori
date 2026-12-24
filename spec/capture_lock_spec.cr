@@ -81,17 +81,82 @@ describe "Gori::CaptureLock on a filesystem without flock" do
   # Any flock failure used to read as "another instance holds it": every session opened
   # view-only and the project could not be deleted, with no other gori running.
   it "captures anyway instead of reporting a holder that does not exist" do
-    posix_only!("mkfifo")
-    dir = File.tempname("gori-lock-nolocks")
+    with_unlockable_descriptor do |file|
+      lock = Gori::CaptureLock.hold(file)
+      lock.should_not be_nil
+      lock.not_nil!.close
+    end
+  end
+end
+
+# A `--db` in a folder somebody else packed: gori used to truncate whatever `x.db.capture.lock`
+# pointed at. Raised, never nil: nil is "another instance is capturing".
+describe "Gori::CaptureLock on a planted lock file" do
+  it "refuses a link and leaves its target alone" do
+    posix_only!("File.symlink needs Developer Mode")
+    dir = File.tempname("gori-lock-link")
     Dir.mkdir_p(dir)
     begin
-      with_unlockable_lock_file(Gori::CaptureLock.path(dir)) do
-        lock = Gori::CaptureLock.try_at(Gori::CaptureLock.path(dir))
-        lock.should_not be_nil
-        lock.not_nil!.close
+      lock = File.join(dir, "x.db.capture.lock")
+      target = File.join(dir, "victim.txt")
+      File.write(target, "keep me")
+      File.symlink(target, lock)
+      2.times do |i|
+        ex = expect_raises(File::Error, /not a regular file \(symlink\)/) { Gori::CaptureLock.try_at(lock) }
+        ex.message.to_s.should contain(lock)
+        Gori::SidecarFile.fix(ex).should eq("remove #{lock}")
+        File.exists?(target).should eq(i == 0)
+        File.read(target).should eq("keep me") if i == 0
+        File.delete?(target) # and a dangling link creates nothing
+      end
+      expect_raises(File::Error) { Gori::CaptureLock.held_at?(lock) }
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "refuses a FIFO instead of locking or waiting on it" do
+    posix_only!("mkfifo")
+    dir = File.tempname("gori-lock-fifo")
+    Dir.mkdir_p(dir)
+    begin
+      lock = File.join(dir, "x.db.capture.lock")
+      Process.run("mkfifo", [lock]).success?.should be_true
+      # Both ends held here, so the open under test cannot block either way.
+      File.open(lock, "r+") do
+        expect_raises(File::Error, /not a regular file \(pipe\)/) { Gori::CaptureLock.try_at(lock) }
       end
     ensure
       FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps the bytes of a lock file that has some" do
+    dir = File.tempname("gori-lock-bytes")
+    Dir.mkdir_p(dir)
+    begin
+      lock = File.join(dir, "x.db.capture.lock")
+      File.write(lock, "a hard link to something else")
+      Gori::CaptureLock.try_at(lock).not_nil!.close
+      File.read(lock).should eq("a hard link to something else")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "still locks a project reached through a linked directory" do
+    posix_only!("File.symlink needs Developer Mode")
+    real = File.tempname("gori-lock-real")
+    link = File.tempname("gori-lock-linkdir")
+    Dir.mkdir_p(real)
+    File.symlink(real, link)
+    begin
+      lock = Gori::CaptureLock.try_at(Gori::CaptureLock.path(link)).not_nil!
+      Gori::CaptureLock.held?(real).should be_true
+      lock.close
+    ensure
+      File.delete?(link)
+      FileUtils.rm_rf(real)
     end
   end
 end

@@ -70,11 +70,11 @@ module Gori
           end
 
         if print && format == :json
-          STDOUT.puts shell_print_json(result, target, client_tag)
+          STDOUT.puts CLI::Output.json_safe(shell_print_json(result, target, client_tag))
           return
         end
         if print
-          (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{w}" }
+          (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{CLI::Output.term_line(w)}" }
           STDOUT.print ShellEnv.render(result, syntax, header: shell_print_header(result, target))
           return
         end
@@ -123,14 +123,19 @@ module Gori
       # is the refusal, worded for `gori run <command>` so the commands sharing this refuse
       # alike. `CaptureStatus` is read only while the capture lock is held — the lock is
       # what makes the marker authoritative (capture_status.cr), and the LIVE port can differ from
-      # the configured one when gori fell back to another.
-      def self.capture_target(project : Project?, proxy : String?, ca_dir : String?,
-                              command : String = "shell") : CaptureTarget | String
+      # the configured one when gori fell back to another. Another user's lock or marker is not
+      # followed, and the refusal says so (`CaptureStatus.foreign_file`); `uid` is for specs.
+      def self.capture_target(project : Project?, proxy : String?, ca_dir : String?, command : String = "shell",
+                              uid : String? = CaptureStatus.uid) : CaptureTarget | String
         prefix = "gori run #{command}"
         default_ca = File.join(ca_dir || Paths.default_ca_dir, Proxy::Tls::CertAuthority::CA_CERT_FILE)
         return proxy_target(prefix, proxy, default_ca, ca_dir) if proxy
         return "#{prefix}: no project to point at — pass --project NAME, --db PATH or --proxy HOST:PORT" unless project
 
+        if foreign = CaptureStatus.foreign_file(project.capture_lock_path, project.capture_status_path, uid)
+          return "#{prefix}: #{foreign} belongs to another user, so gori does not take a proxy address " \
+                 "or a CA from it — pass --proxy HOST:PORT (and --ca-dir DIR) to use that gori"
+        end
         held = begin
           CaptureLock.held_at?(project.capture_lock_path)
         rescue ex
@@ -139,7 +144,7 @@ module Gori
         return not_live(prefix, project) unless held
         # The lock is taken before the marker is first written, so a gori still starting holds
         # one without the other; the refusal below says to retry.
-        status = CaptureStatus.read_at(project.capture_status_path)
+        status = CaptureStatus.read_at(project.capture_status_path, uid)
         unless status
           return "#{prefix}: a gori holds #{project.name}'s capture lock but has not published its " \
                  "address (it may still be starting, or be an older gori) — retry, or pass --proxy HOST:PORT"
@@ -270,10 +275,10 @@ module Gori
       # Replace this process with the shell (or the command), so its exit status, its signals
       # and its job control are simply its own — nothing of gori is left running to relay them.
       private def self.exec_shell(command : Array(String), result : ShellEnv::Result, target : CaptureTarget) : NoReturn
-        (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{w}" }
+        (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{CLI::Output.term_line(w)}" }
         program, argv =
           if command.empty?
-            STDERR.puts "gori shell · #{target.label} · proxy #{result.proxy_url}"
+            STDERR.puts "gori shell · #{CLI::Output.term_line(target.label)} · proxy #{result.proxy_url}"
             STDERR.puts "  CA bundle #{result.bundle_path} · $#{ShellEnv::MARKER_VAR} is set · `exit` to leave"
             {login_shell, [] of String}
           else

@@ -188,7 +188,8 @@ module Gori
       # stdout is a command's answer. `abort` needs to know whether one is already out.
       def self.puts(*objects) : Nil
         self.answered = true
-        ::puts(*objects)
+        return ::puts(*objects) unless json_stdout?
+        ::puts(*objects.map { |o| o.is_a?(String) ? Output.json_safe(o) : o })
       end
 
       # A refusal: inside this module a bare `abort` is this method, so no command has to
@@ -209,6 +210,8 @@ module Gori
       # already there, exit 1. In that order: with no reader on stdout (`| jq` and no jq, `>&-`)
       # the write can end the process, and the reason has to be out by then.
       def self.refuse(message : String, object : String?) : NoReturn
+        # It can quote a captured host or a stored name. `object` was built from the raw text.
+        message = Output.term_safe_multiline(message)
         STDERR.puts message rescue nil # a closed STDERR must not cost stdout its object
         if object && !answered?
           begin
@@ -1902,7 +1905,7 @@ module Gori
         # an HTTP/3 flow rides HTTP/3 where this build and the route can carry it, HTTP/2 where not.
         seed_http2, seed_http3 = built.http3 ? Repeater::H3Engine.replay_transport("HTTP/3", scheme, host, port) : {built.http2, false}
         sender = Repeater::Sender.new(outbound, scheme: scheme, host: host, port: port,
-          verify: !insecure, http2: seed_http2, http3: seed_http3, sni: built.sni, overrides: overrides,
+          verify: !insecure, http2: seed_http2, http3: seed_http3, sni: detail.sni, overrides: overrides,
           evidence: true)
         result = sender.send(built.bytes)
         if err = result.error
@@ -1913,7 +1916,7 @@ module Gori
           failed_abort("#{cmd}: --bind-from: " \
                        "#{bind_from_nothing_bound(bindings, flow_id, result.response.try(&.status))}")
         end
-        STDERR.puts "bind-from: flow ##{flow_id} replayed → bound #{Env.token_list(bound, ns: Env::Namespace::Bind)}"
+        STDERR.puts "bind-from: flow ##{flow_id} replayed → bound #{CLI::Output.term_line(Env.token_list(bound, ns: Env::Namespace::Bind))}"
         # The seed replay ran with the table still EMPTY — that is what it is for — so the
         # active slot's own `$NAME` went out literally on this one request and
         # `Env.report_unbound_overlay` recorded it. Drained and DROPPED here: the sweep that

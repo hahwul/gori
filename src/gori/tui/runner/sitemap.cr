@@ -226,7 +226,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     built = Repeater::UrlRequest.structured(Repeater::UrlRequest.target(url, expand: false), "GET",
       [] of {String, String}, nil, expand: false)
     text = String.new(built.bytes)
-    repeater_controller.repeater_from_request(url, text, false, nil, name: "js", captured: text)
+    repeater_controller.repeater_from_request(Env.literal_url(url), text, false, nil, name: "js", captured: text)
     @toast = if s.flags & JsRefs::FLAG_TEMPLATED != 0
                "a GET for a JavaScript reference — replace {expr} before #{shortcut_label("repeater.send")} sends it"
              else

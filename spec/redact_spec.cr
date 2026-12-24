@@ -227,6 +227,40 @@ describe Gori::Redact do
       end
     end
 
+    # Each BEGIN used to read to the end of the body: 256 KB of them took 2.6 s, 1 MB a minute.
+    it "stops at a PEM header that is never closed, after the blocks that are" do
+      with_salt do
+        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIB\n-----END RSA PRIVATE KEY-----"
+        open = "-----BEGIN PRIVATE KEY-----"
+        started = Time.instant
+        r = body(Gori::Redact::Profile.new("p"), "#{open}\n#{pem}\n#{open * 9_000}", "text/plain")
+        (Time.instant - started).should be < 1.second
+        r.count.should eq 1
+        r.text.should_not contain "MIIBOgIB"
+        r.text.should end_with open
+      end
+    end
+
+    # The pointer is kept by every hit, and the body picks the member names in it.
+    it "cuts the pointer of a hit under a very long name" do
+      with_salt do
+        long = "k" * 5_000
+        r = body(Gori::Redact::DEFAULT_PROFILE, %({"#{long}":[{"password":"a"}],"a":{"password":"b"}}), "application/json")
+        r.count.should eq 2
+        r.hits[0].path.bytesize.should be < 1_100
+        r.hits[0].path.should end_with "…"
+        r.hits[1].path.should eq "/a/password"
+      end
+    end
+
+    it "locates a pattern hit inside a JSON string by its pointer" do
+      with_salt do
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+        r = body(Gori::Redact::Profile.new("p"), %({"plain":"x","a":["#{jwt} #{jwt}x"]}), "application/json")
+        r.hits.map(&.path).should eq ["/a/0", "/a/0"]
+      end
+    end
+
     it "replaces capture group 1 and keeps the context that found it" do
       with_salt do
         prof = Gori::Redact::Profile.new("p", patterns: ["account=(\\d+)"])

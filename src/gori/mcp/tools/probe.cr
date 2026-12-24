@@ -404,7 +404,7 @@ module Gori
           return err("'#{id}' uses a side/region/kind this gori does not know (#{row.side}/#{row.region}/#{row.kind}) — it is inert and cannot be enabled",
             "INVALID_ARGUMENT", field: "id")
         end
-        exec_refusal if row.kind == "exec"
+        exec_refusal(row.pattern) if row.kind == "exec"
       end
 
       # create_probe_rule — add a PROJECT custom match rule (string/regex over one region of a
@@ -414,7 +414,7 @@ module Gori
         fields = custom_rule_fields(h)
         return fields if fields.is_a?(Result)
         title, description, side, region, kind, pattern, severity = fields
-        if kind == "exec" && (denied = exec_refusal)
+        if kind == "exec" && (denied = exec_refusal(pattern))
           return denied
         end
         id = store.insert_probe_custom_rule(title, description, side, region, kind, pattern, severity)
@@ -442,7 +442,7 @@ module Gori
         title, description, side, region, kind, pattern, severity = fields
         # ANY edit of an exec rule, not only a switch to one: its side and region choose what
         # the command is fed, and its pattern is the command. `update_rule`'s twin.
-        if kind == "exec" && (denied = exec_refusal)
+        if kind == "exec" && (denied = exec_refusal(pattern))
           return denied
         end
         # The store answers whether the edit COMMITTED, same as the `set_probe_rule_enabled`

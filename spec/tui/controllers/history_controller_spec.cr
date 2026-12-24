@@ -53,6 +53,47 @@ describe Gori::Tui::HistoryController do
   end
 end
 
+describe "HistoryController unpack source map" do
+  # The operator picked the script. The page picked the map's host.
+  it "names another origin's host and does not reach it outside the scope" do
+    server = TCPServer.new("127.0.0.1", 0)
+    hits = 0
+    spawn do
+      while conn = server.accept?
+        hits += 1
+        conn.close
+      end
+    end
+    TuiContract.with_session("history-unpack") do |session|
+      session.scope.add("include", "host", "shop.test")
+      id = session.store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "shop.test", port: 443,
+        method: "GET", target: "/app.js", http_version: "HTTP/1.1",
+        head: "GET /app.js HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice, body: nil,
+        source: Gori::FlowSource::Kind::Proxy))
+      session.store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_slice,
+        body: "//# sourceMappingURL=http://127.0.0.1:#{server.local_address.port}/a.map\n".to_slice,
+        content_type: "application/javascript"))
+      session.store.flush
+      host = TuiContract::Host.new(session)
+      ctl = HistoryController.new(host)
+      ctl.view.reload(session.store)
+      settle_history(ctl, session.store)
+
+      ctl.unpack_sourcemap
+      deadline = Time.instant + 20.seconds
+      until ctl.drain_unpack || Time.instant > deadline
+        sleep 5.milliseconds
+      end
+      host.statuses.last.should contain("127.0.0.1 is out of the project scope")
+      hits.should eq(0)
+    end
+  ensure
+    server.try(&.close)
+  end
+end
+
 # A shell with the flow detail up, so `handle_detail_key` runs.
 private class DetailUpHost < TuiContract::Host
   def overlay : Symbol

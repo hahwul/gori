@@ -534,6 +534,23 @@ describe Gori::Diff::Render do
     end
   end
 
+  it "keeps a project name out of the report's own markup" do
+    name = "Acme ![x](http://evil.test/i.png)" # an imported archive names its own project
+    diff_store do |a|
+      diff_store do |b|
+        snap_a = Gori::Diff::Snapshot.read(a, name, "a.db", raise_on_error: true)
+        snap_b = Gori::Diff::Snapshot.read(b, "B", "b.db", raise_on_error: true)
+        Gori::Diff::Render.markdown(Gori::Diff.compare(nil, snap_a, snap_b)).should_not contain("![x](")
+      end
+    end
+    ctx = Gori::Diff::Record::Context.new(name, "B")
+    Gori::Diff::Record.body(row_for(Gori::Diff::Verdict::Gone), ctx).should_not contain("![x](")
+    Gori::Diff::Record.draft(row_for(Gori::Diff::Verdict::Gone), ctx).note_text.should_not contain("![x](")
+
+    # Nor do two values on one line make an image between them.
+    Gori::Markdown.escape("](http://evil.test/i.png)").should eq("\\](http://evil.test/i.png)")
+  end
+
   it "emits JSON an agent can read the verdict and the drill-down flow out of" do
     diff_store do |a|
       diff_store do |b|

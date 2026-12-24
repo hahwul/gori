@@ -178,9 +178,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     target = report.target
     {"attack" => report.attack, "next request" => report.follow_up}.each do |name, sent|
       next unless sent
-      # The attack's Content-Length is wrong on purpose.
-      repeater_controller.repeater_from_request("#{target.scheme}://#{target.authority}", String.new(sent.request),
-        target.transport[0], nil, name: name, http3: target.transport[1], auto_cl: false)
+      # The attack's Content-Length is wrong on purpose. Its host and path are the capture's.
+      text = String.new(sent.request)
+      repeater_controller.repeater_from_request(Repeater::FlowRequest.build_target(target.scheme, target.host, target.port), text,
+        target.transport[0], nil, name: name, http3: target.transport[1], captured: text, auto_cl: false)
     end
     repeater_controller.jump_subtab(repeater_controller.subtab_index - 1) # the attack is the one to read
     @toast = "opened the attack and the request that got its answer"

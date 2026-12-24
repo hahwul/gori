@@ -49,6 +49,39 @@ describe Gori::CaptureStatus do
     end
   end
 
+  # `--db x.db` in a folder somebody else packed: the marker's name is predictable.
+  it "replaces a link under its name, never the file the link points at" do
+    posix_only!("File.symlink needs Developer Mode")
+    dir = File.tempname("gori-status-link")
+    Dir.mkdir_p(dir)
+    begin
+      marker = File.join(dir, "x.db.capture.status")
+      target = File.join(dir, "victim.txt")
+      File.write(target, "keep me")
+      File.symlink(target, marker)
+      Gori::CaptureStatus.write_at(marker, "127.0.0.1", 8070, true)
+      File.read(target).should eq("keep me")
+      File.symlink?(marker).should be_false
+      Gori::CaptureStatus.read_at(marker).not_nil!.port.should eq(8070)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "reads nothing through a link" do
+    posix_only!("File.symlink needs Developer Mode")
+    dir = File.tempname("gori-status-read-link")
+    Dir.mkdir_p(dir)
+    begin
+      marker, other = File.join(dir, "x.db.capture.status"), File.join(dir, "other")
+      Gori::CaptureStatus.write_at(other, "127.0.0.1", 8070, true)
+      File.symlink(other, marker)
+      Gori::CaptureStatus.read_at(marker).should be_nil
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "formats loopback hosts as localhost" do
     Gori::BindAddress.display("127.0.0.1", 8070, terse: true).should eq("localhost:8070")
     Gori::BindAddress.display("::1", 9000, terse: true).should eq("localhost:9000")
@@ -83,6 +116,30 @@ describe Gori::CaptureStatus, ".live_at" do
       Gori::CaptureStatus.live_at(lock_path, marker).should be_nil
     end
   end
+
+  # A spec cannot make another user's file without root, so it asks as another user instead.
+  {% unless flag?(:win32) %}
+    it "ignores a lock or marker another user owns" do
+      with_root do |root|
+        lock_path = Gori::CaptureLock.path(root)
+        marker = Gori::CaptureStatus.path(root)
+        lock = Gori::CaptureLock.try_at(lock_path).not_nil!
+        Gori::CaptureStatus.write_at(marker, "203.0.113.9", 45_999, true)
+        begin
+          other = (LibC.getuid.to_i64 + 1).to_s
+          Gori::CaptureStatus.live_at(lock_path, marker, other).should be_nil
+          Gori::CaptureStatus.read_at(marker, other).should be_nil
+          Gori::CaptureStatus.read_at(marker, Gori::CaptureStatus.uid).not_nil!.port.should eq(45_999)
+          Gori::CaptureStatus.foreign_file(lock_path, marker, other).should eq(lock_path)
+          Gori::CaptureStatus.foreign_file("#{lock_path}.none", marker, other).should eq(marker)
+          Gori::CaptureStatus.foreign_file(lock_path, marker).should be_nil
+          Gori::CaptureStatus.foreign_file("#{lock_path}.none", "#{marker}.none", other).should be_nil
+        ensure
+          lock.close
+        end
+      end
+    end
+  {% end %}
 
   # The probe takes the lock to answer, so a project with no marker must not be probed: a
   # capture that starts in that instant would find its own lock taken.

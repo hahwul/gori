@@ -215,7 +215,7 @@ module Gori
         return ok if ok.is_a?(Result)
         op, match_kind = ok
         part = json_default_part(h, op, part)
-        if op.pipe? && (denied = exec_refusal)
+        if op.pipe? && (denied = exec_refusal(str(h, "replacement") || draft.try(&.replacement)))
           return denied
         end
         if draft && !op.short_circuit?
@@ -251,7 +251,7 @@ module Gori
         if bad = json_shape_error(op, part, pattern, replacement)
           return bad
         end
-        if denied = file_stub_refusal(op, respond)
+        if denied = file_stub_refusal(op, respond, body_file)
           return denied
         end
         # Atomic disabled creation: insert already-disabled so there is no window
@@ -377,7 +377,7 @@ module Gori
         part = json_default_part(h, op, part)
         # Any edit that leaves a pipe rule behind, not only a switch TO pipe: its pattern and
         # host choose which traffic the command is fed, and its replacement IS the command.
-        if op.pipe? && (denied = exec_refusal)
+        if op.pipe? && (denied = exec_refusal(str(h, "replacement") || existing.replacement))
           return denied
         end
         if bad = ws_shape_error(op, part)
@@ -420,7 +420,7 @@ module Gori
         if bad = json_shape_error(op, part, pattern, replacement)
           return bad
         end
-        if denied = file_stub_refusal(op, respond) || mask_written_back(existing, pattern, replacement)
+        if denied = file_stub_refusal(op, respond, body_file) || mask_written_back(existing, pattern, replacement)
           return denied
         end
         # Read BEFORE the write, as `update_extract_rule` does: read after it, a refused
@@ -618,8 +618,8 @@ module Gori
 
       # A stub answering from a file or a directory hands this machine's files to any page whose
       # requests reach the proxy, so it takes the permission a pipe rule takes.
-      private def file_stub_refusal(op : Store::RuleOp, respond : Store::RespondKind) : Result?
-        exec_refusal("it serves local files") if op.short_circuit? && (respond.file? || respond.dir?)
+      private def file_stub_refusal(op : Store::RuleOp, respond : Store::RespondKind, path : String) : Result?
+        exec_refusal(path, "it serves local files") if op.short_circuit? && (respond.file? || respond.dir?)
       end
 
       # `list_rules` masks a credential, so text copied from it back into this rule would save
@@ -646,7 +646,7 @@ module Gori
         return nil unless enabled
         rule = Gori::Rules.merged(store).find { |r| r.id == id && r.scope == scope }
         return nil unless rule
-        denied = rule.op.pipe? ? exec_refusal : file_stub_refusal(rule.op, rule.respond)
+        denied = rule.op.pipe? ? exec_refusal(rule.replacement) : file_stub_refusal(rule.op, rule.respond, rule.body_file)
         return denied if denied
         return nil unless rule.inert?
         err("#{rule.inert_reason} — cannot enable this rule with this gori; use a newer version or delete it", "INVALID_ARGUMENT", field: "enabled")

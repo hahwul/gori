@@ -1,6 +1,7 @@
 require "json"
 require "./paths"
 require "./open_lock"
+require "./sidecar_file"
 # The global-rule re-spelling `load` runs when `env.syntax` is absent. Required HERE rather than
 # left to `src/gori.cr`: this file NAMES `EnvMigration::GlobalReport`, and the bench harnesses (and
 # other small entry points) require settings.cr directly without the umbrella.
@@ -735,7 +736,7 @@ module Gori
       kept = false
       unless raw.empty?
         begin
-          write_private("#{path}.corrupt", raw)
+          keep_corrupt(raw)
           kept = true
         rescue
           # A later save retries before replacing the unreadable document.
@@ -764,7 +765,7 @@ module Gori
 
     private def self.keep_unmergeable(disk : String) : Nil
       return if disk.empty?
-      write_private("#{path}.corrupt", disk)
+      keep_corrupt(disk)
       # `Log`, not `warning_io`: this runs mid-session, where stderr is under the TUI's screen.
       ::Log.warn { "settings: #{path} is not a settings object — kept at #{path}.corrupt" }
     rescue ex
@@ -823,11 +824,14 @@ module Gori
       Paths.ensure_dir(File.dirname(path), tighten: false)
       # The settings file itself gets renamed. Its stable sidecar covers the entire
       # read/merge/replace and is shared by symlink aliases of the same --config target.
-      File.open("#{Paths.real_file(path)}.write.lock", "a", perm: 0o600) do |lock|
+      lock = SidecarFile.open("#{Paths.real_file(path)}.write.lock", "a", File::Permissions.new(0o600))
+      begin
         return false unless OpenLock.acquire_exclusive(lock)
         # Another gori may have created the file while we were waiting for the lock.
         return true if only_if_missing && File.file?(path)
         save_locked(factory_reset)
+      ensure
+        lock.close
       end
     rescue
       false
@@ -927,6 +931,13 @@ module Gori
     # the first save.
     private def self.write_private(dest : String, doc : String) : Nil
       DurableFile.write(dest, doc, perm: File::Permissions.new(0o600), inherit: false)
+    end
+
+    # The copy of an unreadable settings file. It holds that file's bytes verbatim, so in a
+    # `--config` directory somebody else filled, a link under this name must not choose where they
+    # land: `follow: false` replaces the link.
+    private def self.keep_corrupt(raw : String) : Nil
+      DurableFile.write("#{path}.corrupt", raw, perm: File::Permissions.new(0o600), inherit: false, follow: false)
     end
 
     # 3-way merge (base = what we loaded, mine = `current` serialization, theirs = the
@@ -1469,7 +1480,9 @@ module Gori
     # Two shapes run no command but are the same trust decision, so they ride the same gate:
     #
     #   env   an `upstream_rules` entry's `password_env` — gori reads that variable from THIS
-    #         machine and sends it as `Proxy-Authorization` to the proxy the profile names
+    #         machine and sends it as `Proxy-Authorization` to the proxy the profile names;
+    #         or a `rewriter` rule whose replacement names an `$ENV` or `$BIND` token, which
+    #         writes a value stored on this machine into traffic for a host the profile names
     #   file  a `rewriter` short-circuit with a `body_file` — it serves a local file (or, with
     #         `respond: dir`, a whole directory) to any page on the matched host. A project
     #         archive imports these disabled for the same reason (`disabled_body_file_stubs`).
@@ -1540,6 +1553,44 @@ module Gori
         if Store::RuleOp.from_label?(r.op) == Store::RuleOp::ShortCircuit && !r.body_file.empty?
           acc << CommandEntry.new("rewriter", "file", r.name, r.body_file, r.enabled)
         end
+        next if cmd # its command, tokens included, is already the row above
+        # Read in THIS install's grammar, which an import never changes. `$GEN` holds nothing.
+        tokens = Env.token_refs(r.replacement).reject(&.ns.gen?).map { |ref| Env.spell(ref) }.uniq!
+        unless tokens.empty?
+          acc << CommandEntry.new("rewriter", "env", r.name, "#{tokens.join(" ")} → #{r.host.presence || "every host"}", r.enabled)
+        end
+      end
+    end
+
+    # What a profile's `network` section and `listeners` would open on this machine, one phrase
+    # each. Not gated like `command_entries`: a team profile pins these on purpose, and the
+    # summary names only the section.
+    def self.import_exposures(root : JSON::Any, applicable : Array(String)) : Array(String)
+      found = [] of String
+      network_exposures(root, found) if applicable.includes?("network")
+      listener_exposures(root, found) if applicable.includes?("listeners")
+      found
+    end
+
+    private def self.network_exposures(root : JSON::Any, found : Array(String)) : Nil
+      net = object_section(root, "network") || return
+      found << "stops verifying upstream TLS certificates" if verify_upstream? && !load_bool(net, "verify_upstream", true)
+      found << "stops verifying the upstream proxy's certificate" if !upstream_proxy_insecure? && load_bool(net, "upstream_proxy_insecure", false)
+      net["upstream_proxy"]?.try(&.as_s?).try { |proxy| proxy_exposure(proxy, found) }
+      host = net["bind_host"]?.try(&.as_s?)
+      found << "opens the proxy to the network on #{host}" if host && host != bind_host && !loopback_bind?(host)
+    end
+
+    private def self.proxy_exposure(proxy : String, found : Array(String)) : Nil
+      return if proxy == upstream_proxy
+      fields = upstream_proxy_fields(proxy) || return
+      found << "sends upstream traffic through #{fields[0]}://#{fields[1]}:#{fields[2]}" unless fields[1].empty?
+    end
+
+    private def self.listener_exposures(root : JSON::Any, found : Array(String)) : Nil
+      arr = root["listeners"]?.try(&.as_a?) || return
+      listeners_from(arr).each do |l|
+        found << "opens a listener to the network on #{l.host}:#{l.port}" unless loopback_bind?(l.host) || listeners.includes?(l)
       end
     end
 

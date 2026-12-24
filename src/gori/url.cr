@@ -1,5 +1,7 @@
+require "socket"
 require "uri"
 require "./ascii_bytes"
+require "./proxy/codec/http1"
 
 module Gori
   # How a request TARGET is written down when a surface has to say WHERE a message went.
@@ -71,6 +73,26 @@ module Gori
     def self.authority(scheme : String, host : String, port : Int32) : String
       h = host.includes?(':') && !host.starts_with?('[') ? "[#{host}]" : host
       port == (scheme == "https" ? 443 : 80) ? h : "#{h}:#{port}"
+    end
+
+    # Whether `host` is one host name or address and nothing else (an IPv6 literal with or without
+    # its brackets). Asked of the host in a URL a remote peer wrote: `URI#host` percent-DECODES, so
+    # `a%2Fb.test` hands over a host with a `/` in it, and the URL a gate judges or a tab shows for
+    # it names another host than the one dialled. A `%` left after that decode is refused too: the
+    # next parse of the URL would decode it again.
+    def self.plain_host?(host : String) : Bool
+      return false unless Proxy::Codec::Http1.request_token_safe?(host)
+      bracketed = host.starts_with?('[') && host.ends_with?(']')
+      return ipv6_literal?(bracketed ? host[1..-2] : host) if bracketed || host.includes?(':')
+      !host.empty? && host.to_slice.none?(&.in?(HOST_DELIMITERS))
+    end
+
+    private HOST_DELIMITERS = "/?#@\\[]%".to_slice
+
+    # An IPv6 address, with a zone (`fe80::1%en0`) that no parse can read as an escape or a delimiter.
+    private def self.ipv6_literal?(text : String) : Bool
+      address, _, zone = text.partition('%')
+      Socket::IPAddress.valid_v6?(address) && zone.each_char.all? { |c| c.ascii_alphanumeric? || c.in?('.', '_', '~', '-') }
     end
 
     # `target` as the PATH component of a URL. Origin-form (`/path`) is already one and passes

@@ -203,6 +203,20 @@ describe "MCP unpack_sourcemap" do
     end
   end
 
+  # The page named that host, so the waiver for the flow the agent named does not reach it, and
+  # the refusal must not advise passing it again.
+  it "refuses another origin's map under allow_unscoped too" do
+    with_store do |store|
+      Gori::Scope.load(store).add("include", "host", "shop.test")
+      id = je_flow(store, "/app.js", "var x=1;\n//# sourceMappingURL=http://127.0.0.1:9/app.js.map\n")
+      res = tools_for(store).call("unpack_sourcemap", JSON.parse(%({"flow_id":#{id},"allow_unscoped":true})))
+      res.error_code.should eq("SCOPE_BLOCKED")
+      res.text.should contain("127.0.0.1 is out of the project scope")
+      res.text.should_not contain("allow_unscoped")
+      res.field.should be_nil
+    end
+  end
+
   it "reports a clean no-op when the flow names no source map" do
     with_store do |store|
       id = je_flow(store, "/app.js", %(fetch("/api/x")))

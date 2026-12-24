@@ -7,7 +7,7 @@ module Gori
     # A captured request as a runnable `httpie` (`http`) command — the serializer behind the
     # TUI's "Copy as → httpie" row and `gori run show <id> --format httpie`. Surface-neutral,
     # same shape as `Export::Curl`. Like the curl serializer this is a SHELL command, so it
-    # reuses `Curl.shell_quote` (every byte survives '…' except 0x00) and refuses a NUL the
+    # reuses `Curl.shell_quote` (every byte survives it except 0x00) and refuses a NUL the
     # same way — with a `#` comment rather than an argument a shell would truncate. It refuses
     # one byte curl does not: httpie is Python, and a field that is not valid UTF-8 aborts the
     # whole command before it dials (`carriable?`).
@@ -31,9 +31,9 @@ module Gori
         # `carriable?`), so — like `Export::Curl` — there is nothing runnable to hand over: emit
         # the whole thing as a comment, and a paste does nothing rather than doing the wrong thing.
         unless carriable?(url)
-          return "# no command: the captured URL holds #{uncarriable(url)} — httpie would " \
-                 "request a different resource than the capture did, or fail before it dialled. " \
-                 "Read the request line with --format raw"
+          return Escape.shell_note("no command: the captured URL holds #{uncarriable(url)}. httpie " \
+                                   "would request a different resource than the capture did, or fail before it " \
+                                   "dialled. Read the request line with --format raw")
         end
         method = (parts.method.empty? ? "GET" : parts.method)
         notes = [] of String
@@ -49,15 +49,15 @@ module Gori
           # dropped and named rather than sent short. Same hole `Curl.nul_header_note` covers.
           unless carriable?(n) && carriable?(v)
             bad = carriable?(n) ? uncarriable(v) : uncarriable(n)
-            notes << "# header '#{Escape.comment(n)}' omitted: it holds #{bad} — read the head with --format raw"
+            notes << "header #{n} omitted: it holds #{bad}. Read the head with --format raw"
             next
           end
           # A backslash the escaping below cannot survive — see `escape_defeated?`. Dropped and
           # named for the same reason a NUL is: the alternative is an item that means something
           # other than this header.
           if escape_defeated?(n) || escape_defeated?(v)
-            notes << "# header '#{Escape.comment(n)}' omitted: a backslash before one of httpie's item separators (; = @) " \
-                     "cannot be escaped, so httpie would eat it — read the head with --format raw"
+            notes << "header #{n} omitted: httpie drops a backslash that stands before a semicolon, " \
+                     "an equals sign or an at sign, and it cannot be escaped. Read the head with --format raw"
             next
           end
           items << Curl.shell_quote(header_item(n, v))
@@ -71,17 +71,12 @@ module Gori
             # Stdin is the one way in for such a body: httpie reads a redirected stdin as the
             # raw body, as bytes. Not `--raw`, which takes the body as its ARGUMENT, and not
             # `--format raw`, which prints the whole message, head included.
-            notes << "# body omitted: #{s.body.bytesize} bytes holding #{uncarriable(s.body)} — " \
-                     "save the body to a FILE and add `< FILE` after the last item above these " \
-                     "notes (not after them: a note is a comment, and the redirect would be part of " \
-                     "it) — httpie sends a redirected stdin as the body, byte for byte"
+            notes << "body omitted: #{s.body.bytesize} bytes holding #{uncarriable(s.body)}. " \
+                     "Save the body to a file and add a stdin redirect from it to the end of the " \
+                     "command above: httpie sends a redirected stdin as the body, byte for byte"
           end
         end
-        # LAST, like curl's notes: a `#` comment swallows the ` \` that continues its line, so a
-        # note earlier would truncate the command it annotates.
-        out = arrange(program(url), first.join(' '), items, raw)
-        out.concat(notes)
-        out.join(" \\\n  ")
+        Escape.with_shell_notes(arrange(program(url), first.join(' '), items, raw).join(" \\\n  "), notes)
       end
 
       # httpie takes letters only for a method, and reads anything else in that place as an option
@@ -92,7 +87,7 @@ module Gori
       # present), the way `Curl.nul_method_note` drops -X.
       private def self.method_note(method : String, bodyless : Bool) : String
         bad = carriable?(method) ? "characters httpie does not read as a method" : uncarriable(method)
-        "# method omitted: it holds #{bad} — httpie will infer " \
+        "method omitted: it holds #{bad}. httpie will infer " \
         "#{bodyless ? "GET" : "POST"} instead. Read the request line with --format raw"
       end
 

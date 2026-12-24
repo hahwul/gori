@@ -65,7 +65,7 @@ module Gori
       return nil if calls.empty? && !(sse && (req_body.nil? || req_body.empty?))
       resp =
         if sse
-          sse_events(resp_head, resp_body).flat_map { |e| parse(e.data) }
+          sse_events(resp_head, resp_body).flat_map { |e| RawJson.valid?(e.data) ? parse(e.data) : [] of Msg }
         else
           parse(Entity.bytes(resp_head, resp_body, MAX_BODY))
         end

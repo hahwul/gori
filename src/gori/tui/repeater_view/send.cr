@@ -238,11 +238,15 @@ class Gori::Tui::RepeaterView
   # `Template#apply_chains` drop the raw, untransformed value onto the socket.
   #
   # Refused, too, when the expanded markers are not the ones the editor wrote, or an env value
-  # supplied a chain step that runs a local command (`Fuzz::Plan.env_splice_refusal`).
+  # or the capture supplied a chain step that runs a local command (`Fuzz::Plan.env_splice_refusal`,
+  # `captured_commands`).
   private def marked_request_bytes : Bytes
     bytes = marked_editor_bytes
     if refusal = marker_env_refusal(bytes)
       raise Fuzz::ChainError.new(Fuzz::Plan.env_splice_message(refusal))
+    end
+    if why = captured_command_refusal(bytes)
+      raise Fuzz::ChainError.new(why)
     end
     finalize_wire(render_marked(bytes, refuse: true))
   end

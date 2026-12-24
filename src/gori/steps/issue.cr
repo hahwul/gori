@@ -1,4 +1,5 @@
 require "../bindings"
+require "../markdown"
 require "../retest"
 require "./engine"
 require "./grid"
@@ -94,12 +95,12 @@ module Gori::Steps
 
     def self.notes(pass : Pass, step : Step, changes : Array(Change)) : String
       String.build do |io|
-        io << "Sent: " << pass.shots.map { |s| s.slot ? "#{s.step.label} (as #{s.slot})" : s.step.label }.join(" → ")
-        pass.skipped.each { |s| io << "\nLeft out: " << s.label }
-        io << "\n\n" << step.method << ' ' << step.url
+        io << "Sent: " << pass.shots.map { |s| Markdown.escape(s.slot ? "#{s.step.label} (as #{s.slot})" : s.step.label) }.join(" → ")
+        pass.skipped.each { |s| io << "\nLeft out: " << Markdown.escape(s.label) }
+        io << "\n\n" << Markdown.exact(step.method) << ' ' << Markdown.exact(step.url)
         next io << " answered as in the normal run." if changes.empty?
         io << " answered differently from the normal run:\n"
-        changes.first(10).each { |c| io << "\n- " << c.summary }
+        changes.first(10).each { |c| io << "\n- " << Markdown.escape(c.summary) }
       end
     end
 

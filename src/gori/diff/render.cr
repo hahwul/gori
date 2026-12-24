@@ -3,6 +3,7 @@ require "./record"
 require "./report"
 require "../plural"
 require "../local_time"
+require "../markdown"
 
 module Gori::Diff
   # The three shapes a diff report is read in: a terminal listing, a Markdown section an
@@ -122,13 +123,13 @@ module Gori::Diff
     # `text`, laid out for a document rather than a terminal.
     def self.markdown(r : Report, *, verdicts : Array(Verdict) = LISTED, issues : Bool = true) : String
       String.build do |io|
-        io << "## Retest diff — " << r.a.label << " → " << r.b.label << "\n\n"
+        io << "## Retest diff — " << Markdown.escape(r.a.label) << " → " << Markdown.escape(r.b.label) << "\n\n"
         markdown_coverage(io, r)
         io << '\n' << "**" << summary_line(r) << "**\n\n"
         # ONE blockquote, its lines separated by a bare `>` — several `>` blocks in a row
         # would render as several quotes, and the caveats are one statement about how to
         # read the counts above them.
-        io << "> " << r.caveats.join("\n>\n> ") << '\n' unless r.caveats.empty?
+        io << "> " << r.caveats.join("\n>\n> ") { |c| Markdown.escape(c) } << '\n' unless r.caveats.empty?
         ORDER.each do |verdict|
           next unless verdicts.includes?(verdict)
           rows = r.rows_of(verdict)
@@ -158,9 +159,9 @@ module Gori::Diff
     private def self.markdown_row(io : IO, row : Row) : Nil
       io << "- " << code(endpoint_label(row.key))
       facts = row.b || row.a
-      io << " — " << facts_line(facts) if facts
+      io << " — " << Markdown.escape(facts_line(facts)) if facts
       io << '\n'
-      row.changes.each { |c| io << "  - " << c << '\n' }
+      row.changes.each { |c| io << "  - " << Markdown.escape(c.to_s) << '\n' }
     end
 
     # PUBLIC for `Render.facts_line`'s reason: `Diff::Record` names the same endpoint in an
@@ -183,33 +184,18 @@ module Gori::Diff
       end
     end
 
-    # Escape the Markdown table/emphasis characters a captured host or an operator's issue
-    # title can legitimately contain. A report is a deliverable; a pipe in a title must not
-    # split a table cell.
+    # Text a captured host or an operator's issue title is part of. A report is a deliverable;
+    # a pipe in a title must not split a table cell.
     private def self.md(s : String) : String
-      s.gsub('|', "\\|").gsub('`', "'").delete { |c| c == '\n' || c == '\r' }
+      Markdown.escape(s.gsub('`', "'")).gsub('|', "\\|")
     end
 
     # An endpoint as a CODE SPAN. A path comes off the wire, so it can hold a backtick —
     # `/search?q=%60id%60` decoded, or a literal one in a query value — which would close
     # the span and spill the rest of the row into prose in the deliverable an operator was
-    # told to paste. CommonMark's own rule for that: fence with a longer run than any run
-    # inside, and pad with spaces so a leading/trailing backtick survives.
+    # told to paste.
     private def self.code(text : String) : String
-      body = text.delete { |c| c == '\n' || c == '\r' }
-      fence = "`" * (longest_backtick_run(body) + 1)
-      pad = (body.starts_with?('`') || body.ends_with?('`')) ? " " : ""
-      "#{fence}#{pad}#{body}#{pad}#{fence}"
-    end
-
-    private def self.longest_backtick_run(s : String) : Int32
-      best = 0
-      run = 0
-      s.each_char do |c|
-        run = c == '`' ? run + 1 : 0
-        best = run if run > best
-      end
-      best
+      Markdown.code(text.delete { |c| c == '\n' || c == '\r' })
     end
 
     # ── json ────────────────────────────────────────────────────────────────────

@@ -99,8 +99,8 @@ module Gori::Tui
     end
 
     def target_origin : String
-      scheme, host, port = Repeater::FlowRequest.parse_target(@target)
-      "#{scheme}://#{host}:#{port}"
+      scheme, _, port = Repeater::FlowRequest.parse_target(@target)
+      "#{scheme}://#{Repeater::FlowRequest.spelled_host(@target)}:#{port}"
     end
 
     # Build a Repeater-ready request with the selected finding's parameter injected at

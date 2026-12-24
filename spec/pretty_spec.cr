@@ -280,6 +280,12 @@ describe Gori::Pretty do
     it "falls back to raw (nil) without a boundary" do
       pretty("multipart/form-data", "whatever").should be_nil
     end
+
+    it "reads a part that is all header lines in one pass" do
+      started = Time.instant
+      pretty("multipart/form-data; boundary=X", "--X\r\n" + "a:b\r\n" * 100_000).should be_nil
+      (Time.instant - started).should be < 2.seconds
+    end
   end
 
   describe "guards" do

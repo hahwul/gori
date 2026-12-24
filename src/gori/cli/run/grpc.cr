@@ -128,7 +128,7 @@ module Gori
           puts "#{client.target} · #{outcome.version} · #{outcome.services.size} service(s) · #{outcome.files} descriptor file(s)"
           outcome.services.each { |s| puts "  #{CLI::Output.term_safe(s)}" }
           outcome.notes.each { |n| puts "  ! #{CLI::Output.term_safe(n)}" }
-          puts "schema: #{Gori::Protobuf::Schemas.status}"
+          puts "schema: #{CLI::Output.term_line(Gori::Protobuf::Schemas.status)}"
           puts "  ! not saved (project busy); it reverts when you reopen this project" unless committed
         end
         # The cached reflection is this one-shot process's only lasting effect, so a write that
@@ -213,8 +213,8 @@ module Gori
         end
 
         spec = Gori::Protobuf::Schemas.spec
-        puts "descriptor path: #{spec.empty? ? "(#{Gori::Paths.protos_dir})" : spec}"
-        puts "schema: #{Gori::Protobuf::Schemas.status}"
+        puts "descriptor path: #{spec.empty? ? "(#{Gori::Paths.protos_dir})" : CLI::Output.term_line(spec)}"
+        puts "schema: #{CLI::Output.term_line(Gori::Protobuf::Schemas.status)}"
         if sources.empty?
           puts "no sources loaded"
           return
@@ -279,7 +279,7 @@ module Gori
           return
         end
         puts target ? "forgot #{target}" : "forgot #{known} reflected target(s)"
-        puts "schema: #{Gori::Protobuf::Schemas.status}"
+        puts "schema: #{CLI::Output.term_line(Gori::Protobuf::Schemas.status)}"
         puts "  ! not saved (project busy); it comes back when you reopen this project" unless saved
       end
     end

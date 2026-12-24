@@ -265,6 +265,64 @@ describe Gori::AgentPresence do
     end
   end
 
+  # A `--db` in a folder somebody else packed can carry a marker directory that is a link. The
+  # sweep used to delete every unlocked `*.json` in whatever it pointed at.
+  it "never sweeps through a linked marker directory, and says it cannot tell" do
+    posix_only!("File.symlink needs Developer Mode")
+    with_project do |_registry, project|
+      victim = File.join(File.dirname(project.dir), "victim")
+      Dir.mkdir_p(victim)
+      # The second one is named like a marker, so only the directory check can save it.
+      kept = {"package.json", "4242-0123abcd.json"}.map { |name| File.join(victim, name) }
+      kept.each { |path| File.write(path, "{}") }
+      {Gori::AgentPresence::KIND_MCP, Gori::AgentPresence::KIND_TUI}.each do |kind|
+        File.symlink(victim, Gori::AgentPresence.dir_for(project.db_path, kind))
+        Gori::AgentPresence.live(project.db_path, kind).should be_empty
+        Gori::AgentPresence.count(project.db_path, kind).should eq(0)
+        Gori::AgentPresence.live?(project.db_path, kind).should be_nil
+        Gori::AgentPresence.count?(project.db_path, kind).should be_nil
+        Gori::AgentPresence.announce(project.db_path, client: "c", client_version: nil,
+          read_only: false, selection_source: nil, kind: kind).should be_nil
+      end
+      Dir.children(victim).sort!.should eq(kept.map { |path| File.basename(path) }.to_a.sort!)
+    end
+  end
+
+  it "sweeps only files named the way a marker is" do
+    with_project do |_registry, project|
+      dir = Gori::AgentPresence.dir_for(project.db_path)
+      Dir.mkdir_p(dir)
+      others = {"settings.json", "1.json", "12-abc.json", "12-0123abcde.json", "x12-0123abcd.json", "12-0123ABCD.json"}
+      others.each { |name| File.write(File.join(dir, name), "{}") }
+      Gori::AgentPresence.count?(project.db_path).should eq(0)
+      others.each { |name| File.exists?(File.join(dir, name)).should be_true }
+    end
+  end
+
+  it "skips a link or a FIFO under a marker's name, and still counts the live one" do
+    posix_only!("mkfifo")
+    with_project do |_registry, project|
+      presence = announce(project.db_path)
+      begin
+        dir = Gori::AgentPresence.dir_for(project.db_path)
+        target = File.join(project.dir, "victim.txt")
+        File.write(target, "keep me")
+        link, fifo = File.join(dir, "1-deadbeef.json"), File.join(dir, "2-deadbeef.json")
+        File.symlink(target, link)
+        Process.run("mkfifo", [fifo]).success?.should be_true
+        # Both ends held here, so the open under test cannot block either way.
+        File.open(fifo, "r+") do
+          Gori::AgentPresence.count?(project.db_path).should eq(1)
+          Gori::AgentPresence.live?(project.db_path).not_nil!.map(&.client).should eq(["claude-code"])
+        end
+        File.info?(link, follow_symlinks: false).should_not be_nil # not gori's to remove
+        File.read(target).should eq("keep me")
+      ensure
+        presence.close
+      end
+    end
+  end
+
   it "answers nothing for :memory: and the empty path" do
     Gori::AgentPresence.announce(":memory:", client: "c", client_version: nil,
       read_only: false, selection_source: nil).should be_nil

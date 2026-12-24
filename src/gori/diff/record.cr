@@ -1,5 +1,6 @@
 require "../store"
 require "../issues_export" # Issues::Export.one_line — the shared scrub/collapse helper
+require "../markdown"
 require "./compare"
 require "./keys"
 require "./render"
@@ -69,6 +70,11 @@ module Gori::Diff
         @b_path = Issues::Export.one_line(b_path)
       end
 
+      # For the body, which is Markdown. The title stays plain: a report escapes it.
+      def in_markdown : Context
+        Context.new(Markdown.escape(@a_label), Markdown.escape(@b_label), @home, @linked, @a_path, @b_path)
+      end
+
       def paths? : Bool
         !@a_path.empty? || !@b_path.empty?
       end
@@ -84,7 +90,7 @@ module Gori::Diff
       # what `Notes.title` names the sub-tab from — without it every note filed from one
       # diff would carry the identical "Retest diff — q1 → q3" name.
       def note_text : String
-        "#{title}\n\n#{body}"
+        "#{Markdown.escape(title)}\n\n#{body}"
       end
     end
 
@@ -196,7 +202,7 @@ module Gori::Diff
       # tabs are structure. Same chokepoint argument as `title` — a captured content type
       # reaches the two side lines through `Render.facts_line`, and a captured target reaches
       # the evidence block.
-      Issues::Export.scrub_controls(build_body(row, ctx))
+      Issues::Export.scrub_controls(build_body(row, ctx.in_markdown))
     end
 
     private def self.build_body(row : Row, ctx : Context) : String
@@ -205,14 +211,14 @@ module Gori::Diff
         # document — unlike the report that heading was written for — prints no A/B coverage
         # table above it. The reader of a deliverable must not have to guess which is which.
         io << "Retest diff — A: " << ctx.a_label << " (baseline) → B: " << ctx.b_label << " (newer)\n\n"
-        field(io, "Endpoint", endpoint(row.key))
+        field(io, "Endpoint", Markdown.exact(endpoint(row.key)))
         field(io, "Verdict", Render.heading(row.verdict))
         io << '\n'
         field(io, "Baseline", side_line(ctx.a_label, row.a))
         field(io, "Newer", side_line(ctx.b_label, row.b))
         unless row.changes.empty?
           io << '\n'
-          row.changes.each_with_index { |c, i| field(io, i.zero? ? "Changes" : "", c.to_s) }
+          row.changes.each_with_index { |c, i| field(io, i.zero? ? "Changes" : "", Markdown.escape(c.to_s)) }
         end
         io << '\n' << observation(row, ctx) << '\n'
         io << "\nEvidence\n"
@@ -279,7 +285,7 @@ module Gori::Diff
 
     private def self.side_line(label : String, f : Facts?) : String
       return "#{label} · no request captured" unless f
-      "#{label} · #{Render.facts_line(f)} · flow ##{f.sample_flow_id}"
+      "#{label} · #{Markdown.escape(Render.facts_line(f))} · flow ##{f.sample_flow_id}"
     end
 
     private def self.evidence_lines(row : Row, ctx : Context) : Array(String)
@@ -299,7 +305,7 @@ module Gori::Diff
       # so the other engagement's flow cannot be linked from this store. Naming it WITH the
       # target it was captured on is what keeps the evidence reachable — open that project
       # and the id resolves.
-      "#{ref} (#{Issues::Export.one_line(f.sample_target)}) — in #{label}'s own database; " \
+      "#{ref} (#{Markdown.exact(f.sample_target)}) — in #{label}'s own database; " \
       "entity links do not cross projects"
     end
   end

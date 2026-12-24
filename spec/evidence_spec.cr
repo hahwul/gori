@@ -147,6 +147,11 @@ describe Gori::Evidence do
       Gori::Evidence.repeater_url("https://a.test/api", "/login").should eq("https://a.test/login")
       Gori::Evidence.repeater_url("https://a.test:8443/", "/x").should eq("https://a.test:8443/x")
       Gori::Evidence.repeater_url("a.test", "/x").should eq("http://a.test/x")
+      # The host as the tab spells it: a duplicate of the copy dials it as a TARGET.
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        Gori::Evidence.repeater_url("https://$ENV.HOST:444", "/x").should eq("https://$ENV.HOST:444/x")
+        Gori::Evidence.repeater_url("https://%24ENV.KEY.evil.test", "/x").should eq("https://%24ENV.KEY.evil.test/x")
+      end
     end
   end
 

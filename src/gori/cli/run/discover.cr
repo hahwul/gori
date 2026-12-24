@@ -265,7 +265,7 @@ module Gori
         techniques = [] of String
         techniques << "spider(d#{config.max_depth})" if config.spider?
         techniques << "brute(#{plan.word_count}w)" if config.bruteforce?
-        STDERR.puts "discovering #{plan.seed} · #{techniques.join("+")} · #{config.containment.label}"
+        STDERR.puts "discovering #{CLI::Output.term_line(plan.seed)} · #{techniques.join("+")} · #{config.containment.label}"
         if config.max_requests.nil? && config.spider? && config.max_depth >= 8 && !force
           abort "gori run discover: a depth-#{config.max_depth} crawl with no --max-requests could send a lot; pass --max-requests / a lower --max-depth, or --force"
         end
@@ -407,7 +407,7 @@ module Gori
                                      pool_stats : Proc(Discover::PoolStats?)) : Nil
         STDERR.print "\r" if STDERR.tty?
         STDERR.puts discover_done_line(ev)
-        ev.stats.seed_note.try { |note| STDERR.puts note }
+        ev.stats.seed_note.try { |note| STDERR.puts CLI::Output.term_line(note) } # quotes the origin's Location
         # A sweep that stopped on its budget must never read like one that finished: with
         # `--max-requests 8` against a 283-candidate wordlist this line said `5 found` and
         # exited 0, and 275 of those candidates were never sent. `queued` is what is still

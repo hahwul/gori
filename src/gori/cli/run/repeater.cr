@@ -716,7 +716,7 @@ module Gori
         begin
           saved = Repeater::SendPersistence.persist(store, plan.scheme, plan.host, plan.port,
             request, plan.http2?, false, flow_id, result, plan.h2_fields,
-            sni: plan.sni, tls_preset: plan.tls_preset, http3: plan.http3?)
+            sni: plan.sni.try { |s| Repeater::FlowRequest.escape_sni(s) }, tls_preset: plan.tls_preset, http3: plan.http3?)
           id = saved.id
           unless id
             message = project_write_failure("#{prefix}: Repeater session was NOT saved", project)
@@ -1065,6 +1065,7 @@ module Gori
             STDERR.puts "gori run repeater create: #{unterminated_head_note}"
           end
           warn_target_path("gori run repeater create", target, req_content)
+          marker_command_note(req_content).try { |n| STDERR.puts "gori run repeater create: note: #{n}" } if authored
           if format == :json
             puts repeater_created_json(store, id, is_ws, ws_messages.size, rewrote_request_line)
           else
@@ -1129,6 +1130,15 @@ module Gori
         end
       end
 
+      # A `§value¦chain§` in a stored request is live in the TUI Repeater, which conceals the
+      # chain: a curl command or request file from somewhere else can carry one that runs a
+      # local command. (`repeater send` refuses such a session.)
+      def self.marker_command_note(request : String) : String?
+        return nil unless chain = Fuzz::Template.command_chains(request).first?
+        "this request holds a §…§ marker that runs a local command when the TUI Repeater sends it: " \
+        "#{CLI::Output.term_line(Fuzz::Template.command_step(chain))}"
+      end
+
       # `repeater update`'s flags. nil = the flag was not given, so the row keeps its value.
       class RepeaterUpdateFlags
         property target : String? = nil
@@ -1179,6 +1189,7 @@ module Gori
           STDERR.puts "#{cmd}: #{unterminated_head_note}"
         end
         warn_target_path(cmd, f.target, String.new(request))
+        marker_command_note(String.new(request)).try { |n| STDERR.puts "#{cmd}: note: #{n}" } unless f.sources.empty?
         unless format == :json
           puts "Repeater session ##{id} updated."
           return
@@ -1563,9 +1574,9 @@ module Gori
           origin: "#{plan.scheme}://#{plan.host}:#{plan.port}", transport: transport,
           mode: run_mode.to_s.underscore, warmup: warmup)
         if format == :json
-          STDOUT.puts Repeater::Timing::Present.report_json(rep, subject)
+          STDOUT.puts CLI::Output.json_safe(Repeater::Timing::Present.report_json(rep, subject))
         else
-          STDOUT.print Repeater::Timing::Present.report_text(rep, subject)
+          STDOUT.print CLI::Output.term_safe_multiline(Repeater::Timing::Present.report_text(rep, subject))
         end
         # A run that never got a single usable pair (every send errored) is a failure, like a race
         # with no ok result.
@@ -1776,7 +1787,7 @@ module Gori
                                       plan : Repeater::Plan) : Nil
         transport = race_transport(plan)
         ok2xx = race_won_2xx(results)
-        puts "race → #{plan.scheme}://#{plan.host}:#{plan.port} · #{results.size} requests together (#{transport})"
+        puts "race → #{CLI::Output.term_line("#{plan.scheme}://#{plan.host}:#{plan.port}")} · #{results.size} requests together (#{transport})"
         labels.each_with_index { |label, i| puts race_member_line(label, results[i]?) }
         puts "→ #{results.count(&.ok?)}/#{results.size} responded · #{ok2xx}×2xx"
       end
@@ -1787,7 +1798,7 @@ module Gori
         return "  #{label}\n    (no result)" unless r
         if err = r.error
           head = r.head.empty? ? "" : "HTTP #{r.response.try(&.status)} · "
-          "  #{label}\n    ✗ #{head}#{err}"
+          "  #{label}\n    ✗ #{head}#{CLI::Output.term_line(err)}"
         else
           size = CLI::Output.human_size((r.head.size + (r.body.try(&.size) || 0)).to_i64)
           "  #{label}\n    HTTP #{r.response.try(&.status)} · #{size} · #{CLI::Output.human_us(r.duration_us)}#{r.incomplete? ? " ⚠ incomplete" : ""}"
@@ -2471,7 +2482,7 @@ module Gori
         entries.each do |entry|
           cursor = entry.seq
           line = if format == :json
-                   JSON.build { |j| entry.to_json(j) }
+                   CLI::Output.json_safe(JSON.build { |j| entry.to_json(j) })
                  else
                    CLI::Output.term_safe(ws_transcript_line(entry.message))
                  end
@@ -2700,14 +2711,14 @@ module Gori
                                       response_write : WriteOutcome? = nil,
                                       *, stdout : IO = STDOUT, stderr : IO = STDERR) : Nil
         # A failure is said on STDERR in both formats: JSON keeps stdout to its one object.
-        stdout.puts ws_result_json(id, result, response_write) if format == :json
+        stdout.puts CLI::Output.json_safe(ws_result_json(id, result, response_write)) if format == :json
         if !result.ok?
           stderr.puts send_failed_line("gori run repeater send", result.error)
         end
         if format != :json && (result.ok? || !result.messages.empty?)
           stderr.puts "→ WebSocket upgraded=#{result.upgraded?} in #{CLI::Output.human_us(result.duration_us)}#{result.close_code ? " (close #{result.close_code})" : ""}"
-          stderr.puts "note: #{result.note}" if result.note
-          stderr.puts "truncated: #{result.truncated}" if result.truncated
+          result.note.try { |n| stderr.puts "note: #{CLI::Output.term_line(n)}" }
+          result.truncated.try { |t| stderr.puts "truncated: #{CLI::Output.term_line(t)}" }
           # A server frame's text is the remote's choice of bytes: named, never replayed raw.
           result.messages.each { |m| stdout.puts CLI::Output.term_safe(ws_transcript_line(m)) }
         end

@@ -1,5 +1,6 @@
 require "../ascii_bytes"
 require "../env"
+require "../captured_text"
 
 module Gori
   class Store
@@ -14,9 +15,10 @@ module Gori
     private MARKER = "§".to_slice
 
     # Whether a draft would send this captured request as anything else: a `$ENV`/`$BIND`/`$GEN`
-    # filled in, a `§…§` rendered, a bare LF in the head made CRLF. For every other capture the two
-    # readings are the same bytes, and its row becomes a draft when the flow goes: marking it as well
-    # would only leave the `$ENV.TOKEN` the operator typed into it unfilled.
+    # filled in, a `§…§` rendered, a bare LF in the head made CRLF. Or could once a marker closes
+    # over it: a `¦` starts a command chain, whichever way it is spelled (`CapturedText`). For every
+    # other capture the two readings are the same bytes, and its row becomes a draft when the flow
+    # goes: marking it as well would only leave the `$ENV.TOKEN` the operator typed into it unfilled.
     #
     # `parts` go out beside the head: the body, and the WebSocket frames that came with it.
     def self.draft_reads_otherwise?(head : Bytes, parts : Array(Bytes) = [] of Bytes) : Bool
@@ -25,11 +27,15 @@ module Gori
     end
 
     private def self.token_or_marker?(bytes : Bytes) : Bool
-      Env.may_contain_tokens?(bytes) || marker?(bytes)
+      Env.may_contain_tokens?(bytes) || marker?(bytes) || chain?(bytes)
     end
 
     private def self.marker?(bytes : Bytes) : Bool
       !AsciiBytes.index(bytes, MARKER).nil?
+    end
+
+    private def self.chain?(bytes : Bytes) : Bool
+      CapturedText.spells?(bytes, '¦')
     end
 
     # The `flow_id` of a new row holding `text`, whose `captured` part no flow here holds. nil for a
@@ -44,8 +50,14 @@ module Gori
     # typed it. A row says one thing for all of its text, and what they typed has to keep working:
     # such a session is a draft once its flow is gone. `markers: false` for a Fuzzer template, whose
     # `§` are its positions. `captured` is "" where that part is unknown, and a `§` may then be its.
+    #
+    # But never a draft with a marker and a capture's `¦` in it: that chain may be the page's, and
+    # a draft runs it.
     def self.typed_over?(text : String, captured : String, *, markers : Bool = true) : Bool
-      return true if markers && !captured.empty? && marker?(text.to_slice) && !marker?(captured.to_slice)
+      if markers && marker?(text.to_slice)
+        return false if chain?(captured.to_slice)
+        return true if !captured.empty? && !marker?(captured.to_slice)
+      end
       names = Env.literal_keys(text)
       !names.empty? && !names.subset_of?(Env.literal_keys(captured))
     end

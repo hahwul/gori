@@ -368,4 +368,11 @@ describe Gori::Import::Curl do
       Gori::Import::Curl.curl_word?(nil).should be_false
     end
   end
+
+  # Every URL of a command gets its options, body included.
+  it "refuses a paste whose one body goes to more URLs than the budget holds" do
+    text = "curl --data-raw '#{"A" * 1_000_000}'#{" http://h/a" * 200}"
+    expect_raises(Gori::Error, /expand to over/) { Gori::Import::Curl.parse(text) }
+    Gori::Import::Curl.parse("curl -d x#{" http://h/a" * 200}").requests.size.should eq(200)
+  end
 end

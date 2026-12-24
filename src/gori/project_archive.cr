@@ -14,6 +14,7 @@ require "./settings/project_network"
 require "./probe/mode"
 require "./store/schema"
 require "./protobuf/schemas"
+require "./redact/policy"
 
 module Gori
   # A portable project archive. The archive is a ZIP containing exactly a manifest and a
@@ -128,7 +129,11 @@ module Gori
       reset_bypass_hosts : Int32 = 0,
       kept_rewriter_rules : Int32 = 0,
       kept_extract_rules : Int32 = 0,
-      redaction_off : Bool = false do
+      redaction_off : Bool = false,
+      # The profile name the project makes active, "" for none, and how many it defines.
+      redaction_active : String = "",
+      redaction_profiles : Int32 = 0,
+      imported_description : Bool = false do
       def summary : String
         "#{flows} #{flows == 1 ? "flow" : "flows"}, " \
         "#{session_slots} #{session_slots == 1 ? "session slot" : "session slots"}, " \
@@ -175,20 +180,24 @@ module Gori
 
       def local_files : String?
         return nil if local_file_paths.empty?
-        shown = local_file_paths.first(LISTED_PATHS).map do |path|
-          text = Export::Escape.comment(path)
-          text = "#{text[0, 200]}…" if text.size > 200
-          %("#{text}")
-        end
+        shown = local_file_paths.first(LISTED_PATHS).map { |path| quoted(path, 200) }
         more = local_file_paths.size - shown.size
         "#{local_file_paths.size} Fuzzer or Miner wordlist #{local_file_paths.size == 1 ? "path reads" : "paths read"} " \
         "a local file into the requests that tab sends when run: #{shown.join(", ")}#{more > 0 ? " and #{more} more" : ""}."
       end
 
+      # Archive-authored text for a sentence that reaches a terminal: escaped byte-wise, capped.
+      private def quoted(raw : String, max : Int32) : String
+        text = Export::Escape.comment(raw)
+        text = "#{text[0, max]}…" if text.size > max
+        %("#{text}")
+      end
+
       # What stays switched on in the copy and acts with no further step: the Rewriter and
       # extract rules change and read live traffic from the first capture (and a replacement may
       # spell the importer's own global `$ENV` names), and a project `default: false` wins over a
-      # global "redact by default".
+      # global "redact by default". So do its profiles over global ones: one that matches nothing
+      # leaves `--redact` printing every value.
       def kept_active : String?
         parts = [] of String
         counted("Still on, so review first:", parts, {
@@ -196,7 +205,26 @@ module Gori
         })
         parts.map! { |text| "#{text}." }
         parts << "Redaction by default is off in the copy." if redaction_off
+        redaction_choice.try { |text| parts << text }
         parts.empty? ? nil : parts.join(' ')
+      end
+
+      # Short, because the TUI's card has to show it all: after "Redaction by default is off" the
+      # word is not repeated.
+      private def redaction_choice : String?
+        noun = redaction_off ? "profile" : "redaction profile"
+        active = quoted(redaction_active, 60) unless redaction_active.empty?
+        case redaction_profiles
+        when 0 then active.try { |name| "Its active #{noun}, #{name}, overrides yours." }
+        when 1 then "Its 1 #{noun}#{active.try { |name| " (#{name} active)" }} overrides yours."
+        else        "Its #{redaction_profiles} #{noun}s#{active.try { |name| " (#{name} active)" }} override yours."
+        end
+      end
+
+      # The description is the one text in here that an agent is handed at bind, so the copy keeps
+      # it marked (`Project::IMPORTED_DESCRIPTION_KEY`) and the review says it is there.
+      def kept_description : String?
+        "Its project description comes along; agents are told it was imported." if imported_description
       end
 
       # Stored `exec:` chain steps stay as the operator-visible bytes they are; they run a local
@@ -538,6 +566,7 @@ module Gori
         # The sanitizer comes last: it reads and writes by gori's names, through gori's indexes.
         inventory = adopt_schema!(database, own, inventory.flows)
         sanitize_import_database(database)
+        inventory = inventory.copy_with(imported_description: mark_description(database))
         prepared = PreparedImport.new(workdir, database, manifest, inventory, info.size)
         success = true
         prepared
@@ -612,6 +641,7 @@ module Gori
     def self.disclosure(inventory : Inventory) : String
       "Contains the complete project database: #{inventory.summary}. " \
       "#{inventory.import_safety.try { |text| "#{text} " }}#{inventory.kept_active.try { |text| "#{text} " }}" \
+      "#{inventory.kept_description.try { |text| "#{text} " }}" \
       "#{inventory.exec_chains.try { |text| "#{text} " }}" \
       "#{inventory.local_files.try { |text| "#{text} " }}" \
       "The archive is unredacted and may contain " \
@@ -796,13 +826,7 @@ module Gori
         db.using_connection do |conn|
           conn.exec("PRAGMA query_only = ON")
           version = conn.scalar("PRAGMA user_version").as(Int64).to_i
-          # gori never creates a trigger or view, and SQLite reserves `sqlite_*` names, so
-          # any one is foreign: no name exemption (an unescaped LIKE once let `sqliteXkeep` through).
-          unsupported_objects = conn.query_all("SELECT type FROM sqlite_master " \
-                                               "WHERE type IN ('trigger', 'view')", as: String)
-          if importing && !unsupported_objects.empty?
-            raise Gori::Error.new("project archive database contains unsupported SQLite triggers or views")
-          end
+          refuse_foreign_objects!(conn) if importing
           tables = conn.query_all("SELECT name FROM sqlite_master WHERE type = 'table' " \
                                   "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'", as: String)
           raise Gori::Error.new("not a gori project database") unless version > 0 && tables.includes?("flows")
@@ -824,6 +848,28 @@ module Gori
           {version, build_inventory(conn, tables, flows)}
         end
       end
+    end
+
+    # gori creates tables and indexes, nothing else, and every later query here finds them by
+    # `type = 'table'`. SQLite is looser: it matches the type case-insensitively, up to a NUL, a
+    # BLOB included, and builds the object from the row's SQL. So a row spelled `TRIGGER`, or a
+    # table spelled `TABLE`, works in SQLite and is invisible to those queries. Only the exact
+    # spelling SQLite itself writes is accepted. No name exemption (an unescaped LIKE once let
+    # `sqliteXkeep` through).
+    FOREIGN_OBJECTS = <<-SQL
+      SELECT COUNT(*) FROM sqlite_master WHERE NOT ifnull(
+        typeof(name) = 'text' AND instr(name, char(0)) = 0
+        AND typeof(tbl_name) = 'text' AND instr(tbl_name, char(0)) = 0
+        AND CASE type
+          WHEN 'table' THEN substr(sql, 1, 13) = 'CREATE TABLE ' OR substr(sql, 1, 21) = 'CREATE VIRTUAL TABLE '
+          WHEN 'index' THEN sql IS NULL OR substr(sql, 1, 13) = 'CREATE INDEX ' OR substr(sql, 1, 20) = 'CREATE UNIQUE INDEX '
+        END, 0)
+      SQL
+
+    private def self.refuse_foreign_objects!(conn : DB::Connection) : Nil
+      return if conn.scalar(FOREIGN_OBJECTS).as(Int64) == 0
+      raise Gori::Error.new("project archive database contains unsupported SQLite triggers or views, " \
+                            "or a table or index gori did not write")
     end
 
     private def self.build_inventory(conn : DB::Connection, tables : Array(String), flows : Int64) : Inventory
@@ -873,14 +919,15 @@ module Gori
       end || 0
       reset_grpc_descriptors = !setting(conn, Protobuf::Schemas::SETTING_KEY).try(&.strip.presence).nil?
       kept_rewriter_rules = count_enabled(conn, tables, "match_rules") - disabled_pipe_rules - disabled_body_file_stubs
-      redaction_off = json?(setting(conn, Store::REDACTION_KEY)).try(&.as_h?).try(&.["default"]?).try(&.as_bool?) == false
+      redaction = Redact::Policy.parse_scope(setting(conn, Store::REDACTION_KEY))
       Inventory.new(flows, slots, env_vars, upstream_credentials,
         disabled_pipe_rules, disabled_exec_probe_rules, disabled_body_file_stubs,
         reset_network_settings, reset_host_overrides, reset_global_overrides,
         disabled_auto_refresh_slots, reset_probe_mode,
         exec_repeaters, exec_fuzz_templates, exec_decoder_tabs, exec_env_vars,
         local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn),
-        kept_rewriter_rules, count_enabled(conn, tables, "extract_rules"), redaction_off)
+        kept_rewriter_rules, count_enabled(conn, tables, "extract_rules"),
+        redaction.default == false, redaction.active, redaction.profiles.size)
     end
 
     private def self.count_enabled(conn : DB::Connection, tables : Array(String), table : String) : Int32
@@ -1211,6 +1258,23 @@ module Gori
       DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
         db.exec("DELETE FROM scope_rules")
         FENCE_SETTING_KEYS.each { |key| db.exec("DELETE FROM settings WHERE key = ?", key) }
+      end
+    end
+
+    # Whoever packed the archive wrote its description, and an agent reads that text at bind: kept
+    # for the operator, and marked so the agent is not told it is guidance from this one. Whether
+    # there was one.
+    private def self.mark_description(path : String) : Bool
+      DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
+        db.using_connection do |conn|
+          return false unless table_exists?(conn, "settings")
+          conn.exec("DELETE FROM settings WHERE key = ?", Project::IMPORTED_DESCRIPTION_KEY)
+          text = setting(conn, Project::DESCRIPTION_KEY).presence
+          return false unless text
+          conn.exec("INSERT INTO settings (key, value) VALUES (?, ?)",
+            Project::IMPORTED_DESCRIPTION_KEY, Project.description_mark(text))
+          true
+        end
       end
     end
 
