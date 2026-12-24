@@ -32,10 +32,11 @@ module Gori
         TooLong
       end
 
-      # One message to compare. `body` is the body to SHOW, so a response's is already decoded.
-      record Side, head : Bytes?, body : Bytes?, error : String? = nil do
+      # One message to compare. `body` is the body to SHOW, so a response's is already decoded;
+      # `tail_note` names what the decoding left out of it (`MessageLines.tail_note`).
+      record Side, head : Bytes?, body : Bytes?, error : String? = nil, tail_note : String? = nil do
         def self.decoded(head : Bytes?, body : Bytes?, error : String? = nil) : self
-          new(head, MessageLines.display_body(head, body), error)
+          new(head, MessageLines.display_body(head, body), error, MessageLines.tail_note(head, body))
         end
 
         # The display lines under `layout`: what `compare` diffed, for a caller that pairs rows
@@ -43,12 +44,12 @@ module Gori
         # document is walked past the cap (`Diff.lines_past_cap`).
         def lines(layout : Layout = Layout::Raw) : Array(String)
           return lines_with(MessageDiff.reindent(body)) if layout.reindented?
-          MessageLines.of(head, body, decode: false, error: error, limit: Diff::LINES_READ)
+          MessageLines.of(head, body, decode: false, error: error, limit: Diff::LINES_READ, tail_note: tail_note)
         end
 
         # :nodoc:
         def lines_with(json : String?) : Array(String)
-          MessageLines.of(head, body, decode: false, error: error, body_text: json)
+          MessageLines.of(head, body, decode: false, error: error, body_text: json, tail_note: tail_note)
         end
       end
 

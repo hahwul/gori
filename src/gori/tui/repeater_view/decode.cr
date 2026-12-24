@@ -130,6 +130,7 @@ class Gori::Tui::RepeaterView
     # Auto-CL off, an intentionally-desynced length (a smuggling test) must survive.
     spliced = graphql_splice_text(@editor.text)
     @editor.set_text_keeping_head_eols(@auto_content_length ? sync_cl_text(spliced) : spliced)
+    @dirty = true # the envelope holds the edit now
     @decoded_dirty = false
   end
 
@@ -187,6 +188,7 @@ class Gori::Tui::RepeaterView
       end
       @editor.set_text("#{lines.join}#{body}")
     end
+    @dirty = true # the envelope holds the edit now
     @decoded_dirty = false
   end
 

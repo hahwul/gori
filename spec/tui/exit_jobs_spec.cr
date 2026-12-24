@@ -432,10 +432,12 @@ describe "exiting with temporary sessions" do
   end
 
   it "names only nonempty tools without including their contents" do
-    Runner.temporary_session_summary(0, 0, 0, 0).should be_nil
-    Runner.temporary_session_summary(2, 0, 1, 0).should eq("JWT: 2, Comparer: 1")
-    Runner.temporary_session_summary(0, 0, 0, 1).should eq("Repeater field list: 1")
-    summary = Runner.temporary_session_summary(1, 2, 3, 0)
+    none = [] of String
+    Runner.temporary_session_summary(0, 0, 0, none).should be_nil
+    Runner.temporary_session_summary(2, 0, 1, none).should eq("JWT: 2, Comparer: 1")
+    Runner.temporary_session_summary(0, 0, 0, ["SAML"]).should eq("Repeater (SAML): 1")
+    Runner.temporary_session_summary(1, 0, 0, ["SAML", "gRPC", "SAML"]).should eq("JWT: 1\nRepeater (SAML, gRPC): 3")
+    summary = Runner.temporary_session_summary(1, 2, 3, none)
     [Runner.leave_confirm_message("fuzzing 1", 1, true, temporary_sessions: summary),
      Runner.quit_confirm_message("fuzzing 1", 1, true, temporary_sessions: summary)].each do |message|
       message.should contain("Temporary sessions will be discarded")

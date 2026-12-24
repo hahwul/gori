@@ -841,4 +841,95 @@ describe "RepeaterController with a peer's answers" do
       ctl.current_view.not_nil!.answered?.should be_false
     end
   end
+
+  # An agent rewrote the request of an answered tab and sent it. The tab took the new request and
+  # kept the old answer, which reads as one exchange that never happened.
+  it "takes the peer's answer with the request the peer rewrote and sent" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      alice = "GET /orders/101 HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice
+      bob = "GET /orders/102 HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice
+      id = store.insert_repeater("https://h.test", alice, false, true, nil, 0)
+      send = ->(request : Bytes, body : String) {
+        store.update_repeater(id, "https://h.test", request, false, true)
+        store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, body.to_slice, nil, body.size.to_i64,
+          request_sha256: Gori::Evidence.request_digest(request)).should be_true
+      }
+      send.call(alice, "alice")
+      ctl.reconcile
+      view = ctl.current_view.not_nil!
+      shown = ->(text : String) {
+        be = MemoryBackend.new(120, 20)
+        view.render(Screen.new(be), Rect.new(0, 0, 120, 20))
+        be.contains?(text)
+      }
+      shown.call("alice").should be_true
+      view.focus_pane(:response)
+
+      # The edit alone leaves the answer, as an edit typed here does.
+      store.update_repeater(id, "https://h.test", bob, false, true)
+      ctl.reconcile
+      view.request_text.should contain("/orders/102")
+      shown.call("alice").should be_true
+
+      send.call(bob, "bobby's order")
+      ctl.reconcile
+      shown.call("bobby's order").should be_true
+      shown.call("alice").should be_false
+      view.focus.should eq(:response)
+      view.sent_request.should be_nil
+
+      # Both in one poll, and a new target with the same request bytes.
+      send.call(alice, "alice again")
+      ctl.reconcile
+      shown.call("alice again").should be_true
+      store.update_repeater(id, "https://other.test", alice, false, true)
+      ctl.reconcile
+      shown.call("alice again").should be_true
+      store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, "the other host".to_slice, nil, 7_i64,
+        request_sha256: Gori::Evidence.request_digest(alice)).should be_true
+      ctl.reconcile
+      shown.call("the other host").should be_true
+
+      # A send from here makes the answer the operator's again.
+      view.sent_request = {view.target, view.request_text, false, true, nil, false}
+      view.apply(Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, "mine".to_slice, nil, 3_i64))
+      store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, "a resend".to_slice, nil, 8_i64,
+        request_sha256: Gori::Evidence.request_digest(alice)).should be_true
+      ctl.reconcile
+      shown.call("mine").should be_true
+    end
+  end
+end
+
+# An edited SAML tab went with the project and nothing said so: no row holds it.
+describe "RepeaterController#temporary_sessions" do
+  it "counts an edited tab that no row holds, and none that is saved or untouched" do
+    with_repeater_controller do |ctl, host|
+      body = "SAMLResponse=#{URI.encode_www_form(Base64.strict_encode("<samlp:Response ID=\"a\"/>"))}"
+      id = host.session.store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "sp.test", port: 443, method: "POST", target: "/acs",
+        http_version: "HTTP/1.1",
+        head: "POST /acs HTTP/1.1\r\nHost: sp.test\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+              "Content-Length: #{body.bytesize}\r\n\r\n".to_slice,
+        body: body.to_slice, source: Gori::FlowSource::Kind::Proxy))
+      host.session.store.flush
+      ctl.repeater_flow(id)
+      view = ctl.current_view.not_nil!
+      view.decode_mode?.should be_true
+      ctl.temporary_sessions.should be_empty
+      ctl.repeater_duplicate # as untouched as its source
+      ctl.temporary_sessions.should be_empty
+
+      view.toggle_req_pane.should eq(:decoded)
+      "<!--x-->".each_char { |c| view.edit_insert(c) }
+      ctl.temporary_sessions.should eq(["SAML"])
+      view.toggle_req_pane # the edit moves into the envelope, and is still only here
+      ctl.temporary_sessions.should eq(["SAML"])
+
+      ctl.repeater_new
+      ctl.current_view.not_nil!.replace_request(HTTP_REQ)
+      ctl.temporary_sessions.should eq(["SAML"]) # the plain tab has a row
+    end
+  end
 end

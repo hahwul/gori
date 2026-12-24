@@ -154,7 +154,10 @@ module Gori
         # rewritten. Ctrl-C is the operator saying stop; the report still prints, so nothing is
         # lost but the write they can now choose to make.
         interrupted_run = interrupted.call
-        wanted_apply = apply && !interrupted_run && !report.aborted && !report.removed.empty?
+        withheld = report.withheld if apply
+        wanted_apply = apply && !interrupted_run && report.applicable?
+        STDERR.puts "gori run repeater minimize: --apply skipped, session ##{id} still holds the " \
+                    "original request: #{CLI::Output.term_line(withheld)}" if withheld
         if apply && interrupted_run
           STDERR.puts "gori run repeater minimize: interrupted — --apply skipped, session ##{id} " \
                       "still holds the original request (the trimmed request is on STDOUT)"
@@ -201,6 +204,7 @@ module Gori
         # a header the session-bearing request needs looks removable, and `--apply` writes that
         # trimmed request back over the operator's. Same drain, same sentence, as fuzz/discover.
         report_unbound_slot_overlay("gori run repeater minimize")
+        report_unresolved_bind("gori run repeater minimize", report.sent_as_text)
         # Before the `report.aborted` check below, for the reason `Run.report_interrupted`
         # records: a run cut short has not demonstrated that calibration failed, so falling
         # through would print a diagnosis of the wrong cause. A refused `--apply` has already
@@ -209,7 +213,7 @@ module Gori
         # A refused `--apply` is a failed mutation, so it must not exit 0 — but the report is
         # printed first either way: the search already spent real sends, and throwing its
         # result away would cost the operator the run as well as the write.
-        exit 1 if report.aborted || (wanted_apply && !applied)
+        exit 1 if report.aborted || withheld || (wanted_apply && !applied)
       end
 
       # The editor-text → wire-bytes step `Minimize` sends through, and the ONE thing
@@ -381,6 +385,7 @@ module Gori
               end
               j.field "removed_count", report.removed.size
               j.field "applied", applied
+              j.field "sent_as_text", report.sent_as_text unless report.sent_as_text.empty?
               # The RESOLVED wire, plus the source form the session stores, because they are
               # different questions and the operator needs both: the first is what was sent,
               # the second is what `--apply` writes back and what a later send re-resolves.

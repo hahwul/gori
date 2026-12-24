@@ -8,6 +8,7 @@ require "./fmt"
 require "../store"
 require "../entity"
 require "../evidence"
+require "../repeater/message_lines"
 
 module Gori::Tui
   # One exchange, read-only: the request and the response with the provenance line that says
@@ -387,7 +388,8 @@ module Gori::Tui
     end
 
     # One message as styled lines: the head, then the body as its ENTITY, cut at
-    # `DISPLAY_BODY_CAP` with a line saying so. Shared with the Authorize detail.
+    # `DISPLAY_BODY_CAP` with a line saying so. A chunked body's bytes after its last chunk are
+    # not in the entity, and a line names them. Shared with the Authorize detail.
     def self.message_lines(head : Bytes, body : Bytes?, request : Bool) : Array(Highlight::Line)
       shown = Entity.bytes(head, body)
       cut = false
@@ -397,6 +399,9 @@ module Gori::Tui
       end
       out = Highlight.message(head, shown, request)
       out << [Highlight::Span.new(TRUNCATED_NOTE, Theme.yellow)] of Highlight::Span if cut
+      Repeater::MessageLines.tail_note(head, body).try do |note|
+        out << [Highlight::Span.new(note, Theme.yellow)] of Highlight::Span
+      end
       out
     end
 

@@ -112,14 +112,47 @@ module Gori::Proxy::Codec
     # cap, the note for it}. Chunk framing can amplify too: a saved preview must not copy a
     # multi-megabyte entity merely because it was not compressed.
     private def self.dechunk_step(body : Bytes, max_out : Int32) : {Bytes, Bool, Array(String)}
-      entity, wire_complete, capped = dechunk_bounded(body, max_out)
-      complete = wire_complete && !capped
+      entity, tail_at, capped = dechunk_bounded(body, max_out)
       note = if capped
                "de-chunked #{capped_clause(max_out)}"
+             elsif tail_at.nil?
+               "de-chunked (stream truncated)"
+             elsif tail = tail_from(body, tail_at)
+               "de-chunked (#{tail.size == 1 ? "1 byte follows" : "#{tail.size} bytes follow"} the last chunk)"
              else
-               complete ? "de-chunked" : "de-chunked (stream truncated)"
+               "de-chunked"
              end
-      {entity, complete, [note]}
+      {entity, !tail_at.nil? && !capped, [note]}
+    end
+
+    # What a chunked body carries after its terminating 0-chunk: trailer fields, or bytes past
+    # the end of the message, which on a smuggling probe are the second request. No decoded view
+    # shows them, so whatever reads the entity has to say that they are there. `bytes` is the
+    # whole rest; `size` leaves out the blank line that ends a chunked body, which is framing.
+    record Tail, bytes : Bytes, size : Int32
+
+    # nil when nothing follows but that blank line, and for a body that never reached its 0-chunk.
+    def self.chunked_tail(body : Bytes) : Tail?
+      scan_chunks(body) { true }.try { |at| tail_from(body, at) }
+    end
+
+    # The same for a whole message, under the `chunked` gate of `trailers`.
+    def self.chunked_tail(head : Bytes?, body : Bytes?) : Tail?
+      trailer_offset(head, body).try { |at| body.try { |bytes| tail_from(bytes, at) } }
+    end
+
+    private def self.tail_from(body : Bytes, at : Int32) : Tail?
+      rest = body[at..]
+      blank = if rest[0, 2]? == "\r\n".to_slice
+                2
+              elsif rest[0, 1]? == "\n".to_slice
+                1
+              elsif AsciiBytes.index(rest, "\r\n\r\n".to_slice)
+                2
+              else
+                0
+              end
+      rest.size > blank ? Tail.new(rest, rest.size - blank) : nil
     end
 
     # A decode that stopped because the CALLER's `max_out` was reached, not because the stream
@@ -412,10 +445,11 @@ module Gori::Proxy::Codec
       out.to_slice
     end
 
-    # Bounded de-chunk for decoded previews. The Bool pair is {reached 0-chunk, cap reached};
-    # the scanner stops as soon as one byte beyond the caller's visible preview is known to
-    # exist, so it never walks the remainder or its trailers.
-    private def self.dechunk_bounded(body : Bytes, max_out : Int32) : {Bytes, Bool, Bool}
+    # Bounded de-chunk for decoded previews: {entity, where the bytes after the 0-chunk start or
+    # nil when it was never reached, cap reached}. The scanner stops as soon as one byte beyond
+    # the caller's visible preview is known to exist, so it never walks the remainder or its
+    # trailers.
+    private def self.dechunk_bounded(body : Bytes, max_out : Int32) : {Bytes, Int32?, Bool}
       out = IO::Memory.new({body.size, max_out}.min)
       capped = false
       trailer_pos = scan_chunks(body) do |chunk|
@@ -429,7 +463,7 @@ module Gori::Proxy::Codec
           true
         end
       end
-      {out.to_slice, !trailer_pos.nil?, capped}
+      {out.to_slice, trailer_pos, capped}
     end
 
     # Walk a chunked wire body, yielding each chunk's data span, and return the offset just

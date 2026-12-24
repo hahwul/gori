@@ -46,8 +46,10 @@ module Gori
       # (`Diff::LINES_READ`): a multi-MB body is otherwise split into 100,000 Strings of which
       # a diff compares 1,500. A list cut there is a plain prefix, so it carries no notes: they
       # follow the last line.
+      #
+      # `tail_note` is for a caller that decoded the body itself; `decode` works it out here.
       def of(head : Bytes?, body : Bytes?, *, decode : Bool, error : String? = nil,
-             body_text : String? = nil, limit : Int32 = Int32::MAX) : Array(String)
+             body_text : String? = nil, limit : Int32 = Int32::MAX, tail_note : String? = nil) : Array(String)
         b = decode ? display_body(head, body) : body
         lines = error ? ["error: #{error}"] : [] of String
         return lines unless append_head_lines(lines, head, limit)
@@ -67,7 +69,16 @@ module Gori
           end
         end
         append_notes(lines, "head", head, crlf_expected: true) if head
+        tail = decode ? tail_note(head, body) : tail_note
+        tail.try { |note| lines << note }
         lines
+      end
+
+      # The identity line for what a chunked body carries after its last chunk, which the
+      # de-chunked body leaves out: two responses that differ only there are not the same.
+      def tail_note(head : Bytes?, body : Bytes?) : String?
+        return unless tail = Proxy::Codec::ContentDecode.chunked_tail(head, body)
+        "— #{tail.size} byte#{"s" if tail.size != 1} after the last chunk (not shown), sha256 #{short_digest(tail.bytes)} —"
       end
 
       # A scrub maps every invalid byte to the same U+FFFD, so two bodies differing only in those

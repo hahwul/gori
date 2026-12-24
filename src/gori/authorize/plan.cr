@@ -216,6 +216,12 @@ module Gori::Authorize
     # Set when this run is an object id test; `targets` is then the one flow it tests.
     getter object_test : ObjectIds::Test?
 
+    # The identities an object id test leaves out for want of an id. Empty for any other run,
+    # which replays under all of them.
+    def left_out : Array(Identity)
+      @object_test.try(&.left_out(@identities)) || [] of Identity
+    end
+
     # How many requests this run will put on the wire if nothing stops it: each target's
     # baseline plus every identity that changes it. One that does not is recorded `NoEffect`
     # and never sent, so `targets × identities` over-counted. Once, here: MCP reads it per poll.

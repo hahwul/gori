@@ -371,8 +371,10 @@ module Gori
     # The `$BIND` tokens in `bytes` the send seam leaves as text, one clause each with the reason,
     # or nothing. Namespaced only, like `unresolved_env`: there `$BIND.X` is a reference by
     # construction, so one that goes out literally is a typo or a value nothing has bound yet, and
-    # the response alone cannot say so. A name in `literal` is evidence.
-    def self.unresolved_bind(bytes : Bytes, literal : Set(String)? = nil, *, layer : Layer? = nil) : Array(String)
+    # the response alone cannot say so. A name in `literal` is evidence, and one inside a
+    # `verbatim` span is the operator's payload.
+    def self.unresolved_bind(bytes : Bytes, literal : Set(String)? = nil,
+                             verbatim : Array({Int32, Int32})? = nil, *, layer : Layer? = nil) : Array(String)
       layer ||= @@layer
       notes = [] of String
       syntax = Settings.env_syntax
@@ -383,6 +385,7 @@ module Gori
       declared = layer.try(&.declared) || [] of String
       each_token(bytes, prefix, syntax) do |found|
         next if !found.ns.try(&.bind?) || literal_name?(literal, found) || bound.has_key?(found.name)
+        next if verbatim.try(&.any? { |(from, to)| from <= found.at < to })
         why = if !declared.includes?(found.name)
                 "no enabled extract rule binds that name"
               elsif slot = layer.try(&.held_by_slot(found.name))

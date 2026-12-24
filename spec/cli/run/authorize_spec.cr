@@ -34,6 +34,10 @@ module Gori::CLI::Run
     io.to_s
   end
 
+  def self.authorize_opening_for_spec(plan : Gori::Authorize::Plan) : String
+    authorize_opening(plan)
+  end
+
   def self.authorize_tally_key_for_spec(target : Gori::Authorize::Target) : Symbol
     authorize_tally_key(target)
   end
@@ -416,6 +420,22 @@ describe "gori run authorize — object ids" do
       msg = refusal(store, flow_ids: [id], object_param: "id", object_owners: [{"anonymous", "7"}])
       msg.should contain("path:2 (1042)")
       msg.should contain("--param path:2 --owns low-priv=2077")
+    end
+  end
+
+  it "opens by naming the identities no id was given for" do
+    with_store do |store|
+      save_identities(store)
+      id = capture_flow(store, target: "/orders/1042")
+      cookie = ->(value : String) { [{"name" => "Cookie", "value" => value}] }
+      json = [{name: "as-captured", baseline: true}, {name: "bob", set: cookie.call("s=b")},
+              {name: "carol", set: cookie.call("s=c")}].to_json
+      opening = ->(owners : Array({String, String})) do
+        Gori::CLI::Run.authorize_opening_for_spec(A::Plan.build(A::PlanOptions.new(store, flow_ids: [id],
+          identities_json: json, object_param: "path:2", object_owners: owners), ungated_outbound))
+      end
+      opening.call([{"bob", "7"}]).should end_with(" · not tested (no --owns): carol")
+      opening.call([{"bob", "7"}, {"carol", "8"}]).should_not contain("not tested")
     end
   end
 

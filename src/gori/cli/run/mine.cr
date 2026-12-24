@@ -306,6 +306,7 @@ module Gori
         # ABSENCE ("0 found"), which is exactly the answer an anonymous run gives for the
         # parameters only a session can reach. Same drain, same sentence, as fuzz/discover.
         report_unbound_slot_overlay("gori run mine")
+        report_unresolved_bind("gori run mine", engine.unresolved_bind)
         # Before `mine_all_refused?` — see `Run.report_interrupted` for why the order matters.
         Run.report_interrupted(findings.size, "finding", "emitted") if interrupted.call
         exit 1 if had_error

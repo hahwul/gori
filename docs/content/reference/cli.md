@@ -692,7 +692,7 @@ gori run repeater race 3 4 --http2
 gori run repeater timing 3 4 --count 100
 ```
 
-**`repeater minimize <repeater-id>`**: shrink a request to the smallest form that still reproduces the response. `--apply` writes the result back into the session. `--verbatim` sends the stored bytes as-is, and body params are then not candidates. `--slot=NAME` sends as that [session slot](#run-session). `-k`/`--insecure`, `--allow-unscoped` and `--format` behave as above.
+**`repeater minimize <repeater-id>`**: shrink a request to the smallest form that still reproduces the response. `--apply` writes the result back into the session, unless the probes sent a `$BIND` nothing had bound as text: then nothing is saved and the exit code is `1`. `--verbatim` sends the stored bytes as-is, and body params are then not candidates. `--slot=NAME` sends as that [session slot](#run-session). `-k`/`--insecure`, `--allow-unscoped` and `--format` behave as above.
 
 **`repeater h2`**: send a field-native HTTP/2 request from an ordered HPACK field list, so duplicate or misordered pseudo-headers can be scripted.
 
@@ -867,7 +867,7 @@ gori run authorize 12 --param path:2 --owns low-priv=2077
 | `--strict` | Refuse a query with a term QL would drop (an invalid value) instead of warning, as MCP `strict:true` does |
 | `-n`, `--limit=N` | Max flows `--query` may contribute (default 50). Every row becomes one request *per identity* |
 | `--identities=FILE` | Identity set as JSON (`-` = stdin from a pipe or a redirect, a terminal is refused); default: the project's saved set |
-| `--param=WHERE`, `--owns NAME=ID` | Ask for [another user's object](/guide/authorize/#another-users-object): where the URL holds the id (`path:N`, a query parameter's name, or `query:NAME`) and each identity's own id (repeatable; the baseline owns the captured one). Takes exactly one `GET` flow |
+| `--param=WHERE`, `--owns NAME=ID` | Ask for [another user's object](/guide/authorize/#another-users-object): where the URL holds the id (`path:N`, a query parameter's name, or `query:NAME`) and each identity's own id (repeatable; the baseline owns the captured one). An identity with no id is not tested. Takes exactly one `GET` flow |
 | `--unsafe-methods` (`--unsafe`) | Also replay `POST`/`PUT`/`PATCH`/`DELETE`; each identity re-runs the side effect |
 | `--allow-unscoped` | Send even when the target is outside the project scope (sandbox and excludes still apply) |
 | `--timeout=SEC`, `-k`/`--insecure-upstream` | Per-request connect + idle timeout; skip upstream TLS verification |

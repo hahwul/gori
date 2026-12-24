@@ -151,7 +151,8 @@ module Gori
         # destructive write is where a cancelled sweep parts company with a capped one. There
         # the operator is told `--apply` was skipped; here there is no one left to tell.
         changed = false
-        if apply && !report.aborted && !report.removed.empty? && !cancel.try(&.call)
+        withheld = report.withheld if apply
+        if apply && report.applicable? && !cancel.try(&.call)
           # The run read `rec` once, at the call, and the write below puts every column back.
           # An edit (or a second minimize) that landed meanwhile — likely under
           # `background:true`, possible on any run — would be silently undone, and the stored
@@ -191,6 +192,8 @@ module Gori
             j.field "removed_count", report.removed.size
             j.field "applied", applied
             j.field "apply_skipped", "repeater #{id} changed during the run (or was deleted); the minimized request was not saved" if changed
+            j.field "apply_skipped", "the minimized request was not saved: #{withheld}" if withheld
+            emit_sent_as_text(j, report.sent_as_text)
             # As `update_repeater` reports it: the minimized bytes are no longer the seed's.
             if applied && (fid = rec.flow_id)
               j.field "flow_id", fid

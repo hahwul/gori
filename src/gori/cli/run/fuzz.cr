@@ -1173,6 +1173,7 @@ module Gori
         # `seed_bindings` drops the seed replay's own pre-bind record. See
         # `Run.unbound_overlay_note`.
         report_unbound_slot_overlay("gori run fuzz")
+        report_unresolved_bind("gori run fuzz", engine.unresolved_bind)
         # Before the exit rules below, which would otherwise report a cut-short run as a plain
         # "no matches". See `Run.report_interrupted`.
         Run.report_interrupted(shown, "row", "emitted") if interrupted.call

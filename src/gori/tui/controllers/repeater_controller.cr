@@ -278,10 +278,12 @@ module Gori::Tui
       @current_repeater_idx
     end
 
-    # The tabs an exit loses for good: a field list has no row, and its History flow is a
-    # projection that cannot rebuild it.
-    def temporary_session_count : Int32
-      @repeaters.count(&.view.field_list_mode?)
+    # The tabs an exit loses for good, by kind: no row holds them, and History can rebuild
+    # neither an edit made here nor a field list. An unedited one opens from its flow again.
+    def temporary_sessions : Array(String)
+      @repeaters.compact_map do |t|
+        t.view.unsaved_kind if t.db_id.nil? && (t.view.field_list_mode? || t.view.dirty?)
+      end
     end
 
     # Snapshot of open repeater sub-tabs for `gori mcp get_repeater_context` (embedded in
@@ -1818,12 +1820,19 @@ module Gori::Tui
       # bytes the run started from; otherwise skip the overwrite and surface the result so
       # the user's mid-run edits are never silently discarded.
       edited_mid_run = snapshot && view.request_text != snapshot
-      if !report.aborted && !report.removed.empty? && !edited_mid_run
+      if report.applicable? && !edited_mid_run
         view.replace_request(report.minimized_text)
         persist_repeater_tab(tab) # persist even if the user switched sub-tabs while it ran
       end
-      note = edited_mid_run ? "#{report.note} — request edited meanwhile, not applied" : report.note
-      level = edited_mid_run ? :warning : (report.aborted ? :warning : (report.removed.empty? ? :info : :success))
+      withheld = report.withheld
+      note = if edited_mid_run
+               "#{report.note} — request edited meanwhile, not applied"
+             elsif withheld
+               "not applied: #{withheld}" # first: the status line has no room for both
+             else
+               report.note
+             end
+      level = edited_mid_run || withheld || report.aborted ? :warning : (report.removed.empty? ? :info : :success)
       @host.jobs.finish(job, report.aborted ? :error : :done, note) if job
       @host.notifications.push(level, "Minimize: #{note} on #{view.summary}",
         Jobs::Goto.new(:repeater, tab.db_id), source: "minimize")
@@ -1930,9 +1939,9 @@ module Gori::Tui
     # inflight / locally dirty). Its chip label (name, tags) still converges.
     def reconcile : Nil
       refresh_evidence_marker
-      # Metadata only (no response BLOBs): converge the request side. A response is read once,
-      # for a tab that has none; a local one is never replaced by a peer's resend, and
-      # apply_peer_request never wipes it.
+      # Metadata only (no response BLOBs): converge the request side. A response is read only for
+      # a tab that has none, or whose request a peer rewrote and sent (`adopt_peer_response`);
+      # apply_peer_request never wipes one.
       rows = @host.session.store.repeaters_meta # ORDER BY position, id
       by_id = rows.index_by(&.id)
       cur_db = current_repeater_tab.try(&.db_id)
@@ -1946,22 +1955,8 @@ module Gori::Tui
         v.name = row.name
         v.tags = Repeater::Tags.parse(row.tags)
         next if repeater_tab_locked?(tab)
-        adopt_peer_response(v, row)
-        # Only re-apply when the PERSISTED request side actually changed (data_version
-        # also bumps on capture/response writes, so most polls touch an identical row).
-        next if v.request_side_matches?(row.target, row.request, row.http2?,
-                  row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
-                  row.tls_preset, http3: row.http3?)
-        # Soft sync: request/target/flags only. Full restore() would reset the
-        # focus and clear @result (no response BLOBs on this path) — that is the
-        # "send then response vanishes / focus jumps" bug.
-        row_request_text = String.new(row.request)
-        ws_msgs = persisted_ws_messages(row.id, row_request_text)
-        v.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
-          sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
-          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: row.captured?,
-          reseeds: !row.flow_id.nil?, http3: row.http3?)
-        seed_repeater_original(v, row.flow_id) # baseline may need re-seed if it was empty
+        sync_peer_request(v, row)
+        adopt_peer_response(v, row) # after the request: the answer is for that one
       end
 
       local_ids = @repeaters.compact_map(&.db_id).to_set
@@ -2025,11 +2020,38 @@ module Gori::Tui
       @host.session.store.get_repeater_full(row.id)
     end
 
-    # A session a peer sent after this tab had appeared. Only into a tab that never held an
-    # answer, and only while the row still holds the request that was answered. A WebSocket tab
-    # is left alone: its answer is a transcript, not this pair.
+    # The request side a peer committed, into a tab nobody is editing here.
+    private def sync_peer_request(view : RepeaterView, row : Store::RepeaterRecord) : Nil
+      # Only re-apply when the PERSISTED request side actually changed (data_version
+      # also bumps on capture/response writes, so most polls touch an identical row).
+      return if view.request_side_matches?(row.target, row.request, row.http2?,
+                  row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
+                  row.tls_preset, http3: row.http3?)
+      # Soft sync: request/target/flags only. Full restore() would reset the
+      # focus and clear @result (no response BLOBs on this path) — that is the
+      # "send then response vanishes / focus jumps" bug.
+      row_request_text = String.new(row.request)
+      ws_msgs = persisted_ws_messages(row.id, row_request_text)
+      view.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
+        sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
+        ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: row.captured?,
+        reseeds: !row.flow_id.nil?, http3: row.http3?)
+      seed_repeater_original(view, row.flow_id) # baseline may need re-seed if it was empty
+    end
+
+    # The answer a peer stored on this row, while the row still holds the request it answers:
+    # into a tab that never held one, and into a tab whose request a peer rewrote, where the
+    # answer on screen is for a request the tab no longer shows. A resend of the same request
+    # leaves the operator's answer where it is. A WebSocket tab is left alone: its answer is a
+    # transcript, not this pair.
     private def adopt_peer_response(view : RepeaterView, row : Store::RepeaterRecord) : Nil
-      return if view.ws_mode? || view.answered? || Evidence.drifted?(row)
+      stored = {row.response_request_sha256, row.response_duration_us, row.response_body_size}
+      stored_anew = view.stored_answer != stored
+      view.stored_answer = stored
+      return if view.ws_mode? || Evidence.drifted?(row)
+      # The digest covers the request, not the target, so an unchanged answer beside a new
+      # target is the old one.
+      return if view.answered? && !(view.follows_peer? && stored_anew && row.response_request_sha256.presence)
       return unless full = answered_row(row)
       view.adopt_response(full.response_head, full.response_body, full.response_error, full.response_duration_us)
     end
@@ -2267,11 +2289,7 @@ module Gori::Tui
       src.flush_decoded_edits if src.decode_mode?
       view = new_view
       view.duplicate_from(src)
-      db_id = if view.grpc_mode? || view.decode_mode? || view.field_list_mode?
-                nil
-              else
-                persist_new_repeater(view, nil)
-              end
+      db_id = view.session_only? ? nil : persist_new_repeater(view, nil)
       persist_clone_extras(db_id, view, stored_digest(src)) if db_id
       frames_lost = !persist_clone_frames(db_id, view)
       @repeaters << RepeaterTab.new(view, nil, db_id)

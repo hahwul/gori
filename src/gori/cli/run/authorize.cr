@@ -42,7 +42,8 @@ module Gori
                      "Only safe methods (GET/HEAD/OPTIONS) are replayed without --unsafe-methods:\n" \
                      "every other method re-runs its side effect once per identity.\n\n" \
                      "With --param and --owns, one GET is tested for another user's object instead:\n" \
-                     "every identity asks for every id, and so does a request without credentials.\n" \
+                     "each identity with an id asks for every id, and so does a request without\n" \
+                     "credentials. An identity with no id is not tested.\n" \
                      "  gori run authorize 12 --param path:2 --owns low-priv=2077"
           p.on("--flow=ID", "Replay this captured flow (repeatable; same as a positional id)") { |v| flow_ids << parse_flow_id(v, "gori run authorize") }
           p.on("-qQL", "--query=QL", "Also replay every flow matching this QL query (host: path: status: …)") { |v| query = once(query, v, "-q/--query") }
@@ -234,7 +235,8 @@ module Gori
         if test = plan.object_test
           owners = test.owners.map { |(name, id)| "#{name} #{id}" }.join(", ")
           return "testing #{test.owners.size} object ids in #{CLI::Output.term_safe(test.position.label)} " \
-                 "(#{CLI::Output.term_safe(owners)}) — #{sends}, one per id without credentials"
+                 "(#{CLI::Output.term_safe(owners)}) — #{sends}, one per id without credentials" +
+            (plan.left_out.empty? ? "" : " · not tested (no --owns): #{CLI::Output.term_safe(plan.left_out.map(&.name).join(", "))}")
         end
         "authorizing #{Gori.plural(plan.targets.size, "request")} × #{plan.identities.size} identities " \
         "(#{CLI::Output.term_safe(plan.identities.map(&.name).join(", "))}) — #{sends}, " \

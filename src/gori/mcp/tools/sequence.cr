@@ -171,6 +171,7 @@ module Gori
             # Attempts vs the WIRE — see `SequenceJob#requests`. A retried run diverges here.
             j.field "requests", sjob.requests
             j.field "errors", sjob.errors
+            emit_sent_as_text(j, sjob.engine.unresolved_bind)
             j.field "tokens_stored", sjob.tokens.size
             j.field "results_truncated", sjob.truncated?
             j.field "job_complete", sjob.status != :running
@@ -199,6 +200,7 @@ module Gori
             # could not be told apart from a finished, fully-sampled run.
             j.field "goal", sjob.goal
             j.field "error", sjob.error_msg
+            emit_sent_as_text(j, sjob.engine.unresolved_bind)
             j.field("report") { Sequencer::Present.report_object(j, sjob.report) }
           end
         end)

@@ -48,6 +48,13 @@ private class StaticOrigin < F::Backend
   end
 end
 
+# `StaticOrigin` for a run whose requests carried a reference nothing had bound.
+private class UnboundOrigin < StaticOrigin
+  def unresolved_bind : Array(String)
+    ["$BIND.SESS (nothing has bound it yet)"]
+  end
+end
+
 # Baseline status flaps between calls — a non-deterministic origin the minimizer must
 # refuse to work against.
 private class FlappyOrigin < F::Backend
@@ -463,6 +470,24 @@ describe Gori::Repeater::Minimize do
     report.aborted.should be_false
     report.note.should start_with(Gori::Outbound::BUDGET_SPENT_ERROR)
     report.note.should contain("partial")
+  end
+
+  # An unbound session makes every probe anonymous, so the header that carries it looks
+  # removable. The report stands; saving it over the operator's request does not.
+  it "withholds the trimmed request when the probes carried a $BIND as text" do
+    text = ["GET / HTTP/1.1", "Host: h", "Cookie: s=$BIND.SESS", "User-Agent: x"].join("\n")
+    report = minimize(UnboundOrigin.new, text)
+    report.removed.map(&.label).should contain("s")
+    report.sent_as_text.should eq(["$BIND.SESS (nothing has bound it yet)"])
+    report.applicable?.should be_false
+    report.withheld.to_s.should contain("$BIND.SESS (nothing has bound it yet)")
+
+    bound = minimize(StaticOrigin.new, text)
+    bound.applicable?.should be_true
+    bound.withheld.should be_nil
+
+    # Nothing to save, so nothing was withheld.
+    minimize(UnboundOrigin.new, "GET / HTTP/1.1\nHost: h").withheld.should be_nil
   end
 
   it "aborts when the origin is unreachable" do

@@ -15,4 +15,12 @@ describe "gori run repeater minimize text output" do
     code.should contain("term_safe_multiline(String.new(wire))")
     code.should contain("term_line(r.label)")
   end
+
+  # `Report#applicable?` is where a run whose probes sent a `$BIND` as text says no (see
+  # spec/repeater/minimize_spec.cr); --apply must ask it, and exit non-zero when it does.
+  it "asks the report before --apply writes, and fails when the report says no" do
+    code = minimize_code
+    code.should contain("wanted_apply = apply && !interrupted_run && report.applicable?")
+    code.should contain("exit 1 if report.aborted || withheld ||")
+  end
 end

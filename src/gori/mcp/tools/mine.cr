@@ -126,6 +126,7 @@ module Gori
             j.field "sent", mjob.sent
             j.field "found", mjob.found
             j.field "errors", mjob.errors
+            emit_sent_as_text(j, mjob.engine.unresolved_bind)
             emit_request_macro_status(j, mjob.engine.request_macro)
             j.field "baseline_stable", mjob.baseline_stable
             # How this run had to be calibrated: the status varied, the endpoint echoes any
@@ -206,6 +207,7 @@ module Gori
             j.field "incomplete_reason", mine_incomplete_reason(mjob)
             emit_nothing_found_note(j, mjob)
             mjob.engine.read_back_note.try { |n| j.field "read_back", Serialize.text(n) }
+            emit_sent_as_text(j, mjob.engine.unresolved_bind)
             j.field "results_truncated", mjob.truncated?
           end
         end)

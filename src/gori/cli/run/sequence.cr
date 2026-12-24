@@ -318,6 +318,7 @@ module Gori
         # slot names, and the rating is about that one. Same drain, same sentence, as
         # fuzz/discover. `--tokens FILE` never reaches here: it sends nothing.
         report_unbound_slot_overlay("gori run sequence")
+        report_unresolved_bind("gori run sequence", engine.unresolved_bind)
         # Before the all-refused check below — see `Run.report_interrupted`.
         Run.report_interrupted(tokens.size, "token", "collected") if interrupted.call
         exit 1 if had_error

@@ -95,7 +95,25 @@ module Gori::Tui
     @link_host_to_target : Bool = false
 
     def dirty? : Bool
-      @dirty || (@ws_mode && @decoded_dirty)
+      @dirty || @decoded_dirty
+    end
+
+    # A kind whose second editor or binary body the row cannot hold: the tab is never saved.
+    def session_only? : Bool
+      @grpc_mode || decode_mode? || field_list_mode?
+    end
+
+    # What an exit warning calls a tab no row holds, so the operator can find it on the strip.
+    def unsaved_kind : String
+      return "field list" if field_list_mode?
+      case @decode_kind
+      when :saml    then "SAML"
+      when :graphql then "GraphQL"
+      else
+        return "gRPC" if @grpc_mode
+        return "WebSocket" if ws_content?
+        @held_id ? "held request" : "not saved"
+      end
     end
 
     property name : String? # custom sub-tab chip label (nil = derive from the request); set beside restore() and on every reconcile

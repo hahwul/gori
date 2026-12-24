@@ -1160,3 +1160,67 @@ describe "verbatim at the send seam (#910)" do
     end
   end
 end
+
+describe "Fuzz::Sender — the $BIND references a run carried as text" do
+  origin_of = ->(port : Int32) { Gori::Fuzz::Origin.new("http", "127.0.0.1", port) }
+  req = "GET /q?p=$BIND.PAY HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: s=$BIND.SESS; t=$BIND.SESS\r\nX: $$BIND.LIT\r\n\r\n"
+  payload = [{req.index!("$BIND.PAY"), req.index!("$BIND.PAY") + "$BIND.PAY".size}]
+
+  it "names each once, through the cap, and never a payload's or an escaped one" do
+    with_prov_store do |store|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        origin = RecordingOrigin.new
+        origin.serve(2)
+        with_layer(bound_layer(store, "SESS", nil)) do
+          sender = Gori::Fuzz::CappedBackend.new(
+            Gori::Fuzz::Sender.new(origin_of.call(origin.port), outbound_any, false, false), 10_i64)
+          sender.unresolved_bind.should be_empty
+          2.times { sender.send(req.to_slice, payload).error.should be_nil }
+          sender.unresolved_bind.should eq(["$BIND.SESS (nothing has bound it yet)"])
+        end
+        origin.close
+      end
+    end
+  end
+
+  it "says nothing once the name is bound, for evidence, under verbatim, or when no request got there" do
+    with_prov_store do |store|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        origin = RecordingOrigin.new
+        origin.serve(3)
+        at = origin_of.call(origin.port)
+        with_layer(bound_layer(store, "SESS", "tok")) do
+          sender = Gori::Fuzz::Sender.new(at, outbound_any, false, false)
+          sender.send(req.to_slice, payload).error.should be_nil
+          sender.unresolved_bind.should be_empty
+        end
+        with_layer(bound_layer(store, "OTHER", nil)) do
+          [Gori::Fuzz::Sender.new(at, outbound_any, false, false, evidence: true),
+           Gori::Fuzz::Sender.new(at, outbound_any, false, false, expand_bindings: false)].each do |sender|
+            sender.send(req.to_slice, payload).error.should be_nil
+            sender.unresolved_bind.should be_empty
+          end
+          origin.close
+          dead = Gori::Fuzz::Sender.new(origin_of.call(1), outbound_any, false, false, timeout: 2.seconds)
+          dead.send(req.to_slice, payload).error.should_not be_nil
+          dead.unresolved_bind.should be_empty
+        end
+      end
+    end
+  end
+
+  it "covers a race group" do
+    with_prov_store do |store|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        origin = RecordingOrigin.new
+        origin.serve(2)
+        with_layer(bound_layer(store, "SESS", nil)) do
+          sender = Gori::Fuzz::Sender.new(origin_of.call(origin.port), outbound_any, false, false, timeout: 3.seconds)
+          jobs = Array.new(2) { |i| Gori::Fuzz::Job.new(i.to_i64, [] of String, nil, req.to_slice, payload) }
+          sender.send_race(jobs).map(&.error).should eq([nil, nil])
+          sender.unresolved_bind.should eq(["$BIND.SESS (nothing has bound it yet)"])
+        end
+      end
+    end
+  end
+end

@@ -275,7 +275,7 @@ module Gori
         j.field "bypass_count", ajob.bypasses
         j.field "review_count", ajob.reviews
         # Identity checks that were never sent: `enforced` does not cover them.
-        j.field "not_tested_count", ajob.untested
+        j.field "not_tested_count", ajob.untested + ajob.plan.left_out.size
         # In the HEADLINE, beside the two counts a caller acts on, and not only in
         # `authorize_status`: a request whose every send failed contributes to neither of
         # them, so a caller that read `authorize_results` alone had no field at all saying
@@ -292,7 +292,11 @@ module Gori
         if note = @authorize_unbound[ajob.id]?
           j.field "unbound_overlay_warning", note
         end
-        j.field "summary", authorize_summary(ajob, verdict)
+        summary = authorize_summary(ajob, verdict)
+        left_out = ajob.plan.left_out.map(&.name).join(", ")
+        # On every verdict: a result about the identities that took part is not one about the rest.
+        summary = "#{summary.rchop('.')}. Not tested: #{Serialize.text(left_out)} (no id in 'object_ids')" unless left_out.empty?
+        j.field "summary", summary
       end
 
       # `unanswered` is the third refusal to call a run clean, and it sits AFTER the finding
@@ -507,7 +511,9 @@ module Gori
       end
 
       private def emit_authorize_identities(j : JSON::Builder, ajob : AuthorizeJob) : Nil
-        j.field("identities") { j.array { ajob.plan.identities.each { |i| j.string Serialize.text(i.name) } } }
+        left_out = ajob.plan.left_out
+        j.field("identities") { j.array { (ajob.plan.identities - left_out).each { |i| j.string Serialize.text(i.name) } } }
+        j.field("identities_not_tested") { j.array { left_out.each { |i| j.string Serialize.text(i.name) } } } unless left_out.empty?
         j.field "baseline_identity", Serialize.text(ajob.plan.identities.find(&.baseline?).try(&.name))
       end
 
@@ -748,7 +754,7 @@ module Gori
           s.field "lenient", boolprop("treat a `field:` QL does not implement as literal TEXT instead of refusing (a typo then matches nothing)")
           s.field "limit", limitprop("max rows the query may contribute; each row is one request PER identity", AUTHORIZE_QUERY_LIMIT)
           s.field "identities", authorize_identities_prop
-          s.field "object_param", strprop("IDOR test on ONE GET flow: which part holds the object id, \"path:N\" (Nth path segment) or a query parameter name. Every identity then asks for every id, plus once without credentials")
+          s.field "object_param", strprop("IDOR test on ONE GET flow: which part holds the object id, \"path:N\" (Nth path segment) or a query parameter name. Each identity with an id asks for every id, plus once without credentials; the rest are not tested")
           s.field "object_ids", jsonprop("with object_param: each identity's OWN id by name, e.g. {\"low-priv\":\"2077\"}; the baseline owns the captured one")
           s.field "unsafe_methods", boolprop("also replay non-GET/HEAD/OPTIONS flows: the side effect runs again once per identity. Use only for flows named by id")
           s.field "verify", boolprop("verify upstream TLS certificates (default true)")
