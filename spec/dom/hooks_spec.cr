@@ -118,6 +118,15 @@ describe Gori::Dom::Hooks do
     end
   end
 
+  it "stores what it took when the session ends right after" do
+    with_hooks do |hooks, store|
+      hooks.enable
+      5.times { hooks.report(hooks.script.path, "https", "app.test", 443, %({"e":[{"k":"innerHTML","v":"x"}]}).to_slice) }
+      store.close
+      store.dom_events(Gori::Dom::Kind::Sink).map(&.hits).should eq([5])
+    end
+  end
+
   # Over HTTP/2 the caller is the fiber that reads every stream of the connection.
   it "takes reports without waiting for the store, and stores them all in order" do
     with_hooks do |hooks, store|

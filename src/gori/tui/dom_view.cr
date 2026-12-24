@@ -39,12 +39,15 @@ module Gori::Tui
       @detail_of = nil.as(Store::DomEvent?)
       @lines = [] of String
       @flows = {nil.as(Int64?), nil.as(Int64?)}
-      @read_at = {-1_i64, -1_i64, -1_i64}
+      @read_at = UNREAD
       # What the list draws of each row, by row id. Every frame draws them again.
       @cells = {} of Int64 => Cells
     end
 
     # --- data ---------------------------------------------------------------
+
+    # No table's fingerprint.
+    private UNREAD = {-1_i64, -1_i64, -1_i64}
 
     # Read the rows again only if the table moved since the last time. The shell asks on every
     # commit of any kind, and captured traffic commits all the time.
@@ -55,6 +58,7 @@ module Gori::Tui
     def reload(store : Store) : Nil
       # Taken before the rows, so a write between the two is read again and not missed. Kept only
       # once they are read, so a failed read is tried again.
+      @read_at = UNREAD
       read_at = store.dom_events_fingerprint
       @cells.clear
       sourced = @kind.sink? && !@unmatched
@@ -285,7 +289,8 @@ module Gori::Tui
       bg = selected ? (focused ? Theme.accent_bg : Theme.selection_dim) : Theme.bg
       screen.fill(Rect.new(area.x, y, area.w, 1), bg)
       screen.cell(area.x, y, '▎', Theme.accent, bg) if selected
-      draw_cells(screen, area.x, y, columns, @cells[e.id] ||= cells(e),
+      drawn = (@cells[e.id] ||= cells(e))
+      draw_cells(screen, area.x, y, columns, drawn,
         selected ? Theme.text_bright : Theme.text, bg, hue(e))
     end
 

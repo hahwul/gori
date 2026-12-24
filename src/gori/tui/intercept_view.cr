@@ -603,7 +603,8 @@ module Gori::Tui
       vars = nil.as(Hash(String, String)?)
       @editor.wire_body_size do |line|
         next line.bytesize unless Env.may_contain_tokens?(line, EDIT_OWNS)
-        expand_edit(line, vars ||= Env.effective_vars).bytesize
+        vars ||= Env.effective_vars
+        expand_edit(line, vars).bytesize
       end
     end
 

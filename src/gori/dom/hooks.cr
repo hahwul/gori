@@ -33,6 +33,8 @@ module Gori
         @reports = Atomic(Int64).new(0_i64)
         @inbox = Channel(Filed).new(INBOX)
         @storing = false
+        # Their pages were told they arrived, so a session that ends still stores them.
+        @store.before_close { store_filed }
       end
 
       # Whether the operator turned the hooks on. `active?` also needs a scope to act in.

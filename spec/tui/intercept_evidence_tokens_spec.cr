@@ -235,9 +235,14 @@ describe "InterceptView: a held message's own $ tokens (#1416)" do
                 typed.each_char { |c| view.edit_insert(c) }
                 sent = forwarded(view)
                 shown = view.editor_text.lines.find(&.starts_with?("Content-Length: ")).not_nil!
-                sent.should contain("#{shown.chomp}\r\n")
-                size = sent.bytesize - Gori::Env.head_body_boundary(sent.to_slice)
-                shown.chomp.should eq("Content-Length: #{size}") unless host.ends_with?("END")
+                cut = Gori::Env.head_body_boundary(sent.to_slice)
+                sent.byte_slice(0, cut).should contain("Content-Length: #{sent.bytesize - cut}\r\n")
+                if host.ends_with?("END") # the finished token ends the head, so the line is the body's from there on
+                  shown.chomp.should eq("Content-Length: 10")
+                  sent.byte_slice(cut).should contain("Content-Length: 10\r\n")
+                else
+                  shown.chomp.should eq("Content-Length: #{sent.bytesize - cut}")
+                end
                 ic.drop(view.selected_id.not_nil!)
               end
             end

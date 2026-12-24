@@ -94,8 +94,11 @@ describe F::ContentLength do
           synced = String.new(F::ContentLength.sync_edit(full.to_slice))
           line = F::ContentLength.edited_line(head.to_slice, body.bytesize)
           line.should eq(F::ContentLength.edited_line(full.to_slice, 0))
-          added = !header.downcase.includes?("content-length")
-          (line.nil? || added).should eq(synced == full || added), full
+          if header == "Host: a" # `sync_edit` adds a line, and there is none to edit
+            line.should be_nil
+          else
+            line.nil?.should eq(synced == full), full
+          end
           synced.lines.should contain(line) if line
         end
       end

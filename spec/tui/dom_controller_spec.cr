@@ -71,6 +71,19 @@ describe Gori::Tui::DomController do
     end
   end
 
+  it "reads the rows again after a read that failed, though the table did not move" do
+    with_dom do |ctl, session, _|
+      session.store.record_dom_events("a.test", [write("innerHTML", "hash:name"), write("outerHTML")])
+      ctl.on_enter
+      session.store.@db.exec("ALTER TABLE dom_events RENAME TO away")
+      ctl.dom_show_all
+      session.store.@db.exec("ALTER TABLE away RENAME TO dom_events")
+      ctl.view.rows.size.should eq(1)
+      ctl.on_external_change
+      ctl.view.rows.size.should eq(2)
+    end
+  end
+
   it "keeps its columns inside a narrow list" do
     {Gori::Dom::Kind::Sink, Gori::Dom::Kind::Listener}.each do |kind|
       (21..140).each do |w|
