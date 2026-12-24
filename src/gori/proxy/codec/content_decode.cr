@@ -445,6 +445,24 @@ module Gori::Proxy::Codec
       out.to_slice
     end
 
+    # `body` as a text search should read it: the chunk-size lines a chunked `head` puts through
+    # it are taken out, so a word a chunk boundary cut is whole again. Nothing else goes. What
+    # follows the 0-chunk (a trailer, a smuggled request) stays, and so does everything from the
+    # first line that is no chunk size, which is all of a body stored without the framing its
+    # head declares (a HAR import).
+    def self.unframed(head : Bytes, body : Bytes) : Bytes
+      return body unless head_has_encoding?(head) && transfer_encoding_chunked?(encoding_headers(head)[0])
+      out = IO::Memory.new(body.size)
+      stop = 0
+      tail = scan_chunks(body) do |chunk|
+        out.write(chunk)
+        stop = (chunk.to_unsafe - body.to_unsafe).to_i + chunk.size
+        true
+      end
+      out.write(body[(tail || stop)..])
+      out.to_slice
+    end
+
     # Bounded de-chunk for decoded previews: {entity, where the bytes after the 0-chunk start or
     # nil when it was never reached, cap reached}. The scanner stops as soon as one byte beyond
     # the caller's visible preview is known to exist, so it never walks the remainder or its

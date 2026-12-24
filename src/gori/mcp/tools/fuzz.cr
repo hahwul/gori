@@ -66,7 +66,7 @@ module Gori
             j.field "id", id
             j.field "name", name
             j.field "total", prepared.plan.total
-            emit_request_macro_plan(j, prepared.plan.request_macro_info)
+            emit_request_macro_plan(j, prepared.plan.request_macro_info, prepared.plan.config.request_macro)
             emit_fuzz_grpc(j, prepared.plan.grpc_fields)
             if script = prepared.plan.ws_script
               j.field "websocket", true
@@ -144,7 +144,7 @@ module Gori
         # Audit on STDERR — never STDOUT (reserved for JSON-RPC).
         Log.info { "fuzz_start #{id} #{origin.scheme}://#{origin.host}:#{origin.port} scope=#{sc.decision} record=#{fjob.record_history} total=#{total || "?"}" }
         spawn(name: "mcp-fuzz-#{id}") { run_fuzz_job(fjob, engine) }
-        Result.new(fuzz_start_echo(id, total, fjob, sc, ws_frames, ws_ignored, warn, marks_warn, sets_warn, grpc, payload_reports))
+        Result.new(fuzz_start_echo(id, total, fjob, sc, ws_frames, ws_ignored, warn, marks_warn, sets_warn, grpc, payload_reports, request_macro_spec(h)))
       rescue ex : FuzzArgError
         Result.new(ex.message || "invalid fuzz arguments", is_error: true)
       rescue ex : Fuzz::CommandsRefused
@@ -175,7 +175,8 @@ module Gori
                                   ws_frames : Int32?, ws_ignored : Array(Symbol),
                                   warn : String?, marks_warn : String?, sets_warn : String? = nil,
                                   grpc : Fuzz::GrpcFieldTemplate? = nil,
-                                  payload_reports : Array(PayloadFrom::Report) = [] of PayloadFrom::Report) : String
+                                  payload_reports : Array(PayloadFrom::Report) = [] of PayloadFrom::Report,
+                                  macro_spec : RequestMacro::Spec? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "job_id", id
@@ -187,7 +188,7 @@ module Gori
             # play. Named on the START echo and on every `fuzz_status` so a result set read
             # later still says which side of a fingerprint A/B it is.
             j.field("tls_preset", fjob.tls_preset) if fjob.tls_preset
-            emit_request_macro_plan(j, fjob.engine.request_macro.try(&.info(fjob.engine.concurrency, fjob.engine.race_count, fjob.engine.grouped?)))
+            emit_request_macro_plan(j, fjob.engine.request_macro.try(&.info(fjob.engine.concurrency, fjob.engine.race_count, fjob.engine.grouped?)), macro_spec)
             if wf = ws_frames
               j.field "websocket", true
               j.field "ws_frames_out", wf
@@ -1329,9 +1330,20 @@ module Gori
         arr.map { |spec| fuzz_processor_from(spec) }
       end
 
+      PROCESSOR_KEYS = {
+        "prefix"        => %w[text],
+        "suffix"        => %w[text],
+        "encode"        => %w[kind],
+        "case"          => %w[kind],
+        "hash"          => %w[algo],
+        "regex_replace" => %w[pattern replacement],
+      }
+
       private def fuzz_processor_from(spec : JSON::Any) : Fuzz::Processor
         obj = spec.as_h? || raise FuzzArgError.new("each processor must be a JSON object, e.g. #{PROCESSORS_EXAMPLE}")
-        case obj["type"]?.try(&.as_s?).try(&.downcase)
+        type = obj["type"]?.try(&.as_s?).try(&.downcase)
+        PROCESSOR_KEYS[type]?.try { |keys| refuse_unknown_keys(obj, ["type"] + keys, "#{type} processor") }
+        case type
         when "prefix"        then Fuzz::Prefix.new(fuzz_processor_text(obj, "text", "prefix"))
         when "suffix"        then Fuzz::Suffix.new(fuzz_processor_text(obj, "text", "suffix"))
         when "encode"        then Fuzz::Encode.new(fuzz_encode_kind(jstr(obj, "kind")))
@@ -1392,11 +1404,18 @@ module Gori
 
       PAYLOAD_SOURCE_KEYS = %w[list list_base64 wordlist preset payload_from numbers null brute]
 
+      # What a set may name beside its source. An encoding or a prefix is `processors`' job.
+      PAYLOAD_SOURCE_OPTIONS = {
+        "preset"       => %w[file],
+        "payload_from" => %w[include_sensitive locations max_flows max_values],
+      }
+
       private def fuzz_source_from(obj : Hash(String, JSON::Any), spec : JSON::Any) : Fuzz::PayloadSource
         # One source per set: the chain below takes the first key it knows, so a set naming two
         # dropped the second without a word.
         named = PAYLOAD_SOURCE_KEYS.select { |k| obj.has_key?(k) }
         raise FuzzArgError.new("payload set #{spec} names #{named.join(" and ")} — one source per set; add another set for the second") if named.size > 1
+        named.first?.try { |k| refuse_unknown_keys(obj, [k] + PAYLOAD_SOURCE_OPTIONS.fetch(k, [] of String), "#{k} payload set") }
         if list = obj["list"]?.try(&.as_a?)
           # `x.as_s? || x.to_s` coerced a nested array/object too, and `JSON::Any#to_s`
           # renders those in CRYSTAL syntax (`{"a" => 1}`) — so a mistyped entry became a
@@ -1502,6 +1521,7 @@ module Gori
       # partitioned strings, so both are accepted (#4).
       private def fuzz_numbers(v : JSON::Any) : Fuzz::NumberRange
         if obj = v.as_h?
+          refuse_unknown_keys(obj, {"from", "to", "step"}, "numbers")
           from = fuzz_int(obj["from"]?, "numbers 'from'")
           to = fuzz_int(obj["to"]?, "numbers 'to'")
           raise FuzzArgError.new(%(numbers object needs integer 'from' and 'to', e.g. {"from":1,"to":100,"step":2})) unless from && to
@@ -1530,6 +1550,7 @@ module Gori
       # {"charset":"abc","min":1,"max":3} (max defaults to min).
       private def fuzz_brute(v : JSON::Any) : Fuzz::BruteForce
         if obj = v.as_h?
+          refuse_unknown_keys(obj, {"charset", "min", "max"}, "brute")
           charset = obj["charset"]?.try(&.as_s?)
           raise FuzzArgError.new(%(brute object needs a non-empty 'charset', e.g. {"charset":"abc","min":1,"max":3})) if charset.nil? || charset.empty?
           min = fuzz_int(obj["min"]?, "brute 'min'")
@@ -1605,9 +1626,7 @@ module Gori
       # key meant a stop, and a silent no-op is the "knob that did nothing" this codebase closes.
       private def fuzz_stop_on(h) : {Int32?, Fuzz::Matcher?}
         obj = json_object_arg(h["stop_on"]?, "stop_on", " {after_matches, match, filter}") || return {nil, nil}
-        if bad = obj.keys.find { |k| !STOP_ON_KEYS.includes?(k) }
-          raise FuzzArgError.new("unknown stop_on key #{bad.inspect} (expected #{STOP_ON_KEYS.join(", ")})")
-        end
+        refuse_unknown_keys(obj, STOP_ON_KEYS, "stop_on")
         after = fuzz_after_matches(obj)
         cond = fuzz_stop_condition(obj["match"]?, obj["filter"]?)
         if after.nil? && cond.nil?
@@ -1669,14 +1688,19 @@ module Gori
       STOP_ON_KEYS   = {"after_matches", "match", "filter"}
       CONDITION_KEYS = {"status", "grpc", "size", "words", "lines", "time", "header", "regex"}
 
+      # An object argument's key that nothing reads, refused by name: the run would otherwise go
+      # ahead without what it asked for.
+      private def refuse_unknown_keys(obj : Hash(String, JSON::Any), known, which : String) : Nil
+        bad = obj.keys.find { |k| !known.includes?(k) } || return
+        raise FuzzArgError.new("unknown #{which} key #{bad.inspect} (expected #{known.join(", ")})")
+      end
+
       # An unknown key used to be dropped silently — and under `stop_on` the condition still
       # counted as present, so `{"match":{"body":…}}` stopped the run on its first response.
       # A stop condition must also constrain something: an empty object or a blank value
       # compiles to "unconstrained", which is the same first-response stop.
       private def validate_condition_keys(obj : Hash(String, JSON::Any), which : String) : Nil
-        if bad = obj.keys.find { |k| !CONDITION_KEYS.includes?(k) }
-          raise FuzzArgError.new("unknown #{which} key #{bad.inspect} (expected #{CONDITION_KEYS.join(", ")})")
-        end
+        refuse_unknown_keys(obj, CONDITION_KEYS, which)
         return unless which.starts_with?("stop_on.")
         raise FuzzArgError.new("'#{which}' names no condition") if obj.empty?
         obj.each do |k, v|

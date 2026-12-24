@@ -110,6 +110,28 @@ describe "contentless FTS (V24)" do
     end
   end
 
+  # gori stores the wire form, and the index read it as it was: a word on a chunk boundary had a
+  # chunk-size line through the middle and matched neither half.
+  it "finds a word a chunk boundary cuts, and what follows the last chunk" do
+    fts_store do |store|
+      chunked = "content-type: text/html\r\ntransfer-encoding: chunked\r\n"
+      wire = "8\r\nxx split\r\n8;e=1\r\ntoken yy\r\n0\r\n\r\nGET /smuggledtail"
+      id = store.insert_flow(req_with_body("/chunked", nil))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\n#{chunked}\r\n".to_slice, body: wire.to_slice, content_type: "text/html"))
+      post = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "h.test", port: 80, method: "POST", target: "/up",
+        http_version: "HTTP/1.1", source: Gori::FlowSource::Kind::Proxy,
+        head: "POST /up HTTP/1.1\r\n#{chunked}\r\n".to_slice, body: "3\r\nreq\r\n5\r\nsplit\r\n0\r\n\r\n".to_slice))
+      store.flush
+      body_hits(store, "splittoken").should eq([id])
+      body_hits(store, "smuggledtail").should eq([id])
+      body_hits(store, "reqsplit").should eq([post])
+      # `body~` still reads the stored bytes.
+      store.search(Gori::QL.parse("body~splittoken"), 10).should be_empty
+    end
+  end
+
   it "skips a binary response body (never indexed)" do
     fts_store do |store|
       id = store.insert_flow(req_with_body("/c", nil))
@@ -311,6 +333,7 @@ describe "contentless FTS (V24)" do
         {req_with_body("/text", nil), "jsontexttoken here", "application/json", nil},
         {req_with_body("/img", nil), "pngbytestoken", "image/png", nil},
         {req_with_body("/gz", nil), "gzipbodytoken", "text/html", "gzip"},
+        {req_with_body("/chunked", nil), "5\r\nchunk\r\n5\r\ntoken\r\n0\r\n\r\n", "text/html", nil},
         {req_with_body("/big", nil), big, "text/plain", nil},
         {req_with_body("/empty", nil), "", "text/html", nil},
         {req_with_body("/nobody", nil), nil, "text/html", nil},
@@ -324,6 +347,7 @@ describe "contentless FTS (V24)" do
         head = String.build do |io|
           io << "HTTP/1.1 200 OK\r\ncontent-type: " << ct << "\r\n"
           io << "content-encoding: " << ce << "\r\n" if ce
+          io << "transfer-encoding: chunked\r\n" if body.try(&.ends_with?("0\r\n\r\n"))
           io << "\r\n"
         end
         store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,

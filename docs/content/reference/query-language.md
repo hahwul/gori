@@ -355,10 +355,10 @@ Both the Intercept and colour-rule bars Tab-complete field names and known value
 
 Queries and colour rules read `body:` differently:
 
-- In a **query**, `body:` reads a trigram index, which is fast but bounded to the first 8 KiB of each side and skips binary and compressed bodies. `body~regex` scans the stored bytes instead, with no bound.
+- In a **query**, `body:` reads a trigram index, which is fast but bounded to the first 8 KiB of each side and skips binary and compressed bodies. `body~regex` scans the stored bytes instead, with no bound. A chunked body is indexed reassembled, so `body:` finds a word that a chunk boundary cuts, while `body~regex` reads the chunk-size lines too.
 - In a **colour rule**, `body:` always scans, and reads the first 64 KiB of each side. Indexing happens after capture, and a rule paints the row as it arrives, so it has to scan. The 64 KiB bound keeps a screenful of large bodies from stalling the list. A colour rule therefore paints rows the identical query does not list, but a match past 64 KiB is not painted.
 
-Every `body:` term, on every surface, reads the bytes **as they went over the wire**, so none of them finds a string inside a gzipped body. That includes an extract rule's condition, which is evaluated before the response is decoded. Only the extraction that follows sees decompressed text. To match on compressed content, match something outside it: a header, the path, or the response size.
+No `body:` term, on any surface, decompresses what it reads, so none of them finds a string inside a gzipped body. That includes an extract rule's condition, which is evaluated before the response is decoded. Only the extraction that follows sees decompressed text. To match on compressed content, match something outside it: a header, the path, or the response size.
 
 ## Caveats
 

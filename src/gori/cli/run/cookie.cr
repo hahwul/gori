@@ -71,8 +71,10 @@ module Gori
             else
               emit_cookie_crack(cookie, fmt, secrets, wordlist, salt, algo, format)
             end
-          when :forge then emit_cookie_forge(type, secret, payload, value, timestamp, salt, algorithm, format)
-          else             emit_cookie_decode(cookie_input(positional), type, format)
+          when :forge
+            cookie_refuse_algorithm(type, algorithm) if algorithm_pinned
+            emit_cookie_forge(type, secret, payload, value, timestamp, salt, algorithm, format)
+          else emit_cookie_decode(cookie_input(positional), type, format)
           end
         rescue ex : Cookie::CookieError
           abort "gori run cookie: #{ex.message}"
@@ -89,8 +91,15 @@ module Gori
       # pinned choice fall straight through; a cookie whose algorithm can't be told keeps the
       # default too. --forge has no input cookie, so it always uses the stated `algorithm`.
       private def self.cookie_effective_algo(cookie : String, type : String?, algorithm : String, pinned : Bool) : String
-        return algorithm if pinned || (type || Cookie.detect(cookie)) != "django"
+        resolved = type || Cookie.detect(cookie)
+        cookie_refuse_algorithm(resolved, algorithm) if pinned
+        return algorithm if pinned || resolved != "django"
         Cookie.detect_django_algo(cookie) || algorithm
+      end
+
+      # An `--algorithm` the cookie's format cannot sign with is refused rather than dropped.
+      private def self.cookie_refuse_algorithm(type : String?, algorithm : String) : Nil
+        Cookie.algorithm_error(type, algorithm).try { |why| raise Cookie::CookieError.new(why) }
       end
 
       # Parse a `--forge --timestamp` value. A nil from `to_i64?` (unparseable or

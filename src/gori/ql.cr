@@ -220,6 +220,8 @@ module Gori
       body: USES A BOUNDED INDEX: only the FIRST 8 KiB of each side, and no binary or compressed body.
       So body: can MISS content that is there. body~regex scans the stored bytes with no cap — use it
       when body: comes back empty.
+      A chunked body: body: reads it reassembled; body~ reads the stored bytes, chunk-size lines
+      included, so a chunk boundary can split what a regex looks for.
       NEITHER READS A COMPRESSED BODY (gori stores wire bytes): body: skips it and body~ sees the
       compressed bytes. Under NEGATION, -body:secret KEEPS every compressed response, so a "clean"
       result has not looked. Probe custom rules decode; QL does not.

@@ -4,6 +4,7 @@ require "sqlite3"
 require "log"
 require "json"
 require "./media_type"
+require "./proxy/codec/content_decode"
 require "./sse"
 require "./store/models"
 require "./store/sqlite_text"
@@ -2224,8 +2225,8 @@ module Gori
             want_req = (req_len || 0) > 0 && Store.body_fts_indexed?(req_head)
             want_resp = (resp_len || 0) > 0 && !resp_head.nil? && Store.body_fts_indexed?(resp_head, resp_ct)
             req_body, resp_body = fts_capped_bodies(c, id, want_req, want_resp)
-            req = req_body.try { |b| String.new(b) } || ""
-            resp = resp_body.try { |b| String.new(b) } || ""
+            req = req_body.try { |b| Store.fts_text(req_head, b) } || ""
+            resp = resp_head.try { |head| resp_body.try { |b| Store.fts_text(head, b) } } || ""
             # Contentless FTS5 forbids UPDATE, so a refresh is DELETE (a cheap tombstone under
             # contentless_delete=1) + INSERT. Unconditional rather than tracking whether this row
             # was ever indexed: it makes a re-index idempotent — and a double index pass, or one
@@ -2277,7 +2278,13 @@ module Gori
     # that the indexer then skips would flip the same search's answer once the backlog drains.
     def self.body_fts_text(head : Bytes, body : Bytes?, ct : String? = nil) : String
       return "" if body.nil? || body.empty?
-      body_fts_indexed?(head, ct) ? String.new(body) : ""
+      body_fts_indexed?(head, ct) ? fts_text(head, body) : ""
+    end
+
+    # The text half of `body_fts_text`, for a body already known to be indexed. The chunk
+    # framing comes out first: gori stores it, and a word it cut in two matched neither half.
+    def self.fts_text(head : Bytes, body : Bytes) : String
+      String.new(Proxy::Codec::ContentDecode.unframed(head, body))
     end
 
     # The skip half of `body_fts_text`, for a caller that decides before it has the body (the

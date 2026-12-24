@@ -177,6 +177,13 @@ module Gori
         !@cadence.off?
       end
 
+      # The line for a run whose steps were named and turned off, nil otherwise. Without it such a
+      # run reads like one that never had a macro.
+      def off_line : String?
+        return nil if active? || steps.empty?
+        "macro: #{steps.join(" → ")} · off, so its steps do not run"
+      end
+
       # Split a `3,login,#7` style list. Commas and whitespace-around-commas only; a tab name
       # that itself contains a comma cannot be named here, and is reached by its id.
       def self.parse_steps(raw : String?) : Array(String)

@@ -176,7 +176,7 @@ module Gori
         # Everything a `--payload-from` needed is in memory now: release the project before the run.
         payload_store.try(&.close)
         note_payload_from("gori run mine", plan.project_reports)
-        note_request_macro("gori run mine", plan.request_macro_info)
+        note_request_macro("gori run mine", plan.request_macro_info, plan.config.request_macro)
         warn_mine_locations(plan)
         Miner.write_note(plan.request).try { |n| STDERR.puts "gori run mine: note: #{CLI::Output.term_line(n)}" }
         origin = plan.origin

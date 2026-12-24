@@ -231,6 +231,11 @@ module Gori
         if raw_payload && !sets.empty?
           return Result.new("'payload' and 'set' are mutually exclusive", is_error: true)
         end
+        # Asked for by name rather than defaulted: a forgotten key and the empty key sign alike.
+        if alg.starts_with?("HS") && !present?(h, "secret") && pem.nil?
+          return err("#{alg} signs with 'secret', and none was given (\"\" is the empty secret; alg:\"none\" leaves the token unsigned)",
+            "INVALID_ARGUMENT", field: "secret")
+        end
         begin
           # A token's claims come through `signing_payload`, which refuses a payload segment it
           # cannot read rather than answer "" — `set` would otherwise re-sign `{}` plus the
@@ -241,7 +246,9 @@ module Gori
         rescue ex : Jwt::ForgeError
           return Result.new(ex.message || "invalid input", is_error: true)
         end
-        Result.new({token: signed, alg: alg}.to_json)
+        return Result.new({token: signed, alg: alg}.to_json) unless alg.starts_with?("HS") && secret.empty?
+        # A client that fills every property it was shown sends "" for a key it does not have.
+        Result.new({token: signed, alg: alg, note: "signed with the empty secret"}.to_json)
       end
 
       @[Tool("jwt_attacks", unbound: true, feature: "jwt")]
@@ -361,7 +368,7 @@ module Gori
           s.field "payload", strprop("payload JSON (replaces the token's wholesale; exclusive with 'set')")
           s.field "set", strarrprop("claim patches \"key=value\" (value is JSON if it parses, else a string). Exclusive with 'payload'")
           s.field "alg", enumprop("signing algorithm (default HS256)", Gori::Jwt::ALGS)
-          s.field "secret", strprop("HMAC secret for HS*")
+          s.field "secret", strprop("HMAC secret, required for HS*; \"\" signs with the empty one")
           s.field "key", strprop("inline PEM PRIVATE key for RS/PS/ES/EdDSA; file paths are refused. Needs 'alg'. Exclusive with 'secret'")
           s.requires_one_of "token", "header", "payload"
         end

@@ -422,6 +422,24 @@ describe "Fuzz::Progress#limited" do
     {p.sent, p.limited, p.errors, p.matched}.should eq({5_i64, 3_i64, 0_i64, 5_i64})
   end
 
+  # `--mc 429` looks for the limiter, and the run then said those payloads were not tested.
+  it "leaves out an answer the match rule names by its own code, and only that" do
+    limited = ->(rule : F::Matcher -> Nil) do
+      cfg = F::Config.new(concurrency: 1, retries: 0)
+      cfg.limit_backoff = false
+      matcher = F::Matcher.new
+      rule.call(matcher)
+      _, _, done = raw_run(cfg, matcher, 2) { |n| n == 0 ? raw_status(200) : raw_status(429) }
+      done.not_nil!.limited
+    end
+    limited.call(->(m : F::Matcher) { m.match_status = "302,429"; nil }).should eq(0_i64)
+    limited.call(->(m : F::Matcher) { m.match_status = "=429"; nil }).should eq(0_i64)
+    # A range or a class only covers it, and a filter hides the row that went untested.
+    limited.call(->(m : F::Matcher) { m.match_status = "200-499"; nil }).should eq(1_i64)
+    limited.call(->(m : F::Matcher) { m.match_status = "4xx"; nil }).should eq(1_i64)
+    limited.call(->(m : F::Matcher) { m.filter_status = "429"; nil }).should eq(1_i64)
+  end
+
   it "has a sentence only when something was limited" do
     F.limited_note(0_i64).should be_nil
     F.limited_note(3_i64).not_nil!.should contain("3 answered as rate-limited")
