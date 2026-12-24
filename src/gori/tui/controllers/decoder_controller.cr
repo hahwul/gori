@@ -32,14 +32,19 @@ module Gori::Tui
     getter result : Decoder::ChainResult
     @result_edits : Int32 # `input.edits` when `result` was derived
 
-    def initialize(@view, @input, @chain, @chain_cx, @pane, @result,
+    # Bytes of step outputs an open conversion keeps, on top of its input and its final output.
+    # A decompressing chain can produce 32 MiB a step, and every sub-tab holds its result.
+    STEPS_HELD = 8 * 1024 * 1024
+
+    def initialize(@view, @input, @chain, @chain_cx, @pane, result : Decoder::ChainResult,
                    @input_mode = InputMode::Read, @input_read = TextReadState.new)
+      @result = result.trim(STEPS_HELD, DecoderView::STEP_KEEP)
       @result_edits = @input.edits
     end
 
-    def result=(@result : Decoder::ChainResult) : Decoder::ChainResult
+    def result=(result : Decoder::ChainResult) : Decoder::ChainResult
       @result_edits = @input.edits
-      @result
+      @result = result.trim(STEPS_HELD, DecoderView::STEP_KEEP)
     end
 
     # `result`, while it still answers for the text in INPUT: what an edit to the CHAIN alone

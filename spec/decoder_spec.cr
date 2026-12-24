@@ -95,6 +95,27 @@ describe Gori::Decoder do
     end
   end
 
+  describe "ChainResult#trim" do
+    it "cuts the steps before the last once they pass the budget, and only then" do
+      input = Bytes.new(1000) { |i| (i % 251).to_u8 }
+      full = Gori::Decoder.run(REG, input, "hex-encode > base64-encode > reverse")
+      full.trim(10_000, 16).steps.all?(&.whole?).should be_true
+      cut = full.trim(1000, 16)
+      cut.steps.map(&.whole?).should eq [false, false, true]
+      cut.steps.map(&.output.not_nil!.size).should eq [16, 16, full.output.not_nil!.size]
+      cut.output.should eq full.output
+      cut.input.should eq input
+    end
+
+    it "is never continued from a cut step" do
+      input = Bytes.new(1000) { |i| (i % 251).to_u8 }
+      cut = Gori::Decoder.run(REG, input, "hex-encode > base64-encode > reverse").trim(1000, 16)
+      again = Gori::Decoder.run(REG, input, "hex-encode > base64-encode > upper", reuse: cut)
+      again.output.should eq Gori::Decoder.run(REG, input, "hex-encode > base64-encode > upper").output
+      again.steps.all?(&.whole?).should be_true
+    end
+  end
+
   describe "converter fast paths" do
     it "reads numbers the same alone, mixed with other separators, or refused" do
       conv("decimal-decode", "72 105").should eq "Hi"
