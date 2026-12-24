@@ -57,15 +57,16 @@ module Gori::Proxy::WS
   # `head` is a captured request head kept byte-exact (never scrubbed, P7); an obs-text byte
   # can make String operations raise, so it is scrubbed for this read-only classification.
   # The request is never re-sent from the scrubbed copy, so the substitution is lossless here
-  # in a way it is not on any send path.
+  # in a way it is not on any send path. Scrubbed a LINE at a time: callers hand over a whole
+  # request, and its body — which every send and every reopened tab asks about — is never read.
   def self.upgrade_request?(head : String) : Bool
     first = true
-    head.scrub.each_line do |raw|
-      line = raw.chomp
+    head.each_line do |raw|
       if first
         first = false
         next
       end
+      line = raw.scrub.chomp
       break if line.empty? # the body is not a header block
       name, sep, value = line.partition(':')
       next if sep.empty?
@@ -110,10 +111,10 @@ module Gori::Proxy::WS
   # re-sends: a capture whose extended CONNECT drew a 403 is still a handshake gori can put
   # back on the wire, exactly as a refused h1 upgrade is.
   def self.extended_connect_request?(head : String) : Bool
-    scrubbed = head.scrub
-    return false unless connect_line?(scrubbed)
+    return false unless connect_line?(head)
     marker = Gori::Proxy::H2::HeadCodec::PROTOCOL_MARKER
-    scrubbed.each_line do |line|
+    head.each_line do |raw|
+      line = raw.scrub
       break if line.empty? || line == "\r" # end of head; the body is not a header block
       name, sep, value = line.partition(':')
       next if sep.empty?
