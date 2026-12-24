@@ -290,6 +290,29 @@ describe Gori::Probe::Analyzer do
     end
   end
 
+  # The Fuzzer hands over every row one drain took. A commit each held the TUI's thread.
+  it "records a batch of details as scan_detail would, in one commit" do
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: nginx\r\nSet-Cookie: a=1\r\n\r\n"
+    found = [] of Array({String, String, Int32 | Int64, Array(String), String?, Int64?})
+    [false, true].each do |batched|
+      with_store do |store|
+        details = %w(/a /b /c).map { |t| probe_capture_flow(store, resp, target: t, body: "<p>hi</p>") }
+        a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
+          Channel(Gori::Store::FlowEvent).new(8), Gori::Probe::Mode::Passive, true)
+        a.suppress("tech_server", details.first.row.host)
+        g0 = store.probe_generation
+        batched ? a.scan_details(details) : details.each { |d| a.scan_detail(d) }
+        (store.probe_generation - g0).should eq(batched ? 1 : 3)
+        found << store.probe_issues.map do |i|
+          {i.code, i.host, i.hit_count.as(Int32 | Int64), i.affected, i.evidence, i.sample_flow_id}
+        end.sort_by!(&.[0])
+      end
+    end
+    found[0].map(&.[0]).should contain("cookie_no_httponly")
+    found[0].map(&.[0]).should_not contain("tech_server")
+    found[1].should eq(found[0])
+  end
+
   # Regression: delete used to only mute for the current process. Project leave/re-open
   # built a new Analyzer (empty @suppressed) and Active backfill re-inserted the row.
   it "hard-delete survives a new Analyzer (project re-open) via durable suppressions" do

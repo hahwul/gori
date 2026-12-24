@@ -1154,8 +1154,10 @@ module Gori::Fuzz
     # Outbound rate limiting (rps / throttle_ms) over `@last_dispatch`.
     include Gori::Pacing
 
-    EVENT_BUFFER    =  256
-    MAX_CONCURRENCY = 1000 # hard ceiling on worker fibers / channel capacity
+    EVENT_BUFFER = 256
+    # How long a drain that never waits may go between two `ProgressEvent`s (see `run`).
+    PROGRESS_INTERVAL = 50.milliseconds
+    MAX_CONCURRENCY   = 1000 # hard ceiling on worker fibers / channel capacity
     # A race group bypasses the bounded @jobs channel entirely (see `run_race`) — the
     # mechanism that gives every other mode its backpressure — so it needs its OWN ceiling,
     # clamped at the same deepest point MAX_CONCURRENCY already is.
@@ -1227,6 +1229,9 @@ module Gori::Fuzz
     # Rate-limited answers that were re-sent after a run-wide pause (`Config#limit_backoff?`).
     @backed_off : Int64 = 0_i64
     @timing = Timing.new
+    # A row was counted since the last `ProgressEvent`, and when that one was made (`run`).
+    @progress_due : Bool = false
+    @progress_at : Time::Instant = Time.instant
 
     def initialize(@generator : Generator, @matcher : Matcher, backend : Backend, @config : Config,
                    @request_macro : Gori::RequestMacro::Lane? = nil)
@@ -1453,28 +1458,43 @@ module Gori::Fuzz
     # is about to block: a consumer flushes what it buffered there, so a row does not wait for
     # the NEXT event to show. It answers how long the drain may then block before asking
     # again (nil: until an event comes).
+    #
+    # `ProgressEvent` is made HERE, from the counters as they are now, and never queued: a
+    # droppable event in a queue that is full keeps the OLDEST snapshot, so a sweep faster than
+    # its consumer showed `256/60000` until the end, with an ETA to match. One comes when the
+    # drain is about to wait, and every `PROGRESS_INTERVAL` while it does not.
     def run(idle : (-> Time::Span?)? = nil, & : Event ->) : Nil
       start
+      @progress_at = Time.instant
       while ev = next_event(idle)
+        # `Done` carries the final counters, so nothing is due after it.
+        @progress_due = false if ev.is_a?(DoneEvent)
         yield ev
       end
     end
 
     private def next_event(idle : (-> Time::Span?)?) : Event?
-      return @events.receive? unless idle
+      return progress_event if @progress_due && Time.instant - @progress_at >= PROGRESS_INTERVAL
       loop do
         select
         when ev = @events.receive?
           return ev
         else
         end
-        return @events.receive? unless wait = idle.call
+        return progress_event if @progress_due
+        return @events.receive? unless wait = idle.try(&.call)
         select
         when ev = @events.receive?
           return ev
         when timeout(wait)
         end
       end
+    end
+
+    private def progress_event : ProgressEvent
+      @progress_due = false
+      @progress_at = Time.instant
+      ProgressEvent.new(snapshot)
     end
 
     def stopped? : Bool
@@ -1673,7 +1693,7 @@ module Gori::Fuzz
       check_stop_condition(result)
       check_unanswered(result)
       @events.send(ResultEvent.new(result)) # blocking — never drop a row
-      emit_progress
+      @progress_due = true
     end
 
     # End the run when its `stop_on` is met — the separate condition matched this row, or the
@@ -2282,10 +2302,6 @@ module Gori::Fuzz
     # which the Repeater's follower shares.
     private def same_authority?(uri : URI, sc : String, host : String, port : Int32) : Bool
       Repeater::Redirect.same_authority?(uri, sc, host, port)
-    end
-
-    private def emit_progress : Nil
-      offer(@events, ProgressEvent.new(snapshot))
     end
 
     private def snapshot : Progress

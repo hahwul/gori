@@ -50,6 +50,35 @@ describe "Fuzz::Engine#run idle" do
   end
 end
 
+# Progress used to share the event queue and was dropped while that was full, so a consumer
+# slower than the sweep saw the first snapshot until the end.
+describe "Fuzz::Engine#run progress" do
+  it "keeps reporting the current counters to a consumer slower than the sweep" do
+    cfg = F::Config.new(concurrency: 4)
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new((1..1200).map(&.to_s)))], cfg)
+    engine = F::Engine.new(gen, F::Matcher.new, SlowBackend.new(F::Origin.new("http", "h", 80), Time::Span.zero), cfg)
+    results = 0
+    seen = [] of {Int32, Int64}
+    last = nil.as(F::Event?)
+    engine.run do |ev|
+      last = ev
+      case ev
+      when F::ResultEvent
+        results += 1
+        sleep 2.milliseconds if results % 5 == 0
+      when F::ProgressEvent
+        seen << {results, ev.progress.sent}
+      end
+    end
+    results.should eq(1200)
+    seen.count { |rows, _| 600 < rows < 1100 }.should be >= 2
+    seen.each { |rows, sent| sent.should be >= rows }
+    seen.map(&.[1]).should eq(seen.map(&.[1]).sort)
+    last.should be_a(F::DoneEvent)
+  end
+end
+
 # Answers by call number: a transport error string, a status line, or a status line whose
 # body then failed (a head arrived, so the origin is there).
 private alias Answer = String | Int32 | {Int32, String}

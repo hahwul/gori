@@ -571,8 +571,8 @@ module Gori
     end
 
     # Engine → consumer events. A union (not a class hierarchy) so `Channel(Event)`
-    # carries them without boxing surprises. Progress is droppable (latest wins);
-    # Result/Done/Error are never dropped.
+    # carries them without boxing surprises. Progress is the counters as they are when the
+    # consumer takes it (`Engine#run`), never queued; Result/Done/Error are never dropped.
     record ProgressEvent, progress : Progress
     record ResultEvent, result : Result
     # `stop_reason` is set when the run's `stop_on` ended it (`Terminal::ConditionMet`) — a

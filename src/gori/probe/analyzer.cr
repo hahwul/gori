@@ -408,6 +408,23 @@ module Gori
         maybe_enqueue_active(detail) if completed && enqueue_active
       end
 
+      # `scan_detail` for details that arrived together, written in ONE commit. A Fuzzer sweep's
+      # rows nearly all raise the same findings on one host, and the caller waits for the write:
+      # a commit per row held the TUI's one thread for most of a fast run. The statements are the
+      # ones `scan_detail` runs, in the same order, so counts and evidence are the same.
+      def scan_details(details : Array(Store::FlowDetail)) : Nil
+        return if @stopped || !@mode.scanning?
+        batch = [] of Detection
+        details.each do |detail|
+          batch.concat(recordable(analyze_passive(detail), flow_id: detail.row.id, repeater_id: nil))
+        rescue ex : DB::Error | SQLite3::Exception
+          raise ex
+        rescue ex
+          report_unrecorded(detail, ex)
+        end
+        record(batch)
+      end
+
       # The live feed needs to know whether it may acknowledge a flow. Keeping that answer
       # separate from the public fire-and-forget API prevents a failed passive write from being
       # mistaken for a clean scan. Store errors still propagate to the caller that owns the
@@ -415,15 +432,22 @@ module Gori
       private def scan_detail_result(detail : Store::FlowDetail, *,
                                      ws_messages : Array(Store::WsMessage),
                                      repeater_id : Int64?) : Bool
-        detections = Passive.analyze(detail, ws_messages, disabled: @disabled, custom: @custom,
-          planted: @planted)
-        persist(detections, flow_id: detail.row.id, repeater_id: repeater_id)
+        persist(analyze_passive(detail, ws_messages), flow_id: detail.row.id, repeater_id: repeater_id)
         true
       rescue ex : DB::Error | SQLite3::Exception
         raise ex
       rescue ex
-        emit(ErrorEvent.new("probe: findings for flow #{detail.row.id} were not recorded: #{ex.message}"))
+        report_unrecorded(detail, ex)
         false
+      end
+
+      private def analyze_passive(detail : Store::FlowDetail,
+                                  ws_messages : Array(Store::WsMessage) = [] of Store::WsMessage) : Array(Detection)
+        Passive.analyze(detail, ws_messages, disabled: @disabled, custom: @custom, planted: @planted)
+      end
+
+      private def report_unrecorded(detail : Store::FlowDetail, ex : Exception) : Nil
+        emit(ErrorEvent.new("probe: findings for flow #{detail.row.id} were not recorded: #{ex.message}"))
       end
 
       # Per-flow active-scan estimate for the manual "Run active scan" action: every ENABLED
@@ -802,17 +826,19 @@ module Gori
         end
       end
 
+      # Stamp first, write once. One page emits 8-15 detections and `Store#upsert_probe_issue`
+      # blocks on the writer reply, so the per-detection loop this replaced paid a commit each.
       private def persist(detections : Array(Detection), *, flow_id : Int64, repeater_id : Int64?) : Nil
-        return if detections.empty?
-        host = nil.as(String?)
-        # Stamp first, write once. One page emits 8-15 detections and `Store#upsert_probe_issue`
-        # blocks on the writer reply, so the per-detection loop this replaced paid a commit each.
+        record(recordable(detections, flow_id: flow_id, repeater_id: repeater_id))
+      end
+
+      # `detections` stamped with their source, minus the suppressed ones.
+      private def recordable(detections : Array(Detection), *, flow_id : Int64, repeater_id : Int64?) : Array(Detection)
         batch = [] of Detection
         detections.each do |d|
           next if suppressed?(d.code, d.host)
           stamped = Probe.with_source(d, flow_id: (flow_id > 0 ? flow_id : nil), repeater_id: repeater_id)
           batch << stamped
-          host ||= stamped.host
           # The advertisement only: a flow gori itself carried over HTTP/3 has the same code
           # (it is the same technology) and nothing to warn about (#825).
           if d.code == "tech_http3" && d.title == Passive::Tech::H3_ADVERTISED && @h3_announced_hosts.add?(d.host)
@@ -821,11 +847,15 @@ module Gori
               flow_id: stamped.flow_id, goto_tab: "probe")
           end
         end
+        batch
+      end
+
+      private def record(batch : Array(Detection)) : Nil
         return if batch.empty?
         @store.upsert_probe_issues(batch)
         # Store#upsert already bumps probe_generation (TUI polls that). Event is for
         # notifications; may be dropped when the channel is full.
-        emit(IssueEvent.new(host || ""))
+        emit(IssueEvent.new(batch.first.host))
       end
 
       # May the automatic pipeline probe this flow at all? Asked of the row alone.

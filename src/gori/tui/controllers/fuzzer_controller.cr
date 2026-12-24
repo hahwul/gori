@@ -62,8 +62,13 @@ module Gori::Tui
     def initialize(host : Host)
       super(host)
       @sessions = [] of FuzzerTab
-      # Bigger than Repeater's 8 — a run emits one event per request plus progress.
+      # Bigger than Repeater's 8 — a run emits one event per request.
       @fuzz_events = Channel({FuzzerView, Fuzz::Event}).new(256)
+      # Each run's newest counters, applied once per drain. Not in the channel above: a sweep
+      # faster than the drain keeps that full, and the header then stood at the first snapshot.
+      @run_progress = {} of FuzzerView => Fuzz::Progress
+      # Rows of the drain under way, for the one Probe write it ends with (`probe_scan_rows`).
+      @probe_rows = [] of Store::FlowDetail
       @fuzz_io_events = Channel(IoEvent).new(256)
       @auto_load_considered = Set(Int64).new
       @spool = Fuzz::Spool.new
@@ -1051,7 +1056,26 @@ module Gori::Tui
           break
         end
       end
-      applied | note_next_run_edits
+      probe_scan_rows
+      applied | apply_run_progress | note_next_run_edits
+    end
+
+    private def apply_run_progress : Bool
+      return false if @run_progress.empty?
+      @run_progress.each { |v, p| apply_progress(v, p) if @sessions.any?(&.view.same?(v)) }
+      @run_progress.clear
+      true
+    end
+
+    private def apply_progress(v : FuzzerView, p : Fuzz::Progress) : Nil
+      v.apply_progress(p)
+      # Fuzz totals are Int64 and can exceed Int32::MAX (cluster-bomb / brute / huge
+      # ranges); Jobs.progress takes Int32, and Int64#to_i is checked (raises
+      # OverflowError on the run-loop fiber). Clamp to the Int32 ceiling for display.
+      @host.jobs.progress(v.job_id,
+        p.sent.clamp(0_i64, Int32::MAX.to_i64).to_i32,
+        p.total.try(&.clamp(0_i64, Int32::MAX.to_i64).to_i32),
+        v.hit_label)
     end
 
     # Polled per tick, not raised by each edit site: an edit mid-run only reaches the NEXT run
@@ -1131,21 +1155,14 @@ module Gori::Tui
     private def apply_event(v : FuzzerView, ev : Fuzz::Event) : Nil
       case ev
       when Fuzz::ProgressEvent
-        v.apply_progress(ev.progress)
-        # Fuzz totals are Int64 and can exceed Int32::MAX (cluster-bomb / brute / huge
-        # ranges); Jobs.progress takes Int32, and Int64#to_i is checked (raises
-        # OverflowError on the run-loop fiber). Clamp to the Int32 ceiling for display.
-        @host.jobs.progress(v.job_id,
-          ev.progress.sent.clamp(0_i64, Int32::MAX.to_i64).to_i32,
-          ev.progress.total.try(&.clamp(0_i64, Int32::MAX.to_i64).to_i32),
-          v.hit_label)
+        apply_progress(v, ev.progress)
       when Fuzz::ResultEvent
         v.append_result(ev.result)
         probe_scan_fuzz_result(ev.result, v)
       when Fuzz::DoneEvent
-        # The terminal progress is the only one carrying the run's FINAL wire count, and
-        # ProgressEvent is droppable (latest wins) — so without this the header could keep
-        # rendering a mid-run snapshot forever. See `Fuzz::Progress#requests`.
+        # The terminal progress is the only one carrying the run's FINAL wire count, so it
+        # also replaces a snapshot still waiting for this drain. See `Fuzz::Progress#requests`.
+        @run_progress.delete(v)
         v.apply_progress(ev.progress)
         # A setup ErrorEvent is followed by Done. Do not overwrite its durable status with
         # `done`; finish_job already applies the same errored-job guard to notifications.
@@ -1186,9 +1203,19 @@ module Gori::Tui
         0_i64, v.result_target_origin, result.request || Bytes.empty, v.result_http2?, false,
         nil, 0, head, result.body, nil, result.duration_us, nil, nil, http3: v.result_http3?)
       return unless detail = Probe.detail_from_repeater(rec)
-      @host.session.probe.scan_detail(detail)
+      @probe_rows << detail
     rescue
       # Probe must never break the Fuzzer UX
+    end
+
+    # One commit for every row the drain took: this fiber waits for the write.
+    private def probe_scan_rows : Nil
+      return if @probe_rows.empty?
+      @host.session.probe.scan_details(@probe_rows)
+    rescue
+      # as above
+    ensure
+      @probe_rows.clear
     end
 
     private def finish_job(v : FuzzerView, ev : Fuzz::DoneEvent, terminal : String) : Nil
@@ -1466,6 +1493,7 @@ module Gori::Tui
         @spool.delete(old)
       end
       @cancelled_views.delete(v)
+      @run_progress.delete(v)
       # Hand the engine over BEFORE anything can be sent, so ^X reaches it even during
       # calibration — which runs outside `engine.run` and so outside the in-loop stop check.
       v.engine = engine
@@ -1484,6 +1512,7 @@ module Gori::Tui
       # nobody reads again (RunFeed). A dropped delivery does not end the loop: `engine.run`
       # is consumed to the end, so the stopped engine unwinds and closes its pool.
       feed = @run_feed
+      progress = @run_progress
       generation = v.run_generation
       calibrate = engine.auto_calibrate? # the run's own config, not the form the operator keeps editing
       done_sent = false
@@ -1495,7 +1524,7 @@ module Gori::Tui
         engine.run do |ev|
           case ev
           when Fuzz::ProgressEvent
-            feed.offer(events, {v, ev})
+            progress[v] = ev.progress unless feed.detached?
           when Fuzz::ResultEvent
             # Temp persistence is non-blocking. A saturated/full spool becomes unavailable,
             # but the authorized sweep and bounded display continue (P6). Say so at the FIRST

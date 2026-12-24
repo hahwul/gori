@@ -1275,12 +1275,10 @@ module Gori::Tui
       Fuzz.terminal_status(progress, stopped, @run_max_requests, errored, stop_reason)
     end
 
+    # The engine's counters, which run ahead of the rows still queued behind them. They stay
+    # apart from the row counts below: raising those to `p.sent` counted the queued rows twice.
     def apply_progress(p : Fuzz::Progress) : Nil
       @progress = p
-      @run_result_count = {@run_result_count, p.sent}.max
-      @run_matched_count = {@run_matched_count, p.matched}.max
-      @run_error_count = {@run_error_count, p.errors}.max
-      @run_failed_count = {@run_failed_count, p.failed}.max
     end
 
     def append_result(r : Fuzz::Result) : Nil
