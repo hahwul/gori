@@ -76,7 +76,16 @@ module Gori
         # (Flask and Express send `text/html`), or an empty beacon answer from PHP.
         private def no_page?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           return true if ctx.req.method == "OPTIONS"
-          ctx.req.method != "HEAD" && resp.headers.get?("Content-Length").try(&.strip) == "0"
+          return false if ctx.req.method == "HEAD"
+          if length = resp.headers.get?("Content-Length")
+            return length.strip == "0"
+          end
+          return false if !ctx.row.state.complete? || ctx.detail.response_body_truncated?
+          # Chunks are stored as they came, so an empty answer in chunks has a body to decode.
+          return ctx.body_text.try(&.blank?) != false unless ctx.detail.response_body.nil?
+          # HTTP/2 ends the stream instead. An import without bodies looks the same, so only a flow
+          # the proxy saw counts.
+          !!ctx.row.source.try(&.proxy?) && !ctx.detail.http_version.starts_with?("HTTP/1")
         end
 
         # HSTS with no max-age, max-age=0 (RFC 6797: instructs the UA to DROP the policy), a
@@ -279,6 +288,8 @@ module Gori
         private def meta_csps(ctx : Context) : Array(String)
           policies = [] of String
           text = ctx.body_text || return policies
+          return policies unless SecurityHeaders.meta_csp_tag.matches?(text)
+          text = Passive.without_comments(text) # a policy that is commented out is none
           body_at = nil.as(Int32?)
           text.scan(SecurityHeaders.meta_csp_tag) do |tag|
             # Located only once a tag matched, so a page without a meta policy pays one scan.
@@ -307,7 +318,8 @@ module Gori
               effective = token if REFERRER_POLICIES.includes?(token)
             end
           end
-          if !present || effective.nil?
+          effective ||= meta_referrer(ctx) unless present
+          if effective.nil?
             acc << hdr(ctx, "missing_referrer_policy", "Missing or ineffective Referrer-Policy", Store::Severity::Info)
             return
           end
@@ -318,6 +330,24 @@ module Gori
               Store::Severity::Low, "unsafe-url")
           end
         end
+
+        # `<meta name="referrer">` sets the policy of a page whose answer has no such header.
+        class_getter meta_referrer_tag : Regex { Utf8.tolerant(/<meta\b[^<>]*(?<![-\w])name\s*=\s*["']?referrer["'\s\/>][^<>]*>?/i) }
+
+        private def meta_referrer(ctx : Context) : String?
+          text = ctx.body_text || return nil
+          return nil unless SecurityHeaders.meta_referrer_tag.matches?(text)
+          policy = nil
+          Passive.without_comments(text).scan(SecurityHeaders.meta_referrer_tag) do |tag|
+            value = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? }.try(&.strip.downcase) || next
+            policy = LEGACY_REFERRER[value]? || (value if REFERRER_POLICIES.includes?(value)) || policy
+          end
+          policy
+        end
+
+        # The names the first draft of the element used, which browsers still read.
+        private LEGACY_REFERRER = {"never" => "no-referrer", "default" => "strict-origin-when-cross-origin",
+                                   "always" => "unsafe-url", "origin-when-crossorigin" => "origin-when-cross-origin"}
 
         private def check_permissions_policy(ctx : Context, h, acc : Array(Detection)) : Nil
           # Prefer modern Permissions-Policy; fall back to legacy Feature-Policy.

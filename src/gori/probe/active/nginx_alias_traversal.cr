@@ -1,6 +1,7 @@
 require "digest/sha256"
 require "./types"
 require "./evidence"
+require "../../ascii_bytes"
 require "../../miner/inject"
 require "../../media_type"
 require "../../proxy/codec/http1"
@@ -233,8 +234,16 @@ module Gori
           return nil unless ct && !Gori::MediaType.html_document?(ct)
           path = path_only(Active.origin_form(target))
           seg = first_segment(path) || return nil # path must be /<seg>/<more>
+          return nil unless file_headers?(detail.response_head)
           ext = File.extname(path[(path.rindex!('/') + 1)..])
           {method_up, "#{second_prefix(path) || "/#{seg}"}/*#{ext}"}
+        end
+
+        # nginx sends the file's own date and tag with every file it reads from an alias, unless told
+        # not to. An API answer has neither, and cost four requests per prefix.
+        private def file_headers?(head : Bytes?) : Bool
+          return false unless head
+          AsciiBytes.contains_ci?(head, "\nlast-modified:".to_slice) || AsciiBytes.contains_ci?(head, "\netag:".to_slice)
         end
 
         # `/static..` for each fold of `traversal_targets`, in the same order.

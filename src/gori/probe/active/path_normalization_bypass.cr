@@ -37,10 +37,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 6 variants (+1 under aggressive). A 2xx among them costs the canonical-path control, the
+        # 7 variants (+2 under aggressive). A 2xx among them costs the canonical-path control, the
         # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control.
         def requests_per_flow : Range(Int32, Int32)
-          6..13
+          6..17
         end
 
         # Appended to the denied path for the soft-404 control. No normalization folds it back to
@@ -58,7 +58,7 @@ module Gori
         # them, so a catch-all page answers `/./api/users` while `/api/users-gori-nx` is still
         # denied and cannot show it. Each gets a soft-404 control of its own, the same trick on the
         # unknown path. The other tricks keep the prefix, so the plain control stands for them.
-        PREFIX_TRICKS = {"..;", "leading-dot-slash", "leading-encoded-dot", "encoded-letter"}
+        PREFIX_TRICKS = {"..;", "leading-dot-slash", "leading-encoded-dot", "double-slash", "encoded-letter", "upper-case"}
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
@@ -80,8 +80,8 @@ module Gori
           # The soft-404 control rides after it, at results[params.size + 1].
           unknown = PathNormalizationBypass.unknown_path(path)
           requests << at.call(unknown)
-          # Then one per PREFIX_TRICKS, in that order, from results[params.size + 2].
-          variants(unknown, false).each do |(label, np)|
+          # Then one per PREFIX_TRICKS, in the order of the variants, from results[params.size + 2].
+          variants(unknown, opts.aggressive).each do |(label, np)|
             requests << at.call(np) if PREFIX_TRICKS.includes?(label)
           end
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
@@ -96,17 +96,21 @@ module Gori
           return true if hits.empty?
           return false if results.size == variants
           return true unless denied?(results[variants])
-          results.size > variants + 1 && hits.none? { |i| PREFIX_TRICKS.includes?(plan.params[i].name) }
+          # One sample of a not-found page that answers 200 does not say whether that page is the same
+          # twice (`steady_soft?`), so the next control is asked for as well.
+          results.size > variants + 1 && !(results.size == variants + 2 && served?(results.last)) &&
+            hits.none? { |i| PREFIX_TRICKS.includes?(plan.params[i].name) }
         end
 
-        # results = [variant…, control, soft-404 control, trick soft-404 controls…]. Flag when a variant flipped the denied
-        # status to 2xx AND the canonical path is still denied, unless that 2xx is the same answer
-        # an unknown path gets. An SPA or CDN catch-all serves its `index.html` shell with 200 for
-        # any path its ACL does not name exactly, so `/admin%20` reaches the shell, not `/admin`.
-        # A variant whose status matches the soft-404 control and whose body is the same page
-        # (SimHash, so an echoed path does not hide it) is that shell; a trick in PREFIX_TRICKS is
-        # also held against its own unknown path. A missing or incomplete soft-404 control is no evidence of a catch-all, so it suppresses nothing.
-        # One grouped Detection per host, listing which tricks worked.
+        # results = [variant…, control, soft-404 control, trick soft-404 controls…]. Flag when a
+        # variant flipped the denied status to 2xx AND the canonical path is still denied, unless
+        # that 2xx is the same answer an unknown path gets. An SPA or CDN catch-all serves its
+        # `index.html` shell with 200 for any path its ACL does not name exactly, so `/admin%20`
+        # reaches the shell, not `/admin`. A variant whose status matches the soft-404 control and
+        # whose body is the same page (SimHash, so an echoed path does not hide it) is that shell; a
+        # trick in PREFIX_TRICKS is also held against its own unknown path. A missing or incomplete
+        # soft-404 control is no evidence of a catch-all, so it suppresses nothing. One grouped
+        # Detection per host, listing which tricks worked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status:
@@ -160,21 +164,39 @@ module Gori
           soft_index = plan.params.size + 1
           return [] of Int32 if refused_control?(results[soft_index]?)
           soft_fp = control_page(plan, results, soft_index)
+          return [] of Int32 unless steady_soft?(plan, results, soft_index)
           hits = [] of Int32
           plan.params.each_with_index do |param, i|
             r = results[i]?
-            next unless r && Evidence.complete?(r)
-            next unless (200..299).includes?(probe_status(r))
+            next unless r && served?(r)
             page = fingerprint(plan, results, i)
             next if soft_fp && page.same?(soft_fp)
-            if trick = PREFIX_TRICKS.index(param.name)
-              next if refused_control?(results[soft_index + 1 + trick]?)
-              own = control_page(plan, results, soft_index + 1 + trick)
+            if PREFIX_TRICKS.includes?(param.name)
+              own_index = soft_index + 1 + plan.params.first(i).count { |p| PREFIX_TRICKS.includes?(p.name) }
+              next if refused_control?(results[own_index]?)
+              own = control_page(plan, results, own_index)
               next if own && page.same?(own)
             end
             hits << i
           end
           hits
+        end
+
+        # The not-found pages seen so far that came with a 2xx are one page. A shop that fills its own
+        # with random products answers every path differently, so a difference proves nothing there.
+        private def steady_soft?(plan : Plan, results : Array(Repeater::Result), soft_index : Int32) : Bool
+          first = nil
+          (soft_index...results.size).each do |i|
+            next unless served?(results[i])
+            page = fingerprint(plan, results, i)
+            return false if first && !page.same?(first)
+            first ||= page
+          end
+          true
+        end
+
+        private def served?(result : Repeater::Result) : Bool
+          Evidence.complete?(result) && (200..299).includes?(probe_status(result))
         end
 
         private def denied?(control : Repeater::Result) : Bool
@@ -202,25 +224,29 @@ module Gori
           own, gated = {request, plan.followups[plan.params.size - 1]}.map do |r|
             path_only(Proxy::Codec::Http1.parse_request_line(r)[1])
           end
-          {own, URI.decode(own), gated}.each { |p| body = body.gsub(p, "").gsub(p.gsub("/", "\\/"), "") }
+          {own, URI.decode(own), gated}.each { |p| body = Differential.without_path(body, p) }
           Differential.page(probe_status(result), body.to_slice)
         end
 
         # Deterministic normalization variants of `path` (each {short label, rewritten path}). Every
         # one survives a naive proxy ACL yet collapses to the ORIGINAL `path` (never `path/`) on a
         # lenient backend — see the class comment for why `path/`-equivalents are excluded. Aggressive
-        # adds the `;`-path-param variant (7 in all).
+        # adds the `;`-path-param and upper-case variants (9 in all).
         private def variants(path : String, aggressive : Bool) : Array({String, String})
           base = [
             {"..;", "/x/..;#{path}"},               # /x/..;/admin -> /admin (Tomcat ;-param + ..)
             {"leading-dot-slash", "/.#{path}"},     # /./admin -> /admin
             {"leading-encoded-dot", "/%2e#{path}"}, # /%2e/admin -> /admin
+            {"double-slash", "/#{path}"},           # //admin -> /admin, where the backend merges slashes
             {"encoded-dot", "#{path}%2e"},          # /admin%2e -> /admin. (distinct literal, never /admin/)
             {"encoded-space", "#{path}%20"},        # /admin%20 -> trailing space stripped -> /admin
           ]
           # /%61dmin -> /admin: a gate that compares the raw path never sees its prefix.
           base << {"encoded-letter", "/%#{path[1].ord.to_s(16)}#{path[2..]}"} if path[1].ascii_alphanumeric?
-          base << {"semicolon", "#{path};"} if aggressive # /admin; -> /admin (empty path param)
+          return base unless aggressive
+          base << {"semicolon", "#{path};"} # /admin; -> /admin (empty path param)
+          # /ADMIN -> /admin, on IIS or Express behind a case-sensitive gate
+          base << {"upper-case", path.upcase} if path != path.upcase
           base
         end
       end

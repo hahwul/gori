@@ -76,7 +76,17 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          2..2
+          1..2
+        end
+
+        # A handshake refused with the cookies leaves nothing to compare.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          !upgraded?(plan, results.first)
+        end
+
+        private def upgraded?(plan : Plan, with_cookie : Repeater::Result) : Bool
+          Evidence.complete?(with_cookie) && probe_status(with_cookie) == 101 &&
+            Passive::WebSocketOrigin.accepts_key?(response_headers(with_cookie), plan.params[0].canary)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -109,9 +119,7 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           with_cookie, without = results[0]?, results[1]?
           return [] of Detection unless with_cookie && without && plan.params.size == 2
-          return [] of Detection unless Evidence.complete?(with_cookie) && Evidence.complete?(without)
-          return [] of Detection unless probe_status(with_cookie) == 101 &&
-                                        Passive::WebSocketOrigin.accepts_key?(response_headers(with_cookie), plan.params[0].canary)
+          return [] of Detection unless upgraded?(plan, with_cookie) && Evidence.complete?(without)
           return [] of Detection unless refused?(probe_status(without))
           row = detail.row
           path = Url.origin_path(row.target).partition('?')[0].partition('#')[0]

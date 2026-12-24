@@ -156,8 +156,9 @@ module Gori
           if (server = r.headers.get?("Server")) && !server.blank?
             acc << tech(ctx, "tech_server", "Server: #{server.strip}", server.strip)
           end
-          if (pb = r.headers.get?("X-Powered-By")) && !pb.blank?
-            acc << tech(ctx, "tech_powered_by", "X-Powered-By: #{pb.strip}", pb.strip)
+          # Every one: `Express` behind `ASP.NET` are two facts about the stack.
+          r.headers.get_all("X-Powered-By").each do |pb|
+            acc << tech(ctx, "tech_powered_by", "X-Powered-By: #{pb.strip}", pb.strip) unless pb.blank?
           end
           FRAMEWORK_HEADERS.each do |header, code|
             if (v = r.headers.get?(header)) && !v.blank?

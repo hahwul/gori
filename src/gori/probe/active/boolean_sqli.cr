@@ -1,6 +1,7 @@
 require "./types"
 require "./insertion_points"
 require "./paired_rule"
+require "../../utf8"
 
 module Gori
   module Probe
@@ -87,7 +88,7 @@ module Gori
           "%27%20AND%20%271%27%3D%272", # ' AND '1'='2
           "%27%20AND%20%273%27%3D%273", # ' AND '3'='3
           "%27%20AND%20%273%27%3D%274", # ' AND '3'='4
-          /#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13]#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i        )
+          Utf8.tolerant(/#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13]#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i)        )
 
         # LIKE '%…%' context: `%' AND '1%'='1` / `%' AND '1%'='2`. The usual shape of a search box,
         # where STRING_CTX cannot land: the `%'` the query itself appends closes the last literal,
@@ -97,7 +98,7 @@ module Gori
           "%25%27%20AND%20%271%25%27%3D%272", # %' AND '1%'='2
           "%25%27%20AND%20%273%25%27%3D%273", # %' AND '3%'='3
           "%25%27%20AND%20%273%25%27%3D%274", # %' AND '3%'='4
-          /(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i        )
+          Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[13](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-4]/i)        )
 
         # NUMERIC context: ` AND 1=1` / ` AND 1=2`, for `id=42`-style parameters where the string
         # breakout above cannot land. By default only a value that is a number gets this second
@@ -108,7 +109,7 @@ module Gori
           "%20AND%201%3D2", #  AND 1=2
           "%20AND%203%3D3", #  AND 3=3
           "%20AND%203%3D4", #  AND 3=4
-          /#{GAP}AND#{GAP}[13]#{EQUAL}[1-4]/i        )
+          Utf8.tolerant(/#{GAP}AND#{GAP}[13]#{EQUAL}[1-4]/i)        )
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
@@ -185,10 +186,19 @@ module Gori
         private def leg_page(result : Repeater::Result, index : Int32, unlike : Bool) : Differential::Page?
           status = probe_status(result)
           return nil if unlike && TRANSIENT_STATUSES.includes?(status)
-          Differential.answer(status, result.head, BREAKOUTS.reduce(decoded_text(result)) { |text, b| text.gsub(b.echo, "") })
+          Differential.answer(status, result.head, without_echo(decoded_text(result)))
+        end
+
+        private def without_echo(text : String) : String
+          return text unless ECHO.matches?(text)
+          BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "") }
         end
 
         BREAKOUTS = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
+
+        # What every `echo` holds. PCRE looks for its first letters far faster than for the many
+        # spellings of a quote that the patterns themselves start with.
+        ECHO = Utf8.tolerant(/AND#{GAP}#{QUOTE}?[13](?:%25|%)?#{QUOTE}?#{EQUAL}/i)
 
         # The breakouts one param gets, by its captured value as spelled.
         private def contexts(raw_value : String, aggressive : Bool) : Array(Breakout)

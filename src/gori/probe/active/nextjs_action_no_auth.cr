@@ -103,14 +103,17 @@ module Gori
           head_text = String.new(result.head).scrub
           body_text = String.new(stripped).scrub
           # In-band rejection (a 200 whose payload is an unauthorized/sign-in notice) → not a bypass.
-          return [] of Detection if AUTH_FAIL.matches?("#{head_text}\n#{body_text}")
+          # Words the signed-in answer has as well (`"forbidden":"$undefined"`, which Next.js puts in
+          # its own rows) refuse nobody.
+          captured = capped_decoded(detail.response_head, detail.response_body)
+          return [] of Detection if AUTH_FAIL.matches?("#{head_text}\n#{body_text}") && !AUTH_FAIL.matches?(Utf8.text(captured))
 
           # A real bypass hands the SAME payload to the credential-less client. A refusal the words
           # above do not name (`{"error":"Your session has expired"}`, `null`) is another one.
           # No authenticated payload to compare against (a 204 / empty 200) is no evidence either.
           # (An empty-bodied mutation bypass isn't detectable by response diffing — accepted FN.)
           answer = action_result(stripped)
-          original = action_result(capped_decoded(detail.response_head, detail.response_body))
+          original = action_result(captured)
           return [] of Detection if answer.empty? || original.empty?
           return [] of Detection unless Differential.page(200, answer).same?(Differential.page(200, original))
 

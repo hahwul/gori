@@ -1,5 +1,6 @@
 require "json"
 require "../../raw_json"
+require "../../ascii_bytes"
 require "../../media_type"
 require "./rule"
 require "./security_headers"
@@ -15,9 +16,11 @@ module Gori
       # under a type browsers content-sniff, with no `X-Content-Type-Options: nosniff`. All three
       # conditions are load-bearing and the rule fires only when every one holds:
       #
-      #   * the body sniffs as HTML — a leading `<!doctype html` / `<html` / `<head` / `<body` /
-      #     `<script` / `<svg`, or a `<script` inside the sniffed prefix. Anything vaguer (a lone
-      #     `<` , a `<p>` in prose) is not markup a sniffer commits on, and would be noise;
+      #   * the body sniffs as HTML: a leading `<!doctype html` / `<html` / `<head` / `<body` /
+      #     `<script` / `<svg`. Sniffers read only what a body STARTS with, so a `<script` further
+      #     in (a README, an oEmbed answer, a script that writes one) makes nothing HTML. With no
+      #     Content-Type at all a browser follows the WHATWG table, which takes `<h1>`, `<p>` or a
+      #     comment too;
       #   * the DECLARED type is one browsers actually sniff. That set is small: a missing
       #     Content-Type, `text/plain`, and `application/octet-stream`. `application/json` and the
       #     other `application/*` types are deliberately EXCLUDED — modern browsers do not
@@ -61,14 +64,13 @@ module Gori
             Category::HEADERS)
         end
 
-        # How much of the (whitespace/BOM-trimmed) body is examined for the HTML sniff. Browsers
-        # decide on a short leading window; a `<script` further in than this is a page's content,
-        # not its shape.
-        SNIFF_PREFIX = 512
-
         # Leading markers that make a body unambiguously an HTML/script document. Kept tight and
         # HTML-specific on purpose — this list IS the false-positive budget for case 1.
-        HTML_STARTS = ["<!doctype html", "<html", "<head", "<body", "<script", "<svg"]
+        HTML_STARTS = ["<!doctype html", "<html", "<head", "<body", "<script", "<svg"].map(&.to_slice)
+
+        # The rest of the WHATWG table for a response with no Content-Type. Each name ends at a space
+        # or a `>` there.
+        class_getter untyped_starts : Regex { /\A<(?:!--|(?:iframe|h1|div|font|table|a|style|title|b|br|p)[ >])/i }
 
         # The declared media types a browser will content-sniff into HTML. Deliberately excludes
         # every `application/*` type except octet-stream, and excludes text/html itself.
@@ -101,7 +103,7 @@ module Gori
           # The two cases are mutually exclusive by construction (case 2 needs text/html, which
           # sniffable_type? rejects), but each is applied independently so neither depends on
           # the other's gate staying as it is.
-          if sniffable && html_body?(body, at)
+          if sniffable && html_body?(body, at, ct.nil?)
             evidence = ct.nil? ? "no Content-Type; body is HTML" : "declared #{ct}; body is HTML"
             acc << det(ctx, "mime_sniff_html", "Sniffable content served under a non-HTML type",
               Store::Severity::Low, evidence)
@@ -115,13 +117,11 @@ module Gori
           !((300..399).includes?(status) || status == 204)
         end
 
-        # The body looks like a document a sniffer would commit to HTML: an HTML/script/SVG
-        # opening tag, or a `<script` anywhere in the sniffed prefix.
-        private def html_body?(body : String, at : Int32) : Bool
-          # Cut by bytes first (a character is at most four), so the body is not copied whole.
-          head_low = body.byte_slice(at, SNIFF_PREFIX * 4)[0, SNIFF_PREFIX].downcase
-          return true if HTML_STARTS.any? { |m| head_low.starts_with?(m) }
-          head_low.includes?("<script")
+        # The body opens like a document a sniffer would commit to HTML.
+        private def html_body?(body : String, at : Int32, untyped : Bool) : Bool
+          start = body.to_slice[at..]
+          return true if HTML_STARTS.any? { |m| AsciiBytes.starts_with_ci?(start, m) }
+          untyped && MimeConfusion.untyped_starts.matches?(body.byte_slice(at, 16).scrub)
         end
 
         # Real JSON, not just a leading brace. The cheap prefix test comes first so the parse is

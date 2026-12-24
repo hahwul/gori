@@ -111,6 +111,11 @@ module Gori
           APACHE if plain?(ct_low) && apache_auto?(text)
         end
 
+        def self.prometheus?(text : String) : Bool
+          b = text.to_slice
+          prometheus?(b, lead(b))
+        end
+
         # The endpoint whose format the body has, by its first byte.
         private def self.format_of(text : String) : Kind?
           b = text.to_slice

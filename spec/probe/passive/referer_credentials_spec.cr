@@ -8,6 +8,10 @@ private def referer_detections(store, value : String, *, host : String = "acme.t
   Gori::Probe::Passive.analyze(detail).select(&.code.==("secret_in_referer"))
 end
 
+private def supabase_key(role : String) : String
+  Gori::Jwt.encode(%({"typ":"JWT"}), %({"iss":"supabase","ref":"abcd","role":"#{role}"}), "HS256", "k3y-of-no-project")
+end
+
 describe Gori::Probe::Passive::RefererCredentials do
   it "reports the receiving origin and a fixed label without copying credentials or paths" do
     with_store do |store|
@@ -55,6 +59,19 @@ describe Gori::Probe::Passive::RefererCredentials do
         "https://source.test/?password=false&access_token=null",
         "https://source.test/?note=ordinary;access_token=fixture",
       ].each { |value| referer_detections(store, value).should be_empty }
+    end
+  end
+
+  # The link of a password-reset mail stays in the address bar while the page loads its scripts.
+  it "reads the token of a mailed link, and skips a value made to be public" do
+    with_store do |store|
+      found = ->(query : String) { {query, referer_detections(store, "https://source.test/p?#{query}").size} }
+      google = "AIza" + "SyD3f7Kq9LmN2pRsTuVwXyZ01234aBcDeFg"
+      anon = supabase_key("anon")
+      {"reset_password_token=Zk3x9", "confirmation_token=Zk3x9", "x-api-key=Zk3x9", "apikey=#{supabase_key("service_role")}", "t=#{PROBE_JWT}"}
+        .each { |q| found.call(q).should eq({q, 1}) }
+      {"access_token=pk.eyJ1IjoiYWNtZSJ9.abcde", "api_key=#{google}", "apikey=#{anon}", "api_key=pk_" + "live_51abcdefghijkl", "state=#{PROBE_JWT}"}
+        .each { |q| found.call(q).should eq({q, 0}) }
     end
   end
 

@@ -140,6 +140,29 @@ describe Gori::Probe::Passive::MimeConfusion do
     end
   end
 
+  # A sniffer reads what a body starts with. A README, an oEmbed answer and a script that writes a
+  # `<script>` are none of them HTML.
+  it "does not flag text that only mentions a script tag" do
+    with_store do |store|
+      ["Usage: put <script src=app.js></script> in the page.", %(document.write("<script>go()</script>")), "a < b\n<script>x</script>"].each do |body|
+        {"text/plain", nil}.each do |type|
+          mime(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: type, body: body).should be_empty, body
+        end
+      end
+    end
+  end
+
+  it "follows the browser's longer table when there is no Content-Type" do
+    with_store do |store|
+      found = ->(type : String?, body : String) { mime(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: type, body: body).size }
+      ["<h1>Hi</h1>", "<P class=x>hi", "<!-- x --><b>hi</b>", "<a href=/x>x</a>"].each do |body|
+        found.call(nil, body).should eq(1), body
+        found.call("text/plain", body).should eq(0), body
+      end
+      ["<pre>x</pre>", "<abbr>x</abbr>", "<3 you"].each { |body| found.call(nil, body).should eq(0), body }
+    end
+  end
+
   it "sniffs past a BOM and leading whitespace" do
     with_store do |store|
       codes(mime(store, content_type: "text/plain", body: "\uFEFF\r\n  <html><body>x</body></html>"))

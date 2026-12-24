@@ -1,4 +1,5 @@
 require "./types"
+require "../../static_asset"
 require "./look_alike"
 require "../../url"
 require "../../media_type"
@@ -125,7 +126,7 @@ module Gori
         # or the origin's first private JSON answer (`seeds_origin?`).
         private def gate_key(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse,
                              method_upcase : String, target : String) : String?
-          return nil if !judgeable?(resp.status) || answered?(detail, resp)
+          return nil if !judgeable?(resp.status) || answered?(detail, resp) || public_file?(detail)
           return key_string(detail, method_upcase, target) if does_cors?(resp.headers)
           endpoint_key(detail, method_upcase, "*") if seeds_origin?(detail, resp)
         end
@@ -134,18 +135,31 @@ module Gori
         # all until an Origin arrives, then echoes any origin to a request with a cookie. The
         # middleware covers the app, so one endpoint per origin is asked.
         protected def seeds_origin?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
-          return false unless (200..299).includes?(resp.status) && Gori::MediaType.json?(detail.row.content_type)
-          Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Cookie")
-            .any? { |line| Passive::CacheableApi.app_cookie?(line.to_slice) }
+          (200..299).includes?(resp.status) && Gori::MediaType.json?(detail.row.content_type) && app_cookie?(detail)
         end
 
         def requests_per_flow : Range(Int32, Int32)
           1..2
         end
 
-        # Whether the capture already answers what this rule would ask.
-        protected def answered?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
-          false
+        # Whether the capture already answers what this rule would ask: an endpoint that gave a real
+        # Origin a `*` grants no credentials to any origin.
+        private def answered?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
+          return false unless resp.headers.get?("Access-Control-Allow-Origin").try(&.strip) == "*"
+          !!Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get?("Origin")
+        end
+
+        # A font, image, stylesheet or script a CDN shares with every origin holds nothing to steal,
+        # whatever its policy says. A script fetched with the application's own cookie may be written
+        # for that user.
+        private def public_file?(detail : Store::FlowDetail) : Bool
+          return false unless static_file?(detail)
+          !StaticAsset.extension(detail.row.target).in?("js", "mjs") || !app_cookie?(detail)
+        end
+
+        private def app_cookie?(detail : Store::FlowDetail) : Bool
+          Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Cookie")
+            .any? { |line| Passive::CacheableApi.app_cookie?(line.to_slice) }
         end
 
         # A capture answered by a redirect would be replayed into the same redirect, which no leg
@@ -293,13 +307,6 @@ module Gori
         # One probe per host: an endpoint that shows no CORS must not spend it.
         protected def seeds_origin?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
           false
-        end
-
-        # An endpoint that answered a real Origin with `*` grants no credentials to any origin.
-        # Asking it would spend the host's one probe on an answer already known.
-        protected def answered?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
-          return false unless resp.headers.get?("Access-Control-Allow-Origin").try(&.strip) == "*"
-          !!Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get?("Origin")
         end
 
         protected def legs(detail : Store::FlowDetail) : Array(Leg)

@@ -152,8 +152,7 @@ module Gori
           memo = @memo_body
           unless memo && memo.to_unsafe == body.to_unsafe && memo.size == body.size
             @memo_body = body
-            text = Utf8.text(decoded_body(head, body) || Bytes.empty)
-            @memo_clean = signature(views(text), [] of String, true).nil?
+            @memo_clean = signature(views(decoded_text(head, body)), [] of String, true).nil?
           end
           @memo_clean
         end

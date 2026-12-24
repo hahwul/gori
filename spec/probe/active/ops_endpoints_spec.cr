@@ -46,7 +46,7 @@ describe A::OpsEndpoints do
       ])
       dets.map(&.code).uniq!.should eq(["ops_endpoint_exposed"])
       dets.map(&.category).uniq!.should eq([Gori::Probe::Category::INFOLEAK])
-      rule.requests_per_flow.should eq(4..4)
+      rule.requests_per_flow.should eq(1..4)
       origin.wire.size.should eq(4)
       path_of(origin.wire.first).should match(/\A\/gori-[0-9a-f]{16}\.txt\z/)
       origin.wire.map { |w| path_of(w) }[1..].should eq(["/metrics", "/actuator", "/debug/pprof/"])
@@ -76,13 +76,25 @@ describe A::OpsEndpoints do
     with_store do |store|
       lookalike = ProbeSimOrigin.new(->(req : String) {
         case path_of(req)
-        when "/metrics"      then {"200 OK", "Content-Type: text/plain; charset=utf-8\r\n", METRICS}
+        when "/metrics"      then {"200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "# Metrics\nuptime 1\n"}
         when "/actuator"     then {"200 OK", "Content-Type: application/hal+json\r\n", %({"_links":{"self":{"href":"https://acme.test/actuator"},"health":{"href":"https://acme.test/actuator/health"}}})}
         when "/debug/pprof/" then {"200 OK", "Content-Type: text/html\r\n", INDEX}
         else                      {"404 Not Found", "", "nope"}
         end
       })
       probe_run_only(ID, page_flow(store), lookalike).should be_empty
+    end
+  end
+
+  # An application that prints the page itself seldom sets the exposition type.
+  it "reads metrics by their format, whatever type they come with" do
+    with_store do |store|
+      {"text/plain; charset=utf-8", "text/html; charset=utf-8"}.each do |type|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          path_of(req) == "/metrics" ? {"200 OK", "Content-Type: #{type}\r\n", METRICS} : {"404 Not Found", "", "nope"}
+        })
+        probe_run_only(ID, page_flow(store), origin).map(&.evidence).should eq(["Prometheus metrics"]), type
+      end
     end
   end
 

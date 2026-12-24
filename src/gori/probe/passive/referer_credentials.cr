@@ -2,6 +2,7 @@ require "socket"
 require "uri"
 require "../../url"
 require "./rule"
+require "./secret_in_url"
 require "./secrets"
 
 module Gori
@@ -17,7 +18,8 @@ module Gori
         class_getter registered_name : Regex { /\A[A-Za-z0-9._~-]+\z/ }
         private CREDENTIAL_NAMES = Set{"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken",
                                        "privatetoken", "clientsecret", "apikey", "secretkey", "accesskey",
-                                       "password", "passwd", "pwd", "jwt"}
+                                       "password", "passwd", "pwd", "jwt", "xapikey", "xaccesstoken",
+                                       "xauthtoken", "secretaccesskey"} | SecretInUrl::LINK_TOKENS
 
         def info : RuleInfo
           RuleInfo.new("secret_in_referer", "Cross-origin Referer credential exposure",
@@ -83,6 +85,12 @@ module Gori
           host.downcase if host.ascii_only? && RefererCredentials.registered_name.matches?(host)
         end
 
+        # A key issued for every visitor to read, or the JWT an OAuth provider signs its own `state` as.
+        private def public_value?(name : String, value : String) : Bool
+          SecretInUrl.public_value?(value) || SecretInUrl.public_google_key.matches?(value) ||
+            SecretInUrl.supabase_anon?(value) || (name == "state" && SecretInUrl.jwt_value.matches?(value))
+        end
+
         private def credential_label(query : String) : String?
           # URI::Params treats semicolons as delimiters, although they are part of a form value.
           URI::Params.parse(query.gsub(';', "%3B")) do |name, value|
@@ -90,6 +98,7 @@ module Gori
             # An apparent coalesced URL is ambiguous in this value. Commas elsewhere in
             # the query can belong to legitimate lists and do not affect a separate pair.
             next if RefererCredentials.joined_value.matches?(value)
+            next if public_value?(name, value)
             return "Named credential parameter in Referer" if CREDENTIAL_NAMES.includes?(name.downcase.delete("-_"))
             return Secrets.jwt[1] if Secrets.jwt[0].matches?(value)
             if match = Secrets.patterns.find { |pattern, _| Secrets.leaked?(pattern, nil, value) }

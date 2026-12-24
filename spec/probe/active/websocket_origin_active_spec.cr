@@ -214,7 +214,9 @@ describe A::WebSocketOriginActive do
     it "a cookie leg answered 200, 403 or 426" do
       with_store do |store|
         {"200 OK", "403 Forbidden", "426 Upgrade Required"}.each do |status|
-          run(store, ProbeSimOrigin.new(->(_req : String) { {status, "", ""} })).should be_empty, status
+          origin = ProbeSimOrigin.new(->(_req : String) { {status, "", ""} })
+          run(store, origin).should be_empty, status
+          origin.wire.size.should eq(1) # nothing to compare the cookie-less leg with
         end
       end
     end
@@ -311,7 +313,7 @@ describe A::WebSocketOriginActive do
       key.should eq(rule.plan(a).not_nil!.dedup_key)
       rule.dedup_key(ws_flow(store, target: "/live?room=8")).should eq(key)
       rule.dedup_key(ws_flow(store, target: "/feed")).should_not eq(key)
-      rule.requests_per_flow.should eq(2..2)
+      rule.requests_per_flow.should eq(1..2)
       rule.plan(a).not_nil!.followups.size.should eq(1)
       # SockJS puts a random server and session id in every connection's path.
       sock = rule.dedup_key(ws_flow(store, target: "/stomp/417/kq0vwbxr/websocket")).not_nil!

@@ -338,10 +338,11 @@ module Gori
       single_op(h)
     end
 
-    # Whether a request target names a GraphQL endpoint: `/graphql` anywhere in it, or a `gql`
+    # Whether a request target names a GraphQL endpoint: `/graphql` anywhere in its path, or a `gql`
     # path segment, the other common spelling.
     def endpoint_path?(target : String) : Bool
       bytes = target.to_slice
+      bytes = bytes[0, bytes.index('?'.ord.to_u8) || bytes.size]
       return true if AsciiBytes.contains_ci?(bytes, ENDPOINT_PATH)
       return false unless AsciiBytes.contains_ci?(bytes, ENDPOINT_SHORT)
       target.partition('?')[0].split('/').any? { |segment| segment.compare("gql", case_insensitive: true) == 0 }

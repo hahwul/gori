@@ -1,5 +1,6 @@
 require "./types"
 require "./evidence"
+require "../../static_asset"
 require "../../miner/types"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
@@ -22,7 +23,8 @@ module Gori
       # static page that merely contains the word "TRACE" cannot false-fire. Deduped per (host,
       # PATH): TRACE is server-wide, but the OPTIONS Allow list is per-resource — a write surface
       # like /api/upload advertising PUT/DELETE would be missed if only one path per host were
-      # probed — so each captured path is checked once, `/users/1` and `/users/2` as one.
+      # probed — so each captured path is checked once, `/users/1` and `/users/2` as one, and so
+      # are the static files of one directory.
       class InsecureHttpMethods < Rule
         # A random header the TRACE request carries; a reflecting server echoes it into the body,
         # proving the echo is OURS.
@@ -66,8 +68,12 @@ module Gori
           Plan.new(options_req, [Param.new("trace", "trace", canary, minted: true)], key_string(detail, target), [trace_req])
         end
 
+        # One file of a kind stands for its directory: the web server that hands `/js/a.js` out allows
+        # on `/js/b.js` what it allows there, and a page load brings dozens.
         private def key_string(detail : Store::FlowDetail, target : String) : String
-          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{fold_ids(path_only(Active.origin_form(target)))}"
+          path = path_only(Active.origin_form(target))
+          path = "#{path.rpartition('/')[0]}/*.#{StaticAsset.extension(target)}" if static_file?(detail)
+          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{fold_ids(path)}"
         end
 
         # results = [OPTIONS, TRACE]. Up to two independent detections.

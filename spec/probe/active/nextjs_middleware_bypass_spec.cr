@@ -49,11 +49,12 @@ describe R do
       d.code.should eq("nextjs_middleware_bypass")
       d.severity.should eq(Gori::Store::Severity::High)
       d.category.should eq(Gori::Probe::Category::ACTIVE)
-      o.wire.size.should eq(3)
+      o.wire.size.should eq(5)
       o.wire.map(&.lines.first).uniq!.should eq(["GET /dashboard HTTP/1.1"])
       subrequest(o.wire[0]).should be_nil
       subrequest(o.wire[1]).should eq(R::VALUE)
       subrequest(o.wire[2]).not_nil!.should match(/\Agori[0-9a-f]{16}\z/)
+      o.wire[3..].should eq(o.wire[1..2])
       o.wire.each { |r| r.scan(/x-middleware-subrequest:/i).size.should be <= 1 }
       o.wire.each(&.should(contain("Cookie: theme=dark")))
     end
@@ -83,6 +84,16 @@ describe R do
       o = ProbeSimOrigin.new(->(req : String) { subrequest(req) ? {"200 OK", "", DASHBOARD} : {"307 X", TO_LOGIN, ""} })
       run(o).should be_empty
       o.wire.size.should eq(3)
+    end
+
+    # Two backends in turn, one of which lets anyone in.
+    it "a pool with one backend that serves the page to anyone" do
+      n = 0
+      o = ProbeSimOrigin.new(->(_req : String) {
+        {0, 2}.includes?((n += 1) % 5 - 1) ? {"307 Temporary Redirect", TO_LOGIN, ""} : {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
+      })
+      run(o).should be_empty
+      o.wire.size.should eq(5)
     end
 
     it "a refusal that clears on its own, before the probe or right after it" do
@@ -129,7 +140,7 @@ describe R do
     end
   end
 
-  describe "judging the three answers directly" do
+  describe "judging the answers directly" do
     res = ->(status : String, headers : String, body : String, incomplete : Bool) do
       Gori::Repeater::Result.new("HTTP/1.1 #{status}\r\n#{headers}Content-Length: #{body.bytesize}\r\n\r\n".to_slice,
         body.to_slice, nil, 1_i64, nil, incomplete)
@@ -142,7 +153,9 @@ describe R do
       with_store do |store|
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
-        rule.detections_all(plan, [refused, served, refused], detail).size.should eq(1)
+        rule.detections_all(plan, [refused, served, refused, served, refused], detail).size.should eq(1)
+        rule.detections_all(plan, [refused, served, refused], detail).should be_empty
+        rule.detections_all(plan, [refused, served, refused, refused, refused], detail).should be_empty
         rule.detections_all(plan, [refused, served, served], detail).should be_empty
         rule.detections_all(plan, [res.call("200 OK", "", "<p>home</p>", false), served, refused], detail).should be_empty
         rule.detections_all(plan, [refused, res.call("200 OK", "", DASHBOARD, true), refused], detail).should be_empty
@@ -202,6 +215,6 @@ describe R do
       [a, b].each { |f| probe_run_only(ID, f, o, seen: seen) }
       o.wire.size.should eq(2)
     end
-    rule.requests_per_flow.should eq(1..3)
+    rule.requests_per_flow.should eq(1..5)
   end
 end

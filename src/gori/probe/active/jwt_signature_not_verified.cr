@@ -33,8 +33,12 @@ module Gori
       # spoil the tampered legs (decline), never manufacture a rejected control. A control counts as
       # rejected only on an auth-shaped answer: 400/401/403, a 3xx, or the baseline status with a
       # different page. The last one is asked for again at the end and must be the same page, or a
-      # public page with rotating content reads as a refusal. A 429, 404 or 5xx proves nothing about
+      # public page with rotating content reads as a refusal. A 429 or 404 proves nothing about
       # authentication and declines.
+      #
+      # So does a 5xx on its own: `req.headers.authorization.split(' ')[1]` crashes without the header
+      # on a page that is public otherwise. Then a value that is no token at all is sent as well
+      # ([6]), and only when that fails too did the server read the token.
       #
       # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
       # under allow_unsafe (`diff_method_allowed?`).
@@ -60,9 +64,9 @@ module Gori
         end
 
         # Two baselines, the token-less control, then the two tampered tokens, and the control again
-        # when its page alone told it apart.
+        # when its page alone told it apart; after a control the server crashed on, a non-token too.
         def requests_per_flow : Range(Int32, Int32)
-          1..6
+          1..7
         end
 
         # Stops at the first leg that rules a finding out: a baseline that is not a complete 2xx or
@@ -75,10 +79,13 @@ module Gori
             stable_baseline(results).nil?
           when 3
             base = stable_baseline(results)
-            !(base && Evidence.complete?(results[2]) && rejected?(fingerprint(results[2]), base))
+            base.nil? || !turned_away?(results[2], base)
           when 5
             base = stable_baseline(results)
-            base.nil? || probe_status(results[2]) != base.page.status || accepted(plan, results, base).empty?
+            return true if base.nil? || accepted(plan, results, base).empty?
+            probe_status(results[2]) != base.page.status && !crashed?(results[2])
+          when 6
+            !crashed?(results[2]) || !crashed?(results[5])
           else
             false
           end
@@ -99,6 +106,7 @@ module Gori
             with_token(head, body, slot, corrupted(slot.token)),
             with_token(head, body, slot, none.token),
             with_token(head, body, slot, nil),
+            with_token(head, body, slot, "gori"),
           ]
           Plan.new(with_token(head, body, slot, slot.token), [Param.new(location(slot), "jwt", "")],
             key_string(detail, method_up, path, slot), followups)
@@ -106,20 +114,14 @@ module Gori
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base = stable_baseline(results) || return [] of Detection
-          control = results[2]?
-          return [] of Detection unless control && Evidence.complete?(control)
-          control_fp = fingerprint(control)
-          return [] of Detection unless rejected?(control_fp, base)
+          control = results[2]? || return [] of Detection
+          return [] of Detection unless turned_away?(control, base)
           hits = accepted(plan, results, base)
-          return [] of Detection if hits.empty?
-          if control_fp.status == base.page.status
-            again = results[5]?
-            return [] of Detection unless again && Evidence.complete?(again) && control_fp.same?(fingerprint(again))
-          end
+          return [] of Detection if hits.empty? || !refusal_holds?(results, control, base)
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
-            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{control_fp.status}"[0, 120],
+            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{probe_status(control)}"[0, 120],
             detail.row.id, leg: hits.first)]
         rescue
           [] of Detection
@@ -257,27 +259,35 @@ module Gori
         end
 
         # The request with the token replaced by `token`, or removed when nil: a header drops its
-        # line, a cookie drops its crumb (and the Cookie line if nothing is left). A second cookie
-        # that holds the same token goes with it: left valid, it would answer for the tampered one.
+        # line, a cookie drops its crumb (and the Cookie line if nothing is left). Another header or
+        # cookie that holds the same token goes with it: left valid, it would answer for the tampered
+        # one, and an app that sets the cookie and sends the bearer has both.
         # Every other byte is the captured one; the body is untouched, so no Content-Length resync.
         private def with_token(head : Bytes, body : Bytes?, slot : Slot, token : String?) : Bytes
           rebuild(head, body) do |lines|
             origin_form_request_line!(lines)
             (1...lines.size).reverse_each { |i| lines.delete_at(i) if VALIDATORS.includes?(header_name(lines[i])) }
-            idx = (1...lines.size).find { |i| header_name(lines[i]) == slot.header } || next
-            line = lines[idx]
-            if token
-              lines[idx] = line.gsub(slot.token, token)
-            elsif crumb = slot.cookie
-              colon = line.index!(':')
-              rest = line[(colon + 1)..].split(';').reject do |c|
-                c.partition('=')[0].strip == crumb || c.includes?(slot.token)
+            (1...lines.size).reverse_each do |i|
+              next unless lines[i].includes?(slot.token)
+              if token
+                lines[i] = lines[i].gsub(slot.token, token)
+              elsif header_name(lines[i]) == "cookie"
+                rest = without_crumbs(lines[i], slot)
+                rest ? (lines[i] = rest) : lines.delete_at(i)
+              else
+                lines.delete_at(i)
               end
-              rest.empty? ? lines.delete_at(idx) : (lines[idx] = "#{line[0..colon]}#{rest.join(';')}")
-            else
-              lines.delete_at(idx)
             end
           end
+        end
+
+        # The Cookie line without the crumbs that hold the token, nil when none is left.
+        private def without_crumbs(line : String, slot : Slot) : String?
+          colon = line.index!(':')
+          rest = line[(colon + 1)..].split(';').reject do |crumb|
+            crumb.partition('=')[0].strip == slot.cookie || crumb.includes?(slot.token)
+          end
+          "#{line[0..colon]}#{rest.join(';')}" unless rest.empty?
         end
 
         # The baseline when [0] and [1] are complete, 2xx and the same page; else nil.
@@ -293,6 +303,27 @@ module Gori
           status = control.status
           return true if {400, 401, 403}.includes?(status) || (300..399).includes?(status)
           status == base.page.status && !(base.exact ? control.same_shape?(base.page) : control.near?(base.page))
+        end
+
+        private def turned_away?(control : Repeater::Result, base : Differential::Baseline) : Bool
+          Evidence.complete?(control) && (crashed?(control) || rejected?(fingerprint(control), base))
+        end
+
+        # What a control needs beside it: one that crashed, a second crash and a non-token that is
+        # turned away too; one told apart by its page alone, the same page again.
+        private def refusal_holds?(results : Array(Repeater::Result), control : Repeater::Result,
+                                   base : Differential::Baseline) : Bool
+          again = results[5]?
+          if crashed?(control)
+            no_token = results[6]?
+            return !!(again && no_token && crashed?(again) && turned_away?(no_token, base))
+          end
+          return true unless probe_status(control) == base.page.status
+          !!again && Evidence.complete?(again) && fingerprint(control).same?(fingerprint(again))
+        end
+
+        private def crashed?(result : Repeater::Result) : Bool
+          Evidence.answered?(result) && probe_status(result) >= 500
         end
 
         private def fingerprint(result : Repeater::Result) : Differential::Page

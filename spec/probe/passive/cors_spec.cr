@@ -41,4 +41,23 @@ describe Gori::Probe::Passive::Cors do
       severity.call("https://acme.test.evil.example", "same-site").should eq(high)
     end
   end
+
+  # A browser sends `Sec-Fetch-Site` to an https address alone.
+  it "goes by the names where both sides are plain http" do
+    with_store do |store|
+      severity = ->(host : String, origin : String, extra : String) {
+        probe_analyze(store, scheme: "http", host: host, content_type: "application/json", body: "{}",
+          req_headers: "Origin: #{origin}\r\n#{extra}",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .select(&.code.==("cors_reflected_origin")).map(&.severity)
+      }
+      low, high = [Gori::Store::Severity::Low], [Gori::Store::Severity::High]
+      severity.call("api.acme.test", "http://app.acme.test", "").should eq(low)
+      severity.call("192.168.0.10", "http://192.168.0.10:3000", "").should eq(low)
+      severity.call("192.168.0.10", "http://192.168.0.11", "").should eq(high) # an address has no parent domain
+      severity.call("api.acme.test", "http://evil.example", "").should eq(high)
+      severity.call("api.acme.test", "https://app.acme.test", "").should eq(high)
+      severity.call("api.acme.test", "http://app.acme.test", "Sec-Fetch-Site: cross-site\r\n").should eq(high)
+    end
+  end
 end

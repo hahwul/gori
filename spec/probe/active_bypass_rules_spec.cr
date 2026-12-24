@@ -138,7 +138,7 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
     end
   end
 
-  it "uses the wider bypass-header set under aggressive opts (still one probe + one control)" do
+  it "uses the wider bypass-header set under aggressive opts, in as many requests" do
     with_store do |store|
       forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
       base = String.new(probe.plan(forbidden).not_nil!.request)
@@ -148,8 +148,8 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
         base.should_not contain("\r\n#{name}: ")
         aggr.scan("\r\n#{name}: 127.0.0.1").size.should eq(1), "expected exactly one #{name} (aggressive)"
       end
-      # A wider header SET, not more probes: still exactly one control follow-up.
-      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(1)
+      # A wider header SET, not more probes.
+      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(4)
     end
   end
 
@@ -201,12 +201,18 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
       ok = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
       denied = Gori::Repeater::Result.new("HTTP/1.1 403 Forbidden\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
 
-      dets = probe.detections_all(plan, [ok, denied], forbidden)
+      missing = Gori::Repeater::Result.new("HTTP/1.1 404 Not Found\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      dets = probe.detections_all(plan, [ok, denied, ok, denied, missing], forbidden)
       dets.size.should eq(1)
       dets.first.code.should eq("forbidden_bypass")
-      # Two adjacent requests can't rule out disagreeing backends → Medium "possible", not High.
+      # A few requests can't rule out disagreeing backends → Medium "possible", not High.
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.not_nil!.should contain("control without the headers still 403")
+
+      # One pair alone, or one that did not repeat, is what a limiter gives by itself.
+      probe.detections_all(plan, [ok, denied], forbidden).should be_empty
+      probe.detections_all(plan, [ok, denied, denied, denied, missing], forbidden).should be_empty
+      probe.detections_all(plan, [ok, denied, ok, ok, missing], forbidden).should be_empty
 
       # Still denied WITH the headers → the gate held → not flagged.
       probe.detections_all(plan, [denied, denied], forbidden).should be_empty
@@ -231,6 +237,36 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
       probe.detections_all(plan, [ok], forbidden).should be_empty
       errored = Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection refused")
       probe.detections_all(plan, [ok, errored], forbidden).should be_empty
+    end
+  end
+
+  # A firewall that challenges odd client-IP headers with a 200 page, and a tenant picked by
+  # X-Forwarded-Host, answer every path that way.
+  it "does not flag the page the headers bring on a path that does not exist" do
+    with_store do |store|
+      forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin?tab=2", status: 403)
+      spoofed = ->(req : String) { req.includes?("X-Forwarded-For: 127.0.0.1") }
+      challenge = ProbeSimOrigin.new(->(req : String) {
+        return {"403 Forbidden", "", "denied"} unless spoofed.call(req)
+        path = req.split(' ')[1]
+        {"200 OK", "", "<title>Checking your browser</title><p>One moment, then on to #{path.partition('?')[0]}</p>"}
+      })
+      probe_run_only("forbidden_bypass", forbidden, challenge).should be_empty
+      challenge.wire.size.should eq(5)
+      challenge.wire.last.should start_with("GET /admin-gori-nx?tab=2 ")
+
+      # The same shell for every path, which names the gated one in its links.
+      shell = %(<html><head><title>Admin console</title><script src="/admin/app.js"></script></head>) +
+              %(<body><nav><a href="/admin/users">users</a><a href="/admin/logs">logs</a></nav><div id="admin"></div></body></html>)
+      tenant = ProbeSimOrigin.new(->(req : String) { spoofed.call(req) ? {"200 OK", "", shell} : {"403 Forbidden", "", "denied"} })
+      probe_run_only("forbidden_bypass", forbidden, tenant).should be_empty
+
+      trusting = ProbeSimOrigin.new(->(req : String) {
+        return {"404 Not Found", "", "no such page"} unless req.starts_with?("GET /admin?")
+        spoofed.call(req) ? {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} : {"403 Forbidden", "", "denied"}
+      })
+      probe_run_only("forbidden_bypass", forbidden, trusting).size.should eq(1)
+      trusting.wire.size.should eq(5)
     end
   end
 
@@ -390,6 +426,18 @@ describe "Gori::Probe::Active::NextjsActionNoAuth" do
     end
   end
 
+  # Next.js names its own `forbidden` boundary in the rows of a page that refuses nobody.
+  it "reads past a refusal word that the signed-in answer has as well" do
+    with_store do |store|
+      rows = %(0:{"a":"$@1","f":["",{"forbidden":"$undefined","unauthorized":"$undefined"}]}\n) +
+             %(1:{"users":[{"id":1,"email":"ada@example.com"}]}\n)
+      flow = action_flow.call(store, action_headers, 200, rows)
+      plan = probe.plan(flow, unsafe).not_nil!
+      same = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, rows.to_slice, nil, 1_i64)
+      probe.detections(plan, same, flow).size.should eq(1)
+    end
+  end
+
   it "does not flag when the control held or the response isn't clearly privileged" do
     with_store do |store|
       flow = action_flow.call(store, action_headers, 200, priv)
@@ -488,16 +536,16 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
   it "only probes a 2xx non-HTML GET whose path is /<seg>/<more>" do
     with_store do |store|
       # The classic case: a static asset under a leading location segment.
-      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/main.css",
+      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/static/main.css",
         status: 200, content_type: "text/css")
       probe.plan(css).should_not be_nil
 
       # HTML baseline is skipped (a SPA catch-all would byte-match the traversal probe with no bug).
-      html = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/app/index",
+      html = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/app/index",
         status: 200, content_type: "text/html")
       probe.plan(html).should be_nil
       # A media-type parameter mentioning HTML does not turn a JSON resource into an HTML fallback.
-      profiled_json = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/items",
+      profiled_json = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/api/items",
         status: 200, content_type: "application/json; profile=text/html")
       probe.plan(profiled_json).should_not be_nil
       # A non-2xx resource has nothing to re-fetch.
@@ -505,28 +553,40 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
         status: 404, content_type: "application/javascript")
       probe.plan(missing).should be_nil
       # Single-segment / directory paths have no resource under a location to fold `..` after.
-      root = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/favicon.ico",
+      root = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/favicon.ico",
         status: 200, content_type: "image/x-icon")
       probe.plan(root).should be_nil
-      dir = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/",
+      dir = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/static/",
         status: 200, content_type: "text/css")
       probe.plan(dir).should be_nil
       # HEAD is excluded — the confirmation compares bodies and HEAD returns none.
-      head = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/main.css",
+      head = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/static/main.css",
         status: 200, method: "HEAD", content_type: "text/css")
       probe.plan(head).should be_nil
     end
   end
 
+  # nginx puts both on every file it reads from an alias; an API answer has neither.
+  it "asks only about an answer that carries a file's date or tag" do
+    with_store do |store|
+      plan = ->(headers : String) {
+        probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n#{headers}\r\n", target: "/api/items/7", content_type: "application/json"))
+      }
+      plan.call("Content-Type: application/json\r\n").should be_nil
+      plan.call("Last-Modified: Wed, 01 Oct 2025 10:00:00 GMT\r\n").should_not be_nil
+      plan.call("etag: W/\"5f-1\"\r\n").should_not be_nil
+    end
+  end
+
   it "folds `..` after the leading segment, keeping the query, and stays origin-form" do
     with_store do |store|
-      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/js/app.js?v=3",
+      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/static/js/app.js?v=3",
         status: 200, content_type: "application/javascript")
       plan = probe.plan(css).not_nil!
       String.new(plan.request).each_line.first.should start_with("GET /static../static/js/app.js?v=3 ")
 
       # A forward-proxy absolute-form flow is normalized to origin-form before the fold.
-      abs = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", scheme: "http", host: "t.example",
+      abs = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", scheme: "http", host: "t.example",
         target: "http://t.example/assets/style.css", status: 200, content_type: "text/css")
       line = String.new(probe.plan(abs).not_nil!.request).each_line.first
       line.should start_with("GET /assets../assets/style.css ")
@@ -539,7 +599,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
   # server was always going to answer 404 to — a question never asked, not a clean result.
   it "also probes the two-segment location boundary as a follow-up" do
     with_store do |store|
-      deep = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/assets/js/app.js?v=3",
+      deep = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/assets/js/app.js?v=3",
         status: 200, content_type: "application/javascript")
       plan = probe.plan(deep).not_nil!
       String.new(plan.request).each_line.first.should start_with("GET /assets../assets/js/app.js?v=3 ")
@@ -551,12 +611,12 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
 
       # Two segments only: `/static/main.css` has nothing UNDER a two-segment prefix, so the
       # deeper legs are not built.
-      shallow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/main.css",
+      shallow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/static/main.css",
         status: 200, content_type: "text/css")
       probe.plan(shallow).not_nil!.followups.map { |r| String.new(r).each_line.first }
         .should eq(["GET /static.. HTTP/1.1", "GET /static..gorinx/static/main.css HTTP/1.1", "GET /static..gorinx HTTP/1.1"])
       # …and a trailing-slash directory under two segments likewise has no resource to re-fetch.
-      dir = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/assets/js/",
+      dir = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: "/assets/js/",
         status: 200, content_type: "application/javascript")
       probe.plan(dir).not_nil!.followups.size.should eq(3)
 
@@ -566,7 +626,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
 
   it "confirms on EITHER leg, naming the boundary that matched" do
     with_store do |store|
-      deep = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+      deep = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: application/javascript\r\n\r\n",
         target: "/assets/js/app.js", status: 200, content_type: "application/javascript", body: "var a=1;")
       plan = probe.plan(deep).not_nil!
       same = Gori::Repeater::Result.new(
@@ -593,7 +653,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
 
   it "flags High only when the folded path returns byte-identical content" do
     with_store do |store|
-      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n",
+      css = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: text/css\r\n\r\n",
         target: "/static/main.css", status: 200, content_type: "text/css", body: "body{color:red}")
       plan = probe.plan(css).not_nil!
 
@@ -630,7 +690,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
     it "refuses a host that answers every path with one #{type}" do
       with_store do |store|
         origin = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: #{type}\r\n", answer} })
-        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: #{type}\r\n\r\n",
           target: "/t/a/pixel", status: 200, content_type: type, body: answer)
         probe_run_only("nginx_alias_traversal", flow, origin).should be_empty
         origin.wire.size.should eq(5)
@@ -642,7 +702,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
   # is resolved.
   it "still confirms a real alias, and sends no control when nothing matched" do
     with_store do |store|
-      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n",
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: text/css\r\n\r\n",
         target: "/static/css/main.css", status: 200, content_type: "text/css", body: "body{color:red}")
       serve = ->(prefix : String) {
         ProbeSimOrigin.new(->(req : String) {
@@ -674,7 +734,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
   # `/static..` is a directory all the same.
   it "reads nginx redirecting `/static..` as a directory, against a name that does not exist" do
     with_store do |store|
-      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n",
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: text/css\r\n\r\n",
         target: "/static/css/main.css", status: 200, content_type: "text/css", body: "body{color:red}")
       serve = ->(server : String, redirects : Proc(String, Bool)) {
         ProbeSimOrigin.new(->(req : String) {
@@ -700,7 +760,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
 
   it "asks a directory once per file extension" do
     with_store do |store|
-      key = ->(target : String) { probe.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: "text/css")) }
+      key = ->(target : String) { probe.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: target, content_type: "text/css")) }
       key.call("/static/css/a.css").should eq(key.call("/static/css/vendor/b.css"))
       key.call("/static/css/a.css").should_not eq(key.call("/static/css/a.woff2"))
       key.call("/static/css/a.css").should_not eq(key.call("/static/img/a.css"))
@@ -720,7 +780,7 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
         {target: "/has space", method: "GET", status: 200, ct: "text/css"},              # malformed → nil
       ]
       cases.each do |c|
-        d = probe_capture_flow(store, "HTTP/1.1 #{c[:status]} X\r\n\r\n", scheme: "http", host: "t.example",
+        d = probe_capture_flow(store, "HTTP/1.1 #{c[:status]} X\r\nETag: \"5f-1\"\r\n\r\n", scheme: "http", host: "t.example",
           target: c[:target], method: c[:method], status: c[:status], content_type: c[:ct])
         probe.dedup_key(d).should eq(probe.plan(d).try(&.dedup_key)),
           "nginx_alias_traversal #{c[:target]} #{c[:method]} #{c[:status]} #{c[:ct]}"
@@ -731,13 +791,13 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
   it "widens to non-GET body methods under allow_unsafe, but never HEAD" do
     with_store do |store|
       unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
-      post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", scheme: "http", host: "t.example",
+      post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", scheme: "http", host: "t.example",
         target: "/static/main.css", method: "POST", status: 200, content_type: "text/css")
       probe.plan(post).should be_nil             # GET-only by default
       probe.plan(post, unsafe).should_not be_nil # body-differential still works on a POST
       probe.dedup_key(post, unsafe).should eq(probe.plan(post, unsafe).try(&.dedup_key))
       # HEAD has no body to diff — excluded even with allow_unsafe.
-      head = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", scheme: "http", host: "t.example",
+      head = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", scheme: "http", host: "t.example",
         target: "/static/main.css", method: "HEAD", status: 200, content_type: "text/css")
       probe.plan(head, unsafe).should be_nil
     end
@@ -752,19 +812,20 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
-      plan.params.size.should eq(6)
-      plan.followups.size.should eq(11) # 5 remaining variants + the six controls
+      plan.params.size.should eq(7)
+      plan.followups.size.should eq(13) # 6 remaining variants + the seven controls
       # The canonical control follows the variants and asks for the path verbatim; the soft-404
       # control asks for a sibling no trick folds back to it, plain and then behind each trick that
       # changes how the path begins.
-      plan.followups[5..].map { |r| String.new(r).each_line.first }.should eq([
+      plan.followups[6..].map { |r| String.new(r).each_line.first }.should eq([
         "GET /admin HTTP/1.1", "GET /admin-gori-nx HTTP/1.1", "GET /x/..;/admin-gori-nx HTTP/1.1",
-        "GET /./admin-gori-nx HTTP/1.1", "GET /%2e/admin-gori-nx HTTP/1.1", "GET /%61dmin-gori-nx HTTP/1.1",
+        "GET /./admin-gori-nx HTTP/1.1", "GET /%2e/admin-gori-nx HTTP/1.1", "GET //admin-gori-nx HTTP/1.1",
+        "GET /%61dmin-gori-nx HTTP/1.1",
       ])
       String.new(plan.request).should contain("GET /x/..;/admin ")
-      String.new(plan.followups[4]).should contain("GET /%61dmin ")
+      String.new(plan.followups[2]).should contain("GET //admin ")
+      String.new(plan.followups[5]).should contain("GET /%61dmin ")
       # None of the variants collapse to the bare `/admin/` (a known false-positive vector).
-      plan.params.map(&.name).should_not contain("double-slash")
       req_all = ([plan.request] + plan.followups).map { |b| String.new(b) }.join
       req_all.should_not contain("/admin// ")
       req_all.should_not contain("/admin/. ")
@@ -776,7 +837,7 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       # Variant index 1 is `leading-dot-slash`; the last entry is the canonical-path control.
-      results = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) }
+      results = [resp.call(403), resp.call(200)] + Array.new(6) { resp.call(403) }
       dets = probe.detections_all(plan, results, detail)
       dets.size.should eq(1)
       dets.first.code.should eq("path_normalization_bypass")
@@ -791,12 +852,12 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
-      all_open = Array.new(7) { resp.call(200) }
+      all_open = Array.new(8) { resp.call(200) }
       probe.detections_all(plan, all_open, detail).should be_empty
       # A missing or errored control is no attribution either.
-      probe.detections_all(plan, [resp.call(403), resp.call(200)] + Array.new(4) { resp.call(403) }, detail).should be_empty
+      probe.detections_all(plan, [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) }, detail).should be_empty
       errored = Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection refused")
-      probe.detections_all(plan, [resp.call(403), resp.call(200)] + Array.new(4) { resp.call(403) } + [errored], detail).should be_empty
+      probe.detections_all(plan, [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [errored], detail).should be_empty
     end
   end
 
@@ -807,10 +868,10 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       [429, 503, 404, 302].each do |st|
-        results = [resp.call(403), resp.call(200)] + Array.new(4) { resp.call(403) } + [resp.call(st)]
+        results = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [resp.call(st)]
         probe.detections_all(plan, results, detail).should be_empty
       end
-      results = [resp.call(403), resp.call(200)] + Array.new(4) { resp.call(403) } + [resp.call(401)]
+      results = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [resp.call(401)]
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end
@@ -827,16 +888,16 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
       }
       denied = spa.call(403, "<html><body>403 Forbidden</body></html>")
-      results = [denied, denied, denied, denied, spa.call(200, shell), denied, denied, spa.call(200, shell)]
+      results = [denied, denied, denied, denied, denied, spa.call(200, shell), denied, denied, spa.call(200, shell)]
       probe.detections_all(plan, results, detail).should be_empty
 
       # The real admin page differs from the shell, so the same flip with a distinct body still fires.
-      results = [denied, denied, denied, denied, spa.call(200, "<html><body>Admin console: 14 users</body></html>"),
+      results = [denied, denied, denied, denied, denied, spa.call(200, "<html><body>Admin console: 14 users</body></html>"),
                  denied, denied, spa.call(200, shell)]
       probe.detections_all(plan, results, detail).first.evidence.not_nil!.should contain("encoded-space")
 
       # A limiter in place of the unknown path's page: whether there is a catch-all was not seen.
-      results = results[0, 7] + [spa.call(429, "slow down")]
+      results = results[0, 8] + [spa.call(429, "slow down")]
       probe.detections_all(plan, results, detail).should be_empty
     end
   end
@@ -876,7 +937,7 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         path.call(req).starts_with?("/api/") ? {"401 Unauthorized", "", "denied"} : {"200 OK", "", shell}
       })
       probe_run_only("path_normalization_bypass", detail, spa).should be_empty
-      spa.wire.size.should eq(12)
+      spa.wire.size.should eq(14)
 
       # The same layout with a backend that folds the path before routing: a real bypass.
       real = ProbeSimOrigin.new(->(req : String) {
@@ -955,10 +1016,10 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       strict = ProbeSimOrigin.new(->(_req : String) { {"403 Forbidden", "", "denied"} })
       probe_run_only("path_normalization_bypass", detail, strict).should be_empty
-      strict.wire.size.should eq(6)
+      strict.wire.size.should eq(7)
       open = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "admin"} })
       probe_run_only("path_normalization_bypass", detail, open).should be_empty
-      open.wire.size.should eq(7)
+      open.wire.size.should eq(8)
     end
   end
 
@@ -978,7 +1039,7 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
       }
       denied = Gori::Repeater::Result.new("HTTP/1.1 403 Forbidden\r\n\r\n".to_slice, "denied".to_slice, nil, 1_i64)
-      results = [denied, denied, denied, denied, page.call("/admin%20"), denied, denied, page.call("/admin-gori-nx")]
+      results = [denied, denied, denied, denied, denied, page.call("/admin%20"), denied, denied, page.call("/admin-gori-nx")]
       probe.detections_all(plan, results, detail).should be_empty
     end
   end
@@ -987,17 +1048,55 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
-      probe.detections_all(plan, Array.new(7) { resp.call(403) }, detail).should be_empty
-      redir = [resp.call(302)] + Array.new(6) { resp.call(403) }
+      probe.detections_all(plan, Array.new(8) { resp.call(403) }, detail).should be_empty
+      redir = [resp.call(302)] + Array.new(7) { resp.call(403) }
       probe.detections_all(plan, redir, detail).should be_empty
     end
   end
 
-  it "widens the variant set under aggressive opts (still <= 7), with a distinct dedup key" do
+  # `merge_slashes` folds `//admin` behind a gate that compares the raw path; an upper-case path is a
+  # bypass only where the backend ignores case, so it is asked under aggressive alone.
+  it "finds a backend that merges slashes, and one that ignores case under aggressive opts" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      folding = ->(fold : Proc(String, String)) {
+        ProbeSimOrigin.new(->(req : String) {
+          path = req.split(' ')[1]
+          return {"403 Forbidden", "", "denied"} if path == "/admin"
+          fold.call(path) == "/admin" ? {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} : {"404 Not Found", "", "no such page"}
+        })
+      }
+      hit = probe_run_only("path_normalization_bypass", detail, folding.call(->(path : String) { path.gsub("//", "/") }))
+      hit.map(&.evidence).should eq(["403 → 2xx via double-slash; canonical path still denied"])
+      nocase = ->(path : String) { path.downcase }
+      probe_run_only("path_normalization_bypass", detail, folding.call(nocase)).should be_empty
+      hit = probe_run_only("path_normalization_bypass", detail, folding.call(nocase), opts: Gori::Probe::Active::Options.new(aggressive: true))
+      hit.map(&.evidence).should eq(["403 → 2xx via upper-case; canonical path still denied"])
+    end
+  end
+
+  # A shop's not-found page answers 200 and shows a few random products.
+  it "does not fire where two paths that do not exist get two pages" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      goods = (1..60).map { |i| "item#{('a' + i % 26)}#{('a' + i // 26)}" }
+      n = 0
+      page = ->(what : String) { "<h1>#{what}</h1><ul>#{(0...12).map { |i| "<li>#{goods[(n * 13 + i * 7) % 60]} #{goods[(n * 29 + i) % 60]}</li>" }.join}</ul>" }
+      shop = ProbeSimOrigin.new(->(req : String) {
+        n += 1
+        req.split(' ')[1] == "/admin" ? {"403 Forbidden", "", "denied"} : {"200 OK", "", page.call("Not here, but look")}
+      })
+      probe_run_only("path_normalization_bypass", detail, shop).should be_empty
+    end
+  end
+
+  it "widens the variant set under aggressive opts, with a distinct dedup key" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       aggr = Gori::Probe::Active::Options.new(aggressive: true)
-      probe.plan(detail, aggr).not_nil!.params.size.should eq(7)
+      wide = probe.plan(detail, aggr).not_nil!
+      wide.params.size.should eq(9)
+      wide.followups.size.should be < probe.requests_per_flow.end
       # The aggressive key must differ so an ACTIVE->AGGRESSIVE re-arm actually sends the extra variant.
       probe.dedup_key(detail, aggr).should_not eq(probe.dedup_key(detail))
     end
@@ -1113,6 +1212,22 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       ok = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/admin")
       probe.dedup_key(ok).should be_nil
       probe.plan(ok).should be_nil
+    end
+  end
+
+  # ASP.NET reads its own address from X-Original-URL and still routes by the request line.
+  it "does not flag a root that only prints the path back" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/admin?id=1", status: 403)
+      origin = ->(routes : Bool) {
+        ProbeSimOrigin.new(->(req : String) {
+          named = req.match(/X-Original-URL: (\S+)/).try(&.[1])
+          body = routes && named ? "<h1>Users</h1><p>alice, bob</p>" : "<h1>Home</h1><p>Welcome to the shop.</p>"
+          {"200 OK", "", %(<a href="/login?ReturnUrl=#{URI.encode_www_form(named || "/")}">Sign in</a>#{body})}
+        })
+      }
+      probe_run_only("url_rewrite_bypass", flow, origin.call(false)).should be_empty
+      probe_run_only("url_rewrite_bypass", flow, origin.call(true)).size.should eq(1)
     end
   end
 

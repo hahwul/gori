@@ -4,15 +4,15 @@ require "../../spec_helper"
 
 private def capture_flow(store, *, host = "api.acme.test", origin : String? = nil,
                          resp_headers : String = "", status = 200,
-                         content_type : String? = "text/html") : Gori::Store::FlowDetail
+                         content_type : String? = "text/html", method = "GET") : Gori::Store::FlowDetail
   head = String.build do |io|
-    io << "GET /me HTTP/1.1\r\nHost: " << host << "\r\n"
+    io << method << " /me HTTP/1.1\r\nHost: " << host << "\r\n"
     io << "Origin: " << origin << "\r\n" if origin
     io << "\r\n"
   end
   req = Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "https", host: host, port: 443,
-    method: "GET", target: "/me", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
+    method: method, target: "/me", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
     source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
   resp_head = "HTTP/1.1 #{status} OK\r\nContent-Type: #{content_type}\r\n#{resp_headers}\r\n"
@@ -42,10 +42,10 @@ describe Gori::Probe::Passive::SharedCache do
     it "flags s-maxage, and drops to Medium for a non-session cookie" do
       with_store do |store|
         found = dets(store, "cacheable_set_cookie",
-          resp_headers: "Cache-Control: s-maxage=60\r\nSet-Cookie: locale=ko; Path=/\r\n")
+          resp_headers: "Cache-Control: s-maxage=60\r\nSet-Cookie: cart=17; Path=/\r\n")
         found.size.should eq(1)
         found[0].severity.should eq(Gori::Store::Severity::Medium)
-        found[0].evidence.should eq("locale (s-maxage=60)")
+        found[0].evidence.should eq("cart (s-maxage=60)")
       end
     end
 
@@ -56,6 +56,25 @@ describe Gori::Probe::Passive::SharedCache do
         dets(store, "cacheable_set_cookie", resp_headers: edge).should be_empty
         found = dets(store, "cacheable_set_cookie", resp_headers: "#{edge}Set-Cookie: sessionid=abc; Path=/\r\n")
         found.map(&.evidence).should eq(["sessionid (Cache-Control: public)"])
+      end
+    end
+
+    it "ignores a display setting" do
+      with_store do |store|
+        dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: s-maxage=60\r\nSet-Cookie: locale=ko; Path=/\r\n").should be_empty
+      end
+    end
+
+    it "ignores a cookie that is being taken away, and reads `author` as no login" do
+      with_store do |store|
+        cached = "Cache-Control: public, max-age=600\r\n"
+        dets(store, "cacheable_set_cookie", resp_headers: "#{cached}Set-Cookie: sessionid=; Max-Age=0; Path=/\r\n").should be_empty
+        dets(store, "cacheable_set_cookie",
+          resp_headers: "#{cached}Set-Cookie: sessionid=deleted; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n").should be_empty
+        dets(store, "cacheable_set_cookie", resp_headers: "#{cached}Set-Cookie: author_id=7; Path=/\r\n")
+          .map(&.severity).should eq([Gori::Store::Severity::Medium])
+        dets(store, "cacheable_set_cookie", resp_headers: "#{cached}Set-Cookie: authz=7; Path=/\r\n")
+          .map(&.severity).should eq([Gori::Store::Severity::High])
       end
     end
 
@@ -81,7 +100,7 @@ describe Gori::Probe::Passive::SharedCache do
             resp_headers: "Cache-Control: #{cc}\r\nSet-Cookie: sessionid=abc\r\n").should be_empty, cc
         end
         # `s-maxage` is the lifetime a shared cache reads, and `public` alone leaves it to guess.
-        ["public, max-age=0, s-maxage=600", "public"].each do |cc|
+        ["public, max-age=0, s-maxage=600", "public", "public, max-age=0, stale-while-revalidate=600"].each do |cc|
           dets(store, "cacheable_set_cookie",
             resp_headers: "Cache-Control: #{cc}\r\nSet-Cookie: sessionid=abc\r\n").size.should eq(1), cc
         end
@@ -166,6 +185,16 @@ describe Gori::Probe::Passive::SharedCache do
       with_store do |store|
         dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
           resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: max-age=60\r\n").size.should eq(1)
+      end
+    end
+
+    it "is about answers a cache reuses, which a preflight's is not" do
+      with_store do |store|
+        headers = "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: public, max-age=60\r\n"
+        ["OPTIONS", "POST"].each do |method|
+          dets(store, "cors_no_vary_origin", origin: "https://app.acme.test", resp_headers: headers, method: method).should be_empty
+        end
+        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test", resp_headers: headers, method: "HEAD").size.should eq(1)
       end
     end
 

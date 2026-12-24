@@ -1,4 +1,5 @@
 require "./rule"
+require "../../ascii_bytes"
 
 module Gori
   module Probe
@@ -32,12 +33,26 @@ module Gori
         # Cookies a CDN, a bot manager or a load balancer adds on its own: no session of the
         # application's, and nothing its code can set a flag on. Exact names, except where the vendor
         # issues a family under one prefix.
-        EDGE_NAMES    = Set{"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "ak_bmsc", "_abck"}
-        EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "bigipserver", "incap_ses_", "visid_incap_", "nlbi_", "__ddg"}
+        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss",
+                      "ak_bmsc", "_abck", "gclb", "gaesa", "pxcts"}.map(&.to_slice)
+        EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
+                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px"}.map(&.to_slice)
 
         def self.edge?(name : String) : Bool
-          name = name.downcase
-          EDGE_NAMES.includes?(name) || EDGE_PREFIXES.any? { |prefix| name.starts_with?(prefix) }
+          edge?(name.to_slice)
+        end
+
+        # Over bytes: `CacheableApi.app_cookie?` asks it of every crumb of a Cookie line.
+        def self.edge?(name : Bytes) : Bool
+          EDGE_NAMES.any? { |n| n.size == name.size && AsciiBytes.starts_with_ci?(name, n) } ||
+            EDGE_PREFIXES.any? { |prefix| AsciiBytes.starts_with_ci?(name, prefix) } || f5?(name)
+        end
+
+        # F5 BIG-IP ASM: `TS` and a hex id in lower case (`TS01a2b3c4`, `TS5bc5f3e3027`).
+        private def self.f5?(name : Bytes) : Bool
+          return false unless name.size.in?(8..13) && name[0] == 'T'.ord && name[1] == 'S'.ord
+          id = name[2..]
+          id.all? { |b| b.unsafe_chr.ascii_number? || b.unsafe_chr.in?('a'..'f') } && id.any?(&.unsafe_chr.ascii_number?)
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -48,30 +63,16 @@ module Gori
             eq = nv.index('=')
             name = (eq ? nv[0...eq] : nv).strip
             next if eq.nil? || name.empty?
+            # A cookie being deleted holds no secret — skip its hygiene (avoids logout/reset FPs).
+            next if Cookies.deletion?(segs)
             flags = {} of String => String
-            max_age = nil.as(Bool?)
-            expires = nil.as(Time?)
-            # One pass, no sliced/map arrays. Attribute names are exact and case-insensitive;
-            # values retain case (Path is case-sensitive). Last valid expiry attribute wins
-            # and Max-Age takes precedence over Expires (RFC 6265 §5.2/§5.3).
+            # Attribute names are exact and case-insensitive; values retain case (Path is
+            # case-sensitive).
             segs.each_with_index do |seg, index|
               next if index == 0
               key, _, val = seg.partition('=')
-              key = key.strip.downcase
-              val = val.strip
-              case key
-              when "max-age"
-                parsed = max_age_delete?(val)
-                max_age = parsed unless parsed.nil?
-              when "expires"
-                parsed = parse_expires(val)
-                expires = parsed unless parsed.nil?
-              else
-                flags[key] = val
-              end
+              flags[key.strip.downcase] = val.strip
             end
-            # A cookie being deleted holds no secret — skip its hygiene (avoids logout/reset FPs).
-            next if max_age.nil? ? expires.try { |t| t <= Time.utc } : max_age
 
             # Scope, not flags: a Domain= naming a PARENT of the request host ships this cookie
             # to every sibling subdomain too. Emitted with Detection.new rather than the
@@ -119,6 +120,32 @@ module Gori
           end
         end
 
+        def self.deletion?(raw : String) : Bool
+          deletion?(raw.split(';'))
+        end
+
+        # Whether a `Set-Cookie`, split at its semicolons, takes the cookie away: an empty value, or an
+        # expiry that has passed. The last valid expiry attribute wins and Max-Age takes precedence
+        # over Expires (RFC 6265 §5.2/§5.3).
+        def self.deletion?(segs : Array(String)) : Bool
+          return true if segs[0].partition('=')[2].strip.in?("", %(""))
+          max_age = nil.as(Bool?)
+          expires = nil.as(Time?)
+          segs.each_with_index do |seg, index|
+            next if index == 0
+            key, _, val = seg.partition('=')
+            case key.strip.downcase
+            when "max-age"
+              parsed = max_age_delete?(val.strip)
+              max_age = parsed unless parsed.nil?
+            when "expires"
+              parsed = parse_expires(val.strip)
+              expires = parsed unless parsed.nil?
+            end
+          end
+          max_age.nil? ? !!expires.try(&.<=(Time.utc)) : max_age
+        end
+
         # Double-submit CSRF cookies that the page's own script must READ to echo the token into a
         # request header: Angular and Axios read `XSRF-TOKEN` (Laravel and Spring Security issue
         # it for them), and Django's `csrftoken` is read the same way. HttpOnly would break the
@@ -133,7 +160,7 @@ module Gori
         end
 
         # Conservative date recognition: an unrecognized legacy date cannot establish deletion.
-        private def parse_expires(expires : String) : Time?
+        private def self.parse_expires(expires : String) : Time?
           Time::Format::HTTP_DATE.parse(expires)
         rescue
           nil
@@ -141,7 +168,7 @@ module Gori
 
         # Max-Age with a non-positive value (0 or negative) — an immediate deletion (RFC 6265).
         # Attribute value is already stripped. A leading plus or embedded junk is invalid.
-        private def max_age_delete?(value : String) : Bool?
+        private def self.max_age_delete?(value : String) : Bool?
           digits = value.starts_with?('-') ? value.byte_slice(1) : value
           return nil if digits.empty? || !digits.each_byte.all? { |b| b >= 48 && b <= 57 }
           # No integer conversion: huge positive lifetimes remain live, negatives delete.

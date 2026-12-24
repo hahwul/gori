@@ -50,10 +50,17 @@ module Gori
         # A JSON member whose NAME is credential-shaped, capturing the name and its non-empty
         # STRING value. The first arm covers suffixed password names; the rest mirror the exact
         # normalised names in CREDENTIAL_NAMES without making a broad `secret` suffix into a
-        # false-positive magnet (`password_name?` then turns away `bypass`). An unquoted boolean (`"showPassword": false`) never matches the
-        # `"…"` value; quoted UI-state values are screened while the scan CONTINUES, so an earlier
-        # `"showPassword":"false"` cannot hide a later real `"password":"…"` member.
-        class_getter json_credential : Regex { Utf8.tolerant(/"([A-Za-z0-9_.\[\]-]*(?:pass(?:word|wd|phrase)?|pwd)\d?|client[_-]?secret|secret|api[_-]?(?:key|secret))"\s*:\s*"((?:[^"\\]++|\\.)+)"/i) }
+        # false-positive magnet (`password_name?` then turns away `bypass`). An unquoted boolean
+        # (`"showPassword": false`) never matches the `"…"` value; quoted UI-state values are
+        # screened while the scan CONTINUES, so an earlier `"showPassword":"false"` cannot hide a
+        # later real `"password":"…"` member.
+        class_getter json_credential : Regex { Utf8.tolerant(/"([A-Za-z0-9_.\[\]-]*(?:pass(?:word|wd|phrase)?|pwd|pswd|pw)\d?|client[_-]?secret|secret|api[_-]?(?:key|secret))"\s*:\s*"((?:[^"\\]++|\\.)+)"/i) }
+
+        # Who is signing in, in the JSON body that holds a bare `pw`.
+        class_getter json_key : Regex { Utf8.tolerant(/"([A-Za-z0-9_.-]{1,40})"\s*:/) }
+
+        # What a submit button says: words, or the `1` of `<button value=1>`.
+        class_getter button_label : Regex { /\A(?:[A-Za-z]+(?: [A-Za-z]+)*|\d)\z/ }
 
         # `<input … type=password>`. The negative lookbehind is the same one the neighbouring HTML
         # scans use: without it a `data-type="password"` attribute matches, because `\b` treats the
@@ -138,7 +145,8 @@ module Gori
             name = decode(pair[0...eq])
             next unless password_name?(name)
             value = decode(pair[(eq + 1)..])
-            next if value.empty? || NON_SECRET_VALUES.includes?(value.downcase)
+            next if value.empty? || no_secret?(value) || button?(name, value)
+            next if bare_pw?(name) && !form_login?(body)
             return safe_name(name)
           end
           nil
@@ -148,11 +156,41 @@ module Gori
           body.scan(CleartextCredentials.json_credential) do |m|
             # A quoted boolean-ish value (`"showPassword":"false"`) is UI state, not a
             # transmitted secret. Keep walking: a real password can be a later member.
-            next if NON_SECRET_VALUES.includes?(m[2].downcase)
+            next if no_secret?(m[2])
             name = m[1]
+            next if bare_pw?(name) && !json_login?(body)
             return safe_name(name) if password_name?(name)
           end
           nil
+        end
+
+        private def no_secret?(value : String) : Bool
+          NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value)
+        end
+
+        # `pw` alone is as often a width; beside a login name it is the password (`id=…&pw=…`).
+        private def bare_pw?(name : String) : Bool
+          name.compare("pw", case_insensitive: true) == 0
+        end
+
+        private def form_login?(body : String) : Bool
+          body.split('&').any? { |pair| login_name?(pair.partition('=')[0]) }
+        end
+
+        private def json_login?(body : String) : Bool
+          body.scan(CleartextCredentials.json_key) { |m| return true if login_name?(m[1]) }
+          false
+        end
+
+        private def login_name?(name : String) : Bool
+          name = SecretInUrl.normalize(name)
+          SecretInUrl::LOGIN_NAMES.includes?(name) || SecretInUrl::LOGIN_IDS.includes?(name)
+        end
+
+        # `forgot_password=Send` is the button, not the password. Only a form has buttons.
+        private def button?(name : String, value : String) : Bool
+          SecretInUrl.password_action.matches?(SecretInUrl.normalize(name)) &&
+            CleartextCredentials.button_label.matches?(value)
         end
 
         # A parameter name reads as a credential once punctuation and case are dropped, so

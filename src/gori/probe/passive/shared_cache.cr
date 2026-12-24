@@ -38,7 +38,7 @@ module Gori
         # Cookie names whose being shared between clients is a session compromise rather than a
         # hygiene note. Matched as a substring of the downcased name, so `__Host-session_id`,
         # `XSRF-TOKEN` and `remember_me` all land here.
-        class_getter session_ish : Regex { /session|sess_|sessid|auth|token|jwt|login|remember|csrf|xsrf|sid\b/i }
+        class_getter session_ish : Regex { /session|sess_|sessid|auth(?!or)|token|jwt|login|remember|csrf|xsrf|sid\b/i }
 
         MAX_COOKIE_NAMES = 3
 
@@ -59,7 +59,8 @@ module Gori
           return if always_revalidated?(parts)
           # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
           # after its own cache, on every static file of the site.
-          names = cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) }
+          # Nor is a cookie that is being taken away anyone's session.
+          names = cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c) }
           return if names.empty?
           session = names.any? { |n| SharedCache.session_ish.matches?(n) }
           shown = names.first(MAX_COOKIE_NAMES).join(" ")
@@ -72,6 +73,7 @@ module Gori
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,
                                     parts : Array(String), acc : Array(Detection)) : Nil
+          return unless ctx.req.method.in?("GET", "HEAD") # nor is a preflight's, or that to POST
           # Exactly one ACAO, for the reason `Cors` documents: with zero or several the browser
           # fails the check outright, so there is no cached policy to get wrong.
           acao_all = resp.headers.get_all("Access-Control-Allow-Origin")
@@ -112,7 +114,7 @@ module Gori
         # `public, max-age=0, must-revalidate` is what several hosts put on every page.
         private def always_revalidated?(parts : Array(String)) : Bool
           return true if parts.includes?("no-cache")
-          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age")) == 0
+          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age")) == 0 && !CacheControl.serves_stale?(parts)
         end
 
         # `Vary` may be split across several headers (RFC 9110 §5.3 field-value combination), so
