@@ -1,61 +1,18 @@
-# Ignore list for packaging/docker/Dockerfile. BuildKit looks for
-# `<dockerfile>.dockerignore` before falling back to `<context>/.dockerignore`, so this file only applies to a
-# BuildKit build (`docker buildx build`, or `docker build` on Docker >= 23, which is
-# what docker/build-push-action runs in publish-ghcr.yml). A build forced onto the
-# classic builder with DOCKER_BUILDKIT=0 finds no ignore file at all and ships the
-# whole tree as context.
-#
-# Patterns are relative to the build CONTEXT (the repo root), not to this file.
-
-# Build artifacts
-bin/
-lib/
-.shards/
-.crystal-cache*/
-**/*.o
-**/*.dwarf
-
-# Git & VCS
-.git/
-.gitignore
-
-# Dev tooling (CONTRIBUTING.md and DESIGN.md live under .github/). Everything
-# here is excluded for the CACHE as much as for the context size: the context is
-# ~14 MB of which src/ is 14 MB, but anything left in reaches `COPY . .`, and a
-# touch there costs a full ~6-minute release recompile in publish-ghcr.yml.
-.github/
-.claude/
-.ameba.yml
-.editorconfig
-AGENTS.md
-CLAUDE.md
-CHANGELOG.md
-README.md
-justfile
-
-# Nix
-flake.nix
-flake.lock
-
-# Packaging (packaging/docker/ holds this file too). `scripts/` stays out except
-# the two HTTP/3 build scripts the Dockerfile runs: a parent directory exclude
-# cannot be undone for one file inside it, so the exclude is `scripts/*`.
-packaging/
-snap/
-scripts/*
+# BuildKit reads this file relative to the repository-root build context.
+# Only binary inputs belong here. New development directories and host artifacts
+# must not enlarge the context or invalidate the release compilation layer.
+**
+!shard.yml
+!shard.lock
+!src/
+!src/**
+!scripts/
+scripts/**
 !scripts/build-quic-deps.sh
 !scripts/ci-http3-setup.sh
-# A host .quic-deps is the wrong OS for this image. The Dockerfile builds its own.
-.quic-deps/
-
-# Local state written by gori itself (see .gitignore)
-ca2/
-home*/
-*.key.pem
-
-# Tests, benchmarks & docs
-spec/
-bench/
-docs/
-# …but the playbooks are compiled in as MCP prompts (src/gori/mcp/prompts.cr, #1596).
+!docs/
+docs/**
+!docs/content/
+docs/content/**
 !docs/content/playbooks/
+!docs/content/playbooks/**
