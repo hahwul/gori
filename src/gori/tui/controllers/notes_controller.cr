@@ -581,9 +581,9 @@ module Gori::Tui
     # the prompt is open. The old confirmation only covers the old text.
     private def confirm_notes(refs : Array(SubtabRef), title : String, message : String,
                               label : String, &action : -> Nil) : Nil
-      versions = refs.map { |ref| ref.as(NotesView::Note).area.edits }
+      versions = refs.map { |ref| ref.as(NotesView::Note).edits }
       @host.confirm(title, message, confirm_label: label, danger: true) do
-        if refs.each_with_index.any? { |ref, i| ref.as(NotesView::Note).area.edits != versions[i] }
+        if refs.each_with_index.any? { |ref, i| ref.as(NotesView::Note).edits != versions[i] }
           @host.status("Notes changed while confirming. Review them and try again.")
         else
           action.call

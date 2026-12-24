@@ -500,6 +500,12 @@ module Gori::Tui
       @lines.dup
     end
 
+    # The live buffer, for a reader that is done with it before the next edit: READ mode asks
+    # on every frame, and a copy is a pointer per line of the document. Never change it.
+    def lines_view : Array(String)
+      @lines
+    end
+
     # The buffer's lines, lazily and without a copy — for a caller that reads a PREFIX of the
     # document (a title, a label) and must not pay `text`'s whole-buffer join to get it.
     def each_line : Iterator(String)

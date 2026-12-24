@@ -35,8 +35,14 @@ module Gori::Tui
       include SubtabRef # a sub-tab strip may hold a mark on this note (#683)
 
       property id : Int64
-      getter area : TextArea
+      # `edits` as of the last load or save: the two agree while the text is the stored one.
       property saved_edits : Int32?
+      # The editor, built on first use, and until then the text it will hold. A project can
+      # carry far more notes than a session opens, and an editor is a String for every line.
+      @area : TextArea?
+      @text : String
+      @replaced = 0   # texts taken on before the editor existed
+      @open_edits = 0 # the editor's own counter when it was built
       @label_edits = -1
       @label : String?
       @blank_edits = -1
@@ -46,14 +52,43 @@ module Gori::Tui
       @hit_edits = -1
       @hit_filter : Repeater::SubtabFilter?
 
-      def initialize(@id : Int64, text : String = "")
-        @area = TextArea.new(text)
+      def initialize(@id : Int64, @text : String = "")
+      end
+
+      def area : TextArea
+        @area || open_editor
+      end
+
+      private def open_editor : TextArea
+        ed = TextArea.new(@text)
         # Soft wrap, like every other reading surface in the tree (the Repeater's request pane,
         # the History detail, the Fuzzer template). A note is prose — a paragraph typed as one
         # logical line is the NORMAL case here, not the exception — so the `follow_x` sideways
         # pan this used to carry hid all but one screenful of nearly every note it held.
-        @area.wrap = true
-        @area.word_wrap = true
+        ed.wrap = true
+        ed.word_wrap = true
+        @text = ""
+        @open_edits = ed.edits
+        @area = ed
+      end
+
+      # Moves whenever the text does, and not when the editor is built.
+      def edits : Int32
+        @replaced + (@area.try { |ed| ed.edits - @open_edits } || 0)
+      end
+
+      # The text as the editor holds it: LF line ends.
+      def text : String
+        @area.try(&.text) || TextArea.normalize_lf(@text)
+      end
+
+      def text=(text : String) : Nil
+        if ed = @area
+          ed.set_text(text)
+        else
+          @text = text
+          @replaced += 1
+        end
       end
 
       # Sub-tab label: the note's title (`Notes.title` — first line with text, trimmed,
@@ -62,17 +97,18 @@ module Gori::Tui
       # addressable. The title rule itself lives in `Notes.title` — the single
       # source of truth the CLI listing reads too, so labels can't drift.
       #
-      # Read off the editor's lines, not `@area.text`: the strip calls this for every chip
+      # Read off the editor's lines, not `text`: the strip calls this for every chip
       # several times a frame, and `text` joins the whole note to read its first line.
       def label(idx : Int32) : String
         # Cache only the clipped title. The fallback index can change on
         # a peer reload without a corresponding editor change.
-        if @label_edits != @area.edits
-          @label = Notes.title(@area.each_line).try do |t|
+        if @label_edits != edits
+          title = (ed = @area) ? Notes.title(ed.each_line) : Notes.title(@text)
+          @label = title.try do |t|
             max = Chrome::SUBTAB_LABEL_MAX
             t.size > max ? "#{t[0, max - 1]}…" : t
           end
-          @label_edits = @area.edits
+          @label_edits = edits
         end
         @label || "note #{idx + 1}"
       end
@@ -80,9 +116,9 @@ module Gori::Tui
       # Whether this note passes `filter`, asked again only for another filter or after an
       # edit: the strip asks several times a frame, and the subject is the whole text.
       def passes?(filter : Repeater::SubtabFilter, & : -> Repeater::SubtabFilter::Subject) : Bool
-        unless @hit_edits == @area.edits && @hit_filter.same?(filter)
+        unless @hit_edits == edits && @hit_filter.same?(filter)
           @hit = filter.matches?(yield)
-          @hit_edits = @area.edits
+          @hit_edits = edits
           @hit_filter = filter
         end
         @hit
@@ -91,8 +127,9 @@ module Gori::Tui
       # Count the LF separators too, without joining an oversized editor
       # just to rule it out of the closed-note history.
       def fits?(limit : Int32) : Bool
-        remaining = limit - (@area.line_count - 1)
-        @area.each_line.each do |line|
+        return TextArea.normalize_lf(@text).bytesize <= limit unless ed = @area
+        remaining = limit - (ed.line_count - 1)
+        ed.each_line.each do |line|
           return false if line.bytesize > remaining
           remaining -= line.bytesize
         end
@@ -100,9 +137,9 @@ module Gori::Tui
       end
 
       def blank? : Bool
-        if @blank_edits != @area.edits
-          @blank = @area.first_nonblank_line.nil?
-          @blank_edits = @area.edits
+        if @blank_edits != edits
+          @blank = (ed = @area) ? ed.first_nonblank_line.nil? : @text.blank?
+          @blank_edits = edits
         end
         @blank
       end
@@ -262,12 +299,12 @@ module Gori::Tui
       doc.notes.each do |e|
         text = TextArea.normalize_lf(e.text)
         if existing = by_id[e.id]?
-          existing.area.set_text(e.text) unless note_text(existing) == text
+          existing.text = e.text unless note_text(existing) == text
           note = existing
         else
           note = Note.new(e.id, e.text)
         end
-        note.saved_edits = note.area.edits
+        note.saved_edits = note.edits
         merged << note
         baseline[e.id] = text
       end
@@ -334,10 +371,10 @@ module Gori::Tui
     # baseline. Check the edit counter even when the view is dirty, since
     # only one of many notes may actually have changed.
     private def note_text(note : Note) : String
-      if note.saved_edits == note.area.edits && (text = @baseline[note.id]?)
+      if note.saved_edits == note.edits && (text = @baseline[note.id]?)
         return text
       end
-      note.area.text
+      note.text
     end
 
     def recovery_text(note : Note, limit : Int32) : String?
@@ -745,7 +782,7 @@ module Gori::Tui
       # a rolled-back write (project busy) silently dropped the operator's notes: the flag was
       # the only thing that would have made a later exit path try again. Same correction as
       # `ProjectView#save`.
-      @notes.each { |note| note.saved_edits = note.area.edits }
+      @notes.each { |note| note.saved_edits = note.edits }
       @dirty = false
       @cur_moved = false
     end

@@ -55,6 +55,62 @@ describe Gori::Tui::NotesView do
     end
   end
 
+  it "answers for a note it has not opened as it does for an open one" do
+    texts = ["", " \n\t\r\n", "# title\r\nbody\r\n", "가\n나\n", "x" * 40, "a\r\n\r\nb",
+             String.new(Bytes[0x68, 0x80, 0x0a, 0x62])]
+    texts.each do |text|
+      closed = NotesView::Note.new(1_i64, text)
+      open = NotesView::Note.new(1_i64, text)
+      open.area
+      closed.text.should eq(open.text)
+      closed.label(2).should eq(open.label(2))
+      closed.blank?.should eq(open.blank?)
+      (0..text.bytesize + 1).each { |limit| closed.fits?(limit).should eq(open.fits?(limit)) }
+      closed.@area.should be_nil
+    end
+  end
+
+  it "keeps an unopened note's caches and saved state through opening and a peer edit" do
+    note = NotesView::Note.new(1_i64, "# one")
+    note.label(0).should eq("one")
+    note.saved_edits = note.edits
+    note.text = "# two" # still unopened
+    note.label(0).should eq("two")
+    note.edits.should_not eq(note.saved_edits)
+    note.saved_edits = note.edits
+    note.area.text.should eq("# two")
+    note.edits.should eq(note.saved_edits) # opening is not an edit
+    note.area.insert('x')
+    note.edits.should_not eq(note.saved_edits)
+    note.label(0).should eq("x# two")
+  end
+
+  it "opens only the notes it shows, and saves only the ones it changed" do
+    with_store do |store|
+      entries = (1..4).map { |i| Gori::Notes::NoteEntry.new(i.to_i64, "note #{i}\r\nbody") }
+      store.set_setting(Gori::Notes::DOCS_KEY, Gori::Notes.serialize(0, entries, 5_i64))
+      view = NotesView.new
+      view.reload(store)
+      render_text(view)
+      view.subtab_labels
+      view.filter_hits("body").should eq([true] * 4)
+      view.@notes.count(&.@area).should eq(1)
+      view.switch_note(2)
+      view.enter_insert!
+      view.insert('x')
+      view.save(store).should be_true
+      view.@notes.count(&.@area).should eq(2)
+      Gori::Notes.load(store).notes.map(&.text)
+        .should eq(["note 1\r\nbody", "note 2\r\nbody", "xnote 3\nbody", "note 4\r\nbody"])
+      Gori::Notes.update(store, 4_i64, "peer")
+      view.reload(store)
+      view.subtab_labels[3].should eq("4:peer")
+      view.@notes[3].@area.should be_nil
+      view.switch_note(3)
+      view.current_text.should eq("peer")
+    end
+  end
+
   it "shares clean LF text between the baseline and filter without hiding later edits" do
     with_store do |store|
       id = Gori::Notes.create(store, "# 제목\n본문").not_nil!
