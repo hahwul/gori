@@ -32,6 +32,7 @@ module Gori
       ACTIVE_IDLE      = 5.seconds
       ACTIVE_BACKFILL  = 300        # recent History rows to re-arm when Active is enabled
       WS_MSG_CAP       = 200        # max WS messages loaded per flow for passive scan
+      WS_SLICE         =  32        # frames of that page matched without yielding
       CATCHUP_INTERVAL = 30.seconds # how often the passive catch-up sweep runs
       CATCHUP_SCAN     = 500        # flows the catch-up sweep reads at a time
       # The seen-flow sets may outgrow ANALYZED_CAP up to this while the sweep has yet to pass
@@ -40,6 +41,8 @@ module Gori
       # Key text kept per waiting flow (`Owed`). A flow with hundreds of parameters names each of
       # them in every key.
       OWED_KEYS_MAX = 2048
+      # Handshakes kept for the sockets that are talking (`@ws_detail`), each a whole flow.
+      WS_DETAIL_CAP = 256
       # How often outstanding OAST probes are matched against arriving callbacks. Shorter than
       # the passive sweep because this one is cheap (a rowid-ranged read that returns nothing
       # once drained) and because a callback is the moment an operator wants to see.
@@ -84,11 +87,12 @@ module Gori
       end
 
       # One queued flow expands into its enabled rules on the worker. Keeping a flow together
-      # avoids retaining the same FlowDetail once per rule and, more importantly, gives a full
-      # surface one queue admission instead of allowing the later rules to disappear behind a
-      # burst. `keys` are the cheap dedup keys reserved at admission; the seen-set keeps the old
-      # "queued means claimed" behavior while the worker drains the task.
-      record ActiveTask, detail : Store::FlowDetail, opts : Active::Options, keys : Array(String)
+      # gives a full surface one queue admission instead of allowing the later rules to disappear
+      # behind a burst. `keys` are the cheap dedup keys reserved at admission; the seen-set keeps
+      # the old "queued means claimed" behavior while the worker drains the task. The flow itself
+      # is read again when its turn comes: a full queue of them held every body in it, up to 4 MB
+      # each at the default capture cap, for as long as a slow origin kept the worker busy.
+      record ActiveTask, flow_id : Int64, opts : Active::Options, keys : Array(String)
 
       # The project's HOST OVERRIDES table, dialed through by every active probe this analyzer
       # sends (`execute_active`). Held as the SESSION'S LIVE INSTANCE — the same mutex-guarded
@@ -423,16 +427,13 @@ module Gori
       rescue Channel::ClosedError
       end
 
-      # Public entry for History, Repeater, and CLI/MCP: run passive checks, upsert issues,
-      # optionally enqueue active probes (History-only: when `enqueue_active` is true).
+      # Public entry for History, Repeater, and CLI/MCP: run passive checks and upsert issues.
       # `repeater_id` stamps Detection.repeater_id for evidence linking back to a Repeater tab.
       def scan_detail(detail : Store::FlowDetail, *, repeater_id : Int64? = nil,
-                      ws_messages : Array(Store::WsMessage) = [] of Store::WsMessage,
-                      enqueue_active : Bool = false) : Nil
+                      ws_messages : Array(Store::WsMessage) = [] of Store::WsMessage) : Nil
         return if @stopped
         return unless @mode.scanning?
-        completed = scan_detail_result(detail, ws_messages: ws_messages, repeater_id: repeater_id)
-        maybe_enqueue_active(detail) if completed && enqueue_active
+        scan_detail_result(detail, ws_messages: ws_messages, repeater_id: repeater_id)
       end
 
       # The live feed needs to know whether it may acknowledge a flow. Keeping that answer
@@ -567,7 +568,7 @@ module Gori
       end
 
       # Every flow this analyzer reads, for either pipeline. No rule reads more of a binary body
-      # than this, and an active task holds its flow until the worker reaches it.
+      # than this.
       private def load_flow(id : Int64) : Store::FlowDetail?
         @store.get_flow_for_scan(id, Passive::Context::BODY_CAP)
       end
@@ -790,7 +791,7 @@ module Gori
       # `Store#upsert_probe_issues` keys on `(code, host)` and does `hit_count = hit_count + 1`,
       # so every passive finding on that host climbed by TWO per send and its
       # `sample_flow_id`/`sample_repeater_id` provenance flipped to whichever path landed last.
-      # Path B also passes `enqueue_active: true`, so in Active/Aggressive a hand-driven `^R`
+      # Path B also queues active probes, so in Active/Aggressive a hand-driven `^R`
       # started firing active probes the operator never asked for — the exact hazard
       # `AuthorizeController` was given an explicit guard for (`proxy_origin?`, whose comment
       # says "the Repeater now records its sends by default … on the same feed"). This is the
@@ -867,29 +868,39 @@ module Gori
         # Cache the immutable handshake; note_ws_scanned evicts it with @ws_hwm, but a socket
         # that never delivers a new frame wouldn't hit that path, so bound it here too.
         @ws_detail[flow_id] = detail
-        @ws_detail.delete(@ws_detail.first_key) if @ws_detail.size > ANALYZED_CAP
+        @ws_detail.shift if @ws_detail.size > WS_DETAIL_CAP
         # Page forward from the high-water-mark (0 on the first scan) through EVERY unscanned
         # frame in WS_MSG_CAP-sized batches. Starting from the OLDEST unscanned id — not the last
         # window — means a flow first scanned late (e.g. via catch_up) with a large buffered
         # backlog is still covered from frame 1, never skipping a band.
         loop do
           after = @ws_hwm[flow_id]? || 0_i64
-          msgs = @store.ws_messages_after(flow_id, after, WS_MSG_CAP)
+          msgs = @store.ws_messages_after(flow_id, after, WS_MSG_CAP, payload_max: Passive::WsPayloads::MSG_CAP)
           break if msgs.empty?
-          detections = Passive.analyze_ws(detail, msgs, disabled: @disabled)
-          persist(detections, flow_id: flow_id, repeater_id: nil)
+          persist(analyze_ws_page(detail, msgs), flow_id: flow_id, repeater_id: nil)
           # A failed analysis or write must leave the cursor before this page so the next event or
           # catch-up retry reads the same frames again. Advancing first made a transient exception
           # indistinguishable from a successful scan and permanently lost the payloads.
           note_ws_scanned(flow_id, msgs)  # ordered asc → advance after the page was persisted
           break if msgs.size < WS_MSG_CAP # fewer than a full page ⇒ backlog drained
-          Fiber.yield                     # a clean page writes nothing, so nothing above waited
         end
         true
       rescue DB::Error | SQLite3::Exception
         false
       rescue
         false
+      end
+
+      # One page's findings, giving the thread back between slices: a page of large frames is
+      # 12 MB of text to match (35 ms). The rule reports a label once per call, so the fold keeps
+      # what a page counts the same.
+      private def analyze_ws_page(detail : Store::FlowDetail, msgs : Array(Store::WsMessage)) : Array(Detection)
+        found = [] of Detection
+        msgs.each_slice(WS_SLICE) do |slice|
+          found.concat(Passive.analyze_ws(detail, slice, disabled: @disabled))
+          Fiber.yield if slice.size == WS_SLICE
+        end
+        found.uniq! { |d| {d.code, d.evidence} }
       end
 
       # Advance the newest ws_message id scanned for a flow so future rescans page past it. Bounded
@@ -996,7 +1007,7 @@ module Gori
       private def enqueue_active(detail : Store::FlowDetail, opts : Active::Options,
                                  keys : Array(String)) : Bool
         select
-        when @active_jobs.send(ActiveTask.new(detail, opts, keys))
+        when @active_jobs.send(ActiveTask.new(detail.row.id, opts, keys))
           @active_waiting += 1
           keys.each do |key|
             @active_queued_keys << key
@@ -1085,9 +1096,7 @@ module Gori
 
       # The worker's sender for `detail`'s origin, reused across FLOW TASKS. Each flow task runs
       # all of its rules sequentially, so the sender amortises the handshake across the whole
-      # surface and avoids retaining one copy of the FlowDetail per rule. Rebuilt when the dial
-      # changes: another origin, the
-      # other protocol, the live `verify_upstream` toggle (read here, so a flip still takes
+      # surface. Rebuilt when the dial changes: another origin, the other protocol, the live `verify_upstream` toggle (read here, so a flip still takes
       # effect on the next probe), or the host's override address — a pool dials only once, so
       # without it an override the operator just added (prod → staging) kept riding the parked
       # socket to the old address for as long as tasks kept arriving. ConnPool parks only cleanly framed exchanges and checks a
@@ -1123,32 +1132,30 @@ module Gori
         return if @stopped # winding down: don't fire outbound probes (or touch a closing store)
         # A flow task is admitted once, then expands here. Re-check the live mode before every
         # rule so disabling Active never leaves buffered canaries on the wire.
-        unless @mode.probes_actively?
-          return
-        end
-
-        sender = worker_sender(task.detail)
+        return unless @mode.probes_actively?
+        detail = load_flow(task.flow_id) || return # deleted while it waited
+        sender = worker_sender(detail)
         Active::RULES.each do |rule|
           next if @stopped || !@mode.probes_actively?
           next if Probe.rule_disabled?(rule.info.id, @disabled)
-          key = active_dedup_key(rule, task.detail, task.opts)
+          key = active_dedup_key(rule, detail, task.opts)
           next unless key && task.keys.includes?(key)
           next if processed_keys.includes?(key)
           begin
-            plan = rule.plan(task.detail, task.opts)
-            unless plan
-              next
-            end
+            plan = rule.plan(detail, task.opts)
+            next unless plan
             # Admission already claimed the key. Mark it processed before the send so a failed
             # origin is not hammered again by every later captured flow, matching the old
             # per-rule queue semantics. A queue overflow remains retryable because it never
             # enters this method.
             processed_keys << plan.dedup_key
-            execute_active(rule, plan, task.detail, sender)
+            execute_active(rule, plan, detail, sender)
           rescue ex
             ::Log.debug(exception: ex) { "probe: #{rule.info.id} active task raised" }
           end
         end
+      rescue DB::Error | SQLite3::Exception
+        remember_owed(task.flow_id, task.keys) # the read failed; nothing was sent
       ensure
         release_active_task(task, processed_keys || Set(String).new)
       end

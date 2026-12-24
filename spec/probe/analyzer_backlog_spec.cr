@@ -35,6 +35,10 @@ module Gori::Probe
       maybe_enqueue_active(detail)
     end
 
+    def backlog_run(task : ActiveTask) : Nil
+      run_active(task)
+    end
+
     # Full, or drained to `size`, without a worker.
     def backlog_active_waiting=(size : Int32)
       @active_waiting = size
@@ -166,6 +170,23 @@ describe "Probe::Analyzer passive retry" do
   end
 end
 
+describe "Probe::Analyzer WebSocket backlog" do
+  # A page is matched a slice at a time, and is still one page to the count.
+  it "counts a secret repeated across one page once" do
+    with_store do |store|
+      id = probe_capture_flow(store,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        target: "/ws", status: 101, content_type: nil,
+        req_headers: "Upgrade: websocket\r\nConnection: Upgrade\r\n").row.id
+      (Analyzer::WS_SLICE * 3).times { store.insert_ws_message(id, "in", 1, "token=#{PROBE_AWS_KEY_ID}".to_slice) }
+      a = analyzer(store)
+      a.backlog_event(id)
+      store.probe_issues.find(&.code.==("secret_in_ws")).try(&.hit_count).should eq(1)
+      a.stop
+    end
+  end
+end
+
 describe "Probe::Analyzer active retry" do
   # A deleted flow is only noticed by loading it, which is what these two count.
   it "loads nothing while the queue is full" do
@@ -173,7 +194,7 @@ describe "Probe::Analyzer active retry" do
       a = active_analyzer(store)
       flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
       a.backlog_active_waiting = Analyzer::ACTIVE_QUEUE
-      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow, Gori::Probe::Active::Options::DEFAULT, [] of String)) }
+      Analyzer::ACTIVE_QUEUE.times { a.@active_jobs.send(Analyzer::ActiveTask.new(flow.row.id, Gori::Probe::Active::Options::DEFAULT, [] of String)) }
       a.backlog_offer(flow).should be_false
       store.delete_flow(flow.row.id)
       a.backlog_retry_active
@@ -213,6 +234,37 @@ describe "Probe::Analyzer active retry" do
       a.@active_retry[twin.row.id].keys.should_not be_nil
       a.set_mode(Gori::Probe::Mode::Aggressive)
       a.@active_retry[twin.row.id].keys.should be_nil
+      a.stop
+    end
+  end
+
+  # The queue holds ids, so what a flow became while it waited is found out here.
+  it "gives back the keys of a flow deleted while it was queued" do
+    with_store do |store|
+      a = active_analyzer(store)
+      flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
+      a.backlog_offer(flow).should be_true
+      task = a.@active_jobs.receive
+      store.delete_flow(flow.row.id)
+      a.backlog_run(task)
+      a.@active_queued_keys.should be_empty
+      a.@active_seen.should be_empty
+      a.stop
+    end
+  end
+
+  it "keeps a queued flow owed when it cannot be read" do
+    with_store do |store|
+      a = active_analyzer(store)
+      flow = probe_capture_flow(store, HTML, target: "/a?q=1", body: "x")
+      a.backlog_offer(flow).should be_true
+      task = a.@active_jobs.receive
+      store.@db.exec("ALTER TABLE flows RENAME TO flows_away")
+      a.backlog_run(task) # raising would end the worker
+      a.@active_retry.keys.should eq([flow.row.id])
+      a.@active_queued_keys.should be_empty
+      a.@active_seen.should be_empty
+      store.@db.exec("ALTER TABLE flows_away RENAME TO flows")
       a.stop
     end
   end

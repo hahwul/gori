@@ -35,7 +35,8 @@ private class CountingWsStore < Gori::Store
     super
   end
 
-  def ws_messages_after(flow_id : Int64, after_id : Int64, limit : Int32) : Array(Gori::Store::WsMessage)
+  def ws_messages_after(flow_id : Int64, after_id : Int64, limit : Int32, *,
+                        payload_max : Int32?) : Array(Gori::Store::WsMessage)
     msgs = super
     @batch_sizes << msgs.size
     msgs

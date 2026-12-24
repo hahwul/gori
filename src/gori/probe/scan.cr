@@ -417,7 +417,7 @@ module Gori
       # the oldest unscanned id covers every frame exactly once at a bounded cost.
       private def scan_ws_frames(store : Store, detail : Store::FlowDetail, flow_id : Int64,
                                  cfg : RuleConfig) : Array(Detection)
-        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_after(flow_id, after, limit) }
+        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_after(flow_id, after, limit, payload_max: Passive::WsPayloads::MSG_CAP) }
       end
 
       # The same pass over a REPEATER tab's frames. It used to be one
@@ -431,7 +431,7 @@ module Gori
       # construction, not by this read.
       private def scan_repeater_ws_frames(store : Store, detail : Store::FlowDetail,
                                           repeater_id : Int64, cfg : RuleConfig) : Array(Detection)
-        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_for_repeater_after(repeater_id, after, limit) }
+        scan_ws_pages(detail, cfg) { |after, limit| store.ws_messages_for_repeater_after(repeater_id, after, limit, payload_max: Passive::WsPayloads::MSG_CAP) }
       end
 
       # Page a socket's frames oldest-first and run the WS rules over each page. `fetch` is the
@@ -447,6 +447,7 @@ module Gori
           after = msgs.last.id # ordered asc ⇒ the last id is the newest scanned; page past it
           dets.concat(Passive.analyze_ws(detail, msgs, disabled: cfg.disabled))
           break if msgs.size < Analyzer::WS_MSG_CAP # a partial page ⇒ the log is drained
+          Fiber.yield
         end
         # `WsPayloads` dedups its type labels per Context, which is now per PAGE rather than per
         # socket, and this array goes to `Probe::Grouper` — which counts every observation into
