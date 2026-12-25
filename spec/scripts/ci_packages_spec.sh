@@ -23,7 +23,14 @@ case " $* " in
         echo time > "$dir/time.deb"
       fi
     done ;;
-  *' --no-download '*)
+  *' Dir::State::lists='*)
+    [[ $* == *--no-remove* && $* != *--no-download* ]]
+    for flag in "$@"; do
+      if [[ $flag == Dir::State::lists=* ]]; then
+        dir=${flag#*=}
+        [[ -d $dir && -z $(ls -A "$dir") ]]
+      fi
+    done
     [[ ${@: -2:1} == "$RUNNER_TEMP/gori-debs/llvm-19_1%3a19_amd64.deb" ]]
     [[ ${@: -1} == "$RUNNER_TEMP/gori-debs/time.deb" ]]
     echo offline ;;

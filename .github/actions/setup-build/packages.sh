@@ -43,7 +43,11 @@ case ${1:-} in
     key=$(package_key)
     if [[ -n $key && $key == "${PACKAGES_KEY:-}" ]]; then
       echo "Using verified build packages from the compiler job"
-      sudo apt-get -y --no-install-recommends --no-download install "$bundle"/*.deb
+      # APT may prefer the image's mirror entry for a matching version,
+      # even with --no-download. Resolve only installed and local packages.
+      lists=$(mktemp -d "$RUNNER_TEMP/gori-lists.XXXXXX")
+      sudo apt-get -y --no-install-recommends --no-remove \
+        -o Dir::State::lists="$lists" install "$bundle"/*.deb
     else
       refresh
       sudo apt-get -y --no-install-recommends install "${packages[@]}"
