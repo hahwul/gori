@@ -160,6 +160,20 @@ describe Gori::CLI::Output do
       full = Gori::CLI::Output.notes_array_json(doc, with_text: true)
       JSON.parse(full)[0]["text"].as_s.should eq(text)
     end
+
+    it "preserves valid UTF-8 and scrubs malformed bytes even after a NUL" do
+      prefix = "Title\n" + "a" * 57 # A four-byte character crosses the 64-byte boundary.
+      bodies = ["", prefix + "🌻한글\u{0}e\u{301}\r\n", prefix + "🌻한글\u{0}\xffend", prefix + "\xf0\x9f\x8c"]
+      notes = bodies.map_with_index { |body, i| Gori::Notes::NoteEntry.new(i.to_i64 + 1, body) }
+      doc = Gori::Notes::Doc.new(0, notes, 5_i64)
+      full = Gori::CLI::Output.notes_array_json(doc, with_text: true)
+      full.valid_encoding?.should be_true
+      rows = JSON.parse(full).as_a
+      bodies.each_with_index do |body, i|
+        rows[i]["text"].as_s.should eq(body.scrub)
+        rows[i]["bytes"].as_i.should eq(body.bytesize)
+      end
+    end
   end
 
   describe ".write_value" do
