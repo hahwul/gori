@@ -544,7 +544,8 @@ module Gori
       return rows if ids.empty?
       args = ids.map(&.as(DB::Any))
       placeholders = Array.new(ids.size, "?").join(',')
-      @db.query("#{SELECT_ROW} WHERE id IN (#{placeholders})", args: args) do |rs|
+      # INDEXED BY for `ranked_sql`'s reason.
+      @db.query("#{SELECT_ROW} INDEXED BY idx_flows_list WHERE id IN (#{placeholders})", args: args) do |rs|
         rs.each { rows << read_row(rs) }
       end
       rows

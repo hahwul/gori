@@ -8264,3 +8264,35 @@ APIs that refuse or list unknown names, from 37% to 99% where the target is down
 findings. A run takes about 5% more requests, and one per name at a refusal that does not list them.
 Not covered: a small effect on a page whose every response has new words, which would take each
 bucket twice, and a parameter that only reacts to a value such as `1` or `true`.
+
+### 2026-12-25 — text is searched as it reads, and `header:` is the header lines (#2411)
+
+Refines the body index (#2402), which undid escapes only for `/` and for characters outside ASCII.
+`body:user@example.com` missed every login form that posted it (`user%40example.com`), `path:검색`
+missed every browser request for it, and `header:https://evil.test` missed the `Location` that
+carried it encoded.
+
+- **One home for how text is spelled.** `Spelling` turns a needle into the pattern of its encodings:
+  percent-encoding for a target and a header, and JSON escapes and HTML entities as well for a body
+  and a WebSocket message. `QL` and `InterceptFilter` both use it, so a condition tried in History
+  holds the same messages.
+- **A letter, a digit, `-`, `.` and `_` have one spelling.** No encoder touches them, so `%61` is a
+  payload rather than an encoding, and `~` compares bytes as sent for whoever is looking for one.
+- **The literal is tried first.** A target with no `%` in it, or a body with nothing that starts an
+  escape, never reaches the pattern. A target that has one costs a regex on every miss: over 20,000
+  flows, half of them escaped, `path:` went from 1 ms to 7.
+- **A pattern has a size, and a cost.** PCRE2 refuses one past 64 KiB, which a kilobyte of pasted JSON
+  reaches, so a longer needle has the one spelling it was typed in. A run of backslashes is one thing
+  to match, read from its first one: as separate characters, seven of them before a quote spent the
+  match limit on a 159-byte message, and a limit reads as "no match".
+- **The index holds a body's text twice**, as it is and with every escape undone, and `lookup` leaves
+  out the runs of a needle that a match could spell half one way and half the other. V64 empties the
+  signatures V63 wrote. They would answer "no" for a body that matches.
+- **Two characters are a word in Korean, Chinese and Japanese.** The index holds those runs too, so
+  `body:검색` no longer reads every body. Two ASCII characters still do.
+- **`header:` starts below the start line.** With it, `header:ok` was every 200 and `header:login`
+  every request to `/login`. `path:`, `method:` and `status:` read that line, and `header~` reads the
+  whole head.
+- **`ttfb` stays out of the list index.** In it, `ttfb:>390` over 860 MB took 2 ms and not 60. But
+  building that index reads past every body: 1.3 s from disk under the write lock, on a project a peer
+  waits 5 s for, and one damaged body would keep the project from opening.

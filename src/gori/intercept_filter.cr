@@ -2,6 +2,7 @@ require "./ascii_bytes"
 require "./filter_ast"
 require "./utf8"
 require "./proto"
+require "./spelling"
 
 module Gori
   # An in-memory boolean filter that NARROWS what the Interceptor holds — the
@@ -18,7 +19,7 @@ module Gori
   #   scheme:https     exact scheme
   #   status:>=500     numeric / class (5xx) comparison — RESPONSES ONLY
   #   proto:ws         the application protocol — and the WebSocket hold's OPT-IN
-  #   header:x-trace   substring of the head bytes of the message in hand
+  #   header:x-trace   substring of the header lines of the message in hand, start line left out
   #   body:token       substring of the body bytes in hand — see "what is in hand" below
   #   host~^api\.      `~` is regex, on host / path / url / method / scheme / header / body
   #                    (QL's REGEX_FIELDS, less the sides this backend has no columns for)
@@ -98,12 +99,35 @@ module Gori
       end
     end
 
+    # What a literal term matches as an encoder writes it (`Spelling`). Built when a message first
+    # needs it: the bar makes a filter for every key of a condition that is being typed.
+    private class Spelled
+      # A value too long even as typed matches by its bytes alone. The hold gate must not raise.
+      getter regex : Regex do
+        Gori::SafeRegexp.budgeted(source)
+      rescue ArgumentError
+        NEVER
+      end
+      getter source : String { (@body ? Spelling.body(@value) : Spelling.percent(@value)) || Spelling.literal(@value) }
+      NEVER = /(?!)/
+
+      def initialize(@value : String, *, @body : Bool)
+      end
+
+      def hit?(hay : String | Bytes) : Bool
+        InterceptFilter.regex_hit?(regex, source, hay)
+      end
+    end
+
     # One parsed predicate. `field` is :host/:path/:url/:method/:scheme/:status/:proto/:header/
     # :body, :text for a bare free-text word, or :never for a `~` whose pattern would not compile
     # — or for a field QL implements and this backend refuses (`UNSUPPORTED_FIELDS`).
     # `pattern` is non-nil exactly when the term was written with `~`. Negation flips the result
-    # (mirrors QL's `-term`).
-    private record Term, field : Symbol, value : String, negate : Bool, pattern : Regex? = nil do
+    # (mirrors QL's `-term`). `spelled` is what a literal term matches besides `value` itself, as
+    # an encoder writes it (`Spelling`); nil when `value` has one spelling. `address` is a free-text
+    # word that is also looked for in the whole URL.
+    private record Term, field : Symbol, value : String, negate : Bool, pattern : Regex? = nil,
+      spelled : Spelled? = nil, address : {String, Spelled?}? = nil do
       # Is this leaf the WebSocket hold's opt-in? A NEGATED `proto:ws` is not: it says
       # "everything but WebSocket", which is the opposite of asking for it.
       def ws_opt_in? : Bool
@@ -139,21 +163,21 @@ module Gori
         # turn non-UTF-8 bytes into U+FFFD. `value` is already downcased by `parse_term`.
         case field
         when :host   then InterceptFilter.host_match?(s, value)
-        when :path   then s.path.downcase.includes?(value)
-        when :url    then s.url.downcase.includes?(value)
+        when :path   then InterceptFilter.url_text?(s.path, value, spelled)
+        when :url    then InterceptFilter.url_text?(s.url, value, spelled)
         when :method then s.method.compare(value, case_insensitive: true) == 0
         when :scheme then s.scheme.compare(value, case_insensitive: true) == 0
         when :status then (st = s.status) ? InterceptFilter.status_term?(st, value) : false
           # No `8xx` class on a port, as `QL.port_cond` has none: the two bars agree on the term.
         when :port   then (pt = s.port) && !value.includes?('x') ? InterceptFilter.status_match?(pt, value) : false
         when :proto  then InterceptFilter.proto_name(s.proto) == value
-        when :header then (h = s.head) ? AsciiBytes.contains_ci?(h, value.to_slice) : false
-        when :body   then (p = s.payload) ? AsciiBytes.contains_ci?(p, value.to_slice) : false
+        when :header then (h = s.head) ? InterceptFilter.bytes_hold?(InterceptFilter.header_lines(h), value, spelled) : false
+        when :body   then (p = s.payload) ? InterceptFilter.bytes_hold?(p, value, spelled) : false
         when :never  then false # an uncompilable `~`, or a refused field — see `parse_term`
         else                    # :text — free-text substring over method/host/target
-          s.method.downcase.includes?(value) || s.target.downcase.includes?(value) ||
+          s.method.downcase.includes?(value) || InterceptFilter.url_text?(s.target, value, spelled) ||
             (value.includes?('/') ? s.host.downcase.includes?(value) : InterceptFilter.host_match?(s, value)) ||
-            FilterAst.address(value).try { |address| s.url.downcase.includes?(address) } || false
+            address.try { |(text, forms)| InterceptFilter.url_text?(s.url, text, forms) } || false
         end
       end
     end
@@ -348,7 +372,7 @@ module Gori
     FIELD_HELP = QL::FIELD_HELP.reject { |name, _| UNSUPPORTED_FIELDS.includes?(name) }.merge({
       "status" => "code/class — and scopes to RESPONSES only",
       "proto"  => "http, or ws to opt WebSocket messages IN",
-      "header" => "head of the message in hand (this leg only)",
+      "header" => "header lines in hand (this leg only)",
       "body"   => "payload in hand — WS messages, extract rules",
     })
 
@@ -573,7 +597,7 @@ module Gori
       ci = text.index(':')
       ti = text.index('~')
       sep = [ci, ti].compact.min?
-      return Term.new(:text, text.downcase, term.negate?) unless sep && sep > 0
+      return text_term(text, term.negate?) unless sep && sep > 0
 
       field = field_symbol(text[0...sep].downcase)
       value = text[(sep + 1)..]
@@ -594,9 +618,20 @@ module Gori
 
       # An unknown field → free-text the WHOLE token (mirrors QL / Issues::Filter), so a
       # typo'd field like `hsot:evil.com` searches literally instead of silently matching "evil.com".
-      return Term.new(:text, text.downcase, term.negate?) if field == :text
+      return text_term(text, term.negate?) if field == :text
       return nil if value.empty?
-      Term.new(field, fold(field, value), term.negate?)
+      Term.new(field, fold(field, value), term.negate?, spelled: spelled(field, value))
+    end
+
+    private def self.text_term(text : String, negate : Bool) : Term
+      value = text.downcase
+      address = FilterAst.address(value).try { |url| {url, spelled(:url, url)} }
+      Term.new(:text, value, negate, spelled: spelled(:text, text), address: address)
+    end
+
+    private def self.spelled(field : Symbol, value : String) : Spelled?
+      return nil unless field.in?(:path, :url, :text, :header, :body) && value.each_char.any? { |c| Spelling.encoded?(c) }
+      Spelled.new(value, body: field == :body)
     end
 
     # The `~` half of `parse_term`. An unknown field free-texts the whole token; a field this
@@ -606,7 +641,7 @@ module Gori
     # found nothing.
     private def self.regex_term(field : Symbol, value : String, text : String, negate : Bool) : Term?
       unless REGEX_FIELDS.includes?(field)
-        return field == :text ? Term.new(:text, text.downcase, negate) : nil
+        return field == :text ? text_term(text, negate) : nil
       end
       return nil if value.empty?
       # Compiled ONCE, here, never per message. A pattern that will not compile becomes a
@@ -694,6 +729,23 @@ module Gori
 
     protected def self.regex_hit?(pattern : Regex, source : String, hay : Bytes) : Bool
       regex_hit?(pattern, source, String.new(hay))
+    end
+
+    # `QL.url_text_cond` over a live message.
+    protected def self.url_text?(hay : String, value : String, spelled : Spelled?) : Bool
+      return true if hay.downcase.includes?(value)
+      spelled && Spelling.escapes?(hay.to_slice) ? spelled.hit?(hay) : false
+    end
+
+    # The raw bytes first: most of what goes by holds neither.
+    protected def self.bytes_hold?(hay : Bytes, value : String, spelled : Spelled?) : Bool
+      return true if AsciiBytes.contains_ci?(hay, value.to_slice)
+      spelled && (Spelling.escapes?(hay) || !value.ascii_only?) ? spelled.hit?(hay) : false
+    end
+
+    # The head below its start line, which is what `header:` reads (`QL.header_cond`).
+    protected def self.header_lines(head : Bytes) : Bytes
+      head[(head.index(0x0A_u8) || 0)..]
     end
 
     # `QL.host_cond` over a live message.

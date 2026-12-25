@@ -16,6 +16,13 @@ describe "Gori::Store#ws_messages with a match" do
       store.insert_ws_message(id, "in", 1, "[gori] hit notice".to_slice)
       store.insert_ws_message(id, "in", 1, "HIT-new".to_slice)
 
+      store.insert_ws_message(id, "in", 1, %q({"m":"user\u0040example.com"}).to_slice)
+      store.ws_messages(id, match: Gori::QL.ws_match("user@example.com").not_nil!).size.should eq(1)
+      nested = "\\" * 47 + %q( \\\\\\\"id\\\\\\\")
+      store.insert_ws_message(id, "in", 1, nested.to_slice)
+      store.ws_messages(id, match: Gori::QL.ws_match(%q(\\\\\\\"id\\\\\\\")).not_nil!).size.should eq(1)
+      store.@db.exec("DELETE FROM ws_messages WHERE id > (SELECT max(id) FROM ws_messages) - 2")
+
       match = Gori::QL.ws_match("hit").not_nil!
       store.ws_messages(id, match: match).map { |m| String.new(m.payload) }.should eq(["hit-old", "HIT-new"])
       # A window smaller than the transcript still reaches the oldest match.

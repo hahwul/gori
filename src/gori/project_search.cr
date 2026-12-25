@@ -238,6 +238,10 @@ module Gori
     CORE_COLUMNS = %w[id created_at method host target status state request_head request_body
       response_head response_body content_type]
 
+    # The schema whose signatures hold every `Spelling` a needle is matched in. V63's do not, so a
+    # project last opened by that build is read body by body.
+    SIGNATURES_SINCE = 64
+
     # What every query selects first, in the order `hit_at` reads it.
     HIT_COLUMNS = "id, created_at, method, host, target, status, state"
 
@@ -256,7 +260,9 @@ module Gori
     # over hundreds of old projects from reading every body in them; the flows it had not reached
     # (`fts_dirty`) are read.
     private def self.body_cond(handle : Handle, needle : String, dirty : Bool) : QL::SqlTerm?
-      return QL.body_text_cond(needle) if handle.table?("body_signatures")
+      if handle.table?("body_signatures")
+        return QL.body_text_cond(needle, indexed: handle.user_version >= SIGNATURES_SINCE)
+      end
       return nil unless read = QL.body_text_cond(needle, indexed: false)
       return read unless handle.table?("flows_fts")
       phrase = %("#{needle.gsub('"', %(""))}")
@@ -284,7 +290,7 @@ module Gori
     private def self.search_flows(handle : Handle, needle : String, body : QL::SqlTerm?,
                                   limit : Int32, control : Store::QueryControl) : Array(Hit)
       host_sql, host_args = QL.contains_cond("host", needle)
-      target_sql, target_args = QL.contains_cond("target", needle)
+      target_sql, target_args = QL.url_text_cond("target", needle)
       url_sql = "(#{host_sql} OR #{target_sql})"
       url_args = host_args + target_args
       where = url_sql
@@ -368,6 +374,7 @@ module Gori
       def guard(control : Store::QueryControl) : Nil
         LibSQLite3.busy_timeout(@db, BUSY_TIMEOUT_MS)
         exec("PRAGMA query_only = 1")
+        SafeRegexp.install_fn(@db)
         ScopeMatch.install(@db)
         Store::BodyMatchFn.install(@db)
         box = Box.box(control)
@@ -396,6 +403,12 @@ module Gori
         each_row("SELECT 1 FROM sqlite_master WHERE name = ? AND type = 'table'", [name] of DB::Any,
           @control) { found = true }
         found
+      end
+
+      def user_version : Int64
+        version = 0_i64
+        each_row("PRAGMA user_version", [] of DB::Any, @control) { |row| version = row.int64(0) }
+        version
       end
 
       # Run `sql` with `args` bound in order, yielding each row. Raises Cancelled when the

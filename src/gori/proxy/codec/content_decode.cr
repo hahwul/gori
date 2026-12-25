@@ -2,6 +2,7 @@ require "compress/gzip"
 require "compress/deflate"
 require "compress/zlib"
 require "./brotli"
+require "./gunzip"
 require "./zstd"
 require "./http1" # Http1.obfuscated_header? — see content_encoded?
 require "../../ascii_bytes"
@@ -380,7 +381,9 @@ module Gori::Proxy::Codec
     end
 
     private def self.gunzip(data : Bytes, max_out : Int32) : {Bytes, Bool}
-      read_all(Compress::Gzip::Reader.new(IO::Memory.new(data)), max_out, gzip_size_hint(data, max_out))
+      size = gzip_size_hint(data, max_out)
+      Gunzip.read(data, max_out, size) ||
+        read_all(Compress::Gzip::Reader.new(IO::Memory.new(data)), max_out, size)
     end
 
     # The decoded size a gzip stream declares in its trailer (ISIZE, RFC 1952 §2.3.1), as a

@@ -11,13 +11,18 @@ private def signature(body : String | Bytes, head = "HTTP/1.1 200 OK\r\n\r\n", t
   Signature.build([{head.to_slice, body.to_slice, type}] of Signature::Side)
 end
 
+private def lookup(needles : Array(String), *, binary = false) : Bytes?
+  Signature.lookup(needles, binary: binary, spelled: true)
+end
+
 private def finds?(body : String | Bytes, needle : String, *, binary = false) : Bool
-  Signature.maybe?(signature(body), Signature.lookup([needle], binary).not_nil!)
+  Signature.maybe?(signature(body), lookup([needle], binary: binary).not_nil!)
 end
 
 describe Gori::Store::BodySignature do
   it "finds what a body holds, whatever its case, and rules out what it does not" do
-    finds?("Hello, World", "o, w").should be_true
+    finds?("Hello, World", "ello,").should be_true
+    finds?("Hello, World", "hello, world").should be_true
     finds?("Hello, World", "WORLD").should be_true
     finds?("Hello, World", "worlds").should be_false
     finds?("관리자 로그인", "로그인").should be_true
@@ -25,9 +30,18 @@ describe Gori::Store::BodySignature do
   end
 
   it "has nothing to look up for a needle under three characters" do
-    Signature.lookup(["ab"], false).should be_nil
-    Signature.lookup([] of String, false).should be_nil
-    Signature.lookup(["로그인"], false).should_not be_nil
+    lookup(["ab"]).should be_nil
+    lookup([] of String).should be_nil
+    lookup(["로그인"]).should_not be_nil
+  end
+
+  it "looks up a word of two characters where that is a word" do
+    finds?("통합 검색 결과", "검색").should be_true
+    finds?("통합 검색 결과", "결제").should be_false
+    finds?(%q({"q":"\uac80\uc0c9"}), "검색").should be_true
+    finds?("q=%EA%B2%80%EC%83%89", " 검색 ").should be_true
+    finds?("漢字かな", "漢字").should be_true
+    lookup(["é1"]).should be_nil
   end
 
   it "finds the characters JSON and a form escape" do
@@ -36,6 +50,20 @@ describe Gori::Store::BodySignature do
     finds?(%q({"u":"https:\/\/a.test\/x"}), "a.test/x").should be_true
     finds?(%q({"n":"caf\u00c9 x"}), "café x").should be_true
     finds?(%q({"n":"\ud83d\ude00ok"}), "😀ok").should be_true
+    finds?("mail=user%40example.com", "user@example.com").should be_true
+    finds?("mail=user%40example.com", "user#example.com").should be_false
+    finds?(%q({"a":"say \"hi\" \u003cb\u003e"}), %("hi")).should be_true
+    finds?(%q({"a":"say \"hi\" \u003cb\u003e"}), "<b>").should be_true
+    finds?("<a href='?a=1&amp;b=2'>Tom&#39;s</a>", "a=1&b=2").should be_true
+    finds?("<a href='?a=1&amp;b=2'>Tom&#39;s</a>", "Tom's").should be_true
+    finds?("&#x000010ffff;ab&#x00001f600;ok", "😀ok").should be_true
+  end
+
+  it "looks up no run that two escapes could share" do
+    lookup(["9@x"]).should be_nil # `%C3%A9%40x`: the 9 is part of an é
+    lookup(["g9@x"]).should_not be_nil
+    ["%C3%A9%40xyz", %q(\u00e9\u0040xyz), "9@xyz", "9%40xyz"].each { |body| finds?(body, "9@xyz").should be_true, body }
+    finds?("%C3%A9%40xy", "9@xyz").should be_false
   end
 
   it "spells an empty answer as no bytes and an unknown one as always" do
@@ -66,15 +94,14 @@ describe Gori::Store::BodySignature do
   end
 
   it "answers yes for a signature larger than any it makes" do
-    lookup = Signature.lookup(["needle"], false).not_nil!
+    lookup = lookup(["needle"]).not_nil!
     Signature.maybe?(Bytes.new(Signature::GRAMS_MAX + 2), lookup).should be_true
   end
 
   it "answers for a binary side only when the query reads binary bodies" do
-    lookup = ->(binary : Bool) { Signature.lookup(["needle"], binary).not_nil! }
     sig = signature("\0\0\0needle", type: "image/png")
-    Signature.maybe?(sig, lookup.call(false)).should be_false
-    Signature.maybe?(sig, lookup.call(true)).should be_true
+    Signature.maybe?(sig, lookup(["needle"]).not_nil!).should be_false
+    Signature.maybe?(sig, lookup(["needle"], binary: true).not_nil!).should be_true
   end
 
   it "leaves the shared bitmap clean between two bodies" do
@@ -107,7 +134,9 @@ describe Gori::Store::BodySignature do
   it "never rules out a body the query matches" do
     rng = Random.new(20261225)
     pieces = ["a", "B", "secret", "/", "\\/", "\\u00e9", "É", "é", "%C3%A9", "로그인", "\\ub85c", "%EB%A1%9C", "ß", "ſ", "K",
-              "\\U00C9", "%c3%a9", "a9", "c3", "É%", "//", "\\\\", "x", "g", "\\", "%", "\"", " ", "😀", "\\ud83d\\ude00", "\\ud83d", "\xEB\xA1", "\xFF", "1", "ΐ", "Σ", "ς", "%4"]
+              "\\U00C9", "%c3%a9", "a9", "c3", "É%", "//", "\\\\", "x", "g", "\\", "%", "\"", " ", "😀", "\\ud83d\\ude00", "\\ud83d", "\xEB\xA1", "\xFF", "1", "ΐ", "Σ", "ς", "%4",
+              "검", "색", "\\uac80", "%EC%83%89", "\\\"", "%22", "&quot;", "&#34;", "<", "&lt;", "\\u003c", "%3C", "&#x3c;", "&", "&amp;", ";", "%3B",
+              "#", "amp;", "'", "&#039;", "@", "%40", "\\\\u0040", "&#x00001f600;", "39"]
     heads = {"HTTP/1.1 200 OK\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
              "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"}
     matched = 0
@@ -138,11 +167,19 @@ describe Gori::Store::BodySignature do
              end
       head = heads[kind].to_slice
       {true, false}.each do |text_only|
-        pattern = text_only ? Gori::QL.body_pattern(needle) : Regex.escape(needle)
+        pattern = text_only ? (Gori::Spelling.body(needle, form: rng.next_bool) || Gori::Spelling.literal(needle)) : Regex.escape(needle)
         runs = text_only ? [needle] : Gori::SafeRegexp.required(pattern)
-        next unless Gori::Store::BodyMatchFn.match?(Gori::SafeRegexp.slot(pattern.to_unsafe, pattern.bytesize), head, body, nil, text_only ? 1_i64 : 0_i64)
+        slot = Gori::SafeRegexp.slot(pattern.to_unsafe, pattern.bytesize)
+        found = Gori::Store::BodyMatchFn.match?(slot, head, body, nil, text_only ? 1_i64 : 0_i64)
+        # Trying the needle as typed first answers what the pattern of its spellings does.
+        if text_only
+          typed = Gori::Spelling.literal(needle)
+          quick = Gori::Store::BodyMatchFn.match?(slot, head, body, nil, 1_i64, Gori::SafeRegexp.slot(typed.to_unsafe, typed.bytesize))
+          quick.should eq(found), "#{needle.inspect} in #{text.inspect}"
+        end
+        next unless found
         matched += 1
-        next unless lookup = Signature.lookup(runs, binary: !text_only)
+        next unless lookup = Signature.lookup(runs, binary: !text_only, spelled: text_only)
         next if Signature.maybe?(Signature.build([{head, body, nil}] of Signature::Side), lookup)
         fail "#{needle.inspect} (#{pattern}) matches #{text.inspect} (framing #{kind}) and its signature says no"
       end

@@ -106,6 +106,35 @@ describe "body search" do
     end
   end
 
+  it "finds text as it reads, however a form, JSON or HTML wrote it" do
+    quiet_store do |store|
+      form = add(store, req: "mail=user%40example.com&note=hello+there&u=https%3A%2F%2Fin.test%2Fx",
+        req_head: "Content-Type: application/x-www-form-urlencoded\r\n")
+      json = add(store, resp: %q({"a":"say \"hi there\"","h":"\u003cimg src=x\u003e","m":"user@example.com"}), type: "application/json")
+      html = add(store, resp: "<a href='?a=1&amp;b=2'>Tom &amp; Jerry&#39;s</a>")
+      code = add(store, resp: "var s = hello+there;", type: "text/javascript")
+      answers(store, {"body:user@example.com"      => [form, json],
+                      %(body:"hello there")        => [form],
+                      "body:https://in.test/x"     => [form],
+                      %q(body:"say \"hi there\"")  => [json],
+                      "body:<img"                  => [json],
+                      "body:a=1&b=2"               => [html],
+                      %(body:"Tom & Jerry's")      => [html],
+                      "body:hello+there"           => [form, code],
+                      "resp.body:user@example.com" => [json],
+                      "-body:user@example.com"     => [html, code],
+                      "body~user@example"          => [json]})
+    end
+  end
+
+  it "takes + for a space in a posted form alone" do
+    quiet_store do |store|
+      form = add(store, req: "q=1+1&r=2", req_head: "Content-Type: application/x-www-form-urlencoded\r\n")
+      json = add(store, req: %({"calc":"1+1"}), req_head: "Content-Type: application/json\r\n", resp: "1+1")
+      answers(store, {"body:1+1" => [form, json], %(body:"1 1") => [form], %(-body:"1 1") => [json], %(resp.body:"1 1") => [] of Int64})
+    end
+  end
+
   it "leaves binary bodies to body~, judging them by their bytes" do
     quiet_store do |store|
       png = add(store, resp: "\x89PNG\r\n\x1a\n\0\0needlebytes", type: "image/png")
@@ -267,6 +296,28 @@ describe "the search index" do
       store.@db.scalar("SELECT typeof(sig) || length(sig) FROM body_signatures").should eq("blob0")
       hits(store, "body:ab").size.should eq(1) # too short for the index, so it is read
       hits(store, "body:abc").should be_empty
+    end
+  end
+
+  # V63 signatures lack the escaped ASCII and the two-character words, and would answer "no".
+  it "queues what an older index answered wrongly" do
+    quiet_store do |store, path|
+      id = add(store, req: "mail=user%40example.com")
+      store.index_pending!
+      # What V63 held for this body: the runs of the text as sent.
+      old = Signature.build([{Bytes.empty, "mail=user_40example.com".to_slice, nil}] of Signature::Side)
+      store.@db.exec("UPDATE body_signatures SET sig = ?", old)
+      hits(store, "body:r@example").should be_empty
+      store.@db.exec("PRAGMA user_version = 63")
+      again = Gori::Store.open(path, retention_flows: 0, background_index: false)
+      begin
+        again.index_backlog.should eq(1)
+        hits(again, "body:r@example").should eq([id])
+        again.index_pending!
+        hits(again, "body:r@example").should eq([id])
+      ensure
+        again.close
+      end
     end
   end
 
