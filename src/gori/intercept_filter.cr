@@ -103,7 +103,11 @@ module Gori
     # needs it: the bar makes a filter for every key of a condition that is being typed.
     private class Spelled
       # A value too long even as typed matches by its bytes alone. The hold gate must not raise.
-      getter regex : Regex { Gori::SafeRegexp.budgeted(source) rescue NEVER }
+      getter regex : Regex do
+        Gori::SafeRegexp.budgeted(source)
+      rescue ArgumentError
+        NEVER
+      end
       getter source : String { (@body ? Spelling.body(@value) : Spelling.percent(@value)) || Spelling.literal(@value) }
       NEVER = /(?!)/
 
