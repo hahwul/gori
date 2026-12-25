@@ -8215,7 +8215,7 @@ The same round made three terms agree with the screen. `dur:12` and `size:3.4k` 
 shows, rounded. `status:<400` leaves out a flow that failed with no response, whose stored 0 was never
 a status. An address (`localhost:3000`, a pasted URL) is looked for across the columns it spans.
 
-### 2026-12-25 — text is searched as it reads, and `header:` is the header lines (#NNNN)
+### 2026-12-25 — text is searched as it reads, and `header:` is the header lines (#2411)
 
 Refines the entry above, whose index undid escapes only for `/` and for characters outside ASCII.
 `body:user@example.com` missed every login form that posted it (`user%40example.com`), `path:검색`
