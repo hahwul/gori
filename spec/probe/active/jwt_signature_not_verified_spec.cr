@@ -61,7 +61,7 @@ describe A::JwtSignatureNotVerified do
       expired = ProbeSimOrigin.new(->(_req : String) { {"401 Unauthorized", "", "expired"} })
       n = 0
       moving = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", (n += 1).odd? ? ACCOUNT : GUEST} })
-      { {public_page, 3}, {expired, 1}, {moving, 2}, {verifying_origin, 5} }.each do |origin, sent|
+      { {public_page, 3}, {expired, 2}, {moving, 5}, {verifying_origin, 2} }.each do |origin, sent|
         probe_run_only(ID, bearer_flow(store), origin).should be_empty
         origin.wire.size.should eq(sent)
       end
@@ -121,7 +121,7 @@ describe A::JwtSignatureNotVerified do
       probe_run_only(ID, flow, origin).size.should eq(1)
       origin.wire[2].should contain("X-Trace: 1\r\nCookie: theme=dark\r\n")
       origin.wire[2].should_not contain(claims)
-      origin.wire[3].should_not contain(PROBE_JWT)
+      origin.wire[0].should_not contain(PROBE_JWT)
     end
   end
 
@@ -142,7 +142,7 @@ describe A::JwtSignatureNotVerified do
       token_in(trusting.wire.last).should eq("gori")
       # A public page that only happens to split the header.
       probe_run_only(ID, bearer_flow(store), crashing.call(false)).should be_empty
-      rule.requests_per_flow.should eq(1..7)
+      rule.requests_per_flow.should eq(2..7)
     end
   end
 
@@ -210,7 +210,7 @@ describe A::JwtSignatureNotVerified do
       n = 0
       flaky = ProbeSimOrigin.new(->(req : String) {
         n += 1
-        if n == 2
+        if n == 5
           {"503 Busy", "", "retry"}
         else
           tok = token_in(req)
@@ -279,11 +279,11 @@ describe A::JwtSignatureNotVerified do
   it "corrupts the first signature character, never the last" do
     with_store do |store|
       plan = rule.plan(bearer_flow(store)).not_nil!
-      sent = token_in(String.new(plan.followups[2])).not_nil!
+      sent = token_in(String.new(plan.request)).not_nil!
       sig, orig = sent.split('.')[2], PROBE_JWT.split('.')[2]
       sig[0].should_not eq(orig[0])
       sig[1..].should eq(orig[1..])
-      token_in(String.new(plan.followups[3])).not_nil!.should end_with(".")
+      token_in(String.new(plan.followups[0])).not_nil!.should end_with(".")
     end
   end
 
@@ -392,7 +392,8 @@ describe A::JwtSignatureNotVerified do
         req_headers: "Cookie: legacy=#{PROBE_JWT}; access_token=#{PROBE_JWT}\r\n")
       either = ProbeSimOrigin.new(->(req : String) { req.includes?(PROBE_JWT) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"} })
       probe_run_only(ID, flow, either).should be_empty
-      either.wire[3].should_not contain(PROBE_JWT)
+      either.wire.size.should eq(2)
+      either.wire.each(&.should_not(contain(PROBE_JWT)))
     end
   end
 end

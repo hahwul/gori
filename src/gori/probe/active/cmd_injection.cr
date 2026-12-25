@@ -64,7 +64,7 @@ module Gori
         # As many as `ReflectedParam` for the first product, and again for the second where the first
         # came back.
         def requests_per_flow : Range(Int32, Int32)
-          1..6
+          1..(2 * MAX_GROUPS)
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool

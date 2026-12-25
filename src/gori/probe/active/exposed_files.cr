@@ -66,13 +66,14 @@ module Gori
           1..targets.size + 1
         end
 
-        # A control that never came, or that has one of the formats, drops every hit.
+        # A control that never came, that has one of the formats, or that is redirected with its path
+        # (`sent_along?`), drops every hit.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 1 && !usable_control?(results[0])
+          results.size == 1 && !usable_control?(results[0], plan.params[0].name)
         end
 
-        private def usable_control?(control : Repeater::Result) : Bool
-          return false unless Evidence.complete?(control)
+        private def usable_control?(control : Repeater::Result, path : String) : Bool
+          return false if !Evidence.complete?(control) || sent_along?(control, path)
           return true unless served?(control)
           body = body(control)
           targets.none? { |t| matches?(t, control, body) }
@@ -92,7 +93,7 @@ module Gori
         # [control, one per TARGETS entry].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[0]?
-          return [] of Detection unless control && usable_control?(control)
+          return [] of Detection unless control && usable_control?(control, plan.params[0].name)
           base = origin_url(detail.row.url)
           out = [] of Detection
           targets.each_with_index do |t, i|

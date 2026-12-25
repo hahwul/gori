@@ -38,9 +38,10 @@ module Gori
         end
 
         # 7 variants (+2 under aggressive). A 2xx among them costs the canonical-path control, the
-        # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control.
+        # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control;
+        # where an unknown path is served too, three repeats.
         def requests_per_flow : Range(Int32, Int32)
-          6..17
+          6..20
         end
 
         # Appended to the denied path for the soft-404 control. No normalization folds it back to
@@ -84,22 +85,55 @@ module Gori
           variants(unknown, opts.aggressive).each do |(label, np)|
             requests << at.call(np) if PREFIX_TRICKS.includes?(label)
           end
+          # Last, for an origin that serves something for the unknown path: each variant again, of which
+          # one is sent (`needless?`), and that path twice.
+          requests.concat(vs.map { |(_, np)| at.call(np) })
+          2.times { requests << at.call(unknown) }
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
         # The controls explain a 2xx variant, so they are sent only when there is one, and each
-        # next one only while a variant is still unexplained.
+        # next one only while a variant is still unexplained. The repeats at the end matter only to an
+        # origin that serves something for an unknown path.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           variants = plan.params.size
           return false if results.size < variants
-          hits = bypass_hits(plan, results)
-          return true if hits.empty?
+          return true if bypass_hits(plan, results).empty?
           return false if results.size == variants
           return true unless denied?(results[variants])
-          # One sample of a not-found page that answers 200 does not say whether that page is the same
-          # twice (`steady_soft?`), so the next control is asked for as well.
-          results.size > variants + 1 && !(results.size == variants + 2 && served?(results.last)) &&
-            hits.none? { |i| PREFIX_TRICKS.includes?(plan.params[i].name) }
+          results.size >= repeats_at(plan) && unknown_legs(plan, results).none? { |i| served?(results[i]) }
+        end
+
+        # A trick's own control is for a variant that used the trick and was served, and of the repeats
+        # only that of the first such variant is.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          first_own = plan.params.size + 2
+          first_repeat = repeats_at(plan)
+          case at = results.size
+          when first_own...first_repeat
+            trick = tricks(plan)[at - first_own]
+            !bypass_hits(plan, results).includes?(trick)
+          when first_repeat...first_repeat + plan.params.size
+            bypass_hits(plan, results).first? != at - first_repeat
+          else
+            false
+          end
+        end
+
+        # The variants in PREFIX_TRICKS, by index.
+        private def tricks(plan : Plan) : Array(Int32)
+          (0...plan.params.size).select { |i| PREFIX_TRICKS.includes?(plan.params[i].name) }
+        end
+
+        # The index of the first variant's repeat in `results`.
+        private def repeats_at(plan : Plan) : Int32
+          plan.params.size + 2 + tricks(plan).size
+        end
+
+        # The indexes of the answers to an unknown path that came so far.
+        private def unknown_legs(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
+          repeats = repeats_at(plan)
+          (plan.params.size + 1...results.size).reject { |i| repeats <= i < repeats + plan.params.size }
         end
 
         # results = [variant…, control, soft-404 control, trick soft-404 controls…]. Flag when a
@@ -123,6 +157,7 @@ module Gori
           orig = detail.row.status
           hits = bypass_hits(plan, results)
           return [] of Detection unless first = hits.first?
+          return [] of Detection unless repeated?(plan, results, hits)
           [Detection.new("path_normalization_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via path normalization", Store::Severity::Medium,
             "#{orig} → 2xx via #{hits.join(", ") { |i| plan.params[i].name }}; canonical path still denied"[0, 120],
@@ -159,40 +194,38 @@ module Gori
           endpoint_key(detail, method_upcase, path, tag: opts.aggressive ? "aggr" : nil)
         end
 
-        # Indexes of the variants that answered 2xx with something other than the soft-404 page.
+        # Indexes of the variants that answered 2xx with a page that no unknown path got.
         private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
           soft_index = plan.params.size + 1
           return [] of Int32 if refused_control?(results[soft_index]?)
-          soft_fp = control_page(plan, results, soft_index)
-          return [] of Int32 unless steady_soft?(plan, results, soft_index)
-          hits = [] of Int32
-          plan.params.each_with_index do |param, i|
-            r = results[i]?
-            next unless r && served?(r)
-            page = fingerprint(plan, results, i)
-            next if soft_fp && page.same?(soft_fp)
-            if PREFIX_TRICKS.includes?(param.name)
-              own_index = soft_index + 1 + plan.params.first(i).count { |p| PREFIX_TRICKS.includes?(p.name) }
-              next if refused_control?(results[own_index]?)
-              own = control_page(plan, results, own_index)
-              next if own && page.same?(own)
-            end
-            hits << i
+          unknown = unknown_legs(plan, results).select { |i| Evidence.complete?(results[i]) }
+          return [] of Int32 unless steady_soft?(plan, results, unknown)
+          own = tricks(plan)
+          (0...plan.params.size).select do |i|
+            next false unless (r = results[i]?) && served?(r)
+            next false if (trick = own.index(i)) && refused_control?(results[soft_index + 1 + trick]?)
+            unknown.none? { |control| same_page?(plan, results, i, control) }
           end
-          hits
         end
 
         # The not-found pages seen so far that came with a 2xx are one page. A shop that fills its own
         # with random products answers every path differently, so a difference proves nothing there.
-        private def steady_soft?(plan : Plan, results : Array(Repeater::Result), soft_index : Int32) : Bool
-          first = nil
-          (soft_index...results.size).each do |i|
-            next unless served?(results[i])
-            page = fingerprint(plan, results, i)
-            return false if first && !page.same?(first)
-            first ||= page
+        private def steady_soft?(plan : Plan, results : Array(Repeater::Result), unknown : Array(Int32)) : Bool
+          first = unknown.find { |i| served?(results[i]) } || return true
+          unknown.all? { |i| i == first || !served?(results[i]) || same_page?(plan, results, first, i) }
+        end
+
+        # Whether a variant that was sent again got past the gate again: a page that no unknown path got,
+        # though not the same one to the word (a log, a counter). None was sent again where every unknown
+        # path is refused, and the plan ended before the repeats.
+        private def repeated?(plan : Plan, results : Array(Repeater::Result), hits : Array(Int32)) : Bool
+          repeats = repeats_at(plan)
+          return true if results.size <= repeats
+          unknown = unknown_legs(plan, results).select { |i| Evidence.complete?(results[i]) }
+          hits.any? do |i|
+            again = results[repeats + i]?
+            !again.nil? && served?(again) && unknown.none? { |control| same_page?(plan, results, repeats + i, control) }
           end
-          true
         end
 
         private def served?(result : Repeater::Result) : Bool
@@ -208,24 +241,22 @@ module Gori
           !!control && Evidence.complete?(control) && !Evidence.answered?(control)
         end
 
-        private def control_page(plan : Plan, results : Array(Repeater::Result), index : Int32) : Differential::Page?
-          control = results[index]?
-          control && Evidence.complete?(control) ? fingerprint(plan, results, index) : nil
-        end
-
-        # The page without the path it was asked for, as sent and as the server decoded it: a
-        # not-found page prints it, so on a short one no two requests would get the same page. The
-        # gated path goes from every page, since a catch-all may link to it (`/app/main.js`), and only
-        # some of the tricks decode to it.
-        private def fingerprint(plan : Plan, results : Array(Repeater::Result), index : Int32) : Differential::Page
-          result = results[index]
-          body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
-          request = index == 0 ? plan.request : plan.followups[index - 1]
-          own, gated = {request, plan.followups[plan.params.size - 1]}.map do |r|
-            path_only(Proxy::Codec::Http1.parse_request_line(r)[1])
+        # Whether two answers are one page without the paths asked for, as sent and as the server
+        # decoded them: a not-found page prints its own, so on a short one no two requests would get the
+        # same page. Both go from both pages, and so does the gated path: a catch-all may link to it
+        # (`/app/main.js`). The longest first, since it may hold another.
+        private def same_page?(plan : Plan, results : Array(Repeater::Result), a : Int32, b : Int32) : Bool
+          paths = {a, b, plan.params.size}.flat_map do |i|
+            path = path_only(Proxy::Codec::Http1.parse_request_line(i == 0 ? plan.request : plan.followups[i - 1])[1])
+            [path, URI.decode(path)]
           end
-          {own, URI.decode(own), gated}.each { |p| body = Differential.without_path(body, p) }
-          Differential.page(probe_status(result), body.to_slice)
+          paths = paths.uniq.sort_by! { |path| -path.bytesize }
+          one, two = {results[a], results[b]}.map do |result|
+            body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+            paths.each { |path| body = Differential.without_path(body, path) }
+            Differential.page(probe_status(result), body.to_slice)
+          end
+          one.same?(two)
         end
 
         # Deterministic normalization variants of `path` (each {short label, rewritten path}). Every

@@ -54,7 +54,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..6 # as many as `ReflectedParam` for product 49, and again for product 56 where 49 came back
+          1..(2 * MAX_GROUPS) # as many as `ReflectedParam` for product 49, and again for product 56 where 49 came back
         end
 
         # No parameter evaluated the first product, so the second has nothing to confirm. The first

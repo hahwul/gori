@@ -89,21 +89,21 @@ module Gori
           # agree, while every probe, whose URL is new, gets a render of its own. A server that
           # answers the added parameter itself (`Page#refused?`), or prints it, says nothing about
           # that as long as all the answers are the same. Asked by the measure that told `unlike` from
-          # this page.
+          # this page: the shape alone where nothing coarser did, since a page that prints its address
+          # or the time has a new shape under every URL.
           def held?(controls : Array(Page), unlike : Page) : Bool
             first = controls.first? || return false
-            outcome = by_outcome?(unlike)
-            return false unless controls.all? { |other| alike?(first, other, outcome) }
-            alike?(first, page, outcome) || first.names_buster || first.refused?(page)
+            return false unless controls.all? { |other| alike?(first, other, unlike) }
+            alike?(first, page, unlike) || first.names_buster || first.refused?(page)
           end
 
           private def by_outcome?(unlike : Page) : Bool
             coarse || (!exact && !unlike.same_outcome?(page))
           end
 
-          private def alike?(a : Page, b : Page, outcome : Bool) : Bool
-            return a.same_outcome?(b) if outcome
-            exact ? a.same_shape?(b) : a.near?(b)
+          private def alike?(a : Page, b : Page, unlike : Page) : Bool
+            return a.same_outcome?(b) if by_outcome?(unlike)
+            exact && unlike.near?(page) ? a.same_shape?(b) : a.near?(b)
           end
         end
 

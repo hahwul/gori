@@ -100,7 +100,7 @@ module Gori
           # just the start-line. The RESPONSE head parse below IS required and stays.
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
-          return nil unless method_allowed?(method.upcase, opts)
+          return nil unless asked?(detail, method.upcase, opts)
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
@@ -110,7 +110,7 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
           return nil if req.malformed?
-          return nil unless method_allowed?(req.method.upcase, opts)
+          return nil unless asked?(detail, req.method.upcase, opts)
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
@@ -232,6 +232,11 @@ module Gori
             leg = table.find(&.origin.==(sent)) || break
             row = detail.row
             if answer.credentialed?
+              if method = preflight(detail)
+                break unless preflight_grants?(result, method)
+                return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::Medium,
+                  "#{leg.evidence} (on the preflight of a #{method}: its own answer was not observed)", row.id, leg: i)]
+              end
               break unless readable_data?(result)
               return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::High,
                 leg.evidence, row.id, leg: i)]
@@ -263,6 +268,32 @@ module Gori
           (200..299).includes?(resp.status) ? Answer::Credentialed : Answer::ErrorEcho
         rescue
           Answer::Failed
+        end
+
+        # A preflight is sent again as it is: it changes nothing.
+        private def asked?(detail : Store::FlowDetail, method_upcase : String, opts : Options) : Bool
+          method_allowed?(method_upcase, opts) || (method_upcase == "OPTIONS" && preflights? && !preflight(detail).nil?)
+        end
+
+        protected def preflights? : Bool
+          true
+        end
+
+        # The method the captured request asks leave for, when it is a preflight of one no other rule
+        # would send: an endpoint that takes only writes shows its policy nowhere else.
+        private def preflight(detail : Store::FlowDetail) : String?
+          req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
+          return nil unless req.method.upcase == "OPTIONS"
+          method = req.headers.get?("Access-Control-Request-Method").try(&.strip) || return nil
+          method if method.in?("POST", "PUT", "PATCH", "DELETE")
+        end
+
+        # A POST needs no leave (Fetch §4.8), the others are to be listed. With credentials `*` is a
+        # method of that name.
+        private def preflight_grants?(result : Repeater::Result, method : String) : Bool
+          return true if method == "POST"
+          Proxy::Codec::Http1.parse_response_head(result.head).headers.get_all("Access-Control-Allow-Methods")
+            .any?(&.split(',').any? { |name| name.strip == method })
         end
 
         # An empty 2xx with no CORS-exposed custom headers carries no user data to steal. The
@@ -304,7 +335,11 @@ module Gori
           1..1
         end
 
-        # One probe per host: an endpoint that shows no CORS must not spend it.
+        # One probe per host: an endpoint that shows no CORS must not spend it, nor may a preflight.
+        protected def preflights? : Bool
+          false
+        end
+
         protected def seeds_origin?(detail : Store::FlowDetail, resp : Proxy::Codec::RawResponse) : Bool
           false
         end

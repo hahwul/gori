@@ -51,10 +51,10 @@ describe R do
       d.category.should eq(Gori::Probe::Category::ACTIVE)
       o.wire.size.should eq(5)
       o.wire.map(&.lines.first).uniq!.should eq(["GET /dashboard HTTP/1.1"])
-      subrequest(o.wire[0]).should be_nil
-      subrequest(o.wire[1]).should eq(R::VALUE)
+      subrequest(o.wire[0]).should eq(R::VALUE)
+      subrequest(o.wire[1]).should be_nil
       subrequest(o.wire[2]).not_nil!.should match(/\Agori[0-9a-f]{16}\z/)
-      o.wire[3..].should eq(o.wire[1..2])
+      o.wire[3..].should eq([o.wire[0], o.wire[2]])
       o.wire.each { |r| r.scan(/x-middleware-subrequest:/i).size.should be <= 1 }
       o.wire.each(&.should(contain("Cookie: theme=dark")))
     end
@@ -90,7 +90,8 @@ describe R do
     it "a pool with one backend that serves the page to anyone" do
       n = 0
       o = ProbeSimOrigin.new(->(_req : String) {
-        {0, 2}.includes?((n += 1) % 5 - 1) ? {"307 Temporary Redirect", TO_LOGIN, ""} : {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
+        n += 1
+        n.in?(2, 3) ? {"307 Temporary Redirect", TO_LOGIN, ""} : {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
       })
       run(o).should be_empty
       o.wire.size.should eq(5)
@@ -104,12 +105,15 @@ describe R do
           sent <= refused ? {"307 Temporary Redirect", TO_LOGIN, ""} : {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
         })
         run(o).should be_empty
-        o.wire.size.should eq(refused == 1 ? 3 : 2)
+        o.wire.size.should eq(1)
       end
     end
 
     it "an endpoint whose live answer no longer reproduces the capture, sending nothing more" do
-      {always("200 OK", "", DASHBOARD), always("307 X", "Location: /home\r\n", ""), always("404 Not Found", "", "")}.each do |o|
+      open = always("200 OK", "", DASHBOARD)
+      run(open).should be_empty
+      open.wire.size.should eq(2)
+      {always("307 X", "Location: /home\r\n", ""), always("404 Not Found", "", "")}.each do |o|
         run(o).should be_empty
         o.wire.size.should eq(1)
       end
@@ -121,7 +125,7 @@ describe R do
     it "a patched server that ignores the header, without sending the control" do
       o = always("307 X", TO_LOGIN, "")
       run(o).should be_empty
-      o.wire.size.should eq(2)
+      o.wire.size.should eq(1)
     end
 
     it "a 2xx that is the refusal page again, or a sign-in page served in place" do
@@ -135,7 +139,7 @@ describe R do
       {"404 Not Found", "500 Internal Server Error", "502 Bad Gateway"}.each do |status|
         o = ProbeSimOrigin.new(->(req : String) { subrequest(req) == R::VALUE ? {status, "", "x"} : {"307 X", TO_LOGIN, ""} })
         run(o).should be_empty
-        o.wire.size.should eq(2)
+        o.wire.size.should eq(1)
       end
     end
   end
@@ -153,13 +157,13 @@ describe R do
       with_store do |store|
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
-        rule.detections_all(plan, [refused, served, refused, served, refused], detail).size.should eq(1)
-        rule.detections_all(plan, [refused, served, refused], detail).should be_empty
-        rule.detections_all(plan, [refused, served, refused, refused, refused], detail).should be_empty
-        rule.detections_all(plan, [refused, served, served], detail).should be_empty
-        rule.detections_all(plan, [res.call("200 OK", "", "<p>home</p>", false), served, refused], detail).should be_empty
-        rule.detections_all(plan, [refused, res.call("200 OK", "", DASHBOARD, true), refused], detail).should be_empty
-        rule.detections_all(plan, [refused, served], detail).should be_empty
+        rule.detections_all(plan, [served, refused, refused, served, refused], detail).size.should eq(1)
+        rule.detections_all(plan, [served, refused, refused], detail).should be_empty
+        rule.detections_all(plan, [served, refused, refused, refused, refused], detail).should be_empty
+        rule.detections_all(plan, [served, refused, served, served, refused], detail).should be_empty
+        rule.detections_all(plan, [served, res.call("200 OK", "", "<p>home</p>", false), refused, served, refused], detail).should be_empty
+        rule.detections_all(plan, [res.call("200 OK", "", DASHBOARD, true), refused, refused, served, refused], detail).should be_empty
+        rule.detections_all(plan, [served, refused], detail).should be_empty
       end
     end
   end
@@ -213,7 +217,7 @@ describe R do
       seen = Set(String).new
       o = always("307 X", TO_LOGIN, "")
       [a, b].each { |f| probe_run_only(ID, f, o, seen: seen) }
-      o.wire.size.should eq(2)
+      o.wire.size.should eq(1)
     end
     rule.requests_per_flow.should eq(1..5)
   end
