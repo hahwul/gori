@@ -92,14 +92,14 @@ module Gori
       # (a payload that never left is not outstanding) and never interprets them; promotion is
       # `Probe::OutOfBand.sweep`'s job. Empty for every in-band rule.
       #
-      # `standby` holds the indexes of follow-ups that are sent only when the server refused `request`
-      # (`Evidence.refused?`), see `Rule#batch_groups`.
+      # `standby` holds the indexes of follow-ups that are sent only when the server refused an earlier
+      # request (`Evidence.refused?`), each with the index of that one's result, see `Rule#marked`.
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
         probe_timeout : Time::Span? = nil,
         oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
-        standby : Array(Int32) = [] of Int32
+        standby : Hash(Int32, Int32) = {} of Int32 => Int32
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority
@@ -210,6 +210,16 @@ module Gori
           opts.allow_unsafe || SAFE_METHODS.includes?(method_upcase)
         end
 
+        # Whether a control for a random `path` was redirected to the same path elsewhere (http to
+        # https, a bare name to `www.`). The origin does that to every path, so none is served here. A
+        # sign-in or a locale redirect names the path as well, but often behind the files that exist.
+        protected def sent_along?(control : Repeater::Result, path : String) : Bool
+          resp = Proxy::Codec::Http1.parse_response_head(control.head)
+          return false unless (300..399).includes?(resp.status)
+          authority, slash, rest = resp.headers.get?("Location").to_s.partition("//")[2].partition('/')
+          !authority.empty? && "#{slash}#{rest}" == path
+        end
+
         # Whether METHOD (already upcased) is eligible for a BODY-DIFFERENTIAL rule (compares
         # response bodies, so HEAD is always out). By default GET only; opts.allow_unsafe widens
         # to any body-bearing method (POST/PUT/PATCH/DELETE) but never HEAD.
@@ -293,18 +303,32 @@ module Gori
         end
 
         # `groups` of a batch rule with a canary for each slot, and what its plan needs of them.
-        # `spare` tells that the last group repeats some of the first (`marked`).
-        record Marked, params : Array(Param), groups : Array(Array({InsertionPoints::Slot, String})), spare : Bool do
+        # The groups from `spares` on repeat some of the first (`marked`); with `joint` the first of
+        # them holds several slots.
+        record Marked, params : Array(Param), groups : Array(Array({InsertionPoints::Slot, String})),
+          spares : Int32, joint : Bool do
           # `Plan#standby` of a rule that sends every group once per round.
-          def standby(rounds : Int32 = 1) : Array(Int32)
-            spare ? (1..rounds).map { |round| round * groups.size - 2 }.to_a : [] of Int32
+          def standby(rounds : Int32 = 1) : Hash(Int32, Int32)
+            waits = {} of Int32 => Int32
+            rounds.times do |round|
+              (spares...groups.size).each { |i| waits[round * groups.size + i - 1] = joint && i > spares ? spares : 0 }
+            end
+            waits
           end
         end
+
+        # One parameter that takes only what it knows (a category, a sort order) has the server refuse
+        # every request that changes it, so the last tries change one parameter each.
+        ALONE = 3
+
+        # Flat values, nested ones, and what `marked` may add.
+        MAX_GROUPS = 3 + ALONE
 
         # The same validator refuses a query or form value that has to be a number, and a server that
         # reads no line that long refuses them all. So a batch rule asks once more when its first
         # group was refused, with those of its slots alone that take any text, and no more of them
-        # than ROOM holds `payload` bytes each.
+        # than ROOM holds `payload` bytes each. Refused again, it asks about up to ALONE of them one by
+        # one.
         protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32) : Marked
           marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
           params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
@@ -312,8 +336,11 @@ module Gori
           # An empty field may be of any type (`min=&max=`).
           filled = free.reject { |(slot, _)| slot.value.empty? }
           free = (filled.empty? ? free : filled).first({ROOM // payload, 1}.max)
-          spare = !free.empty? && free.size < marks.first.size
-          Marked.new(params, spare ? marks << free : marks, spare)
+          spares = marks.size
+          joint = !free.empty? && free.size < marks.first.size
+          marks << free if joint
+          free.first(ALONE).each { |mark| marks << [mark] } if free.size > 1
+          Marked.new(params, marks, spares, joint)
         end
 
         # What a query string may be long behind IIS, less the captured one.

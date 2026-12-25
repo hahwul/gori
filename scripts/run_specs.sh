@@ -103,7 +103,9 @@ case $mode in
   local|ci|windows)
     case ${1:?expected spec paths, changed or shard} in
       shard)
-        plan=$(scripts/spec_shard.sh --plan "${2:?expected index}" "${3:?expected total}") ;;
+        plan_args=(--plan "${2:?expected index}" "${3:?expected total}")
+        if [[ $mode == windows ]]; then plan_args=(--windows "${plan_args[@]}"); fi
+        plan=$(scripts/spec_shard.sh "${plan_args[@]}") ;;
       changed)
         selected=$(scripts/spec_for_changes.sh "${2:?expected base ref}")
         if [[ -z $selected ]]; then

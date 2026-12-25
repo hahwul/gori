@@ -51,11 +51,14 @@ module Gori
       # The request gets NO answer while the name is in it (a timeout, a dropped connection)
       # and an answer as soon as it is not — see `Engine#isolate_error`.
       Error
-      # The response gains or loses a HEADER (by name) while its status and body stay put.
+      # The response gains or loses a HEADER, sets another cookie or changes a constant header's
+      # value, while its status and body stay put.
       ResponseHeaders
       # The value sent under this name is in the target afterwards, seen by a GET of the same
       # URL (`Miner::ReadBack`). Only for a request that writes.
       Stored
+      # The page SAYS something else (`Miner::Content`), at a size no different from its own churn.
+      Content
 
       def label : String
         to_s.underscore
@@ -184,11 +187,12 @@ module Gori
       # drift from this one.
 
       # The 8 bytes at `from` are all lower-hex (0-9 a-f) — a `gq`+8-hex canary's tail. `from`+8
-      # must be in bounds; every caller holds `i <= size - LEN`.
-      def self.hex_tail?(bytes : Bytes, from : Int32) : Bool
+      # must be in bounds; every caller holds `i <= size - LEN`. `any_case` takes A-F as well.
+      def self.hex_tail?(bytes : Bytes, from : Int32, any_case : Bool = false) : Bool
         i = 0
         while i < LEN - 2
           b = bytes.unsafe_fetch(from + i)
+          b |= 0x20_u8 if any_case
           return false unless (b >= 0x30_u8 && b <= 0x39_u8) || (b >= 0x61_u8 && b <= 0x66_u8)
           i += 1
         end
@@ -217,6 +221,18 @@ module Gori
           i = found
           yield i if bytes.unsafe_fetch(i + 1) == 0x71_u8 && hex_tail?(bytes, i + 2)
           i += 1
+        end
+      end
+
+      # The same for a canary the page upper-cased or capitalised (`GQ12AB…`, `Gq12ab…`): a
+      # currency or country code comes back that way. `each_token` finds the one that was sent.
+      def self.each_recased_token(bytes : Bytes, & : Int32 ->) : Nil
+        return if bytes.size < LEN
+        last = bytes.size - LEN
+        i = 0
+        while (found = bytes.index(0x47_u8, i)) && found <= last
+          yield found if bytes.unsafe_fetch(found + 1) | 0x20 == 0x71_u8 && hex_tail?(bytes, found + 2, any_case: true)
+          i = found + 1
         end
       end
 

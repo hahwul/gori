@@ -31,12 +31,14 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
-      plan.followups.size.should eq(3)
+      plan.followups.size.should eq(7)
       String.new(plan.request).should contain("/s?id=42 ")         # baseline: value unchanged
       String.new(plan.followups[0]).should contain("id=42%27%22 ") # probe: id=42'"
       # Only when the probe leaked something: the baseline again, and the quotes the other way round.
       String.new(plan.followups[1]).should contain("/s?id=42 ")
       String.new(plan.followups[2]).should contain("id=42%22%27 ")
+      # Only when the probe crashed the handler: two quotes, one, three, and a double one.
+      plan.followups.last(4).map { |r| String.new(r).lines.first.scan("%27").size }.should eq([2, 1, 3, 0])
     end
   end
 
@@ -163,6 +165,46 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
     end
   end
 
+  # The message stays on the server: all that shows is a 500.
+  it "tells a crash of the query by the parity of its quotes" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42&name=ab")
+      quotes = ->(req : String) { req.lines.first.partition("name=")[2].scan("%27").size }
+      silent = ProbeSimOrigin.new(->(req : String) { quotes.call(req).odd? ? {"500 X", "", "Server error"} : {"200 OK", "", "ok"} })
+      dets = probe_run_only("sqli_error_based", detail, silent)
+      dets.map { |d| {d.code, d.severity} }.should eq([{"sqli_error_based", Gori::Store::Severity::High}])
+      dets.first.evidence.not_nil!.should start_with("param `name`: ")
+      silent.wire.size.should eq(7) # the captured request, two probes and four of `name`
+      {
+        "any quote"           => ->(n : Int32) { n > 0 ? "500 X" : "200 OK" },
+        "one quote only"      => ->(n : Int32) { n == 1 ? "500 X" : "200 OK" },
+        "a gateway that gave" => ->(n : Int32) { n.odd? ? "503 X" : "200 OK" },
+      }.each do |label, status|
+        origin = ProbeSimOrigin.new(->(req : String) { {status.call(quotes.call(req)), "", "x"} })
+        probe_run_only("sqli_error_based", detail, origin).should be_empty, label
+      end
+      turn = 0
+      pool = ProbeSimOrigin.new(->(_req : String) { (turn += 1).even? ? {"500 X", "", "x"} : {"200 OK", "", "ok"} })
+      probe_run_only("sqli_error_based", probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=ab"), pool).should be_empty
+      # A splitter that reads both quotes, and a value in a filter language of the API's own.
+      splitter = ProbeSimOrigin.new(->(req : String) {
+        quotes.call(req).odd? || req.lines.first.scan("%22").size.odd? ? {"500 X", "", "x"} : {"200 OK", "", "ok"}
+      })
+      probe_run_only("sqli_error_based", detail, splitter).should be_empty
+      filter = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=color%20eq%20%27blue%27")
+      probe_run_only("sqli_error_based", filter, silent).should be_empty
+    end
+  end
+
+  it "does not ask for the parity of a page that answers" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=ab")
+      plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
+      probe_run_only("sqli_error_based", detail, plain).should be_empty
+      plain.wire.size.should eq(2)
+    end
+  end
+
   it "adds an ORA word boundary so a larger token does not false-match" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
@@ -205,8 +247,8 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
   it "adds no request to the SQL rule's" do
     with_store do |store|
       plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2")).not_nil!
-      plan.followups.size.should eq(5)
-      rule.requests_per_flow.should eq(2..8)
+      plan.followups.size.should eq(13)
+      rule.requests_per_flow.should eq(2..20)
     end
   end
 

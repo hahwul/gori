@@ -309,7 +309,7 @@ module Gori::Tui
     private def offer_passive_seed(store : Store, ev : Store::FlowEvent) : Nil
       return unless @passive
       return unless ev.kind == :updated # the response side exists only on the second event
-      detail = store.get_flow(ev.id)
+      detail = passive_read(store, ev.id)
       return unless detail
       # An event stream's head publishes `:updated` while it is still Pending (#1631); its
       # final write publishes again. The catch-up sweep skips the same rows (`complete?`).
@@ -335,6 +335,16 @@ module Gori::Tui
       ::Log.error(exception: ex) { "authorize passive seed dropped" }
     end
 
+    # A flow for the watcher, without its bodies when it will be refused for what it is: most of what
+    # a browser loads is scripts and pictures. `accept_seed` gives the same reason, and counts it.
+    private def passive_read(store : Store, id : Int64) : Store::FlowDetail?
+      light = store.get_flow(id, body_max: 0) || return nil
+      return light if light.row.state.pending?
+      refused = Authorize::Passive.passive_skip_reason(light, identities)
+      return light if refused && Authorize::Passive.final?(refused)
+      store.get_flow(id)
+    end
+
     # The live feed DROPS on a full channel (see `Store#publish`), and both this consumer and
     # the main fiber can fall behind a burst of browsing. Without a sweep a dropped event is a
     # silently untested endpoint — the same reason `Probe::Analyzer` runs one. Re-reading is
@@ -356,7 +366,7 @@ module Gori::Tui
             # permanently winning the skip tally — hiding the reason worth reading.
             # Nor is a flow refused for what it is worth reading again.
             next if @passive_refused.includes?(row.id) || @passive_seen.includes?(Authorize::Passive.key(row))
-            detail = store.get_flow(row.id)
+            detail = passive_read(store, row.id)
             next unless detail
             select
             when @seeds.send(detail)
@@ -950,7 +960,13 @@ module Gori::Tui
 
     private def found_phrase(done : Int32, bypasses : Int32) : String
       return object_found_phrase(bypasses) if @view.object_tests_only?(@batch_ids)
-      return "ran #{done} · no identity matched the baseline#{review_phrase}" if bypasses.zero?
+      if bypasses.zero?
+        # Said in place of a clean result, which it may not be: that user's session may be over.
+        if name = @view.signed_out_in(@batch_ids).first?
+          return "ran #{done} · #{name} was only asked to sign in — session expired?#{review_phrase}"
+        end
+        return "ran #{done} · no identity matched the baseline#{review_phrase}"
+      end
       "ran #{done} · #{bypasses} identity result#{bypasses == 1 ? "" : "s"} matched the baseline" \
       "#{review_phrase} — review for access-control bypass"
     end

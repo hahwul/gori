@@ -234,9 +234,18 @@ module Gori
           return nil unless ct && !Gori::MediaType.html_document?(ct)
           path = path_only(Active.origin_form(target))
           seg = first_segment(path) || return nil # path must be /<seg>/<more>
-          return nil unless file_headers?(detail.response_head)
+          return nil if !file_headers?(detail.response_head) || other_server?(detail.response_head)
           ext = File.extname(path[(path.rindex!('/') + 1)..])
           {method_up, "#{second_prefix(path) || "/#{seg}"}/*#{ext}"}
+        end
+
+        # A server that names itself is the one a client talks to: nginx puts its own name over that of
+        # what it proxies.
+        OTHER_SERVERS = {"amazons3", "microsoft-iis", "kestrel", "github.com", "cloudflare-r2", "gse", "sffe"}
+
+        private def other_server?(head : Bytes?) : Bool
+          name = head.try { |h| Proxy::Codec::Http1.parse_response_head(h).headers.get?("Server") } || return false
+          OTHER_SERVERS.includes?(name.partition('/')[0].strip.downcase)
         end
 
         # nginx sends the file's own date and tag with every file it reads from an alias, unless told

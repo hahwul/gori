@@ -125,9 +125,9 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
     end
     findings.map { |f| {f.name, f.evidence, f.confidence} }
       .should eq([{"cb", M::Evidence::Reflection, M::Confidence::Confirmed}])
-    # 2 stability, 1 control, the bucket probe, its one jitter control, and two confirm rounds
-    # with no control of their own.
-    backend.sent.should eq(3 + 1 + 1 + 2)
+    # 2 stability, 1 control, the bucket probe, and two confirm rounds: every name in the
+    # bucket reflected, so nothing is left to hold against a control.
+    backend.sent.should eq(3 + 1 + 2)
   end
 
   # The header shows up once, enough to nominate the name, and never again. Every later body
@@ -150,10 +150,9 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
     done.not_nil!.names_done.should eq(1)
   end
 
-  # Round 1 reproduces the length. Round 2 is inside the band and carries a header the
-  # controls do not. That round is not a metric hit, and it must not discard the one already
-  # counted: one hit of two is a tentative length finding, not a clean miss.
-  it "keeps a metric hit when a later confirm round differs only in its headers" do
+  # Round 1 reproduces the length and no round after it does. A page that wanders does that by
+  # itself; a parameter that changes the size changes it every time. Tested, and not a finding.
+  it "drops a size that one confirm round reproduced and the next did not" do
     backend = LengthThenHeaderBackend.new(origin)
     c = M::Config.new
     c.concurrency = 1
@@ -165,8 +164,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
       findings << ev.finding if ev.is_a?(M::FindingEvent)
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    findings.map { |f| {f.name, f.evidence, f.confidence} }
-      .should eq([{"secret", M::Evidence::Length, M::Confidence::Tentative}])
+    findings.should be_empty
     done.not_nil!.names_untested.should eq(0)
   end
 end

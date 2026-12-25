@@ -8,6 +8,7 @@ require "./identity"
 require "./object_ids"
 require "./sweep"
 require "./passive"
+require "./signed_out"
 require "../plural"
 
 module Gori::Authorize
@@ -85,9 +86,9 @@ module Gori::Authorize
   end
 
   # One flow the selection reached but the run will not replay. `reason` is a
-  # `Passive.skip_reason` symbol (plus `:out_of_scope` / `:duplicate` / `:missing`, which the
-  # selection decides rather than the flow itself; a `:missing` row has no method or url), so `Passive.reason_label` is the one place a
-  # sentence for it is written.
+  # `Passive.skip_reason` symbol (plus `:out_of_scope` / `:duplicate` / `:repeated` / `:missing`,
+  # which the selection decides rather than the flow itself; a `:missing` row has no method or url),
+  # so `Passive.reason_label` is the one place a sentence for it is written.
   struct Skipped
     getter flow_id : Int64
     getter method : String
@@ -231,6 +232,7 @@ module Gori::Authorize
 
     # `targets × identities`, and the baseline once more per GET (`Round#settle`): what the run
     # could send if every identity changed every request and every answer needed the second look.
+    # A request that a rate limit turned away and is sent again is not in it (`Patience`).
     # A safety cap is judged on this, not on `total_sends`, which is a plan-time prediction the
     # engine re-decides per send (a slot refreshed before the send can change what it carries).
     def send_bound : Int32
@@ -542,6 +544,7 @@ module Gori::Authorize
       targets = [] of Store::FlowDetail
       skipped = [] of Skipped
       seen = Set(Int64).new
+      asked = Set(Question).new
       details.each do |detail|
         row = detail.row
         if reason = skip_reason(detail, identities, options)
@@ -570,9 +573,28 @@ module Gori::Authorize
           skipped << Skipped.new(row.id, row.method, row.url, :duplicate)
           next
         end
+        # A poll or a page opened ten times is one question. Only for the query's rows, whose newest
+        # copy comes first: a flow named by id is replayed.
+        if !asked.add?(question(detail)) && !options.flow_ids.includes?(row.id)
+          skipped << Skipped.new(row.id, row.method, row.url, :repeated)
+          next
+        end
         targets << detail
       end
       {targets, skipped}
+    end
+
+    # What a flow asks: its URL, the status it was answered with, and the bytes it is replayed with.
+    # Its session is in those, so one endpoint captured as two users is two questions. The status
+    # keeps a page that was served beside a later capture that was not.
+    private alias Question = {String, String?, Int32?, Bytes, Bytes?}
+
+    private def self.question(detail : Store::FlowDetail) : Question
+      row = detail.row
+      told = ["Referer"]
+      told.concat(CONDITIONAL_HEADERS) if Passive::SAFE_METHODS.includes?(row.method.upcase)
+      head = SessionSlot.overlay_head(detail.request_head, Identity.new("", remove_headers: told))
+      {row.url, Repeater::FlowRequest.captured_sni(detail), row.status, head, detail.request_body}
     end
 
     # `Passive.skip_reason`, with the unsafe-method refusal lifted when the surface asked for

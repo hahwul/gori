@@ -21,6 +21,14 @@ module Gori
 
       private SOURCE_TRUNCATION_NOTE = "[… body truncated or omitted before export …]"
 
+      private def self.each_issue(issues : Array(Store::Issue), store : Store?, &) : Nil
+        if store && issues.size > 1
+          store.each_issue_with_relations(issues) { |issue, related| yield issue, related }
+        else
+          issues.each { |issue| yield issue, nil }
+        end
+      end
+
       # `matcher` is the project's redaction profile (`Redact::Policy.ambient`): the report embeds
       # each linked flow's request and response, and a shared report is the export that profile
       # exists for — `show`, History and MCP already sanitize the same bodies through it.
@@ -33,8 +41,8 @@ module Gori
           io << "# Issues — " << Markdown.escape(project_name) << "\n\n"
           io << "_" << issues.size << " issues · exported " << Time.local.to_s("%Y-%m-%d %H:%M") << "_\n"
           first_copy = nil
-          issues.each do |f|
-            id = append_stored_issue(io, f, store, matcher, flow_loader, include_sensitive)
+          each_issue(issues, store) do |f, related|
+            id = append_stored_issue(io, f, store, matcher, flow_loader, include_sensitive, related)
             first_copy ||= id
           end
           append_evidence_hint(io, first_copy)
@@ -51,11 +59,11 @@ module Gori
 
       private def self.append_stored_issue(io : String::Builder, f : Store::Issue, store : Store,
                                            matcher : Redact::Matcher?, flow_loader : Proc(Int64, Store::FlowDetail?)? = nil,
-                                           include_sensitive : Bool = false) : Int64?
+                                           include_sensitive : Bool = false, related : Store::IssueRelations? = nil) : Int64?
         flow = f.flow_id.try { |fid| flow_loader ? flow_loader.call(fid) : store.get_flow(fid) }
         flow = Redact::Wire.flow(flow, matcher)[0] if flow && matcher
-        frozen = store.issue_evidence(f.id)
-        append_issue(io, f, resolve_issue_links(f, store, flow, include_sensitive), frozen)
+        frozen = related.try(&.evidence) || store.issue_evidence(f.id)
+        append_issue(io, f, resolve_issue_links(f, store, flow, include_sensitive, related), frozen)
         if flow
           append_evidence(io, "Request", flow.request_head, flow.request_body, flow.request_body_truncated?, include_sensitive)
           append_evidence(io, "Response", flow.response_head, flow.response_body, flow.response_body_truncated?, include_sensitive)
@@ -77,10 +85,9 @@ module Gori
       # Only the Markdown report appends evidence fences; SARIF emits the exchange in
       # webRequest/webResponse.
       #
-      # `frozen` (#1038) arrives pre-fetched for the same reason — one store read per issue,
-      # paid by the caller that has the store. The SARIF writer leaves it empty: its result
-      # already carries the exchange as webRequest/webResponse, and a provenance block about
-      # copies it does not include would be a list of hashes with nothing to check them against.
+      # `frozen` (#1038) arrives pre-fetched by the caller that has the store.
+      # SARIF leaves it empty because the result already carries the exchange as
+      # webRequest/webResponse. Hashes of omitted copies would have nothing to check against.
       private def self.append_issue(io : String::Builder, f : Store::Issue, resolved_links : Array(Links::Resolved),
                                     frozen : Array(Store::IssueEvidenceMeta) = [] of Store::IssueEvidenceMeta) : Nil
         io << "\n## [" << f.severity.label << "] " << Markdown.escape(f.title) << "\n\n"
@@ -118,8 +125,8 @@ module Gori
       # list instead. Same count either way — the flow appears exactly once — so a reader
       # parsing `### Related` sees one more entry and no duplicate.
       protected def self.resolve_issue_links(f : Store::Issue, store : Store, flow : Store::FlowDetail?,
-                                             include_sensitive : Bool) : Array(Links::Resolved)
-        links = Links.issue_links(store.list_links(Store::LinkOwnerKind::Issue, f.id), f)
+                                             include_sensitive : Bool, related : Store::IssueRelations? = nil) : Array(Links::Resolved)
+        links = issue_links(f, store, related)
         links.map do |link|
           resolved = Links.resolve(store, link)
           if !include_sensitive && link.ref_kind.flow?
@@ -132,10 +139,15 @@ module Gori
         end
       end
 
+      private def self.issue_links(f : Store::Issue, store : Store, related : Store::IssueRelations?) : Array(Store::EntityLink)
+        links = related.try(&.links) || store.list_links(Store::LinkOwnerKind::Issue, f.id)
+        Links.issue_links(links, f)
+      end
+
       def self.json(issues : Array(Store::Issue), store : Store? = nil) : String
         JSON.build do |j|
           j.array do
-            issues.each { |f| issue_object(j, f, store) }
+            each_issue(issues, store) { |f, related| issue_object(j, f, store, related) }
           end
         end
       end
@@ -147,7 +159,7 @@ module Gori
         JSON.build { |j| issue_object(j, f, store) }
       end
 
-      def self.issue_object(j : JSON::Builder, f : Store::Issue, store : Store?) : Nil
+      def self.issue_object(j : JSON::Builder, f : Store::Issue, store : Store?, related : Store::IssueRelations? = nil) : Nil
         j.object do
           j.field "id", f.id
           # title/host: normalise with one_line (scrub + collapse control chars) — they're
@@ -172,10 +184,10 @@ module Gori
           # Unscrubbed, a raw invalid byte breaks the JSON's UTF-8 contract.
           j.field "notes", f.notes.scrub
           j.field "links" do
-            j.array { append_links_json(j, f, store) }
+            j.array { append_links_json(j, f, store, related: related) }
           end
           j.field "evidence" do
-            j.array { append_evidence_json(j, f, store) }
+            j.array { append_evidence_json(j, f, store, related: related) }
           end
         end
       end
@@ -302,9 +314,9 @@ module Gori
       # `cap`: emit only the first `cap` copies (MCP's reply budget); the export passes none.
       # Returns how many there are in all, so a capped caller can say what it left out.
       def self.append_evidence_json(j : JSON::Builder, f : Store::Issue, store : Store?,
-                                    cap : Int32? = nil) : Int32
+                                    cap : Int32? = nil, *, related : Store::IssueRelations? = nil) : Int32
         return 0 unless store
-        metas = store.issue_evidence(f.id)
+        metas = related.try(&.evidence) || store.issue_evidence(f.id)
         (cap ? metas.first(cap) : metas).each { |m| j.object { evidence_fields(j, m) } }
         metas.size
       end
@@ -343,9 +355,9 @@ module Gori
       # entry of this array.
       # `cap` and the return value as `append_evidence_json`'s; only the emitted links resolve.
       def self.append_links_json(j : JSON::Builder, f : Store::Issue, store : Store?,
-                                 cap : Int32? = nil) : Int32
+                                 cap : Int32? = nil, *, related : Store::IssueRelations? = nil) : Int32
         return 0 unless store
-        links = Links.issue_links(store.list_links(Store::LinkOwnerKind::Issue, f.id), f)
+        links = issue_links(f, store, related)
         Links.resolve_all(store, cap ? links.first(cap) : links).each do |res|
           j.object do
             # `id` and `ref_kind` are the names `gori run links` and MCP `list_links` use for

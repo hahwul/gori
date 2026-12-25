@@ -3,6 +3,9 @@ require "../repeater/engine"
 require "../discover/fingerprint"
 require "../plural"
 require "../proxy/codec/content_decode"
+require "./barrier"
+require "./content"
+require "./envelope"
 require "./redirect"
 require "./refusal"
 require "../sign_in"
@@ -40,12 +43,19 @@ module Gori
       # a cookie, HTTPS or slash bounce. It says nothing about who may read the page.
       getter? returns_here : Bool
 
+      # The body is JSON with nothing in it (`Envelope#blank?`), or says that the request failed
+      # without saying it is about the requester.
+      getter? blank : Bool
+      getter? failed : Bool
+
       @refusal : String?
+      @barrier : String?
 
       def initialize(@status : Int32?, @size : Int64?, @simhash : UInt64, @error : String? = nil,
                      @location : String? = nil, @content_length : Int64? = nil,
                      @etag : String? = nil, @head_request : Bool = false,
                      @digest : Bytes? = nil, *, @refusal : String? = nil,
+                     @barrier : String? = nil, @blank : Bool = false, @failed : Bool = false,
                      @landing : URI? = nil, @returns_here : Bool = false)
         @landing ||= Redirect.parse(@location)
       end
@@ -53,7 +63,8 @@ module Gori
       # This summary with a refusal only the caller could see (`Engine` holds the capture).
       def refused(why : String) : ResponseSummary
         ResponseSummary.new(@status, @size, @simhash, @error, @location, @content_length, @etag,
-          @head_request, @digest, refusal: why, landing: @landing, returns_here: @returns_here)
+          @head_request, @digest, refusal: why, barrier: @barrier, blank: @blank, failed: @failed,
+          landing: @landing, returns_here: @returns_here)
       end
 
       # Could this response have carried a body at all? A HEAD reply and a `304 Not Modified`
@@ -75,12 +86,19 @@ module Gori
       # nil — no parseable status line — is not a denial: that is an errored exchange, and
       # `error` already speaks for it.
       #
-      # A `refusal` is the same fact under a 2xx or 3xx status.
+      # A `refusal`, a `barrier` and a failure in the body are the same fact under a 2xx or 3xx status.
       def denied? : Bool
         s = @status
         return false unless s
-        s >= 400 || !refusal.nil?
+        s >= 400 || !denial.nil?
       end
+
+      # `denied?` in words, as a predicate; nil when the status is all there is to say.
+      def denial : String?
+        barrier || refusal || (FAILED_NOTE if @failed)
+      end
+
+      FAILED_NOTE = "answered with an error in its body"
 
       # How a response that is not a 4xx/5xx still turned the requester away, as a predicate
       # ("was redirected to a sign-in page"); nil when nothing says it did.
@@ -90,9 +108,26 @@ module Gori
         "was redirected to a sign-in page" if @landing.try { |uri| SignIn.page?(uri.path) }
       end
 
-      # The server was busy or a hop was down, so this answer is not about the requester.
+      # Does it say that nobody is signed in: a 401, the same in its body or as a gRPC status, or a
+      # redirect to a sign-in page?
+      def unauthenticated? : Bool
+        return true if @status == 401 || @refusal.try { |said| UNAUTHENTICATED.any? { |sign| said.includes?(sign) } }
+        @status.try(&.//(100)) == 3 && (@landing.try { |uri| SignIn.page?(uri.path) } || false)
+      end
+
+      UNAUTHENTICATED = {"error code 401 in its body", "gRPC status 16 ("}
+
+      # What this answer is about when it is not the requester (`Barrier`), as a predicate.
+      def barrier : String?
+        return @barrier if @barrier
+        "answered #{@status}, which says the server was busy, not that access was refused" if transient?
+      end
+
+      # The server was busy or a hop was down. 520 to 530 are Cloudflare's, for an origin it cannot
+      # reach.
       def transient? : Bool
-        @status.in?(408, 425, 429, 502, 503, 504)
+        s = @status || return false
+        s.in?(408, 425, 429, 502, 503, 504) || 520 <= s <= 530
       end
 
       # The body as the site wrote it, or nil when there is none.
@@ -115,12 +150,23 @@ module Gori
         etag = header_of(result, "etag").try(&.strip.presence)
         size = body.try(&.size.to_i64) || 0_i64
         hash = alike.try(&.simhash) || (body ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64)
-        code = body.try { |b| Refusal.stated_code(b) } if status.try(&.//(100)) == 2
+        said = body.try { |b| Envelope.read(b) } if status.try(&.//(100)) == 2
+        refusal, barrier = turned_away(status, result.head, body, said)
         landing = Redirect.resolve(url, location)
         new(status, size, hash, location: location, content_length: length, etag: etag,
           head_request: head_request, digest: alike.try(&.digest) || body.try { |b| Digest::SHA256.digest(b) },
-          refusal: code.try { |c| "answered #{status} with error code #{c} in its body" },
+          refusal: refusal, barrier: barrier, blank: said.try(&.blank?) || false, failed: said.try(&.failed?) || false,
           landing: landing, returns_here: Redirect.same_page?(url, landing))
+      end
+
+      # {refusal, barrier}
+      private def self.turned_away(status : Int32?, head : Bytes, body : Bytes?, said : Envelope?) : {String?, String?}
+        return {nil, nil} unless status
+        if call = Barrier.grpc(head, body)
+          return Barrier::GRPC_BUSY.includes?(call[0]) ? {nil, call[1]} : {call[1], nil}
+        end
+        return {nil, "answered #{status} with a load limit in its body, not a refusal"} if said.try(&.busy?)
+        {said.try(&.refusal).try { |what| "answered #{status} #{what} in its body" }, Barrier.of(status, head, body)}
       end
 
       # One header from a finished send. The parsed `RawResponse` when the sender produced one,
@@ -181,22 +227,6 @@ module Gori
         return nil if digits.empty?
         String.new(Slice.new(digits.to_unsafe, digits.size)).to_i?
       end
-    end
-
-    # The runs of letters, digits, `_` and non-ASCII bytes in `text`, as slices of it: the values
-    # two answers are compared by.
-    def self.values(text : Bytes, into : Set(Bytes) = Set(Bytes).new) : Set(Bytes)
-      start = nil.as(Int32?)
-      text.each_with_index do |b, i|
-        if b >= 0x80_u8 || b == 0x5f_u8 || b.unsafe_chr.ascii_alphanumeric?
-          start ||= i
-        elsif s = start
-          into << text[s, i - s]
-          start = nil
-        end
-      end
-      start.try { |s| into << text[s, text.size - s] }
-      into
     end
 
     # A number, a UUID, a long hex or an opaque token with a digit in it; not `v1`.
@@ -305,6 +335,9 @@ module Gori
         end
 
         # The baseline was served (checked above) and this answer says, at 200, that it was not.
+        if why = other.barrier
+          return {Verdict::Review, why}
+        end
         if why = other.refusal
           return {Verdict::Different, why}
         end
@@ -348,8 +381,8 @@ module Gori
         if !no_body?(baseline) && identical?(baseline, other)
           return {Verdict::Review, leak_note(other)}
         end
-        if other.transient?
-          return {Verdict::Review, "answered #{other.status}, which says the server was busy, not that access was refused"}
+        if why = other.barrier
+          return {Verdict::Review, why}
         end
         if other.returns_here?
           return {Verdict::Review, "was redirected back to this same URL, which is not a refusal"}
@@ -369,6 +402,10 @@ module Gori
       def self.similar_note(baseline : Set(Bytes), other : Set(Bytes)) : String
         n = {(other - baseline).size, (baseline - other).size}.max
         return "similar, not identical: the same values in another order or spacing" if n.zero?
+        changed_note(n)
+      end
+
+      def self.changed_note(n : Int32) : String
         "similar, not identical: #{Gori.plural(n, "value")} #{n == 1 ? "differs" : "differ"} from the baseline's"
       end
 

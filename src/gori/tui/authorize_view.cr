@@ -11,6 +11,7 @@ require "./authorize_detail"
 require "../authorize/engine"
 require "../authorize/object_ids"
 require "../authorize/passive"
+require "../authorize/signed_out"
 require "../repeater/message_lines"
 require "../store/models"
 require "../plural"
@@ -288,11 +289,17 @@ module Gori::Tui
     # previous send errored (no verdict either way), or the result predates the identity set
     # now configured.
     def pending_entries : Array(Entry)
-      @entries.select { |e| pending?(e) }
+      @entries.select { |e| pending?(e) || never_asked?(e) }
     end
 
     def pending_count : Int32
-      @entries.count { |e| pending?(e) }
+      @entries.count { |e| pending?(e) || never_asked?(e) }
+    end
+
+    # The run took the host for down and sent nothing for it (`Authorize::Patience`). Not for
+    # passive's own re-run, which would ask a dead host for ever.
+    private def never_asked?(e : Entry) : Bool
+      e.state != :running && (e.target.try(&.trials.all?(&.not_asked?)) || false)
     end
 
     private def pending?(e : Entry) : Bool
@@ -380,6 +387,13 @@ module Gori::Tui
     # Every row of this batch tests object ids, so its summary speaks of objects.
     def object_tests_only?(ids : Set(Int32)) : Bool
       @entries.none? { |e| ids.includes?(e.id) && e.object_test.nil? }
+    end
+
+    # The identities the batch only ever got a sign-in for (`Authorize::SignedOut`).
+    def signed_out_in(ids : Set(Int32)) : Array(String)
+      tally = Authorize::SignedOut.new(@identities)
+      @entries.each { |e| e.target.try { |t| tally.add(t) } if ids.includes?(e.id) }
+      tally.names
     end
 
     def reviews_in(ids : Set(Int32)) : Int32

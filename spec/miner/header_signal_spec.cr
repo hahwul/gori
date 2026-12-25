@@ -124,7 +124,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
     report = M::Baseline.new(backend, base, c).calibrate([M::Location::Query], {M::Location::Query => 8})
-    report.header_controls[M::Location::Query].should eq(Set{"x-count"})
+    report.header_controls[M::Location::Query].should eq(Set{"x-count", "=x-count: many"})
     report.header_seen.should eq(Set(String).new)
 
     # …and through the run: the secret's bucket sends controls, each of which carries
@@ -175,11 +175,11 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_true
   end
 
-  # Send 11 is the second confirm round's probe (…7 round-0 probe, 8-9 its controls, 10 the
-  # odd round's control-first). It comes back a 502: a different page, which says nothing
-  # about the header. Untested — and the real header is NOT learned as noise.
+  # Send 8 is one of the three confirm rounds (2 stability, 1 control, the bucket probe and its
+  # 2 controls, then the rounds). It comes back a 502: a different page, which says nothing
+  # about the header. The round is asked again — and the real header is NOT learned as noise.
   it "does not learn a real header as noise from one unrelated error page" do
-    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 11, server: true)
+    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 8, server: true)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -187,7 +187,8 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     done = nil.as(M::Progress?)
     engine = M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c)
     engine.run { |ev| done = ev.progress if ev.is_a?(M::DoneEvent) }
-    done.not_nil!.names_untested.should eq(1)
+    done.not_nil!.found.should eq(1)
+    done.not_nil!.names_untested.should eq(0)
     engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_false
   end
 
@@ -231,10 +232,10 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     done.not_nil!.names_done.should eq(41)
   end
 
-  # Send 8 is the first control of the first confirm round (2 stability, 1 control, the bucket
-  # probe, its 2 controls, the round's probe). No control, no verdict: untested, never clean.
-  it "counts a header candidate untested when a confirm round's control fails" do
-    backend = HeaderBackend.new(origin, "secret", fail_at: 8)
+  # Send 10 is the control after the confirm rounds (2 stability, 1 control, the bucket probe,
+  # its 2 controls, 3 rounds). No control, no verdict: untested, never clean.
+  it "counts a header candidate untested when the control after its rounds fails" do
+    backend = HeaderBackend.new(origin, "secret", fail_at: 10)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -251,11 +252,11 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     done.not_nil!.errors.should eq(1)
   end
 
-  # Send 8 is the first control of the first confirm round, and it comes back a 502. An error
-  # page is no control: the candidate is untested, and the baseline's constant header is not
-  # struck from the run's expectations.
+  # Send 10 is the control after the confirm rounds, and it comes back a 502. An error page is
+  # no control: the candidate is untested, and the baseline's constant header is not struck
+  # from the run's expectations.
   it "does not learn from a control that answered with an error page" do
-    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 8, server: true)
+    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 10, server: true)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -273,9 +274,10 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_false
   end
 
-  # Every name in the bucket reflected, so nothing is left to call untested — the control that
-  # failed (send 5) is still one failed send, and is counted.
-  it "counts the failed header control of a bucket whose every name reflected" do
+  # Send 5 is the first confirm round, which carries a made-up name beside the reflected one.
+  # The name was answered with others beside it before, so the made-up one may be what failed:
+  # the round goes out again without it.
+  it "asks a reflection round again without its made-up name when it failed" do
     backend = HeaderBackend.new(origin, "secret", echo: true, fail_at: 5)
     c = M::Config.new
     c.concurrency = 1
@@ -288,8 +290,8 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
       findings << ev.finding if ev.is_a?(M::FindingEvent)
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    findings.map(&.name).should eq(["secret"])
-    done.not_nil!.errors.should eq(1)
+    findings.map { |f| {f.name, f.confidence} }.should eq([{"secret", M::Confidence::Confirmed}])
+    done.not_nil!.errors.should eq(0)
     done.not_nil!.names_untested.should eq(0)
   end
 

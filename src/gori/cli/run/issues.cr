@@ -86,27 +86,23 @@ module Gori
         # evidence), then close BEFORE any file I/O so a write failure can't leak the
         # connection — and so the abort below runs after a clean close.
         result = begin
-          issues = store.issues
-          if q = query
-            issues = Issues::Filter.parse(q).apply(issues)
-          end
+          filter = query.try { |q| Issues::Filter.parse(q) }
           if count_only
-            puts format == :json ? {count: issues.size}.to_json : issues.size
+            count = issues_count(store, filter)
+            puts format == :json ? {count: count}.to_json : count
             return
           end
-          # `text` to STDOUT only: every other format has a meaningful empty document (an empty
-          # JSON array, a header-only report, a SARIF log with `results: []` — which is how a CI
-          # gate learns the scan RAN and found nothing), and an --export always writes its document
-          # (to the file, or to stdout for `-`).
-          if issues.empty? && format == :text && export_path.nil?
-            STDERR.puts query.try { |qq| "no issues match #{qq.inspect}" } || "no issues"
-            return
-          end
-          {issues_report(issues, store, project.name, format, include_sensitive), issues.size}
+          issues_report(store, project.name, filter, format, include_sensitive)
         ensure
           store.close
         end
         content, count = result
+        # Only a plain listing prints a notice. Reports and explicit exports have
+        # meaningful empty documents, including a JSON array with no elements.
+        if count == 0 && format == :text && export_path.nil?
+          STDERR.puts query.try { |qq| "no issues match #{qq.inspect}" } || "no issues"
+          return
+        end
         write_issues_report(content, count, export_path, project)
       end
 
@@ -129,16 +125,32 @@ module Gori
         query
       end
 
-      private def self.issues_report(issues : Array(Store::Issue), store : Store, project_name : String,
-                                     format : Symbol, include_sensitive : Bool) : String
-        case format
-        when :json     then Issues::Export.json(issues, store)
-        when :markdown then Issues::Export.markdown(issues, store, project_name, Redact::Policy.ambient(store))
-        when :sarif
-          Issues::Export.sarif(issues, store, project_name, include_sensitive,
-            include_sensitive ? nil : Redact::Policy.ambient(store))
-        else issues_text(issues)
+      # The filter and the one-line listing only inspect IssueBase fields.
+      # Large writeups stay in SQLite unless the report includes their contents.
+      private def self.issues_count(store : Store, filter : Issues::Filter?) : Int32
+        return store.count_issues unless filter
+        store.issue_rows.count { |row| filter.matches?(row) }
+      end
+
+      private def self.issues_report(store : Store, project_name : String, filter : Issues::Filter?,
+                                     format : Symbol, include_sensitive : Bool) : {String, Int32}
+        if format == :text
+          rows = store.issue_rows
+          rows = filter.apply(rows) if filter
+          return {issues_text(rows), rows.size}
         end
+
+        issues = store.issues
+        issues = filter.apply(issues) if filter
+        content = case format
+                  when :json     then Issues::Export.json(issues, store)
+                  when :markdown then Issues::Export.markdown(issues, store, project_name, Redact::Policy.ambient(store))
+                  when :sarif
+                    Issues::Export.sarif(issues, store, project_name, include_sensitive,
+                      include_sensitive ? nil : Redact::Policy.ambient(store))
+                  else raise ArgumentError.new("unknown issue report format #{format}")
+                  end
+        {content, issues.size}
       end
 
       private def self.write_issues_report(content : String, count : Int32, export_path : String?, project : Project,
@@ -664,7 +676,7 @@ module Gori
         end
       end
 
-      private def self.issues_text(issues : Array(Store::Issue)) : String
+      private def self.issues_text(issues : Array(Store::IssueRow) | Array(Store::Issue)) : String
         String.build do |io|
           issues.each do |f|
             # sprintf, not Float64#to_s: `--cvss 8.85` is accepted, and the TUI, SARIF's

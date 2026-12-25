@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # --batches PATH... plans sequential local builds. --plan INDEX TOTAL returns
 # one CI runner's batches. INDEX TOTAL alone lists its files without batch IDs.
+# Prefix with --windows to assign the same batches using Windows timings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
+windows=0
+if [[ ${1:-} == --windows ]]; then windows=1; shift; fi
 max_override=256
 batch_files=${GORI_SPEC_BATCH_FILES:-$max_override}
 if [[ ! $batch_files =~ ^[1-9][0-9]{0,2}$ || $batch_files -gt $max_override ]]; then
@@ -37,7 +40,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
   awk 'NF >= 2 && $2 != "total" { size = $1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); print size, $0 }' |
   sort -u -k2 |
   awk -v idx="$idx" -v total="$total" -v plan="$plan" \
-      -v batch_files="$batch_files" '
+      -v batch_files="$batch_files" -v windows="$windows" '
     BEGIN {
       # Bound shared application builds even for small files. The TUI
       # weight halves both the file and byte budgets.
@@ -48,9 +51,11 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
-        split(row, fields, "\t")
+        columns = split(row, fields, "\t")
         if (fields[2] == 1) light[fields[1]] = 1
-        seconds[fields[1]] = fields[3] + 0
+        # windows_specs.sh runs four files at once. Older inventories
+        # only have a single shared time estimate.
+        seconds[fields[1]] = windows && columns >= 4 ? fields[4] / 4 : fields[3] + 0
       }
       close(hints)
     }

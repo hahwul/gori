@@ -48,7 +48,7 @@ module Gori
         # One, another for JSON values below the root, and another without the typed values when the
         # server refused the first (`marked`).
         def requests_per_flow : Range(Int32, Int32)
-          1..3
+          1..MAX_GROUPS
         end
 
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the

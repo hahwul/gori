@@ -55,7 +55,7 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 | Run isolated specs | `just test-isolated tui`, `just test-isolated settings`, or `just test-isolated all` includes only files using the smaller test helpers. |
 | Bound the number of files per compile | `just test-batched store 10` includes integration specs. Use `root` for the files directly under `spec/`, or `all` for the whole tree. |
 | Run a test area | `just test tui` or `just t store` runs the specs under `spec/tui/` or `spec/store/`. |
-| Select tests by change, file or shard | `just test-changed HEAD` checks uncommitted changes. `just test-file spec/gori_spec.cr` keeps debug info. `just test-shard 0` runs the first CI shard. |
+| Select tests by change, file or shard | `just test-changed HEAD` checks uncommitted changes. `just test-file spec/gori_spec.cr` keeps debug info. `just test-shard 0` runs the first Linux CI shard. |
 | Build and run a local image | `just image-build` and `just image-run` use Docker and `gori:dev`. For Apple container, use `just image-build container` and `just image-run container`. |
 | Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
 | Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
@@ -114,8 +114,9 @@ For a smaller build, set `GORI_SPEC_BATCH_FILES` to a number from 1 to 256.
 The path-specific limits still apply.
 For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
-To inspect the plan without compiling, run `scripts/spec_shard.sh --batches spec`
-or `scripts/spec_shard.sh --plan 2 4` for that shard.
+Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
+Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 6` or the third
+Windows shard with `scripts/spec_shard.sh --windows --plan 2 6`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -138,7 +139,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 129 or more | 8 | 22 |
 
 All compiler processes exit before the test starts. Batches run
-sequentially on each machine. Full CI uses four independent shards. Windows
+sequentially on each machine. Full CI uses six shards per platform. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch.
 
@@ -158,8 +159,9 @@ The planner assigns whole batches to runners. It estimates 100 seconds to
 compile the shared application and 125 seconds for a 32-file controller
 batch. Isolated batches skip this charge. It adds one second per 64 KiB of
 weighted source and the recorded example times. TUI and mixed batches count
-bytes twice. These estimates only affect runner assignment. The on-disk file
-list determines which specs run.
+bytes twice. Linux and Windows use separate timings to assign the same batches
+to runners. Windows divides its times by four to account for concurrent file
+workers. The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -275,17 +277,18 @@ compiler wall time and maximum individual process RSS in KiB.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For
-example, given three runs and an optional Windows inventory, use
+example, with three runs per platform, use
 
 ```sh
-python3 scripts/spec_profile.py --weights linux-{1,2,3}.tsv --windows windows.tsv > weights.tsv
+python3 scripts/spec_profile.py --weights linux-{1,2,3}.tsv \
+  --windows windows-1.tsv --windows windows-2.tsv --windows windows-3.tsv > weights.tsv
 mv weights.tsv scripts/spec_weights.tsv
 ```
 
 The latest Linux inventory marks specs that avoid the application entry point
-with `light=1`. The generator takes the median file duration, dividing Windows times
-by four to account for its concurrent file workers. It rounds times of at
-least two seconds to whole seconds. Faster or unmeasured files contribute
+with `light=1`. The generator takes the median file duration on each platform
+and rounds times of at least two seconds to whole seconds. If you omit
+`--windows`, both platforms use the Linux estimates. Faster or unmeasured files contribute
 only to the compile estimate. New files follow the normal path and byte limits until the next
 refresh. Updating the snapshot triggers full CI on both platforms.
 

@@ -92,6 +92,14 @@ module Gori::Fuzz
     WORD_MIN   =    3
 
     def self.each_word(body : Bytes, window : Int32, least : Int32, & : UInt64 ->) : Nil
+      each_run(body, window) do |run, _, size, value|
+        yield run unless value || size < least || CLOCK_WORDS.includes?(run)
+      end
+    end
+
+    # Every run of letters and digits: its hash, where it starts, its size, and whether it holds
+    # a digit (a value and not a word).
+    def self.each_run(body : Bytes, window : Int32, & : UInt64, Int32, Int32, Bool ->) : Nil
       kinds = KIND.to_unsafe
       bytes = body.to_unsafe
       stop = Math.min(body.size, window)
@@ -102,17 +110,21 @@ module Gori::Fuzz
           next
         end
         from = at
-        word = 0x9ae16a3b2f90404f_u64
+        run = 0x9ae16a3b2f90404f_u64
         held = GAP
         while at < stop && (kind = kinds[bytes[at]]) != GAP
           held |= kind
-          word = word &* 31 &+ (kind == LETTER ? bytes[at] | 0x20 : bytes[at])
+          run = run &* 31 &+ (kind == LETTER ? bytes[at] | 0x20 : bytes[at])
           at += 1
         end
-        next if held.bits_set?(DIGIT) || at - from < least
         break if at == stop && stop < body.size # cut by the window
-        yield word unless CLOCK_WORDS.includes?(word)
+        yield run, from, at - from, held.bits_set?(DIGIT)
       end
+    end
+
+    # Whether a clock writes this word, by its hash.
+    def self.clock_word?(word : UInt64) : Bool
+      CLOCK_WORDS.includes?(word)
     end
 
     private GAP    = 0_u8

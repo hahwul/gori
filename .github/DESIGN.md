@@ -8087,6 +8087,101 @@ round trips out of three.
 - **A captured response body over 256 KB is not kept.** Only the sign-in form check needs it, and its
   answer is taken first (`Round.lean`).
 
+### 2026-12-25 — Authorize reads a refusal at 200, and what a baseline lost since its capture (#2405)
+
+Refines: 2026-12-25 (#2390). Over 109 generated situations with a known answer, 37% of the verdicts
+that should have been open were `same` or `different`, and most refusals at 200 were left at `review`.
+
+- **An answer is read for what it says before it is compared.** `Envelope` (a JSON error, or JSON
+  without data), `Bounce` (a page that only sends the browser on), `Refusal.denies?` (a sentence) and
+  the gRPC status. A field nobody listed counts as data, so an unknown shape stays `review`.
+- **No body is a refusal while it holds what the baseline got.** Every `different` that rests on a 2xx
+  body goes through `Round#holding`. A share is not enough: the longer the baseline's list, the more of a
+  record may stand beside the denial (a GraphQL answer with one field refused). So one value that names
+  something is (`Told#gives`): a whole value of the data in JSON, a number or a mail address on a page.
+  What every answer has is left out first: the site's footer, an envelope's code, time and paging, the URL.
+  Two reviews that wrote their own leaks found 49 of 150 and 242 of 432 read as `different` before this.
+  The cost is `review` for a refusal that repeats a support number outside the footer.
+- **An action is judged by less.** For a method that is not safe, an empty answer, a script that moves on
+  or a 404 is `review`: it may have been carried out, or have failed because the baseline had just done it.
+- **`Barrier` is a third thing, neither served nor refused:** a busy server, a bot check, a CSRF token
+  that is the baseline's. For the baseline it is a denial, for anybody else `review`.
+- **Another user's record stays `review`.** Same keys with other values can be a function that should
+  not have answered at all. Only a page that shares neither values nor markup with a baseline that
+  stands still since its capture is `different` without saying why.
+- **The capture is a free earlier answer from the baseline.** It settles most per-user pages without the
+  second send, and shows a baseline that is turned away now. It cannot say that a value changes on
+  every request, so `same` still takes the send.
+- **No baseline answer, no other sends.** They had nothing to be compared with, and a dead host held each
+  for a timeout.
+
+### 2026-12-25 — Authorize waits for a server that asks it to, and asks a question once (#2405)
+
+Refines: 2026-12-25 (#2394). Four flows at once trip a small rate limit, and every answer after that is a
+429, which decides nothing. The run was over in seconds and had to be done again.
+
+- **`Patience` belongs to the origin, not to a worker.** All of them wait out the pause one was told of, and
+  a safe request is sent again, twice at most. Three waits in a row that did not help end the waiting: the
+  origin means it, and the operator gets the 429s. One identity or one page that is refused while the rest is
+  answered gets six, or a limit on anonymous clients held a run of 100 flows for 38 minutes. It takes
+  `Pacing` from the other sweeps.
+- **A host that does not answer is left alone for a minute** once five different pages got nothing. More
+  than are in flight at once, and none counts while another page is answered: three slow reports side by side
+  must not write off the pages behind them, which may be the bypass. By path, since one that holds every
+  request open is a poll. The rows read `error` and name the reason.
+- **A query replays a request once.** The question is the URL, the session, the body and every header that is
+  not a `Referer` or a cache validator, and the captured status. Flows named by id are always replayed.
+- **An identity that is only ever asked to sign in gets a hint, not a verdict** (`SignedOut`). `different` is
+  right for each row, and a run whose second session ran out still proves nothing about that user.
+- **The passive replay reads a flow without its bodies first.** Most are passed over for what the row and
+  the head say.
+
+### 2026-12-25 — The Miner reads the page, and doubts the target before the name (#2407)
+
+Refines: the Miner's rule that a size outside the calibrated band nominates and a same-width control
+confirms. On generated targets that vary the way real pages do, it missed half of the hidden names,
+since 1% of a 60 KB page is 600 bytes. When a session ended mid-run it confirmed most of the list.
+
+- **What the calibration pages all say is a baseline too** (`Miner::Content`): the words and numbers
+  each of them has, and every word any of them used. Header values and cookie names count the same
+  way (`Fingerprint.header_facts`). A value only counts by going missing, never by being new.
+- **A quiet difference is a nomination, never a finding.** A control sent after the probe has to
+  lack it, the first one at a location is asked twice, and three confirm rounds have to agree with
+  each other. What a control shows is learned as the page's own, so both sets only narrow.
+- **An allowance is measured, never assumed.** A page that writes "Page Size" for `pageSize` returns
+  words the control does not (`Reference#apart`). Granting that to every page that prints names hid
+  small effects on each pagination link, and sizes nobody could compare are not judged at all.
+- **One control serves every probe sent before it** (`control_after`). Buckets that differ because
+  the page changed do so together, and one answer settles them all.
+- **A size has to stand apart from the control as well as from the band**, and be the same size each
+  time. A change that only half of the rounds repeat is dropped: a parameter does it every time.
+- **Before a status the baseline never had is held against a name, the untouched request is asked**
+  (`turned_away`). If its answer changed too, everything asked since the last good answer is asked
+  again after a wait. A run that cannot get the old answer back stops, because each further probe is
+  one more request at a login page or a WAF. If the page changed under the same status, the run is
+  calibrated again, at most eight times.
+- **A name can be the reason the target turned.** Names that were out at two turns are asked one task
+  at a time, first in the queue and in eighths, and one that is alone when it happens again is left
+  out by name (`logout`).
+- **What a control cannot settle is untested, not clean and not learned.** A trial with a hit and an
+  unanswered round goes on. A made-up name that comes back beside a candidate is a suspicion, and a
+  control without the candidate decides whether the page prints everything (`debug` does that too).
+- **A status that comes and goes for the same request is a property of the location** (`Report#loose`):
+  such an answer is asked again, up to three times, before it counts. The baseline is the page the
+  target serves when it works, not its first answer, which could be the error page.
+- **A location where three controls in a row are refused is given up**, and its names are untested:
+  something in front of the target now refuses whatever carries an unknown name.
+- **The built-in list has 816 names instead of 434**, at about five more requests per run. It had no
+  camelCase and almost no proxy headers. The header names go to every location: a second list would
+  need its own accounting in every surface to save less than one request.
+
+On those targets, both versions given the same names, recall rises from 47% to 97%, and from 21% to
+96% where one request in five fails. False findings fall from 792 to 9 over 10,000 runs with nothing
+hidden, and from 118,000 to none over 3,000 runs where the target changes on the way. A run with nothing
+hidden takes 14 requests instead of 16, and 19 with the longer list. Not covered: a small effect on a
+large page whose every response has new words, a block of text the page already has, and a parameter
+that only reacts to a value such as `1` or `true`, which every run still says.
+
 ### 2026-12-25 — a body index that can only say no, so `body:` is never short (#2402)
 
 Supersedes the FTS5 trigram table (V1, V4) and the `FTS_BACKLOG` refusal. That table held the first

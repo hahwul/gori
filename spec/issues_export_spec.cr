@@ -553,6 +553,44 @@ describe Gori::Issues::Export do
   end
 
   describe "frozen evidence (#1038)" do
+    it "keeps shared evidence, selected order and links across report chunks" do
+      with_store do |store|
+        flow = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+          method: "GET", target: "/calendar", http_version: "HTTP/1.1",
+          head: "GET /calendar HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice, body: nil,
+          source: Gori::FlowSource::Kind::Proxy))
+        one, two, hidden, plain = ["one", "two", "hidden", "plain"].map do |title|
+          store.insert_issue(title, Gori::Store::Severity::Low, nil, nil)
+        end
+        snap = Gori::Evidence.from_flow(store.get_flow(flow).not_nil!)
+        copy, status = store.freeze_evidence(one, snap, link: true)
+        status.ok?.should be_true
+        store.link_evidence(copy, two).should be_true
+        store.link_evidence(copy, hidden).should be_true
+
+        rows = store.issues.index_by(&.id)
+        selected = [rows[two], rows[one], rows[plain]]
+        expected = selected.map { |issue| JSON.parse(Gori::Issues::Export.issue_json(issue, store)) }
+        got = JSON.parse(Gori::Issues::Export.json(selected, store)).as_a
+        got.should eq(expected)
+        got.first["evidence"][0]["issue_ids"].as_a.map(&.as_i64).should eq([one, two, hidden])
+        got[1]["links"][0]["ref_id"].as_i64.should eq(flow)
+        got.last["evidence"].as_a.should be_empty
+
+        # Put the second reference to the same copy in the next chunk.
+        across = [rows[two]] + Array.new(Gori::Store::ID_CHUNK - 1, rows[plain]) + [rows[one]]
+        result = JSON.parse(Gori::Issues::Export.json(across, store)).as_a
+        result.size.should eq(across.size)
+        result.first.should eq(expected.first)
+        result.last.should eq(expected[1])
+        md = Gori::Issues::Export.markdown(across, store, "calendar")
+        md.scan("**evidence ##{copy}**").size.should eq(2)
+        md.scan("gori run evidence show").size.should eq(1)
+        md.should_not contain("hidden")
+      end
+    end
+
     it "lists each copy's provenance and hashes in Markdown and JSON, never its bytes" do
       with_store do |store|
         fid = store.insert_flow(Gori::Store::CapturedRequest.new(

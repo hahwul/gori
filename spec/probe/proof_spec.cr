@@ -109,7 +109,7 @@ describe Gori::Probe::Proof do
       }
       {Active::ForbiddenMethodBypass.new, Active::PathNormalizationBypass.new}.each do |rule|
         plan = rule.plan(denied, opts).not_nil!
-        results = ([plan.request] + plan.followups).map_with_index { |_, i| i == 1 ? reply.call(200, "the admin page") : reply.call(403, "no") }
+        results = ([plan.request] + plan.followups).map_with_index { |request, i| i == 1 || request == plan.followups[0] ? reply.call(200, "the admin page") : reply.call(403, "no") }
         dets = rule.detections_all(plan, results, denied)
         dets.map(&.leg).should eq([1])
         Active.with_proof(dets, plan, results, denied)[0].proof.not_nil!.request.should eq(plan.followups[0])

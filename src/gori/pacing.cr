@@ -108,6 +108,8 @@ module Gori
         return n >= 0 ? n.seconds : nil
       end
       HTTP.parse_time(v).try { |at| {at - Time.utc, Time::Span.zero}.max }
+    rescue ArgumentError | Time::Error # 31 February, or an offset of a hundred hours
+      nil
     end
 
     # Hold EVERY sender until the origin's wait is over, not just the one that was told: twenty
