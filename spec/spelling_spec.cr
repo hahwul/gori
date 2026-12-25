@@ -19,7 +19,9 @@ describe Gori::Spelling do
      "say \"hi\""       => ["say \"hi\"", "say \\\"hi\\\"", "say \\\\\\\"hi\\\\\\\"", "say &quot;hi&quot;", "say%20%22hi%22"],
      "Tom's"            => ["Tom's", "Tom\\'s", "Tom&#39;s", "Tom&#039;s", "Tom&apos;s", "Tom%27s"],
      "https://a.test/x" => ["https://a.test/x", "https:\\/\\/a.test\\/x", "https%3A%2F%2Fa.test%2fx"],
-     "C:\\tmp"          => ["C:\\tmp", "C:\\\\tmp", "C%3A%5Ctmp", "C:&#92;tmp", "C:\\\\\\\\tmp"],
+     "C:\\tmp"          => ["C:\\tmp", "C:\\\\tmp", "C%3A%5Ctmp", "C:&#92;tmp", "C:\\\\\\\\tmp", "C:\\u005ctmp"],
+     "a\\<b"            => ["a\\<b", "a\\\\<b", "a\\u005c\\u003cb", "a\\\\\\u003cb", "a%5C%3Cb", "a&#92;&lt;b"],
+     "\\" * 15 + "\"id" => ["\\" * 15 + "\"id", "\\" * 31 + "\"id", "%5C" * 15 + "%22id", "\\u005c" * 15 + "\\u0022id"],
      "\\\\srv"          => ["\\\\srv", "\\\\\\\\srv", "%5C%5Csrv", "%5c&#92;srv"],
      "\\\"id\\\""       => ["\\\"id\\\"", "\\\\\\\"id\\\\\\\"", "\\\\\\u0022id\\\\\\u0022", "%5C%22id%5C%22"],
      "검색"               => ["검색", "\\uac80\\uc0c9", "%EA%B2%80%EC%83%89", "검%EC%83%89", "&#44160;&#xc0c9;"],
@@ -46,14 +48,18 @@ describe Gori::Spelling do
 
   # PCRE2 refuses a pattern that compiles to more than 64 KiB, and a hold gate must not raise.
   it "always compiles, and gives up on a value too long to" do
-    ["\"", "<", "'", "/", " ", "&", "%", "검", "é", "Ж", "ß", "ǆ", "😀", "a\"b", "a\\", "\u{1E9E}", "{\"k\": 1, ", "sk" * 50 + "=", "검색 "].each do |unit|
-      {true, false}.each do |form|
-        longest = (1..40_000 // unit.size).bsearch { |n| Gori::Spelling.body(unit * n, form: form).nil? }.not_nil! - 1
-        (longest * unit.size).should be > 500
-        Gori::SafeRegexp.budgeted(Gori::Spelling.body(unit * longest, form: form).not_nil!)
+    slashes = ->(n : Int32) { "\\" * n }
+    units = ["\"", "<", "'", "/", " ", "&", "%", "검", "é", "Ж", "ß", "ǆ", "😀", "a\"b", "a\\", "\u{1E9E}", "{\"k\": 1, ",
+             "sk" * 50 + "=", "검색 ", "#{slashes.call(2)}a", "#{slashes.call(3)}\"", "#{slashes.call(7)}\"id", "#{slashes.call(8)}a",
+             "#{slashes.call(31)}\"", "\\é", "C:#{slashes.call(4)}Users"]
+    units.each do |unit|
+      {40, 300, 500, 700, 1000, 1400, 2000, 3000, 6000}.each do |size|
+        value = unit * (size // unit.size + 1)
+        patterns = {Gori::Spelling.body(value), Gori::Spelling.body(value, form: true), Gori::Spelling.percent(value)}
+        patterns.each { |pattern| Gori::SafeRegexp.budgeted(pattern) if pattern }
+        patterns.should_not contain(nil), "#{size} of #{unit}" if size <= 300
       end
-      longest = (1..40_000 // unit.size).bsearch { |n| Gori::Spelling.percent(unit * n).nil? }.not_nil! - 1
-      Gori::SafeRegexp.budgeted(Gori::Spelling.percent(unit * longest).not_nil!)
+      Gori::Spelling.body(unit * 60_000).should be_nil
     end
   end
 

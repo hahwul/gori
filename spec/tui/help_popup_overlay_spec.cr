@@ -100,7 +100,7 @@ describe Gori::Tui::HelpPopupOverlay do
       # The four QL entries a hold gate deliberately redefines.
       fields["status"].should eq("code/class — and scopes to RESPONSES only")
       fields["proto"].should eq("http, or ws to opt WebSocket messages IN")
-      fields["header"].should eq("head of the message in hand (this leg only)")
+      fields["header"].should eq("header lines in hand (this leg only)")
       fields["body"].should eq("payload in hand — WS messages, extract rules")
 
       # And none of the nine QL fields a gate can never answer.

@@ -102,15 +102,16 @@ module Gori
     # What a literal term matches as an encoder writes it (`Spelling`). Built when a message first
     # needs it: the bar makes a filter for every key of a condition that is being typed.
     private class Spelled
-      getter regex : Regex { Gori::SafeRegexp.budgeted(source) }
-      # Empty for a value whose pattern would be too large.
-      getter source : String { (@body ? Spelling.body(@value) : Spelling.percent(@value)) || "" }
+      # A value too long even as typed matches by its bytes alone. The hold gate must not raise.
+      getter regex : Regex { Gori::SafeRegexp.budgeted(source) rescue NEVER }
+      getter source : String { (@body ? Spelling.body(@value) : Spelling.percent(@value)) || Spelling.literal(@value) }
+      NEVER = /(?!)/
 
       def initialize(@value : String, *, @body : Bool)
       end
 
       def hit?(hay : String | Bytes) : Bool
-        !source.empty? && InterceptFilter.regex_hit?(regex, source, hay)
+        InterceptFilter.regex_hit?(regex, source, hay)
       end
     end
 
@@ -367,7 +368,7 @@ module Gori
     FIELD_HELP = QL::FIELD_HELP.reject { |name, _| UNSUPPORTED_FIELDS.includes?(name) }.merge({
       "status" => "code/class — and scopes to RESPONSES only",
       "proto"  => "http, or ws to opt WebSocket messages IN",
-      "header" => "header lines of the message in hand",
+      "header" => "header lines in hand (this leg only)",
       "body"   => "payload in hand — WS messages, extract rules",
     })
 

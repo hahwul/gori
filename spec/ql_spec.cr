@@ -322,9 +322,19 @@ describe Gori::QL do
         store.search(Gori::QL.parse(%(-#{field}"#{typed}")), 5, raise_on_error: true).should be_empty, field
       end
       store.search(Gori::QL.parse(%(path:"#{typed}")), 5, raise_on_error: true).should be_empty
-      filter = Gori::InterceptFilter.new(%(header:"#{typed}"))
-      filter.matches?(Gori::InterceptFilter::Subject.new(method: "POST", host: "acme.test", target: "/x", scheme: "http",
-        head: "POST /x HTTP/1.1\r\nX-Long: #{long}\r\n\r\n".to_slice, port: 80)).should be_true
+      message = ->(text : String) do
+        Gori::InterceptFilter::Subject.new(method: "POST", host: "acme.test", target: "/x", scheme: "http",
+          head: "POST /x HTTP/1.1\r\nX-Long: #{text}\r\n\r\n".to_slice, payload: text.to_slice, port: 80)
+      end
+      slashes = "C:\\\\\\\\Users\\\\\\\\Дом" * 100 # its runs are what a pattern is too large for
+      {long.strip, slashes}.each do |value|
+        {"header", "body"}.each do |field|
+          filter = Gori::InterceptFilter.new("#{field}:#{Gori::FilterAst.quote(value)}")
+          filter.matches?(message.call(value)).should be_true
+          filter.matches?(message.call("%41 #{value.upcase}")).should be_true
+          filter.matches?(message.call("%41 \\n &amp;")).should be_false
+        end
+      end
     end
   end
 

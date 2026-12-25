@@ -10,14 +10,14 @@ module Gori
   # for `a` is somebody's evasion, and a `~` term can say so.
   #
   # nil from `percent` and `body` is a value with nothing but itself to match: it has one spelling,
-  # or its pattern would not fit (`COMPILED_MAX`). Text that holds the value as typed is a match
+  # or its pattern is more than PCRE2 compiles. Text that holds the value as typed is a match
   # whatever the pattern says, and cheaper to look for, so a caller tries `literal` first.
   module Spelling
     extend self
 
     # PCRE2 refuses a pattern that compiles to more than 64 KiB, which a kilobyte of pasted JSON or
-    # Korean reaches.
-    private COMPILED_MAX = 64_000
+    # Korean reaches. None with a source this long compiles to less.
+    private SOURCE_MAX = 128 * 1024
 
     def encoded?(char : Char) : Bool
       !(char.ascii_alphanumeric? || char.in?('-', '.', '_'))
@@ -64,20 +64,18 @@ module Gori
       AsciiBytes.index_any(text, 0, 0x25_u8, 0x26_u8, 0x2B_u8, 0x5C_u8) < text.size
     end
 
-    # The pattern of one character after another, or nil when it is too large. A character that
-    # stands for itself compiles to 3 bytes at the most (`k` and `s` have a third case), and the
-    # forms of any other to less than twice their source.
+    # The pattern of one character after another, or nil when it is too large. What a source
+    # compiles to is PCRE2's to say: a counted group is copied out, a letter can have three cases.
+    # Asked with the callout `SafeRegexp.budgeted` adds, which takes room too.
     private def build(value : String, & : String::Builder, Char ->) : String?
-      size = 0
-      String.build do |io|
+      pattern = String.build do |io|
         io << "(?i)"
         value.each_char do |c|
-          from = io.bytesize
           yield io, c
-          size += Math.max(3, 2 * (io.bytesize - from))
-          return nil if size > COMPILED_MAX
+          return nil if io.bytesize > SOURCE_MAX
         end
       end
+      pattern unless Regex.error?("(?C)#{pattern}")
     end
 
     private def any(io : IO, forms : Array(String)) : Nil
@@ -97,20 +95,22 @@ module Gori
     # squared.
     private SLASHES = "(?<!\\\\)\\\\++"
 
-    # `after`: the needle has backslashes before `c`, and `backslashes` took those of its escape.
+    # `after`: the needle has backslashes before `c`, and `backslashes` took those of its escape,
+    # unless it read its own as `\u005c`.
     private def text_forms(c : Char, after : Bool, html : Bool) : Array(String)
       return [] of String if c == ' '
       units = cases(c).map(&.to_s.to_utf16.join("\\\\++") { |unit| "u%04x" % unit })
-      forms = ["#{after ? "(?<=\\\\)" : SLASHES}(?:#{units.join('|')}#{"|" + Regex.escape(c.to_s) if BACKSLASHED.includes?(c)})"]
+      forms = ["#{after ? "(?:(?<=\\\\)|#{SLASHES})" : SLASHES}(?:#{units.join('|')}#{"|" + Regex.escape(c.to_s) if BACKSLASHED.includes?(c)})"]
       forms << entity(c) if html
       forms
     end
 
     # `n` backslashes in a row, which is one thing to match and not `n`: each of them could be any
-    # number, and there are more ways to share out a long run than there is time to try.
+    # number, and there are more ways to share out a long run than there is time to try. Past five
+    # levels of JSON in JSON (31) it is looked for as backslashes alone.
     private def backslashes(io : IO, n : Int32) : Nil
       io << "(?:(?<!\\\\)\\\\{" << Math.min(n, 1000) << ",}+"
-      io << "|(?:%5C|" << SLASHES << "u005c|" << entity('\\') << "){" << n << '}' if n <= 8
+      io << "|(?:%5C|" << SLASHES << "u005c|" << entity('\\') << "){" << n << '}' if n <= 32
       io << ')'
     end
 
