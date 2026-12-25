@@ -244,4 +244,16 @@ describe A::SourcemapActive do
     Gori::Probe::Active::SourcemapActive.map?(%({"mappings":"none"})).should be_false
     Gori::Probe::Active::SourcemapActive.map?(%({"mappings":{"properties":{"id":{"type":"long"}}}})).should be_false
   end
+
+  it "leaves the directory's turn to a script of the application" do
+    with_store do |store|
+      rule = Gori::Probe::Active::SourcemapActive.new
+      %w[jquery.min.js jquery-3.7.1.slim.min.js bootstrap.bundle.min.js react-dom.production.min.js vue.global.prod.js].each do |name|
+        rule.dedup_key(js_flow(store, "x", target: "/static/js/#{name}?v=2")).should be_nil, name
+      end
+      %w[app.js jquery.checkout.js vue-app.js reactions.js chart.js].each do |name|
+        rule.dedup_key(js_flow(store, "x", target: "/static/js/#{name}")).should_not be_nil, name
+      end
+    end
+  end
 end

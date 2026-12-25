@@ -15,13 +15,19 @@ module Gori
         MAX_KEPT = 16
         MAX_BODY = 512 * 1024
 
+        # Whether the last answer was one already known. It says nothing about the origin now.
+        getter? replayed = false
+
         def initialize
           @kept = {} of Bytes => {Repeater::Result, Time::Instant}
         end
 
-        # The answer to `request` where it is known, else what the block gets for it.
-        def fetch(request : Bytes, & : -> Repeater::Result) : Repeater::Result
+        # The answer to `request` where it is known and may be `shared`, else what the block gets for it.
+        def fetch(request : Bytes, shared : Bool = true, & : -> Repeater::Result) : Repeater::Result
+          @replayed = false
+          return yield unless shared
           if (known = @kept[request]?) && known[1].elapsed < FRESH
+            @replayed = true
             return known[0]
           end
           result = yield

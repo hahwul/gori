@@ -66,4 +66,15 @@ describe A::Answers do
       captured.should be <= 1 + rules.size
     end
   end
+
+  # It says nothing about the origin, so it must not end a silent streak.
+  it "says when an answer was not asked for" do
+    answers = A::Answers.new
+    answers.fetch("GET /a".to_slice) { reply }
+    answers.replayed?.should be_false
+    answers.fetch("GET /a".to_slice) { reply }
+    answers.replayed?.should be_true
+    answers.fetch("GET /a".to_slice, shared: false) { reply(status: 201) }.head.should eq(reply(status: 201).head)
+    answers.replayed?.should be_false
+  end
 end

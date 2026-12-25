@@ -464,4 +464,51 @@ describe "insertion-point coverage (body params)" do
       plan.params.map(&.location).uniq.should eq(["query"])
     end
   end
+
+  describe "a JSON document that nothing calls one" do
+    it "is read in a body of any type, and a form that only looks like one is still a form" do
+      with_store do |store|
+        body = %({"q":"x","n":5,"user":{"name":"bob"}})
+        ["", "Content-Type: text/plain;charset=UTF-8\r\n", "Content-Type: application/x-www-form-urlencoded\r\n"].each do |type|
+          d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a", method: "POST", req_headers: type, req_body: body)
+          s = IP.enumerate(d, unsafe, IP::DEFAULT_LOCATIONS).not_nil!
+          s.slots.map { |x| {x.loc.label, x.name} }.should eq([{"json", "q"}, {"json", "user.name"}])
+          s.numbers.map(&.name).should eq(["n"])
+          json_body(IP.build(d, [{s.slots[1], IP::Change.new(suffix: "%27")}])).should eq(%({"q":"x","n":5,"user":{"name":"bob'"}}))
+        end
+        form = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a", method: "POST",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "[a]=1&b=2")
+        IP.enumerate(form, unsafe, IP::DEFAULT_LOCATIONS).not_nil!.slots.map(&.name).should eq(["[a]", "b"])
+      end
+    end
+
+    it "is read out of a query or form parameter, which goes back as one value" do
+      with_store do |store|
+        input = URI.encode_www_form(%({"0":{"json":{"q":"a b","page":2}}}))
+        target = "/trpc/search?batch=1&input=#{input}&sort=%5B%22id%22%2C%22ASC%22%5D&ids=%5B1%2C2%5D&x=1"
+        d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
+        s = IP.enumerate(d, unsafe, IP::DEFAULT_LOCATIONS).not_nil!
+        s.slots.map(&.name).should eq(["batch", "input.0.json.q", "sort[0]", "ids", "x"])
+        s.slots.map(&.key).should eq(["batch", "q", "sort", "ids", "x"])
+        s.slots.map(&.nested).should eq([false, true, true, false, false])
+        s.numbers.map(&.name).should eq(["input.0.json.page", "ids[0]"])
+
+        sent = String.new(IP.build(d, [{s.slots[1], IP::Change.new(suffix: "%27%22")}, {s.slots[4], IP::Change.new(suffix: "%27")}]))
+        params = URI::Params.parse(sent.lines.first.split(' ')[1].partition('?')[2])
+        params["input"].should eq(%({"0":{"json":{"q":"a b'\\"","page":2}}}))
+        params["x"].should eq("1'")
+        sent.should contain("&sort=%5B%22id%22%2C%22ASC%22%5D&ids=%5B1%2C2%5D&")
+        sent.should_not contain("Content-Length")
+        # Untouched, the document keeps every byte of its spelling.
+        String.new(IP.build(d, IP::NO_CHANGES)).should start_with("GET #{target} HTTP/1.1")
+
+        form = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a", method: "POST",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n", req_body: "filter=%7B%22q%22%3A%22x%22%7D")
+        s = IP.enumerate(form, unsafe, IP::DEFAULT_LOCATIONS).not_nil!
+        json_body(IP.build(form, [{s.slots[0], IP::Change.new(wrap: { %({"$ne":), "}" })}])).should eq("filter=%7B%22q%22%3A%7B%22%24ne%22%3A%22x%22%7D%7D")
+        # Rules that take the query alone see the parameter.
+        IP.enumerate(d, unsafe, [Loc::Query]).not_nil!.slots.map(&.name).should eq(["batch", "input", "sort", "ids", "x"])
+      end
+    end
+  end
 end

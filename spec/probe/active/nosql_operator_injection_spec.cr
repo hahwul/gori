@@ -189,6 +189,18 @@ describe A::NosqlOperatorInjection do
     end
   end
 
+  it "puts the operator into a JSON document that a query parameter holds" do
+    with_store do |store|
+      find = ProbeSimOrigin.new(->(req : String) {
+        name = (JSON.parse(query_of(req)["filter"]) rescue nil).try(&.["name"])
+        op = name.try(&.as_h?)
+        {"200 OK", "", listing(USERS.keys.select { |n| op ? (op.has_key?("$ne") ? n != op["$ne"] : n == op["$eq"]?) : n == name })}
+      })
+      flow = lookup_flow(store, "/users?filter=%7B%22name%22%3A%22alice%22%7D&page=1")
+      probe_run_only(ID, flow, find).map(&.evidence).should eq(["json param `filter.name`"])
+    end
+  end
+
   it "renames a form field in place and re-frames the body" do
     with_store do |store|
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/find",

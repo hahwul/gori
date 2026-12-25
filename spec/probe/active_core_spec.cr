@@ -685,7 +685,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # again to confirm → 6..18.
     by_id["sqli_boolean_based"].should eq(2..44)
     by_id["nosql_operator_injection"].should eq(2..23)
-    by_id["sqli_time_based"].should eq(6..18)
+    by_id["sqli_time_based"].should eq(4..18)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, both again and the probe on an unknown path, url_rewrite_bypass probe+control+control2 and two more
     # rounds (each goes out only while the ones before it show another page),

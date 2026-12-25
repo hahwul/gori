@@ -68,7 +68,9 @@ module Gori
           head = detail.request_head
           return false if Proxy::Codec::Http1.obfuscated_header?(head)
           method, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
-          !malformed && method_allowed?(method.upcase, opts)
+          # One flow asks for the whole origin, so not the file a page loads first: the web server or
+          # the CDN that hands it out logs with no Java.
+          !malformed && method_allowed?(method.upcase, opts) && !static_file?(detail)
         end
 
         private def key_string(detail : Store::FlowDetail) : String

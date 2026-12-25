@@ -564,10 +564,11 @@ module Gori
 
         # The request with the given slots' shape changed and every other byte verbatim: each query,
         # form or multipart key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), and when a JSON slot is among
-        # them every top-level member the block accepts is wrapped in `json_open`…`json_close`.
+        # them every top-level member the block accepts is wrapped in `json_open`…`json_close`, or every
+        # one of the object that the root holds as `json_at`.
         # Content-Length re-synced for a body change.
         protected def reshaped(detail : Store::FlowDetail, path : String, slots : Array(InsertionPoints::Slot),
-                               key_suffix : String, json_open : String, json_close : String,
+                               key_suffix : String, json_open : String, json_close : String, json_at : String = "",
                                & : JsonSpans::Member, Bytes -> Bool) : Bytes
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           query = Active.origin_form(target).partition('?')[2]
@@ -581,7 +582,13 @@ module Gori
           json = slots.any?(&.loc.json?)
           if json
             original = body
-            body = wrapped_json(original, json_open, json_close) { |m| yield m, original }
+            from, to = json_at.empty? ? {0, body.size} : (member_span(body, json_at) || {0, 0})
+            part = original[from, to - from]
+            io = IO::Memory.new(body.size + 32)
+            io.write(original[0, from])
+            io.write(wrapped_json(part, json_open, json_close) { |m| yield m, part })
+            io.write(original[to, original.size - to])
+            body = io.to_slice
           end
           bytes = rebuild_query(detail.request_head, body, path, query)
           in_form.empty? && in_parts.empty? && !json ? bytes : Fuzz::ContentLength.sync(bytes, true)
@@ -591,6 +598,12 @@ module Gori
           list = pairs.split('&')
           slots.each { |slot| list[slot.index] = "#{slot.raw_name}#{key_suffix}=#{slot.raw_value}" }
           list.join('&')
+        end
+
+        # Where the value of the root's member `key` lies, the last one of that name.
+        private def member_span(body : Bytes, key : String) : {Int32, Int32}?
+          JsonSpans.root_object(body).try &.members.reverse_each.find { |m| m.key == key }
+            .try { |m| {m.value_start, m.value_end} }
         end
 
         # Every top-level member the block accepts is wrapped; a duplicated key is wrapped at every

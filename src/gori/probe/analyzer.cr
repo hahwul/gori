@@ -1293,7 +1293,7 @@ module Gori
           # callback cannot promote twice (`promote_probe_oast` is conditional).
           @oob_floor = {@oob_floor || oob_mark, oob_mark}.min unless plan.oob.empty?
         end
-        turn.try &.note(result)
+        turn.try &.note(result) unless answers.replayed?
         # Surface send failures (TLS/DNS/timeout) so Active never fails silently — but
         # only ONCE per host: a flapping origin with many distinct param sets would
         # otherwise flood the notification tray (one event per unique plan.dedup_key).

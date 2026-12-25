@@ -91,4 +91,15 @@ describe A::Log4ShellOast do
       rule.dedup_key(page(store, host: "api.acme.test"), opts).should_not eq(key)
     end
   end
+
+  # The first flow speaks for the origin, and a page load begins with its files.
+  it "leaves the origin's turn to a flow that a handler answered" do
+    with_store do |store|
+      opts = A::Options.new(oob: DnsMinter.new)
+      script = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/app.js?v=3", content_type: "application/javascript")
+      rule.dedup_key(script, opts).should be_nil
+      rule.plan(script, opts).should be_nil
+      rule.dedup_key(page(store, target: "/report.js"), opts).should_not be_nil
+    end
+  end
 end

@@ -112,9 +112,13 @@ module Gori
           base = Discover::Url.parse(detail.row.url) || return nil
           path = base.path
           slash = path.rindex('/') || return nil
-          return nil if slash == path.size - 1
+          return nil if slash == path.size - 1 || PUBLIC_LIBRARY.matches?(path[slash + 1..])
           {base, "#{info.id}|#{base.scheme}://#{base.host}:#{base.port}|#{path[0..slash]}"}
         end
+
+        # A library that everyone can read already. One script speaks for its directory, so such a
+        # file leaves the turn to the application's own.
+        PUBLIC_LIBRARY = /\A(?:jquery|bootstrap|popper|swiper|slick|select2|moment|d3|leaflet|lodash|underscore|angular|vue|react(?:-dom)?|axios)(?:[.\-](?:v?\d[\w.]*|core|min|slim|bundle|umd|esm|module|global|prod|production|runtime|ui|migrate|with-locales))*\.js\z/i
 
         # A well-formed GET answered 2xx with JavaScript.
         private def script?(detail : Store::FlowDetail) : Bool

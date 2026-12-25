@@ -1095,15 +1095,18 @@ describe "Gori::Probe::Active::OpenRedirect" do
       path = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n", target: "/login?next=%2Fdashboard", status: 302)
       host = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: https://app.test/cb\r\n\r\n",
         target: "/login?next=https%3A%2F%2Fapp.test%2Fcb", status: 302)
-      {path => ->(v : String) { v.starts_with?('/') && !v.starts_with?("//") },
-       host => ->(v : String) { v.starts_with?("https://app.test") }}.each do |detail, allowed|
+      {
+        {path, ->(v : String) { v.starts_with?('/') && !v.starts_with?("//") }, "gori-redir-probe.example"},
+        {host, ->(v : String) { v.starts_with?("https://app.test") }, "app.test.gori-redir-app.test"},
+        {host, ->(v : String) { v.ends_with?("app.test") }, "app.test.gori-redir-app.test"},
+      }.each do |detail, allowed, to|
         server = SimBackend.new do |req|
           v = query_value(req, "next")
           {"HTTP/1.1 302 F\r\nLocation: #{allowed.call(v) ? v : "/"}\r\n\r\n", ""}
         end
         dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
           disabled: only_rule("open_redirect"))
-        dets.map(&.evidence).should eq(["param `next` redirected to gori-redir-probe.example (look-alike)"])
+        dets.map(&.evidence).should eq(["param `next` redirected to #{to} (look-alike)"])
         server.sent.size.should eq(3)
       end
       # A guard that compares the whole host holds.
@@ -1313,6 +1316,18 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
       plan = probe.plan(detail).not_nil!
       probe.detections(plan, body_resp.call("see /gori-host-probe.example/ and gori-host-probe.example.evil.com"), detail)
         .should be_empty
+    end
+  end
+
+  it "probes JSON and XML that carry links to the own host, and no other data" do
+    with_store do |store|
+      plan = ->(type : String, body : String) {
+        probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public\r\n\r\n", target: "/api", content_type: type, body: body))
+      }
+      plan.call("application/hal+json", %({"_links":{"self":{"href":"https://acme.test/orders/1"}}})).should_not be_nil
+      plan.call("text/xml; charset=utf-8", %(<service><port location="https://acme.test/soap"/></service>)).should_not be_nil
+      plan.call("application/json", %({"next":"https://cdn.other.test/acme.test"})).should be_nil
+      plan.call("application/javascript", %(var api = "https://acme.test/api")).should be_nil
     end
   end
 

@@ -140,10 +140,12 @@ module Gori
           {at, at + 1}
         end
 
-        # Whether the gate of pair `index` says that no interpreter saw it, or that a limiter is counting.
+        # Whether the gate of pair `index` says that no interpreter saw it, that a limiter is counting,
+        # or nothing at all until the timeout, which is what the pair would then wait for too.
         private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           gate = gate(plan, index) || return false
           result = results[1 + gate]? || return false
+          return true if result.timed_out?
           return false unless Evidence.complete?(result)
           return true if probe_status(result) == 429
           !Differential::Baseline.moved?(page(plan, results[0]), page(plan, result))

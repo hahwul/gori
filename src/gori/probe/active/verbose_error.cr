@@ -89,7 +89,8 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = gate(detail, opts) || return nil
-          request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]") { |m, _| !SecretParams.anti_csrf?(m.key) }
+          at = InsertionPoints.arguments_at(s.slots + s.numbers)
+          request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]", at.lchop('/')) { |m, _| !SecretParams.anti_csrf?(m.key) }
           Plan.new(request, slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) },
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots))
         end
@@ -115,10 +116,16 @@ module Gori
           {s, slots}
         end
 
-        # The query and form parameters and the JSON root's own values, which are what `reshaped`
+        # The query and form parameters and the JSON body's own arguments, which are what `reshaped`
         # turns into arrays.
         private def array_slots(surface : InsertionPoints::Surface, detail : Store::FlowDetail, opts : Options) : Array(InsertionPoints::Slot)
-          probe_slots((surface.slots + surface.numbers).reject(&.nested), detail, opts)
+          all = surface.slots + surface.numbers
+          at = InsertionPoints.arguments_at(all)
+          slots = all.compact_map do |slot|
+            next slot.carrier.try(&.slot) || slot if slot.carrier || !slot.loc.json?
+            slot if slot.raw_name.rpartition('/')[0] == at
+          end
+          probe_slots(slots.uniq!, detail, opts)
         end
 
         # "3 params sent as arrays (query: q, page; json: name)".

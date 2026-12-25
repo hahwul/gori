@@ -75,10 +75,32 @@ describe A::OpenRedirect do
       any.wire.size.should eq(1)
       prefix = redirecting("to") { |v| v.starts_with?("example.com") ? "https://#{v}/" : "/" }
       probe_run_only("open_redirect", flow, prefix).map(&.evidence)
-        .should eq(["param `to` redirected to gori-redir-probe.example (look-alike)"])
+        .should eq(["param `to` redirected to example.com.gori-redir-example.com (look-alike)"])
       listed = redirecting("to") { |v| v == "example.com" ? "https://example.com/" : "/" }
       probe_run_only("open_redirect", flow, listed).should be_empty
       listed.wire.size.should eq(3)
+    end
+  end
+
+  # `…gori-redir-acme.test.acme.test` is a host of the target's own.
+  it "leaves a look-alike the application put its own domain behind" do
+    with_store do |store|
+      flow = go_flow(store, "/out?next=https://acme.test/x", "https://acme.test/x")
+      own = redirecting("next") { |v| "https://#{v.split("//").last.partition('/')[0]}.acme.test/" }
+      probe_run_only("open_redirect", flow, own).should be_empty
+    end
+  end
+
+  it "asks about the home page when the name says where to go and the Location is nothing else" do
+    with_store do |store|
+      any = redirecting("next") { |v| v }
+      probe_run_only("open_redirect", go_flow(store, "/login?lang=en&next=%2F", "/"), any).size.should eq(1)
+      rule = A::OpenRedirect.new
+      { {"/login?path=/", "/"}, {"/login?next=/", "/home"} }.each do |target, location|
+        rule.plan(go_flow(store, target, location)).should be_nil, target
+      end
+      # One that accounts for more of the Location still wins.
+      rule.plan(go_flow(store, "/login?next=/&to=/", "/")).not_nil!.params.map(&.name).should eq(["next"])
     end
   end
 end

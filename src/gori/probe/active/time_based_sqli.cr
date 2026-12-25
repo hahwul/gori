@@ -81,12 +81,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + 2 delay legs per param per family, sent again to confirm a candidate. Default
-        # (two families, ≤2 params) → 6..10, up to 18 with a candidate;
+        # 2 baselines + a long delay leg per param per family, the short one where that was slow, and
+        # both again to confirm a candidate. Default (two families, ≤2 params) → 4..6, up to 18;
         # AGGRESSIVE sends more, but the sub-tab annotation reports the default posture like the
         # sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2 + 2 * DEFAULT_FAMILIES..(2 + 4 * DEFAULT_FAMILIES * MAX_PROBE_PARAMS)
+          2 + DEFAULT_FAMILIES..(2 + 4 * DEFAULT_FAMILIES * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -126,6 +126,10 @@ module Gori
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           TimingOracle.stop_after?(plan, results)
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          TimingOracle.needless?(plan, results)
         end
 
         # Fire a param when ANY family's two delays scale with the injection, both times
