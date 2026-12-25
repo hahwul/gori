@@ -1,4 +1,5 @@
 require "./rule"
+require "./message_guard"
 
 module Gori
   module Probe
@@ -194,9 +195,11 @@ module Gori
             named ? body.includes?("#{param}.data") : !PostMessage.hands_event_on?(body, param)
           end
 
-          # Does it act only on a sender of the page's own choice? A consent call is anybody's.
-          def trusted? : Bool
-            PostMessage.checks_origin?(body) && !weak? && !PostMessage.consent_protocol.matches?(body)
+          # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
+          # call is anybody's.
+          def guarded(live : Bytes) : Array({Int32, Int32})
+            return [] of {Int32, Int32} if weak? || PostMessage.consent_protocol.matches?(body)
+            MessageGuard.new(live, from, to, destructured ? nil : param).spans
           end
         end
 
@@ -239,10 +242,11 @@ module Gori
           end
         end
 
-        # The bodies of the handlers that act only on a sender they know, in the order they are read.
-        def self.trusted_bodies(code : String, stripped : String) : Array({Int32, Int32})
+        # Where the handlers of `code` act only on a sender they know, in the order they are read.
+        def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
+          live = live_bytes(code, stripped)
           spans = [] of {Int32, Int32}
-          each_handler(code, stripped) { |handler| spans << {handler.from, handler.to} if handler.trusted? }
+          each_handler(code, stripped) { |handler| spans.concat(handler.guarded(live)) }
           spans
         end
 

@@ -814,6 +814,45 @@ describe Gori::Probe::Passive::DomXss do
       }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
     end
 
+    it "trusts only the code that a sender check guards" do
+      listen = ->(body : String) { "window.addEventListener(\"message\",function(e){#{body}});" }
+      [
+        %q(if(e.origin!==location.origin){console.warn("odd");return}el.innerHTML=e.data),
+        %q(if(location.origin!==e.origin)throw new Error("odd");el.innerHTML=e.data),
+        %q(if(!e.data||e.origin!==A)return;el.innerHTML=e.data),
+        %q(if(e.origin!==A&&e.origin!==B)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)===-1)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)>-1){el.innerHTML=e.data}),
+        %q(if(!(e.origin===A||e.origin===B))return;el.innerHTML=e.data),
+        %q(if(e.origin===A&&e.data.html)el.innerHTML=e.data.html),
+        %q(e.origin===A&&(el.innerHTML=e.data)),
+        %q(e.origin!==A||(el.innerHTML=e.data)),
+        %q(if(e.source!==window.parent)return;el.innerHTML=e.data),
+        "if (e.origin !== A) {\n  console.warn('odd')\n  return\n}\nel.innerHTML = e.data",
+        "if (e.origin !== A) return\nel.innerHTML = e.data",
+      ].each { |body| js.call(listen.call(body)).should be_empty, body }
+      js.call(%q(window.addEventListener("message",({origin,data:t})=>{if(origin!==A)return;run(t)});)).should be_empty
+      [
+        # The origin is only looked at, or asked too late.
+        %q(if(e.origin!==location.origin)console.warn("odd");el.innerHTML=e.data),
+        %q(if(e.origin!==location.origin){console.warn("odd")}el.innerHTML=e.data),
+        %q(console.log(e.origin);el.innerHTML=e.data),
+        %q(if(!e.origin)return;el.innerHTML=e.data),
+        %q(el.innerHTML=e.data;if(e.origin!==A)return;run()),
+        # The other side of the check, or a way around it.
+        %q(if(e.origin===A)run();else el.innerHTML=e.data),
+        %q(if(e.origin===A)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)>-1)return;el.innerHTML=e.data),
+        %q(if(e.origin!==A&&e.data.strict)return;el.innerHTML=e.data),
+        %q(if(e.origin===A||e.data.debug)el.innerHTML=e.data),
+        %q(if(e.data.a){if(e.origin!==A)return;run()}el.innerHTML=e.data),
+        %q(if(e.origin!==A){if(strict)return}el.innerHTML=e.data),
+        "if (e.origin === A) run()\nel.innerHTML = e.data",
+        # Somebody else's origin.
+        %q(if(u.origin!==A)return;el.innerHTML=e.data),
+      ].each { |body| js.call(listen.call(body)).map(&.[1]).should eq([medium]), body }
+    end
+
     it "lowers a source that only the page itself writes" do
       js.call("el.innerHTML=document.cookie").should eq([{"document.cookie → innerHTML", low}])
       js.call(%q(location.href=sessionStorage.getItem("returnTo")||"/")).should eq([{"web storage → location assignment", low}])

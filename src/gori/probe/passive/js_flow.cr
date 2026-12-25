@@ -126,7 +126,7 @@ module Gori
         class LiveSources
           getter index : SourceIndex
 
-          def initialize(@code : String, @index : SourceIndex, @trusted : TrustedBodies? = nil)
+          def initialize(@code : String, @index : SourceIndex, @trusted : TrustedSpans? = nil)
             @settled = false
           end
 
@@ -143,8 +143,8 @@ module Gori
           end
         end
 
-        # Finds the bodies of the message handlers that act only on a sender they know.
-        alias TrustedBodies = -> Array({Int32, Int32})
+        # Finds the code of the message handlers that runs only for a sender they know.
+        alias TrustedSpans = -> Array({Int32, Int32})
 
         # `index` without the `e.data` that a request answers with or that lies in one of `trusted`.
         def self.without_known(code : String, index : SourceIndex, trusted : Array({Int32, Int32})) : SourceIndex

@@ -660,7 +660,7 @@ module Gori
         # URL opens with. `trusted` finds the message handlers that check their sender: what they read is
         # not the attacker's.
         def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil,
-                                   trusted : TrustedBodies? = nil) : Array({String, String})
+                                   trusted : TrustedSpans? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -780,7 +780,7 @@ module Gori
         # `kept` is the same script with string contents intact (`strip_comments`): a source after
         # a literal `?` lands in the query, where `../` re-points nothing.
         def self.request_source_pairs(code : String, sources = source_spans(code), messages = false,
-                                      kept : String? = nil, trusted : TrustedBodies? = nil) : Array({String, String})
+                                      kept : String? = nil, trusted : TrustedSpans? = nil) : Array({String, String})
           pairs = [] of {String, String}
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }

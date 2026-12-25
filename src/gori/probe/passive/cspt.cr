@@ -59,7 +59,7 @@ module Gori
           seen = Set({String, String}).new
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
-            trusted = -> { PostMessage.trusted_bodies(kept, code) }
+            trusted = -> { PostMessage.trusted_spans(kept, code) }
             JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, kept, trusted).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,

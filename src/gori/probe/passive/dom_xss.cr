@@ -33,7 +33,7 @@ module Gori
           seen = Set(String).new
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
-            trusted = -> { PostMessage.trusted_bodies(kept, code) }
+            trusted = -> { PostMessage.trusted_spans(kept, code) }
             JsScan.source_sink_pairs(code, ctx.client_taint_index[i], kept, trusted).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).
