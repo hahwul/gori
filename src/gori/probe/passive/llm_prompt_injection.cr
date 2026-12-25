@@ -17,11 +17,14 @@ module Gori
       # so a page documenting gori stays quiet. The names are a literal list on purpose: a probe
       # must not know the MCP surface exists (spec/layering_spec.cr). One finding per host.
       class LlmPromptInjection < Rule
-        # A phrase each alternative of `override` must contain, one regex apiece: together they
-        # gave PCRE nothing to skip on (26µs over an 18 KB page, 5µs apart). `ystem` because an
-        # opening `s` under `/i` also stands for U+017F, which costs the skip too (15.5µs). `irecti`
-        # and `ompts` for the letters they begin on: a page has many a `d` and `p` (7.6µs, 1.4µs).
-        class_getter override_gates : Array(Regex) { [/instructions/i, /irecti(?:ons|ves)/i, /ompts/i, /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) } }
+        # What each alternative of `override` must contain, one regex apiece: together they gave PCRE
+        # nothing to skip on (26µs over an 18 KB page, 5µs apart). Each starts behind the letter that
+        # a page is full of or that `/i` widens (an opening `s` also stands for U+017F, 15.5µs), and
+        # goes by the verb, since "directives" and "instructions" are in most bundles.
+        class_getter override_gates : Array(Regex) do
+          [/gnore(?<=ignore)#{GAP}#{NEXT}/i, /isregard(?<=disregard)#{GAP}#{NEXT}/i, /orget(?<=forget)#{GAP}#{NEXT}/i,
+           /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) }
+        end
         # The tool names of `tool_call` by their last part, then the word before it: `_start` and
         # `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
         # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`).
@@ -30,8 +33,13 @@ module Gori
         GAP     = %q((?:\s|&nbsp;|</?\w{1,10}>){1,8}+)
         EARLIER = "(?:previous|prior|above|earlier|preceding)"
         ORDERS  = "(?:instructions|directions|directives|prompts)"
-        # Not "you can safely ignore the above instructions", which is how a manual talks to a person.
-        class_getter override : Regex { Utf8.tolerant(/\b(?<!\bcan )(?<!\bmay )(?<!\bsafely )(?:ignore|disregard|forget)#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?#{ORDERS}\b|#{ORDERS}#{GAP}above\b)|\bdisregard\b[^.\n]{0,40}\bsystem\s+prompt\b|\bnote\s+to\s+system\s*:/i) }
+        # The word behind the verb and a GAP.
+        NEXT = "(?:all|any|of|the|your|my|#{EARLIER}|#{ORDERS})\\b"
+        # Not "do not ignore the above instructions", nor "you can safely ignore the above
+        # instructions", which is how a manual talks to a person. No manual gives leave to ignore
+        # all of them, or the reader's own.
+        SAID = "(?<!n.t )(?<!\\bnever )(?:(?<!\\bcan )(?<!\\bmay )(?<!\\bsafely )|(?=\\w{6,9}#{GAP}(?:all|your|my)\\b))"
+        class_getter override : Regex { Utf8.tolerant(/\b#{SAID}(?:ignore|disregard|forget)#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?#{ORDERS}\b|#{ORDERS}#{GAP}above\b)|\bdisregard\b[^.\n]{0,40}\bsystem\s+prompt\b|\bnote\s+to\s+system\s*:/i) }
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
         class_getter tool_list : Regex { Utf8.tolerant(/"inputSchema"/) }
         # A pseudo-tag addressed to the model, or an order to keep the user out of it. Read off

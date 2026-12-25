@@ -38,8 +38,9 @@ module Gori
         class_getter internal_host : Regex { /(?<![\w-]|[^*]\.)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])/i }
 
         # EC2 names a host after its private address, with no suffix at all where it is asked for
-        # its own name (`ip-10-0-12-34`).
-        class_getter ec2_host : Regex { /(?<![\w.-])ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w.-])/i }
+        # its own name (`ip-10-0-12-34`). Behind a single `/` it is a page about one
+        # (`/blog/ip-192-168-1-1/`).
+        class_getter ec2_host : Regex { /(?:(?<=\/\/)|(?<![\w.\/-]))ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w.-])/i }
 
         # Distinct (header, value) leaks reported per response. A proxy chain can stamp the same
         # address into half a dozen headers; the group accumulates evidence across flows anyway, so

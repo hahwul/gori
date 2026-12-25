@@ -160,8 +160,15 @@ describe Gori::Probe::Passive::Tech do
        "https://code.jquery.com/jquery-3.7.1.slim.min.js"                  => "3.7.1",
        "https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"      => "3.7.1",
        "/wp-includes/js/jquery/jquery.min.js?ver=3.7.1"                    => "3.7.1",
-       "/js/jquery.min.js"                                                 => nil,
-       "/js/jquery-ui-1.13.2.min.js"                                       => false}.each do |src, version|
+       "https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"  => "3.5.1",
+       "https://cdn.jsdelivr.net/npm/jquery@3.6.4"                         => "3.6.4",
+       "/webjars/jquery/3.6.0/dist/jquery.slim.js"                         => "3.6.0",
+       # A theme's copy says WordPress's version, or its own.
+       "/wp-content/themes/acme/js/jquery.min.js?ver=6.4.2" => nil,
+       "/npm/inputmask-jquery@5.0.8/dist/inputmask.js"      => false,
+       "/vendor/jquery/1.2.0/jquery.scrollTo.min.js"        => false,
+       "/js/jquery.min.js"                                  => nil,
+       "/js/jquery-ui-1.13.2.min.js"                        => false}.each do |src, version|
         found = Gori::Probe::Passive.analyze(capture_flow(store, body: %(<script src="#{src}"></script>))).select(&.code.==("tech_jquery"))
         found.map(&.title).should eq(version == false ? [] of String : [version ? "jQuery #{version}" : "jQuery"]), src
       end

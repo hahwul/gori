@@ -339,8 +339,8 @@ module Gori
     end
 
     # Whether a request target names a GraphQL endpoint: a `graphql` or `gql` segment of its path,
-    # with an operation behind it at most (`/graphql/<hash>/UserByName`). Not an article or a
-    # script about GraphQL (`/blog/graphql-vs-rest`, `/assets/graphql/client.js`).
+    # with a persisted query behind it or not (`/graphql/<hash>/UserByName`). Not an article or a
+    # file about GraphQL (`/blog/graphql-vs-rest`, `/assets/graphql/client.js`).
     def endpoint_path?(target : String) : Bool
       bytes = target.to_slice
       bytes = bytes[0, bytes.index('?'.ord.to_u8) || bytes.size]
@@ -348,7 +348,9 @@ module Gori
       ENDPOINT.matches?(String.new(bytes).scrub)
     end
 
-    ENDPOINT = /\/(?:graphql(?:[\-_]?(?:api|gateway|public|private|internal|server|proxy|v?\d+))?|gql)(?:\.(?:json|php|aspx?))?(?:\/[^\/.]+){0,2}\/?\z/i
+    # What a deployment adds to the segment's name, then what a framework adds (`/graphql.json`), then
+    # anything that does not end as a page or a file does.
+    ENDPOINT = /\/(?:graphql(?:[\-_]?(?:api|gateway|gw|public|private|internal|server|service|engine|proxy|batch|bff|admin|web|mobile|app|edge|core|ws|subscriptions?|persisted|beta|staging|dev|v?\d+))?|gql)(?:\.(?:json|php|as[hmp]x?|axd|do|action|cgi))?(?:;[^\/]*+)?(?:\/(?!.*\.(?:[cm]?jsx?|tsx?|css|map|html?|mdx?|txt|pdf|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|zip|py|rb|go|java)\z).*)?\z/i
 
     # Whether a JSON request body is a GraphQL request, for the fingerprint and the active probes:
     # one operation, a batch of them, or a persisted query. The object form needs only a `query`

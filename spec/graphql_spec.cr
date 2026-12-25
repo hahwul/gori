@@ -76,10 +76,12 @@ describe Gori::Graphql do
       {"/login?next=/graphql", "/x?p=/gql/", "/gqlx"}.each { |t| GQL.endpoint_path?(t).should be_false, t }
     end
 
-    it "takes a whole segment, with an operation behind it at most" do
+    it "takes a whole segment, and what a deployment or a persisted query adds to it" do
       {"/api/graphql/", "/graphql/v1", "/graphql/batch", "/graphql/GetUser?x=1", "/graphql/1f3a/UserByName", "/admin/api/2024-01/graphql.json",
-       "/graphql.php", "/graphql-api", "/graphql_v2", "/graphqlv2"}.each { |t| GQL.endpoint_path?(t).should be_true, t }
-      {"/blog/graphql-vs-rest", "/assets/graphql-DkP3a9.js", "/static/graphql/client.js", "/graphqlhttp-docs", "/docs/graphql/a/b/c"}
+       "/graphql.php", "/graphql-api", "/graphql_v2", "/graphqlv2", "/graphql-bff", "/api/graphqlbatch/", "/graphql.ashx",
+       "/graphql;jsessionid=1F", "/graphql/v1.1", "/graphql/v1/tenant/acme/query", "/graphql/execute.json/shop/adventures-all",
+       "/orchestra/snb/graphql/Search/#{"0f" * 32}/search?variables=1"}.each { |t| GQL.endpoint_path?(t).should be_true, t }
+      {"/blog/graphql-vs-rest", "/assets/graphql-DkP3a9.js", "/static/graphql/client.js", "/graphqlhttp-docs", "/docs/graphql/a/b/intro.html"}
         .each { |t| GQL.endpoint_path?(t).should be_false, t }
     end
   end

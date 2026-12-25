@@ -49,7 +49,7 @@ module Gori
             # S3 and GCS both answer a missing bucket with this XML error code. The S3 website
             # endpoint, which a static site's CNAME points at, answers with an HTML list instead.
             {/<Code>NoSuchBucket<\/Code>|<li>Code: NoSuchBucket<\/li>/, "unclaimed S3/GCS bucket",
-             ["amazonaws.com", "googleapis.com", "r2.cloudflarestorage.com", "digitaloceanspaces.com",
+             ["amazonaws.com", "amazonaws.com.cn", "googleapis.com", "r2.cloudflarestorage.com", "digitaloceanspaces.com",
               "backblazeb2.com", "wasabisys.com", "linodeobjects.com", "aliyuncs.com", "myqcloud.com",
               "myhuaweicloud.com", "r2.dev", "scw.cloud", "vultrobjects.com", "oraclecloud.com",
               "yandexcloud.net", "appdomain.cloud"], Store::Severity::High},
