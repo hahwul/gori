@@ -34,9 +34,12 @@ module Gori
         # standing false positive. The leading guard is the mirror, so `x.corp.example.com` (where
         # `corp` is not the last label) stays out too.
         #
-        # A CSP may name the zone (`*.corp.internal`), and EC2 names a host after its address with no
-        # suffix at all (`ip-10-0-12-34`).
-        class_getter internal_host : Regex { /(?<![\w.-])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])|(?<![\w.-])ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w-])/i }
+        # A policy may name the zone (`*.corp.internal`), which is read without its `*.`.
+        class_getter internal_host : Regex { /(?<![\w-]|[^*]\.)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])/i }
+
+        # EC2 names a host after its private address, with no suffix at all where it is asked for
+        # its own name (`ip-10-0-12-34`).
+        class_getter ec2_host : Regex { /(?<![\w.-])ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w.-])/i }
 
         # Distinct (header, value) leaks reported per response. A proxy chain can stamp the same
         # address into half a dozen headers; the group accumulates evidence across flows anyway, so
@@ -70,7 +73,8 @@ module Gori
           # One pass over the head — ~1 KiB, already materialised and memoised on Context — decides
           # whether it is worth splitting into lines at all. Iterating the parsed HeaderList instead
           # would run two PCRE calls per header (~30 on an ordinary response) where this runs two.
-          return unless InternalHostLeak.private_ip.matches?(head) || InternalHostLeak.internal_host.matches?(head) || InternalHostLeak.bigip.matches?(head)
+          return unless InternalHostLeak.private_ip.matches?(head) || InternalHostLeak.internal_host.matches?(head) ||
+                        InternalHostLeak.ec2_host.matches?(head) || InternalHostLeak.bigip.matches?(head)
           reported = 0
           seen = Set(String).new
           # Skip the status line: it is the only line that is not a header, and a reason phrase
@@ -107,7 +111,8 @@ module Gori
             next if version?(name, value, m)
             return m[0] unless own_name?(m[0], host) || BodyLeaks::NETWORK_NAMES.includes?(m[0])
           end
-          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0].lchop("*."), host) }
+          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) }
+          value.scan(InternalHostLeak.ec2_host) { |m| return m[0] unless own_name?(m[0], host) }
           bigip_backend(name, value)
         end
 

@@ -19,8 +19,9 @@ module Gori
       class LlmPromptInjection < Rule
         # A phrase each alternative of `override` must contain, one regex apiece: together they
         # gave PCRE nothing to skip on (26µs over an 18 KB page, 5µs apart). `ystem` because an
-        # opening `s` under `/i` also stands for U+017F, which costs the skip too (15.5µs).
-        class_getter override_gates : Array(Regex) { [/instructions/i, /directi(?:ons|ves)/i, /prompts/i, /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) } }
+        # opening `s` under `/i` also stands for U+017F, which costs the skip too (15.5µs). `irecti`
+        # and `ompts` for the letters they begin on: a page has many a `d` and `p` (7.6µs, 1.4µs).
+        class_getter override_gates : Array(Regex) { [/instructions/i, /irecti(?:ons|ves)/i, /ompts/i, /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) } }
         # The tool names of `tool_call` by their last part, then the word before it: `_start` and
         # `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
         # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`).
