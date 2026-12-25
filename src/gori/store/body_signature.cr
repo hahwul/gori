@@ -2,6 +2,7 @@ require "sqlite3"
 require "./safe_regexp"
 require "./scope_match"
 require "../body_text"
+require "../spelling"
 
 lib LibSQLite3
   fun value_blob = sqlite3_value_blob(SQLite3Value) : UInt8*
@@ -10,12 +11,13 @@ end
 module Gori
   class Store
     # The search index of one flow's bodies: a Bloom filter over every run of three characters in
-    # them, one byte per distinct run. It can only say "maybe" or "no", so a query asks it which
-    # flows are worth reading and `BodyMatchFn` reads those. Two things follow. A flow with no
-    # signature yet is simply read, so nothing a query answers depends on how far the indexer has
-    # got. And the index can cover whole decoded bodies: building it is one pass over the text,
-    # where the FTS5 trigram table it replaced cost 7-10x that and so stopped at 8 KiB of the
-    # uncompressed ones (DESIGN.md §7, 2026-12-25).
+    # them (and of two, where a word is that short: Hangul, Han and kana), one byte per distinct
+    # run. It can only say "maybe" or "no", so a query asks it which flows are worth reading and
+    # `BodyMatchFn` reads those. Two things follow. A flow with no signature yet is simply read, so
+    # nothing a query answers depends on how far the indexer has got. And the index can cover whole
+    # decoded bodies: building it is one pass over the text, where the FTS5 trigram table it
+    # replaced cost 7-10x that and so stopped at 8 KiB of the uncompressed ones (DESIGN.md §7,
+    # 2026-12-25).
     #
     # Layout: empty = no body text; else a flags byte and the filter's bits.
     module BodySignature
@@ -39,23 +41,25 @@ module Gori
       alias Side = {Bytes, Bytes, String?}
 
       def build(sides : Enumerable(Side)) : Bytes
+        Proxy::Codec::Gunzip.reusing { signature_of(sides) }
+      ensure
+        GRAMS.reset
+      end
+
+      private def signature_of(sides : Enumerable(Side)) : Bytes
         flags = 0_u8
-        grams = Grams.new
-        begin
-          sides.each do |(head, body, type)|
-            next if body.empty?
-            reading = BodyText.read(head, body, SCAN_MAX + 1)
-            return Bytes[ALWAYS] if reading.opaque || reading.capped
-            next flags |= BINARY unless BodyText.text?(reading, type || MediaType.of(head))
-            return Bytes[ALWAYS] if reading.entity.size + (reading.extra.try(&.size) || 0) > SCAN_MAX
-            grams.add(reading.entity)
-            reading.extra.try { |extra| grams.add(extra) }
-          end
-          return Bytes[ALWAYS] if grams.keys.size > GRAMS_MAX
-          pack(flags, grams.keys)
-        ensure
-          grams.reset
+        grams = GRAMS
+        sides.each do |(head, body, type)|
+          next if body.empty?
+          reading = BodyText.read(head, body, SCAN_MAX + 1)
+          return Bytes[ALWAYS] if reading.opaque || reading.capped
+          next flags |= BINARY unless BodyText.text?(reading, type || MediaType.of(head))
+          return Bytes[ALWAYS] if reading.entity.size + (reading.extra.try(&.size) || 0) > SCAN_MAX
+          grams.add(reading.entity)
+          reading.extra.try { |extra| grams.add(extra) }
         end
+        return Bytes[ALWAYS] if grams.keys.size > GRAMS_MAX
+        pack(flags, grams.keys)
       end
 
       private def pack(flags : UInt8, keys : Array(UInt64)) : Bytes
@@ -74,11 +78,15 @@ module Gori
       # What a query looks up, for `gori_body_maybe`: a flags byte and the hashes of the runs every
       # match must contain. `runs` are the literals a match cannot do without; with none of three
       # characters there is nothing to look up and nil says so. `binary` for a query that reads
-      # binary bodies too.
-      def lookup(runs : Enumerable(String), binary : Bool) : Bytes?
-        grams = Grams.new
+      # binary bodies too. `spelled` for literals a match may hold in any of their `Spelling`s.
+      def lookup(runs : Enumerable(String), *, binary : Bool, spelled : Bool) : Bytes?
+        grams = GRAMS
         runs.each do |run| # as typed: an escape in a needle is itself
-          run.each_char.each_cons(3) { |three| grams.scan(three.join.to_slice) unless beside_escape?(three) }
+          chars = run.chars
+          (0..chars.size - 3).each do |at|
+            grams.scan(run_at(chars, at).join.to_slice) if !spelled || indexed?(chars, at)
+          end
+          chars.each_cons_pair { |a, b| grams.scan("#{a}#{b}".to_slice) if Fold.dense?(a.ord) && Fold.dense?(b.ord) }
         end
         keys = grams.keys.first(LOOKUPS_MAX)
         return nil if keys.empty?
@@ -90,13 +98,35 @@ module Gori
         grams.try(&.reset)
       end
 
-      # May a body hold these three characters in no form `Grams#add` reads? A character with an
-      # escaped spelling is only there once that is undone, and undoing can take a neighbour along:
-      # in `%c3%a9%C3%89`, which `a9É` matches, the `a9` belongs to the escape before it.
-      private def beside_escape?(three : Array(Char)) : Bool
-        spelled = three.index { |c| c == '/' || !c.ascii? } || return false
-        return true if spelled > 0 && (three[0].hex? || three[0] == '\\')
-        three[spelled + 1..].any?(&.in?('%', '\\'))
+      private def run_at(chars : Array(Char), at : Int32) : Slice(Char)
+        chars.to_unsafe.to_slice(chars.size)[at, 3]
+      end
+
+      # Is this run of a needle in the filter of every body holding a spelling of the needle? The
+      # filter has the runs of the text as it is, and those with every escape undone. A run that
+      # is spelled in between is in neither: one character escaped, and another taken from what
+      # belongs to a different escape. `9@` matches `%C3%A9%40`, whose `9` is part of an `é`.
+      private def indexed?(chars : Array(Char), at : Int32) : Bool
+        run = run_at(chars, at)
+        first = run.index { |c| Spelling.encoded?(c) } || return true
+        # `+` is a space in some bodies only, and backslashes come in any number.
+        return false if run.includes?(' ') || run.includes?('\\')
+        # A raw `%` or `&` may start an escape, and a raw `;` end one.
+        return false if run[first + 1..].any?(&.in?('%', '&'))
+        return false if (0..1).any? { |i| run[i] == ';' && run[i + 1..].any? { |c| Spelling.encoded?(c) } }
+        first == 0 || !in_escape?(chars, at)
+      end
+
+      # Could the plain character at `at` belong to a `%C3` or `\u00e9`? One that starts in the
+      # needle, or before it.
+      private def in_escape?(chars : Array(Char), at : Int32) : Bool
+        from = at
+        while from > 0 && !Spelling.encoded?(chars[from - 1])
+          from -= 1
+        end
+        return false unless from == 0 || chars[from - 1].in?('%', '\\')
+        from += 1 if chars[from].in?('u', 'U')
+        at - from < 4 && (from..at).all? { |i| chars[i].hex? }
       end
 
       def maybe?(sig : Bytes, lookup : Bytes) : Bool
@@ -126,26 +156,31 @@ module Gori
         {(((hash >> 32) &* bits) >> 32).to_i32, (((hash & 0xFFFFFFFF_u64) &* bits) >> 32).to_i32}
       end
 
-      # Every distinct run of three characters `add` was given, folded the way `(?i)` folds.
+      # Every distinct run `add` was given, folded the way `(?i)` folds.
       private class Grams
-        # Distinct runs, each its three characters packed into 63 bits.
+        # Distinct runs, each its three characters packed into 63 bits. A run of two has 0 for its first.
         getter keys : Array(UInt64) = [] of UInt64
 
         # Which all-ASCII runs were seen: one bit per 21-bit key. Shared and cleared through the
-        # list of bytes it touched, because a 256 KiB clear per flow would be most of the work. The
-        # writer fiber and a query's compile both use it, each start to finish without yielding.
+        # list of bytes it touched, because a 256 KiB clear per flow would be most of the work.
         SEEN = Bytes.new(1 << 18)
         @touched = [] of Int32
-        @wide : Set(UInt64)?
+        @wide = Set(UInt64).new
 
+        # Keeps the arrays: growing them again for each flow was most of what indexing allocated.
         def reset : Nil
           @touched.each { |at| SEEN[at] = 0_u8 }
           @touched.clear
+          @keys.clear
+          @wide.size > WIDE_KEPT ? (@wide = Set(UInt64).new) : @wide.clear
         end
 
+        # Emptying a set costs what it has grown to.
+        WIDE_KEPT = 4096
+
         # The runs of `text`, then those of what its escapes spell. JSON writes `로` as `\ub85c`
-        # and `/` as `\/`, a form writes it as `%EB%A1%9C`, and `body:` finds all of them
-        # (`QL.body_pattern`), so the filter holds them all.
+        # and `"` as `\"`, a form `%EB%A1%9C` and `%22`, and `body:` finds all of them
+        # (`Spelling`), so the filter holds them all.
         def add(text : Bytes) : Nil
           scan(text)
           Escapes.undo(text).try { |plain| scan(plain) }
@@ -176,6 +211,7 @@ module Gori
             end
             run &+= 1
             note(a, b, c) if run >= 3
+            wide(packed(0_u32, b, c)) if run >= 2 && Fold.dense?(b) && Fold.dense?(c)
             a = b
             b = c
           end
@@ -192,10 +228,13 @@ module Gori
             @touched << at if held == 0
             SEEN.to_unsafe[at] = held | bit
           else
-            wide = @wide ||= Set(UInt64).new
-            return unless wide.add?(packed(a, b, c))
+            return wide(packed(a, b, c))
           end
           @keys << packed(a, b, c)
+        end
+
+        private def wide(key : UInt64) : Nil
+          @keys << key if @wide.add?(key)
         end
 
         @[AlwaysInline]
@@ -203,6 +242,10 @@ module Gori
           (a.to_u64 << 42) | (b.to_u64 << 21) | c
         end
       end
+
+      # Shared, for its arrays. The writer fiber and a query's compile both use it, each start to
+      # finish without yielding.
+      private GRAMS = Grams.new
 
       # One value per set of characters `(?i)` treats as equal, or nil for a character no run may
       # cross. `spec/store/body_signature_spec.cr` holds it to PCRE2 over every cased character.
@@ -227,25 +270,34 @@ module Gori
           ord.to_i32.unsafe_chr.downcase(Unicode::CaseOptions::Fold).ord.to_u32
         end
 
+        # Hangul, Han and kana, where two characters are a whole word (`검색`, `결제`).
+        def self.dense?(ord : Int) : Bool
+          0x2E80 <= ord <= 0xD7FF
+        end
+
         # Hebrew to Myanmar, CJK, Hangul, and the symbols and emoji: no case, so no lookup.
         private def self.uncased?(ord : UInt32) : Bool
           0x590 <= ord <= 0x109F || 0x2E80 <= ord <= 0xA63F || 0xAC00 <= ord <= 0xD7FF || 0x1F000 <= ord <= 0x1FAFF
         end
       end
 
-      # The three spellings of one character that `QL.body_pattern` matches beside the plain one.
+      # What `Spelling.body` matches beside the character itself, undone.
       module Escapes
-        # The characters `text` spells that way, each with the two on either side of it: the runs
-        # `text` itself does not hold. nil when there are none.
+        # The characters `text` spells some other way, each with the two on either side of it: the
+        # runs `text` itself does not hold. nil when there are none.
         def self.undo(text : Bytes) : Bytes?
           ptr = text.to_unsafe
           n = text.size
           plain = nil.as(IO::Memory?)
           copied = 0
           i = 0
-          while (i = AsciiBytes.index_any(text, i, 0x5C_u8, 0x25_u8, 0x5C_u8, 0x25_u8)) < n
-            ord, width = ptr[i] == 0x25 ? percent(ptr + i, n - i) : backslash(ptr + i, n - i)
-            next i += 1 if width == 0
+          while (i = AsciiBytes.index_any(text, i, 0x5C_u8, 0x25_u8, 0x26_u8, 0x26_u8)) < n
+            ord, width = case ptr[i]
+                         when 0x25 then percent(ptr + i, n - i)
+                         when 0x26 then entity(ptr + i, n - i)
+                         else           backslash(ptr + i, n - i)
+                         end
+            next i -= width if width <= 0
             plain ||= IO::Memory.new
             copy_ends(text[copied, i - copied], plain)
             ord.to_i32.unsafe_chr.to_s(plain)
@@ -265,44 +317,92 @@ module Gori
           plain.write(gap[gap.size - 8, 8])
         end
 
-        NONE = {0_u32, 0}
+        # No escape here. A negative width is how many bytes to pass over.
+        NONE = {0_u32, -1}
 
-        # `\/`, or `\uXXXX` (a surrogate pair is one character) from U+0080 up.
+        # Worth undoing: a character `Spelling` gives another form, and `lookup` looks up.
+        private def self.spelled(ord : UInt32, width : Int32) : {UInt32, Int32}
+          known = ord >= 0x80 || (0x20 < ord < 0x7F && ord != 0x5C && Spelling.encoded?(ord.to_i32.unsafe_chr))
+          known ? {ord, width} : NONE
+        end
+
+        # `\"`, `\'`, `\/`, or `\uXXXX` (a surrogate pair is one character), behind any number of
+        # backslashes.
         private def self.backslash(ptr : Pointer(UInt8), n : Int32) : {UInt32, Int32}
-          return NONE if n < 2
-          return {0x2F_u32, 2} if ptr[1] == 0x2F
-          return NONE unless high = unit(ptr, n)
-          return NONE if high < 0x80 || 0xDC00 <= high <= 0xDFFF
-          return {high, 6} unless 0xD800 <= high <= 0xDBFF
-          low = unit(ptr + 6, n - 6)
-          return NONE unless low && 0xDC00 <= low <= 0xDFFF
-          {0x10000_u32 + ((high - 0xD800) << 10) + (low - 0xDC00), 12}
+          high, width = unit(ptr, n)
+          return {high, width} if width < 0 || high < 0x80
+          return {0_u32, -width} if 0xDC00 <= high <= 0xDFFF
+          return {high, width} unless 0xD800 <= high <= 0xDBFF
+          low, more = unit(ptr + width, n - width)
+          return {0_u32, -width} unless more > 0 && 0xDC00 <= low <= 0xDFFF
+          {0x10000_u32 + ((high - 0xD800) << 10) + (low - 0xDC00), width + more}
         end
 
-        private def self.unit(ptr : Pointer(UInt8), n : Int32) : UInt32?
-          return nil if n < 6 || ptr[0] != 0x5C || ptr[1] | 0x20 != 0x75 # `(?i)` takes `\U` too
-          value = 0_u32
-          4.times do |k|
-            digit = ptr[2 + k].unsafe_chr.to_i?(16) || return nil
-            value = (value << 4) | digit
+        private def self.unit(ptr : Pointer(UInt8), n : Int32) : {UInt32, Int32}
+          slashes = 0
+          while slashes < n && ptr[slashes] == 0x5C
+            slashes += 1
           end
-          value
+          none = {0_u32, -Math.max(slashes, 1)}
+          return none if slashes == 0 || slashes == n
+          mark = ptr[slashes]
+          return {mark.to_u32, slashes + 1} if mark.in?(0x22, 0x27, 0x2F)
+          return none if mark | 0x20 != 0x75 || n < slashes + 5 # `(?i)` takes `\U` too
+          value = number(ptr + slashes + 1, 4, 16) || return none
+          found = spelled(value.to_u32, slashes + 5)
+          found[1] > 0 ? found : none
         end
 
-        # `%EB%A1%9C`: the UTF-8 of one character from U+0080 up.
+        # `%40`, or `%EB%A1%9C`: the UTF-8 of one character.
         private def self.percent(ptr : Pointer(UInt8), n : Int32) : {UInt32, Int32}
           raw = uninitialized UInt8[4]
           size = 0
           while size < 4 && n >= (size + 1) * 3 && ptr[size * 3] == 0x25
-            hi = ptr[size * 3 + 1].unsafe_chr.to_i?(16) || break
-            lo = ptr[size * 3 + 2].unsafe_chr.to_i?(16) || break
-            break if hi < 8 # ASCII
-            raw[size] = ((hi << 4) | lo).to_u8
+            byte = number(ptr + size * 3 + 1, 2, 16) || break
+            return spelled(byte.to_u32, 3) if byte < 0x80 && size == 0
+            break if byte < 0x80
+            raw[size] = byte.to_u8
             size += 1
           end
           return NONE if size == 0
           ord, width = char_at(raw.to_unsafe, size)
           width == 1 ? NONE : {ord, width * 3}
+        end
+
+        # `&lt;`, `&#60;` or `&#x3c;`.
+        private def self.entity(ptr : Pointer(UInt8), n : Int32) : {UInt32, Int32}
+          size = 1
+          while size < n && size < ENTITY_MAX && ptr[size] != 0x3B
+            return NONE unless ptr[size].unsafe_chr.ascii_alphanumeric? || (size == 1 && ptr[size] == 0x23)
+            size += 1
+          end
+          return NONE if size < 3 || size == n || ptr[size] != 0x3B
+          name = Bytes.new(ptr + 1, size - 1)
+          return numeric(name) if name[0] == 0x23
+          _, char = Spelling::ENTITIES.find { |known, _| AsciiBytes.range_eq_ci?(name, 0, name.size, known.to_slice) } || return NONE
+          {char.ord.to_u32, size + 1}
+        end
+
+        # `#60` or `#x3c`, between a `&` and a `;`.
+        private def self.numeric(name : Bytes) : {UInt32, Int32}
+          hex = name[1] | 0x20 == 0x78
+          from = hex ? 2 : 1
+          value = number(name.to_unsafe + from, name.size - from, hex ? 16 : 10) || return NONE
+          return NONE if value > 0x10FFFF || 0xD800 <= value <= 0xDFFF
+          spelled(value.to_u32, name.size + 2)
+        end
+
+        # `&#x000010ffff;` up to its `;`: the longest `Spelling.body` matches.
+        ENTITY_MAX = 13
+
+        private def self.number(ptr : Pointer(UInt8), digits : Int32, base : Int32) : UInt64?
+          return nil unless 0 < digits <= 10
+          value = 0_u64
+          digits.times do |k|
+            digit = ptr[k].unsafe_chr.to_i?(base) || return nil
+            value = value * base + digit
+          end
+          value
         end
 
         # The character at `ptr` and its width, or U+FFFD and 1 for a byte that starts none.
@@ -341,21 +441,36 @@ module Gori
       end
     end
 
-    # `gori_body_match(pattern, head, body, content_type, mode)`: whether `pattern` (as REGEXP takes
-    # it) matches the body as `BodyText` reads it. `mode` is `MODE_TEXT` for a search that leaves
+    # `gori_body_match(pattern, head, body, content_type, mode, typed)`: whether `pattern` (as REGEXP
+    # takes it) matches the body as `BodyText` reads it. `typed` is the literal whose `Spelling`s
+    # `pattern` matches, or NULL. `mode` is `MODE_TEXT` for a search that leaves
     # binary bodies out, plus the most decoded bytes to read, shifted left one (0 = `DECODE_MAX`).
     module BodyMatchFn
       NAME      = "gori_body_match"
       MODE_TEXT = 1_i64
 
-      def self.match?(slot : SafeRegexp::Slot, head : Bytes, body : Bytes, type : String?, mode : Int64) : Bool
+      def self.match?(slot : SafeRegexp::Slot, head : Bytes, body : Bytes, type : String?, mode : Int64,
+                      typed : SafeRegexp::Slot? = nil) : Bool
         max = (mode >> 1).to_i32
-        reading = BodyText.read(head, body, max == 0 ? BodyText::DECODE_MAX : max)
-        return false if mode & MODE_TEXT != 0 && !BodyText.text?(reading, type || MediaType.of(head))
-        return true if SafeRegexp.hit?(slot, reading.entity)
-        reading.extra.try { |extra| SafeRegexp.hit?(slot, extra) } || false
+        Proxy::Codec::Gunzip.reusing do
+          reading = BodyText.read(head, body, max == 0 ? BodyText::DECODE_MAX : max)
+          return false if mode & MODE_TEXT != 0 && !BodyText.text?(reading, type || MediaType.of(head))
+          return true if holds?(slot, typed, reading.entity)
+          reading.extra.try { |extra| holds?(slot, typed, extra) } || false
+        end
       rescue
         false # never a raise out of a C callback (see SafeRegexp)
+      end
+
+      # The needle as typed, and whether the text escapes anything at all, settle most bodies
+      # without the pattern of its spellings, which needs a copy of the text to run on.
+      private def self.holds?(slot : SafeRegexp::Slot, typed : SafeRegexp::Slot?, text : Bytes) : Bool
+        if typed && !typed.lit.needle.empty? && !text.empty?
+          found = SafeRegexp.literal_match?(text.to_unsafe, text.size, typed.lit)
+          return true if found
+          return false if found == false && !Spelling.escapes?(text)
+        end
+        SafeRegexp.hit?(slot, text)
       end
 
       private def self.blob(value : LibSQLite3::SQLite3Value) : Bytes
@@ -366,8 +481,10 @@ module Gori
       # :nodoc: — FN cannot call a private method.
       def self.call(args : Slice(LibSQLite3::SQLite3Value)) : Bool
         type = blob(args[3])
+        literal = LibSQLite3.value_text(args[5])
+        typed = SafeRegexp.slot(literal, LibSQLite3.value_bytes(args[5])) unless literal.null?
         match?(SafeRegexp.slot(LibSQLite3.value_text(args[0]), LibSQLite3.value_bytes(args[0])),
-          blob(args[1]), blob(args[2]), type.empty? ? nil : String.new(type), LibSQLite3.value_int64(args[4]))
+          blob(args[1]), blob(args[2]), type.empty? ? nil : String.new(type), LibSQLite3.value_int64(args[4]), typed)
       end
 
       FN = ->(context : LibSQLite3::SQLite3Context, argc : Int32, argv : LibSQLite3::SQLite3Value*) do
@@ -377,7 +494,7 @@ module Gori
 
       def self.install(db : LibSQLite3::SQLite3) : Nil
         LibSQLite3.create_function(db, "gori_body_maybe", 2, 1, nil, BodySignature::FN, nil, nil)
-        LibSQLite3.create_function(db, NAME, 5, 1, nil, FN, nil, nil)
+        LibSQLite3.create_function(db, NAME, 6, 1, nil, FN, nil, nil)
       end
     end
   end

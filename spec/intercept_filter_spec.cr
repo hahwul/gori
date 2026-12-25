@@ -72,6 +72,48 @@ describe Gori::InterceptFilter do
     f.matches?(headed("POST / HTTP/1.1\r\nA: b\u{0}\r\nX-Trace: 1\r\n\r\n")).should be_true
   end
 
+  it "leaves the start line out of header:, as History does" do
+    head = "POST /login HTTP/1.1\r\nHost: acme.test\r\n\r\n"
+    Gori::InterceptFilter.new("header:login").matches?(headed(head)).should be_false
+    Gori::InterceptFilter.new("header~login").matches?(headed(head)).should be_true
+    Gori::InterceptFilter.new("header:host").matches?(headed(head)).should be_true
+  end
+
+  # The two bars take one language: a condition typed here is one tried out in History first.
+  it "agrees with History on every spelling of a term" do
+    targets = ["/%EA%B2%80%EC%83%89?q=red+shoes", "/login?next=https%3A%2F%2Fevil.test%2Fcb", "/s?m=bob%40corp.test&x=%3Cb%3E",
+               "http://acme.test/a%20b", "/a+b/검색", "/plain/a b", "/100%/x", "/\u00e9"]
+    headers = ["Referer: https://x.test/?q=%EA%B2%80%EC%83%89", "Cookie: j=%7B%22id%22%3A7%7D", "X-A: a b", "X-B: red+shoes", "X-C: <b>",
+               "X-D: 100%", "X-E: bob@corp.test", "X-F: 검색"]
+    terms = ["검색", "red shoes", "red+shoes", "https://evil.test/cb", "evil.test/cb", "bob@corp.test", "<b>", "a b", "100%", "%40", "\"id\":7", "x", "/"]
+    with_store do |store|
+      flows = targets.zip(headers).map do |(target, header)|
+        head = "GET #{target} HTTP/1.1\r\nHost: acme.test\r\n#{header}\r\n\r\n"
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+          method: "GET", target: target, http_version: "HTTP/1.1", head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+        {id, Gori::InterceptFilter::Subject.new(method: "GET", host: "acme.test", target: target, scheme: "https", head: head.to_slice, port: 443)}
+      end
+      store.flush
+      matched = 0
+      {"path:", "url:", "header:", "", "-path:"}.each do |field|
+        terms.each do |term|
+          query = "#{field}\"#{term.gsub('"', "\\\"")}\""
+          history = store.search(Gori::QL.parse(query), 50, raise_on_error: true).map(&.id).sort!
+          filter = Gori::InterceptFilter.new(query)
+          flows.select { |(_, subject)| filter.matches?(subject) }.map(&.first).should eq(history), query
+          matched += history.size
+        end
+      end
+      matched.should be > 100
+    end
+  end
+
+  it "matches a held message's body as it reads" do
+    message = ws(%q({"m":"user\u0040example.com","q":"say \"hi\"","s":"a+b"}))
+    ["body:user@example.com", %q(body:"say \"hi\""), "body:a+b"].each { |q| Gori::InterceptFilter.new("proto:ws #{q}").matches?(message).should be_true, q }
+    Gori::InterceptFilter.new(%(proto:ws body:"a b")).matches?(message).should be_false
+  end
+
   it "matches url: against scheme://host + target" do
     f = Gori::InterceptFilter.new("url:acme.test/adm")
     f.matches?(req(host: "acme.test", target: "/admin")).should be_true

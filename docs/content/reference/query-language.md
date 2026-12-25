@@ -48,9 +48,11 @@ status:404
 ### One side only: `req.` / `resp.`
 
 `header:` and `body:` search both the request and the response. Prefix either with `req.` or
-`resp.` to search one side. Both are a substring of the head, so `header:authorization` also
-matches a request whose only such header is `X-Authorization-Debug`. To test one header's
-name, anchor it as a regex at a line start: `req.header~(?im)^authorization:`.
+`resp.` to search one side. `header:` is a substring of the header lines, so `header:authorization`
+also matches a request whose only such header is `X-Authorization-Debug`. To test one header's
+name, anchor it as a regex at a line start: `req.header~(?im)^authorization:`. `header:` leaves
+out the request line and the status line, which `path:`, `method:` and `status:` read. `header~`
+reads them too.
 
 | Field | Meaning |
 | --- | --- |
@@ -308,6 +310,15 @@ host:"my host"                        one host value, space and all
 Inside quotes, `\"` is a literal quote: `body:"\"role\":\"admin\""` searches for `"role":"admin"`.
 A `body:` or `header:` value holding a control character (a tab inside quotes, a NUL) is dropped and reported, not searched.
 
+Type text as it reads, and `field:value` finds it however it was sent:
+
+| Term | Also finds |
+|------|------------|
+| `path:` `url:` `header:` and a bare word | percent-encoding: `path:"red shoes"` finds `red%20shoes` and `red+shoes`, `path:https://evil.test` finds `https%3A%2F%2Fevil.test` |
+| `body:` `ws:` | percent-encoding, JSON escapes (`\"`, `\/`, `\u003c`) and HTML entities (`&lt;`, `&#39;`). `+` counts as a space in a request body only |
+
+An ordinary letter or digit written as `%61` is found only as sent, and so is everything under `~`.
+
 A parenthesis inside a value stays literal, so `path:/a(b)` needs no escaping. A `(`
 only opens a group at the start of a term, and `)` only closes one at the end.
 
@@ -356,7 +367,7 @@ Both the Intercept and colour-rule bars Tab-complete field names and known value
 
 Queries and colour rules read `body:` differently:
 
-- In a **query**, `body:` finds text anywhere in the body, whatever its size, as a reader would see it: decompressed, with a chunked body put back together. A `/` also matches JSON's `\/`, and a character outside ASCII its `\uXXXX` and `%XX` spellings; an escaped ASCII character (`%40`, `\u003c`) is found only as you type it. It skips binary bodies such as images and archives. `body~regex` reads those too, and the chunk-size lines of a chunked body. gori builds a search index in the background, and a flow it has not reached yet is read directly, so the index changes only how long a query takes.
+- In a **query**, `body:` finds text anywhere in the body, whatever its size, as a reader would see it: decompressed, with a chunked body put back together. It skips binary bodies such as images and archives. `body~regex` reads those too, and the chunk-size lines of a chunked body. gori builds a search index in the background, and a flow it has not reached yet is read directly, so the index changes only how long a query takes.
 - In a **colour rule**, `body:` reads the first 64 KiB of each side, because the rule runs while the list is drawn. A match past 64 KiB is found by the query but not painted.
 
 A compressed body is decompressed for queries and colour rules only. In flight, `body:` reads the bytes as they are, so it finds nothing inside a gzipped body. That includes an extract rule's condition, which is evaluated before the response is decoded. Only the extraction that follows sees decompressed text. To match on compressed content there, match something outside it: a header, the path, or the response size.

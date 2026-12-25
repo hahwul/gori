@@ -128,8 +128,8 @@ describe Gori::QL do
     # just the value after the ':', so the prefix isn't silently dropped (and a typo
     # surfaces as a no-match rather than masquerading as a successful host filter).
     f = Gori::QL.parse("hosst:acme.test")
-    f.sql.should eq("(((method) LIKE ? ESCAPE '\\' OR (host) LIKE ? ESCAPE '\\' OR (target) LIKE ? ESCAPE '\\'))")
-    f.args.should eq(["%hosst:acme.test%", "%hosst:acme.test%", "%hosst:acme.test%"])
+    f.sql.should start_with("(((method) LIKE ? ESCAPE '\\' OR (host) LIKE ? ESCAPE '\\' OR ((target) LIKE ? ESCAPE '\\' OR ")
+    f.args.should eq(["%hosst:acme.test%", "%hosst:acme.test%", "%hosst:acme.test%", "(?i)hosst(?:\\:|%3A)acme\\.test"])
   end
 
   it "free-texts flag: as an unknown field (no flow-flag store yet)" do
@@ -137,7 +137,7 @@ describe Gori::QL do
     # real field: it free-texts the whole token like any other unknown field rather
     # than compiling to a silent never-match that looks like a working-but-empty filter.
     f = Gori::QL.parse("flag:reflected")
-    f.args.should eq(["%flag:reflected%", "%flag:reflected%", "%flag:reflected%"])
+    f.args.first(3).should eq(["%flag:reflected%", "%flag:reflected%", "%flag:reflected%"])
   end
 
   it "matches everything for an empty query" do
@@ -165,7 +165,7 @@ describe Gori::QL do
   end
 
   it "searches a literal quote written as \\\" inside quotes" do
-    Gori::QL.parse(%(body:"\\"role\\":\\"admin\\"")).args.should contain(%((?i)"role"\\:"admin"))
+    Gori::QL.parse(%(body:"\\"role\\":\\"admin\\"")).args.should contain(Gori::Spelling.body(%("role":"admin")))
   end
 
   # …and a value made ENTIRELY of control bytes strips to "", which `like("")` turns into
@@ -283,12 +283,50 @@ describe Gori::QL do
     Gori::QL.parse("dur:>500").args.should eq([500_000_i64]) # a sane value still compiles
   end
 
+  # What a client puts on the wire is percent-encoded, and what an operator types is not.
+  it "finds encoded text in path:, url:, header: and as a word" do
+    with_store do |store|
+      add = ->(target : String, header : String) do
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "acme.test", port: 443, method: "GET", target: target, http_version: "HTTP/1.1",
+          head: "GET #{target} HTTP/1.1\r\nHost: acme.test\r\n#{header}\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+      end
+      search = add.call("/%EA%B2%80%ec%83%89?q=red+shoes", "Referer: https://x.test/?q=%EA%B2%B0%EC%A0%9C\r\n")
+      redirect = add.call("/login?next=https%3A%2F%2Fevil.test%2Fcb&mail=bob%40corp.test", "Cookie: j=%7B%22id%22%3A7%7D\r\n")
+      absolute = add.call("http://acme.test/s?q=%3Cscript%3E%20x", "")
+      raw = add.call("/a+b/검색/c@d", "X-Note: <b>\r\n")
+      store.flush
+      {"path:검색" => [search, raw], "url:검색" => [search, raw], "검색" => [search, raw], "path:결제" => [] of Int64,
+       %(path:"red shoes") => [search], %("red shoes") => [search], "path:red+shoes" => [search],
+       "path:https://evil.test/cb" => [redirect], "url:https://acme.test/login?next=https://evil" => [redirect],
+       "https://evil.test/cb" => [redirect], "bob@corp.test" => [redirect], "path:bob%40corp" => [redirect],
+       "path:<script>" => [absolute], %(path:"<script> x") => [absolute], "path:c@d" => [raw], "path:a+b" => [raw],
+       "-path:검색" => [redirect, absolute], "path~검색" => [raw],
+       "header:결제" => [search], %q(header:"\"id\":7") => [redirect], "header:<b>" => [raw]}.each do |query, ids|
+        store.search(Gori::QL.parse(query), 50, raise_on_error: true).map(&.id).sort!.should eq(ids.sort), query
+      end
+    end
+  end
+
+  it "reads header lines with header:, and the start line too with header~" do
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "acme.test", port: 80, method: "GET", target: "/login", http_version: "HTTP/1.1",
+        head: "GET /login HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200, head: "HTTP/1.1 200 OK\nServer: x\n\n".to_slice))
+      store.flush
+      found = ->(query : String) { store.search(Gori::QL.parse(query), 5, raise_on_error: true).size == 1 }
+      ["header:login", "header:ok", "header:http/1.1", "resp.header:200"].each { |query| found.call(query).should be_false, query }
+      ["header:host", "header:server", "resp.header:server", "header~^GET", "header~200.OK", "-header:login"].each { |query| found.call(query).should be_true, query }
+    end
+  end
+
   it "compiles header: as a case-insensitive substring over the head bytes" do
     # Long needles use a case-insensitive literal REGEXP (SafeRegexp is NUL-transparent);
     # CAST+LIKE truncated at the first NUL and missed headers stored after an embedded 0x00.
     f = Gori::QL.parse("header:Set-Cookie")
-    f.sql.should eq("((CAST(request_head AS TEXT) REGEXP ? OR " \
-                    "(response_head IS NOT NULL AND CAST(response_head AS TEXT) REGEXP ?)))")
+    f.sql.should eq("((CAST(substr(request_head, instr(request_head, x'0A')) AS TEXT) REGEXP ? OR " \
+                    "(response_head IS NOT NULL AND CAST(substr(response_head, instr(response_head, x'0A')) AS TEXT) REGEXP ?)))")
     f.args.should eq(["(?i)Set\\-Cookie", "(?i)Set\\-Cookie"])
   end
 
@@ -442,8 +480,8 @@ describe Gori::QL do
       "|| (CASE WHEN target = '' OR substr(target, 1, 1) = '/' THEN target ELSE '/' || target END)) END) REGEXP ?)")
 
     body = Gori::QL.parse("body~secret\\d+")
-    body.sql.should contain("(request_body IS NOT NULL AND gori_body_match(?, request_head, request_body, NULL, 0)) OR " \
-                            "(response_body IS NOT NULL AND gori_body_match(?, response_head, response_body, content_type, 0))")
+    body.sql.should contain("(request_body IS NOT NULL AND gori_body_match(?, request_head, request_body, NULL, 0, NULL)) OR " \
+                            "(response_body IS NOT NULL AND gori_body_match(?, response_head, response_body, content_type, 0, NULL))")
     body.args.last(2).should eq(["secret\\d+", "secret\\d+"])
     # Nothing in it is required, so there is nothing to ask the index first.
     Gori::QL.parse("body~\\d+").args.should eq(["\\d+", "\\d+"])
@@ -479,8 +517,8 @@ describe Gori::QL do
     # must fall back to a free-text LIKE search, NOT compile to the never-match clause
     # (the validity guard only applies to real regex fields).
     f = Gori::QL.parse("foo~[")
-    f.sql.should eq("(((method) LIKE ? ESCAPE '\\' OR (host) LIKE ? ESCAPE '\\' OR (target) LIKE ? ESCAPE '\\'))")
-    f.args.should eq(["%foo~[%", "%foo~[%", "%foo~[%"])
+    f.sql.should start_with("(((method) LIKE ? ESCAPE '\\' OR (host) LIKE ? ESCAPE '\\' OR ((target) LIKE ? ESCAPE '\\' OR ")
+    f.args.first(3).should eq(["%foo~[%", "%foo~[%", "%foo~[%"])
   end
 
   it "DROPS and reports a ~ on a field QL has but offers no regex on" do
@@ -1601,8 +1639,8 @@ describe "Gori::Store#search (QL)" do
       # Regression guard: `path:/a(b)` parsed as one token before the grammar grew
       # parens, and must keep doing so.
       f = Gori::QL.parse("path:/a(b)")
-      f.sql.should eq("((#{Gori::QL::PATH_EXPR}) LIKE ? ESCAPE '\\')")
-      f.args.should eq(["%/a(b)%"])
+      f.sql.should start_with("(((#{Gori::QL::PATH_EXPR}) LIKE ? ESCAPE '\\' OR ")
+      f.args.first.should eq("%/a(b)%")
     end
   end
 

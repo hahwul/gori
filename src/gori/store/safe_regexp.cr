@@ -679,11 +679,11 @@ module Gori
     # one covered that shape, but a query with two `~` terms (or a regex Scope rule
     # AND-combined with a `~` term) alternates patterns as SQLite walks rows and a single slot
     # evicted the other on every call — allocating per row again, which is exactly what this
-    # exists to stop. Four holds every realistic query at once; the lookup is a `memcmp` per
-    # slot, and a scan with one pattern still does exactly one.
+    # exists to stop. A `body:` term takes up to three, one per side and the needle as typed, so
+    # sixteen holds every realistic query at once. The lookup compares sizes before bytes.
     record Slot, pattern : String, lit : Literal, need : Literal
 
-    SLOT_MAX = 4
+    SLOT_MAX = 16
     @@slots = [] of Slot
 
     # :nodoc: — internal (called from FN, which needs an explicit receiver)

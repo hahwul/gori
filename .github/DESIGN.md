@@ -8214,3 +8214,28 @@ bytes instead, found other flows for the same word, and ran a regex over every b
 The same round made three terms agree with the screen. `dur:12` and `size:3.4k` match what the column
 shows, rounded. `status:<400` leaves out a flow that failed with no response, whose stored 0 was never
 a status. An address (`localhost:3000`, a pasted URL) is looked for across the columns it spans.
+
+### 2026-12-25 — text is searched as it reads, and `header:` is the header lines (#NNNN)
+
+Refines the entry above, whose index undid escapes only for `/` and for characters outside ASCII.
+`body:user@example.com` missed every login form that posted it (`user%40example.com`), `path:검색`
+missed every browser request for it, and `header:https://evil.test` missed the `Location` that
+carried it encoded.
+
+- **One home for how text is spelled.** `Spelling` turns a needle into the pattern of its encodings:
+  percent-encoding for a target and a header, and JSON escapes and HTML entities as well for a body
+  and a WebSocket message. `QL` and `InterceptFilter` both use it, so a condition tried in History
+  holds the same messages.
+- **A letter, a digit, `-`, `.` and `_` have one spelling.** No encoder touches them, so `%61` is a
+  payload rather than an encoding, and `~` compares bytes as sent for whoever is looking for one.
+- **The literal is tried first.** A target with no `%` in it, or a body with nothing that starts an
+  escape, never reaches the pattern. A search that finds nothing costs what it did.
+- **The index holds a body's text twice**, as it is and with every escape undone, and `lookup` leaves
+  out the runs of a needle that a match could spell half one way and half the other. V64 empties the
+  signatures V63 wrote. They would answer "no" for a body that matches.
+- **Two characters are a word in Korean, Chinese and Japanese.** The index holds those runs too, so
+  `body:검색` no longer reads every body. Two ASCII characters still do.
+- **`header:` starts below the start line.** With it, `header:ok` was every 200 and `header:login`
+  every request to `/login`. `path:`, `method:` and `status:` read that line, and `header~` reads the
+  whole head.
+- **`ttfb` moved into the list index** (V64), so `ttfb:` and its column are read without a flow's row.

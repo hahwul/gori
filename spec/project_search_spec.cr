@@ -235,6 +235,23 @@ describe Gori::ProjectSearch do
   # A project gori has not opened since V63 keeps its trigram table, and the search may not
   # upgrade it: what that table indexed is found through it, and the flows it had not reached
   # are read.
+  it "finds encoded text, and trusts no index too old to hold it" do
+    with_dir do |dir|
+      {Gori::Store::Schema::VERSION, 63}.each do |version|
+        proj = project_in(dir, "v#{version}")
+        conn = build_db(proj.db_path, version)
+        body = add_flow(conn, "a.test", "/one", req: "mail=user%40example.com")
+        if version == 63 # its signature has the text as sent and nothing undone
+          old = Gori::Store::BodySignature.build([{Bytes.empty, "mail=user_40example.com".to_slice, nil}] of Gori::Store::BodySignature::Side)
+          conn.exec("UPDATE body_signatures SET sig = ?", old)
+        end
+        url = add_flow(conn, "b.test", "/two?m=user%40example.com")
+        conn.close
+        search_all([proj], "user@example.com").first.hits.map(&.flow_id).should eq([url, body]), "schema #{version}"
+      end
+    end
+  end
+
   it "searches an older project through its trigram table" do
     with_dir do |dir|
       proj = project_in(dir, "p")

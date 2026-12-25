@@ -2513,10 +2513,24 @@ module Gori
         "UPDATE flows SET static_asset = 0 WHERE static_asset = 1 AND method NOT IN ('GET', 'HEAD')",
       ]
 
+      # V64 — signatures also hold what a form, JSON and HTML escape in ASCII, and two-character
+      # Hangul, Han and kana words. Those built before answer "no" for either, so all are queued again.
+      #
+      # `idx_flows_list` gains `ttfb_us`, the one plain column a QL term read past the bodies: over
+      # 860 MB, `ttfb:>390` took 910 ms cold and 51 ms warm, against 4. The rebuild took 260.
+      V64 = [
+        "UPDATE body_signatures SET sig = NULL WHERE sig IS NOT NULL",
+        "DROP INDEX IF EXISTS idx_flows_list",
+        "CREATE INDEX idx_flows_list ON flows (id, created_at, scheme, method, host, port, target, " \
+        "status, request_size, response_size, state, duration_us, ttfb_us, content_type, short_circuited, " \
+        "advisory, request_content_type, connect_protocol, source, source_surface, source_ref, " \
+        "static_asset)",
+      ]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|

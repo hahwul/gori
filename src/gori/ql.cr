@@ -4,6 +4,7 @@ require "./proto"        # Proto::Kind, used by the `proto:` term below
 require "./flow_source"  # FlowSource::Kind, used by the `src:` term below
 require "./cache_status" # CacheStatus::Signal, used by the `cache:` term below
 require "./client_tag"   # ClientTag.valid?, used by the `client:` term below
+require "./spelling"
 require "./store/body_signature"
 
 module Gori
@@ -18,7 +19,7 @@ module Gori
   #   body:token                        # scan request/response body bytes
   #   size:>10000 dur:>=500 dur:<2s     # total bytes (req+resp) / latency (ms; ms|s)
   #   reqsize:>1000 respsize:<500       # request-only / response-only byte size
-  #   header:set-cookie                 # substring over request/response head bytes
+  #   header:set-cookie                 # substring over request/response header lines
   #   scope:in  scope:out               # the project's scope rules, `s` lens off or on
   #   body~secret\d+  host~^api\.       # `~` = regex (host path url method scheme header body)
   module QL
@@ -159,8 +160,9 @@ module Gori
       Sides: header: and body: search REQUEST AND RESPONSE; prefix req. or resp. for one side —
       req.body:token resp.header:set-cookie -resp.body:abcd. req.size/resp.size = reqsize/respsize,
       resp.status = status, req.method/host/path/url = the bare field; request./response. work too.
-      header: is a substring of the head, so header:authorization also hits X-Authorization-Debug;
-      one header NAME: req.header~(?im)^authorization: (-req.header~… = requests without it).
+      header: is a substring of the header lines, so header:authorization also hits
+      X-Authorization-Debug; one header NAME: req.header~(?im)^authorization: (-req.header~… =
+      requests without it). header~ reads the request/status line too.
 
       Comparisons (status port size reqsize respsize dur duration ttfb): status:>=500  size:>10000  ttfb:>2s (ms default; ms|s)
       Status class: status:5xx  status:4xx   status:<N leaves out status 0 (failed, no response).
@@ -208,11 +210,14 @@ module Gori
       ws (and req./resp. header/body). Case-sensitive; (?i) folds. `~` on another QL field is DROPPED;
       on a name that is not a QL field the whole token is free text.
 
+      Encoded text: type it as it READS. path: url: header: and free text also find it percent-encoded
+      (path:<b> finds %3Cb%3E, "red shoes" finds red+shoes); body: and ws: also as JSON and HTML escape
+      it (\\" \\/ \\u003c &lt; &#39;). An encoded letter or digit (%61) and every ~ match only as sent.
+
       body: reads each side's text as its reader sees it: decompressed, chunks joined, whole (up to
-      8 MiB decoded). It also finds a `/` JSON wrote as \\/ and a NON-ASCII character JSON or a form
-      escaped (\\u00e9  %C3%A9); other escapes (%40, \\u003c, + for a space) only as typed. A BINARY
-      body (image, archive, protobuf) is left out: body~ reads those bytes too, and a chunked body's
-      framing. Under a coding gori cannot undo (compress, dcb, dcz) neither finds text: -body:x KEEPS it.
+      8 MiB decoded). A BINARY body (image, archive, protobuf) is left out: body~ reads those bytes
+      too, and a chunked body's framing. Under a coding gori cannot undo (compress, dcb, dcz) neither
+      finds text: -body:x KEEPS it.
 
       Free text (no field:): substring of method, host or target (case-insensitive); an address
       (https://a.test/login, a.test/login, localhost:3000) also of the whole URL.
@@ -904,7 +909,7 @@ module Gori
       "dur"         => "latency; ms unless suffixed — dur:>1.5s",
       "duration"    => "total response time — duration:>1.5s",
       "ttfb"        => "time to first byte — ttfb:>500ms",
-      "header"      => "head bytes, BOTH sides — see req./resp.",
+      "header"      => "header lines, BOTH sides — see req./resp.",
       "body"        => "body text, decompressed; body~ adds binary",
       "ws"          => "WebSocket text/binary messages — ws~ regex",
       "rpc"         => "JSON-RPC/MCP method prefix — rpc:tools/call",
@@ -917,8 +922,8 @@ module Gori
       "client"      => "client tag its proxy login named — exact",
       "scope"       => "in / out — the project's scope rules",
       "cache"       => "hit / miss / dynamic / none — from headers",
-      "req.header"  => "request head bytes only",
-      "resp.header" => "response head bytes only",
+      "req.header"  => "request header lines only",
+      "resp.header" => "response header lines only",
       "req.body"    => "request body only",
       "resp.body"   => "response body only",
     }
@@ -987,6 +992,7 @@ module Gori
     # the code that causes them, and Help's Query page renders them verbatim.
     CAVEATS = [
       {"binary bodies", "body: skips images, archives, protobuf; body~ reads them"},
+      {"~ reads text as it was sent", "path:<b> finds %3Cb%3E, path~<b> does not"},
       {"path: vs the query string", "path: matches both, so -path:x drops ?q=x too"},
       {"status: dur: ttfb: respsize:", "pending flows never match, even with negation"},
       {"a dropped term broadens", "status:>=foo is ignored, not refused — use ql_explain"},
@@ -1090,8 +1096,8 @@ module Gori
       field = FIELD_ALIASES.fetch(field, field)
       case field
       when "host"                                then host_cond(value)
-      when "url"                                 then contains_cond(URL_EXPR, value)
-      when "path"                                then contains_cond(PATH_EXPR, value)
+      when "url"                                 then url_text_cond(URL_EXPR, value)
+      when "path"                                then url_text_cond(PATH_EXPR, value)
       when "method"                              then {"upper(method) = ?", [value.upcase] of DB::Any}
       when "scheme"                              then {"scheme = ?", [value.downcase] of DB::Any}
       when "proto"                               then proto_cond(value)
@@ -1419,45 +1425,35 @@ module Gori
     # nil for a control character (NUL, a quoted tab), which `analyze` reports as dropped.
     private def self.body_cond(value : String, body_max : Int32? = nil, side : Symbol? = nil) : SqlTerm?
       return nil if value.each_char.any?(&.control?)
-      body_match(body_pattern(value), [value], body_max, side, text_only: true)
+      spelled_body_match(value, [value], body_max, side)
     end
 
     # `body:needle` for `ProjectSearch`, whose databases may be too old to have signatures.
     def self.body_text_cond(needle : String, *, indexed : Bool = true) : SqlTerm?
-      body_match(body_pattern(needle), indexed ? [needle] : [] of String, nil, nil, text_only: true)
+      spelled_body_match(needle, indexed ? [needle] : [] of String, nil, nil)
     end
 
-    # `value` as the pattern `body:` matches: itself, case-insensitively, however JSON or a form
-    # spells it. A `/` matches JSON's `\/` (PHP's default), and a character outside ASCII its
-    # `\uXXXX` and `%XX` forms, the only ones most APIs and every form send it in.
-    # `Store::BodySignature` indexes the same spellings. ASCII letters keep one spelling: `%6C`
-    # for `l` is somebody's evasion, and `body~` can say so.
-    def self.body_pattern(value : String) : String
-      "(?i)" + value.each_char.join do |char|
-        next %q(\\?/) if char == '/'
-        next Regex.escape(char.to_s) if char.ascii?
-        spelled = [char, char.downcase, char.upcase].uniq!.flat_map do |c|
-          [c.to_s.to_utf16.join { |unit| "\\\\u%04x" % unit }, c.to_s.bytes.join { |byte| "%%%02X" % byte }]
-        end
-        "(?:#{char}|#{spelled.join('|')})"
-      end
+    # In any `Spelling`, which `Store::BodySignature` indexes too. Only a request posts a form.
+    private def self.spelled_body_match(value : String, runs : Array(String), body_max : Int32?, side : Symbol?) : SqlTerm
+      body_match(runs, body_max, side, text_only: true, typed: Spelling.typed(value)) { |col| Spelling.body(value, form: col == "request_body") }
     end
 
-    # Whether `pattern` matches a body column, NULL-guarded (a bodyless flow contributes no match,
+    # Whether a pattern matches a body column, NULL-guarded (a bodyless flow contributes no match,
     # so `-body~x` keeps it). `runs` are literals every match holds: a flow whose signature lacks
     # one is answered without reading its bodies, and one that has no signature yet is read. One
     # CASE rather than two ANDed terms, because SQLite evaluates a term with a correlated subquery
-    # last, and here it has to come first.
-    private def self.body_match(pattern : String, runs : Array(String), body_max : Int32?, side : Symbol?,
-                                *, text_only : Bool) : SqlTerm
+    # last, and here it has to come first. The block says which pattern a column is held to.
+    private def self.body_match(runs : Array(String), body_max : Int32?, side : Symbol?,
+                                *, text_only : Bool, typed : String? = nil, & : String -> String) : SqlTerm
       mode = (body_max.try(&.to_i64) || 0_i64) << 1 | (text_only ? Store::BodyMatchFn::MODE_TEXT : 0_i64)
       params = [] of DB::Any
       match = body_columns(side).join(" OR ") do |col|
-        params << pattern
+        params << yield(col)
+        params << typed if typed
         head, type = col == "request_body" ? {"request_head", "NULL"} : {"response_head", "content_type"}
-        "(#{col} IS NOT NULL AND gori_body_match(?, #{head}, #{body_col(col, body_max)}, #{type}, #{mode}))"
+        "(#{col} IS NOT NULL AND gori_body_match(?, #{head}, #{body_col(col, body_max)}, #{type}, #{mode}, #{typed ? "?" : "NULL"}))"
       end
-      lookup = Store::BodySignature.lookup(runs, binary: !text_only)
+      lookup = Store::BodySignature.lookup(runs, binary: !text_only, spelled: !typed.nil?)
       return {"(#{match})", params} unless lookup
       {"(CASE WHEN gori_body_maybe((SELECT sig FROM body_signatures WHERE body_signatures.flow_id = flows.id), ?) " \
        "THEN (#{match}) ELSE 0 END)", [lookup] of DB::Any + params}
@@ -1530,10 +1526,10 @@ module Gori
     # control character in a literal (dropped, as `body:` drops one), or a regex that does not
     # compile (the QL term turns that into a never-match before it reaches here).
     #
-    # The literal form is `(?i)` + an escaped needle
-    # through the same REGEXP — so `ws:` and `ws~` share one clause, one case rule and one NUL
-    # rule: `Gori::SafeRegexp` reads the haystack by its true byte length, so a NUL before the
-    # needle does not hide it the way a `CAST … LIKE` would.
+    # The literal form is the needle in any `Spelling`, as `body:` takes it, through the same
+    # REGEXP — so `ws:` and `ws~` share one clause, one case rule and one NUL rule:
+    # `Gori::SafeRegexp` reads the haystack by its true byte length, so a NUL before the needle
+    # does not hide it the way a `CAST … LIKE` would.
     #
     # TEXT and BINARY payloads are both searched as raw bytes (P7: a binary frame carrying
     # ASCII is still a hit). Control frames (ping/pong/close) are not messages and are left
@@ -1545,7 +1541,7 @@ module Gori
         return nil unless valid_regex?(value)
       else
         return nil if value.each_char.any?(&.control?)
-        value = "(?i)#{Regex.escape(value)}"
+        value = Spelling.body(value)
       end
       {"(opcode IN (#{Proxy::WS::OP_TEXT}, #{Proxy::WS::OP_BIN}) " \
        "AND substr(payload, 1, #{Proxy::WS::NOTICE_PREFIX.bytesize}) <> ? AND CAST(payload AS TEXT) REGEXP ?)",
@@ -1693,9 +1689,12 @@ module Gori
       {"(#{column} >= ? AND #{column} < ?)", [low.to_i64, high.to_i64] of DB::Any}
     end
 
-    # header: substring-matches the raw request/response head bytes (request line /
-    # status line + header lines), case-insensitively — same shape as body:. It scans
-    # the whole head, so it also sees the request/status line (rare false hit; fine).
+    # header: substring-matches the header lines of either head, case-insensitively and in any
+    # `Spelling` a header carries (a Referer, a Location and most cookies hold percent-encoded
+    # text). Not the start line: it is what `path:`, `method:` and `status:` read, and with it
+    # `header:ok` is every 200 and `header:login` every request to `/login`. `header~` reads the
+    # whole head, start line included.
+    #
     # request_head is NOT NULL; response_head is guarded so a response-less flow
     # contributes no match (and `-header:x` correctly keeps it).
     #
@@ -1703,13 +1702,12 @@ module Gori
     # first NUL, so a head that stored an embedded NUL (header-injection / smuggling
     # cases — the codec keeps the octets, P7) made every header after the NUL invisible
     # to `header:` while `header~` (SafeRegexp over the full blob) still found it. So: ONE
-    # case-insensitive literal REGEXP, which SafeRegexp makes both NUL-transparent and (for a
-    # literal) allocation-free.
+    # REGEXP, which SafeRegexp makes both NUL-transparent and (for a literal) allocation-free.
     private def self.header_cond(value : String, side : Symbol? = nil) : {String, Array(DB::Any)}?
       return nil if value.each_char.any?(&.control?) # see `body_cond`
-      pat = "(?i)#{Regex.escape(value)}"
-      return {"0", [] of DB::Any} unless valid_regex?(pat)
-      header_regex_cond(pat, side)
+      pattern = Spelling.percent(value) || "(?i)#{Regex.escape(value)}"
+      return {"0", [] of DB::Any} unless valid_regex?(pattern)
+      header_match(pattern, side) { |col| "substr(#{col}, instr(#{col}, x'0A'))" }
     end
 
     # The `~` operator: case-sensitive regex (SQLite REGEXP, the same shard-provided
@@ -1800,11 +1798,11 @@ module Gori
     # `BodyText`'s, so a compressed body is decoded first; a chunked one is read both whole and as
     # stored, so a pattern about the chunk framing still has it.
     private def self.body_regex_cond(value : String, body_max : Int32? = nil, side : Symbol? = nil) : SqlTerm
-      body_match(value, SafeRegexp.required(value), body_max, side, text_only: false)
+      body_match(SafeRegexp.required(value), body_max, side, text_only: false) { value }
     end
 
     private def self.request_body_cond(pattern : String, body_max : Int32?) : SqlTerm
-      body_match(pattern, SafeRegexp.required(pattern), body_max, :req, text_only: true)
+      body_match(SafeRegexp.required(pattern), body_max, :req, text_only: true) { pattern }
     end
 
     # A body column as the caller wants it READ: whole, or its first `body_max` bytes. The
@@ -1819,6 +1817,11 @@ module Gori
     end
 
     private def self.header_regex_cond(value : String, side : Symbol? = nil) : {String, Array(DB::Any)}
+      header_match(value, side, &.itself)
+    end
+
+    # The block says which part of the head column is read.
+    private def self.header_match(value : String, side : Symbol?, & : String -> String) : {String, Array(DB::Any)}
       params = [] of DB::Any
       conds = head_columns(side).map do |col|
         params << value
@@ -1826,9 +1829,9 @@ module Gori
         # an unguarded REGEXP over NULL yields NULL, which SQLite's three-valued logic EXCLUDES
         # under negation — that is how `-header:x` would silently drop every response-less flow.
         if col == "response_head"
-          "(#{col} IS NOT NULL AND CAST(#{col} AS TEXT) REGEXP ?)"
+          "(#{col} IS NOT NULL AND CAST(#{yield col} AS TEXT) REGEXP ?)"
         else
-          "CAST(#{col} AS TEXT) REGEXP ?"
+          "CAST(#{yield col} AS TEXT) REGEXP ?"
         end
       end
       {"(#{conds.join(" OR ")})", params}
@@ -1846,13 +1849,23 @@ module Gori
     private def self.free_text(word : String) : {String, Array(DB::Any)}
       method_sql, method_args = contains_cond("method", word)
       host_sql, host_args = word.includes?('/') ? contains_cond("host", word) : host_cond(word)
-      target_sql, target_args = contains_cond("target", word)
+      target_sql, target_args = url_text_cond("target", word)
       sql, args = "#{method_sql} OR #{host_sql} OR #{target_sql}", method_args + host_args + target_args
       if address = FilterAst.address(word)
-        url_sql, url_args = contains_cond(URL_EXPR, address)
+        url_sql, url_args = url_text_cond(URL_EXPR, address)
         sql, args = "#{sql} OR #{url_sql}", args + url_args
       end
       {"(#{sql})", args}
+    end
+
+    # `contains_cond` for what is read off the target, which a client percent-encodes: `/검색` and
+    # `<script>` are never on the wire as typed. The pattern is asked last, and only of a target
+    # that holds an escape, so a plain `path:/api/` still costs one LIKE a row.
+    def self.url_text_cond(expr : String, value : String) : {String, Array(DB::Any)}
+      sql, args = contains_cond(expr, value)
+      return {sql, args} unless pattern = Spelling.percent(value)
+      escaped = value.includes?(' ') ? "(instr(target, '%') > 0 OR instr(target, '+') > 0)" : "instr(target, '%') > 0"
+      {"(#{sql} OR (#{escaped} AND #{expr} REGEXP ?))", args + [pattern] of DB::Any}
     end
 
     # The column holds a bare hostname, so a value that is an address (`localhost:3000`, a pasted
