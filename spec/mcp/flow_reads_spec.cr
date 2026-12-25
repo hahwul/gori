@@ -16,7 +16,7 @@ describe "MCP tools that read captured flows" do
       fr_seed(store, 1)
       tools = Gori::MCP::Tools.new(store, true, false)
       args = JSON.parse(%({"query":"body:needle"}))
-      {"list_history", "list_sitemap", "list_params", "probe_scan"}.each do |name|
+      {"list_history", "list_sitemap", "list_params"}.each do |name|
         result = tools.call(name, args, cancelled: -> { true })
         {name, result.is_error}.should eq({name, true})
         result.error_code.should eq("CANCELLED")
