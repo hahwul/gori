@@ -3,7 +3,7 @@
 #
 # `scripts/spec_for_changes.sh` owns source-to-spec mapping. This wrapper only decides
 # whether the result is safe to use as a fast PR check, or whether the change affects the
-# test machinery itself and therefore needs the full four-shard suite.
+# test machinery itself and therefore needs the full suite.
 #
 # Usage: scripts/ci_test_scope.sh BASE_REF
 set -euo pipefail
@@ -20,8 +20,7 @@ merge_base=$(git merge-base "$base" HEAD)
 force_full=0
 
 # These files can change what gets built or what this selector means. A targeted result
-# would make a broken selector look like a green test run, which is worse than the extra
-# four runners.
+# would make a broken selector look like a green test run.
 while IFS= read -r f; do
   case "$f" in
     .github/workflows/ci.yml|.github/actions/setup-build/action.yml|shard.yml|shard.lock|packaging/nix/shards.nix|\

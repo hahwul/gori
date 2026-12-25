@@ -156,7 +156,7 @@ test-batched area size="20":
 test-isolated area size="20":
     @scripts/spec_batches.sh isolated {{quote(area)}} {{quote(size)}}
 
-# Run one full-suite spec shard locally, e.g. `just test-shard 2` for the third of four.
+# Run one full-suite Linux spec shard locally, e.g. `just test-shard 2` for the third of six.
 # CI's full path calls the same tree-derived partition script. Localized PRs use
 # `just test-changed` instead and do not enter this matrix.
 
@@ -164,7 +164,7 @@ test-isolated area size="20":
 [group('development')]
 [arg('index', pattern='0|[1-9][0-9]*')]
 [arg('total', pattern='[1-9][0-9]*')]
-test-shard index total="4":
+test-shard index total="6":
     @scripts/run_specs.sh local shard {{index}} {{total}}
 
 [doc('Run a spec file or directory with debug info.')]

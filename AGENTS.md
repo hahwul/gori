@@ -220,7 +220,7 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Specs mirroring your change | `just test-changed` uses the same change selector as `just test-light` without the file limit. Shared files can select the entire suite. |
 | One file or dir with debug info | `just test-file spec/gori_spec.cr` |
 | One area | `just test AREA` runs `spec/AREA/`, e.g. `just test tui` or `just t store` |
-| One CI shard | `just test-shard 2` runs the third of four shards |
+| One CI shard | `just test-shard 2` runs the third of six Linux shards |
 | Format + lint check | `just check` (`crystal tool format --check src spec bench scripts eval`, `scripts/nix_shards_check.cr`, then the ameba diff gate; `just check REF` selects the base) |
 | Full lint report (includes existing findings) | `just lint all` |
 | Lint diff gate | `just lint` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |
@@ -271,7 +271,7 @@ What CI gates, and what it does not:
   `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
   shard.lock), and the native Windows build in `windows.yml`. On a pull request CI
   runs only the specs mirroring your change (`test-scope` → `changed-tests`) unless the change
-  touches the selector, shard machinery, dependency set or a shared file; the full four-shard
+  touches the selector, shard machinery, dependency set or a shared file; the full six-shard
   suite runs on push to `main`. `windows.yml` scopes its specs the same way (plus its own
   workflow and scripts). Each Windows shard builds one static runner per batch.
   `ci.yml` and `windows.yml` have `paths:` filters, so a

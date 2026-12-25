@@ -1,311 +1,693 @@
-file	light	seconds
-spec/ascii_bytes_spec.cr	1	0
-spec/browser_spec.cr	0	2
-spec/captured_text_spec.cr	1	0
-spec/cbor_spec.cr	1	0
-spec/cli/run/history_spec.cr	0	5
-spec/cli/run/interrupt_exit_status_spec.cr	1	0
-spec/cli/run/option_definitions_spec.cr	1	0
-spec/cli/run/option_parser_missing_option_spec.cr	1	0
-spec/cli/run/repeater_ws_spec.cr	0	3
-spec/cli/run/yes_flag_spec.cr	1	0
-spec/diff_spec.cr	0	2
-spec/discover/adapters_spec.cr	0	5
-spec/discover/engine_spec.cr	0	3
-spec/discover/sender_spec.cr	0	9
-spec/disk_space_spec.cr	1	0
-spec/dom/engine_spec.cr	1	0
-spec/dom/hooks_spec.cr	1	0
-spec/dom/stack_spec.cr	1	0
-spec/eval/codex_spec.cr	1	0
-spec/export/escape_spec.cr	1	0
-spec/filter_ast_spec.cr	1	0
-spec/form_data_spec.cr	1	0
-spec/fuzz/byte_gate_spec.cr	1	0
-spec/fuzz/engine_spec.cr	0	2
-spec/fuzz/h2_pool_spec.cr	0	4
-spec/fuzz/time_calibration_spec.cr	0	4
-spec/fuzz_spec.cr	0	6
-spec/fuzzy_spec.cr	1	0
-spec/http_transport_spec.cr	0	4
-spec/import/insomnia_spec.cr	0	2
-spec/import/oas_spec.cr	0	3
-spec/import/postman_spec.cr	0	6
-spec/import/xml_text_spec.cr	1	0
-spec/install_sh_spec.cr	1	0
-spec/json_path_spec.cr	1	0
-spec/json_spans_spec.cr	1	0
-spec/json_unicode_spec.cr	1	0
-spec/layering_spec.cr	1	0
-spec/local_time_spec.cr	1	0
-spec/markdown_spec.cr	1	0
-spec/mcp/agent_surface_spec.cr	0	6
-spec/mcp/authorize_spec.cr	0	2
-spec/mcp/flows_spec.cr	0	6
-spec/mcp/fts_partial_index_spec.cr	0	2
-spec/mcp/fuzz_history_idle_spec.cr	0	3
-spec/mcp/fuzz_spec.cr	0	6
-spec/mcp/intercept_spec.cr	0	5
-spec/mcp/issues_links_spec.cr	0	3
-spec/mcp/job_lookup_spec.cr	0	7
-spec/mcp/long_poll_spec.cr	0	10
-spec/mcp/mine_spec.cr	0	16
-spec/mcp/probe_confirm_spec.cr	0	5
-spec/mcp/project_archive_spec.cr	0	5
-spec/mcp/projects_spec.cr	0	6
-spec/mcp/repeater_bulk_spec.cr	0	5
-spec/mcp/repeater_tools_spec.cr	0	3
-spec/mcp/reply_budget_spec.cr	0	4
-spec/mcp/rules_spec.cr	0	5
-spec/mcp/send_tools_spec.cr	0	6
-spec/mcp/server_transport_spec.cr	0	5
-spec/mcp/steps_spec.cr	0	2
-spec/mcp/tools/approval_spec.cr	0	2
-spec/mcp/tools/intercept_ws_inject_spec.cr	0	8
-spec/mcp/wiring_spec.cr	0	2
-spec/mcp/ws_session_spec.cr	0	3
-spec/media_type_spec.cr	1	0
-spec/msgpack_spec.cr	1	0
-spec/multipart_spec.cr	1	0
-spec/oast/http_spec.cr	0	3
-spec/open_lock_spec.cr	0	9
-spec/outbound/budget_spec.cr	0	4
-spec/outbound_spec.cr	0	5
-spec/plural_spec.cr	1	0
-spec/probe/analyzer_spec.cr	0	2
-spec/probe/passive_feed_source_spec.cr	0	3
-spec/probe/scan_concurrency_spec.cr	0	64
-spec/program_path_spec.cr	1	0
-spec/project_archive_spec.cr	0	10
-spec/project_registry_spec.cr	0	4
-spec/project_search_spec.cr	0	4
-spec/protobuf_spec.cr	1	0
-spec/proxy/binding_extract_spec.cr	0	2
-spec/proxy/h2/stream_gate/body_rule_spec.cr	0	97
-spec/proxy/h2/stream_gate_spec.cr	0	4
-spec/proxy/intercept_client_gone_spec.cr	0	2
-spec/proxy/live_capture_spec.cr	0	2
-spec/proxy/opaque_upgrade_spec.cr	0	10
-spec/proxy/server_spec.cr	0	8
-spec/proxy/socks5_spec.cr	0	8
-spec/proxy/tls/tunnel_spec.cr	0	2
-spec/proxy/upstream_spec.cr	0	6
-spec/proxy/ws_hold_spec.cr	0	6
-spec/reflections_spec.cr	1	0
-spec/repeater/diff_truncation_spec.cr	0	5
-spec/repeater/dripped_frame_spec.cr	0	3
-spec/repeater/h1_read_bounds_spec.cr	0	5
-spec/repeater/h2_engine_spec.cr	0	30
-spec/repeater/h3_engine_spec.cr	0	4
-spec/repeater/legacy_group_spec.cr	1	0
-spec/repeater/ws_engine_spec.cr	0	14
-spec/repeater/ws_over_h2_spec.cr	0	6
-spec/repeater/ws_session_spec.cr	0	3
-spec/rules/pipe_spec.cr	0	3
-spec/scripts/mcpb_spec.cr	1	0
-spec/secret_crack_spec.cr	1	0
-spec/send_seam_provenance_spec.cr	0	4
-spec/sequencer/engine_spec.cr	0	5
-spec/settings/cli_bind_override_spec.cr	1	0
-spec/settings/env_spec.cr	1	0
-spec/settings/env_syntax_spec.cr	1	0
-spec/settings/env_user_agents_spec.cr	1	0
-spec/settings/import_diff_spec.cr	1	0
-spec/settings/listeners_spec.cr	1	0
-spec/settings/mcp_spec.cr	1	0
-spec/settings/profile_commands_spec.cr	1	0
-spec/settings/profile_spec.cr	1	0
-spec/settings/project_network_spec.cr	1	0
-spec/settings/reload_section_cache_spec.cr	1	0
-spec/settings/reset_spec.cr	1	0
-spec/settings/rewriter_rules_spec.cr	1	0
-spec/settings/rule_section_merge_spec.cr	1	0
-spec/settings/scan_rules_spec.cr	1	0
-spec/settings_reload_stat_spec.cr	1	0
-spec/settings_spec.cr	1	3
-spec/sidecar_file_spec.cr	1	0
-spec/smuggling_confirm_spec.cr	0	23
-spec/sse_spec.cr	0	2
-spec/steps/compare_spec.cr	1	0
-spec/store/agent_messages_spec.cr	1	0
-spec/store/agent_questions_spec.cr	1	0
-spec/store/captured_ref_spec.cr	1	0
-spec/store/compact_spec.cr	1	3
-spec/store/concurrent_writer_recovery_spec.cr	1	0
-spec/store/dom_events_spec.cr	1	0
-spec/store/edit_mark_spec.cr	1	0
-spec/store/empty_blob_not_null_spec.cr	1	0
-spec/store/empty_fixture_spec.cr	1	0
-spec/store/endpoint_observations_spec.cr	1	0
-spec/store/event_retention_spec.cr	1	0
-spec/store/events_recent_spec.cr	1	0
-spec/store/extras_spec.cr	1	0
-spec/store/flow_changes_spec.cr	1	0
-spec/store/flow_clients_spec.cr	1	0
-spec/store/flow_event_times_spec.cr	1	0
-spec/store/flow_id_autoincrement_migration_spec.cr	0	2
-spec/store/flow_id_for_url_spec.cr	1	0
-spec/store/flow_interims_spec.cr	1	0
-spec/store/flow_live_chunks_spec.cr	1	0
-spec/store/flow_rows_spec.cr	1	0
-spec/store/flow_source_spec.cr	1	0
-spec/store/fts_drain_retry_spec.cr	1	0
-spec/store/fts_spec.cr	1	0
-spec/store/js_refs_origin_key_spec.cr	1	0
-spec/store/link_ref_id_reuse_migration_spec.cr	1	0
-spec/store/list_index_spec.cr	1	0
-spec/store/models_spec.cr	1	0
-spec/store/pending_index_spec.cr	1	0
-spec/store/query_control_spec.cr	1	0
-spec/store/reads_spec.cr	1	0
-spec/store/request_content_type_spec.cr	1	0
-spec/store/request_parts_spec.cr	1	0
-spec/store/request_sessions_spec.cr	1	0
-spec/store/respond_column_spec.cr	1	0
-spec/store/response_parts_spec.cr	1	0
-spec/store/retention_prune_spec.cr	1	0
-spec/store/retention_setting_spec.cr	1	0
-spec/store/rule_table_id_migration_spec.cr	1	0
-spec/store/scope_match_spec.cr	1	0
-spec/store/sequencer_session_id_migration_spec.cr	1	0
-spec/store/session_rename_commit_spec.cr	1	0
-spec/store/settings_kv_spec.cr	1	0
-spec/store/sitemap_index_spec.cr	1	0
-spec/store/sitemap_tags_spec.cr	1	0
-spec/store/sqlite_text_spec.cr	1	0
-spec/store/static_asset_column_spec.cr	1	0
-spec/store/steps_spec.cr	1	0
-spec/store/store_open_failure_spec.cr	1	0
-spec/store/store_spec.cr	1	3
-spec/store/table_id_autoincrement_migration_spec.cr	1	6
-spec/store/writer_wal_pragmas_spec.cr	1	0
-spec/store/ws_message_search_spec.cr	1	0
-spec/tty_path_spec.cr	1	0
-spec/tui/activity_view_spec.cr	0	3
-spec/tui/ansi_spec.cr	1	0
-spec/tui/autosave_spec.cr	1	0
-spec/tui/brand_art_spec.cr	1	0
-spec/tui/char_seek_spec.cr	1	0
-spec/tui/chrome_spec.cr	1	0
-spec/tui/chrome_tab_numbers_spec.cr	1	0
-spec/tui/chrome_tabs_spec.cr	1	0
-spec/tui/clipboard_spec.cr	1	0
-spec/tui/color_semantics_spec.cr	1	0
-spec/tui/companion_spec.cr	1	0
-spec/tui/comparer_pick_spec.cr	1	0
-spec/tui/confirm_affirmative_spec.cr	1	0
-spec/tui/confirm_dialog_modifier_spec.cr	1	0
-spec/tui/confirm_wording_spec.cr	1	0
-spec/tui/controllers/fuzzer_controller_spec.cr	0	6
-spec/tui/controllers/miner_controller_spec.cr	0	4
-spec/tui/controllers/repeater_controller_spec.cr	0	3
-spec/tui/controllers/run_feed_spec.cr	1	0
-spec/tui/controllers/workbench_controller_spec.cr	0	3
-spec/tui/controllers/ws_session_spec.cr	0	4
-spec/tui/cookie_controller_spec.cr	0	3
-spec/tui/decoder_output_spec.cr	1	0
-spec/tui/decoder_sessions_spec.cr	1	0
-spec/tui/drill_in_spec.cr	1	0
-spec/tui/empty_art_spec.cr	1	0
-spec/tui/empty_guidance_spec.cr	1	0
-spec/tui/env_escaped_sigil_caret_spec.cr	1	0
-spec/tui/esc_destination_spec.cr	1	0
-spec/tui/fmt_spec.cr	1	0
-spec/tui/frame_spec.cr	1	0
-spec/tui/fuzzer_restore_spec.cr	0	3
-spec/tui/geometry_spec.cr	1	0
-spec/tui/hex_edit_spec.cr	1	0
-spec/tui/hex_view_spec.cr	1	0
-spec/tui/hidden_marks_gate_spec.cr	1	0
-spec/tui/highlight_spec.cr	1	0
-spec/tui/history_filtered_refresh_spec.cr	0	5
-spec/tui/history_view_spec.cr	0	6
-spec/tui/intercept_view_spec.cr	0	3
-spec/tui/jobs_spec.cr	1	0
-spec/tui/keybind_spec.cr	1	0
-spec/tui/layout_spec.cr	1	0
-spec/tui/line_undo_spec.cr	1	0
-spec/tui/mark_search_spec.cr	1	19
-spec/tui/markdown_highlight_spec.cr	1	0
-spec/tui/menu_letter_meaning_spec.cr	0	34
-spec/tui/mode_badge_contract_spec.cr	1	0
-spec/tui/overlay_hint_placement_spec.cr	1	0
-spec/tui/palette_spec.cr	0	4
-spec/tui/paste_end_marker_spec.cr	1	0
-spec/tui/paste_gate_spec.cr	1	0
-spec/tui/paste_newline_spec.cr	1	0
-spec/tui/paste_stall_spec.cr	1	0
-spec/tui/peer_edit_sync_spec.cr	0	2
-spec/tui/picker_page_keys_spec.cr	1	0
-spec/tui/picker_wallpaper_spec.cr	1	0
-spec/tui/preferences_view_spec.cr	1	0
-spec/tui/project_marks_spec.cr	1	0
-spec/tui/project_picker_agents_spec.cr	1	0
-spec/tui/project_picker_companion_spec.cr	1	0
-spec/tui/project_picker_details_spec.cr	1	0
-spec/tui/project_picker_global_search_spec.cr	1	0
-spec/tui/project_picker_mouse_spec.cr	1	0
-spec/tui/project_picker_refusal_spec.cr	1	0
-spec/tui/project_picker_search_spec.cr	1	0
-spec/tui/project_picker_settings_key_spec.cr	1	0
-spec/tui/read_cursor_spec.cr	1	0
-spec/tui/read_pane_search_spec.cr	1	0
-spec/tui/read_pane_spec.cr	1	0
-spec/tui/read_pane_wrap_spec.cr	1	0
-spec/tui/repeater_refusal_inline_spec.cr	0	3
-spec/tui/resource_spec.cr	1	0
-spec/tui/runner/params_spec.cr	1	0
-spec/tui/runner/views_spec.cr	1	0
-spec/tui/runner_spec.cr	0	5
-spec/tui/screen_backend_spec.cr	1	0
-spec/tui/screen_spec.cr	1	0
-spec/tui/scrollbars_spec.cr	1	0
-spec/tui/selection_bar_spec.cr	1	0
-spec/tui/selection_ident_spec.cr	1	0
-spec/tui/settings_catalog_spec.cr	1	0
-spec/tui/settings_saved_apply_spec.cr	1	0
-spec/tui/settings_view_spec.cr	1	0
-spec/tui/setup_wizard_floor_spec.cr	1	0
-spec/tui/shadow_keys_become_chords_spec.cr	1	0
-spec/tui/shared_chrome_spec.cr	1	0
-spec/tui/sitemap_origin_sends_spec.cr	1	0
-spec/tui/space_menu_spec.cr	0	3
-spec/tui/spark_spec.cr	1	0
-spec/tui/spawn_rescue_spec.cr	1	0
-spec/tui/statusline_spec.cr	0	10
-spec/tui/steps_controller_spec.cr	0	6
-spec/tui/subtab_chords_spec.cr	1	0
-spec/tui/subtab_find_key_spec.cr	1	0
-spec/tui/subtab_mark_key_spec.cr	1	0
-spec/tui/subtab_marks_spec.cr	1	0
-spec/tui/subtab_rename_key_spec.cr	1	0
-spec/tui/subtab_strip_columns_spec.cr	1	0
-spec/tui/tab_goto_picker_spec.cr	1	0
-spec/tui/tag_input_spec.cr	1	0
-spec/tui/tag_prompt_overlay_spec.cr	1	0
-spec/tui/text_area_ins_select_spec.cr	1	0
-spec/tui/text_area_memory_spec.cr	1	0
-spec/tui/text_area_outside_replace_spec.cr	1	0
-spec/tui/text_area_spec.cr	1	0
-spec/tui/text_area_undo_spec.cr	1	0
-spec/tui/text_area_wrap_spec.cr	1	0
-spec/tui/text_field_select_spec.cr	1	0
-spec/tui/text_field_spec.cr	1	0
-spec/tui/text_field_tab_refusal_spec.cr	1	0
-spec/tui/text_read_state_spec.cr	1	0
-spec/tui/theme_row_tint_spec.cr	1	0
-spec/tui/theme_spec.cr	1	0
-spec/tui/timing_report_seam_spec.cr	1	0
-spec/tui/toast_wording_spec.cr	1	0
-spec/tui/tty_out_spec.cr	1	0
-spec/tui/tutorial_companion_spec.cr	1	0
-spec/tui/ui_state_selection_spec.cr	1	0
-spec/tui/undo_history_spec.cr	1	0
-spec/tui/user_agents_overlay_spec.cr	1	0
-spec/tui/viewport_spec.cr	1	0
-spec/tui/wide_label_geometry_spec.cr	1	0
-spec/tui/wrap_spec.cr	1	0
-spec/unicode_reveal_spec.cr	1	0
-spec/verb/hint_token_expands_spec.cr	0	16
-spec/verbatim_corpus_spec.cr	0	5
-spec/windows_batch_spec.cr	1	0
+file	light	seconds	windows_seconds
+spec/agent_presence_spec.cr	0	0	6
+spec/ascii_bytes_spec.cr	1	0	0
+spec/authorize/body_diff_spec.cr	1	0	0
+spec/authorize/bounce_spec.cr	1	0	0
+spec/authorize/content_spec.cr	1	0	0
+spec/authorize/envelope_spec.cr	1	0	0
+spec/authorize/plan_spec.cr	0	0	16
+spec/authorize/refusal_spec.cr	1	0	0
+spec/authorize/told_spec.cr	1	0	0
+spec/binary_document_readers_spec.cr	0	0	12
+spec/bindings_proxy_extract_spec.cr	0	0	5
+spec/bindings_slots_spec.cr	0	0	4
+spec/bindings_spec.cr	0	0	6
+spec/browser_spec.cr	0	2	0
+spec/capture_status_spec.cr	0	0	4
+spec/captured_text_spec.cr	1	0	0
+spec/cbor_spec.cr	1	0	0
+spec/cli/run/authorize_spec.cr	0	0	3
+spec/cli/run/capture_spec.cr	0	0	5
+spec/cli/run/history_spec.cr	0	4	26
+spec/cli/run/interrupt_exit_status_spec.cr	1	0	0
+spec/cli/run/issues_spec.cr	0	0	2
+spec/cli/run/notes_spec.cr	0	0	3
+spec/cli/run/option_definitions_spec.cr	1	0	0
+spec/cli/run/option_parser_missing_option_spec.cr	1	0	0
+spec/cli/run/project_archive_spec.cr	0	0	3
+spec/cli/run/project_default_spec.cr	0	0	7
+spec/cli/run/project_list_spec.cr	0	0	18
+spec/cli/run/project_spec.cr	0	0	10
+spec/cli/run/repeater_ws_spec.cr	0	3	5
+spec/cli/run/send_spec.cr	0	0	2
+spec/cli/run/shell_spec.cr	0	0	3
+spec/cli/run/sitemap_spec.cr	0	0	2
+spec/cli/run/yes_flag_spec.cr	1	0	0
+spec/cli/run_spec.cr	0	0	5
+spec/colormarker_spec.cr	0	0	9
+spec/commit_confirmation_spec.cr	0	0	2
+spec/diff_spec.cr	0	0	11
+spec/discover/adapters_spec.cr	0	5	6
+spec/discover/engine_spec.cr	0	3	3
+spec/discover/sender_spec.cr	0	9	9
+spec/disk_space_spec.cr	1	0	0
+spec/dom/engine_spec.cr	1	0	0
+spec/dom/hooks_spec.cr	1	0	0
+spec/dom/stack_spec.cr	1	0	0
+spec/env_generators_spec.cr	0	0	2
+spec/env_migration_spec.cr	0	0	10
+spec/env_send_paths_spec.cr	0	0	3
+spec/eval/codex_spec.cr	1	0	0
+spec/export/escape_spec.cr	1	0	0
+spec/export/har_spec.cr	0	0	12
+spec/export/openapi_spec.cr	0	0	8
+spec/filter_ast_spec.cr	1	0	0
+spec/form_data_spec.cr	1	0	0
+spec/fuzz/byte_gate_spec.cr	1	0	0
+spec/fuzz/engine_spec.cr	0	2	4
+spec/fuzz/flow_seed_spec.cr	0	0	5
+spec/fuzz/h2_pool_spec.cr	0	4	3
+spec/fuzz/history_record_spec.cr	0	0	2
+spec/fuzz/persistence_spec.cr	0	0	3
+spec/fuzz/project_budget_spec.cr	0	0	4
+spec/fuzz/project_source_spec.cr	0	0	2
+spec/fuzz/request_macro_spec.cr	0	0	4
+spec/fuzz/sender_evidence_provenance_spec.cr	0	0	3
+spec/fuzz/spool_spec.cr	0	0	3
+spec/fuzz/store_spec.cr	0	0	4
+spec/fuzz/time_calibration_spec.cr	0	4	4
+spec/fuzz_spec.cr	0	7	10
+spec/fuzzy_spec.cr	1	0	0
+spec/http_transport_spec.cr	0	4	14
+spec/import/import_spec.cr	0	0	4
+spec/import/insomnia_spec.cr	0	2	4
+spec/import/oas_spec.cr	0	3	5
+spec/import/postman_spec.cr	0	6	11
+spec/import/wsdl_spec.cr	0	0	3
+spec/import/xml_text_spec.cr	1	0	0
+spec/install_sh_spec.cr	1	0	0
+spec/interceptor_spec.cr	0	0	3
+spec/issues_export/nuclei_spec.cr	0	0	2
+spec/issues_export_sarif_spec.cr	0	0	10
+spec/issues_export_spec.cr	0	0	7
+spec/js_refs_spec.cr	0	0	6
+spec/json_path_spec.cr	1	0	0
+spec/json_spans_spec.cr	1	0	0
+spec/json_unicode_spec.cr	1	0	0
+spec/layering_spec.cr	1	0	0
+spec/local_time_spec.cr	1	0	0
+spec/markdown_spec.cr	1	0	0
+spec/mcp/agent_ergonomics_spec.cr	0	0	3
+spec/mcp/agent_presence_spec.cr	0	0	5
+spec/mcp/agent_surface_spec.cr	0	6	8
+spec/mcp/arg_aliases_spec.cr	0	0	3
+spec/mcp/ask_operator_spec.cr	0	0	4
+spec/mcp/authorize_spec.cr	0	0	37
+spec/mcp/body_chunk_head_gate_spec.cr	0	0	3
+spec/mcp/bool_args_spec.cr	0	0	17
+spec/mcp/cancellation_spec.cr	0	0	3
+spec/mcp/capture_truncation_spec.cr	0	0	4
+spec/mcp/create_fuzzer_spec.cr	0	0	2
+spec/mcp/delivered_retry_spec.cr	0	0	3
+spec/mcp/diff_projects_spec.cr	0	0	6
+spec/mcp/discover_wiring_spec.cr	0	0	5
+spec/mcp/enum_schema_spec.cr	0	0	2
+spec/mcp/evidence_spec.cr	0	0	3
+spec/mcp/export_openapi_spec.cr	0	0	4
+spec/mcp/flows_spec.cr	0	4	23
+spec/mcp/fts_partial_index_spec.cr	0	2	4
+spec/mcp/fuzz_history_idle_spec.cr	0	3	4
+spec/mcp/fuzz_spec.cr	0	5	24
+spec/mcp/graphql_spec.cr	0	0	2
+spec/mcp/grpc_spec.cr	0	0	4
+spec/mcp/history_ids_spec.cr	0	0	4
+spec/mcp/http3_args_spec.cr	0	0	3
+spec/mcp/http3_send_spec.cr	0	0	9
+spec/mcp/int_args_spec.cr	0	0	3
+spec/mcp/intercept_edit_spec.cr	0	0	4
+spec/mcp/intercept_spec.cr	0	5	8
+spec/mcp/issues_links_spec.cr	0	0	10
+spec/mcp/job_lookup_spec.cr	0	7	8
+spec/mcp/job_stop_status_spec.cr	0	0	3
+spec/mcp/js_endpoints_spec.cr	0	0	3
+spec/mcp/list_paging_spec.cr	0	0	3
+spec/mcp/list_params_spec.cr	0	0	2
+spec/mcp/long_poll_spec.cr	0	10	13
+spec/mcp/mine_spec.cr	0	16	18
+spec/mcp/oast_sessions_spec.cr	0	0	8
+spec/mcp/payload_from_spec.cr	0	0	2
+spec/mcp/probe_confirm_spec.cr	0	5	3
+spec/mcp/probe_spec.cr	0	0	17
+spec/mcp/project_archive_spec.cr	0	5	82
+spec/mcp/project_resolver_spec.cr	0	0	12
+spec/mcp/projects_spec.cr	0	4	48
+spec/mcp/ql_decode_jwt_spec.cr	0	0	5
+spec/mcp/ql_unknown_field_spec.cr	0	0	3
+spec/mcp/race_requests_spec.cr	0	0	7
+spec/mcp/redaction_parity_spec.cr	0	0	4
+spec/mcp/redaction_spec.cr	0	0	4
+spec/mcp/repeater_bulk_spec.cr	0	3	43
+spec/mcp/repeater_draft_provenance_spec.cr	0	0	4
+spec/mcp/repeater_env_headers_spec.cr	0	0	21
+spec/mcp/repeater_exec_chain_spec.cr	0	0	14
+spec/mcp/repeater_filter_spec.cr	0	0	4
+spec/mcp/repeater_tools_spec.cr	0	0	13
+spec/mcp/repeater_wire_field_provenance_spec.cr	0	0	2
+spec/mcp/reply_budget_spec.cr	0	3	14
+spec/mcp/request_macro_spec.cr	0	0	3
+spec/mcp/retest_spec.cr	0	0	4
+spec/mcp/rules_spec.cr	0	3	14
+spec/mcp/saved_views_spec.cr	0	0	4
+spec/mcp/scope_env_spec.cr	0	0	6
+spec/mcp/send_tools_spec.cr	0	4	41
+spec/mcp/sequence_verdict_spec.cr	0	0	9
+spec/mcp/server_transport_spec.cr	0	5	9
+spec/mcp/session_slots_spec.cr	0	0	5
+spec/mcp/steps_spec.cr	0	2	4
+spec/mcp/str_args_spec.cr	0	0	3
+spec/mcp/timing_requests_spec.cr	0	0	13
+spec/mcp/tool_permissions_spec.cr	0	0	7
+spec/mcp/tool_result_messages_spec.cr	0	0	2
+spec/mcp/tools/approval_spec.cr	0	0	8
+spec/mcp/tools/export_formats_spec.cr	0	0	12
+spec/mcp/tools/intercept_ws_inject_spec.cr	0	8	10
+spec/mcp/tools/jobs_spec.cr	0	0	2
+spec/mcp/tools/notes_spec.cr	0	0	5
+spec/mcp/tools/send_flow_edits_spec.cr	0	0	4
+spec/mcp/unbound_filter_spec.cr	0	0	2
+spec/mcp/wiring_spec.cr	0	0	5
+spec/mcp/wordlists_spec.cr	0	0	15
+spec/mcp/ws_session_spec.cr	0	2	4
+spec/media_type_spec.cr	1	0	0
+spec/miner/plan_spec.cr	0	0	3
+spec/miner/request_macro_spec.cr	0	0	2
+spec/msgpack_spec.cr	1	0	0
+spec/multipart_spec.cr	1	0	0
+spec/oast/http_spec.cr	0	3	11
+spec/oast/sessions_spec.cr	0	0	3
+spec/open_lock_spec.cr	0	9	8
+spec/outbound/budget_spec.cr	0	4	6
+spec/outbound_spec.cr	0	5	10
+spec/param_inventory_spec.cr	0	0	6
+spec/payload_from_spec.cr	0	0	10
+spec/peer_rule_change_spec.cr	0	0	2
+spec/plural_spec.cr	1	0	0
+spec/probe/active/api_docs_active_spec.cr	0	0	5
+spec/probe/active/breaker_spec.cr	0	0	2
+spec/probe/active/cmd_injection_spec.cr	0	0	4
+spec/probe/active/cmd_injection_time_based_spec.cr	0	0	2
+spec/probe/active/cors_reflection_spec.cr	0	0	10
+spec/probe/active/exposed_files_spec.cr	0	0	3
+spec/probe/active/forbidden_method_bypass_spec.cr	0	0	3
+spec/probe/active/graphql_batching_spec.cr	0	0	5
+spec/probe/active/insecure_http_methods_spec.cr	0	0	2
+spec/probe/active/java_deserialization_oast_spec.cr	0	0	8
+spec/probe/active/jwt_signature_not_verified_spec.cr	0	0	7
+spec/probe/active/lfi_param_traversal_spec.cr	0	0	3
+spec/probe/active/nextjs_middleware_bypass_spec.cr	0	0	9
+spec/probe/active/nosql_operator_injection_spec.cr	0	0	3
+spec/probe/active/oauth_redirect_uri_spec.cr	0	0	18
+spec/probe/active/ops_endpoints_spec.cr	0	0	2
+spec/probe/active/paired_rule_spec.cr	0	0	2
+spec/probe/active/recent_spec.cr	1	0	0
+spec/probe/active/reflected_param_spec.cr	0	0	3
+spec/probe/active/rfi_oast_spec.cr	0	0	4
+spec/probe/active/sourcemap_active_spec.cr	0	0	13
+spec/probe/active/ssrf_oast_spec.cr	0	0	3
+spec/probe/active/verbose_error_spec.cr	0	0	6
+spec/probe/active/websocket_origin_active_spec.cr	0	0	5
+spec/probe/active/xxe_oast_spec.cr	0	0	3
+spec/probe/active_bypass_rules_spec.cr	0	0	21
+spec/probe/active_core_spec.cr	0	0	18
+spec/probe/active_injection_rules_spec.cr	0	0	60
+spec/probe/analyzer_backlog_spec.cr	0	0	4
+spec/probe/analyzer_spec.cr	0	2	9
+spec/probe/apply_stored_mode_spec.cr	0	0	3
+spec/probe/boolean_sqli_spec.cr	0	0	25
+spec/probe/cmd_injection_oast_spec.cr	0	0	4
+spec/probe/custom_rule_spec.cr	0	0	5
+spec/probe/error_based_sqli_spec.cr	0	0	8
+spec/probe/fts_partial_index_spec.cr	0	0	2
+spec/probe/host_overrides_wiring_spec.cr	0	0	5
+spec/probe/incomplete_diff_spec.cr	0	0	2
+spec/probe/insertion_points_spec.cr	0	0	7
+spec/probe/oast_bridge_spec.cr	0	0	6
+spec/probe/passive/api_docs_exposed_spec.cr	0	0	2
+spec/probe/passive/body_leaks_spec.cr	0	0	6
+spec/probe/passive/cleartext_credentials_spec.cr	0	0	6
+spec/probe/passive/cloud_bucket_listing_spec.cr	0	0	2
+spec/probe/passive/cookies_domain_spec.cr	0	0	3
+spec/probe/passive/cookies_spec.cr	0	0	2
+spec/probe/passive/cspt_spec.cr	0	0	3
+spec/probe/passive/dom_xss_spec.cr	0	0	39
+spec/probe/passive/graphql_suggestions_spec.cr	0	0	3
+spec/probe/passive/https_downgrade_redirect_spec.cr	0	0	12
+spec/probe/passive/internal_host_leak_spec.cr	0	0	3
+spec/probe/passive/jsonp_spec.cr	0	0	3
+spec/probe/passive/jwt_key_injection_spec.cr	0	0	3
+spec/probe/passive/jwt_spec.cr	0	0	4
+spec/probe/passive/mime_confusion_spec.cr	0	0	4
+spec/probe/passive/ntlm_info_leak_spec.cr	0	0	9
+spec/probe/passive/oauth_spec.cr	0	0	4
+spec/probe/passive/ops_endpoint_spec.cr	0	0	22
+spec/probe/passive/password_hash_exposed_spec.cr	0	0	3
+spec/probe/passive/post_message_spec.cr	0	0	4
+spec/probe/passive/prototype_pollution_spec.cr	0	0	11
+spec/probe/passive/second_order_reflection_spec.cr	0	0	5
+spec/probe/passive/security_headers_additions_spec.cr	0	0	10
+spec/probe/passive/serialized_object_spec.cr	0	0	8
+spec/probe/passive/shared_cache_spec.cr	0	0	4
+spec/probe/passive/source_code_disclosed_spec.cr	0	0	21
+spec/probe/passive/sourcemap_spec.cr	0	0	3
+spec/probe/passive/sql_in_param_spec.cr	0	0	25
+spec/probe/passive/sri_spec.cr	0	0	7
+spec/probe/passive/subdomain_takeover_spec.cr	0	0	2
+spec/probe/passive/tech_spec.cr	0	0	2
+spec/probe/passive/vulnerable_js_library_spec.cr	0	0	25
+spec/probe/passive/weak_signing_secret_spec.cr	0	0	25
+spec/probe/passive_client_side_spec.cr	0	0	13
+spec/probe/passive_core_spec.cr	0	0	25
+spec/probe/passive_exposure_spec.cr	0	0	7
+spec/probe/passive_feed_source_spec.cr	0	3	5
+spec/probe/scan_concurrency_spec.cr	0	50	8
+spec/probe/scan_spec.cr	0	0	2
+spec/probe/time_based_sqli_spec.cr	0	0	4
+spec/probe/websocket_transport_spec.cr	0	0	2
+spec/program_path_spec.cr	1	0	0
+spec/project_archive_spec.cr	0	8	127
+spec/project_registry_spec.cr	0	3	42
+spec/project_registry_workspace_claim_spec.cr	0	0	4
+spec/project_search_spec.cr	0	4	123
+spec/protobuf_reflection_spec.cr	0	0	9
+spec/protobuf_reflection_store_spec.cr	0	0	6
+spec/protobuf_spec.cr	1	0	0
+spec/proxy/binding_extract_spec.cr	0	2	5
+spec/proxy/codec/content_decode_spec.cr	0	0	2
+spec/proxy/conn/client_conn_message_stream_spec.cr	0	0	3
+spec/proxy/conn/client_conn_page_hook_spec.cr	0	0	4
+spec/proxy/conn/client_conn_sandbox_spec.cr	0	0	2
+spec/proxy/conn/client_conn_sandbox_transparent_spec.cr	0	0	2
+spec/proxy/dictionary_strip_spec.cr	0	0	2
+spec/proxy/h2/extract_spec.cr	0	0	3
+spec/proxy/h2/live_rule_window_spec.cr	0	0	3
+spec/proxy/h2/stream_gate/body_rule_spec.cr	0	97	20
+spec/proxy/h2/stream_gate/stub_spec.cr	0	0	3
+spec/proxy/h2/stream_gate_spec.cr	0	3	16
+spec/proxy/h2c_listener_spec.cr	0	0	2
+spec/proxy/h3/exchange_spec.cr	0	0	3
+spec/proxy/intercept_client_gone_spec.cr	0	2	2
+spec/proxy/live_capture_spec.cr	0	2	3
+spec/proxy/opaque_upgrade_spec.cr	0	10	10
+spec/proxy/outbound_tls_spec.cr	0	0	23
+spec/proxy/quic/conn_spec.cr	0	0	2
+spec/proxy/request_line_capture_spec.cr	0	0	2
+spec/proxy/resolver_cache_spec.cr	0	0	6
+spec/proxy/reverse_spec.cr	0	0	9
+spec/proxy/route_prefix_spec.cr	0	0	6
+spec/proxy/server_spec.cr	0	8	16
+spec/proxy/short_circuit_spec.cr	0	0	4
+spec/proxy/socks5_spec.cr	0	8	20
+spec/proxy/tagged_sink_spec.cr	0	0	10
+spec/proxy/tls/h2_host_scoped_gate_spec.cr	0	0	14
+spec/proxy/tls/h2_offer_reason_spec.cr	0	0	2
+spec/proxy/tls/http2_toggle_spec.cr	0	0	4
+spec/proxy/tls/non_tls_connect_spec.cr	0	0	11
+spec/proxy/tls/tls_passthrough_spec.cr	0	0	7
+spec/proxy/tls/tunnel_spec.cr	0	2	45
+spec/proxy/transparent_dial_pin_spec.cr	0	0	8
+spec/proxy/transparent_spec.cr	0	0	6
+spec/proxy/upstream_rules_spec.cr	0	0	6
+spec/proxy/upstream_spec.cr	0	6	29
+spec/proxy/ws_hold_spec.cr	0	6	9
+spec/proxy/ws_live_spec.cr	0	0	2
+spec/ql_spec.cr	0	0	3
+spec/reflections_spec.cr	1	0	0
+spec/repeater/connect_error_spec.cr	0	0	2
+spec/repeater/diff_truncation_spec.cr	0	5	6
+spec/repeater/draft_markers_spec.cr	0	0	3
+spec/repeater/dripped_frame_spec.cr	0	3	3
+spec/repeater/h1_read_bounds_spec.cr	0	5	5
+spec/repeater/h2_engine_spec.cr	0	30	38
+spec/repeater/h3_engine_spec.cr	0	4	5
+spec/repeater/legacy_group_spec.cr	1	0	0
+spec/repeater/repeater_spec.cr	0	0	4
+spec/repeater/timing_spec.cr	0	0	5
+spec/repeater/ws_engine_spec.cr	0	14	16
+spec/repeater/ws_over_h2_spec.cr	0	6	8
+spec/repeater/ws_session_spec.cr	0	3	5
+spec/rules/pipe_spec.cr	0	4	0
+spec/rules/presets_spec.cr	0	0	2
+spec/rules/short_circuit_spec.cr	0	0	3
+spec/rules_spec.cr	0	0	7
+spec/saved_views_spec.cr	0	0	5
+spec/scope_spec.cr	0	0	8
+spec/scripts/mcpb_spec.cr	1	0	0
+spec/secret_crack_spec.cr	1	0	0
+spec/send_seam_generation_spec.cr	0	2	3
+spec/send_seam_provenance_spec.cr	0	5	11
+spec/sequencer/engine_spec.cr	0	5	5
+spec/session_listeners_spec.cr	0	0	15
+spec/session_refresh_spec.cr	0	0	3
+spec/session_spec.cr	0	0	7
+spec/settings/cli_bind_override_spec.cr	1	0	0
+spec/settings/env_spec.cr	1	0	0
+spec/settings/env_syntax_spec.cr	1	0	2
+spec/settings/env_user_agents_spec.cr	1	0	0
+spec/settings/import_diff_spec.cr	1	0	0
+spec/settings/listeners_spec.cr	1	0	0
+spec/settings/mcp_spec.cr	1	0	0
+spec/settings/profile_commands_spec.cr	1	0	0
+spec/settings/profile_spec.cr	1	0	0
+spec/settings/project_network_spec.cr	1	0	0
+spec/settings/reload_section_cache_spec.cr	1	0	0
+spec/settings/reset_spec.cr	1	0	0
+spec/settings/rewriter_rules_spec.cr	1	0	0
+spec/settings/rule_section_merge_spec.cr	1	0	0
+spec/settings/scan_rules_spec.cr	1	0	0
+spec/settings_document_race_spec.cr	0	0	2
+spec/settings_reload_stat_spec.cr	1	0	0
+spec/settings_spec.cr	1	3	6
+spec/shell_env_spec.cr	0	3	0
+spec/sidecar_file_spec.cr	1	0	0
+spec/sign_in_spec.cr	1	0	0
+spec/smuggling_confirm_spec.cr	0	23	5
+spec/sse_spec.cr	0	0	2
+spec/steps/compare_spec.cr	1	0	0
+spec/steps/engine_spec.cr	0	0	7
+spec/store/agent_messages_spec.cr	1	0	0
+spec/store/agent_questions_spec.cr	1	0	0
+spec/store/captured_ref_spec.cr	1	0	0
+spec/store/compact_spec.cr	1	3	111
+spec/store/concurrent_writer_recovery_spec.cr	1	0	5
+spec/store/config_events_spec.cr	0	0	4
+spec/store/connect_protocol_spec.cr	0	0	22
+spec/store/dom_events_spec.cr	1	0	0
+spec/store/edit_mark_spec.cr	1	0	2
+spec/store/empty_blob_not_null_spec.cr	1	0	0
+spec/store/empty_fixture_spec.cr	1	0	0
+spec/store/endpoint_observations_spec.cr	1	0	2
+spec/store/entity_links_spec.cr	0	0	3
+spec/store/event_retention_spec.cr	1	0	4
+spec/store/events_recent_spec.cr	1	0	5
+spec/store/extras_spec.cr	1	0	2
+spec/store/flow_changes_spec.cr	1	0	3
+spec/store/flow_clients_spec.cr	1	0	0
+spec/store/flow_event_times_spec.cr	1	0	0
+spec/store/flow_id_autoincrement_migration_spec.cr	0	2	0
+spec/store/flow_id_for_url_spec.cr	1	0	2
+spec/store/flow_interims_spec.cr	1	0	2
+spec/store/flow_live_chunks_spec.cr	1	0	3
+spec/store/flow_ref_detach_spec.cr	0	0	4
+spec/store/flow_rows_spec.cr	1	0	0
+spec/store/flow_source_spec.cr	1	0	24
+spec/store/fts_drain_retry_spec.cr	1	0	0
+spec/store/fts_spec.cr	1	0	10
+spec/store/fuzz_extractors_migration_spec.cr	0	0	8
+spec/store/fuzz_run_integrity_spec.cr	0	0	2
+spec/store/fuzz_session_cascade_spec.cr	0	0	3
+spec/store/fuzz_snapshot_migration_spec.cr	0	0	3
+spec/store/fuzz_stop_idx_migration_spec.cr	0	0	4
+spec/store/h2_unattributed_frames_spec.cr	0	0	4
+spec/store/http3_column_migration_spec.cr	0	0	15
+spec/store/intercept_bridge_spec.cr	0	0	2
+spec/store/issue_evidence_spec.cr	0	0	3
+spec/store/issue_retest_spec.cr	0	0	3
+spec/store/issues_spec.cr	0	0	3
+spec/store/js_refs_origin_key_spec.cr	1	0	0
+spec/store/link_ref_id_reuse_migration_spec.cr	1	0	4
+spec/store/list_index_spec.cr	1	0	0
+spec/store/models_spec.cr	1	0	0
+spec/store/pending_index_spec.cr	1	0	0
+spec/store/probe_wildcard_severity_migration_spec.cr	0	0	7
+spec/store/query_control_spec.cr	1	0	0
+spec/store/reads_spec.cr	1	0	4
+spec/store/repeater_response_digest_migration_spec.cr	0	0	4
+spec/store/repeaters_spec.cr	0	0	7
+spec/store/representative_flow_spec.cr	0	0	3
+spec/store/request_content_type_spec.cr	1	0	3
+spec/store/request_parts_spec.cr	1	0	0
+spec/store/request_sessions_spec.cr	1	0	0
+spec/store/respond_column_spec.cr	1	0	37
+spec/store/response_parts_spec.cr	1	0	0
+spec/store/retention_prune_spec.cr	1	0	24
+spec/store/retention_setting_spec.cr	1	0	2
+spec/store/rewrite_originals_spec.cr	0	0	2
+spec/store/rule_table_id_migration_spec.cr	1	0	22
+spec/store/safe_regexp_spec.cr	0	0	4
+spec/store/scope_match_spec.cr	1	0	0
+spec/store/sequencer_session_id_migration_spec.cr	1	0	18
+spec/store/session_rename_commit_spec.cr	1	0	0
+spec/store/settings_kv_spec.cr	1	0	0
+spec/store/sitemap_index_spec.cr	1	0	0
+spec/store/sitemap_tags_spec.cr	1	0	0
+spec/store/sqlite_text_spec.cr	1	0	0
+spec/store/static_asset_column_spec.cr	1	0	22
+spec/store/steps_spec.cr	1	0	0
+spec/store/store_open_failure_spec.cr	1	0	3
+spec/store/store_spec.cr	1	2	22
+spec/store/table_id_autoincrement_migration_spec.cr	1	4	0
+spec/store/writer_survives_constraint_spec.cr	0	0	2
+spec/store/writer_wal_pragmas_spec.cr	1	0	0
+spec/store/ws_message_search_spec.cr	1	0	0
+spec/tty_path_spec.cr	1	0	0
+spec/tui/activity_controller_spec.cr	0	0	5
+spec/tui/activity_view_spec.cr	0	3	16
+spec/tui/ansi_spec.cr	1	0	0
+spec/tui/authorize_controller_spec.cr	0	0	28
+spec/tui/authorize_detail_spec.cr	0	0	9
+spec/tui/autosave_spec.cr	1	0	0
+spec/tui/brand_art_spec.cr	1	0	0
+spec/tui/cache_checks_spec.cr	0	0	5
+spec/tui/captured_command_spec.cr	0	0	3
+spec/tui/captured_request_handover_spec.cr	0	0	3
+spec/tui/char_seek_spec.cr	1	0	0
+spec/tui/chrome_spec.cr	1	0	0
+spec/tui/chrome_tab_numbers_spec.cr	1	0	0
+spec/tui/chrome_tabs_spec.cr	1	0	0
+spec/tui/clipboard_spec.cr	1	0	0
+spec/tui/color_semantics_spec.cr	1	0	0
+spec/tui/colormarker_rule_edit_refusal_spec.cr	0	0	3
+spec/tui/companion_spec.cr	1	0	0
+spec/tui/comparer_pick_spec.cr	1	0	0
+spec/tui/confirm_affirmative_spec.cr	1	0	0
+spec/tui/confirm_dialog_modifier_spec.cr	1	0	0
+spec/tui/confirm_wording_spec.cr	1	0	0
+spec/tui/contract_editor_noop_spec.cr	0	0	2
+spec/tui/controllers/closed_subtabs_spec.cr	0	0	3
+spec/tui/controllers/colormarker_controller_spec.cr	0	0	5
+spec/tui/controllers/decoder_controller_spec.cr	0	0	10
+spec/tui/controllers/discover_controller_spec.cr	0	0	3
+spec/tui/controllers/fuzzer_controller_spec.cr	0	6	19
+spec/tui/controllers/history_controller_spec.cr	0	0	10
+spec/tui/controllers/history_search_spec.cr	0	0	8
+spec/tui/controllers/intercept_controller_spec.cr	0	0	10
+spec/tui/controllers/issues_controller_spec.cr	0	0	4
+spec/tui/controllers/jwt_controller_spec.cr	0	0	3
+spec/tui/controllers/miner_controller_spec.cr	0	4	12
+spec/tui/controllers/probe_controller_spec.cr	0	0	3
+spec/tui/controllers/project_controller_spec.cr	0	0	9
+spec/tui/controllers/repeater_controller_spec.cr	0	3	18
+spec/tui/controllers/rewriter_controller_spec.cr	0	0	3
+spec/tui/controllers/run_feed_spec.cr	1	0	0
+spec/tui/controllers/sequencer_controller_spec.cr	0	0	8
+spec/tui/controllers/sitemap_controller_spec.cr	0	0	3
+spec/tui/controllers/workbench_controller_spec.cr	0	3	14
+spec/tui/controllers/ws_session_spec.cr	0	3	10
+spec/tui/cookie_controller_spec.cr	0	2	17
+spec/tui/decoder_library_spec.cr	0	0	6
+spec/tui/decoder_output_spec.cr	1	0	0
+spec/tui/decoder_sessions_spec.cr	1	0	0
+spec/tui/detail_origin_spec.cr	0	0	8
+spec/tui/diff_record_spec.cr	0	0	16
+spec/tui/digit_family_spec.cr	0	0	11
+spec/tui/dom_controller_spec.cr	0	0	5
+spec/tui/drill_in_spec.cr	1	0	0
+spec/tui/drill_in_step_hint_spec.cr	0	0	2
+spec/tui/editor_footer_copy_key_spec.cr	0	0	2
+spec/tui/editor_scope_spec.cr	0	0	2
+spec/tui/empty_art_spec.cr	1	0	0
+spec/tui/empty_guidance_spec.cr	1	0	0
+spec/tui/engine_tab_provenance_spec.cr	0	0	4
+spec/tui/env_escaped_sigil_caret_spec.cr	1	0	0
+spec/tui/env_namespaced_complete_spec.cr	0	0	3
+spec/tui/esc_destination_spec.cr	1	0	0
+spec/tui/filter_bar_click_spec.cr	0	0	3
+spec/tui/fmt_spec.cr	1	0	0
+spec/tui/frame_spec.cr	1	0	0
+spec/tui/fuzz_result_link_spec.cr	0	0	12
+spec/tui/fuzzer_project_set_spec.cr	0	0	2
+spec/tui/fuzzer_request_macro_spec.cr	0	0	3
+spec/tui/fuzzer_restore_spec.cr	0	4	14
+spec/tui/fuzzer_unused_sets_spec.cr	0	0	3
+spec/tui/fuzzer_view_refusals_spec.cr	0	0	6
+spec/tui/fuzzer_view_spec.cr	0	0	4
+spec/tui/geometry_spec.cr	1	0	0
+spec/tui/help_popup_overlay_spec.cr	0	0	6
+spec/tui/hex_edit_spec.cr	1	0	0
+spec/tui/hex_view_spec.cr	1	0	0
+spec/tui/hidden_marks_gate_spec.cr	1	0	0
+spec/tui/highlight_spec.cr	1	0	0
+spec/tui/history_colormarker_spec.cr	0	0	4
+spec/tui/history_columns_spec.cr	0	0	6
+spec/tui/history_filtered_refresh_spec.cr	0	5	13
+spec/tui/history_hints_spec.cr	0	0	6
+spec/tui/history_live_events_spec.cr	0	0	2
+spec/tui/history_rpc_summary_spec.cr	0	0	3
+spec/tui/history_split_detail_spec.cr	0	0	3
+spec/tui/history_view_mode_spec.cr	0	0	3
+spec/tui/history_view_peer_spec.cr	0	0	4
+spec/tui/history_view_spec.cr	0	6	54
+spec/tui/history_wrap_spec.cr	0	0	4
+spec/tui/hotkeys_overlay_spec.cr	0	0	4
+spec/tui/http3_transport_spec.cr	0	0	6
+spec/tui/intercept_content_length_spec.cr	0	0	4
+spec/tui/intercept_view_spec.cr	0	2	23
+spec/tui/issues_clear_spec.cr	0	0	4
+spec/tui/issues_detail_mouse_spec.cr	0	0	7
+spec/tui/issues_detail_panes_spec.cr	0	0	8
+spec/tui/issues_frozen_related_spec.cr	0	0	3
+spec/tui/issues_primary_flow_spec.cr	0	0	4
+spec/tui/issues_probe_filter_suggest_spec.cr	0	0	5
+spec/tui/issues_related_enter_spec.cr	0	0	2
+spec/tui/issues_view_spec.cr	0	0	11
+spec/tui/jobs_spec.cr	1	0	0
+spec/tui/jwt_copy_selection_spec.cr	0	0	4
+spec/tui/jwt_key_card_spec.cr	0	0	11
+spec/tui/jwt_lens_chip_spec.cr	0	0	2
+spec/tui/keybind_spec.cr	1	0	0
+spec/tui/layout_spec.cr	1	0	0
+spec/tui/line_edit_spec.cr	0	0	2
+spec/tui/line_undo_spec.cr	1	0	0
+spec/tui/links_overlay_spec.cr	0	0	3
+spec/tui/list_double_click_spec.cr	0	0	2
+spec/tui/loop_audit_spec.cr	0	0	3
+spec/tui/mark_search_spec.cr	1	18	30
+spec/tui/markdown_highlight_spec.cr	1	0	0
+spec/tui/mcp_selection_spec.cr	0	0	3
+spec/tui/menu_letter_meaning_spec.cr	0	39	50
+spec/tui/mode_badge_contract_spec.cr	1	0	0
+spec/tui/notes_controller_spec.cr	0	0	9
+spec/tui/notes_view_spec.cr	0	0	4
+spec/tui/oast_callback_cap_spec.cr	0	0	6
+spec/tui/oast_callback_rows_spec.cr	0	0	6
+spec/tui/oast_provider_pick_spec.cr	0	0	5
+spec/tui/oast_resume_issue_spec.cr	0	0	8
+spec/tui/one_key_one_meaning_spec.cr	0	0	3
+spec/tui/overlay_hint_placement_spec.cr	1	0	0
+spec/tui/page_rows_spec.cr	0	0	2
+spec/tui/palette_spec.cr	0	4	6
+spec/tui/pane_find_targets_spec.cr	0	0	3
+spec/tui/params_view_spec.cr	0	0	4
+spec/tui/paste_end_marker_spec.cr	1	0	0
+spec/tui/paste_gate_spec.cr	1	0	0
+spec/tui/paste_newline_spec.cr	1	0	0
+spec/tui/paste_stall_spec.cr	1	0	0
+spec/tui/peer_edit_sync_spec.cr	0	2	14
+spec/tui/picker_page_keys_spec.cr	1	0	0
+spec/tui/picker_wallpaper_spec.cr	1	0	0
+spec/tui/preferences_view_spec.cr	1	0	0
+spec/tui/probe_active_overlay_spec.cr	0	0	4
+spec/tui/probe_desc_pane_spec.cr	0	0	6
+spec/tui/probe_detail_pane_spec.cr	0	0	3
+spec/tui/probe_drain_coalesce_spec.cr	0	0	3
+spec/tui/probe_group_spec.cr	0	0	6
+spec/tui/probe_rule_edit_refusal_spec.cr	0	0	4
+spec/tui/probe_rules_view_spec.cr	0	0	2
+spec/tui/probe_view_spec.cr	0	0	9
+spec/tui/project_desc_pointer_spec.cr	0	0	2
+spec/tui/project_env_pane_spec.cr	0	0	7
+spec/tui/project_inline_edit_spec.cr	0	0	4
+spec/tui/project_marks_spec.cr	1	0	0
+spec/tui/project_overview_spec.cr	0	0	3
+spec/tui/project_picker_agents_spec.cr	1	0	0
+spec/tui/project_picker_archive_spec.cr	0	0	10
+spec/tui/project_picker_companion_spec.cr	1	0	0
+spec/tui/project_picker_details_spec.cr	1	0	4
+spec/tui/project_picker_global_search_spec.cr	1	0	0
+spec/tui/project_picker_mouse_spec.cr	1	0	0
+spec/tui/project_picker_paste_spec.cr	0	0	8
+spec/tui/project_picker_refusal_spec.cr	1	0	0
+spec/tui/project_picker_search_spec.cr	1	0	0
+spec/tui/project_picker_settings_key_spec.cr	1	0	0
+spec/tui/project_search_overlay_spec.cr	0	0	68
+spec/tui/project_view_selection_anchor_spec.cr	0	0	7
+spec/tui/project_view_spec.cr	0	0	7
+spec/tui/protobuf_tree_spec.cr	0	0	3
+spec/tui/read_copy_key_fallback_spec.cr	0	0	2
+spec/tui/read_cursor_spec.cr	1	0	0
+spec/tui/read_edit_spec.cr	0	0	6
+spec/tui/read_pane_search_spec.cr	1	0	0
+spec/tui/read_pane_spec.cr	1	0	0
+spec/tui/read_pane_wrap_spec.cr	1	0	0
+spec/tui/repeater_field_list_spec.cr	0	0	6
+spec/tui/repeater_grpc_fields_spec.cr	0	0	8
+spec/tui/repeater_grpc_framing_spec.cr	0	0	8
+spec/tui/repeater_marked_send_spec.cr	0	0	7
+spec/tui/repeater_refusal_inline_spec.cr	0	3	9
+spec/tui/repeater_seed_non_utf8_spec.cr	0	0	3
+spec/tui/repeater_subtab_marks_spec.cr	0	0	4
+spec/tui/repeater_view/redirect_spec.cr	0	0	3
+spec/tui/repeater_view_spec.cr	0	0	10
+spec/tui/resource_spec.cr	1	0	0
+spec/tui/rewriter_duplicate_preview_spec.cr	0	0	3
+spec/tui/rewriter_peer_reload_anchor_spec.cr	0	0	3
+spec/tui/rewriter_preview_select_spec.cr	0	0	7
+spec/tui/rewriter_tab_review_spec.cr	0	0	13
+spec/tui/runner/params_spec.cr	1	0	0
+spec/tui/runner/views_spec.cr	1	0	0
+spec/tui/runner_spec.cr	0	5	21
+spec/tui/screen_backend_spec.cr	1	0	0
+spec/tui/screen_spec.cr	1	0	0
+spec/tui/scrollbars_spec.cr	1	0	0
+spec/tui/selection_bar_spec.cr	1	0	0
+spec/tui/selection_ident_spec.cr	1	0	0
+spec/tui/settings_catalog_spec.cr	1	0	0
+spec/tui/settings_saved_apply_spec.cr	1	0	0
+spec/tui/settings_view_spec.cr	1	0	0
+spec/tui/setup_wizard_floor_spec.cr	1	0	0
+spec/tui/shadow_keys_become_chords_spec.cr	1	0	0
+spec/tui/shared_chrome_spec.cr	1	0	0
+spec/tui/sitemap_compact_spec.cr	0	0	3
+spec/tui/sitemap_double_click_spec.cr	0	0	2
+spec/tui/sitemap_js_refs_spec.cr	0	0	3
+spec/tui/sitemap_origin_sends_spec.cr	1	0	0
+spec/tui/sitemap_untested_spec.cr	0	0	3
+spec/tui/sitemap_view_spec.cr	0	0	13
+spec/tui/smuggling_checks_spec.cr	0	0	3
+spec/tui/space_menu_spec.cr	0	4	7
+spec/tui/spark_spec.cr	1	0	0
+spec/tui/spawn_rescue_spec.cr	1	0	0
+spec/tui/statusline_spec.cr	0	10	0
+spec/tui/steps_controller_spec.cr	0	6	13
+spec/tui/subtab_chords_spec.cr	1	0	0
+spec/tui/subtab_find_key_spec.cr	1	0	0
+spec/tui/subtab_mark_key_spec.cr	1	0	0
+spec/tui/subtab_marks_spec.cr	1	0	0
+spec/tui/subtab_rename_key_spec.cr	1	0	0
+spec/tui/subtab_search_rows_spec.cr	0	0	7
+spec/tui/subtab_strip_columns_spec.cr	1	0	0
+spec/tui/tab_goto_picker_spec.cr	1	0	0
+spec/tui/tag_input_spec.cr	1	0	0
+spec/tui/tag_prompt_overlay_spec.cr	1	0	0
+spec/tui/text_area_ins_select_spec.cr	1	0	0
+spec/tui/text_area_memory_spec.cr	1	0	0
+spec/tui/text_area_outside_replace_spec.cr	1	0	0
+spec/tui/text_area_spec.cr	1	0	0
+spec/tui/text_area_undo_spec.cr	1	0	0
+spec/tui/text_area_wrap_spec.cr	1	0	0
+spec/tui/text_field_select_spec.cr	1	0	0
+spec/tui/text_field_spec.cr	1	0	0
+spec/tui/text_field_tab_refusal_spec.cr	1	0	0
+spec/tui/text_read_state_spec.cr	1	0	0
+spec/tui/theme_row_tint_spec.cr	1	0	0
+spec/tui/theme_spec.cr	1	0	0
+spec/tui/timing_report_seam_spec.cr	1	0	0
+spec/tui/toast_wording_spec.cr	1	0	0
+spec/tui/toggle_family_state_spec.cr	0	0	3
+spec/tui/tty_out_spec.cr	1	0	0
+spec/tui/tui_audit_remainder_spec.cr	0	0	2
+spec/tui/tutorial_companion_spec.cr	1	0	0
+spec/tui/ui_state_selection_spec.cr	1	0	0
+spec/tui/undo_history_spec.cr	1	0	0
+spec/tui/user_agents_overlay_spec.cr	1	0	0
+spec/tui/viewport_spec.cr	1	0	0
+spec/tui/wheel_at_spec.cr	0	0	3
+spec/tui/wide_label_geometry_spec.cr	1	0	0
+spec/tui/workbench_clear_confirm_spec.cr	0	0	2
+spec/tui/wrap_spec.cr	1	0	0
+spec/unicode_reveal_spec.cr	1	0	0
+spec/update_spec.cr	0	0	6
+spec/verb/hint_token_expands_spec.cr	0	14	21
+spec/verbatim_corpus_spec.cr	0	5	5
+spec/verbs/families_spec.cr	0	0	2
+spec/windows_batch_spec.cr	1	0	0

@@ -84,9 +84,7 @@ def report(profiles, output):
                          len(elapsed), f"{sum(elapsed):.9f}" if elapsed else ""))
 
 
-def weights(profiles, windows, output):
-    # Each input is a file inventory from one run. Use the latest Linux
-    # graph for membership, and historical durations only for scheduling.
+def sample_times(profiles):
     samples = defaultdict(list)
     latest = {}
     for path in profiles:
@@ -95,21 +93,33 @@ def weights(profiles, windows, output):
         for name, row in latest.items():
             if row["seconds"]:
                 samples[name].append(float(row["seconds"]))
-    # windows_specs.sh runs up to four files at once on each runner.
-    if windows:
-        with windows.open(encoding="utf-8", newline="") as stream:
-            for row in csv.DictReader(stream, delimiter="\t"):
-                if row["seconds"]:
-                    samples[row["file"]].append(float(row["seconds"]) / 4)
+    return latest, samples
 
-    output.writerow(("file", "light", "seconds"))
+
+def seconds(samples):
+    # Let the source size estimate cover short, noisy examples.
+    duration = median(samples) if samples else 0
+    return int(duration + 0.5) if duration >= 2 else 0
+
+
+def weights(profiles, windows, output):
+    # Only the latest Linux inventory controls membership. A slow file on
+    # one platform should not move a batch on the other platform.
+    latest, linux = sample_times(profiles)
+    _, win = sample_times(windows)
+    header = ["file", "light", "seconds"]
+    if windows:
+        header.append("windows_seconds")
+    output.writerow(header)
     for name, row in sorted(latest.items()):
         light = row["full_app"] == "0"
-        duration = median(samples[name]) if samples[name] else 0
-        # Short examples are noisy. Let source size account for those.
-        seconds = int(duration + 0.5) if duration >= 2 else 0
-        if light or seconds:
-            output.writerow((name, int(light), seconds))
+        elapsed = seconds(linux[name])
+        win_elapsed = seconds(win[name])
+        if light or elapsed or win_elapsed:
+            values = [name, int(light), elapsed]
+            if windows:
+                values.append(win_elapsed)
+            output.writerow(values)
 
 
 if __name__ == "__main__":
@@ -117,7 +127,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--junit", type=Path, help="extract one XML file or batch directory as a timing TSV")
     mode.add_argument("--weights", action="store_true", help="refresh shard weights from Linux inventories, newest last")
-    parser.add_argument("--windows", type=Path, help="optional Windows inventory for --weights")
+    parser.add_argument("--windows", type=Path, action="append", default=[],
+                        help="Windows inventory for --weights, repeat for multiple runs")
     parser.add_argument("profiles", nargs="*", type=Path, help="timing TSVs or, with --weights, file inventories")
     args = parser.parse_args()
     if args.windows and not args.weights:

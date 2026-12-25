@@ -365,13 +365,12 @@ jobs:
     # Each runner builds only its share. Keep executions sequential within
     # a runner because some specs bind the same loopback port.
     strategy:
-      # A failing shard must not cancel the other three. The whole point of the split is
-      # that one run tells you everything that is broken; fail-fast would turn it back
-      # into "fix one, push, wait, find the next".
+      # Collect all failures. The six runners share the same batches as a
+      # local run, with at most one compiler active per runner.
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
-    name: tests (${{ matrix.shard }}/4)
+        shard: [0, 1, 2, 3, 4, 5]
+    name: tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -388,7 +387,7 @@ jobs:
         # --no-export-dynamic workaround for large Linux binaries.
         env:
           GORI_SPEC_TIMINGS_DIR: bin/timings/${{ matrix.shard }}
-        run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" 4
+        run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" "${{ strategy.job-total }}"
       - name: Save example timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
