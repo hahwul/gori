@@ -274,6 +274,51 @@ module Gori
       list
     end
 
+    record IssueRelations, links : Array(EntityLink) = [] of EntityLink,
+      evidence : Array(IssueEvidenceMeta) = [] of IssueEvidenceMeta
+
+    # Read only the selected issues' links and evidence metadata. A chunk shares
+    # one SQLite snapshot, released before the caller resolves links or renders.
+    def each_issue_with_relations(issues : Array(Issue), &) : Nil
+      issues.each_slice(ID_CHUNK) do |chunk|
+        related = issue_relations(chunk.map(&.id))
+        chunk.each { |issue| yield issue, related[issue.id] }
+      end
+    end
+
+    private def issue_relations(ids : Array(Int64)) : Hash(Int64, IssueRelations)
+      related = ids.to_h { |id| {id, IssueRelations.new} }
+      marks = Array.new(ids.size, "?").join(',')
+      @db.transaction do |tx|
+        conn = tx.connection
+        conn.query(<<-SQL, args: ids) do |rs|
+          SELECT id, owner_kind, owner_id, ref_kind, ref_id, created_at FROM entity_links
+          WHERE owner_kind = 'issue' AND owner_id IN (#{marks})
+          ORDER BY owner_id, created_at, id
+          SQL
+          rs.each do
+            if link = try_read_entity_link(rs)
+              related[link.owner_id].links << link
+            end
+          end
+        end
+        # Read a shared copy once. Its full membership stays on the metadata
+        # even when some of its issues are outside this chunk or filter.
+        conn.query(<<-SQL, args: ids) do |rs|
+          SELECT #{EVIDENCE_META_COLS} FROM issue_evidence
+          WHERE id IN (SELECT evidence_id FROM evidence_issue_links WHERE issue_id IN (#{marks}))
+          ORDER BY created_at, id
+          SQL
+          rs.each do
+            if meta = try_read_evidence_meta(rs)
+              meta.issue_ids.each { |id| related[id]?.try(&.evidence.push(meta)) }
+            end
+          end
+        end
+        related
+      end || raise DB::Error.new("Issue metadata read was rolled back")
+    end
+
     # `issues`, in the same order, without reading any notes out of the database.
     def issue_rows : Array(IssueRow)
       list = [] of IssueRow

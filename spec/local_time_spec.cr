@@ -66,6 +66,22 @@ describe Gori::LocalTime do
 end
 
 describe "Gori.iso_micros" do
+  it "floors negative fractions and keeps three digits across the epoch" do
+    Gori.iso_micros(-1_001_i64).should eq("1969-12-31T23:59:59.998Z")
+    Gori.iso_micros(-1_i64).should eq("1969-12-31T23:59:59.999Z")
+    Gori.iso_micros(999_i64).should eq("1970-01-01T00:00:00.000Z")
+    Gori.iso_micros(1_000_i64).should eq("1970-01-01T00:00:00.001Z")
+  end
+
+  it "preserves both calendar boundaries and the fallback just outside them" do
+    first = -62_135_596_800_000_000_i64
+    Gori.iso_micros(first).should eq("0001-01-01T00:00:00.000Z")
+    Gori.iso_micros(first - 1).should eq("—")
+    Gori.iso_micros(Int64::MIN).should eq("—")
+    Gori.iso_micros(FAR_FUTURE + 999).should eq("9999-12-31T23:59:59.999Z")
+    Gori.iso_micros(FAR_FUTURE + 1_000).should eq("—")
+  end
+
   it "spells an instant as RFC 3339 UTC milliseconds, and a far-future one as the dash" do
     Gori.iso_micros(1_700_000_000_123_456_i64).should eq("2023-11-14T22:13:20.123Z")
     Gori.iso_micros(253_402_387_139_000_000_i64).should eq("—") # past year 9999

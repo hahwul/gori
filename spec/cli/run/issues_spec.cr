@@ -18,6 +18,10 @@ module Gori::CLI::Run
     issues_text(issues)
   end
 
+  def self.issues_list_for_spec(store : Store, filter : Issues::Filter?, format : Symbol = :text)
+    {issues_count(store, filter), issues_report(store, "project", filter, format, false)}
+  end
+
   def self.issue_flow_error_for_spec(store : Gori::Store, flow_id : Int64?) : String?
     issue_flow_error(store, flow_id)
   end
@@ -472,6 +476,28 @@ describe "gori run issues --repeater" do
 end
 
 describe "gori run issues — query, count and several ids" do
+  it "counts and lists the same rows as the full report, without searching the body" do
+    with_store do |store|
+      store.insert_issue("weekly 회의", Gori::Store::Severity::High, "a.test", nil, "7.5", notes: "body only\0tail")
+      store.insert_issue("weekly plan", Gori::Store::Severity::Low, "b.test", nil)
+      all = store.issues
+      [nil, "status:open sev:>=high", "cvss:>=7", "회의", "host:b.test", "body"].each do |query|
+        filter = query.try { |q| Gori::Issues::Filter.parse(q) }
+        expected = filter ? filter.apply(all) : all
+        count, report = Gori::CLI::Run.issues_list_for_spec(store, filter)
+        text, size = report
+        count.should eq(expected.size)
+        size.should eq(count)
+        text.should eq(Gori::CLI::Run.issues_text_for_spec(expected))
+      end
+
+      _, report = Gori::CLI::Run.issues_list_for_spec(store, Gori::Issues::Filter.parse("title:회의"), :json)
+      json, size = report
+      size.should eq(1)
+      JSON.parse(json)[0]["notes"].as_s.should eq("body only\0tail")
+    end
+  end
+
   it "opens a query on a field term or a group, and still refuses a bare first word as a verb" do
     Gori::CLI::Run.issues_verb_error("status:open").should be_nil
     Gori::CLI::Run.issues_verb_error("(sev:high").should be_nil
