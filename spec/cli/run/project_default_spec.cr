@@ -32,6 +32,19 @@ describe "gori run — the default project (#1387)" do
     end
   end
 
+  it "uses fresh WAL activity and the saved display name when neither pin is set" do
+    with_projects do |registry|
+      first = registry.create("First Calendar")
+      second = registry.create("Another Calendar")
+      timestamp = Time.utc(2025, 1, 1)
+      File.touch(first.db_path, timestamp)
+      File.touch(second.db_path, timestamp + 1.second)
+      pick(registry, nil, nil).should eq({second, Gori::CLI::Run::DefaultSource::Recent})
+      File.touch("#{first.db_path}-wal", timestamp + 2.seconds)
+      pick(registry, nil, nil).should eq({first, Gori::CLI::Run::DefaultSource::Recent})
+    end
+  end
+
   it "reports a failed pin clear and keeps resolving the pinned project" do
     with_projects do |registry|
       project = registry.create("selected")

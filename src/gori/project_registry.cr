@@ -249,8 +249,8 @@ module Gori
         next if child.starts_with?(TEMP_PREFIX) || child.starts_with?('.')
         dir = File.join(@root, child)
         next unless (Dir.exists?(dir) rescue false)
-        project = Project.new(display_name(dir, child), File.join(dir, Project::DB_FILE))
-        return project if same_workspace?(workspace_of(project), wanted)
+        next unless same_workspace?(workspace_in(dir), wanted)
+        return Project.new(display_name(dir, child), File.join(dir, Project::DB_FILE))
       end
       nil
     end
@@ -261,13 +261,29 @@ module Gori
       workspace_in(project.dir)
     end
 
-    # The project a surface falls back to when the operator named none: the
-    # most-recently-active one. `list` is MRU-sorted, so it is simply the head — spelled
-    # once here rather than re-derived at each call site, so `gori run`'s omitted
-    # `--project`, MCP's active fallback and `gori run project list`'s "current" marker
-    # cannot drift into naming different projects.
+    # For callers that already have the registry's ordered list.
     def self.default_of(projects : Array(Project)) : Project?
       projects.first?
+    end
+
+    # The same head as #list without sorting or reading every display name.
+    def most_recent : Project?
+      most_recent { true }
+    end
+
+    # Several registry paths can name the same database. Preserve the list's
+    # tie-break even when selecting by filesystem identity.
+    def most_recent(& : String -> Bool) : Project?
+      best = nil.as(Project?)
+      best_key = nil.as({Time::Span, String}?)
+      each_candidate(with_names: false) do |project|
+        next unless yield project.db_path
+        key = activity_key(project)
+        next if (previous = best_key) && previous <= key
+        best = project
+        best_key = key
+      end
+      best.try { |project| named(project) }
     end
 
     # A project together with the sidecar facts a LISTING both filters on and prints: its
@@ -294,22 +310,62 @@ module Gori
       # the `red-team` that typing it saved.
       def matches?(needle : String) : Bool
         return true if needle.empty?
-        if needle.starts_with?('#')
-          tag = needle.lstrip('#').strip.gsub(/\s+/, "-")
-          return tags.any?(&.downcase.starts_with?(tag))
+        if prefix = Entry.tag_prefix(needle)
+          return Entry.matches_tag?(tags, prefix)
         end
         tag = needle.strip.gsub(/\s+/, "-")
         project.name.downcase.includes?(needle) || slug.downcase.includes?(needle) ||
           !!id.try(&.downcase.includes?(needle)) || !!workspace.try(&.downcase.includes?(needle)) ||
           tags.any?(&.downcase.includes?(tag))
       end
+
+      def self.tag_prefix(needle : String) : String?
+        needle.lstrip('#').strip.gsub(/\s+/, "-") if needle.starts_with?('#')
+      end
+
+      def self.matches_tag?(tags : Array(String), prefix : String) : Bool
+        tags.any?(&.downcase.starts_with?(prefix))
+      end
     end
 
     # `list`, with each project's sidecars read once. Same most-recently-active-first order.
     def entries : Array(Entry)
-      list.map do |project|
-        Entry.new(project, id_of(project), slug_of(project), workspace_of(project), tags_of(project))
+      list.map { |project| entry_for(project) }
+    end
+
+    private def entry_for(project : Project, tags : Array(String) = tags_of(project)) : Entry
+      Entry.new(project, id_of(project), slug_of(project), workspace_of(project), tags)
+    end
+
+    # Page, matching count and registry count. Only a search needs the sidecars
+    # outside this page. A workspace or tag can match even in a brief listing.
+    def entries_page(offset : Int32, limit : Int32, query : String? = nil) : {Array(Entry), Int32, Int32}
+      if needle = ProjectRegistry.needle(query)
+        if prefix = Entry.tag_prefix(needle)
+          return tagged_page(offset, limit, prefix)
+        end
+        matches = entries
+        total = matches.size
+        matches.select!(&.matches?(needle))
+        return {matches[offset, limit]? || [] of Entry, matches.size, total}
       end
+      projects = ordered_candidates(with_names: false)
+      page = projects[offset, limit]? || [] of Project
+      {page.map { |project| entry_for(named(project)) }, projects.size, projects.size}
+    end
+
+    # Count every tag hit, but read names, IDs and workspaces only for the page.
+    private def tagged_page(offset : Int32, limit : Int32, prefix : String) : {Array(Entry), Int32, Int32}
+      projects = ordered_candidates(with_names: false)
+      page = [] of Entry
+      matched = 0
+      projects.each do |project|
+        tags = tags_of(project)
+        next unless Entry.matches_tag?(tags, prefix)
+        page << entry_for(named(project), tags) if matched >= offset && page.size < limit
+        matched += 1
+      end
+      {page, matched, projects.size}
     end
 
     # The tags in the `.tags` sidecar, salvaged: `#set_tags` normalized them on the way in, but
@@ -436,19 +492,34 @@ module Gori
 
     # Existing named projects, most-recently-active first.
     def list : Array(Project)
-      return [] of Project unless Dir.exists?(@root)
+      ordered_candidates(with_names: true)
+    end
+
+    private def ordered_candidates(*, with_names : Bool) : Array(Project)
       projects = [] of Project
+      each_candidate(with_names: with_names) { |project| projects << project }
+      projects.sort_by! { |project| activity_key(project) }
+    end
+
+    # Until a caller needs the display name, keep the directory slug as
+    # the fallback name. Activity depends only on the database and its WAL.
+    private def each_candidate(with_names : Bool, &) : Nil
+      return unless Dir.exists?(@root)
       Dir.each_child(@root) do |child|
         next if child.starts_with?(TEMP_PREFIX) || child.starts_with?('.')
         dir = File.join(@root, child)
         db = File.join(dir, Project::DB_FILE)
         next unless (Dir.exists?(dir) rescue false) && File.exists?(db)
-        projects << Project.new(display_name(dir, child), db)
+        yield Project.new(with_names ? display_name(dir, child) : child, db)
       end
-      # Reverse the timestamp order while retaining activity within the same second.
-      projects.sort_by! do |project|
-        {Time::UNIX_EPOCH - (project.last_modified || Time::UNIX_EPOCH), project.dir}
-      end
+    end
+
+    private def named(project : Project) : Project
+      Project.new(display_name(project.dir, project.name), project.db_path)
+    end
+
+    private def activity_key(project : Project) : {Time::Span, String}
+      {Time::UNIX_EPOCH - (project.last_modified || Time::UNIX_EPOCH), project.dir}
     end
 
     # The verbatim display name from the sidecar, falling back to the directory

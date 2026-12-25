@@ -49,6 +49,27 @@ private class ResizedSidecarRegistry < Gori::ProjectRegistry
   end
 end
 
+private class ObservedRegistry < Gori::ProjectRegistry
+  getter names = [] of String
+  getter ids = [] of String
+  getter tags = [] of String
+
+  private def display_name(dir : String, slug : String) : String
+    names << slug
+    super
+  end
+
+  def id_of(project : Gori::Project) : String?
+    ids << slug_of(project)
+    super
+  end
+
+  def tags_of(project : Gori::Project) : Array(String)
+    tags << slug_of(project)
+    super
+  end
+end
+
 describe Gori::ProjectRegistry do
   it "orders subsecond activity across the database and WAL, breaking ties by directory" do
     with_root do |root|
@@ -65,10 +86,66 @@ describe Gori::ProjectRegistry do
         projects = reg.list
         projects.map(&.db_path).should eq([newer.db_path, older.db_path])
         Gori::ProjectRegistry.default_of(projects).try(&.db_path).should eq(newer.db_path)
+        reg.most_recent.should eq(newer)
       end
       # Alpha's DB and Zeta's WAL now report the same activity time.
       File.touch(second.db_path, timestamp + 900.milliseconds)
       reg.list.should eq([second, first])
+      reg.most_recent.should eq(second)
+    end
+  end
+
+  it "loads only the chosen names and the sidecars required to count and return a page" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      bound = reg.create_for_workspace("Beta Display", File.join(root, "folder-only"))
+      reg.most_recent.should be_nil
+      reg.find_by_workspace(File.join(root, "folder-only")).should eq(bound)
+      reg.set_tags(bound, ["red team"])
+      alpha = reg.create("Alpha", tags: ["red team"])
+      gamma = reg.create("Gamma")
+      [alpha, bound, gamma].each_with_index do |project, i|
+        File.touch(project.db_path, Time.utc(2025, 1, 3 - i))
+      end
+
+      selected = ObservedRegistry.new(root)
+      selected.most_recent.should eq(alpha)
+      selected.names.should eq(["alpha"])
+      lookup = ObservedRegistry.new(root)
+      lookup.find_by_workspace(File.join(root, "missing")).should be_nil
+      lookup.names.should be_empty
+      [nil, "  ", "#ReD T"].each do |query|
+        observed = ObservedRegistry.new(root)
+        page, count, total = observed.entries_page(1, 1, query)
+        page.should eq([reg.entries[1]])
+        page.first.project.should eq(bound)
+        count.should eq(query == "#ReD T" ? 2 : 3)
+        total.should eq(3)
+        observed.names.should eq(["beta-display"])
+        observed.ids.should eq(["beta-display"])
+        observed.tags.should eq(query == "#ReD T" ? %w[alpha beta-display gamma] : ["beta-display"])
+      end
+    end
+  end
+
+  it "pages the same projects as a full listing for legacy names, tags and workspace paths" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      bound = reg.create_for_workspace("Calendar 일정", File.join(root, "folder-only"))
+      File.touch(bound.db_path)
+      legacy = reg.create("Legacy Calendar", tags: ["review"])
+      File.delete(File.join(legacy.dir, Gori::ProjectRegistry::NAME_FILE))
+      all = reg.entries
+      [nil, "#", "##ReV", "LEGACY-calendar", "일정", "folder-only", "absent"].each do |query|
+        needle = Gori::ProjectRegistry.needle(query)
+        matches = needle ? all.select(&.matches?(needle)) : all
+        [0, 1, all.size, Int32::MAX].each do |offset|
+          expected = matches.skip(offset).first(1)
+          reg.entries_page(offset, 1, query).should eq({expected, matches.size, all.size})
+        end
+      end
+      File.write(File.join(legacy.dir, Gori::ProjectRegistry::NAME_FILE), "Updated")
+      reg.entries_page(0, 1, "#rev")[0].first.project.name.should eq("Updated")
     end
   end
 
