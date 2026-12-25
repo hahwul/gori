@@ -1,6 +1,7 @@
 require "json"
 require "../../notes"
 require "../../issues_export" # Issues::Export.one_line
+require "../../utf8"
 
 module Gori
   module MCP
@@ -98,7 +99,7 @@ module Gori
         return entries if order == "stored"
         direction = order == "text_bytes_desc" ? -1 : 1
         # Sort a copy so the revision and open note still describe the stored document.
-        entries.sort_by { |entry| {direction * entry.text.scrub.bytesize, entry.id} }
+        entries.sort_by { |entry| {direction * Utf8.subject(entry.text).bytesize, entry.id} }
       end
 
       private def matching_notes(h, notes : Array(Notes::NoteEntry), query : String?) : Array(Notes::NoteEntry)
@@ -106,7 +107,7 @@ module Gori
         raise ArgError.new("expected true or false", "body_only") if body_only.nil?
         return notes unless query
         notes.select do |entry|
-          text = entry.text.scrub
+          text = Utf8.subject(entry.text)
           offset = body_only ? Notes.body_offset(text) : 0
           !text.byte_index(query, offset).nil?
         end
@@ -130,7 +131,7 @@ module Gori
             rj.field "id", entry.id
             emit_note_title(rj, entry, columns.includes?("title"), columns.includes?("title_truncated"))
             rj.field "line_count", Notes.line_count(entry.text) if columns.includes?("line_count")
-            rj.field "text_bytes", entry.text.scrub.bytesize if columns.includes?("text_bytes")
+            rj.field "text_bytes", Utf8.subject(entry.text).bytesize if columns.includes?("text_bytes")
             rj.field "current", cur_id == entry.id if columns.includes?("current")
           end
         end
@@ -246,7 +247,7 @@ module Gori
         return not_found(id ? "no note with id #{id}" : "no note is open") unless entry
         # Previews and text_bytes refer to the same UTF-8 text, including
         # replacements for invalid bytes in imported notes.
-        full = entry.text.scrub
+        full = Utf8.subject(entry.text)
         text, byte_limited = preview.select(full)
         Result.new(JSON.build do |j|
           j.object do

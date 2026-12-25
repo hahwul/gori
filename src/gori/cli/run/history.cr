@@ -577,9 +577,8 @@ module Gori
             # to the one consumer that cannot see the flags it was invoked with. STDOUT stays a
             # pure stream either way (this is STDERR), so a pipe is unaffected.
             listing_notice empty_listing_note(query, view_label, in_scope, hide_static, cursor_note) if rows.empty?
-            # One extra read per row for the head the projection does not carry — that is what
-            # buys `headers` on the row (`Output.flow_row_fields`). Heads are small and
-            # this streams row by row, so a large `-n` costs queries, not memory.
+            # Fetch the request heads with the late columns in bounded batches.
+            # The serializer still applies the same header redaction to each row.
             #
             # `json` is ONE array and `jsonl` one object per line (#1386). `json` used to be
             # JSON-Lines here and an array everywhere else, so `history --format json | jq
@@ -591,9 +590,9 @@ module Gori
             CLI::Output.bulk do
               print '[' if array
               begin
-                store.with_late_columns(rows).each_with_index do |r, i|
+                store.each_history_row(rows) do |r, head, i|
                   cols, cols_redacted = row_columns(store, r, prepared, include_sensitive, matcher) || {nil, false}
-                  line = CLI::Output.flow_row_json(r, store.request_head(r.id), cols,
+                  line = CLI::Output.flow_row_json(r, head, cols,
                     include_sensitive: include_sensitive, columns_redacted: cols_redacted)
                   print ',' if array && i > 0
                   array ? print(line) : puts(line)

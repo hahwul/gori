@@ -43,8 +43,49 @@ module Gori
       end
       rows.map do |r|
         next r unless found = late[r.id]?
-        r.with_late_columns(found[0], r.state.error? || r.state.aborted? ? found[1] : nil)
+        fill_late_columns(r, found[0], found[1])
       end
+    end
+
+    private def fill_late_columns(row : FlowRow, ttfb : Int64?, error : String?) : FlowRow
+      row.with_late_columns(ttfb, row.state.error? || row.state.aborted? ? error : nil)
+    end
+
+    # Bound prefetched heads to 1 MiB per batch. An unusually large head is
+    # read in full only when its row is emitted, never truncated for export.
+    private HISTORY_BATCH      = 64
+    private HISTORY_HEAD_BYTES = 16 * 1024
+
+    # JSON History needs the same late columns plus the request head. Release
+    # the query before yielding so custom columns can do their own store reads.
+    def each_history_row(rows : Array(FlowRow), &) : Nil
+      index = 0
+      rows.each_slice(HISTORY_BATCH) do |slice|
+        details = history_details(slice)
+        slice.each do |row|
+          # Keep the original row with no head if a peer removed it.
+          head = nil
+          if fields = details[row.id]?
+            row = fill_late_columns(row, fields[0], fields[1])
+            head = fields[2] || request_head(row.id)
+          end
+          yield row, head, index
+          index += 1
+        end
+      end
+    end
+
+    private def history_details(rows : Array(FlowRow)) : Hash(Int64, {Int64?, String?, Bytes?})
+      details = {} of Int64 => {Int64?, String?, Bytes?}
+      marks = Array.new(rows.size, "?").join(',')
+      @db.query(<<-SQL, args: rows.map(&.id)) do |rs|
+        SELECT id, ttfb_us, error,
+               CASE WHEN length(request_head) <= #{HISTORY_HEAD_BYTES} THEN request_head END
+        FROM flows WHERE id IN (#{marks})
+        SQL
+        rs.each { details[rs.read(Int64)] = {rs.read(Int64?), rs.read(String?), rs.read(Bytes?)} }
+      end
+      details
     end
 
     # Newest-first page of the History list. `before_id` is a cursor for paging
@@ -447,7 +488,7 @@ module Gori
     # One flow's REQUEST head bytes and nothing else. `get_flow` would materialize both body
     # BLOBs alongside it — a 40 MB response read and discarded — and the row projection carries
     # no head at all, so a caller that wants the request's HEADERS for a list of rows
-    # (`gori run history --format json`, one row at a time) had no read between the two.
+    # (including History's oversized heads) needs neither body.
     # nil when there is no such flow; the column itself is NOT NULL.
     def request_head(id : Int64) : Bytes?
       @db.query("SELECT request_head FROM flows WHERE id = ?", id) do |rs|
