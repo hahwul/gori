@@ -1,13 +1,13 @@
 module Gori
   # RFC 3339 UTC at millisecond precision from unix micros (the store's `created_at` unit) —
   # the `*_iso` spelling every gori surface emits, MCP, `gori run` and the diff report alike.
-  # The Span addition RAISES `ArgumentError` on an instant past year 9999 (a hand-edited or
+  # Time.unix_ms raises `ArgumentError` on an instant past year 9999 (a hand-edited or
   # foreign column, or an import whose source dated an entry there), which used to cost the
   # caller its whole document for one row (a truncated `--format json`, an MCP `-32603`);
   # such an instant reads as the module-wide dash.
   def self.iso_micros(micros : Int64) : String
-    sec, micro = micros.divmod(1_000_000)
-    (Time.utc(1970, 1, 1) + sec.seconds + micro.microseconds).to_s("%Y-%m-%dT%H:%M:%S.%LZ")
+    # Floor to the containing millisecond, including just before the Unix epoch.
+    Time.unix_ms(micros // 1_000).to_rfc3339(fraction_digits: 3)
   rescue ArgumentError
     "—"
   end
