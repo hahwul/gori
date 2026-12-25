@@ -8085,3 +8085,52 @@ round trips out of three.
   others get ahead of a slow flow, since their answers wait in memory.
 - **A captured response body over 256 KB is not kept.** Only the sign-in form check needs it, and its
   answer is taken first (`Round.lean`).
+
+### 2026-12-25 — Authorize reads a refusal at 200, and what a baseline lost since its capture (#2405)
+
+Refines: 2026-12-25 (#2390). Over 109 generated situations with a known answer, 37% of the verdicts
+that should have been open were `same` or `different`, and most refusals at 200 were left at `review`.
+
+- **An answer is read for what it says before it is compared.** `Envelope` (a JSON error, or JSON
+  without data), `Bounce` (a page that only sends the browser on), `Refusal.denies?` (a sentence) and
+  the gRPC status. A field nobody listed counts as data, so an unknown shape stays `review`.
+- **No body is a refusal while it holds what the baseline got.** Every `different` that rests on a 2xx
+  body goes through `Round#holding`. A share is not enough: the longer the baseline's list, the more of a
+  record may stand beside the denial (a GraphQL answer with one field refused). So one value that names
+  something is (`Told#gives`): a whole value of the data in JSON, a number or a mail address on a page.
+  What every answer has is left out first: the site's footer, an envelope's code, time and paging, the URL.
+  Two reviews that wrote their own leaks found 49 of 150 and 242 of 432 read as `different` before this.
+  The cost is `review` for a refusal that repeats a support number outside the footer.
+- **An action is judged by less.** For a method that is not safe, an empty answer, a script that moves on
+  or a 404 is `review`: it may have been carried out, or have failed because the baseline had just done it.
+- **`Barrier` is a third thing, neither served nor refused:** a busy server, a bot check, a CSRF token
+  that is the baseline's. For the baseline it is a denial, for anybody else `review`.
+- **Another user's record stays `review`.** Same keys with other values can be a function that should
+  not have answered at all. Only a page that shares neither values nor markup with a baseline that
+  stands still since its capture is `different` without saying why.
+- **The capture is a free earlier answer from the baseline.** It settles most per-user pages without the
+  second send, and shows a baseline that is turned away now. It cannot say that a value changes on
+  every request, so `same` still takes the send.
+- **No baseline answer, no other sends.** They had nothing to be compared with, and a dead host held each
+  for a timeout.
+
+### 2026-12-25 — Authorize waits for a server that asks it to, and asks a question once (#2405)
+
+Refines: 2026-12-25 (#2394). Four flows at once trip a small rate limit, and every answer after that is a
+429, which decides nothing. The run was over in seconds and had to be done again.
+
+- **`Patience` belongs to the origin, not to a worker.** All of them wait out the pause one was told of, and
+  a safe request is sent again, twice at most. Three waits in a row that did not help end the waiting: the
+  origin means it, and the operator gets the 429s. One identity or one page that is refused while the rest is
+  answered gets six, or a limit on anonymous clients held a run of 100 flows for 38 minutes. It takes
+  `Pacing` from the other sweeps.
+- **A host that does not answer is left alone for a minute** once five different pages got nothing. More
+  than are in flight at once, and none counts while another page is answered: three slow reports side by side
+  must not write off the pages behind them, which may be the bypass. By path, since one that holds every
+  request open is a poll. The rows read `error` and name the reason.
+- **A query replays a request once.** The question is the URL, the session, the body and every header that is
+  not a `Referer` or a cache validator, and the captured status. Flows named by id are always replayed.
+- **An identity that is only ever asked to sign in gets a hint, not a verdict** (`SignedOut`). `different` is
+  right for each row, and a run whose second session ran out still proves nothing about that user.
+- **The passive replay reads a flow without its bodies first.** Most are passed over for what the row and
+  the head say.

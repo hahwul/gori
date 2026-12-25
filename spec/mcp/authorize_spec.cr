@@ -46,8 +46,8 @@ end
 # An origin that answers a request carrying a Cookie and hangs up on one without, so the
 # baseline answers and every other identity's send fails. `hold: true` instead keeps every
 # connection open unanswered (returned so a spec can close them).
-# `refuse`: a request holding this text gets a 403.
-private def start_half_answering_origin(hold = false, refuse : String? = nil) : {Int32, Array(TCPSocket)}
+# `refuse`: a request holding this text gets a 403, or `status`.
+private def start_half_answering_origin(hold = false, refuse : String? = nil, status = "403 Forbidden") : {Int32, Array(TCPSocket)}
   server = TCPServer.new("127.0.0.1", 0)
   held = [] of TCPSocket
   spawn do
@@ -58,7 +58,7 @@ private def start_half_answering_origin(hold = false, refuse : String? = nil) : 
       end
       head = Gori::Proxy::Codec::Http1.read_head(conn) rescue nil
       if head && refuse && String.new(head).includes?(refuse)
-        conn << "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+        conn << "HTTP/1.1 #{status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
         conn.flush
       elsif head && String.new(head).downcase.includes?("cookie:")
         conn << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
@@ -607,6 +607,20 @@ describe "MCP authorize tools" do
         nokey["verdict"].as_s.should eq("no_effect")
         nokey["note"].as_s.should contain("byte-identical to the baseline, so it was not sent")
         trials.find! { |t| t["identity"].as_s == "anonymous" }["note"]?.should be_nil
+      end
+    end
+
+    it "does not call it enforced alone when an identity was only ever asked to sign in" do
+      port, _ = start_half_answering_origin(refuse: "session=LOW", status: "401 Unauthorized")
+      with_store do |store|
+        flows = {"/a", "/b", "/c"}.map { |path| seed_authz_flow(store, port, target: path) }
+        tools = tools_for(store)
+        low = [{"name" => "low-priv", "set" => [{"name" => "Cookie", "value" => "session=LOW"}]}]
+        start = call_json(tools, "authorize_start",
+          {"flow_ids" => flows, "identities" => low, "allow_unscoped" => true}.to_json)
+        status = drain_job(tools, start["job_id"].as_s)
+        status["access_control"].as_s.should eq("enforced")
+        status["summary"].as_s.should contain("low-priv was asked to sign in on all 3 requests: its session may have expired")
       end
     end
 

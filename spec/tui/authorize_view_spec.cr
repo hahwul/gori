@@ -477,6 +477,19 @@ describe AuthorizeView do
       v.auto_pending_entries.map(&.id).should_not contain(id)
     end
 
+    # The run took the host for down: nothing was sent. Passive would ask a dead host for ever.
+    it "offers a request that was never sent to a manual run only" do
+      v = AuthorizeView.new
+      id = v.add(flow)
+      summary = Gori::Authorize::ResponseSummary.new(nil, nil, 0_u64, error: Gori::Authorize::Patience::SILENT)
+      none = [true, false].map do |base|
+        Gori::Authorize::Trial.new("i", base, Gori::Repeater::ExchangeMeta.of(nil, nil, nil, summary.error),
+          base ? Gori::Authorize::Verdict::Baseline : Gori::Authorize::Verdict::Error, nil, summary, Bytes.empty, nil, nil)
+      end
+      v.apply_result(id, Gori::Authorize::Target.new(1_i64, "GET", "https://h.test/a", none))
+      {v.pending_entries.map(&.id), v.pending_count, v.auto_pending_entries.size}.should eq({[id], 1, 0})
+    end
+
     it "offers it to passive again once the identity set changes" do
       v = AuthorizeView.new
       id = v.add(flow)

@@ -30,11 +30,13 @@ private def target(authed : AZ::Trial, anon : AZ::Trial, control : AZ::Trial? = 
   AZ::Target.new(1_i64, "GET", "https://h.test/account", trials, blocked, reason)
 end
 
+private LIMIT = "HTTP/1.1 429 X\r\nContent-Length: 0\r\n\r\n".to_slice
+
 private class CacheDeceptionBackend < Gori::Fuzz::Backend
   getter sent = [] of Bytes
 
   def initialize(@origin : Gori::Fuzz::Origin, @cache_hit : Bool = true,
-                 @query_ignored : Bool = false, @fresh_token : Bool = false)
+                 @query_ignored : Bool = false, @fresh_token : Bool = false, @limits : Bool = false)
   end
 
   def origin : Gori::Fuzz::Origin
@@ -43,6 +45,7 @@ private class CacheDeceptionBackend < Gori::Fuzz::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent << bytes
+    return Gori::Repeater::Result.new(LIMIT, nil, Gori::Proxy::Codec::Http1.parse_response_head(LIMIT), 1_000_i64) if @limits && @sent.size.odd?
     text = String.new(bytes)
     cache_busted = text.includes?("__gori_cache_bust=")
     headers = @cache_hit && (!cache_busted || @query_ignored) ? "X-Cache: HIT\r\nAge: 30\r\n" : ""
@@ -154,6 +157,15 @@ describe Gori::CacheDeception do
     control.should contain("GET /account?from=history&__gori_cache_bust=")
     control.should_not contain("Cookie:")
     control.should_not contain("Authorization:")
+  end
+
+  it "counts a request that was sent again" do
+    backend = CacheDeceptionBackend.new(Gori::Fuzz::Origin.new("https", "h.test", 443), limits: true)
+    engine = AZ::Engine.new(->(_origin : Gori::Fuzz::Origin, _http2 : Bool, _sni : String?) { backend.as(Gori::Fuzz::Backend) }, pause: 1.millisecond)
+    row = Gori::Store::FlowRow.new(1_i64, 1_i64, "https", "GET", "h.test", 443, "/account", 200, 100_i64, Gori::Store::FlowState::Complete)
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", "GET /account HTTP/1.1\r\nHost: h.test\r\nCookie: session=secret\r\n\r\n".to_slice, nil, nil, nil)
+    CD.check(engine, detail).not_nil!.sent_count.should eq(6)
+    backend.sent.size.should eq(6)
   end
 
   it "drops the captured no-cache request headers from every send, and still skips a flow with no credential" do

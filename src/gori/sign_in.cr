@@ -19,6 +19,9 @@ module Gori
     ALONE      = Set{"401", "403", "session", "sessions"}
     ERROR_DIRS = Set{"error", "errors", "status"}
 
+    # Other names a sign-in page goes by, as the end of a path.
+    PAGE_NAME = /\A(?:(?:re|user|member|admin|account|customer|sso|web|mobile)[-_]?(?:login|logon|signin)|(?:login|logon|signin)[-_]?(?:form|page|view|main|index|required)|session[-_]?(?:expired|timeout|timedout|invalid)|(?:expired|invalid)[-_]?session)\z/
+
     class_getter password_field : Regex do
       Utf8.tolerant(/<input\b[^>]{0,512}\btype\s*=\s*["']?password\b/i)
     end
@@ -28,11 +31,13 @@ module Gori
       segments(path).any? { |seg| SEGMENTS.includes?(seg) }
     end
 
-    # `path?`, with the ambiguous names counted only at the end of the path.
+    # `path?`, with the ambiguous names counted only at the end of the path, and the longer names a
+    # sign-in page has there.
     def self.page?(path : String) : Bool
       segs = segments(path).reject(&.empty?)
       return false if segs.empty?
       return true if segs.any? { |seg| SEGMENTS.includes?(seg) && !AMBIGUOUS.includes?(seg) }
+      return true if segs.last.valid_encoding? && segs.last.matches?(PAGE_NAME)
       return false unless AMBIGUOUS.includes?(segs.last)
       !ALONE.includes?(segs.last) || segs.size == 1 || ERROR_DIRS.includes?(segs[-2])
     end

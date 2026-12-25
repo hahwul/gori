@@ -223,6 +223,7 @@ module Gori
         gori_originated:    "sent by gori, not the browser",
         out_of_scope:       "outside project scope",
         duplicate:          "already queued",
+        repeated:           "the same request as another one here",
         missing:            "no flow with that id",
         pseudo_header_head: "stored as an HTTP/2 field list, not a replayable request line",
         not_get:            "not a GET, the one method an object id test sends",

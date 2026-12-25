@@ -28,6 +28,10 @@ private class PassiveController < Gori::Tui::AuthorizeController
   def readout : String
     passive_readout
   end
+
+  def read(store : Gori::Store, id : Int64) : Gori::Store::FlowDetail?
+    passive_read(store, id)
+  end
 end
 
 # The CA is the slow part of standing a Session up and no example asserts anything about it.
@@ -493,6 +497,17 @@ describe Gori::Tui::AuthorizeController do
     end
   end
 
+  it "reads the body of a flow only when passive replay may take it" do
+    with_authorize_controller do |_ctrl, host, session|
+      ctrl = PassiveController.new(host)
+      ctrl.read(session.store, seed_capture(session.store, "/a", "s=1")).not_nil!.response_body.should eq("ok".to_slice)
+      ctrl.read(session.store, seed_capture(session.store, "/logout", "s=1")).not_nil!.response_body.should eq(Bytes.empty)
+      # No identity changes it now. One may later.
+      ctrl.read(session.store, seed_capture(session.store, "/b")).not_nil!.response_body.should eq("ok".to_slice)
+      ctrl.read(session.store, 99_i64).should be_nil
+    end
+  end
+
   it "names the answers left to review, with or without a match" do
     with_authorize_controller do |ctrl, host, session|
       server = TCPServer.new("127.0.0.1", 0)
@@ -520,6 +535,30 @@ describe Gori::Tui::AuthorizeController do
       drain_until_idle(ctrl)
       server.close
       host.statuses.last.should contain("1 identity result matched the baseline · 1 to review — ")
+    end
+  end
+
+  it "says that an identity was only asked to sign in, in place of a clean result" do
+    with_authorize_controller do |ctrl, host, session|
+      server = TCPServer.new("127.0.0.1", 0)
+      spawn(name: "authorize-expired") do
+        while client = server.accept?
+          low = false
+          while (line = client.gets) && !line.empty?
+            low = true if line.includes?("session=LOW")
+          end
+          client << (low ? "HTTP/1.1 401 X" : "HTTP/1.1 200 X") << "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n" << (low ? "no" : "ok")
+          client.close
+        end
+      rescue IO::Error
+      end
+      low = Gori::Authorize::Identity.new("low-priv", set_headers: [{"Cookie", "session=LOW"}])
+      ctrl.replace_identities([Gori::Authorize::Identity.as_captured, low]).should be_true
+      ctrl.seed_flows({"/a", "/b", "/c"}.map { |path| seed_dead_capture(session.store, server.local_address.port, path) }.to_a)
+      ctrl.run(:all)
+      drain_until_idle(ctrl)
+      server.close
+      host.statuses.last.should eq("authorize: ran 3 · low-priv was only asked to sign in — session expired?")
     end
   end
 

@@ -453,6 +453,8 @@ module Gori
       # Whether the response was a sign-in form, on a copy that no longer holds its body
       # (`Authorize::Round.lean`). nil: read the body.
       property? sign_in_form : Bool? = nil
+      # And the start of that body, decoded, with the size of all of it.
+      property response_start : {Bytes, Int32}? = nil
 
       def initialize(@row, @http_version, @request_head, @request_body,
                      @response_head, @response_body, @h2_conn_id = nil, @h2_stream_id = nil,
