@@ -97,7 +97,7 @@ module Gori
           # last_insert_rowid, which says nothing about a conditional UPDATE.
           next unless c.exec("UPDATE probe_oast_probes SET matched_at = ? WHERE id = ? AND token = ? AND matched_at IS NULL",
                         ts, id, token).rows_affected > 0
-          promoted << d if upsert_probe_issue_in(c, d, ts)
+          promoted << d if upsert_probe_issues_in(c, StaticArray[d], ts)
         end
         nil
       }
