@@ -129,7 +129,8 @@ describe "MCP mine_status" do
       }.to_json))
       fail started.text if started.is_error
       job_id = JSON.parse(started.text)["job_id"].as_s
-      st = JSON.parse(tools.call("mine_status", JSON.parse({job_id: job_id, wait_ms: 20_000}.to_json)).text)
+      # The run waits the limit out for about 19 seconds before it gives up.
+      st = JSON.parse(tools.call("mine_status", JSON.parse({job_id: job_id, wait_ms: 30_000}.to_json)).text)
       st["status"].as_s.should eq("done")
       st["found"].as_i.should eq(0)
       st["names_untested"].as_i.should be > 0
