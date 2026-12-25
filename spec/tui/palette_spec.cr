@@ -353,6 +353,34 @@ end
 describe Gori::Tui::PaletteState, "tab actions" do
   history_body = Gori::Tui::ActionContext.new(Gori::Verb::Scope::Body, :common)
 
+  it "evaluates the focused scope once per capture and clears tab matches on an unscoped reopen" do
+    registry = Gori::Verb::Registry.new
+    ctx = FakeExecContext.new
+    checked = [] of String
+    enabled = true
+    scope = Gori::Verb::Scope::Notes
+    {"write" => :editor, "browse" => :list, "close" => :common, "rename" => :subtab}.each do |id, section|
+      registry.register(Gori::Verb::Definition.new(id, "Note #{id}", "", scope, section: section,
+        available: ->(_ctx : Gori::Verb::ExecContext) { checked << id; enabled }) { |_| nil })
+    end
+    palette = PaletteState.new(registry)
+    here = ActionContext.new(scope, :editor, true)
+    palette.capture(here, ctx)
+    checked.should eq(%w[write browse close rename])
+    enabled = false
+    palette.reset(ctx)
+    "note".each_char { |c| palette.append(c, ctx) }
+    palette.results.map(&.id).sort!.should eq(%w[close rename write])
+    checked.size.should eq(4)
+    palette.capture(nil, ctx)
+    palette.refresh(ctx)
+    palette.results.should be_empty
+    palette.capture(here, ctx)
+    palette.refresh(ctx)
+    checked.size.should eq(8)
+    palette.results.should be_empty
+  end
+
   it "finds a tab action from its own tab, and not from another tab" do
     ctx = FakeExecContext.new
     ctx.selected = 5_i64 # so History's flow-gated actions are available

@@ -11,6 +11,9 @@ module Gori
       def initialize
         @by_id = {} of String => Definition
         @order = [] of String
+        # Keep IDs in registration order. A family registered later can
+        # replace a definition, and availability depends on the live context.
+        @visible_ids = Hash(Scope, Array(String)).new { |h, scope| h[scope] = [] of String }
         @families = [] of Family
         @openers = {} of String => Symbol
         @menu_sections = {} of {Scope, Symbol} => Bool
@@ -20,6 +23,7 @@ module Gori
         raise Gori::Error.new("duplicate verb id: #{verb.id}") if @by_id.has_key?(verb.id)
         @by_id[verb.id] = verb.tagged(verb.intent.try { |i| family_of_intent(i).try(&.id) })
         @order << verb.id
+        @visible_ids[verb.scope] << verb.id unless verb.hidden?
         @menu_sections.clear
       end
 
@@ -174,7 +178,15 @@ module Gori
       # `available?`, or `space > r` typed blind would open level 2 in one state and fall
       # through to the tab's bare `r` in another.
       def registered_in_view(scope : Scope, section : Symbol, subtabs : Bool = false) : Array(Definition)
-        self.select { |v| !v.hidden? && v.scope == scope && Registry.in_view?(v.section, section, subtabs) }
+        select_visible(scope) { |v| Registry.in_view?(v.section, section, subtabs) }
+      end
+
+      private def select_visible(scope : Scope, & : Definition -> Bool) : Array(Definition)
+        ids = @visible_ids[scope]? || return [] of Definition
+        ids.compact_map do |id|
+          verb = @by_id[id]
+          verb if yield verb
+        end
       end
 
       # Fail fast on a space-menu key collision WITHIN a displayable view. A view is
@@ -470,7 +482,7 @@ module Gori
       # occasional action is found. Per-verb available? gates (e.g. history.copy only when
       # current_tab == :history).
       def for_scope(scope : Scope, ctx : ExecContext, query : String = "") : Array(Definition)
-        candidates = self.select { |v| available_in_scope?(v, scope, ctx) }
+        candidates = select_visible(scope, &.available?(ctx))
         # Empty Global browse: curated palette order (see `browse_palette`).
         # Other scopes keep registration order; fuzzy queries always rank by score.
         return browse_palette(candidates) if query.empty? && scope == Scope::Global
@@ -497,19 +509,35 @@ module Gori
         !v.hidden? && v.scope == scope && v.available?(ctx)
       end
 
+      # The ideal score and phrase tokens are shared by every candidate.
+      private struct RankedQuery
+        getter text : String
+        getter words : Array(String)
+        getter top : Int32?
+
+        def initialize(@text : String)
+          @words = @text.split
+          @top = Gori::Fuzzy.score(@text, @text) if @text.size >= KEYWORD_MIN_QUERY
+        end
+      end
+
       # Shared filter→rank tail: an empty query keeps registration order (browsable);
       # otherwise fuzzy-score "title id" and sort best-first. Public for the palette, which
       # ranks the captured tab list it holds against each keystroke's query.
       def rank(candidates : Array(Definition), query : String, *, titles : Hash(String, String)? = nil) : Array(Definition)
         return candidates if query.empty?
 
-        q = query.downcase
-        scored = candidates.compact_map do |v|
+        q = RankedQuery.new(query.downcase)
+        # Sort small indices instead of copying a Definition into every pair.
+        # Crystal's stable sort preserves candidate order for tied scores.
+        scored = [] of {Int32, Int32}
+        candidates.each_with_index do |v, i|
           if score = Registry.score(v, q, titles.try(&.[v.id]?))
-            {v, score}
+            scored << {i, score}
           end
         end
-        scored.sort_by! { |(_, score)| -score }.map { |(v, _)| v }
+        scored.sort! { |a, b| b[1] <=> a[1] }
+        scored.map { |(i, _)| candidates[i] }
       end
 
       # A verb's search score for a lowercased query: the fuzzy "title id" match, or a keyword
@@ -530,24 +558,30 @@ module Gori
       # gori name went to whichever verb had a synonym beginning the same way. A fourth rung,
       # under the keyword, takes a several-word query whose words the row says apart.
       def self.score(verb : Definition, query : String, displayed : String? = nil) : Int32?
+        score(verb, RankedQuery.new(query), displayed)
+      end
+
+      protected def self.score(verb : Definition, q : RankedQuery, displayed : String?) : Int32?
         title = verb.title.downcase
-        best = Gori::Fuzzy.score(query, "#{title} #{verb.id}".downcase)
-        return best if query.size < KEYWORD_MIN_QUERY
-        top = Gori::Fuzzy.score(query, query) || return best
-        return best if best == top
-        if penalty = match_penalty(verb, title, query, displayed)
+        hay = "#{title} #{verb.id}".downcase
+        best = Gori::Fuzzy.score(q.text, hay)
+        top = q.top
+        return best unless top && best != top
+        if penalty = match_penalty(verb, title, hay, q, displayed)
           best = top - penalty if !best || best < top - penalty
         end
         best
       end
 
       # Keep one score per verb, even when both names match.
-      private def self.match_penalty(verb : Definition, title : String, query : String, displayed : String?) : Int32?
+      private def self.match_penalty(verb : Definition, title : String, hay : String, q : RankedQuery,
+                                     displayed : String?) : Int32?
+        query = q.text
         shown = displayed.try { |name| display_penalty(name, query) }
         return shown if shown && shown <= 1
-        return 1 if title.split(/[^a-z0-9]+/).any?(&.starts_with?(query))
+        return 1 if title.includes?(query) && title.split(/[^a-z0-9]+/).any?(&.starts_with?(query))
         return 2 if keyword_hit?(verb, query)
-        3 if shown || words_hit?(verb, query)
+        3 if shown || words_hit?(verb, hay, q.words)
       end
 
       KEYWORD_MIN_QUERY = 2
@@ -559,7 +593,8 @@ module Gori
       # one-letter query loses nothing.
       def self.strong?(verb : Definition, query : String, displayed : String? = nil) : Bool
         return true if displayed && display_penalty(displayed, query)
-        "#{verb.title} #{verb.id}".downcase.includes?(query) || keyword_hit?(verb, query) || words_hit?(verb, query)
+        hay = "#{verb.title} #{verb.id}".downcase
+        hay.includes?(query) || keyword_hit?(verb, query) || words_hit?(verb, hay, query.split)
       end
 
       # A captured title ("Copy 3 URLs") can match alongside the registered name.
@@ -584,10 +619,8 @@ module Gori
         query.size >= KEYWORD_MIN_QUERY && verb.keywords.any?(&.starts_with?(query))
       end
 
-      private def self.words_hit?(verb : Definition, query : String) : Bool
-        words = query.split
+      private def self.words_hit?(verb : Definition, hay : String, words : Array(String)) : Bool
         return false if words.size < 2
-        hay = "#{verb.title} #{verb.id}".downcase
         words.all? { |w| word_hit?(hay, w) || keyword_hit?(verb, w) }
       end
 
@@ -602,7 +635,7 @@ module Gori
       # send the operator here for the first two (`^P → Open browser`).
       PALETTE_START = %w[browser.open ca.export help.tour]
 
-      # Ctrl-P empty-query order (stable within each group via registration index):
+      # Ctrl-P empty-query order (stable within each group):
       #   1. PALETTE_START
       #   2. Go to … tab jumps, then other Navigation
       #   3. Settings — the one generic row; a section's own row is found by typing
@@ -611,8 +644,8 @@ module Gori
       # Settings led this list with one row per section, so the browse opened on a screenful
       # of preferences and the commands the cards name were below the fold.
       private def browse_palette(candidates : Array(Definition)) : Array(Definition)
-        listed = candidates.reject { |v| v.category.settings? && v.id != "settings.open" }
-        listed.each_with_index.to_a.sort_by { |(v, i)| {palette_group(v), i} }.map { |(v, _)| v }
+        candidates.reject! { |v| v.category.settings? && v.id != "settings.open" }
+        candidates.sort_by! { |v| palette_group(v) }
       end
 
       private def palette_group(v : Definition) : {Int32, Int32}
