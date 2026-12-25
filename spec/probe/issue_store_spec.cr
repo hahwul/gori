@@ -93,12 +93,10 @@ end
 # copy of the list while Store's had grown to five, so a headless scan reported ONE of a host's
 # third-party hosts and dropped the rest. Both now read Store::ACCUMULATING_EVIDENCE_CODES.
 describe "Store#upsert_probe_issues (batched ↔ sequential parity)" do
-  # `upsert_probe_issues` exists to collapse N writer round-trips into one, so its whole licence
-  # is that it replays the SAME statements in the SAME order — no folding. That is only worth
-  # anything if it is checked against the sequential path it replaced, on the cases where a fold
-  # WOULD have diverged: composition onto a row that already exists (the Group parity specs below
-  # only cover an empty store), an accumulating-evidence code, a severity raise that drags the
-  # title with it, affected-URL dedup, and a suppression landing mid-batch.
+  # `upsert_probe_issues` reads and writes each row once, so a batch has to leave exactly what a
+  # commit per detection does: on a row that already exists (the Group parity specs below only
+  # cover an empty store), for an accumulating-evidence code, for a severity raise that drags the
+  # title with it, for affected-URL dedup, and with a suppressed pair in the batch.
   det = ->(code : String, host : String, url : String, sev : Gori::Store::Severity, title : String, evidence : String?) do
     Gori::Probe::Detection.new(code, "headers", host, url, title, sev, evidence)
   end

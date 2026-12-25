@@ -2,12 +2,14 @@ require "uri"
 require "base64"
 require "./rule"
 require "../../decoder/serialized"
+require "../../media_type"
+require "../../ascii_bytes"
 
 module Gori
   module Probe
     module Passive
       # Native-serialization blobs carried in client-controllable data (category "infoleak").
-      # A Java/.NET/PHP object graph round-tripping through a cookie, a parameter, or an ASP.NET
+      # A Java/.NET/PHP/Python/Ruby object graph round-tripping through a cookie, a parameter, or an ASP.NET
       # ViewState field is the classic insecure-deserialization surface: if the server hands the
       # blob back to a native deserializer without integrity protection, a crafted object graph
       # is remote code execution (ysoserial, ViewState gadgets, PHP POP chains). Passive
@@ -26,8 +28,8 @@ module Gori
       class SerializedObject < Rule
         def info : RuleInfo
           RuleInfo.new("serialized_object", "Serialized object exposure",
-            "Detects native-serialization blobs (Java, .NET BinaryFormatter/ViewState, PHP) in " \
-            "cookies, parameters, and hidden fields — the insecure-deserialization attack surface — " \
+            "Detects native-serialization blobs (Java, .NET BinaryFormatter/ViewState, PHP, Python pickle, " \
+            "Ruby Marshal) in cookies, parameters, request bodies, and hidden fields — the insecure-deserialization attack surface — " \
             "and an ASP.NET ViewState that parses whole with no MAC after it.",
             Category::INFOLEAK)
         end
@@ -51,6 +53,16 @@ module Gori
         # element swapped in reaches the same POP chain. The header must be followed by `}` or a
         # typed first key (`i:N;` / `s:N:"`), which an ordinary `a:` value does not produce.
         class_getter php_array : Regex { /\Aa:\d{1,6}:\{(?:\}|i:-?\d{1,20};|s:\d{1,6}:")/ }
+        # base64( 04 08 ) and a hash, an object or an array — Ruby's `Marshal.dump`, which Rack and
+        # Sinatra keep a session in. `--<hex>` behind it is the signature of a cookie the server checks.
+        class_getter ruby_marshal : Regex { /\ABAh[7bJv][A-Za-z0-9+\/%=\-_]{8,}/ }
+        class_getter ruby_signature : Regex { /--[0-9a-f]{40,128}\z/ }
+        # base64( 80 <protocol 2..5> ), the head of a Python pickle; its last byte is `.` (STOP).
+        class_getter pickle : Regex { /\Ag(?:AJ|AN|AS|AW)[A-Za-z0-9+\/_\-]{8,}={0,2}\z/ }
+        # The Java stream in a JSON member, and as a body of its own.
+        class_getter java_json : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*:\s*"rO0AB/) }
+        JAVA_MEMBER = "\"rO0AB".to_slice
+        JAVA_STREAM = Bytes[0xac, 0xed, 0x00, 0x05]
 
         # An `<input …>` that both names itself a ViewState field AND carries a value, capturing
         # the value. Two orderings (name-before-value and value-before-name) are both covered
@@ -109,12 +121,12 @@ module Gori
             next unless h.name.compare("Cookie", case_insensitive: true) == 0
             each_pair(h.value, ';') do |name, value|
               if fmt = classify(value)
-                mark(hits, fmt, "cookie '#{name}'", Store::Severity::Medium)
+                mark(hits, fmt, "cookie '#{name}'", signed?(value) ? Store::Severity::Low : Store::Severity::Medium)
               end
             end
           end
 
-          query_pairs(ctx.req.target).each do |name, value|
+          ctx.query_pairs.each do |(name, value)|
             if fmt = classify(value)
               mark(hits, fmt, "parameter '#{display(name)}'", request_severity(name, value))
             end
@@ -127,6 +139,25 @@ module Gori
               end
             end
           end
+          scan_body(ctx, hits)
+        end
+
+        # A Java stream that is the whole body (Spring's HttpInvoker, JBoss' JMXInvokerServlet), or a
+        # member of a JSON one.
+        private def scan_body(ctx : Context, hits : Hash(String, Store::Severity)) : Nil
+          if ctx.detail.request_body.try { |body| body.size > 4 && body[0, 4] == JAVA_STREAM }
+            return mark(hits, "Java serialized object", "the request body", Store::Severity::Medium)
+          end
+          return unless ctx.detail.request_body.try { |body| AsciiBytes.index(body, JAVA_MEMBER) }
+          return unless Gori::MediaType.json_document?(ctx.req.headers.get?("Content-Type")) && (body = ctx.request_body_text)
+          body.scan(SerializedObject.java_json) do |m|
+            mark(hits, "Java serialized object", "JSON member '#{evidence_text(m[1])}'", Store::Severity::Medium)
+          end
+        end
+
+        # A Rack session behind its signature: the server checks that before it reads the object.
+        private def signed?(value : String) : Bool
+          value.includes?("--") && SerializedObject.ruby_signature.matches?(Utf8.subject(value))
         end
 
         # A postback of an ASP.NET page carries its state back signed, unless MAC was switched off:
@@ -207,25 +238,55 @@ module Gori
 
         # Classify one VALUE by its serialized magic, trying the raw form and — for the query /
         # body params that arrive percent-encoded — a decoded form. nil when nothing matches.
-        # A header value is captured bytes and may be invalid UTF-8, which PCRE RAISES on (the
+        # A quoted cookie counts too. A header value is captured bytes and may be invalid UTF-8, which PCRE RAISES on (the
         # whole rule's findings for the flow are then lost); every magic is ASCII, so scrubbing
         # cannot hide a match.
         private def classify(raw : String) : String?
+          return unless opens_a_stream?(raw)
           raw = Utf8.subject(raw)
-          {raw, percent_decode(raw)}.each do |v|
-            v = v.lstrip
-            next if v.empty?
-            return "Java serialized object" if v.starts_with?(JAVA_B64)
-            return ".NET BinaryFormatter object" if v.starts_with?(NET_BINFMT)
-            return "ASP.NET ViewState (unencrypted)" if SerializedObject.viewstate.matches?(v)
-            return "PHP serialized object" if SerializedObject.php_object.matches?(v)
-            return "PHP serialized array" if SerializedObject.php_array.matches?(v)
-            return "Java serialized object" if SerializedObject.java_hex.matches?(v)
-            if (v.starts_with?("Tzo") || v.starts_with?("YTo")) && (kind = php_in_base64(v))
-              return kind
-            end
+          # Percent-encoding hides the punctuation, so only a value that has some reads differently.
+          format(raw) || (format(percent_decode(raw)) if raw.includes?('%'))
+        end
+
+        # The first byte of a value says whether any magic below can open it. Every request pays for
+        # each of its parameters and cookies, and a page's own analytics call has sixty.
+        private def opens_a_stream?(value : String) : Bool
+          bytes = value.to_slice
+          at = bytes.index { |b| !(b.unsafe_chr.ascii_whitespace? || b === '"') } || return false
+          bytes[at].unsafe_chr.in?('r', 'A', 'a', '/', 'O', 'T', 'Y', 'B', 'g', '%')
+        end
+
+        private def format(value : String) : String?
+          # Tomcat and Python's `http.cookies` put quotes around a value with a `=` or a `/` in it.
+          v = value.lstrip.lchop('"').lstrip
+          case v[0]?
+          when 'r', 'A', 'a' then java_net_or_php_array(v)
+          when 'O', 'T', 'Y' then php_object(v)
+          when '/'           then "ASP.NET ViewState (unencrypted)" if SerializedObject.viewstate.matches?(v)
+          when 'B'           then "Ruby Marshal object" if SerializedObject.ruby_marshal.matches?(v)
+          when 'g'           then "Python pickle" if pickle?(v)
           end
-          nil
+        end
+
+        private def php_object(v : String) : String?
+          return php_in_base64(v) if v.starts_with?("Tzo") || v.starts_with?("YTo")
+          "PHP serialized object" if SerializedObject.php_object.matches?(v)
+        end
+
+        private def java_net_or_php_array(v : String) : String?
+          return "Java serialized object" if v.starts_with?(JAVA_B64)
+          return ".NET BinaryFormatter object" if v.starts_with?(NET_BINFMT)
+          return "PHP serialized array" if SerializedObject.php_array.matches?(v)
+          "Java serialized object" if SerializedObject.java_hex.matches?(v)
+        end
+
+        private def pickle?(v : String) : Bool
+          v = v.rchop('"')
+          return false unless SerializedObject.pickle.matches?(v)
+          bytes = Base64.decode(v)
+          bytes[0] == 0x80 && bytes[-1] === '.'
+        rescue Base64::Error | IndexError
+          false
         end
 
         # The same PHP headers behind base64 (`O:` is `Tzo`, `a:` is `YTo`), how a framework that
@@ -255,18 +316,6 @@ module Gori
             name = pair[0...eq].strip
             next if name.empty?
             yield name, pair[(eq + 1)..].strip
-          end
-        end
-
-        # Query pairs from the request target (same shape as SecretInUrl.query_pairs).
-        private def query_pairs(target : String) : Array({String, String})
-          target = target.scrub
-          qi = target.index('?')
-          return [] of {String, String} unless qi
-          target[(qi + 1)..].split('&').compact_map do |pair|
-            next if pair.empty?
-            eq = pair.index('=')
-            eq ? {pair[0...eq], pair[(eq + 1)..]} : nil
           end
         end
 

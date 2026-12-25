@@ -78,4 +78,29 @@ describe Gori::Probe::Passive::ExposedConfig do
       end
     end
   end
+
+  it "reads a wp-config.php that is PHP and has a password, not one quoted or a sample" do
+    with_store do |store|
+      line = "define( 'DB_PASSWORD', 'hunter2' );"
+      config_files(store, "<?php\n#{line}\n").should eq(["wp-config.php credentials"])
+      config_files(store, "<?php\ndefine( 'DB_PASSWORD', 'password_here' );\n").should be_empty
+      # A JSON file API, whose writer escapes the bracket.
+      config_files(store, %({"content":"\\u003c?php\\n#{line}"}), "application/json").should eq(["wp-config.php credentials"])
+      config_files(store, "<?\n#{line}\n").should eq(["wp-config.php credentials"])
+      config_files(store, "# WordPress\n\n```php\n#{line}\n```\n").should be_empty
+      config_files(store, %([{"content":{"rendered":"<pre>#{line}</pre>"}}]), "application/json").should be_empty
+    end
+  end
+
+  it "counts a password in a URL, a _PWD and a key in either quotes in a body that answered /.env" do
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIB\n-----END PRIVATE KEY-----"
+    ["APP=shop\nREDIS_URL=redis://:p4ss@cache:6379/0\n", "APP=shop\nMONGO_URL=mongodb://root:hunter2@db/x\n", "APP=shop\nDB_PWD=hunter2\n",
+     "APP=shop\nJWT_PRIVATE_KEY='#{pem}'\n", "APP=shop\nJWT_PRIVATE_KEY=\"#{pem}\"\n"].each do |body|
+      {body, Gori::Probe::Passive::ExposedConfig.dotenv_lines?(body)}.should eq({body, true})
+    end
+    ["APP=shop\nREDIS_URL=redis://cache:6379/0\n", "APP=shop\nDB_PWD=\n", "APP=shop\nHOME=https://acme.test/a:b@c\n",
+     "APP='shop\nis open\n"].each do |body|
+      {body, Gori::Probe::Passive::ExposedConfig.dotenv_lines?(body)}.should eq({body, false})
+    end
+  end
 end

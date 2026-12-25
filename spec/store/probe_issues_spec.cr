@@ -1,9 +1,8 @@
 require "../spec_helper"
 
-# The `affected` rule every upsert applies, exactly as it was written before the writer kept a
-# memo of it: parse the stored list (unparseable ⇒ empty), add the URL unless it is there or the
-# list is at the cap, serialize. The memo may only change how often that runs, never a byte of
-# what the row ends up holding.
+# The `affected` rule every upsert applies: parse the stored list (unparseable ⇒ empty), add the
+# URL unless it is there or the list is at the cap, serialize. The writer keeps a memo of the list,
+# which may only change how often that runs.
 private def reference_affected(stored : String, url : String) : String
   urls = begin
     Array(String).from_json(stored)
@@ -52,46 +51,60 @@ describe "Store#upsert_probe_issues — the affected list" do
     end
   end
 
-  it "rewrites a row another writer left non-canonical or unparseable, as the full rule does" do
+  # Every write gori makes to a row moves its `last_seen`, and a hit its count too. That is what
+  # tells the writer its memo of the list is out of date.
+  it "follows a list that another process wrote, whatever its shape" do
     with_store do |store|
+      peer = ->(list : String) do
+        store.@db.exec("UPDATE probe_issues SET affected = ?, hit_count = hit_count + 1, last_seen = last_seen + 1", list)
+      end
       store.upsert_probe_issue(detection("https://a.test/a"))
       store.upsert_probe_issue(detection("https://a.test/b")) # the writer now holds a memo
-      raw_row(store)[0].should eq(reference_affected(["https://a.test/a"].to_json, "https://a.test/b"))
 
-      # A foreign write: same list, spaced. The memo must miss (its string differs) and the
-      # full rule re-serializes it even though the URL is already present.
-      spaced = %([ "https://a.test/a" , "https://a.test/b" ])
-      store.@db.exec("UPDATE probe_issues SET affected = ?", spaced)
-      store.upsert_probe_issue(detection("https://a.test/a"))
-      model = reference_affected(spaced, "https://a.test/a")
-      raw_row(store)[0].should eq(model)
+      peer.call(%([ "https://a.test/a" , "https://a.test/z" ]))
+      store.upsert_probe_issue(detection("https://a.test/b"))
+      raw_row(store)[0].should eq(["https://a.test/a", "https://a.test/z", "https://a.test/b"].to_json)
 
-      store.@db.exec("UPDATE probe_issues SET affected = ?", "{not json")
+      peer.call("{not json")
       store.upsert_probe_issue(detection("https://a.test/c"))
-      model = reference_affected("{not json", "https://a.test/c")
-      raw_row(store)[0].should eq(model)
       raw_row(store)[0].should eq(%(["https://a.test/c"]))
 
-      # A foreign list PAST the cap is left as long as it is, and a present URL keeps it.
+      # A list PAST the cap is left as long as it is.
       over = (0...60).map { |i| "https://a.test/o#{i}" }.to_json
-      store.@db.exec("UPDATE probe_issues SET affected = ?", over)
-      store.upsert_probe_issue(detection("https://a.test/new"))
-      raw_row(store)[0].should eq(reference_affected(over, "https://a.test/new"))
+      peer.call(over)
+      2.times { store.upsert_probe_issue(detection("https://a.test/new")) }
       store.upsert_probe_issue(detection("https://a.test/o3"))
-      raw_row(store)[0].should eq(over)
+      raw_row(store).should eq({over, 10_i64, Gori::Store::Severity::Low.value, "Title Low"})
     end
   end
 
-  it "matches the rule for a URL whose bytes do not survive a JSON round trip" do
+  it "starts over after the row was deleted and found again" do
+    with_store do |store|
+      2.times { |i| store.upsert_probe_issue(detection("https://a.test/#{i}")) }
+      store.clear_probe_issues.should be_true
+      store.upsert_probe_issue(detection("https://a.test/9"))
+      raw_row(store)[0].should eq(%(["https://a.test/9"]))
+      raw_row(store)[1].should eq(1)
+    end
+  end
+
+  it "lists a URL once when its bytes do not survive a JSON round trip" do
     with_store do |store|
       bad = String.new(Bytes[0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0xff, 0x61]) # invalid UTF-8
       store.upsert_probe_issue(detection("https://a.test/ok"))
-      model = ["https://a.test/ok"].to_json
-      4.times do
-        store.upsert_probe_issue(detection(bad))
-        model = reference_affected(model, bad)
-        raw_row(store)[0].should eq(model)
-      end
+      4.times { store.upsert_probe_issue(detection(bad)) }
+      Array(String).from_json(raw_row(store)[0]).should eq(["https://a.test/ok", bad])
+      raw_row(store)[1].should eq(5)
+    end
+  end
+
+  it "tells a URL from one that holds it, and from one its JSON form looks like" do
+    with_store do |store|
+      urls = ["https://a.test/ab", "https://a.test/a", "test/a", %(x","https://a.test/b), "https://a.test/b",
+              %(https://a.test/"), "https://a.test/", %(https://a.test/\\), "[", "]", "a,", "b"]
+      2.times { store.upsert_probe_issues(urls.map { |url| detection(url) }) }
+      Array(String).from_json(raw_row(store)[0]).should eq(urls)
+      raw_row(store)[1].should eq(urls.size * 2)
     end
   end
 
@@ -115,6 +128,95 @@ describe "Store#upsert_probe_issues — the affected list" do
                                  detection("https://a.test/2"), detection("https://b.test/1", host: "b.test")])
       raw_row(store)[0].should eq(%(["https://a.test/1","https://a.test/2"]))
       raw_row(store, host: "b.test")[0].should eq(%(["https://b.test/1"]))
+    end
+  end
+end
+
+# A batch reads and writes each (code, host) once, so nothing but the rules themselves says what a
+# row ends up holding. This is those rules, one hit at a time.
+private class RowModel
+  alias Severity = Gori::Store::Severity
+
+  getter urls : Array(String)
+  getter title : String
+  getter severity : Severity
+  getter evidence : String?
+  getter proof : Int64?
+  getter hits = 1_i64
+
+  def initialize(d : Gori::Probe::Detection)
+    @urls = [d.url]
+    @title = d.title
+    @severity = d.severity
+    @evidence = d.evidence
+    @proof = d.proof_flow_id
+  end
+
+  def hit(d : Gori::Probe::Detection) : Nil
+    @hits += 1
+    @urls << d.url if !@urls.includes?(d.url) && @urls.size < Gori::Store::PROBE_AFFECTED_CAP
+    raises = d.severity > @severity
+    @proof = d.proof_flow_id || @proof if @proof.nil? || raises
+    @title, @severity = d.title, d.severity if raises
+    unless Gori::Store.accumulate_evidence?(d.code)
+      @evidence = d.evidence if @evidence.nil?
+      return
+    end
+    d.evidence.try { |label| add(label) }
+  end
+
+  private def add(label : String) : Nil
+    labels = @evidence.try(&.split(", ")) || [] of String
+    labels << label if !labels.includes?(label) && labels.size < Gori::Store::PROBE_EVIDENCE_CAP
+    @evidence = labels.join(", ")
+  end
+end
+
+describe "Store#upsert_probe_issues — a batch" do
+  it "leaves every row as one hit after another would, across batches of any size" do
+    random = Random.new(2399)
+    with_store do |store|
+      model = {} of {String, String} => RowModel
+      40.times do
+        batch = Array.new(random.rand(1..30)) do
+          code = %w[hsts_missing missing_sri secret_in_body weak_csp].sample(random)
+          severity = random.rand(6) == 0 ? Gori::Store::Severity.values.sample(random) : Gori::Store::Severity::Low
+          Gori::Probe::Detection.new(code, "headers", "#{random.rand(3)}.test", "https://h/#{random.rand(90)}",
+            "Title #{severity}", severity, random.rand(4) == 0 ? nil : "label #{random.rand(20)}",
+            flow_id: 1_i64, proof_flow_id: random.rand(5) == 0 ? random.rand(1..9).to_i64 : nil)
+        end
+        batch.each do |d|
+          key = {d.code, d.host}
+          (row = model[key]?) ? row.hit(d) : (model[key] = RowModel.new(d))
+        end
+        store.upsert_probe_issues(batch).should be_true
+      end
+      stored = store.probe_issues
+      stored.size.should eq(model.size)
+      stored.each do |issue|
+        row = model[{issue.code, issue.host}]
+        {issue.hit_count, issue.severity, issue.title, issue.evidence, issue.proof_flow_id, issue.affected}
+          .should eq({row.hits, row.severity, row.title, row.evidence, row.proof, row.urls})
+      end
+    end
+  end
+
+  # The claim list of a token arrives joined, and one page visited twice listed its claims twice.
+  it "adds each label of a joined list once" do
+    with_store do |store|
+      3.times { store.upsert_probe_issue(Gori::Probe::Detection.new("jwt_sensitive_claims", "infoleak", "a.test", "https://a.test/", "t", Gori::Store::Severity::Info, "email, roles")) }
+      store.upsert_probe_issue(Gori::Probe::Detection.new("jwt_sensitive_claims", "infoleak", "a.test", "https://a.test/", "t", Gori::Store::Severity::Info, "roles, phone"))
+      store.probe_issues.map(&.evidence).should eq(["email, roles, phone"])
+    end
+  end
+
+  it "asks about a suppressed pair only, and writes the rest of the batch" do
+    with_store do |store|
+      store.upsert_probe_issue(detection("https://a.test/0"))
+      store.delete_probe_issue(store.probe_issues.first.id).should be_true
+      store.upsert_probe_issues([detection("https://a.test/1"), detection("https://b.test/1", host: "b.test"),
+                                 detection("https://a.test/2"), detection("https://a.test/3", code: "weak_csp")]).should be_true
+      store.probe_issues.map { |i| {i.code, i.host} }.sort!.should eq([{"hsts_missing", "b.test"}, {"weak_csp", "a.test"}])
     end
   end
 end

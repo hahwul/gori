@@ -99,4 +99,37 @@ describe Gori::Probe::Passive::Jsonp do
       probe_codes_of(untyped).should contain("jsonp_credentialed")
     end
   end
+
+  it "reads data next to an error member that reports nothing" do
+    with_store do |store|
+      data = ->(body : String) { probe_codes_of(jsonp(store, body)).includes?("jsonp_credentialed") }
+      ["null", "false", "0", %(""), "[]", "{}"].each do |none|
+        {none, data.call(%(handleMe({"error":#{none},"data":{"email":"a@b.test"}})))}.should eq({none, true})
+      end
+      data.call(%(handleMe({"errors":[],"data":{"email":"a@b.test"}}))).should be_true
+      [%("not logged in"), "401", "true", %({"code":1}), %([{"message":"x"}])].each do |some|
+        {some, data.call(%(handleMe({"error":#{some},"data":{"id":1}})))}.should eq({some, false})
+      end
+    end
+  end
+
+  it "reads the wrappers handlers put around the call" do
+    with_store do |store|
+      {
+        %(try{handleMe({"id":42})}catch(e){}), %(try { handleMe({"id":42}); } catch (err) { }),
+        %(;handleMe({"id":42});), %(window.handleMe({"id":42})), %(/**/typeof handleMe === 'function' && window.handleMe({"id":42});),
+      }.each { |body| {body, probe_codes_of(jsonp(store, body)).includes?("jsonp_credentialed")}.should eq({body, true}) }
+      probe_codes_of(jsonp(store, %(window.top.handleMe({"id":42})))).should_not contain("jsonp_credentialed")
+      probe_codes_of(jsonp(store, %(window.handleMe({"id":42})), target: "/api/me?callback=window.handleMe")).should contain("jsonp_credentialed")
+    end
+  end
+
+  it "stays silent when only trackers and the CDN left a cookie" do
+    with_store do |store|
+      codes = probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        content_type: "application/javascript", body: %(handleMe({"id":42})), target: "/api/me?callback=handleMe",
+        req_headers: "Cookie: _ga=GA1.2.3; __cf_bm=abc\r\n"))
+      codes.should_not contain("jsonp_credentialed")
+    end
+  end
 end

@@ -22,11 +22,13 @@ module Gori
                           "pass", "passphrase",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
                           "privatetoken", "accesskey", "apitoken", "apisecret",
+                          "appsecret", "consumersecret", # WooCommerce's `consumer_key=ck_…&consumer_secret=cs_…`
                           "xapikey", "xaccesstoken", "xauthtoken", "secretaccesskey"}
-        # Session identifiers, and the token of a link sent by mail, which works once.
+        # The token of a link sent by mail, which works once.
         LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
                           "invitationtoken", "unlocktoken"}
-        MED_PARAMS = Set{"session", "sessionid", "sid"} | LINK_TOKENS
+        # Session identifiers, and the key of an Azure API Management or Azure Maps subscription.
+        MED_PARAMS = Set{"session", "sessionid", "sid", "subscriptionkey", "ocpapimsubscriptionkey"} | LINK_TOKENS
         LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
@@ -92,8 +94,14 @@ module Gori
         private def severity(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name, value = query.norms[idx], query.pairs[idx][1]
           return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(ctx, name, value)
-          return if other_word?(query, name, value)
+          return if other_word?(query, name, value) || names_another_thing?(ctx, query, idx)
           return Store::Severity::Low if meant_for_a_page?(value) || firebase_download?(ctx, query)
+          name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+        end
+
+        private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
+          return if SecretInUrl.plain_word.matches?(value)
+          return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"
           return if analytics_sid?(query, value)
           # Engine.IO names the polling transport it is on (Socket.IO sends this on every request), and
@@ -108,14 +116,39 @@ module Gori
           name == "pw" && (!query.login_id? || SecretInUrl.pixels.matches?(value))
         end
 
+        # A parameter that only shares its name with a credential: the CSRF field of a Laravel or
+        # Symfony form (`_token`), which a search form submits by GET; the order PayPal sends a buyer
+        # back with (`?token=5O190127TN364715T&PayerID=…`, `?token=EC-…`); and the search a Shopify
+        # result link belongs to (`?_pos=2&_sid=c1f4d0a83&_ss=r`).
+        private def names_another_thing?(ctx : Context, query : Query, idx : Int32) : Bool
+          raw, value = query.pairs[idx]
+          case query.norms[idx]
+          when "token"
+            return !value.starts_with?("eyJ") if decode(raw) == "_token"
+            SecretInUrl.paypal_order.matches?(value) &&
+              (value.starts_with?("EC-") || query.named?("payerid") || ctx.host.downcase.ends_with?("paypal.com"))
+          when "sid" then query.named?("pos", "ss")
+          else            false
+          end
+        end
+
+        class_getter paypal_order : Regex { /\A(?:EC-)?[0-9A-Z]{17}\z/ }
+
+        # `?session=morning` and `?session=42` are a conference's session or a row's number. No
+        # generator of session ids makes the first, and only a poor one makes the second.
+        class_getter plain_word : Regex { /\A(?:[a-z]{1,12}|[A-Z][a-z]{1,11})\z/ }
+        class_getter record_number : Regex { /\A\d{1,8}\z/ }
+
         # A key that ships in a page and is limited by what it may do there.
         private def meant_for_a_page?(value : String) : Bool
           SecretInUrl.public_google_key.matches?(value) || SecretInUrl.supabase_anon?(value)
         end
 
         # A value made to be read by every visitor: a Mapbox `pk.`, a Supabase, Stripe or PostHog
-        # publishable key, and the address of a crypto TOKEN, which is what `token=0x…` names.
-        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|pk_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
+        # publishable key, the Checkout session Stripe adds to the shop's own success page
+        # (`session_id=cs_live_…`, worth nothing without the secret key), and the address of a crypto
+        # TOKEN, which is what `token=0x…` names.
+        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|(?:pk|cs)_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
         class_getter pixels : Regex { /\A\d{1,4}\z/ }
 
         def self.public_value?(value : String) : Bool
@@ -125,9 +158,13 @@ module Gori
         # The `anon` JWT of a Supabase project, which its docs put in the page: row-level security is
         # what guards the data. `service_role` is the secret one.
         def self.supabase_anon?(value : String) : Bool
+          supabase_role?(value, "anon")
+        end
+
+        def self.supabase_role?(value : String, role : String) : Bool
           return false unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
           claims = Base64.decode_string(segment)
-          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"anon"))
+          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
         rescue Base64::Error
           false
         end
@@ -161,7 +198,7 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          pairs = query_pairs(ctx.req.target)
+          pairs = ctx.query_pairs
           return if pairs.empty?
           query = Query.new(pairs)
           # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
@@ -207,19 +244,22 @@ module Gori
         # A field that names what a page DOES about a password holds no password.
         class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover|change|update|require|expire|\A(?:is(?!su)|has(?!h)|must|needs?|force|allow|enable)/ }
 
+        # Every name `password_word` takes holds one of these.
+        class_getter password_gate : Regex { /pas|pw|pswd|senha|contrase|mdp|kennw|wacht/ }
+
         class_getter bare_pass : Regex { /\Apass\d?\z/ }
 
         private def password_param?(norm : String) : Bool
-          (norm.includes?("pass") || norm.includes?("pw") || norm.includes?("pswd")) &&
-            SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
+          SecretInUrl.password_gate.matches?(norm) && SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
         end
 
         # A name once lowercased and stripped of punctuation: the password words themselves with
         # whatever stands in front (`confirm_password`, `user[pwd]`), a number or a role behind
         # (`password1`, `password_new`), and `pass` only behind a word that makes it a password
         # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not), as is `pw` (`userPw`,
-        # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out.
-        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
+        # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out. Also what
+        # a login form calls it in Portuguese, Spanish, French, German and Dutch.
+        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
 
         def self.password_name?(name : String) : Bool
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))
@@ -257,35 +297,12 @@ module Gori
 
         private def decode(name : String) : String
           # scrub: percent-decoding RE-introduces invalid UTF-8 (e.g. `%80`) even when the raw
-          # target was already scrubbed in query_pairs, so normalize's gsub(/[-_]/) would raise.
+          # target was already scrubbed (`Context#query_pairs`), so normalize's gsub(/[-_]/) would raise.
           # A real secret/param name is ASCII, so scrubbing can't hide a match. (rescue → `name`,
-          # which query_pairs already scrubbed, so both branches yield valid UTF-8.)
+          # which the Context already scrubbed, so both branches yield valid UTF-8.)
           URI.decode_www_form(name).scrub
         rescue
           name
-        end
-
-        # {name, raw value} for each query pair; bare flags carry an empty value.
-        private def query_pairs(target : String) : Array({String, String})
-          # Byte-level fast guard: '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone
-          # '?' char (never a lead/continuation byte), and scrub only maps invalid sequences to
-          # U+FFFD (EF BF BD) — it can neither add nor drop a 0x3f byte. So a query-less URL
-          # early-outs here with the SAME [] result, skipping scrub's full-URL UTF-8 decode.
-          # This rule runs on EVERY flow (not response-gated) and most flows are query-less.
-          return [] of {String, String} unless target.to_slice.index(0x3f_u8)
-          # The target comes from parse_request_head unscrubbed, so it can carry invalid
-          # UTF-8 (legacy Shift-JIS/Latin-1 GET forms, binary tokens, mojibake). PCRE
-          # raises on the first illegal byte, which would propagate up and make the whole
-          # flow's passive+active scan silently skip. Scrub once here (a JWT/secret is
-          # ASCII, so dropping non-UTF-8 bytes elsewhere can't hide a real match).
-          target = target.scrub
-          qi = target.index('?')
-          return [] of {String, String} unless qi
-          target[(qi + 1)..].split('&').compact_map do |pair|
-            next if pair.empty?
-            eq = pair.index('=')
-            eq ? {pair[0...eq], pair[(eq + 1)..]} : {pair, ""}
-          end
         end
       end
     end

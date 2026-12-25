@@ -228,4 +228,59 @@ describe Gori::Probe::Passive::PostMessage do
       js(store, %q(window.opener.postMessage({code:"cancelled"},"*");)).should_not contain("postmessage_wildcard")
     end
   end
+
+  it "flags an origin check that a host of the attacker's own passes" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",e=>{if(e.origin.indexOf("trusted.com")===-1)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.includes("trusted.com"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin?.startsWith("https://trusted.com"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.endsWith("trusted.com"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match("trusted.com"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",({origin,data})=>{if(!origin.includes("trusted.com"))return;run(data)});),
+        %q(function onMsg(e){if(e.origin.indexOf("trusted.com")<0)return;run(e.data)}window.addEventListener("message",onMsg);),
+      }.each do |code|
+        codes = js(store, code)
+        codes.should contain("postmessage_weak_origin"), code
+        codes.should_not contain("postmessage_no_origin"), code
+      end
+    end
+  end
+
+  it "takes a whole origin, a list of them, a dotted suffix and an anchored pattern for a check" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",e=>{if(ALLOWED.indexOf(e.origin)===-1)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!A.includes(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.endsWith(".trusted.com"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.startsWith("https://trusted.com/"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match("^https://trusted.com$"))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/([\w-]+\.)?trusted\.com$/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com(:\d+|$)/i.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.origin!==T)return;if(location.origin.includes("staging"))log(e);run(e.data)});),
+        # Nothing to do with a message.
+        %q(if(url.origin.includes("trusted.com"))go();),
+        # A socket has one peer.
+        %q(ws.addEventListener("message",e=>{if(!e.origin.includes("trusted.com"))return;run(e.data)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_weak_origin"), code }
+    end
+  end
+
+  it "reads a handler that jQuery, attachEvent or the copied `eventer` snippet registers" do
+    with_store do |store|
+      {
+        %q($(window).on("message",function(e){run(e.originalEvent.data)});),
+        %q(jQuery(window).bind("message.embed",e=>{run(e.originalEvent.data)});),
+        %q(window.attachEvent("onmessage",function(e){run(e.data)});),
+        %q(var eventer=window[eventMethod];eventer(messageEvent,function(e){run(e.data)},false);),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q($(window).on("message",function(e){if(e.originalEvent.origin!==T)return;run(e.originalEvent.data)});),
+        %q($(socket).on("message",function(e){run(e.originalEvent.data)});),
+        %q($(window).on("messages",function(e){run(e)});),
+        %q(eventer(messageEvent,function(e){if(e.origin!==T)return;run(e.data)},false);),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
 end

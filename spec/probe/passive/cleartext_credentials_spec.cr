@@ -302,4 +302,31 @@ describe Gori::Probe::Passive::CleartextCredentials do
         .should_not contain("cleartext_credentials")
     end
   end
+
+  it "reads a password in an XML body, and not its digest or its settings" do
+    with_store do |store|
+      name = ->(body : String) { dets(store, req_content_type: "text/xml; charset=utf-8", req_body: body).map(&.evidence) }
+      name.call(%(<?xml version="1.0"?><Login><User>kim</User><Password>hunter2</Password></Login>)).should eq(["Password"])
+      name.call(%(<s:Envelope><wsse:Password Type="http://docs.oasis-open.org/x#PasswordText">hunter2</wsse:Password></s:Envelope>)).should eq(["Password"])
+      [%(<wsse:Password Type="http://docs.oasis-open.org/x#PasswordDigest">9f8e7d==</wsse:Password>), "<Password></Password>", "<Password/>",
+       "<PasswordPolicy>strong</PasswordPolicy>", "<showPassword>false</showPassword>", "<bypass>yes please</bypass>"].each do |body|
+        {body, name.call("<a>#{body}</a>")}.should eq({body, [] of String?})
+      end
+    end
+  end
+
+  it "knows the password field of a login form in other languages" do
+    with_store do |store|
+      %w[senha contrasena mot_de_passe mdp passwort kennwort wachtwoord].each do |name|
+        dets(store, req_body: "usuario=kim&#{name}=hunter2").map(&.evidence).should eq([name])
+      end
+    end
+  end
+
+  it "takes a word under a name that says what a page does for a button, in JSON as in a form" do
+    with_store do |store|
+      dets(store, req_content_type: "application/json", req_body: %({"forgotPassword":"clicked"})).should be_empty
+      dets(store, req_content_type: "application/json", req_body: %({"forgotPassword":"clicked","password":"hunter2"})).size.should eq(1)
+    end
+  end
 end

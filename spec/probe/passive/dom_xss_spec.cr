@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow/analyze) ---
 
@@ -781,6 +782,211 @@ describe Gori::Probe::Passive::DomXss do
         %q(port.addEventListener("message",function(e){x.innerHTML=e.data});),
         %q(s.onmessage=function(e){x.innerHTML=e.data};),
       }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+    end
+  end
+
+  describe "what the app or a checked sender decides" do
+    js = ->(code : String) {
+      found = [] of {String?, Gori::Store::Severity}
+      with_store do |store|
+        dom(store, content_type: "application/javascript", body: code).each { |d| found << {d.evidence, d.severity} }
+      end
+      found
+    }
+    medium = Gori::Store::Severity::Medium
+    low = Gori::Store::Severity::Low
+
+    it "does not report a message from a sender the handler checks" do
+      {
+        %q(window.addEventListener("message",e=>{if(e.origin!==T)return;el.innerHTML=e.data});),
+        %q(window.addEventListener("message",function(t){if(t.source===frame.contentWindow){el.innerHTML=t.data}});),
+        %q(function onMsg(e){if(!A.includes(e.origin))return;el.innerHTML=e.data}window.addEventListener("message",onMsg);),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(window.addEventListener("message",e=>{el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(e.origin.indexOf("trusted.com")<0)return;el.innerHTML=e.data});),
+        # Another handler's check says nothing about this one.
+        %q(window.addEventListener("message",e=>{if(e.origin!==T)return;run(e.data)});window.addEventListener("message",e=>{el.innerHTML=e.data});),
+        # Any frame may send a consent call.
+        %q(window.addEventListener("message",e=>{if(e.data.__tcfapiReturn&&e.origin!==T){}el.innerHTML=e.data});),
+        %q($(window).on("message",function(e){$("#x").html(e.originalEvent.data)});),
+        %q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);),
+      }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
+    end
+
+    it "trusts only the code that a sender check guards" do
+      listen = ->(body : String) { "window.addEventListener(\"message\",function(e){#{body}});" }
+      [
+        %q(if(e.origin!==location.origin){console.warn("odd");return}el.innerHTML=e.data),
+        %q(if(location.origin!==e.origin)throw new Error("odd");el.innerHTML=e.data),
+        %q(if(!e.data||e.origin!==A)return;el.innerHTML=e.data),
+        %q(if(e.origin!==A&&e.origin!==B)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)===-1)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)>-1){el.innerHTML=e.data}),
+        %q(if(!(e.origin===A||e.origin===B))return;el.innerHTML=e.data),
+        %q(if(e.origin===A&&e.data.html)el.innerHTML=e.data.html),
+        %q(e.origin===A&&(el.innerHTML=e.data)),
+        %q(e.origin!==A||(el.innerHTML=e.data)),
+        %q(if(e.source!==frame.contentWindow)return;el.innerHTML=e.data),
+        %q(if(!/^https:\/\/(\w+\.)?acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!e.origin.endsWith(".acme.com"))return;el.innerHTML=e.data),
+        %q(if(new URL(e.origin).hostname!=="acme.com")return;el.innerHTML=e.data),
+        %q(if(!A.some(function(o){return o===e.origin}))return;el.innerHTML=e.data),
+        %q(if(!isAllowed(e.origin))return;el.innerHTML=e.data),
+        %q(if(e.origin!=="https://search.acme.com")return;el.innerHTML=e.data),
+        %q(if(!HOSTS.includes(new URL(e.origin).hostname))return;el.innerHTML=e.data),
+        %q(if(!new URL(e.origin).hostname.endsWith(".acme.com"))return;el.innerHTML=e.data),
+        %q(if(e.origin!==(cfg.origin||window.location.origin))return;el.innerHTML=e.data),
+        %q(if(!_.includes(ORIGINS,e.origin))return;el.innerHTML=e.data),
+        %q(if(!/^https:\/\/[^/]+\.acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(ALLOWED[e.origin]){el.innerHTML=e.data}),
+        %q(if(e.origin!==new URL(frame.src).origin)return;el.innerHTML=e.data),
+        %q(switch(e.data.type){case"a":if(e.origin!==A)return;el.innerHTML=e.data;break}),
+        "if (e.origin !== A) {\n  console.warn('odd')\n  return\n}\nel.innerHTML = e.data",
+        "if (e.origin !== A) return\nel.innerHTML = e.data",
+      ].each { |body| js.call(listen.call(body)).should be_empty, body }
+      js.call(%q(window.addEventListener("message",({origin,data:t})=>{if(origin!==A)return;run(t)});)).should be_empty
+      [
+        # The origin is only looked at, or asked too late.
+        %q(if(e.origin!==location.origin)console.warn("odd");el.innerHTML=e.data),
+        %q(if(e.origin!==location.origin){console.warn("odd")}el.innerHTML=e.data),
+        %q(console.log(e.origin);el.innerHTML=e.data),
+        %q(if(!e.origin)return;el.innerHTML=e.data),
+        %q(el.innerHTML=e.data;if(e.origin!==A)return;run()),
+        # The other side of the check, or a way around it.
+        %q(if(e.origin===A)run();else el.innerHTML=e.data),
+        %q(if(e.origin===A)return;el.innerHTML=e.data),
+        %q(if(A.indexOf(e.origin)>-1)return;el.innerHTML=e.data),
+        %q(if(e.origin!==A&&e.data.strict)return;el.innerHTML=e.data),
+        %q(if(e.origin===A||e.data.debug)el.innerHTML=e.data),
+        %q(if(e.data.a){if(e.origin!==A)return;run()}el.innerHTML=e.data),
+        %q(if(e.origin!==A){if(strict)return}el.innerHTML=e.data),
+        "if (e.origin === A) run()\nel.innerHTML = e.data",
+        # A look-alike host passes, or anybody does.
+        %q(if(e.origin.indexOf(location.hostname)===-1)return;el.innerHTML=e.data),
+        %q(if(!e.origin.endsWith(document.domain))return;el.innerHTML=e.data),
+        %q(if(!e.origin.match(/acme\.com/))return;el.innerHTML=e.data),
+        %q(if(!/acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!HOSTS.test(e.origin))return;el.innerHTML=e.data),
+        %q(if("https://www.acme.com".indexOf(e.origin)===-1)return;el.innerHTML=e.data),
+        %q(if(new URL(e.origin).hostname.indexOf("acme.com")===-1)return;el.innerHTML=e.data),
+        %q(if(e.source!==window.parent)return;el.innerHTML=e.data),
+        %q(if(e.source===opener){el.innerHTML=e.data}),
+        %q(if(typeof e.origin==="string"){el.innerHTML=e.data}),
+        %q(if(isString(e.origin)&&e.data){el.innerHTML=e.data}),
+        %q(if(e.origin==="null"){el.innerHTML=e.data}),
+        %q(if(e.origin!==e.data.origin)return;el.innerHTML=e.data),
+        %q(if(e.origin!==new URL(document.referrer).origin)return;el.innerHTML=e.data),
+        %q(if(e.origin!==new URLSearchParams(location.search).get("origin"))return;el.innerHTML=e.data),
+        # The check covers less than it seems to.
+        %q(switch(e.data.type){case"a":if(e.origin!==A)return;save(e.data);break;case"b":el.innerHTML=e.data}),
+        "if(e.origin!==A){\n if(strict)\n  return;\n}\nel.innerHTML=e.data",
+        %q(if(e.data.a){if(e.origin!==A)return;x=e.data.k.replace(/{/g,"")}el.innerHTML=e.data),
+        %q(if(document.referrer.indexOf(e.origin)!==0)return;el.innerHTML=e.data),
+        %q(if(!/^https:\/\/.*acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!/^https:\/\/a\.com|https:\/\/b\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!e.origin.match(/^https?:\/\/.+$/))return;el.innerHTML=e.data),
+        %q(if(e.origin!==getParameterByName("origin"))return;el.innerHTML=e.data),
+        %q(if(e.origin!==location.ancestorOrigins[0])return;el.innerHTML=e.data),
+        %q(if(e.source!==parent.window)return;el.innerHTML=e.data),
+        %q(if(getDomain(e.origin).indexOf("acme.com")===-1)return;el.innerHTML=e.data),
+        %q(if(!isValidUrl(e.origin))return;el.innerHTML=e.data),
+        %q(if(!e.origin.endsWith(".com"))return;el.innerHTML=e.data),
+        %q(if(ALLOWED[e.origin]===undefined){el.innerHTML=e.data}),
+        %q(if(A.filter(o=>o===e.origin).length===0){el.innerHTML=e.data}),
+        %q(if(!(e.origin===A||e.data.token))return;el.innerHTML=e.data),
+        %q(if(e.origin!==(getQueryParam("o")||A))return;el.innerHTML=e.data),
+        %q(if(e.origin===A)for(const x of y){x()}el.innerHTML=e.data),
+        %q(if(e.data.a){run()}else if(e.origin!==A){return}el.innerHTML=e.data),
+        %q(if(e.data.a)if(e.origin!==A)return;el.innerHTML=e.data),
+        # Somebody else's origin.
+        %q(if(u.origin!==A)return;el.innerHTML=e.data),
+      ].each { |body| js.call(listen.call(body)).map(&.[1]).should eq([medium]), body }
+    end
+
+    it "takes messageEvent for a window's only in the snippet's own call" do
+      js.call(%q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);)).should_not be_empty
+      js.call(%q(this.socket.on(messageEvent,function(t){el.innerHTML=t.data});)).should be_empty
+    end
+
+    it "still reports a redirect to a decoded or optional cut of the path" do
+      {
+        %q(location.href=decodeURIComponent(window.location.pathname.slice(1));),
+        %q(location.href=u||location.pathname.slice(4);),
+        %q(location.href=ok?location.pathname.slice(4):"/";),
+        %q(location.href=(location.pathname.substring(3));),
+        %q(fetch(location.pathname.slice(1)).then(r=>r.text()).then(t=>el.innerHTML=t);),
+      }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
+      js.call(%q(location.href="/app/"+location.pathname.slice(4);)).should be_empty
+    end
+
+    it "lowers a source that only the page itself writes" do
+      js.call("el.innerHTML=document.cookie").should eq([{"document.cookie → innerHTML", low}])
+      js.call(%q(location.href=sessionStorage.getItem("returnTo")||"/")).should eq([{"web storage → location assignment", low}])
+      js.call("el.innerHTML=history.state.html").should eq([{"history.state → innerHTML", low}])
+      js.call("el.innerHTML=window.name").should eq([{"window.name → innerHTML", medium}])
+    end
+
+    it "does not report a navigation to the page's own origin" do
+      {
+        %q(window.location.href=window.location.origin+"/search?q="+new URLSearchParams(location.search).get("q");),
+        %q(location.replace(location.origin+"/#/"+location.hash.slice(1));),
+        %q(location.href=location.protocol+"//"+location.host+"/a?q="+location.hash.slice(1);),
+        %q(location.href="//"+location.host+"/a?q="+location.hash.slice(1);),
+        %q(location.href=`${location.origin}/a?q=${location.hash.slice(1)}`;),
+        %q(location.href="".concat(location.origin,"/a?q=").concat(location.hash.slice(1));),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(location.href=location.origin+location.hash.slice(1);),
+        %q(location.href="/"+location.hash.slice(1);),
+        %q(location.href="//"+location.hash.slice(1);),
+        %q(location.href="https://"+location.hash.slice(1);),
+      }.each { |code| js.call(code).should eq([{"location.hash → location assignment", medium}]), code }
+    end
+
+    it "does not take a page that rewrites its own URL for a redirect" do
+      {
+        %q(location.href="https"+location.href.slice(4);),
+        %q(location.href="https://"+window.location.href.substring(7);),
+        %q(location.href="https://"+location.href.split("//")[1];),
+        %q(location.href="https:"+location.href.split(":")[1];),
+        %q(location.replace(`https:${location.href.split("http:")[1]}`);),
+        %q(location.href="/"+location.pathname.split("/")[1]+"/login";),
+        %q(location.href=`/${location.pathname.split("/")[1]}/login`;),
+        %q(location.href="/"+lang+location.pathname.substring(3)+location.search;),
+        %q(location.href=location.pathname.split("/").slice(0,-1).join("/");),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(location.href=location.href.split("next=")[1];),
+        %q(location.href=location.href.substring(location.href.indexOf("u=")+2);),
+        %q(location.href=location.pathname.split("/out/")[1];),
+        %q(location.href=location.pathname.slice(4);),
+        %q(location.href="/"+location.href.split("#/")[1];),
+        %q(location.href="/"+location.pathname.split("/go")[1]+"/x";),
+        %q(location.href="https://"+location.href.split("#")[1];),
+      }.each { |code| js.call(code).should eq([{"location.href → location assignment", medium}]), code }
+    end
+
+    it "does not take a function bound to a value for a string of code" do
+      {
+        "setTimeout(this.go.bind(this,location.hash),100);",
+        "setTimeout($.proxy(this.go,this,location.hash),100);",
+        "setTimeout(_.partial(go,location.hash),100);",
+      }.each { |code| js.call(code).should be_empty, code }
+      js.call(%q(setTimeout("go('"+location.hash.slice(1)+"')",0);)).size.should eq(1)
+      js.call("setTimeout(location.hash.slice(1),0);").size.should eq(1)
+    end
+
+    it "does not carry a source into a sink that takes a constant" do
+      {
+        %q(h=location.hash,h&&go(h),el.innerHTML="Step 2";),
+        %q(s.page=location.href,ga("send",s),el.innerHTML="";),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(h=location.hash,el.innerHTML="<b>"+h+"</b>";),
+        %q(h=location.hash,el.innerHTML=`<b>${h}</b>`;),
+        %q((e=>el.innerHTML=e)(location.hash);),
+      }.each { |code| js.call(code).size.should eq(1), code }
     end
   end
 end

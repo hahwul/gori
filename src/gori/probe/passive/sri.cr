@@ -1,4 +1,5 @@
 require "./rule"
+require "../active/look_alike" # base_domain: the site's own hosts
 require "../../proxy/upstream" # split_host_port: the same-origin compare needs host AND port
 
 module Gori
@@ -15,6 +16,8 @@ module Gori
       #   * only ABSOLUTE (`https://host/…`) and protocol-relative (`//host/…`) references are
       #     considered — a relative path is same-origin by definition and needs no SRI;
       #   * only a reference whose scheme/host/port differs from the page's is flagged;
+      #   * nor is a host of the page's own site (`static.acme.com` for `www.acme.com`), which the same people
+      #     run. Not under a hosting suffix, where the next name is somebody else's (`a.github.io`);
       #   * only `<script src>` and `<link rel=stylesheet>`, the two subresource types browsers
       #     actually enforce `integrity` on today.
       # Evidence is the external HOST, not the URL, so one issue per host names its third
@@ -250,7 +253,7 @@ module Gori
           # also part of the tuple even when BOTH schemes explicitly name the same port.
           bare, port = Proxy::Upstream.split_host_port(host, scheme == "https" ? 443 : 80)
           return nil if {scheme, bare, port} == {ctx.scheme.downcase, ctx.host.downcase, ctx.row.port}
-          return nil if ua_negotiated_css?(link, userinfo, bare)
+          return nil if ua_negotiated_css?(link, userinfo, bare) || own_site?(bare, ctx.host.downcase)
           safe_host(host)
         end
 
@@ -259,6 +262,21 @@ module Gori
           name = host.starts_with?("[::1]") ? "[::1]" : host.split(':', 2)[0]
           name.in?("localhost", "127.0.0.1", "[::1]")
         end
+
+        # Another host under the page's own registrable domain. The page's own host on another port or
+        # scheme is not one: that is another service of one machine, and it stays reported.
+        private def own_site?(host : String, own : String) : Bool
+          return false if host == own || Socket::IPAddress.valid?(host) || Socket::IPAddress.valid?(own)
+          base = Active::LookAlike.base_domain(own)
+          base.includes?('.') && base == Active::LookAlike.base_domain(host) &&
+            SHARED_HOSTING.none? { |suffix| own == suffix || own.ends_with?(".#{suffix}") }
+        end
+
+        # Hosting suffixes with a tenant under each name, besides `Scope::BYPASS_SHARED_HOSTING`.
+        SHARED_HOSTING = Scope::BYPASS_SHARED_HOSTING + %w[azurefd.net akamaized.net fastly.net b-cdn.net
+          wordpress.com myshopify.com wixsite.com webflow.io surge.sh glitch.me repl.co replit.app
+          readthedocs.io gitbook.io notion.site github.dev githubusercontent.com googleusercontent.com
+          windows.net railway.app force.com zendesk.com squarespace.com tistory.com]
 
         # A stylesheet `<link>` from the Google Fonts host, read with no userinfo in the way.
         private def ua_negotiated_css?(link : Bool, userinfo : Bool, bare : String) : Bool

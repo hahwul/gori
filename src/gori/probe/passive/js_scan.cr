@@ -107,20 +107,21 @@ module Gori
         LOCATION_SLOT = 8
 
         # The names a message handler's event goes by.
-        MESSAGE_VARS = %w[e ev evt event msg message]
+        MESSAGE_VARS = %w[e ev evt event msg message originalEvent]
 
-        # Whether the `MESSAGE_DATA` source matches at all. Its short names leave PCRE no literal to
+        # Where the `MESSAGE_DATA` source matches. Its short names leave PCRE no literal to
         # skip to, so it was two thirds of the source index (7µs of 10µs over an 11 KB script);
-        # opening on `.data` and looking back for a name costs 0.4µs, and few scripts have one. One
+        # opening on `.data` and looking back for a name costs 0.4µs. One
         # lookbehind branch per name: PCRE2 before 10.43 wants each of a fixed length.
-        class_getter message_data_gate : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
+        class_getter message_data_scan : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
 
         # A message handler written in place, up to its body, over STRIPPED code: `"message"` is seven
         # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
         # Two patterns, each with a literal PCRE skips ahead on.
         class_getter message_handlers : Array(Regex) do
           function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*(?:\)\s*)?=>)/
-          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/)]
+          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/),
+           Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), Utf8.tolerant(/\bmessageEvent\s*,#{function}/)]
         end
 
         class_getter data_member : Regex { Utf8.tolerant(/\.data\b/) }
@@ -656,8 +657,10 @@ module Gori
         # occurrence that has a taint source in the same statement (bounded by ;{} / newline
         # within WINDOW chars each side). Empty when no sink co-occurs with a source.
         # `kept` is the same script with string contents intact, read for the literal a navigation's
-        # URL opens with.
-        def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil) : Array({String, String})
+        # URL opens with. `trusted` finds the message handlers that check their sender: what they read is
+        # not the attacker's.
+        def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil,
+                                   trusted : TrustedSpans? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -675,7 +678,7 @@ module Gori
           return pairs if sources.empty?
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           judged = 0
-          live = LiveSources.new(code, sources)
+          live = LiveSources.new(code, sources, trusted)
           JsScan.sinks.each do |(sink_re, sink_label)|
             found = Set(String).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
@@ -777,7 +780,7 @@ module Gori
         # `kept` is the same script with string contents intact (`strip_comments`): a source after
         # a literal `?` lands in the query, where `../` re-points nothing.
         def self.request_source_pairs(code : String, sources = source_spans(code), messages = false,
-                                      kept : String? = nil) : Array({String, String})
+                                      kept : String? = nil, trusted : TrustedSpans? = nil) : Array({String, String})
           pairs = [] of {String, String}
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
@@ -793,7 +796,7 @@ module Gori
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
               all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
-                                            router_spans(code))
+                                            router_spans(code), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, lo, hi)
@@ -821,7 +824,7 @@ module Gori
             each_span_in(spans, lo, hi) do |b, e|
               calls ||= calls_in(bytes, lo, hi)
               own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
-              next if whole_url && own && !part_taken?(bytes, e, hi)
+              next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
               next if query && whole_query?(bytes, b, e, lo)
               return label if reach(bytes, calls, Use::Request, label, lo, b, e, hi).yes?
             end
@@ -1028,7 +1031,7 @@ module Gori
           buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
-            next if label == MESSAGE_DATA && !JsScan.message_data_gate.matches?(code)
+            next add_named_data(code, buckets[slot]) if label == MESSAGE_DATA
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
           JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
@@ -1037,6 +1040,18 @@ module Gori
             index << {spans, JsScan.sources[slot][1]} unless spans.empty?
           end
           index
+        end
+
+        # Each `e.data` by the names of MESSAGE_VARS, as the SOURCES pattern would span it.
+        private def self.add_named_data(code : String, spans : Array({Int32, Int32})) : Nil
+          bytes = code.to_slice
+          code.scan(JsScan.message_data_scan) do |m|
+            start = m.byte_begin(0)
+            while start > 0 && (bytes[start - 1].unsafe_chr.ascii_alphanumeric? || bytes[start - 1] == '_'.ord)
+              start -= 1
+            end
+            spans << {start, m.byte_end(0)}
+          end
         end
 
         # `t.data` in `addEventListener("message",t=>{…})`: whatever a minifier named the event, inside
@@ -1089,14 +1104,23 @@ module Gori
         # The name in front of the `.addEventListener` / `.onmessage` whose own name starts at `pos`:
         # nil for a bare call, "" for something that is not a plain name (`frames[0].`, `port().`).
         # Walks back over bytes, so the pattern that found it keeps the literal PCRE skips ahead on.
+        #
+        # `messageEvent` is an argument: of the snippet's bare `eventer(messageEvent, …)`, or of any emitter
+        # (`socket.on(messageEvent, …)`), whose own receiver counts.
         def self.receiver_before(bytes : Bytes, pos : Int32) : String?
           i = skip_space_back(bytes, pos, 0)
+          if bytes[pos, {MESSAGE_EVENT.size, bytes.size - pos}.min] == MESSAGE_EVENT
+            return "" unless i > 0 && bytes[i - 1] == '('.ord
+            i = skip_space_back(bytes, word_start(bytes, skip_space_back(bytes, i - 1, 0), 0), 0)
+          end
           return nil unless i > 0 && bytes[i - 1] == '.'.ord
           stop = skip_space_back(bytes, i - 1, 0)
           stop -= 1 if stop > 0 && bytes[stop - 1] == '?'.ord # `window?.addEventListener`
           start = word_start(bytes, stop, 0)
           String.new(bytes[start, stop - start])
         end
+
+        private MESSAGE_EVENT = "messageEvent".to_slice
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
         # expression the `)`, `,` or `;` after it. HANDLER_WINDOW bytes on at most.

@@ -251,7 +251,35 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  it "says what makes a policy weak, however late in it that stands" do
+    with_store do |store|
+      evidence = ->(policy : String) do
+        sec(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: #{policy}\r\n\r\n")
+          .find(&.code.==("weak_csp")).try(&.evidence)
+      end
+      long = "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; script-src 'self' "
+      evidence.call("#{long}'unsafe-inline'").should eq("allows inline scripts · #{long[0, 80]}")
+      evidence.call("script-src https: 'unsafe-eval'").should eq("allows 'unsafe-eval' + scripts from any host · script-src https: 'unsafe-eval'")
+      evidence.call("#{long}'nonce-abc'").should be_nil
+    end
+  end
+
   describe "csp_missing_base_uri" do
+    # `default-src 'none'` is what Express answers its own 404 with.
+    it "does not flag a policy that admits no script" do
+      with_store do |store|
+        ["default-src 'none'", "default-src 'none'; sandbox", "script-src 'none'", "default-src 'self'; script-src 'none'",
+         "object-src 'none'; frame-ancestors 'self'"].each do |policy|
+          head = "HTTP/1.1 404 Not Found\r\nContent-Security-Policy: #{policy}\r\n\r\n"
+          codes(sec(store, resp_head: head)).should_not contain("csp_missing_base_uri"), policy
+        end
+        ["default-src 'none'; script-src 'self'", "script-src 'none'; script-src-elem 'nonce-abc'"].each do |policy|
+          head = "HTTP/1.1 200 OK\r\nContent-Security-Policy: #{policy}\r\n\r\n"
+          codes(sec(store, resp_head: head)).should contain("csp_missing_base_uri"), policy
+        end
+      end
+    end
+
     it "flags an enforcing CSP that has no base-uri directive" do
       with_store do |store|
         head = "HTTP/1.1 200 OK\r\nContent-Security-Policy: default-src 'self'\r\n\r\n"

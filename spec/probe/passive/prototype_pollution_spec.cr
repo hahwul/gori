@@ -580,4 +580,54 @@ describe Gori::Probe::Passive::PrototypePollution do
       proto_sink_count(js_dets(store, %(o.__proto__["ready"]=v;))).should eq(0)
     end
   end
+
+  it "follows a minifier's own _ to calls far behind it" do
+    with_store do |store|
+      # jQuery 3.7.1 declares its data store once and writes to it 40 KB on, fourteen times.
+      body = "var _=new B,z=new B;" + "function p(e){return e+1}" * 1800
+      proto_sink_count(js_dets(store, body + "function He(e,r){_.set(e,r,!1)}" * 14)).should eq(0)
+      proto_sink_count(js_dets(store, "function He(e,r){_.set(e,r,!1)}" * 14 + body)).should eq(0)
+      # A scope of its own says nothing about the `_` around it, however near.
+      proto_sink_count(js_dets(store, "function z(){var _=new B;_.set(a,b,c)}" * 20 + "_.merge(cfg,q);")).should eq(1)
+      proto_sink_count(js_dets(store, "var _=n(96486);function z(){var _=new B;_.set(a,b,c)}_.set(cfg,path,q);")).should eq(1)
+    end
+  end
+
+  it "takes a parameter called _ for what the caller gives" do
+    with_store do |store|
+      own = "var _=function(e){return e};"
+      proto_sink_count(js_dets(store, own + %(define(["lodash"],function(_){_.merge({},JSON.parse(q))});))).should eq(1)
+      proto_sink_count(js_dets(store, "const f=(e,_=!1)=>e;_.merge(cfg,q);")).should eq(1)
+      proto_sink_count(js_dets(store, own + "_.merge(cfg,q);")).should eq(0)
+      proto_sink_count(js_dets(store, "var _=new Box;if(_){_.merge(cfg,q)}")).should eq(0)
+      code = ",_=1)=>" * 36_000 + ";_.merge(a,b);"
+      Time.measure { js_dets(store, code) }.should be < 1.second
+    end
+  end
+
+  it "stays linear on a script of open blocks and lodash calls" do
+    with_store do |store|
+      code = "_=new M;" + "{" * 60_000 + "_.set(a,b,c);" * 8_000
+      Time.measure { proto_sink_count(js_dets(store, code)).should eq(0) }.should be < 2.seconds
+    end
+  end
+
+  it "takes a guarded link, a built-in and an object with its own __proto__ for a link" do
+    with_store do |store|
+      {
+        "return e&&(t.__proto__=e),t.prototype=Object.create(e&&e.prototype),t;",
+        "if(e)t.__proto__=e;",
+        "if(hasProto){value.__proto__=arrayMethods}else{copy(value)}",
+        "a.__proto__=Uint8Array;",
+        "a.__proto__={__proto__:u,f:1};",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+      {
+        "if(e)t.__proto__=e.data;",
+        "e&&(t.__proto__=f);",
+        "if(k.ok)t.__proto__=v;",
+        "a.__proto__=Uint8Arrays;",
+        "a.__proto__={k:1,__proto__:u};",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+    end
+  end
 end

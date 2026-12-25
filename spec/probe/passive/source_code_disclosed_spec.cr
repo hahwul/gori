@@ -19,6 +19,7 @@ private ROWS = [
   {"PHP under the handler's type with no handler", "application/x-httpd-php", PHP, 200, "", "PHP source at body start"},
   {"PHP after a BOM and blank lines, as octet-stream", "application/octet-stream", "﻿\r\n\n" + PHP, 200, "", "PHP source at body start"},
   {"PHP with no Content-Type", nil, PHP, 200, "", "PHP source at body start"},
+  {"PHP in a bucket that was given no type", "binary/octet-stream", PHP, 200, "", "PHP source at body start"},
   {"an upper-case open tag", "text/plain", PHP.sub("<?php", "<?PHP"), 200, "", "PHP source at body start"},
   {"PHP served as text/html", "text/html", PHP, 200, "", "PHP source at body start"},
   {"PHP carrying a non-UTF-8 byte", "text/plain", String.new("<?php\n$s = \"\xff\";\n".to_slice), 200, "", "PHP source at body start"},

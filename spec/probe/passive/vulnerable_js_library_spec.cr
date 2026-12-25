@@ -55,6 +55,14 @@ private PAGE_ROWS = [
   {"a Django content hash", "/static/js/jquery-1.12.4.min.55e7cbb9ba48.js", JQ},
   {"a Sprockets content hash", "/assets/jquery-1.12.4.min-0f3e8d5c7a9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d.js", JQ},
   {"a content hash straight after the version", "/static/js/jquery-1.12.4.55e7cbb9ba48.js", JQ},
+  {"a custom jQuery UI build", "/js/jquery-ui-1.12.1.custom.min.js", JQUI},
+  {"jQuery UI on Microsoft's CDN", "https://ajax.aspnetcdn.com/ajax/jquery.ui/1.12.1/jquery-ui.min.js", JQUI},
+  {"the folder of Bootstrap's release archive", "/lib/bootstrap-3.3.7-dist/js/bootstrap.min.js", BS3},
+  {"AngularJS on its own host", "https://code.angularjs.org/1.8.2/angular.min.js", NG},
+  {"a version folder of any other host", "https://cdn.example/1.8.2/angular.min.js", nil},
+  {"a jQuery UI component's file", "/js/jquery.ui.1.8.24.min.js", nil},
+  {"a patched build", "/js/jquery-1.12.4-wp.min.js", nil},
+  {"a folder that only starts with -dist", "/lib/bootstrap-3.3.7-distro/js/bootstrap.min.js", nil},
   {"jQuery 3.5.0, the fixed version", "https://code.jquery.com/jquery-3.5.0.min.js", nil},
   {"jQuery 3.7.1", "https://code.jquery.com/jquery-3.7.1.min.js", nil},
   {"Bootstrap 3.4.1", "/ajax/libs/twitter-bootstrap/3.4.1/js/bootstrap.min.js", nil},
@@ -252,6 +260,14 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
     with_store do |store|
       page_hits(store, tag("https://code.jquery.com/ui/1.12.1/jquery-ui.min.js")).should eq([JQUI])
       page_hits(store, tag("/ui/1.0.3/jquery-ui.min.js")).should be_empty
+    end
+  end
+
+  it "names each build once, and a bounded number of them per page" do
+    with_store do |store|
+      page_hits(store, tag("/js/jquery-1.12.4.min.js") * 3).should eq([JQ])
+      html = String.build { |io| 2_000.times { |i| io << tag("/js/jquery-1.#{i}.0.min.js") } }
+      page_hits(store, html).size.should eq(32)
     end
   end
 end

@@ -24,6 +24,10 @@ module Gori
         # it after the ordinary prefix was inconclusive. This keeps the common body scan at
         # BODY_CAP while allowing an OpenAPI `paths` object to sit after a large `components` block.
         STRUCTURED_BODY_CAP = 256 * 1024
+        # What a script longer than CLIENT_BODY_CAP is decoded to for `long_script`, and how much of
+        # that `long_script_text` hands to a scan.
+        SCRIPT_BODY_CAP = 8 * 1024 * 1024
+        LONG_SCRIPT_CAP = 2 * 1024 * 1024
 
         getter detail : Store::FlowDetail
         getter ws_messages : Array(Store::WsMessage)
@@ -225,6 +229,29 @@ module Gori
           @js = MediaType.javascript?(content_type)
         end
 
+        # {name, value} of each pair in the request's query, still percent-encoded; a bare flag has an
+        # empty value. Split once for the rules that read every parameter: a page's analytics call
+        # has sixty of them.
+        getter query_pairs : Array({String, String}) { split_query(req.target) }
+
+        private def split_query(target : String) : Array({String, String})
+          # '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone '?' char, and most flows have
+          # none.
+          return [] of {String, String} unless qi = target.byte_index('?')
+          # The target comes from parse_request_head unscrubbed, so it can carry invalid
+          # UTF-8 (legacy Shift-JIS/Latin-1 GET forms, binary tokens, mojibake). PCRE
+          # raises on the first illegal byte, which would propagate up and make the whole
+          # flow's passive+active scan silently skip. Scrub once here (a JWT/secret is
+          # ASCII, so dropping non-UTF-8 bytes elsewhere can't hide a real match).
+          pairs = [] of {String, String}
+          Utf8.subject(target.byte_slice(qi + 1)).split('&') do |pair|
+            next if pair.empty?
+            name, _, value = pair.partition('=')
+            pairs << {name, value}
+          end
+          pairs
+        end
+
         def request_origin : String?
           req.headers.get?("Origin")
         end
@@ -382,6 +409,23 @@ module Gori
           # flow`). Not when `body_text` may have skipped the body as binary.
           return @client_body_text = body_text if bytes.size <= BODY_CAP && !binary_media?
           @client_body_text = Utf8.text(bytes[0, {bytes.size, CLIENT_BODY_CAP}.min])
+        end
+
+        # Every byte, up to `SCRIPT_BODY_CAP`, of a script that goes on past `client_body_text`; nil for
+        # one that does not. Decoded once more, for the two rules that look there: a bundler writes
+        # the source map's name at the very end, and a key can be anywhere.
+        getter long_script : Bytes? { read_long_script }
+
+        private def read_long_script : Bytes?
+          return unless js? && body_capped? && (body = @detail.response_body)
+          decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, body, SCRIPT_BODY_CAP)
+          bytes = decoded || body
+          bytes if bytes.size > CLIENT_BODY_CAP
+        end
+
+        # The first `LONG_SCRIPT_CAP` of it as text: a scan of a megabyte takes about one millisecond.
+        def long_script_text : String?
+          long_script.try { |bytes| Utf8.text(bytes[0, {bytes.size, LONG_SCRIPT_CAP}.min]) }
         end
 
         # A bounded, lazy extension for structured JSON rules. It deliberately re-decodes rather

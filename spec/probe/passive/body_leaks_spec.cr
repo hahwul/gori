@@ -281,4 +281,64 @@ describe Gori::Probe::Passive::BodyLeaks do
       end
     end
   end
+
+  it "reads a driver's message through .NET's JSON escapes, and an ORM's own" do
+    with_store do |store|
+      {
+        %q({"detail":"Incorrect syntax near \u0027x\u0027."})                                              => "SQL Server error",
+        %q({"detail":"Invalid column name \u0027x\u0027."})                                                => "SQL Server error",
+        %q({"detail":"42601: syntax error at or near \u0022x\u0022"})                                      => "PostgreSQL error",
+        %q({"length":110,"name":"error","severity":"ERROR","code":"42703","position":"8"})                 => "PostgreSQL error",
+        %q({"error":"Unknown column 'x' in 'where clause'"})                                               => "MySQL error",
+        %q({"error":"Mysql2::Error: Unknown column 'x' in 'where clause'"})                                => "MySQL error",
+        %q({"error":"Access denied for user 'root'@'localhost' (using password: YES)"})                    => "MySQL error",
+        %q({"error":"no such column: x\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"})    => "SQLAlchemy error",
+        %q({"message":"\nInvalid `prisma.user.findUnique()` invocation in\n/app/src/user.ts:12:34"})       => "Prisma error",
+        %q({"html":"<b>Warning</b>:  Undefined variable in <b>/var/www/home.phtml</b> on line <b>12</b>"}) => "PHP error output",
+        %q({"html":"<h4>A PHP Error was encountered</h4>"})                                                => "PHP error output",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      [%q({"message":"Unknown column in the table"}), %q({"severity":"ERROR","code":"E_FOO"}), %q({"doc":"the Prisma Client"}),
+       %q({"doc":"Invalid column name"})].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  it "reads a Supabase service_role key as a secret, wherever in a script it is, and its anon key as public" do
+    with_store do |store|
+      token = ->(claims : String) { "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.#{Base64.urlsafe_encode(claims, padding: false)}.#{"s3cr3tSig" * 4}" }
+      found = ->(body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+          content_type: "application/javascript", body: body)
+          .select(&.code.in?("secret_in_body", "jwt_in_body")).map { |d| {d.severity, d.evidence} }
+      end
+      anon = token.call(%({"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"anon","iat":1}))
+      service = token.call(%({"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"service_role","iat":1}))
+      info = {Gori::Store::Severity::Info, nil}
+      found.call(%(createClient(u,"#{anon}"))).should eq([info])
+      found.call(%(createClient(u,"#{anon}","#{service}"))).should eq([{Gori::Store::Severity::High, "Supabase service_role key"}, info])
+      found.call("#{"var a=1;" * 12_000}createClient(u,\"#{service}\")").should contain({Gori::Store::Severity::High, "Supabase service_role key"})
+    end
+  end
+
+  it "reads the whole of a script longer than the client cap for a secret, not of a page" do
+    with_store do |store|
+      token = "ghp" + "_#{"a1" * 18}"
+      found = ->(type : String, at : Int32) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          content_type: type, body: "#{"var a=1;".ljust(16) * (at // 16)}var t=\"#{token}\";#{"var b=2;" * 100}")).includes?("secret_in_body")
+      end
+      found.call("application/javascript", 700 * 1024).should be_true
+      found.call("application/javascript", Gori::Probe::Passive::Context::LONG_SCRIPT_CAP + 1024).should be_false
+      found.call("text/html", 700 * 1024).should be_false
+    end
+  end
+
+  it "reads a key out of a file S3 or Debian gave a type of its own" do
+    with_store do |store|
+      key = "-----BEGIN RSA PRIVATE KEY-----\n#{"MIIEpAIB" * 8}\n"
+      ["binary/octet-stream", "application/x-trash", "application/octet-stream"].each do |type|
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: key))
+          .should contain("secret_in_body"), type
+      end
+    end
+  end
 end

@@ -55,4 +55,26 @@ describe Gori::Probe::Passive::Auth do
         resp_head: "HTTP/1.1 200 OK\r\n\r\n")).should_not contain("insecure_bearer_auth")
     end
   end
+
+  it "reads a token or a key in a header of its own" do
+    with_store do |store|
+      found = ->(header : String) do
+        probe_analyze(store, scheme: "http", req_headers: "#{header}\r\n", resp_head: "HTTP/1.1 200 OK\r\n\r\n")
+          .select(&.code.==("insecure_bearer_auth")).map { |d| {d.severity, d.evidence} }
+      end
+      value = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+      ["X-Auth-Token", "x-access-token", "token", "X-Vault-Token", "PRIVATE-TOKEN"].each do |name|
+        found.call("#{name}: #{value}").should eq([{Gori::Store::Severity::High, "request #{name} (value redacted)"}])
+      end
+      ["X-API-Key", "Ocp-Apim-Subscription-Key"].each do |name|
+        found.call("#{name}: #{value}").should eq([{Gori::Store::Severity::Medium, "request #{name} (value redacted)"}])
+      end
+      found.call("Authorization: ApiKey #{value}").should eq([{Gori::Store::Severity::High, "request Authorization: ApiKey (token redacted)"}])
+      found.call("Authorization: #{value}").should eq([{Gori::Store::Severity::High, "request Authorization: a token with no scheme (token redacted)"}])
+      # One finding says it, whichever header comes first, and the user's token outranks the key.
+      found.call("X-API-Key: #{value}\r\nX-Auth-Token: #{value}").should eq([{Gori::Store::Severity::High, "request X-Auth-Token (value redacted)"}])
+      ["X-Auth-Token: undefined", "token: 42", "X-API-Key: pk_live_#{value}", "X-API-Key: AIza#{"a" * 35}",
+       "X-Request-Token: #{value}", "token: not a token at all, just words"].each { |header| found.call(header).should be_empty, header }
+    end
+  end
 end

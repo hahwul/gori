@@ -918,8 +918,33 @@ describe "Gori::Probe::Passive (new patterns)" do
           resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
           content_type: "application/json", body: %({"token":"x"}), req_headers: authed)
         hit = dets.find(&.code.==("cacheable_json")).not_nil!
-        hit.severity.should eq(Gori::Store::Severity::Medium)
+        hit.severity.should eq(Gori::Store::Severity::Low)
         hit.title.should contain("missing Cache-Control")
+      end
+    end
+
+    # What a shared cache may keep is another user's to read (RFC 9111 §3.5).
+    it "rates it Medium when a shared cache may keep the answer, Low otherwise" do
+      with_store do |store|
+        severity = ->(cache_control : String, auth : String) do
+          probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: #{cache_control}\r\n\r\n",
+            content_type: "application/json", body: %({"id":1}), req_headers: auth).find!(&.code.==("cacheable_json")).severity
+        end
+        medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+        bearer = "Authorization: Bearer abc\r\n"
+        severity.call("public, max-age=60", authed).should eq(medium)
+        severity.call("max-age=60", authed).should eq(medium)
+        severity.call("s-maxage=60", bearer).should eq(medium)
+        severity.call("public", bearer).should eq(medium)
+        severity.call("max-age=60", bearer).should eq(low)
+        severity.call("max-age=60, must-revalidate", bearer).should eq(medium)
+        # `Expires` is a lifetime too, once it is later than the answer.
+        {"" => medium, "Date: Tue, 31 Feb 2099 00:00:00 GMT\r\n" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
+          probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{date}Expires: Fri, 25 Dec 2099 00:00:00 GMT\r\n\r\n",
+            content_type: "application/json", body: %({"id":1}), req_headers: authed).find!(&.code.==("cacheable_json")).severity.should eq(wanted)
+        end
+        severity.call("private, max-age=60", authed).should eq(low)
+        severity.call("private", authed).should eq(low)
       end
     end
 

@@ -56,6 +56,10 @@ module Gori
         # later real `"password":"…"` member.
         class_getter json_credential : Regex { Utf8.tolerant(/"([A-Za-z0-9_.\[\]-]*(?:pass(?:word|wd|phrase)?|pwd|pswd|pw)\d?|client[_-]?secret|secret|api[_-]?(?:key|secret))"\s*:\s*"((?:[^"\\]++|\\.)+)"/i) }
 
+        # `<Password>hunter2</Password>`, and WS-Security's `<wsse:Password Type="…#PasswordText">`;
+        # a `#PasswordDigest` is a hash with a nonce in it.
+        class_getter xml_credential : Regex { Utf8.tolerant(/<(?:[\w.\-]{1,64}:)?([\w.\-]{0,64}(?:pass(?:word|wd|phrase)|pwd)\d?)(?:\s(?![^<>]*PasswordDigest)[^<>]*)?>([^<]{1,256})<\//i) }
+
         # Who is signing in, in the JSON body that holds a bare `pw`.
         class_getter json_key : Regex { Utf8.tolerant(/"([A-Za-z0-9_.-]{1,40})"\s*:/) }
 
@@ -70,6 +74,8 @@ module Gori
         # length: PCRE2 memchr-skips a literal where `String#includes?` walks every offset, and
         # PASSWORD_INPUT itself opens on `<input`, which a form-heavy page carries everywhere.
         class_getter password_gate : Regex { Utf8.tolerant(/password/i) }
+
+        class_getter password_tag_gate : Regex { Utf8.tolerant(/pass(?:w|p)|pwd/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.scheme == "http"
@@ -93,7 +99,13 @@ module Gori
           # transmitted password. A multipart login page is still caught by the response side.
           return if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
-          name = json_body?(ct, body) ? json_password(body) : form_password(body)
+          name = if json_body?(ct, body)
+                   json_password(body)
+                 elsif xml_body?(ct, body)
+                   xml_password(body)
+                 else
+                   form_password(body)
+                 end
           return if name.nil?
           acc << det(ctx, "cleartext_credentials",
             "Password submitted in a request body over cleartext HTTP",
@@ -105,6 +117,10 @@ module Gori
         private def json_body?(ct : String, body : String) : Bool
           return true if Gori::MediaType.json_document?(ct)
           (ct.empty? || MediaType.essence(ct) == "text/plain") && body.lstrip.starts_with?('{')
+        end
+
+        private def xml_body?(ct : String, body : String) : Bool
+          (ct.empty? || ct.includes?("xml")) && body.lstrip.starts_with?('<')
         end
 
         private def check_saml(ctx : Context, body : String, acc : Array(Detection)) : Nil
@@ -158,14 +174,24 @@ module Gori
             # transmitted secret. Keep walking: a real password can be a later member.
             next if no_secret?(m[2])
             name = m[1]
+            next if button?(name, m[2])
             next if bare_pw?(name) && !json_login?(body)
             return safe_name(name) if password_name?(name)
           end
           nil
         end
 
+        private def xml_password(body : String) : String?
+          return unless CleartextCredentials.password_tag_gate.matches?(body)
+          body.scan(CleartextCredentials.xml_credential) do |m|
+            next if m[2].blank? || no_secret?(m[2].strip)
+            return safe_name(m[1]) if password_name?(m[1])
+          end
+          nil
+        end
+
         private def no_secret?(value : String) : Bool
-          NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value)
+          NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value) || SecretInUrl.public_value?(value)
         end
 
         # `pw` alone is as often a width; beside a login name it is the password (`id=…&pw=…`).
@@ -187,7 +213,7 @@ module Gori
           SecretInUrl::LOGIN_NAMES.includes?(name) || SecretInUrl::LOGIN_IDS.includes?(name)
         end
 
-        # `forgot_password=Send` is the button, not the password. Only a form has buttons.
+        # `forgot_password=Send` is the button, not the password.
         private def button?(name : String, value : String) : Bool
           SecretInUrl.password_action.matches?(SecretInUrl.normalize(name)) &&
             CleartextCredentials.button_label.matches?(value)

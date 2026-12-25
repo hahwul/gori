@@ -151,4 +151,41 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       end
     end
   end
+
+  it "reads the hash behind Spring's and Django's name for its encoder" do
+    with_store do |store|
+      { %({"password":"{bcrypt}#{PWHASH_BCRYPT.sub("$2y", "$2a")}"})       => %(bcrypt in "password"),
+       %({"password":"bcrypt_sha256$#{PWHASH_BCRYPT.sub("$2y", "$2b")}"}) => %(bcrypt in "password"),
+       %({"password":"argon2#{PWHASH_ARGON2}"})                           => %(argon2 in "password"),
+       %({"password":"{argon2}#{PWHASH_ARGON2}"})                         => %(argon2 in "password"),
+      }.each { |body, evidence| pw_json(store, body).select(&.code.==("password_hash_exposed")).map(&.evidence).should eq([evidence]) }
+      probe_codes_of(pw_json(store, %({"password":"was #{PWHASH_BCRYPT}"}))).should_not contain("password_hash_exposed")
+    end
+  end
+
+  # A server component that hands a client one the whole user row. React doubles a leading `$`.
+  it "reads the data Next.js puts into a page, under a password's key only" do
+    with_store do |store|
+      found = ->(ct : String, body : String) { pw_json(store, body, ct: ct).select(&.code.==("password_hash_exposed")).map(&.evidence) }
+      row = ->(key : String) { %({"id":7,"#{key}":"$#{PWHASH_BCRYPT}"}) }
+      push = ->(key : String) { %(<script>self.__next_f.push([1,"5:[\\"$\\",\\"$L6\\",null,{\\"user\\":#{row.call(key).gsub("\"", "\\\"")}}]"])</script>) }
+      found.call("text/x-component", "5:[\"$\",\"$L6\",null,{\"user\":#{row.call("passwordHash")}}]\n").should eq([%(bcrypt in "passwordHash")])
+      found.call("text/html", push.call("password")).should eq([%(bcrypt in "password")])
+      found.call("text/html", "#{"<p>lorem ipsum</p>" * 5000}#{push.call("password")}").should eq([%(bcrypt in "password")])
+      found.call("text/html", %(<script id="__NEXT_DATA__" type="application/json">{"props":{"password":"#{PWHASH_BCRYPT}"}}</script>))
+        .should eq([%(bcrypt in "password")])
+      found.call("text/html", push.call("children")).should be_empty
+      found.call("text/x-component", %(5:["$","code",null,{"children":"#{PWHASH_BCRYPT}"}]\n)).should be_empty
+      found.call("text/html", %(<pre>{"password":"#{PWHASH_BCRYPT}"}</pre>)).should be_empty
+    end
+  end
+
+  it "reads a digest under each spelling of a password's key" do
+    with_store do |store|
+      %w[password PASSWORD user_passwd pwd Pwd user_pass password_md5].each do |key|
+        found = pw_json(store, %({"id":7,"#{key}":"#{"0a1b2c3d" * 4}"})).select(&.code.==("password_hash_exposed")).map(&.evidence)
+        found.should eq([%(MD5-length digest in "#{key}")])
+      end
+    end
+  end
 end

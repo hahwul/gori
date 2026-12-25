@@ -23,6 +23,11 @@ module Gori
       # an `.htpasswd` served as text (that is `exposed_config`'s), a hash quoted inside a longer
       # sentence, and a string with the right prefix but the wrong length. Evidence names the hash
       # family and the JSON key, never the hash.
+      #
+      # Next.js puts the same row into a page: whatever a server component hands a client one is in
+      # the page's own data (`__NEXT_DATA__`, `self.__next_f.push(…)`) or in the `text/x-component`
+      # answer to a navigation. That data holds the page's text as well, so there a hash counts only
+      # under a key that calls it a password.
       class PasswordHashExposed < Rule
         def info : RuleInfo
           RuleInfo.new("password_hash_exposed", "Password hash in response",
@@ -33,9 +38,13 @@ module Gori
         # A quoted value opening with a hash prefix. Two passes, not one alternation: each opens
         # on a literal PCRE can memchr for (`$`, `pbkdf2`/`scrypt`), where the single alternation
         # tried every `p` and `s` in the body and cost 40µs against 6µs over a 64 KiB JSON page.
+        #
+        # Spring Security and Django name the encoder in front of a hash that has a format of its own
+        # (`{bcrypt}$2a$…`, `bcrypt_sha256$$2b$…`, `argon2$argon2id$…`), and React writes a value's
+        # leading `$` twice.
         class_getter candidates : Array(Regex) do
           [
-            /(?<=")\$(?:2[aby]|argon2(?:id|i|d)|[156S]|wp\$2y)\$[^"\s]{8,300}(?=")/,
+            /(?<="|"\{bcrypt\}|"\{argon2\}|"bcrypt_sha256\$|"argon2)\$\$?(?:2[aby]|argon2(?:id|i|d)|[156S]|wp\$2y)\$[^"\s]{8,300}(?=")/,
             /(?<=")\$[PH]\$[^"\s]{31}(?=")/,
             /(?<=")(?:pbkdf2[_:]sha(?:1|256|512)[$:]|scrypt:\d)[^"\s]{8,300}(?=")/,
             /(?<=")AQAAAA[EI]AA[^"\s]{75,110}(?=")/,
@@ -72,6 +81,10 @@ module Gori
         class_getter keyed_digest : Regex do
           Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?"\s*:\s*"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128})"/)
         end
+        # One of these is in every key above. The alternation leaves PCRE no byte to skip on, and
+        # each of these has one: 7µs over a 54 KB page against 44µs.
+        class_getter digest_gates : Array(Regex) { [/assword/, /ASSWORD/, /asswd/, /[Pp]wd/, /_pass/].map { |rx| Utf8.tolerant(rx) } }
+
         # The whole key: a field, not a page or a chunk whose name ends so (`ResetPassword`,
         # `boarding_pass`, `token_for_password`).
         class_getter password_key : Regex { /\A"(?:[a-z]{1,4}_)?(?:(?:user|admin|db|hashed|encrypted|old|new|current|account|login|member|customer|client|master)[_\-.]?){0,3}(?:password|passwd|pwd|pass)(?:[_\-]?(?:hash|digest|md5|sha\d*))?"\z/i }
@@ -85,17 +98,49 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return unless Gori::MediaType.json_document?(ctx.content_type)
-          return unless text = ctx.body_text
+          if Gori::MediaType.json_document?(ctx.content_type)
+            return unless text = ctx.body_text
+            check_formats(ctx, acc, text, page: false) || check_digests(ctx, acc, text)
+          elsif text = next_data(ctx)
+            check_formats(ctx, acc, text, page: true)
+          end
+        end
+
+        # A page's data stands at its end, after the markup it was rendered from.
+        private def next_data(ctx : Context) : String?
+          return ctx.body_text if Gori::MediaType.essence(ctx.content_type) == "text/x-component"
+          return unless ctx.html? && (text = ctx.client_body_text)
+          text if PasswordHashExposed.next_marker.matches?(text)
+        end
+
+        class_getter next_marker : Regex { Utf8.tolerant(/__next_(?:f|data__)\b/i) }
+
+        # Reports the first hash in a format of its own; true when there was one.
+        private def check_formats(ctx : Context, acc : Array(Detection), text : String, *, page : Bool) : Bool
           PasswordHashExposed.candidates.each do |candidate|
             text.scan(candidate) do |m|
               raw = m[0]
               value = raw.gsub("\\/", "/")
+              # A script's string literal escapes the closing quote.
+              value = value.rchop('\\').sub("$$", "$") if page
               next unless family = family_of(value)
               next if sent_by_request?(ctx, raw, value)
-              return emit(ctx, acc, family, key_before(text, m.byte_begin(0)))
+              key = key_before(text, opening_quote(text, m.byte_begin(0)))
+              next if page && !PasswordHashExposed.password_key.matches?(key)
+              emit(ctx, acc, family, key)
+              return true
             end
           end
+          false
+        end
+
+        # The byte after the quote that opens the value: an encoder's name may stand between.
+        private def opening_quote(text : String, at : Int32) : Int32
+          text.to_slice[0, at].rindex('"'.ord.to_u8).try(&.+(1)) || at
+        end
+
+        private def check_digests(ctx : Context, acc : Array(Detection), text : String) : Nil
+          return unless PasswordHashExposed.digest_gates.any?(&.matches?(text))
           text.scan(PasswordHashExposed.keyed_digest) do |m|
             next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
             key = key_before(text, m.byte_begin(1))
@@ -134,6 +179,8 @@ module Gori
         private def key_before(text : String, quote_end : Int32) : String
           from = {quote_end - 1 - 96, 0}.max
           head = text.byte_slice(from, quote_end - 1 - from)
+          # In a script's string literal every quote is escaped, this value's too.
+          head = head.rchop('\\').gsub("\\\"", "\"") if head.ends_with?('\\')
           if m = PasswordHashExposed.json_key.match(head)
             return %("#{m[1]}")
           end

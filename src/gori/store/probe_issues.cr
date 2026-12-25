@@ -1,4 +1,5 @@
 require "db"
+require "../ascii_bytes"
 
 module Gori
   class Store
@@ -48,13 +49,8 @@ module Gori
     # waits. One captured page emits 8-15 detections, so the passive path was paying 8-15 commits
     # (and 16-30 SELECTs) for one flow.
     #
-    # This replays the SAME statements in the SAME order inside one transaction rather than
-    # folding the detections first. Folding is the tempting version and it is wrong here:
-    # `merge_evidence` treats `incoming` as ONE label (`parts.includes?(incoming)`), so handing it
-    # an already-", "-joined string appends the whole blob as a single label — visible corruption
-    # on every ACCUMULATING_EVIDENCE_CODES entry. The Group parity specs would not catch it
-    # either; they cover a batch applied to an EMPTY store, not composition against a row that
-    # already exists. Replaying verbatim needs no such argument: it is identical by construction.
+    # Each (code, host) of the batch is read once and written once, however many detections hit it:
+    # `ProbeRow` applies them in order, one at a time, by the rules a single upsert uses.
     #
     # `probe_generation` bumps once per batch instead of once per detection, which is also what
     # the Probe tab wants — see the repaint-rate note at tui/runner.cr.
@@ -69,7 +65,7 @@ module Gori
       ts = now_us
       wrote = false
       run = ->(c : DB::Connection) {
-        ds.each { |d| wrote = true if upsert_probe_issue_in(c, d, ts) }
+        wrote = upsert_probe_issues_in(c, ds, ts)
         nil
       }
       ok = exec_task_ok(run, background: true)
@@ -78,7 +74,7 @@ module Gori
     end
 
     # Would a proof for this (code, host) be kept: no row yet, a row without one, or a more
-    # severe observation (`upsert_probe_issue_in`'s rule). False for a suppressed pair. Asked
+    # severe observation (`upsert_probe_issues_in`'s rule). False for a suppressed pair. Asked
     # before the proving flow is written, so a rescan adds none.
     def probe_proof_wanted?(code : String, host : String, severity : Severity, url : String) : Bool
       return false if @db.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?",
@@ -101,55 +97,78 @@ module Gori
       raises && stored.starts_with?(SETTLED_OPENING) ? incoming || stored : stored
     end
 
-    # One detection's group-merge, run INSIDE a writer closure. False when (code, host) is
+    # The group-merge of `ds`, run INSIDE a writer closure. False when every (code, host) is
     # suppressed, so nothing was written. Shared with `promote_probe_oast`, which has to claim
     # a probe and write its finding in the same transaction.
-    private def upsert_probe_issue_in(c : DB::Connection, d : Probe::Detection, ts : Int64) : Bool
-      return false if c.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?",
-                        d.code, d.host, as: Int64)
-      existing = c.query_one?(
-        "SELECT id, affected, severity, evidence, title, proof_flow_id FROM probe_issues WHERE code = ? AND host = ?",
-        d.code, d.host, as: {Int64, String, Int32, String?, String, Int64?})
-      if existing
-        id, aff_json, sev, prev_evidence, prev_title, prev_proof = existing
-        new_aff = merged_affected(d.code, d.host, aff_json, d.url)
-        raises = raises_severity?(d.severity, d.url, sev, prev_evidence)
-        new_sev = raises ? d.severity.value : sev
-        # Keep the title in sync with the highest-severity observation: a code whose title
-        # is severity-dependent (reflected_param: HTML ⇒ Medium "Reflected parameter" vs
-        # non-HTML ⇒ Low "…(non-HTML context)") must not show an escalated badge next to the
-        # lower-severity title. Adopt the incoming title only when it RAISES severity; for
-        # fixed-title codes (the vast majority) this is a no-op.
-        new_title = raises ? d.title : prev_title
+    private def upsert_probe_issues_in(c : DB::Connection, ds : Indexable(Probe::Detection), ts : Int64) : Bool
+      # Hard deletes are rare, so one question for the batch instead of one per row.
+      muted = !c.query_one?("SELECT 1 FROM probe_suppressions LIMIT 1", as: Int64).nil?
+      rows = {} of {String, String} => ProbeRow?
+      ds.each do |d|
+        key = {d.code, d.host}
+        unless rows.has_key?(key)
+          if muted && probe_suppressed?(c, d)
+            rows[key] = nil
+          elsif stored = load_probe_row(c, d)
+            rows[key] = stored
+          else
+            rows[key] = ProbeRow.new(d)
+            next
+          end
+        end
+        next unless row = rows[key]
+        raises = raises_severity?(d.severity, d.url, row.severity, row.evidence)
         # For the type-labeled infoleak codes, accumulate every distinct type seen
         # for this (code, host) group so a later flow's different secret/error type
         # isn't masked by the first-wins COALESCE. Other codes keep their first
         # representative sample.
-        new_evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(prev_evidence, d.evidence) : kept_evidence(prev_evidence, d.evidence, raises)
-        # The proof follows the title: kept until a more severe observation brings its own.
-        new_proof = prev_proof.nil? || raises ? d.proof_flow_id || prev_proof : prev_proof
-        if new_aff
-          c.exec("UPDATE probe_issues SET hit_count = hit_count + 1, affected = ?, severity = ?, " \
-                 "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
-            new_aff, new_sev, new_title, new_evidence, ts, new_proof, id)
-        else # `affected` would be written back byte for byte — see `merged_affected`
-          c.exec("UPDATE probe_issues SET hit_count = hit_count + 1, severity = ?, " \
-                 "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
-            new_sev, new_title, new_evidence, ts, new_proof, id)
-        end
-      else
-        # OR IGNORE: this is a SELECT-then-INSERT across a transaction, so a peer process that
-        # inserted the same (code, host) in between would land on the table\'s UNIQUE — and a
-        # RAISE here does not merely lose this detection, it rolls back the whole writer batch
-        # and poisons the connection (see `update_scope_rule`). Ignoring is the right outcome
-        # anyway: the row exists, and the next detection for it takes the UPDATE branch above.
-        c.exec("INSERT OR IGNORE INTO probe_issues (code, category, host, title, severity, status, hit_count, " \
-               "affected, sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id) " \
-               "VALUES (?,?,?,?,?,0,1,?,?,?,?,?,?,?)",
-          d.code, d.category, d.host, d.title, d.severity.value,
-          [d.url].to_json, d.flow_id, d.evidence, ts, ts, d.repeater_id, d.proof_flow_id)
+        evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(row.evidence, d.evidence) : kept_evidence(row.evidence, d.evidence, raises)
+        row.hit(d, raises, evidence)
       end
-      true
+      wrote = false
+      rows.each do |key, row|
+        next unless row
+        wrote = true
+        row.write(c, ts)
+        remember_probe_row(key, row, ts)
+      end
+      wrote
+    end
+
+    private def probe_suppressed?(c : DB::Connection, d : Probe::Detection) : Bool
+      !c.query_one?("SELECT 1 FROM probe_suppressions WHERE code = ? AND host = ?", d.code, d.host, as: Int64).nil?
+    end
+
+    private def load_probe_row(c : DB::Connection, d : Probe::Detection) : ProbeRow?
+      stored = c.query_one?(
+        "SELECT id, hit_count, last_seen, severity, evidence, title, proof_flow_id FROM probe_issues WHERE code = ? AND host = ?",
+        d.code, d.host, as: {Int64, Int64, Int64, Int32, String?, String, Int64?})
+      return unless stored
+      id, hits, seen, severity, evidence, title, proof = stored
+      memo = @probe_row_memo[{d.code, d.host}]?
+      urls = memo.urls if memo && memo.id == id && memo.hits == hits && memo.seen == seen
+      urls ||= AffectedList.read(c.query_one("SELECT affected FROM probe_issues WHERE id = ?", id, as: String))
+      ProbeRow.new(id, hits, severity, evidence, title, proof, urls)
+    end
+
+    # Bounds `@probe_row_memo`. A page raises a dozen codes and a browse touches dozens of hosts.
+    # At 64 a session of six hosts already missed on nearly every write.
+    PROBE_ROW_MEMO_CAP = 512
+
+    # What the last write to a (code, host) left in its row. A captured page re-detects the same
+    # dozen findings, and each hit read and parsed a list of up to PROBE_AFFECTED_CAP URLs only to
+    # leave it as it was, on the capture path's one writer (P6). The count and the stamp vouch for
+    # the list: every write to a row by any process moves both, apart from those that touch neither
+    # and leave the list alone. Writer-fiber-only, like every other writer cache.
+    private record ProbeRowMemo, id : Int64, hits : Int64, seen : Int64, urls : AffectedList
+
+    @probe_row_memo = {} of {String, String} => ProbeRowMemo
+
+    private def remember_probe_row(key : {String, String}, row : ProbeRow, ts : Int64) : Nil
+      @probe_row_memo.delete(key) # so that a write puts it back in at the end
+      return unless id = row.id   # a peer opened the row first
+      @probe_row_memo[key] = ProbeRowMemo.new(id, row.hits, ts, row.urls.kept)
+      @probe_row_memo.shift if @probe_row_memo.size > PROBE_ROW_MEMO_CAP
     end
 
     # Codes whose evidence is a TYPE LABEL drawn from a small vocabulary (a secret kind, an
@@ -165,7 +184,7 @@ module Gori
     #
     # Membership requires the evidence string to survive a `", "` split/re-join round trip
     # (see merge_evidence): a label that embeds its own ", " would be split into fragments.
-    # `jwt_sensitive_claims` is already a ", "-joined claim list, which is idempotent here;
+    # `jwt_sensitive_claims` is already a ", "-joined claim list, merged claim by claim;
     # `cookie_prefix_violation` joins its unmet requirements with " + " for the same reason.
     ACCUMULATING_EVIDENCE_CODES = Set{
       "secret_in_body", "error_stack_leak", "secret_in_ws",
@@ -187,9 +206,15 @@ module Gori
     def self.merge_evidence(existing : String?, incoming : String?) : String?
       return existing if incoming.nil? || incoming.empty?
       return incoming if existing.nil? || existing.empty?
+      return existing if existing == incoming
       parts = existing.split(", ").map(&.strip).reject(&.empty?)
-      return existing if parts.includes?(incoming) || parts.size >= PROBE_EVIDENCE_CAP
-      (parts << incoming).join(", ")
+      held = parts.size
+      # `jwt_sensitive_claims` brings several labels at once, and none of them may go in twice.
+      incoming.split(", ") do |label|
+        label = label.strip
+        parts << label unless label.empty? || parts.includes?(label) || parts.size >= PROBE_EVIDENCE_CAP
+      end
+      parts.size == held ? existing : parts.join(", ")
     end
 
     # The WHERE fragment the three list/count entry points share, so a filter added to one
@@ -471,88 +496,146 @@ module Gori
       [] of String
     end
 
-    # The `affected` column after one more hit on `url`: parse it, add the URL unless it is
-    # already there or the list is at PROBE_AFFECTED_CAP, serialize — or nil when that would
-    # write back exactly the bytes already stored, so the UPDATE can leave the column alone.
-    #
-    # During a fuzz run the passive rules re-detect the same issue on every result, and the
-    # list is already full (or already holds the URL) for nearly all of them: the parse of a
-    # 50-URL array and its re-serialization ran per result on the writer fiber, the capture
-    # path's one writer (P6). `AffectedMemo` holds what the last write to a (code, host) made
-    # of its list, and answers only while the stored string is byte-identical to it, so a
-    # write from anywhere else — another process, a delete and re-insert — is a miss, and a
-    # miss is the full path, verbatim. Writer-fiber-only, like every other writer cache.
-    private def merged_affected(code : String, host : String, stored : String, url : String) : String?
-      key = {code, host}
-      memo = @probe_affected_memo[key]?
-      if memo && memo.json == stored
-        return nil if memo.includes?(url) || memo.size >= PROBE_AFFECTED_CAP
-        json = memo.append(url)
-        @probe_affected_memo.delete(key) unless memo.valid?
-        return json
-      end
-      urls = parse_affected(stored)
-      urls << url if !urls.includes?(url) && urls.size < PROBE_AFFECTED_CAP
-      json = urls.to_json
-      @probe_affected_memo.clear if @probe_affected_memo.size >= PROBE_AFFECTED_MEMO_CAP
-      if m = AffectedMemo.from_json?(json)
-        @probe_affected_memo[key] = m
-      else
-        @probe_affected_memo.delete(key)
-      end
-      json
-    end
-
-    # Bounds `@probe_affected_memo`: the issues a run keeps re-hitting are a handful, and a
-    # miss is only the full path plus one parse to seed the entry.
-    PROBE_AFFECTED_MEMO_CAP = 64
-
-    @probe_affected_memo = {} of {String, String} => AffectedMemo
-
-    # One `affected` string and what `parse_affected` makes of it — the membership and the
-    # count the cap/dedup rule reads — held only while writing the parsed list back
-    # reproduces the string exactly (`valid?`). That is the property that lets an unchanged
-    # hit skip the rewrite and an append be a splice: both are then byte-identical to the
-    # parse/add/`to_json` they stand in for. A string it does not hold (a URL that does not
-    # survive a JSON round trip, say) is simply never memoised, and takes the full path.
-    private class AffectedMemo
+    # The `affected` column of one row: the JSON array as stored, and how many URLs it holds.
+    private struct AffectedList
       getter json : String
       getter size : Int32
-      getter? valid : Bool = true
 
-      def self.from_json?(json : String) : AffectedMemo?
-        urls = Array(String).from_json(json)
-        return nil unless urls.to_json == json
-        new(json, urls)
-      rescue
-        nil
+      def initialize(@json : String, @size : Int32)
       end
 
-      def initialize(@json : String, urls : Array(String))
-        @urls = urls.to_set
-        @size = urls.size
+      def self.of(url : String) : AffectedList
+        new([url].to_json, 1)
       end
 
-      def includes?(url : String) : Bool
-        @urls.includes?(url)
+      # Parsed, so that a list that is no array of strings starts over, as it reads everywhere else.
+      def self.read(stored : String) : AffectedList
+        urls = begin
+          Array(String).from_json(stored)
+        rescue
+          [] of String
+        end
+        new(urls.to_json, urls.size)
       end
 
-      # The json the full path writes after appending `url` (`to_json` of the parsed list plus
-      # `url`: the stored string minus its `]`, a comma, the new element), and the memo moved
-      # onto it. The parsed form of the new element must serialize back to the same bytes for
-      # the memo to stay exact; when it does not, `valid?` goes false and the caller drops it.
-      def append(url : String) : String
+      def full? : Bool
+        @size >= PROBE_AFFECTED_CAP
+      end
+
+      # The list with `url` in it, or nil when it is there already or finds no room.
+      def with(url : String) : AffectedList?
+        return if full?
         element = url.to_json
-        @json = String.build do |io|
+        return if holds?(element.to_slice)
+        longer = String.build(@json.bytesize + element.bytesize + 1) do |io|
           io.write(@json.to_slice[0, @json.bytesize - 1])
           io << ',' unless @size == 0
           io << element << ']'
         end
-        parsed = String.from_json(element)
-        @valid = parsed.to_json == element
-        @urls << parsed
-        @size += 1
-        @json
+        AffectedList.new(longer, @size + 1)
+      end
+
+      # What a cache has to keep. A full list never changes again, so its length says it all.
+      def kept : AffectedList
+        full? ? AffectedList.new("", @size) : self
+      end
+
+      # Is `element`, a URL with its quotes, one of the strings of the array? A hit right after a
+      # `[` or a `,` is a whole string: an escaped quote follows a backslash, and a hit that began
+      # at the quote closing a string would have to be the URL `,`.
+      private def holds?(element : Bytes) : Bool
+        array = @json.to_slice
+        at = 0
+        while at = AsciiBytes.index(array, element, at)
+          return true if at > 0 && (array[at - 1] === '[' || array[at - 1] === ',')
+          at += 1
+        end
+        false
+      end
+    end
+
+    # One (code, host) row while the detections of a batch are applied to it.
+    private class ProbeRow
+      # What only the detection that opens the row settles. No `Probe::Detection` held here: a build
+      # with the Store alone (`bench/`) has no such type, and resolves the types of a class's variables
+      # even when nothing makes one.
+      private record Opening, code : String, category : String, host : String, flow_id : Int64?, repeater_id : Int64?
+
+      getter id : Int64?
+      getter hits : Int64
+      getter severity : Int32
+      getter evidence : String?
+      getter urls : AffectedList
+      @title : String
+      @proof : Int64?
+      @added = 0_i64
+      @longer = false  # `urls` grew
+      @changed = false # so did, or changed, anything besides the count and the time
+      @opening : Opening? = nil
+
+      # A stored row.
+      def initialize(@id : Int64, @hits, @severity, @evidence, @title, @proof, @urls)
+      end
+
+      # A row that `d` opens.
+      def initialize(d : Probe::Detection)
+        @opening = Opening.new(d.code, d.category, d.host, d.flow_id, d.repeater_id)
+        @hits = 1_i64
+        @severity = d.severity.value
+        @evidence = d.evidence
+        @title = d.title
+        @proof = d.proof_flow_id
+        @urls = AffectedList.of(d.url)
+      end
+
+      def hit(d : Probe::Detection, raises : Bool, evidence : String?) : Nil
+        @hits += 1
+        @added += 1
+        if longer = @urls.with(d.url)
+          @urls = longer
+          @longer = @changed = true
+        end
+        @changed = true if raises || evidence != @evidence
+        @evidence = evidence
+        # The proof follows the title: kept until a more severe observation brings its own.
+        if (proof = d.proof_flow_id) && (@proof.nil? || raises)
+          @proof = proof
+          @changed = true
+        end
+        return unless raises
+        # Keep the title in sync with the highest-severity observation: a code whose title
+        # is severity-dependent (reflected_param: HTML ⇒ Medium "Reflected parameter" vs
+        # non-HTML ⇒ Low "…(non-HTML context)") must not show an escalated badge next to the
+        # lower-severity title. Adopt the incoming title only when it RAISES severity; for
+        # fixed-title codes (the vast majority) this is a no-op.
+        @severity = d.severity.value
+        @title = d.title
+      end
+
+      def write(c : DB::Connection, ts : Int64) : Nil
+        if opening = @opening
+          insert(c, opening, ts)
+        elsif @changed
+          c.exec("UPDATE probe_issues SET hit_count = hit_count + ?, affected = COALESCE(?, affected), severity = ?, " \
+                 "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
+            @added, @longer ? @urls.json : nil, @severity, @title, @evidence, ts, @proof, @id)
+        else
+          c.exec("UPDATE probe_issues SET hit_count = hit_count + ?, last_seen = ? WHERE id = ?", @added, ts, @id)
+        end
+      end
+
+      private def insert(c : DB::Connection, opening : Opening, ts : Int64) : Nil
+        # OR IGNORE: this is a SELECT-then-INSERT across a transaction, so a peer process that
+        # inserted the same (code, host) in between would land on the table's UNIQUE — and a
+        # RAISE here does not merely lose this detection, it rolls back the whole writer batch
+        # and poisons the connection (see `update_scope_rule`). Ignoring is the right outcome
+        # anyway: the row exists, and the next detection for it takes the UPDATE branch above.
+        done = c.exec("INSERT OR IGNORE INTO probe_issues (code, category, host, title, severity, status, hit_count, " \
+                      "affected, sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id) " \
+                      "VALUES (?,?,?,?,?,0,?,?,?,?,?,?,?,?)",
+          opening.code, opening.category, opening.host, @title, @severity, @hits,
+          @urls.json, opening.flow_id, @evidence, ts, ts, opening.repeater_id, @proof)
+        @id = done.last_insert_id if done.rows_affected > 0
       end
     end
   end

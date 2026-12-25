@@ -2,6 +2,7 @@ require "./rule"
 require "./markup"
 require "./secrets"
 require "./cleartext_credentials"
+require "./secret_in_url"
 require "../../media_type"
 
 module Gori
@@ -92,7 +93,7 @@ module Gori
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
-            {/(?:\\n|") {2,8}at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError},
+            {/(?:\\n|") {0,6}  at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError, %r{  at }},
             # Express's default handler (finalhandler) escapes the stack onto ONE line, each
             # newline a `<br>` and each indent `&nbsp;`, which the line-anchored frame above
             # cannot see. The markup plus a `path:line:col` is that page and nothing else.
@@ -102,17 +103,25 @@ module Gori
             {/\bSQLSTATE(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
             # What the drivers of the other databases say, in the server's own words: MySQL and
             # MariaDB, PostgreSQL, SQL Server, SQLite (Node and Python), MongoDB, and the member
-            # node's mysql2 adds to an error that was sent whole.
+            # node's mysql2 adds to an error that was sent whole. .NET's JSON writers escape quotes.
             {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
-            {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
-            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;)/, "SQL Server error", Shown::Inline},
+            {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);|\\u0022)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
+            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
             {/\bSQLITE_ERROR: (?=[a-z0-9]+ ["'\w])|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
-            # The driver's own class in front of what the server said: Ruby's pg and mysql2, Python's
-            # psycopg through SQLAlchemy, and classic ASP's OLE DB.
-            {/\bPG::[A-Z]\w{0,60}: ERROR:|\(psycopg2?\.(?:errors\.)?\w{1,60}\) /, "PostgreSQL error", Shown::OnError},
             {/\bMysql2::Error: /, "MySQL error", Shown::OnError},
+            {/\bUnknown column (?<!Mysql2::Error: Unknown column )(?:\\?'|\\u0027|&#0?39;)[^'\\&]{1,80}(?:\\?'|\\u0027|&#0?39;) in (?:\\?'|\\u0027|&#0?39;)(?:where|field|order|group|on|having) /, "MySQL error", Shown::OnError},
+            {/\bAccess denied for user (?<!Mysql2::Error: Access denied for user )(?:\\?'|\\u0027|&#0?39;)[^'\\&]{0,80}(?:\\?'|\\u0027|&#0?39;)@/, "MySQL error", Shown::OnError},
+            {/\bInvalid (?:column|object) name (?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::OnError},
+            # node-postgres sends its error as an object of the server's own fields. SQLAlchemy ends
+            # every error with a link, and Prisma names the call, with the file under it.
+            {/"severity"\s*:\s*"(?:ERROR|FATAL)"\s*,\s*"code"\s*:\s*"[0-9A-Z]{5}"/, "PostgreSQL error", Shown::OnError},
+            {/sqlalche\.me\\?\/e\\?\/\d\d\\?\//, "SQLAlchemy error", Shown::OnError},
+            {/Invalid `prisma\.\w{1,80}\.\w{1,40}\(\)` invocation/, "Prisma error", Shown::OnError},
+            # The driver's own class in front of what the server said: Ruby's pg (and mysql2, above),
+            # Python's psycopg through SQLAlchemy, and classic ASP's OLE DB.
+            {/\bPG::[A-Z]\w{0,60}: ERROR:|\(psycopg2?\.(?:errors\.)?\w{1,60}\) /, "PostgreSQL error", Shown::OnError},
             {/Microsoft OLE DB Provider for [\s\S]{1,90}?error '/, "OLE DB error", Shown::OnError},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
@@ -161,7 +170,10 @@ module Gori
             # Warning/Notice/Fatal would anchor on prose. The optional `</b>`/`<b>` admit both
             # html_errors settings from one pattern. Precision tier is the `\.php\(\d+\)` frame
             # below: a page QUOTING the error matches too, exactly as it does there.
+            # A template's file has another name (`.phtml`, `.inc`), so the markup stands for it there,
+            # and CodeIgniter 3 prints a box of its own.
             {/\.php(?:<\/b>)? on line (?:<b>)?\d+/, "PHP error output", Shown::Inline},
+            {/<\/b> on line <b>\d+<\/b>|<h4>A PHP Error was encountered<\/h4>/, "PHP error output", Shown::Inline},
             # A real PHP stack/trace frame ("… /var/www/app.php(42): …") — the paren+line form
             # a path reference lacks; keeps the FP-prone bare "app.php:42" colon form out.
             {/\.php\(\d+\)/, "PHP stack frame", Shown::Inline},
@@ -266,9 +278,10 @@ module Gori
             acc << error_leak(ctx, shown, resp.status, label) if disclosed?(pat, gate, text)
           end
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
-          # its second 64 KiB as in its first.
-          check_secrets(ctx, acc, ctx.client_body_text || text)
-          check_public_tokens(ctx, acc, text)
+          # its second 64 KiB as in its first, and past the client cap in a long one.
+          client = ctx.client_body_text || text
+          check_secrets(ctx, acc, ctx.long_script_text || client)
+          check_public_tokens(ctx, acc, client)
           # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
@@ -279,16 +292,33 @@ module Gori
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
             Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
+          return unless Secrets.jwt[0].matches?(text)
+          # A Supabase project has two keys, both of them JWTs. The `anon` one is for the page; the
+          # `service_role` one passes over every row-level policy.
+          scanned = 0
+          text.scan(Secrets.jwt[0]) do |m|
+            if SecretInUrl.supabase_role?(m[0], "service_role")
+              acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body",
+                Store::Severity::High, "Supabase service_role key")
+              break
+            end
+            break if (scanned += 1) >= MAX_JWTS
+          end
           # A JWT is reported separately at Info, NOT as a High `secret_in_body`: shipping the
           # client its own token is the normal design, not a disclosure (see Secrets.jwt).
           acc << leak(ctx, "jwt_in_body", "JSON Web Token in a response body",
-            Store::Severity::Info, nil) if Secrets.jwt[0].matches?(text)
+            Store::Severity::Info, nil)
         end
+
+        MAX_JWTS = 32
 
         # What a web server sends for a file it has no better type for, or a key, config or script by
         # its extension. Such a body is read for credentials alone, and only when it is text: a
         # binary download fails on its first bytes.
-        FILE_TYPES = Set{"application/octet-stream", "application/x-x509-ca-cert", "application/x-pem-file",
+        # `binary/octet-stream` is what S3 gives an object uploaded with no type, `application/x-trash`
+        # what Debian gives a `.bak`.
+        FILE_TYPES = Set{"application/octet-stream", "binary/octet-stream", "application/x-trash",
+                         "application/x-httpd-php", "application/x-x509-ca-cert", "application/x-pem-file",
                          "application/pkcs8", "application/x-yaml", "application/yaml", "application/toml",
                          "application/x-sh", "application/sql", "application/x-sql", "application/x-httpd-php-source"}
 

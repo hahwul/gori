@@ -60,4 +60,22 @@ describe Gori::Probe::Passive::Cors do
       severity.call("api.acme.test", "http://app.acme.test", "Sec-Fetch-Site: cross-site\r\n").should eq(high)
     end
   end
+
+  # `app.hubspot.com` calling `api.hubapi.com`: an allowlist and a server that trusts anyone answer
+  # it alike, and only the active check can tell.
+  it "reports another site's page that really asked as Medium, and an edited Origin as High" do
+    with_store do |store|
+      severity = ->(headers : String) do
+        probe_analyze(store, host: "api.hub.test", content_type: "application/json", body: "{}",
+          req_headers: "Origin: https://app.site.test\r\n#{headers}",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://app.site.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .find!(&.code.==("cors_reflected_origin")).severity
+      end
+      cross = "Sec-Fetch-Site: cross-site\r\n"
+      severity.call("#{cross}Referer: https://app.site.test/\r\n").should eq(Gori::Store::Severity::Medium)
+      severity.call("#{cross}Referer: https://app.site.test\r\n").should eq(Gori::Store::Severity::Medium)
+      [cross, "Referer: https://app.site.test/\r\n", "#{cross}Referer: https://www.hub.test/\r\n",
+       "#{cross}Referer: https://app.site.test.evil/\r\n"].each { |headers| severity.call(headers).should eq(Gori::Store::Severity::High), headers }
+    end
+  end
 end

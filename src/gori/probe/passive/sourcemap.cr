@@ -62,8 +62,7 @@ module Gori
         # decode hit its cap (`ctx.body_capped?` — the body really is longer than what was
         # scanned), decode once more and look at the tail. Bounded three ways: JS responses only,
         # truncated bodies only, and only after the free prefix scan has already missed.
-        TAIL_DECODE_CAP = 8 * 1024 * 1024
-        TAIL_WINDOW     = 8 * 1024
+        TAIL_WINDOW = 8 * 1024
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           if ref = SourceMap.reference(ctx)
@@ -97,31 +96,26 @@ module Gori
         # Last TAIL_WINDOW bytes of the fully decoded body, or nil when the prefix already covered
         # the whole file (nothing left to look at). Decoding is tolerant and never raises.
         private def self.tail_text(ctx : Context) : String?
-          return nil unless ctx.body_capped?
-          text, size = tail_window(ctx.detail.response_head, ctx.detail.response_body) || return nil
-          text if size > Context::CLIENT_BODY_CAP
+          ctx.long_script.try { |bytes| tail(bytes) }
         end
 
         # The comment in the last TAIL_WINDOW bytes of a response body, where bundlers append it.
         # `Active::SourcemapActive` reads only this, never the shared prefix, when it plans a fetch;
         # an unencoded body's tail is a slice of the stored bytes.
         def self.tail_reference(head : Bytes?, body : Bytes?) : String?
-          text, _ = tail_window(head, body) || return nil
-          comment(text)
+          return nil if body.nil? || body.empty?
+          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, Context::SCRIPT_BODY_CAP)
+          comment(tail(decoded || body))
         end
 
-        # The decoded body's last TAIL_WINDOW bytes as text, and the decoded size.
-        private def self.tail_window(head : Bytes?, body : Bytes?) : {String, Int32}?
-          return nil if body.nil? || body.empty?
-          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, TAIL_DECODE_CAP)
-          bytes = decoded || body
+        private def self.tail(bytes : Bytes) : String
           # `Utf8.text`, not `String#scrub`: this runs on every capped JS response on the fiber
           # the passive scan shares with the proxy, so ask `valid_encoding?` and repair only what
           # needs it — 70.6µs → 8.4µs over a 16 KiB valid slice. A tail cut at a fixed byte offset
           # CAN land mid-codepoint, and that case walks twice (validate, then scrub) for ~5% over
           # the old spelling; a minified bundle's last 16 KiB is ASCII far more often than not,
           # so the trade is the same one `Gori::Utf8` argues for everywhere else.
-          {Utf8.text(bytes[{bytes.size - TAIL_WINDOW, 0}.max..]), bytes.size}
+          Utf8.text(bytes[{bytes.size - TAIL_WINDOW, 0}.max..])
         end
 
         # The reference is server-controlled text landing in stored evidence + the TUI: keep it

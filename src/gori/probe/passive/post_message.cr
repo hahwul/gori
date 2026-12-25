@@ -1,21 +1,23 @@
 require "./rule"
+require "./message_guard"
 
 module Gori
   module Probe
     module Passive
       # Cross-origin messaging weaknesses (category "client") — the "other client-side sink
-      # points" family, centred on window.postMessage. Three signals, over the comment-stripped
+      # points" family, centred on window.postMessage. Four signals, over the comment-stripped
       # fragments (Context#client_scripts_nocomment): string literals ("message", "*") stay
       # visible for the string-key form, but commented-out example code no longer false-matches:
       #   * a WINDOW message handler that consults neither the origin nor the source of the
       #     message — the classic missing sender check that lets any frame drive the handler;
+      #   * one whose check a host of the attacker's own passes (`e.origin.indexOf("acme.com")`);
       #   * postMessage(data, "*") — a wildcard target origin, leaking the message to any
       #     document that happens to occupy the target window; and
       #   * document.domain = … — a same-origin relaxation that widens the trust boundary.
       class PostMessage < Rule
         def info : RuleInfo
           RuleInfo.new("post_message", "Cross-origin messaging (postMessage)",
-            "Flags message handlers with no origin check, postMessage(...) to a wildcard target origin, and document.domain relaxation.",
+            "Flags message handlers with no origin check or one that a look-alike host passes, postMessage(...) to a wildcard target origin, and document.domain relaxation.",
             Category::CLIENT)
         end
 
@@ -24,7 +26,20 @@ module Gori
         # it: `e=>{`, `e=>run(e.data)`, Terser's `(e=>{`). The groups are a function's first
         # parameter and an arrow's sole plain one. A handler
         # passed by NAME is `named_listener`'s.
-        class_getter listener : Regex { Utf8.tolerant(/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/) }
+        #
+        # Behind the two usual ways to register stand old IE's, the `eventer(messageEvent, …)` of a snippet
+        # that a great many embeds copied, and jQuery's on its window. One pattern each, so that PCRE keeps
+        # a literal to skip ahead on: all in one cost 5x the first.
+        class_getter listeners : Array(Regex) do
+          [/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/,
+           /\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, /\bmessageEvent\s*,/,
+           /\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message(?:\.[\w.\-]+)?["'`]\s*,/].map { |re| listener_for(re) }
+        end
+
+        private def self.listener_for(registration : Regex) : Regex
+          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/)
+        end
+
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
         # around the call can tell whether that function checks the origin.
@@ -48,6 +63,14 @@ module Gori
         end
         # `t=e.source;if(t!==window)`: the source compared under a name of its own.
         class_getter source_named : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*=\s*[\w$]+(?<!\bdata)\.source\b[\s\S]{0,600}?(?:(?<![\w$.])\1\s*[!=]==?+\s*+(?!["'`])|[^"'`\s!=]\s*[!=]==?\s*\1(?![\w$]))/) }
+        # A check on the origin that names of the attacker's own pass: the trusted host anywhere in it
+        # (`.indexOf("acme.com")`, `/acme\.com/.test(e.origin)`), only in front
+        # (`.startsWith("https://acme.com")` lets `https://acme.com.evil.test` in), or behind without the
+        # dot (`.endsWith("acme.com")`, `https://evilacme.com`).
+        class_getter weak_origin : Regex do
+          literal = /["'`](?!["'`])(?!\^[^"'`]*\$["'`])/
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.)[^"'`:\/]+["'`])|(?<!\$)(?<!\$\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+        end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
         class_getter consent_protocol : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)(?:Return|Call)\b/) }
@@ -108,10 +131,7 @@ module Gori
           return if scripts.empty?
           emitted = Set(String).new
           scripts.each_with_index do |code, i|
-            if !emitted.includes?("no_origin") && unchecked_handler?(code, ctx, ctx.client_code[i]) && emitted.add?("no_origin")
-              acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
-                Store::Severity::Medium, "message listener, no .origin or .source check")
-            end
+            check_handlers(ctx, code, ctx.client_code[i], emitted, acc)
             if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
@@ -123,15 +143,67 @@ module Gori
           end
         end
 
+        private def check_handlers(ctx : Context, code : String, stripped : String, emitted : Set(String),
+                                   acc : Array(Detection)) : Nil
+          return if emitted.includes?("no_origin") && emitted.includes?("weak_origin")
+          unchecked, weak = judge_handlers(code, ctx, stripped)
+          if unchecked && emitted.add?("no_origin")
+            acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
+              Store::Severity::Medium, "message listener, no .origin or .source check")
+          end
+          if weak && emitted.add?("weak_origin")
+            acc << pm(ctx, "postmessage_weak_origin", "postMessage origin check that a look-alike host passes",
+              Store::Severity::Medium, "message listener, .origin checked by a part of it")
+          end
+        end
+
         # `stripped` when its offsets are `code`'s, for telling a match in a string from a live one.
-        private def live_bytes(code : String, stripped : String) : Bytes
+        protected def self.live_bytes(code : String, stripped : String) : Bytes
           (stripped.bytesize == code.bytesize ? stripped : code).to_slice
         end
 
-        # True when `code` registers an INLINE window message handler that does not check the sender
-        # in its parameters or its body. Scans every handler in
+        # Does `code` register a window message handler that does not check the sender in its parameters
+        # or its body, and one whose check is weak? Scans every handler in
         # the fragment: a bundle can register several, and one that checks its sender must not
         # vouch for one that does not.
+        private def judge_handlers(code : String, ctx : Context, stripped : String) : {Bool, Bool}
+          unchecked = weak = false
+          worker = nil # read once per script, and only for a handler it can decide
+          PostMessage.each_handler(code, stripped) do |handler|
+            if PostMessage.own_scope?(handler.receiver)
+              worker = PostMessage.worker?(stripped, ctx) if worker.nil?
+              next if worker
+            end
+            weak ||= handler.weak?
+            unchecked ||= handler.unchecked?
+            break if weak && unchecked
+          end
+          {unchecked, weak}
+        end
+
+        # A window message handler: its body at [from, to), its parameter (nil when it is taken apart) and
+        # what it was registered on. `named` is one given by name, which counts only when it reads the
+        # message.
+        record Handler, body : String, from : Int32, to : Int32, param : String?, receiver : String?,
+          named : Bool, destructured : Bool do
+          def weak? : Bool
+            PostMessage.weak_origin.matches?(body)
+          end
+
+          def unchecked? : Bool
+            return false if destructured || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
+            named ? body.includes?("#{param}.data") : !PostMessage.hands_event_on?(body, param)
+          end
+
+          # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
+          # call is anybody's.
+          def guarded(live : Bytes, raw : Bytes) : Array({Int32, Int32})
+            return [] of {Int32, Int32} if weak? || PostMessage.consent_protocol.matches?(body)
+            MessageGuard.new(live, raw, from, to, destructured ? nil : param).spans
+          end
+        end
+
+        # Yields the handlers `code` registers on a window, those written in place first.
         #
         # BYTE offsets: `m.end(0)` and a char slice each re-walk a non-ASCII script from its
         # start, per handler (792ms on one 256 KiB flow). `Utf8.text` repairs a window cut
@@ -139,61 +211,62 @@ module Gori
         #
         # `stripped` is the same script with string contents blanked: a handler that is blank there
         # is text, such as the source of a worker the page starts from a `Blob`.
-        private def unchecked_handler?(code : String, ctx : Context, stripped : String) : Bool
+        def self.each_handler(code : String, stripped : String, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
-          worker = nil # read once per script, and only for a handler it can decide
           judged = 0
-          code.scan(PostMessage.listener) do |m|
-            next if live[m.byte_begin(0)] == ' '.ord || PostMessage.destructured.matches?(m[0])
-            receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-            next unless JsScan.window?(receiver)
-            next if PostMessage.own_scope?(receiver) && (worker = PostMessage.worker?(stripped, ctx) if worker.nil?; worker)
-            return false if (judged += 1) > MAX_HANDLERS
-            # A function's match ends past its `{`, an arrow's before its body.
-            open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
-            return true if unchecked_body?(Utf8.text(bytes[open, JsScan.handler_end(live, open) - open]), m[1]? || m[2]? || m[3]?)
+          listeners.each do |re|
+            code.scan(re) do |m|
+              next if live[m.byte_begin(0)] == ' '.ord
+              receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
+              next unless JsScan.window?(receiver)
+              return if (judged += 1) > MAX_HANDLERS
+              # A function's match ends past its `{`, an arrow's before its body.
+              open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
+              stop = JsScan.handler_end(live, open)
+              yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, m[1]? || m[2]? || m[3]?, receiver,
+                false, destructured.matches?(m[0]))
+            end
           end
-          unchecked_named?(code, ctx, stripped, live)
-        end
-
-        # The same for a handler given by name. Unlike one written in place it counts only when it
-        # reads the message, and up to its own end.
-        private def unchecked_named?(code : String, ctx : Context, stripped : String, live : Bytes) : Bool
-          bytes = code.to_slice
           judged = 0
-          code.scan(PostMessage.named_listener) do |m|
+          code.scan(named_listener) do |m|
             at = m.byte_begin(0)
             next if live[at] == ' '.ord
             receiver = JsScan.receiver_before(bytes, at)
             next unless JsScan.window?(receiver)
-            return false if (judged += 1) > MAX_NAMED
-            next unless found = definition(bytes, live, at, m[1])
-            body, param = found
-            next if !body.includes?("#{param}.data") || checks_sender?(body) || event_judged?(body, param)
-            return !(PostMessage.own_scope?(receiver) && PostMessage.worker?(stripped, ctx))
+            return if (judged += 1) > MAX_NAMED
+            next unless found = definition(live, at, m[1])
+            open, param = found
+            stop = JsScan.handler_end(live, open)
+            yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, param, receiver, true, false)
           end
-          false
+        end
+
+        # Where the handlers of `code` act only on a sender they know, in the order they are read.
+        def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
+          live = live_bytes(code, stripped)
+          spans = [] of {Int32, Int32}
+          each_handler(code, stripped) { |handler| spans.concat(handler.guarded(live, code.to_slice)) }
+          spans
         end
 
         MAX_NAMED = 16
 
-        # The body and the parameter of the function called `name` at `at`, or nil. A minifier gives
+        # Where the body of the function called `name` at `at` starts, and its parameter, or nil. A
+        # minifier gives
         # every scope's first function the same name, so it must be in scope there: the last one before
         # `at`, or the only one behind it.
-        private def definition(bytes : Bytes, live : Bytes, at : Int32, name : String) : {String, String}?
+        private def self.definition(live : Bytes, at : Int32, name : String) : {Int32, String}?
           from = {at - DEFINITION_WINDOW, 0}.max
           found = nil
-          Utf8.text(live[from, {at + DEFINITION_WINDOW, live.size}.min - from]).scan(PostMessage.named_function) do |m|
+          Utf8.text(live[from, {at + DEFINITION_WINDOW, live.size}.min - from]).scan(named_function) do |m|
             next unless (m[1]? || m[2]?) == name && (param = m[3]? || m[4]?)
             start = from + m.byte_begin(0)
             next unless JsScan.in_scope?(live, start, at)
             return nil if found && start > at
             found = {from + m.byte_end(0), param}
           end
-          return nil unless found
-          open, param = found
-          {Utf8.text(bytes[open, JsScan.handler_end(live, open) - open]), param}
+          found
         end
 
         # The names a worker has too: `window`, `parent` and the rest exist only in a page.
@@ -201,21 +274,20 @@ module Gori
           receiver.nil? || receiver.in?("self", "globalThis")
         end
 
-        private def unchecked_body?(body : String, param : String?) : Bool
-          !checks_sender?(body) && !hands_event_on?(body, param) && !event_judged?(body, param)
+        def self.checks_sender?(body : String) : Bool
+          checks_origin?(body) || consent_protocol.matches?(body)
         end
 
-        private def checks_sender?(body : String) : Bool
-          PostMessage.sender_check.matches?(body) || PostMessage.source_named.matches?(body) ||
-            PostMessage.consent_protocol.matches?(body)
+        def self.checks_origin?(body : String) : Bool
+          sender_check.matches?(body) || source_named.matches?(body)
         end
 
-        private def event_judged?(body : String, param : String?) : Bool
+        def self.event_judged?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
           start = Utf8.text(body.to_slice[0, {CHECK_WINDOW, body.bytesize}.min])
-          start.scan(PostMessage.event_judged) do |m|
+          start.scan(event_judged) do |m|
             callee, given = m[1]? ? {m[1], m[2]} : {m[3], m[4]}
-            return true if given == param && !PostMessage.logger.matches?(callee)
+            return true if given == param && !logger.matches?(callee)
           end
           false
         end
@@ -231,14 +303,14 @@ module Gori
 
         # `e=>this.onMessage(e)`: an expression that only passes the event to a function elsewhere
         # is a handler given by name, and like one it cannot be judged here.
-        private def hands_event_on?(body : String, param : String?) : Bool
+        def self.hands_event_on?(body : String, param : String?) : Bool
           return false if param.nil? || body.lstrip.starts_with?('{') || body.includes?("#{param}.data")
-          body.scan(PostMessage.plain_argument).any? { |m| m[1] == param }
+          body.scan(plain_argument).any? { |m| m[1] == param }
         end
 
         private def wildcard_post?(code : String, stripped : String, html : Bool) : Bool
           bytes = code.to_slice
-          live = live_bytes(code, stripped)
+          live = PostMessage.live_bytes(code, stripped)
           posts = 0
           code.scan(PostMessage.post_call) do |m|
             next if live[m.byte_begin(0)] == ' '.ord # an example in a string

@@ -1,6 +1,7 @@
 require "uri"
 require "../../raw_json"
 require "./rule"
+require "./cacheable_api"
 
 module Gori
   module Probe
@@ -11,10 +12,10 @@ module Gori
       # to that script load, which is the whole exposure: a cross-origin read with no CORS check.
       #
       # Three signals, all required:
-      #   * a GET with a known callback parameter and a `Cookie` header. `Authorization` does not count: a `<script>` tag never sends it, so
+      #   * a GET with a known callback parameter and a cookie that is not a tracker's or a CDN's. `Authorization` does not count: a `<script>` tag never sends it, so
       #     a Bearer-authenticated JSONP response is not readable by another origin.
       #   * a response the browser runs as a script (`runs_as_script?`) whose body is exactly that call: `cb(…)`, optionally behind the
-      #     `/**/` prefix and the `typeof cb === 'function' &&` guard Express and Rails emit. The
+      #     `/**/` prefix, a `;`, a `window.`, a `try{` and the `typeof cb === 'function' &&` guard Express and Rails emit. The
       #     callee must equal the parameter value, so a reflected `alert(1)//` never matches.
       #   * the argument parses as a non-empty JSON object or array that is not an error envelope.
       #
@@ -34,8 +35,12 @@ module Gori
 
         # Anchored at the start of the body, so a body that is not a JSONP call fails at once.
         class_getter call_head : Regex do
-          Utf8.tolerant(/\A\s*(?:\/\*\*\/\s*)?(?:typeof\s+([\w$.]{1,256})\s*===?\s*(['"])function\2\s*&&\s*)?([\w$.]{1,256})\s*\(/)
+          Utf8.tolerant(/\A\s*(?:\/\*\*\/\s*)?;?\s*(?:try\s*\{\s*)?(?:typeof\s+([\w$.]{1,256})\s*===?\s*(['"])function\2\s*&&\s*)?(?:window\.)?([\w$.]{1,256})\s*\(/)
         end
+
+        # What follows the call inside a `try{`.
+        class_getter catch_tail : Regex { Utf8.tolerant(/;?\s*\}\s*catch\s*\(\s*[\w$]{1,32}\s*\)\s*\{\s*\}\s*\z/) }
+        private MAX_CATCH = 80
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && runs_as_script?(ctx, resp)
@@ -47,9 +52,9 @@ module Gori
           return unless (text = ctx.client_body_text || ctx.body_text) && (m = Jsonp.call_head.match(text))
           # The parameter the body calls, not the first one with a callback-ish name: `cb` is
           # also a common cache-buster and can precede the real `callback`.
-          return unless param = params.find { |(_, v)| v == m[3] }
+          return unless param = params.find { |(_, v)| v.lchop("window.") == m[3] }
           name, value = param
-          return unless (m[1]? || value) == value && data_payload?(text.byte_slice(m.byte_end(0)))
+          return unless (m[1]? || value).lchop("window.") == m[3] && data_payload?(text.byte_slice(m.byte_end(0)))
           acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
             "JSONP response readable by any origin", Store::Severity::Low,
             "#{name} parameter, Cookie sent", ctx.fid)
@@ -73,7 +78,7 @@ module Gori
           return NO_CALLBACKS unless ctx.req.method == "GET"
           target = ctx.req.target
           return NO_CALLBACKS unless qi = target.byte_index('?')
-          return NO_CALLBACKS unless ctx.req.headers.get?("Cookie").try(&.presence)
+          return NO_CALLBACKS unless ctx.req.headers.get_all("Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice) }
           found = NO_CALLBACKS
           URI::Params.parse(target.byte_slice(qi + 1).gsub(';', "%3B")) do |name, value|
             next unless CALLBACK_PARAMS.includes?(name.downcase)
@@ -86,19 +91,31 @@ module Gori
         # The text after `cb(`: everything up to the closing `)` must be a JSON object or array
         # with content. A trailing `;` and whitespace are allowed after the call.
         private def data_payload?(rest : String) : Bool
-          tail = rest.rstrip
-          tail = tail.rchop(';').rstrip
+          tail = rest.rstrip.rchop(';').rstrip
+          if tail.ends_with?('}') && (m = Jsonp.catch_tail.match(tail.byte_slice({tail.bytesize - MAX_CATCH, 0}.max)))
+            tail = tail.byte_slice(0, tail.bytesize - m[0].bytesize)
+          end
           return false unless tail.ends_with?(')')
           inner = tail.rchop(')').strip
           return false unless inner.starts_with?('{') || inner.starts_with?('[')
           json = RawJson.parse(inner)
           if h = json.as_h?
-            !h.empty? && !h.has_key?("error") && !h.has_key?("errors")
+            !h.empty? && !reports?(h["error"]?) && !reports?(h["errors"]?)
           else
             !json.as_a.empty?
           end
         rescue JSON::ParseException
           false
+        end
+
+        # An `error` member that says something went wrong. Many an API sends `"error":null`,
+        # `"error":0` or `"errors":[]` next to the data.
+        private def reports?(error : JSON::Any?) : Bool
+          case value = error.try(&.raw)
+          when Nil, false, 0, "" then false
+          when Array, Hash       then !value.empty?
+          else                        true
+          end
         end
       end
     end

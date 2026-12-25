@@ -295,4 +295,19 @@ describe Gori::Probe::Passive::Sri do
       sri(store, body).map(&.evidence).should eq(["localhost.cdn.example"])
     end
   end
+
+  it "does not call another host of the page's own site a third party" do
+    with_store do |store|
+      own = %(<script src="https://static.acme.co.uk/a.js"></script><script src="https://acme.co.uk/b.js"></script>)
+      sri(store, own, host: "www.acme.co.uk").should be_empty
+      sri(store, %(<script src="https://static.other.co.uk/a.js"></script>), host: "www.acme.co.uk").size.should eq(1)
+      sri(store, %(<script src="https://b.gob.mx/a.js"></script>), host: "a.gob.mx").size.should eq(1)
+      # Under a hosting suffix the next name is somebody else's.
+      {"github.io", "cloudfront.net", "herokuapp.com", "myshopify.com", "up.railway.app"}.each do |suffix|
+        sri(store, %(<script src="https://other.#{suffix}/a.js"></script>), host: "mine.#{suffix}")
+          .map(&.evidence).should eq(["other.#{suffix}"])
+      end
+      sri(store, %(<script src="https://10.0.0.5/a.js"></script>), host: "10.1.0.5").size.should eq(1)
+    end
+  end
 end

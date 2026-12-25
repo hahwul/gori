@@ -21,7 +21,7 @@ module Gori
 
         # A message listener, read from the comment-stripped view (the event name is a string).
         # Only then does `e.data` count as postMessage data.
-        class_getter message_listener : Regex { Utf8.tolerant(/((?:addEventListener|attachEvent)\s*\(\s*["'`](?:on)?message["'`])|\bonmessage\s*=(?!=)/) }
+        class_getter message_listener : Regex { Utf8.tolerant(/((?:addEventListener|attachEvent)\s*\(\s*["'`](?:on)?message["'`])|\bonmessage\s*=(?!=)|\bmessageEvent\s*,|\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message\b/) }
         # A listener's object with one peer, by its name or by what it is made from.
         class_getter peer_name : Regex { /port|worker|socket|channel|source|stream|\A(?:ws|es|sse|p[12])\z/i }
         class_getter peer_made : Regex { Utf8.tolerant(/([\w$]+)\s*=\s*new\s+[\w$.]*(?:Socket|Worker|Channel|EventSource)\b/) }
@@ -58,7 +58,9 @@ module Gori
           return if scripts.empty? # before the Set: most flows carry no script
           seen = Set({String, String}).new
           scripts.each_with_index do |code, i|
-            JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, ctx.client_scripts_nocomment[i]).each do |(src, sink)|
+            kept = ctx.client_scripts_nocomment[i]
+            trusted = -> { PostMessage.trusted_spans(kept, code) }
+            JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, kept, trusted).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,
                 "Possible client-side path traversal (#{sink})", Store::Severity::Low,
