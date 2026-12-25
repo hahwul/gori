@@ -599,6 +599,20 @@ module Gori
       end
     end
 
+    # `in_scope_url?` for a row that is no flow, so that it shows where a captured one at the same
+    # address does: the SQL lens reads an include without the port and an exclude both ways
+    # (`rule_cond`). Not `excluded?`, whose containment reading refuses more than the lens hides.
+    def lens_shows?(scheme : String, host : String, port : Int32, target : String) : Bool
+      @mutex.synchronize do
+        return true unless active_unlocked?
+        url = Scope.request_url(scheme, host, target)
+        return false unless matches_url_unlocked?(url, host)
+        ported = Url.request_url(scheme, host, target, port)
+        ported == url ||
+          exclude_match_unlocked(ported, host, url_down_unlocked(ported), HostPattern.normalize(host)).nil?
+      end
+    end
+
     # The Burp rule `in_scope_url?` applies, REGARDLESS of the `s` display lens: the row-by-row
     # twin of `filter(force: true)`, for a listing asked for "in scope" explicitly. False with no
     # rules at all — such a caller refuses an unconfigured scope first.

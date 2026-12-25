@@ -173,14 +173,15 @@ describe "Runner — `o`/`r` on a JavaScript-only row" do
   end
 
   it "builds a BARE GET: no captured credential rides to a URL nobody visited" do
-    body = sitemap_runner_method("sitemap_repeater_js")
+    sitemap_runner_method("sitemap_repeater_js").should contain("sitemap_bare_get(")
+    body = sitemap_runner_method("sitemap_bare_get")
     body.should contain(%("GET",\n      [] of {String, String}, nil, expand: false))
     body.should_not contain("Cookie")
     body.should_not contain("Authorization")
   end
 
   it "opens the page's URL as data, not as a target the operator typed" do
-    sitemap_runner_method("sitemap_repeater_js").should contain("repeater_from_request(Env.literal_url(url), ")
+    sitemap_runner_method("sitemap_bare_get").should contain("repeater_from_request(Env.literal_url(url), ")
   end
 end
 

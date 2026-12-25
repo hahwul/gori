@@ -51,6 +51,14 @@ module Gori
       # `me0` is the hook's own frame, from which `Report` works out how far it moved the code
       # behind it on the same line.
       #
+      # `route` reports the address each time it changes: the path, and a fragment only when it
+      # reads as one, by the rule of `PageRoutes.reported`, which reads it again. A query never
+      # leaves the page. It listens and wraps nothing, so an old browser without `navigation`
+      # reports what `popstate` and `hashchange` say and misses a `pushState`. The document's own
+      # path is not reported, since a request fetched it. It runs inside the page's own navigation
+      # call, so it uses no regular expression: a match would change the `RegExp.$1` the page may
+      # be about to read.
+      #
       # `eval` and `Function` are left alone: a wrapped `eval` is an indirect one, which runs in
       # another scope. `location` cannot be redefined at all.
       SOURCE = <<-'JS'
@@ -64,6 +72,7 @@ module Gori
         var T=w.setTimeout,E=w.Error,S=String,FT=Function.prototype.toString,V=w.ArrayBuffer;
         var me0=S(new E().stack||"").split("\n").filter(function(x){return/:\d+:\d+\)?\s*$/.test(x);})[0]||"";
         var q=O.create(null),qn=0,quiet=0,ls=[],ms=[],timer=0,busy=0,ck="",cs=[];
+        var NV=w.navigation,rq=[],rs=O.create(null),rn=0,rd=L.pathname;
         function cut(s,at){
           if(s.length<=2048)return s;
           var b=at>200?at-200:0;
@@ -144,6 +153,26 @@ module Gori
           for(i=0;i<ls.length;i++){ls[i].n++;ls[i].o=S(e.origin).slice(0,512);ls[i].m=cut(m,0);ls[i].x=1;}
           if(ls.length)arm();
         }
+        function route(){
+          try{
+            var p=L.pathname,h=L.hash.slice(1),g,i,k;
+            i=h.indexOf("?");if(i>=0)h=h.slice(0,i);
+            i=h.indexOf("#");if(i>=0)h=h.slice(0,i);
+            i=h.indexOf("&");if(i>=0&&h.lastIndexOf("=")>i)h=h.slice(0,i);
+            g=h.split("/");h=g[0];
+            if(g.length>1&&(h===""||h==="!")){
+              for(k=1;k<g.length;k++){
+                i=g[k].indexOf(";");
+                h+="/"+(i>=0&&g[k].indexOf("=",i)>=0?g[k].slice(0,i):g[k]);
+              }
+              g=h.toLowerCase().split("%3d").join("=").split("=");
+              for(k=1;k<g.length;k++)if(g[k]&&g[k].charAt(0)!=="/")h="";
+              if(h.length>1&&h!=="!/")p+="#"+h;
+            }
+            if(p===rd||rs[p]||rn>=200||p.length>2048)return;
+            rs[p]=1;rn++;rq.push(p);arm();
+          }catch(e){}
+        }
         function send(s){
           var ok=false;
           try{ok=B&&B.call(N,U,s);}catch(e){}
@@ -167,6 +196,13 @@ module Gori
             }
             out();
           }catch(x){}
+          try{
+            for(i=0;i<rq.length;){
+              for(k=0,e="";k<20&&i<rq.length;k++,i++)e+=(k?",":"")+J(rq[i]);
+              send('{"d":'+J(rd)+',"r":['+e+"]}");
+            }
+          }catch(x){}
+          rq=[];
         }
         function put(o,p,g){
           try{
@@ -190,6 +226,11 @@ module Gori
         function sink(n,p,k){set(proto(n),p,function(v){rec(k,v,4);});}
         w.addEventListener("message",function(e){try{note(e);}catch(x){}},true);
         w.addEventListener("pagehide",flush,true);
+        try{
+          if(NV&&"oncurrententrychange" in NV)NV.addEventListener("currententrychange",route);
+          else ["popstate","hashchange"].forEach(function(n){w.addEventListener(n,route,true);});
+        }catch(e){}
+        route();
         sink("Element","innerHTML","innerHTML");
         sink("Element","outerHTML","outerHTML");
         sink("ShadowRoot","innerHTML","innerHTML");

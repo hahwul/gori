@@ -61,7 +61,8 @@ module Gori
       # The default project and the rule that chose it; the refusal sentence for a pin that
       # names nothing (or two things); nil when there is no project at all. Pure over its
       # inputs, so the precedence is pinned by a spec rather than by the environment.
-      def self.default_project(registry : ProjectRegistry, env : String?, pin : String?) : {Project, DefaultSource} | String?
+      def self.default_project(registry : ProjectRegistry, env : String?, pin : String?,
+                               *, listing : Array(ProjectRegistry::Entry)? = nil) : {Project, DefaultSource} | String?
         unless env.nil?
           name = env.strip
           return "#{DEFAULT_PROJECT_ENV} is set but empty — unset it, or name a project" if name.empty?
@@ -76,7 +77,8 @@ module Gori
             "with `gori run project switch --clear`"
           end
         end
-        ProjectRegistry.default_of(registry.list).try { |project| {project, DefaultSource::Recent} }
+        recent = listing ? listing.first?.try(&.project) : registry.most_recent
+        recent.try { |project| {project, DefaultSource::Recent} }
       end
 
       private def self.pinned_project(registry : ProjectRegistry, name : String, source : DefaultSource,

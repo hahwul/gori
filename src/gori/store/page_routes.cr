@@ -1,0 +1,233 @@
+require "db"
+require "../page_routes"
+
+module Gori
+  class Store
+    # --- pages no captured request fetched (`PageRoutes`, V65) -------------------
+
+    # Most routes kept from each source, the newest first. An application has hundreds of screens;
+    # past this it is one address per record, and the tree is no longer a map.
+    PAGE_ROUTES_MAX = 5_000
+
+    # What `page_routes` last answered, and for which rows. `sent` holds the pages requests were
+    # sent from, each with the newest; `shown` the ones hooked pages reported, each with its
+    # address and document. Neither holds a page a captured request fetched.
+    private record PageRouteMemo, sent : Hash(PageRoutes::Key, Int64), shown : Hash(PageRoutes::Key, {String, String}),
+      flows : {Int64, Int64}, reports : {Int64, Int64, Int64}, list : Array(PageRoutes::Route), capped : Bool
+
+    @page_routes_memo : PageRouteMemo? = nil
+
+    # {scheme, host lowercased, port} → the spellings of that host in `flows`.
+    private alias HostSpellings = Hash({String, String, Int32}, Array(String))
+
+    # Keep the addresses one hooked page showed, and evict the ones seen longest ago past `cap`.
+    # What names no page (`PageRoutes.reported`) is dropped, `document` included.
+    def record_page_routes(scheme : String, host : String, port : Int32, addresses : Array(String),
+                           document : String, cap : Int32 = PAGE_ROUTES_MAX) : Nil
+      pages = addresses.compact_map { |address| PageRoutes.reported(address) }
+      return if pages.empty?
+      document = PageRoutes.reported(document).try(&.[0]) || "/"
+      ts = now_us
+      exec_task ->(c : DB::Connection) {
+        pages.each do |path, address|
+          c.exec("INSERT INTO page_routes (last_at, scheme, host, port, path, address, document) VALUES (?,?,?,?,?,?,?) " \
+                 "ON CONFLICT(scheme, host, port, path) DO UPDATE SET last_at = excluded.last_at, " \
+                 "address = excluded.address, document = excluded.document",
+            ts, scheme, host.downcase, port, path, address, document)
+        end
+        c.exec("DELETE FROM page_routes WHERE id IN " \
+               "(SELECT id FROM page_routes ORDER BY last_at DESC, id DESC LIMIT -1 OFFSET ?)", cap)
+        nil
+      }
+    end
+
+    # The pages a client was on that no captured request fetched, on origins the project holds
+    # traffic for, ordered by origin and path. The second value says the cap was hit.
+    #
+    # The Sitemap asks on every reload while capture runs, so the answer is memoized on a reading
+    # of both tables and only the flows added since are read, as `flow_origins` does it. A deleted
+    # flow starts over: it can take a route's only evidence, or the request that fetched a page.
+    #
+    # `control` as in `sitemap_origin_entries`. The read always has one, because the first covers
+    # every flow and the capture shares this thread (P6).
+    def page_routes(control : QueryControl? = nil, *, raise_on_error : Bool = false) : {Array(PageRoutes::Route), Bool}
+      flows = @db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM flows", as: {Int64, Int64})
+      # A page reported again keeps its row and may have moved to another document, so the times
+      # count too, as in `dom_events_fingerprint`.
+      reports = @db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*), COALESCE(SUM(last_at & 4294967295), 0) FROM page_routes",
+        as: {Int64, Int64, Int64})
+      memo = @page_routes_memo
+      unless memo && memo.flows == flows && memo.reports == reports
+        held = control || QueryControl.new
+        hold_control(held)
+        begin
+          memo = @page_routes_memo = read_page_routes(memo, flows, reports, held)
+        ensure
+          release_control(held)
+        end
+      end
+      {memo.list, memo.capped}
+    rescue ex
+      # A caller that brought no control asked for no cancelling: only `close` can have.
+      raise ex if raise_on_error || (control && ex.is_a?(QueryCancelled))
+      ::Log.warn { "page routes not read: #{ex.message}" }
+      {[] of PageRoutes::Route, false}
+    end
+
+    # The captured request that loaded `route`'s document, the newest a client sent, or nil when
+    # none is known. A GET before anything else sent to that path.
+    def page_route_document(route : PageRoutes::Route) : Int64?
+      path = route.document || return nil
+      flows = @db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM flows", as: {Int64, Int64})
+      found = [] of {Int32, Int64}
+      each_page_query({route.scheme, route.host, route.port, path}, host_spellings(flow_origins(flows)), flows[0]) do |rows, args|
+        @db.query_one?("SELECT method = 'GET' AS get, id FROM flows INDEXED BY idx_flows_list WHERE id IN (#{rows}) " \
+                       "AND #{CLIENT_FLOWS} ORDER BY get DESC, id DESC LIMIT 1", args: args + client_sources, as: {Int32, Int64})
+          .try { |hit| found << hit }
+      end
+      found.max?.try(&.[1])
+    end
+
+    private def read_page_routes(memo : PageRouteMemo?, flows : {Int64, Int64}, reports : {Int64, Int64, Int64},
+                                 control : QueryControl) : PageRouteMemo
+      memo = nil if memo && flows_deleted?(memo.flows, flows)
+      after = memo ? memo.flows[0] : 0_i64
+      hosts = host_spellings(flow_origins(flows))
+      # A page can be fetched after it was navigated to. Asked of the added flows, not of every
+      # route: thousands of them would cost tens of milliseconds a tick.
+      fetched = memo ? fetched_pages(after, flows[0], control) : Set(PageRoutes::Key).new
+      sent = memo ? memo.sent.reject { |key, _| fetched.includes?(key) } : {} of PageRoutes::Key => Int64
+      shown = memo ? memo.shown.reject { |key, _| fetched.includes?(key) } : {} of PageRoutes::Key => {String, String}
+      uncaptured(referring_pages(after, flows[0], control), sent, hosts, flows[0], control)
+      unless memo && memo.reports == reports
+        # Read whole: the table is small, and an eviction takes rows from the old end of it.
+        shown = uncaptured(reported_pages, shown, hosts, flows[0], control, replace: true)
+      end
+      capped = memo.try(&.capped) || false
+      if sent.size > PAGE_ROUTES_MAX
+        capped = true
+        sent = sent.to_a.sort_by! { |(_, id)| -id }.first(PAGE_ROUTES_MAX).to_h
+      end
+      PageRouteMemo.new(sent, shown, flows, reports, page_route_list(sent, shown, hosts), capped)
+    end
+
+    private def host_spellings(origins : Set({String, String, Int32})) : HostSpellings
+      hosts = HostSpellings.new
+      origins.each { |(scheme, host, port)| (hosts[{scheme, host.downcase, port}] ||= [] of String) << host }
+      hosts
+    end
+
+    # `pages` joined into `known`, without the ones a captured request fetched. A page already in
+    # `known` is not asked about again. `replace` answers only what `pages` holds.
+    private def uncaptured(pages : Hash(PageRoutes::Key, T), known : Hash(PageRoutes::Key, T), hosts : HostSpellings,
+                           upto : Int64, control : QueryControl, *, replace : Bool = false) : Hash(PageRoutes::Key, T) forall T
+      out = replace ? {} of PageRoutes::Key => T : known
+      pages.each_with_index do |(key, value), i|
+        control.progress if i % 64 == 0
+        control.check!
+        out[key] = value if known.has_key?(key) || !page_captured?(key, hosts, upto)
+      end
+      out
+    end
+
+    private def page_route_list(sent : Hash(PageRoutes::Key, Int64), shown : Hash(PageRoutes::Key, {String, String}),
+                                hosts : HostSpellings) : Array(PageRoutes::Route)
+      list = (sent.keys | shown.keys).compact_map do |key|
+        scheme, host, port, path = key
+        next unless hosts.has_key?({scheme, host, port})
+        address, document = shown[key]? || {nil, nil}
+        PageRoutes::Route.new(scheme, host, port, path, sent[key]?, document, address)
+      end
+      list.sort_by! { |r| {r.host, r.scheme, r.port, r.path} }
+    end
+
+    private def reported_pages : Hash(PageRoutes::Key, {String, String})
+      pages = {} of PageRoutes::Key => {String, String}
+      @db.query("SELECT scheme, host, port, path, address, document FROM page_routes ORDER BY id") do |rs|
+        rs.each do
+          key = {rs.read(String), rs.read(String), rs.read(Int64).to_i32, rs.read(String)}
+          pages[key] = {rs.read(String), rs.read(String)}
+        end
+      end
+      pages
+    end
+
+    # A flow a client sent (`PageRoutes::CLIENT_SOURCES`), or one from before sources were recorded.
+    private CLIENT_FLOWS = "(source IS NULL OR source IN (#{PageRoutes::CLIENT_SOURCES.map { "?" }.join(',')}))"
+
+    private def client_sources : Array(DB::Any)
+      PageRoutes::CLIENT_SOURCES.map(&.token.as(DB::Any))
+    end
+
+    # The pages the client requests in (after, upto] name as their referrer, each with the newest.
+    # The sources come off the covering index: `source` is stored behind the bodies, and reading
+    # it from the row walks every page they fill. The head sits before them.
+    private def referring_pages(after : Int64, upto : Int64, control : QueryControl) : Hash(PageRoutes::Key, Int64)
+      pages = {} of PageRoutes::Key => Int64
+      args = [after, upto].map(&.as(DB::Any)) + client_sources
+      known = {} of String => PageRoutes::Key? # an application names the same few pages over and over
+      controlled_query("SELECT id, request_head FROM flows WHERE id IN (SELECT id FROM flows INDEXED BY idx_flows_list " \
+                       "WHERE id > ? AND id <= ? AND #{CLIENT_FLOWS}) ORDER BY id", args, control) do |rs|
+        rs.each do
+          id = rs.read(Int64)
+          referer = PageRoutes.referer(rs.read(Bytes)) || next
+          known.clear if known.size >= PAGE_ROUTES_MAX
+          key = known.fetch(referer) { known[referer] = PageRoutes.resolve(referer) }
+          pages[key] = id if key
+        end
+      end
+      pages
+    end
+
+    # What the flows in (after, upto] requested, as page keys.
+    private def fetched_pages(after : Int64, upto : Int64, control : QueryControl) : Set(PageRoutes::Key)
+      out = Set(PageRoutes::Key).new
+      controlled_query("SELECT DISTINCT scheme, host, port, target FROM flows INDEXED BY idx_flows_list " \
+                       "WHERE id > ? AND id <= ?", [after, upto] of DB::Any, control) do |rs|
+        rs.each do
+          scheme, host, port = rs.read(String), rs.read(String), rs.read(Int64).to_i32
+          out << {scheme, host.downcase, port, Sitemap.path_part(Sitemap.node_path(rs.read(String)))}
+        end
+      end
+      out
+    end
+
+    # Whether a captured request, whoever sent it, fetched this page. Seeks on
+    # `idx_flows_sitemap`, so it is exact where the tree's own read stops at `SITEMAP_MAX`.
+    private def page_captured?(key : PageRoutes::Key, hosts : HostSpellings, upto : Int64) : Bool
+      each_page_query(key, hosts, upto) do |rows, args|
+        return true unless @db.query_one?("#{rows} LIMIT 1", args: args, as: Int64).nil?
+      end
+      false
+    end
+
+    # The query for the flows up to `upto` that requested this page: any method and any query, with
+    # or without the trailing slash the tree drops, and in the absolute form a plain-http proxy
+    # client sends, its port spelled or not. Bounded by the reading the answer is memoized on, for
+    # the reason `captured_origins` gives. One query for each spelling of the host, since a client
+    # that varies the case would otherwise pass SQLite's limit on the terms of one.
+    private def each_page_query(key : PageRoutes::Key, hosts : HostSpellings, upto : Int64, & : String, Array(DB::Any) ->) : Nil
+      scheme, host, port, path = key
+      path = "" if path == "/" # its other form below is the root itself
+      hosts[{scheme, host, port}]?.try &.each do |spelled|
+        forms = [path, "#{path}/"]
+        if scheme == "http"
+          authority = Url.authority(scheme, spelled, port)
+          authorities = port == 80 ? [authority, "#{authority}:80"] : [authority]
+          forms.concat(authorities.flat_map { |a| ["http://#{a}#{path}", "http://#{a}#{path}/"] })
+        end
+        from = "SELECT id FROM flows WHERE host = ? AND scheme = ? AND port = ? AND id <= ? AND"
+        origin = [spelled, scheme, port, upto] of DB::Any
+        args = origin + forms
+        rows = String.build do |io|
+          io << from << " target IN (" << forms.map { "?" }.join(',') << ')'
+          forms.each do |f|
+            io << " UNION ALL " << from << " target >= ? AND target < ?"
+            args.concat(origin).concat([f + '?', f + '@']) # '@' is the byte after '?'
+          end
+        end
+        yield rows, args
+      end
+    end
+  end
+end

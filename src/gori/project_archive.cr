@@ -1050,6 +1050,7 @@ module Gori
             "flow_event_times"             => %w[flow_id first times],
             "flow_rule_hits"               => %w[flow_id side scope rule_id],
             "rewrite_originals"            => %w[flow_id side head body],
+            "page_routes"                  => %w[id last_at scheme host port path address document],
           })
       end
 
@@ -1430,6 +1431,7 @@ module Gori
       "grpc_reflection"    => %w[services files],
       "h2_frames"          => %w[flags length], # `type` is read as Int64 (an HTTP/3 varint, #825)
       "js_refs"            => %w[port],
+      "page_routes"        => %w[port],
       "probe_issues"       => %w[severity status],
       "flows"              => %w[port status state short_circuited],
       "flow_interims"      => %w[status omitted],

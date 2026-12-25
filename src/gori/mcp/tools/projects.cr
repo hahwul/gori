@@ -109,14 +109,7 @@ module Gori
       @[Tool("list_projects", unbound: true)]
       private def list_projects(h) : Result
         pg, query, brief = project_list_args(h)
-        needle = ProjectRegistry.needle(query)
-
-        # `entries` reads each project's sidecars ONCE and carries them to both the match and
-        # the row they feed; `Entry#matches?` is the same predicate `gori run project list
-        # --query` narrows with, so the two surfaces cannot disagree about what "acme" means.
-        entries = registry.entries
-        matched = needle ? entries.select(&.matches?(needle)) : entries
-        page = pg.offset < matched.size ? matched[pg.offset, Math.min(pg.limit, matched.size - pg.offset)] : matched[0, 0]
+        page, matched, total = registry.entries_page(pg.offset, pg.limit, query)
         current = @db_path
         # A brief page needs no per-project database reads.
         bound = current.try { |c| Paths.canonical_file(c) } unless brief || unbound?
@@ -131,7 +124,7 @@ module Gori
           end
         end
         cut = parts.size < page.size
-        page = page.first(parts.size)
+        returned = parts.size
         Result.new(JSON.build do |j|
           j.object do
             j.field "bound", !unbound?
@@ -147,14 +140,14 @@ module Gori
             j.field "current_project_id", @project_id
             j.field "projects_root", Paths.projects_dir unless brief
             j.field "query", query if query
-            emit_page(j, pg, page.size, cut: cut)
-            j.field "total", matched.size
+            emit_page(j, pg, returned, cut: cut)
+            j.field "total", matched
             # The host's whole count beside the matched one, ALWAYS: an empty page under a
             # query otherwise reads as "this host has no projects", which is the answer that
             # sends an agent to create_project for a project that already exists.
-            j.field "total_projects", entries.size
-            emit_more(j, pg.offset + page.size < matched.size, pg.offset + page.size)
-            if note = projects_listing_note(query, matched.size, entries.size, pg.offset, page.size)
+            j.field "total_projects", total
+            emit_more(j, pg.offset + returned < matched, pg.offset + returned)
+            if note = projects_listing_note(query, matched, total, pg.offset, returned)
               j.field "note", note
             end
             j.field("projects") { raw_rows(j, parts) }

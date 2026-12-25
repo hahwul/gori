@@ -17,7 +17,7 @@ private def inject(html : String, declared : Bool = true) : String
 end
 
 private def parse(json : String) : Array(Gori::Dom::Entry)
-  Gori::Dom::Report.parse(json.to_slice, "https://app.test")
+  Gori::Dom::Report.parse(json.to_slice, "https://app.test").entries
 end
 
 describe Gori::Dom::Csp do
@@ -164,7 +164,7 @@ describe Gori::Dom::Report do
     at = ->(line : Int32, column : Int32) { "    at f (https://app.test/p:#{line}:#{column})" }
     writes = {at.call(1, 5120), at.call(1, 90), at.call(2, 5120)}.map { |s| %({"k":"innerHTML","v":"x","s":"#{s}"}) }
     body = %({"t":"#{at.call(1, 300)}","e":[#{writes.join(',')}]})
-    Gori::Dom::Report.parse(body.to_slice, "https://app.test", 5000).map(&.location)
+    Gori::Dom::Report.parse(body.to_slice, "https://app.test", 5000).entries.map(&.location)
       .should eq(["https://app.test/p:1:120", "https://app.test/p:1:90", "https://app.test/p:2:5120"])
   end
 
@@ -180,6 +180,20 @@ describe Gori::Dom::Report do
       .map(&.value).should eq(["a\u{fffd}", "\u{1f600} \\ud83d"])
     parse(%({"e":[{"k":"innerHTML","v":"\\n\\\\\\ude00\\"\\u0041\\ud83d\\n\\uD83D\\uDE00\\ud83d\\ud83d\\ude00"}]}))
       .map(&.value).should eq(["\n\\\u{fffd}\"A\u{fffd}\n\u{1f600}\u{fffd}\u{1f600}"])
+  end
+
+  it "reads the addresses a page showed, whole or not at all" do
+    long = "/#{"a" * Gori::Dom::Report::MAX_URL}"
+    report = Gori::Dom::Report.parse(%({"d":"/app","r":["/app/users","/app#/orders",7,null,"#{long}"]}).to_slice, "https://app.test")
+    report.routes.should eq(["/app/users", "/app#/orders"])
+    report.document.should eq("/app")
+    report.entries.should be_empty
+    report.empty?.should be_false
+    many = (0..Gori::Dom::Report::MAX_ROUTES).map { |i| %("/p#{i}") }.join(',')
+    Gori::Dom::Report.parse(%({"r":[#{many}]}).to_slice, "https://app.test").routes.size.should eq(Gori::Dom::Report::MAX_ROUTES)
+    [%({"r":"/x"}), %({"r":{"a":1}}), %({"d":[1]}), "{}"].each do |json|
+      Gori::Dom::Report.parse(json.to_slice, "https://app.test").empty?.should be_true
+    end
   end
 
   it "drops what is not a report and never raises" do

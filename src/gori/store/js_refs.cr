@@ -125,7 +125,7 @@ module Gori
         rows = { {print, limit}, js_ref_aggregate(limit) }
         @js_ref_rows_memo = rows
       end
-      origins = flow_origins(flows_now)
+      origins = flow_origins(flows_now).map { |(scheme, host, port)| {scheme, host.downcase, port} }.to_set
       hosts = origins.map(&.[1]).to_set
       nodes, capped = rows[1]
       result = {nodes.map do |n|
@@ -160,7 +160,7 @@ module Gori
       {out, capped}
     end
 
-    # {scheme, host lowercased, port} of every captured flow at the `flows_now` reading: one
+    # {scheme, host as captured, port} of every captured flow at the `flows_now` reading: one
     # covering-index walk after a delete (or the first call), the added rowid range otherwise.
     private def flow_origins(flows_now : {Int64, Int64}) : Set({String, String, Int32})
       memo = @flow_origins_memo
@@ -180,7 +180,7 @@ module Gori
     private def captured_origins(after : Int64, upto : Int64) : Set({String, String, Int32})
       out = Set({String, String, Int32}).new
       @db.query("SELECT DISTINCT scheme, host, port FROM flows WHERE id > ? AND id <= ?", after, upto) do |rs|
-        rs.each { out << {rs.read(String), rs.read(String).downcase, rs.read(Int64).to_i32} }
+        rs.each { out << {rs.read(String), rs.read(String), rs.read(Int64).to_i32} }
       end
       out
     end

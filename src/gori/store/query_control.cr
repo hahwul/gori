@@ -54,14 +54,13 @@ module Gori
 
     # A query that reads bodies gets a control of its own when the caller brought none: it can
     # decompress every flow in the project, on the thread that proxies (P6).
+    #
+    # The block is untyped on purpose: `& : DB::ResultSet ->` stops the compiler (1.22.3, "trying
+    # to downcast DB::ResultSet+") in a program that loads the Store and little else.
     private def controlled_query(sql : String, args : Array(DB::Any), control : QueryControl?,
-                                 & : DB::ResultSet ->) : Nil
+                                 &) : Nil
       control ||= QueryControl.new if sql.includes?(BodyMatchFn::NAME)
-      if control
-        raise QueryCancelled.new("store closed") if @closed
-        control.check!
-        @controlled_reads[control] += 1
-      end
+      hold_control(control) if control
       begin
         @db.using_connection do |conn|
           control.try(&.check!)
@@ -80,14 +79,25 @@ module Gori
         control.try(&.check!)
         raise ex
       ensure
-        if control
-          remaining = @controlled_reads[control] - 1
-          if remaining == 0
-            @controlled_reads.delete(control)
-          else
-            @controlled_reads[control] = remaining
-          end
-        end
+        release_control(control) if control
+      end
+    end
+
+    # `Store#close` cancels every held control and waits until none is. A read made of several
+    # queries holds its own from the first to the last (`page_routes`), so it cannot go on asking
+    # a store that closed between two of them.
+    private def hold_control(control : QueryControl) : Nil
+      raise QueryCancelled.new("store closed") if @closed
+      control.check!
+      @controlled_reads[control] += 1
+    end
+
+    private def release_control(control : QueryControl) : Nil
+      remaining = @controlled_reads[control] - 1
+      if remaining == 0
+        @controlled_reads.delete(control)
+      else
+        @controlled_reads[control] = remaining
       end
     end
   end

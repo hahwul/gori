@@ -15,22 +15,37 @@ module Gori
       MAX_URL     =          2048
       MAX_SOURCE  =            80
       MAX_HITS    = 1_000_000_i64
+      MAX_ROUTES  =           200
+
+      # One report: what the page did, and `routes`, the addresses it showed since `document` (the
+      # path it was loaded from) without a request. Those are read by `PageRoutes.reported`.
+      record Parsed, entries = [] of Entry, routes = [] of String, document = "" do
+        def empty? : Bool
+          entries.empty? && routes.empty?
+        end
+      end
 
       private SINK = /\A[A-Za-z][\w.]{0,39}\z/
 
-      # The entries in `body`. `base` is the origin the report was sent to (`https://app.test`):
+      # What `body` says. `base` is the origin the report was sent to (`https://app.test`):
       # it, and not the page, says which host an entry belongs to. `tag_size` is the length of the
       # script tag, which moved the page's own code behind it on the same line.
-      def self.parse(body : Bytes, base : String, tag_size : Int32 = 0) : Array(Entry)
+      def self.parse(body : Bytes, base : String, tag_size : Int32 = 0) : Parsed
         entries = [] of Entry
-        root = JSON.parse(whole(Utf8.scrub(body))).as_h? || return entries
+        root = JSON.parse(whole(Utf8.scrub(body))).as_h? || return Parsed.new
         hook = Stack.frames(text(root, "t", MAX_VALUE)).first?
         frames = ->(item : Hash(String, JSON::Any)) { unshift(Stack.frames(text(item, "s", MAX_VALUE)), hook, tag_size) }
         each(root, "e") { |item| sink(item, base, frames.call(item)).try { |e| entries << e } }
         each(root, "l") { |item| listener(item, base, frames.call(item)).try { |e| entries << e } }
-        entries
+        Parsed.new(entries, routes(root), text(root, "d", MAX_URL))
       rescue JSON::ParseException | ArgumentError | OverflowError
-        entries || [] of Entry
+        Parsed.new(entries || [] of Entry)
+      end
+
+      # One cut to size would be another address, so a longer one is left out.
+      private def self.routes(root : Hash(String, JSON::Any)) : Array(String)
+        items = root["r"]?.try(&.as_a?) || return [] of String
+        items.first(MAX_ROUTES).compact_map(&.as_s?).select { |address| address.size <= MAX_URL }
       end
 
       # The frames with the columns the origin's page has. Nothing of the page's is inside the

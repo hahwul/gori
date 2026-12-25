@@ -10,7 +10,8 @@ require "./dom/redaction"
 module Gori
   # What a page does with untrusted input in the browser: the values that reach a DOM sink, and
   # the window's message listeners. gori sees neither on the wire, so a small script added to
-  # in-scope pages reports them (`Dom::Hooks`, behind `Proxy::PageHook`).
+  # in-scope pages reports them (`Dom::Hooks`, behind `Proxy::PageHook`). The same script reports
+  # the addresses a page shows without asking the server, for the Sitemap (`PageRoutes`).
   #
   #   * `Script`      the page script, its CSP hash and its report path
   #   * `Csp`         the smallest policy edit that lets that script run and report

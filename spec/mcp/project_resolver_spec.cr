@@ -175,6 +175,34 @@ describe Gori::MCP::ProjectResolver do
     end
   end
 
+  it "selects the latest registry project without a marker only on explicit opt-in" do
+    with_isolated_gori_home do |base|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      project = registry.create("Calendar Display")
+      plain = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace_project: false,
+        env_db: nil, env_project: nil)
+      plain.bound?.should be_false
+      selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, use_active_project: true,
+        env_db: nil, env_project: nil)
+      selected.source.should eq("mru")
+      selected.project_name.should eq(project.name)
+      selected.db_path.should eq(project.db_path)
+    end
+  end
+
+  it "uses registry order to choose among aliases of the same database" do
+    with_isolated_gori_home do
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      project = registry.create("Zeta Calendar")
+      link = File.join(Gori::Paths.projects_dir, "alpha")
+      File.symlink(project.dir, link)
+      selected = Gori::MCP::ProjectResolver.resolve(project.db_path, nil, env_db: nil, env_project: nil)
+      selected.db_path.should eq(File.join(link, Gori::Project::DB_FILE))
+      selected.project_slug.should eq("alpha")
+      selected.project_name.should eq(project.name)
+    end
+  end
+
   it "still serves the active TUI project when --use-active-project is opted in" do
     with_isolated_gori_home do |base|
       Gori::Paths.ensure_dirs

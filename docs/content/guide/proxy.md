@@ -203,6 +203,25 @@ A host gori has never captured (an API subdomain the bundle calls, but also `www
 
 The stored references are deleted with the flows they came from, so `history clear` clears them. They never appear in History, QL or the OpenAPI export. The same data is `gori run sitemap js` (with `--scan`) and `gori run sitemap --js-refs` on the CLI, and `scan_js_endpoints` / `list_js_endpoints` (or `list_sitemap` with `include_unrequested`) over MCP.
 
+### Single-page app routes {#page-routes}
+
+A single-page app changes the address bar without asking the server for anything, so its screens leave no request to build the tree from. A page the browser was on that no captured request fetched is a row marked `route`. gori learns of one in two ways:
+
+- **From `Referer`, always.** The next request a screen makes on its own origin names it. This works on traffic you already have, sends nothing and adds nothing to the page.
+- **From the page, while the [DOM hooks](/guide/scanning/#dom) are on.** The script reports each address the page shows, up to 200 per page load. That adds the screens that asked for nothing, the ones a client-side guard turned you away from, the hash routes, and those of a site whose `Referrer-Policy` hides the path.
+
+A hash route sits under its document: `#/orders` below `/app` is `https://app.test/app#/orders`. Queries are never kept, and neither are the parameters of a hash route (`;id=7`) or a fragment that is not a route, such as `#access_token=…`. A hash route with a `name=value` in its path is left out, because a sign-in token can look like one.
+
+| Action | Key | On a `route` row |
+| --- | --- | --- |
+| Open flow | `o` | Opens the newest request sent from that page, or the document it ran in when it sent none |
+| Show in History | `Space` `f` | Lists the requests sent from that page |
+| Send to Repeater | `r` | A bare `GET` for the page in a new Repeater tab. Nothing is sent until `^R`, and no cookie or `Authorization` is copied. The server never sees a hash route, so there is none for one |
+
+Only the screens you open are listed: gori does not walk the app. An API on another origin is told only the origin by default, so its requests name no screen. A page the browser took from its cache or a service worker looks the same as a route, so it is listed too. Requests gori itself sent are not read, and a page can report addresses it never showed.
+
+`N paths` counts traffic only, and History, QL and the OpenAPI export never see a route. `history clear` clears them. A `/` query hides the rows, except one of `tag:` terms alone. The same rows are `gori run sitemap --routes` on the CLI and `list_sitemap` with `include_routes` over MCP.
+
 ### OpenAPI export {#openapi}
 
 Press `⇧E` on a Sitemap row (or `Space` → `E`) to write an OpenAPI 3.0.3 document. It covers the marked paths if any are marked, otherwise the cursor row: a host row exports that whole origin, and any other row exports the endpoints under it. The popup asks for the destination. End the name in `.yaml` or `.yml` for YAML, and anything else writes JSON. The flows are the ones the tree shows, so the `/` query, the `s` scope lens and the hide-static lens all apply, minus the requests gori sent itself (Repeater, Fuzzer, Discover, …). The export runs in the background, and a toast reports the operations written, any cap that cut the document short, and how many flows were skipped (WebSocket, gRPC, SSE, incomplete).

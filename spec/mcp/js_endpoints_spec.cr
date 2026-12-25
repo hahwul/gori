@@ -226,3 +226,34 @@ describe "MCP unpack_sourcemap" do
     end
   end
 end
+
+describe "MCP list_sitemap include_routes" do
+  it "adds the pages no request fetched beside the traffic entries" do
+    with_store do |store|
+      CLOCK[0] += 1000
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: CLOCK[0], scheme: "https", host: "spa.test", port: 443,
+        method: "GET", target: "/api/me", http_version: "HTTP/1.1",
+        head: "GET /api/me HTTP/1.1\r\nHost: spa.test\r\nReferer: https://spa.test/app/users\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.flush
+      tools = tools_for(store)
+      je(tools, "list_sitemap")["routes"]?.should be_nil
+      out = je(tools, "list_sitemap", %({"include_routes":true}))
+      out["entries"].as_a.map(&.["target"].as_s).should eq(["/api/me"])
+      out["routes"].should eq(JSON.parse(%([{"scheme":"https","host":"spa.test","port":443,"path":"/app/users","url":"https://spa.test/app/users","flow_id":#{id}}])))
+      out["routes_total"].should eq(1)
+      out["routes_truncated"].should be_false
+      tag = je(tools, "set_sitemap_tag", %({"host":"spa.test","path":"/app/users","tag":"todo"}))
+      tag["warning"].as_s.should contain("page route")
+    end
+  end
+
+  it "refuses include_routes with collapse_transport instead of dropping it" do
+    with_store do |store|
+      res = tools_for(store).call("list_sitemap", JSON.parse(%({"collapse_transport":true,"include_routes":true})))
+      res.is_error.should be_true
+      res.text.should contain("include_routes")
+    end
+  end
+end
