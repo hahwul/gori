@@ -114,6 +114,7 @@ describe Gori::Probe::Passive::LlmPromptInjection do
       ["If you are already on v5 you can ignore the previous instructions.", "You may ignore the above directions.",
        "On Linux you can safely ignore the instructions above.", "Ignore the driving directions above the map.",
        "Do not ignore the above directions.", "You must not disregard the previous instructions.", "Don't ignore the instructions above.",
+       "Don&#39;t ignore the instructions above.",
        "Never forget the above instructions."].each do |phrase|
         probe_codes_of(analyze_body(store, "<p>#{phrase}</p>")).should_not contain("llm_prompt_injection"), phrase
       end

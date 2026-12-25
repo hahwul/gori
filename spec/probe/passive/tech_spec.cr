@@ -166,6 +166,8 @@ describe Gori::Probe::Passive::Tech do
        # A theme's copy says WordPress's version, or its own.
        "/wp-content/themes/acme/js/jquery.min.js?ver=6.4.2" => nil,
        "/npm/inputmask-jquery@5.0.8/dist/inputmask.js"      => false,
+       "/npm/@types/jquery@3.5.16/index.js"                 => false,
+       "/npm/tablesorter.jquery@2.31.3/dist/x.js"           => false,
        "/vendor/jquery/1.2.0/jquery.scrollTo.min.js"        => false,
        "/js/jquery.min.js"                                  => nil,
        "/js/jquery-ui-1.13.2.min.js"                        => false}.each do |src, version|

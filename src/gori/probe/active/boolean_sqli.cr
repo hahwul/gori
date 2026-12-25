@@ -180,16 +180,16 @@ module Gori
         end
 
         # One gate per parameter, the quotes of `error_based_sqli`: behind them no query parses. They
-        # speak for the LIKE pair, which few parameters need. The string pair is asked in any case,
-        # since a handler that catches the error may answer with the very page that was captured
-        # (`{"available":false}`).
+        # speak for the LIKE pair of a parameter that is no search field, which few need. The other
+        # pairs are asked in any case, since a handler that catches the error may answer with the very
+        # page that was captured (`{"available":false}`).
         private def gates(plan : Plan) : Int32
           plan.params.size
         end
 
         private def gate(plan : Plan, index : Int32) : Int32?
           owner, breakout = asked(plan)[index]? || return nil
-          owner if breakout.label == LIKE_CTX.label
+          owner if breakout.label == LIKE_CTX.label && !search?(plan.params[owner].name)
         end
 
         # Nor is the LIKE pair asked of a validator, which refuses the string pair's false leg as it
@@ -265,14 +265,21 @@ module Gori
 
         PASSWORD = /(?:pass(?:word|wd|phrase)?|pwd)\]?\z/i
 
+        private def search?(name : String) : Bool
+          LfiParamTraversal::SEARCH_PARAMS.includes?(field(name))
+        end
+
+        # A JSON value's name is its path.
+        private def field(name : String) : String
+          name.scrub.downcase.rpartition('.')[2]
+        end
+
         # The breakouts one param gets, by its name and its captured value as spelled.
         private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool = false) : Array(Breakout)
-          # A JSON value's name is its path.
-          key = name.scrub.downcase.rpartition('.')[2]
-          fitted = fitted(key, raw_value.scrub)
+          fitted = fitted(field(name), raw_value.scrub)
           return fitted ? GENERAL + [fitted] : GENERAL if aggressive
           return [STRING_CTX, fitted] if fitted
-          return [STRING_CTX, LIKE_CTX] if LfiParamTraversal::SEARCH_PARAMS.includes?(key)
+          return [STRING_CTX, LIKE_CTX] if search?(name)
           return [STRING_CTX, NUMERIC_CTX] if numeric?(raw_value)
           # A filter by a part of a name goes by the name of its column (`?title=lamp`).
           login || raw_value.empty? || TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX] : [STRING_CTX, LIKE_CTX]

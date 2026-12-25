@@ -288,6 +288,20 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
+  it "asks both pairs of a search field in any case" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/exists?q=ali")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        q = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["q"]
+        # `name LIKE '%…%'`, and true where the query fails.
+        m = q.match(/\Aali%' AND '(\d)%'='(\d)\z/)
+        found = q == "ali" || q.count('\'').odd? || (m && m[1] == m[2])
+        {"200 OK", "Content-Type: application/json\r\n", %({"exists": #{!!found}})}
+      })
+      probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `q`"])
+    end
+  end
+
   it "asks no LIKE pair of a value that a validator refuses" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")

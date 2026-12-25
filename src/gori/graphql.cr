@@ -345,12 +345,16 @@ module Gori
       bytes = target.to_slice
       bytes = bytes[0, bytes.index('?'.ord.to_u8) || bytes.size]
       return false unless AsciiBytes.contains_ci?(bytes, ENDPOINT_PATH) || AsciiBytes.contains_ci?(bytes, ENDPOINT_SHORT)
-      ENDPOINT.matches?(String.new(bytes).scrub)
+      path = String.new(bytes).scrub
+      ENDPOINT.matches?(path) && !PAGE_OR_FILE.matches?(path)
     end
 
-    # What a deployment adds to the segment's name, then what a framework adds (`/graphql.json`), then
-    # anything that does not end as a page or a file does.
-    ENDPOINT = /\/(?:graphql(?:[\-_]?(?:api|gateway|gw|public|private|internal|server|service|engine|proxy|batch|bff|admin|web|mobile|app|edge|core|ws|subscriptions?|persisted|beta|staging|dev|v?\d+))?|gql)(?:\.(?:json|php|as[hmp]x?|axd|do|action|cgi))?(?:;[^\/]*+)?(?:\/(?!.*\.(?:[cm]?jsx?|tsx?|css|map|html?|mdx?|txt|pdf|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|zip|py|rb|go|java)\z).*)?\z/i
+    # What a deployment adds to the segment's name, then what a framework adds (`/graphql.json`).
+    ENDPOINT = /\/(?:graphql(?:[\-_:]?(?:api|gateway|gw|public|private|internal|server|service|engine|proxy|batch|bff|admin|web|mobile|app|edge|core|ws|query|mesh|router|federation|playground|explorer|subscriptions?|persisted|beta|staging|stage|prod|production|test|qa|dev|v?\d++)){0,2}|gql)(?:\.(?:json|php|as[hmp]x?|axd|do|action|cgi))?(?:;[^\/]*+)?(?:\/|\z)/i
+
+    # How a page or a file ends. Asked by itself: as a lookahead behind each `/graphql/` it read the
+    # rest of the path again for every one of them (794ms for a target of 198 KB).
+    PAGE_OR_FILE = /\.(?:[cm]?jsx?|tsx?|css|map|html?|mdx?|txt|pdf|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|zip|py|rb|go|java)\z/i
 
     # Whether a JSON request body is a GraphQL request, for the fingerprint and the active probes:
     # one operation, a batch of them, or a persisted query. The object form needs only a `query`
