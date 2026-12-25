@@ -170,4 +170,50 @@ describe A::ReflectedParam do
       severity.call(answer.call("text/html", json)).should eq([Gori::Store::Severity::Medium])
     end
   end
+
+  it "knows its canary in capitals" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      {
+        ->(v : String) { v.upcase },
+        ->(v : String) { v.capitalize },
+      }.each do |recase|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<h1>#{recase.call(query(req)["q"])}</h1>"} })
+        probe_run_only("reflected_param", flow, origin).map(&.evidence).should eq([%(q (query, "'<> survived))])
+      end
+    end
+  end
+
+  # `parseInt(page)` or `/^\d+/` lets through whatever starts with a number.
+  it "leaves a typed value in front of what it plants" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?id=42", body: "x")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        id = query(req)["id"]
+        id.matches?(/\A\d+/) ? {"200 OK", "Content-Type: text/html\r\n", "<p>No item #{id}</p>"} : {"400 Bad Request", "", "no"}
+      })
+      probe_run_only("reflected_param", flow, origin).map(&.evidence).should eq([%(id (query, "'<> survived))])
+      query(origin.wire[0])["id"].should start_with("42gq")
+      template = ProbeSimOrigin.new(->(req : String) {
+        id = query(req)["id"]
+        id.matches?(/\A\d+/) ? {"200 OK", "", id.gsub("{{7*7}}", "49").gsub("{{7*8}}", "56")} : {"400 Bad Request", "", "no"}
+      })
+      probe_run_only("ssti", flow, template).map(&.evidence).should eq(["id"])
+    end
+  end
+
+  it "asks about typed values one at a time as well" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?id=42&zip=90210", body: "x")
+      strict = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)
+        q["id"].to_i? ? {"200 OK", "Content-Type: text/html\r\n", "<p>#{q["zip"]}</p>"} : {"400 Bad Request", "", "no"}
+      })
+      probe_run_only("reflected_param", flow, strict).map(&.evidence).should eq([%(zip (query, "'<> survived))])
+      strict.wire.size.should eq(3)
+      plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
+      probe_run_only("reflected_param", flow, plain).should be_empty
+      plain.wire.size.should eq(1)
+    end
+  end
 end

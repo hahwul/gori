@@ -177,4 +177,30 @@ describe Lfi do
       rule.detections_all(plan, results, detail).should be_empty
     end
   end
+
+  # `include "pages/" . $_GET["page"] . ".php"`, where PHP folds the path before it opens the file.
+  it "takes the word a PHP front controller includes" do
+    with_store do |store|
+      name = ->(target : String) { Lfi.new.plan(flow(store, target)).try(&.params.first.name) }
+      name.call("/index.php?page=about").should eq("page")
+      name.call("/?view=home").should eq("view")
+      name.call("/index.php?lang=en").should eq("lang")
+      {"/list?page=about", "/index.php?page=2", "/?lang=en", "/?sort=name", "/index.php?q=lamp"}.each { |target| name.call(target).should be_nil, target }
+
+      detail = flow(store, "/index.php?page=about", "about us")
+      serve = ->(open : String -> String?) {
+        ProbeSimOrigin.new(->(req : String) {
+          page = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["page"]
+          open.call(page).try { |body| {"200 OK", "Content-Type: text/plain\r\n", body} } || {"500 Internal Server Error", "", "failed to open stream"}
+        })
+      }
+      included = serve.call(->(page : String) : String? { "about us" if Path.posix("pages/#{page}").normalize.to_s == "pages/about" })
+      probe_run_only("lfi_param_traversal", detail, included).size.should eq(1)
+      # A list of pages with a default, and one that looks at the last segment only.
+      listed = serve.call(->(page : String) : String? { page.in?("about", "contact") ? "about us" : "welcome" })
+      probe_run_only("lfi_param_traversal", detail, listed).should be_empty
+      based = serve.call(->(page : String) : String? { page.split('/').last == "about" ? "about us" : "welcome" })
+      probe_run_only("lfi_param_traversal", detail, based).should be_empty
+    end
+  end
 end

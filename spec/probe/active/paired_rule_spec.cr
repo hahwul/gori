@@ -28,7 +28,7 @@ describe Gori::Probe::Active::PairedRule do
       { {"SUBSCRIPTION_ACTIVE", "SUBSCRIPTION_NOT_FOUND"}, {"/account/overview-v2", "/register/start-v2"} }.each do |found, missing|
         hits = evidence("sqli_boolean_based", store, "/s?name=alice") do |req|
           value = query(req, "name")
-          {"200 OK", "", %({"result":"#{value.matches?(/'(\d)'='(?!\1)/) ? missing : found}"})}
+          {"200 OK", "", %({"result":"#{value.matches?(/'(\d)'='(?!\1)|'"\z/) ? missing : found}"})}
         end
         hits.should eq(["param `name`"]), found
       end

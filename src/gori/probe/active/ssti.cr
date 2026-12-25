@@ -91,7 +91,7 @@ module Gori
           batch = marked(groups, payload: 130)
           requests = {EXPR_A, EXPR_B}.to_a.flat_map do |expr|
             batch.groups.map do |slots|
-              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, InsertionPoints::Change.new(replace: polyglot(canary, expr))} })
+              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, in_place(slot, polyglot(canary, expr))} })
             end
           end
           key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)

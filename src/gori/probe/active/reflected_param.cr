@@ -81,7 +81,7 @@ module Gori
           batch = marked(groups, payload: 24)
           requests = batch.groups.map do |slots|
             InsertionPoints.build(detail, slots.map do |(slot, canary)|
-              {slot, InsertionPoints::Change.new(replace: ReflectedParam.probe_value(canary))}
+              {slot, in_place(slot, ReflectedParam.probe_value(canary))}
             end)
           end
           key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, groups.flatten)
@@ -194,6 +194,7 @@ module Gori
           head = String.new(result.head).scrub
           # Canary search only reads the first ANSWER_CAP bytes; `decoded_text` caps the inflate to match.
           body = decoded_text(result)
+          recased = nil.as(Hash(String, String)?)
           params.each do |p|
             # Search head and body separately: concatenating them allocated a full copy of both
             # (up to ANSWER_CAP + head) on every probe just to run one substring scan per param.
@@ -201,11 +202,20 @@ module Gori
             # page text, raw inside a script block or a header) is only as safe as its weakest
             # sink, so grading on whichever context preserved the most characters is the correct
             # reading, not merely the first one found.
-            page = survived(body, p.canary)
+            page = survived(body, p.canary) ||
+                   (recased ||= recased(body))[p.canary]?.try { |canary| survived(body, canary) }
             best = [survived(head, p.canary), page].compact.max_by? { |s| rank(s) }
             found << {p, best, page || ""} if best
           end
           found
+        end
+
+        # A canary (`Miner::Canary`) in capitals, in whole (`strtoupper`) or only the first (a title).
+        ANY_CASE = Utf8.tolerant(/gq[0-9a-f]{8}/i)
+
+        # The canaries that `body` spells otherwise, by how they were sent.
+        private def recased(body : String) : Hash(String, String)
+          body.scan(ANY_CASE).map(&.[0]).uniq!.reject! { |found| found == found.downcase }.to_h { |found| {found.downcase, found} }
         end
 
         # The MARKER characters that came back VERBATIM right after `canary` in `hay`, read

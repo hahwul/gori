@@ -94,12 +94,16 @@ module Gori
       #
       # `standby` holds the indexes of follow-ups that are sent only when the server refused an earlier
       # request (`Evidence.refused?`), each with the index of that one's result, see `Rule#marked`.
+      #
+      # `shared` counts the requests from the first on that another check of the same flow may have
+      # asked already (`Answers`).
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
         probe_timeout : Time::Span? = nil,
         oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
-        standby : Hash(Int32, Int32) = {} of Int32 => Int32
+        standby : Hash(Int32, Int32) = {} of Int32 => Int32,
+        shared : Int32 = 0
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority
@@ -328,26 +332,38 @@ module Gori
         # reads no line that long refuses them all. So a batch rule asks once more when its first
         # group was refused, with those of its slots alone that take any text, and no more of them
         # than ROOM holds `payload` bytes each. Refused again, it asks about up to ALONE of them one by
-        # one.
+        # one, and then about the typed ones: only one of those need be the strict one.
         protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32) : Marked
           marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
           params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
-          free = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 && !TYPED_VALUE.matches?(slot.value.scrub) }
+          own = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 }
+          typed, free = own.partition { |(slot, _)| typed?(slot) }
           # An empty field may be of any type (`min=&max=`).
           filled = free.reject { |(slot, _)| slot.value.empty? }
           free = (filled.empty? ? free : filled).first({ROOM // payload, 1}.max)
           spares = marks.size
           joint = !free.empty? && free.size < marks.first.size
           marks << free if joint
-          free.first(ALONE).each { |mark| marks << [mark] } if free.size > 1
+          alone = joint && free.size == 1 ? typed : free + typed
+          alone.first(ALONE).each { |mark| marks << [mark] } if marks.first.size > 1
           Marked.new(params, marks, spares, joint)
         end
 
         # What a query string may be long behind IIS, less the captured one.
         ROOM = 1600
 
+        # `payload` in place of the value. A typed value keeps its start, since `parseInt` and a pattern
+        # with no end look no further than that and hand the rest on.
+        protected def in_place(slot : InsertionPoints::Slot, payload : String) : InsertionPoints::Change
+          InsertionPoints::Change.new(replace: typed?(slot) ? "#{slot.value}#{payload}" : payload)
+        end
+
+        private def typed?(slot : InsertionPoints::Slot) : Bool
+          TYPED_VALUE.matches?(slot.value.scrub)
+        end
+
         # A number, a list of them, a boolean, a date or a UUID.
-        TYPED_VALUE = /\A(?:-?\d+(?:[.:,-]\d+)*(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?|true|false|\h{8}(?:-\h{4}){3}-\h{12})\z/i
+        TYPED_VALUE = /\A(?:-?\d+(?:[.:,-]\d+)*(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?|true|false|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z/i
 
         # The finding of a one-probe rule whose plan carries a second group (`batch_groups`): each
         # answer is read on its own, and the strongest one is reported with the request behind it.
