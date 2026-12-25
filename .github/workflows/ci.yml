@@ -5,10 +5,11 @@ on:
     branches: [main]
     paths:
       - .github/workflows/ci.yml
-      - .github/actions/setup-build/action.yml
+      - .github/actions/setup-build/**
       - justfile
       - scripts/build-light.sh
       - spec/scripts/build_quic_deps_spec.sh
+      - spec/scripts/ci_packages_spec.sh
       - shard.yml
       - shard.lock
       - "**/*.cr"
@@ -103,6 +104,7 @@ jobs:
         with:
           crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
           compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          packages-key: ${{ needs.spec-compiler.outputs.packages-key }}
           libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Check packaging/nix/shards.nix against shard.lock
         # The Nix flake builds from `packaging/nix/shards.nix`, which crystal2nix generates
@@ -163,6 +165,8 @@ jobs:
       # a dependency bump for a formatting change nobody here made.
       - name: Check formatting
         run: crystal tool format --check src spec bench scripts eval
+      - name: Check build package handoff
+        run: bash spec/scripts/ci_packages_spec.sh
       - name: Check spec runners
         run: bash spec/scripts/spec_runners_spec.sh
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
@@ -296,6 +300,7 @@ jobs:
         with:
           crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
           compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          packages-key: ${{ needs.spec-compiler.outputs.packages-key }}
           libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
@@ -309,17 +314,25 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.toolchain.outputs.key }}
+      packages-key: ${{ steps.toolchain.outputs.packages-key }}
     steps:
       - uses: actions/checkout@v6
       - id: toolchain
-        # A cache hit needs only the candidate versions. Each consumer
-        # checks the installed toolchain again before using the compiler.
+        # Resolve and download once. The app and test runners use the
+        # same Ubuntu image and verify these packages before installation.
         shell: bash
         run: |
-          sudo apt-get update
+          bash .github/actions/setup-build/packages.sh prepare
           versions=$(LC_ALL=C apt-cache policy llvm-19 libjemalloc2 |
             awk '$1 == "Candidate:" { print $2 }' | sha256sum | cut -d' ' -f1)
           echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$versions-${{ hashFiles('scripts/spec_compiler/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Share build packages
+        if: steps.toolchain.outputs.packages-key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gori-debs
+          key: ${{ steps.toolchain.outputs.packages-key }}
+          lookup-only: true
       - uses: actions/cache@v4
         id: compiler
         with:
@@ -328,7 +341,9 @@ jobs:
           lookup-only: true
       - name: Install compiler dependencies
         if: steps.compiler.outputs.cache-hit != 'true'
-        run: sudo apt-get install -y --no-install-recommends llvm-19 libjemalloc2
+        run: |
+          sudo apt-get -y --no-install-recommends -o Dir::Cache::archives="$RUNNER_TEMP/gori-apt" \
+            install llvm-19 libjemalloc2
       - uses: crystal-lang/install-crystal@v1
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
@@ -379,6 +394,7 @@ jobs:
         with:
           crystal-version: ${{ env.CI_CRYSTAL_VERSION }}
           compiler-key: ${{ needs.spec-compiler.outputs.key }}
+          packages-key: ${{ needs.spec-compiler.outputs.packages-key }}
           libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
