@@ -134,7 +134,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
 | 21–31 | 8 | 8 |
-| 32 (reserved for controllers) | 16 | 26 |
+| 32 (reserved for controllers) | 20 | 30 |
 | 33–128 | 12 | 16 |
 | 129 or more | 8 | 22 |
 

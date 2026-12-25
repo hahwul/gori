@@ -602,7 +602,7 @@ run
 run
 driver 31 8 unchanged
 run
-driver 32 16 26
+driver 32 20 30
 run
 driver 33 12 16
 run
