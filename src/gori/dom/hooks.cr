@@ -24,7 +24,7 @@ module Gori
       # one more waits, so a page cannot fill memory with them.
       INBOX = 32
 
-      private record Filed, base : String, host : String, body : Bytes
+      private record Filed, scheme : String, host : String, port : Int32, body : Bytes
 
       getter script : Script
 
@@ -85,7 +85,7 @@ module Gori
       def report(target : String, scheme : String, host : String, port : Int32, body : Bytes) : Nil
         # Another session's token: the page was hooked before this project opened.
         return unless Url.origin_path(target) == @script.path && active_for_host?(host)
-        @inbox.send(Filed.new("#{scheme}://#{Url.authority(scheme, host, port)}", host, body))
+        @inbox.send(Filed.new(scheme, host, port, body))
         return if @storing
         @storing = true
         spawn(name: "gori-dom-reports") { store_filed }
@@ -108,9 +108,11 @@ module Gori
       end
 
       private def store(filed : Filed) : Nil
-        entries = Report.parse(filed.body, filed.base, @script.tag.size)
-        return if entries.empty?
-        @store.record_dom_events(filed.host, entries)
+        base = "#{filed.scheme}://#{Url.authority(filed.scheme, filed.host, filed.port)}"
+        report = Report.parse(filed.body, base, @script.tag.size)
+        return if report.empty?
+        @store.record_dom_events(filed.host, report.entries)
+        @store.record_page_routes(filed.scheme, filed.host, filed.port, report.routes, report.document)
         @reports.add(1_i64)
       rescue ex
         ::Log.warn(exception: ex) { "DOM hooks: a page report was not stored" }

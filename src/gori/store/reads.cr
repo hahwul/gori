@@ -1017,6 +1017,7 @@ module Gori
         detach_flow_refs(c, nil)
         c.exec("DELETE FROM js_refs")
         c.exec("DELETE FROM js_ref_scans")
+        c.exec("DELETE FROM page_routes")
         c.exec("DELETE FROM intercept_originals")
         c.exec("DELETE FROM intercept_response_originals")
         c.exec("DELETE FROM flow_clients")

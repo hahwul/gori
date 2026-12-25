@@ -33,9 +33,10 @@ module Gori
         filter = QL.and(filter, QL.hide_static) if bool_arg(h, "hide_static", false)
         store.index_for(filter)
         unrequested = bool_arg(h, "include_unrequested", false)
+        routes = bool_arg(h, "include_routes", false)
         untested = bool_arg(h, "untested", false)
         if bool_arg(h, "collapse_transport", false)
-          return collapse_clash(unrequested, untested) || collapsed_sitemap(filter, pg, dropped, terms, query)
+          return collapse_clash(unrequested, untested, routes) || collapsed_sitemap(filter, pg, dropped, terms, query)
         end
         tags = store.sitemap_tags
         coverage = Sitemap::Coverage.load(store)
@@ -69,10 +70,7 @@ module Gori
             emit_cut(j, cut)
             emit_ignored_terms(j, dropped, query)
             emit_tag_capped(j, tag_capped)
-            # Endpoints captured JavaScript references and no request reached (#1243). NOT
-            # entries: an entry is a captured transport key with counts, and these have none —
-            # mixing them in would also make `has_more`/`offset` page two different things.
-            emit_unrequested(j, parts.sum(&.bytesize)) if unrequested
+            emit_derived(j, parts.sum(&.bytesize), routes, unrequested)
             # The query as typed, not the tag-stripped residual: `FilterAst.partition` rejoins
             # what is left with spaces, so the words either side of a `tag:` would read as one run.
             emit_query_hint(j, query, {"tag"}) if entries.empty?
@@ -82,17 +80,52 @@ module Gori
         end)
       end
 
-      # An empty `untested` first page otherwise reads as "nothing captured".
+      # The blocks beside the entries: pages no request fetched, and endpoints captured JavaScript
+      # references and no request reached (#1243). NOT entries: an entry is a captured transport
+      # key with counts, and these have none — mixing them in would also make
+      # `has_more`/`offset` page two different things. `used` as `fit_rows` takes it.
+      private def emit_derived(j : JSON::Builder, used : Int32, routes : Bool, unrequested : Bool) : Nil
+        used += emit_routes(j, used) if routes
+        emit_unrequested(j, used) if unrequested
+      end
+
+      # The `routes` block under `include_routes`: pages a client was on that no captured request
+      # fetched (`PageRoutes`). Beside the entries and capped, as `emit_unrequested` is. Answers
+      # the bytes it took, so the block after it fits what is left.
+      ROUTES_MAX = 500
+
+      private def emit_routes(j : JSON::Builder, used : Int32) : Int32
+        rows = store.page_routes(raise_on_error: true)[0]
+        parts = fit_rows(rows.first(ROUTES_MAX), used) do |rj, r, _|
+          rj.object do
+            rj.field "scheme", r.scheme
+            rj.field "host", Serialize.text(r.host)
+            rj.field "port", r.port
+            rj.field "path", Serialize.text(r.path)
+            rj.field "url", Serialize.text(r.url)
+            r.flow_id.try { |id| rj.field "flow_id", id }
+            r.document.try { |doc| rj.field "document", Serialize.text(doc) }
+          end
+        end
+        j.field("routes") { raw_rows(j, parts) }
+        j.field "routes_total", rows.size
+        j.field "routes_truncated", rows.size > parts.size
+        parts.sum(&.bytesize)
+      end
+
       # The `collapse_transport` refusals, or nil.
-      private def collapse_clash(unrequested : Bool, untested : Bool) : Result?
+      private def collapse_clash(unrequested : Bool, untested : Bool, routes : Bool) : Result?
         # Refused rather than dropped: an answer without the block reads as "no references".
         return err("include_unrequested is not available with collapse_transport — call without it, or use list_js_endpoints",
           "INVALID_ARGUMENT", field: "include_unrequested") if unrequested
+        return err("include_routes is not available with collapse_transport — call without it",
+          "INVALID_ARGUMENT", field: "include_routes") if routes
         # Coverage is keyed by origin, which a collapsed row no longer carries.
         err("untested is not available with collapse_transport — call without it",
           "INVALID_ARGUMENT", field: "untested") if untested
       end
 
+      # An empty `untested` first page otherwise reads as "nothing captured".
       # Only when coverage is what emptied the page: the same filter without it finds rows.
       private def emit_untested_note(j : JSON::Builder, untested : Bool, empty : Bool, offset : Int32, filter : QL::Filter,
                                      terms : Sitemap::TagTerms, tags : Hash({String, String}, String)) : Nil
@@ -190,15 +223,23 @@ module Gori
             j.field "tag", tag.presence
             j.field "cleared", tag.empty?
             j.field "matches_endpoint", matched
-            if matched == false && !tag.empty? && JsRefs.unrequested_node?(store, host, path)
-              j.field "warning", "no captured endpoint at #{host}#{path} — the tag shows on its JavaScript-referenced node (the TUI Sitemap, `gori run sitemap --js-refs`), not in list_sitemap entries"
-            elsif matched == false && !tag.empty?
-              j.field "warning", "no captured endpoint at #{host}#{path} — this tag will not show in list_sitemap or the TUI until one exists (check for a typo or a trailing slash)"
-            elsif matched.nil? && !tag.empty?
-              j.field "warning", "tag stored, but there are more than #{Store::SITEMAP_MAX} captured endpoints so it could not be confirmed against one — check with list_sitemap"
-            end
+            sitemap_tag_warning(matched, host, path).try { |w| j.field "warning", w } unless tag.empty?
           end
         end)
+      end
+
+      # Where a stored tag shows when no captured endpoint could be matched to it, or nil.
+      private def sitemap_tag_warning(matched : Bool?, host : String, path : String) : String?
+        return if matched
+        if matched.nil?
+          "tag stored, but there are more than #{Store::SITEMAP_MAX} captured endpoints so it could not be confirmed against one — check with list_sitemap"
+        elsif PageRoutes.at?(store.page_routes[0], host, path)
+          "no captured endpoint at #{host}#{path} — the tag shows on its page route (the TUI Sitemap, `gori run sitemap --routes`), not in list_sitemap entries"
+        elsif JsRefs.unrequested_node?(store, host, path)
+          "no captured endpoint at #{host}#{path} — the tag shows on its JavaScript-referenced node (the TUI Sitemap, `gori run sitemap --js-refs`), not in list_sitemap entries"
+        else
+          "no captured endpoint at #{host}#{path} — this tag will not show in list_sitemap or the TUI until one exists (check for a typo or a trailing slash)"
+        end
       end
 
       @[Tool("list_sitemap_tags", feature: "target")]
@@ -822,6 +863,7 @@ module Gori
           s.field "hide_static", boolprop("omit static assets (images, fonts, audio/video; never svg/css/js or status >= 400); = `-static:true`")
           s.field "untested", boolprop("only endpoints with no recorded flow from #{FlowSource::Kind.active.join("/", &.token)} and no saved fuzz run; while testing, re-call from offset 0 instead of paging")
           s.field "include_unrequested", boolprop("add `unrequested`: JS-referenced endpoints no request reached, from scan_js_endpoints (≤#{UNREQUESTED_MAX} within budget; `unrequested_total` = all); not filtered by `query`")
+          s.field "include_routes", boolprop("add `routes`: pages a client was on that no request fetched (SPA navigation, read from Referer and, while the operator has the DOM hooks on, from the page), with `flow_id` = newest request sent from the page and `document` = path it ran in, when known (≤#{ROUTES_MAX} within budget; `routes_total` = all); not filtered by `query`")
           s.field "strict", boolprop("refuse a query with an invalid term (else it is dropped, BROADENING the result, and named in `ignored_terms`)")
           s.field "lenient", boolprop("free-text an unknown `field:` instead of refusing (a typo then matches nothing, like an empty project)")
         end

@@ -138,12 +138,15 @@ gori run dom show 12 --project acme           # the value, the call stack and th
 
 MCP reads the same rows with `list_dom_events`. No MCP tool turns the hooks on.
 
+While the hooks are on, the Sitemap also gains the screens of a single-page app that asked the server for nothing, as [`route` rows](/guide/proxy/#page-routes).
+
 ### What the hooks change {#dom-hooks}
 
 The hooks change the pages your browser receives, so turn them off when you test caching or the Content-Security-Policy itself.
 
 - gori adds one inline script to the HTML page, and allows it and its reports in the page's Content-Security-Policy.
 - The page is requested uncompressed and without `If-None-Match` or `If-Modified-Since`, and the browser is told not to cache it.
+- The script listens for navigation inside the page. It replaces no history function, and reports the path and the hash route but no query.
 - The script reports to a path under `/__gori_dom/` on the same origin. gori answers it. Nothing is sent to the server or kept in History.
 - History keeps the response the server sent. A note on the flow says that the browser got a hooked page, or why it did not.
 

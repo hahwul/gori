@@ -12,6 +12,7 @@ require "../hotkeys"
 require "../scope"
 require "../sitemap" # the host→path tree model + builder (URI normalisation lives there now)
 require "../js_refs"
+require "../page_routes"
 require "./viewport"
 require "./params_view"
 require "./project_marks"
@@ -110,6 +111,13 @@ module Gori::Tui
 
     # The aside on a path captured JavaScript references and no request reached (#1243).
     JS_ASIDE = "js"
+
+    # The aside on a page a client was on and no captured request fetched (`PageRoutes`). Not
+    # "page": every HTML document in the tree is one.
+    ROUTE_ASIDE = "route"
+
+    # The node a document's hash routes hang from (`PageRoutes.reported`).
+    HASH_ROOTS = {"#", "#!"}
 
     getter? loaded : Bool
 
@@ -215,8 +223,8 @@ module Gori::Tui
     # assuming it still holds if the retention default moves.
     def reload(store : Store) : Nil
       plan = prepare_reload || return
-      entries, tags, no_flows, js = fetch_reload(store, plan)
-      apply_reload(entries, tags, plan, no_flows, js)
+      entries, tags, no_flows, js, routes = fetch_reload(store, plan)
+      apply_reload(entries, tags, plan, no_flows, js, routes)
     end
 
     # The store half of a reload, as three steps, so the `/` bar can run the middle one on a
@@ -232,8 +240,11 @@ module Gori::Tui
     #
     # `untested` — keep only what no active tool has tested, by the same judgement as
     # `gori run sitemap --untested` (`Sitemap::Coverage`).
+    #
+    # `routes` — attach the pages no request fetched (`PageRoutes`): off under a QL residual, as
+    # the references are, and with no toggle, since each is a page a client really was on.
     record ReloadPlan, positives : Array(String), negatives : Array(String), combined : QL::Filter,
-      js_refs : Bool = false, untested : Bool = false
+      js_refs : Bool = false, untested : Bool = false, routes : Bool = false
 
     # Whether a worker fetch is in flight — the empty-tree note says so instead of "no
     # endpoints match" while the previous tree stays up.
@@ -267,7 +278,8 @@ module Gori::Tui
         @loaded = true
         return
       end
-      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && !residual_has_terms?(residual), @untested)
+      unnarrowed = !residual_has_terms?(residual)
+      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && unnarrowed, @untested, unnarrowed)
     end
 
     # The flow filter a query's QL half compiles to — the scope lens, the hide-static lens AND the
@@ -282,8 +294,9 @@ module Gori::Tui
     end
 
     # What `fetch_reload` hands `apply_reload`: the endpoints, the tags, whether the project
-    # holds no flows at all, and the JavaScript references (empty with the toggle off).
-    alias Fetched = {Array(Store::SitemapOriginEntry), Hash({String, String}, String), Bool, Array(Store::JsRefNode)}
+    # holds no flows at all, the JavaScript references (empty with the toggle off) and the pages
+    # no request fetched.
+    alias Fetched = {Array(Store::SitemapOriginEntry), Hash({String, String}, String), Bool, Array(Store::JsRefNode), Array(PageRoutes::Route)}
 
     # Reads only — safe off the main fiber. `control` lets the caller cancel a superseded read.
     #
@@ -298,11 +311,13 @@ module Gori::Tui
         gone = Sitemap::Coverage.load(store).reject_tested!(entries)
         js = Sitemap::Coverage.untested_refs(js, gone)
       end
-      {entries, store.sitemap_tags, entries.empty? && store.recent_flows(1).empty?, js}
+      routes = plan.routes ? store.page_routes(control)[0] : [] of PageRoutes::Route
+      {entries, store.sitemap_tags, entries.empty? && store.recent_flows(1).empty?, js, routes}
     end
 
     def apply_reload(entries : Array(Store::SitemapOriginEntry), tags : Hash({String, String}, String), plan : ReloadPlan,
-                     no_flows : Bool = false, js : Array(Store::JsRefNode) = [] of Store::JsRefNode) : Nil
+                     no_flows : Bool = false, js : Array(Store::JsRefNode) = [] of Store::JsRefNode,
+                     routes : Array(PageRoutes::Route) = [] of PageRoutes::Route) : Nil
       @no_flows = no_flows
       prev_sel = selection_anchor
       prev_scroll = @scroll
@@ -310,7 +325,9 @@ module Gori::Tui
       @hosts = Sitemap.build(entries)
       # Right after the build, before tags and every fold — the order `collect_sitemap` (the
       # CLI) keeps too. With the scope lens on a reference is filtered by it here: the SQL lens
-      # the entries came through never saw it, because a reference is not a flow.
+      # the entries came through never saw it, because a reference is not a flow. A page route is
+      # not one either.
+      PageRoutes.attach!(@hosts, routes, @scope, lens: @scope.try(&.active?) == true) unless routes.empty?
       unless js.empty? # `fetch_reload` reads none with the toggle off
         JsRefs.attach!(@hosts, js, @scope, lens: @scope.try(&.active?) == true)
       end
@@ -549,8 +566,15 @@ module Gori::Tui
     def selected_js_ref : {host: String, path: String, origin: Sitemap::Origin?}?
       return nil unless row = visible_rows[@selected]?
       node = row.node
-      return nil if row.depth == 0 || node.grouped || !node.js_only?
+      return nil if row.depth == 0 || node.grouped || !node.js_only? || node.route
       {host: row.root.host, path: node.path, origin: row.root.origin}
+    end
+
+    # The page under the cursor when a client was on it and no captured request fetched it: `o`
+    # opens the newest request it sent, `r` writes a bare GET for it. It answers before
+    # `selected_js_ref`, since being there says more than being named.
+    def selected_route : PageRoutes::Route?
+      visible_rows[@selected]?.try(&.node.route)
     end
 
     def fold_query? : Bool
@@ -887,6 +911,8 @@ module Gori::Tui
       return nil unless path
       # A fold sitting directly under the host root has no container path to prefix with —
       # scoping it is scoping the host.
+      # A rule is matched against requests, and none carries a hash route.
+      path = PageRoutes.request_path(path) if derived?(node)
       return {match_type: "host", pattern: row.root.host} if path.empty?
       {match_type: "string", pattern: "#{row.root.host}#{path}"}
     end
@@ -898,18 +924,32 @@ module Gori::Tui
       return nil unless row = visible_rows[@selected]?
       return row.key if row.depth == 0
       node = row.node
+      if route = node.route
+        return route.url # a hash route's node path is no URL
+      end
       path = node.grouped && !node.query_fold ? node.fold_parent : node.path
       return nil unless path
+      path = PageRoutes.address(path) if derived?(node)
       "#{row.key}#{path}"
+    end
+
+    # Whether no captured request reaches this row, a fold's values included. Only there can a `#`
+    # in the path be a hash route: a captured target that holds one was sent with it.
+    private def derived?(node : Node) : Bool
+      node.unrequested? || (node.grouped && node.children.all?(&.unrequested?))
     end
 
     # The History filter that lists the captured requests under the cursor row: the host, plus
     # the path below depth 0 (a fold: its container, as `selected_url` reads it). The port joins
     # only when the tree holds the host on another one. nil on an empty tree, on a fold with no
-    # container path, and on a row no request reached.
+    # container path, and on a row no request reached — except a page a client was on, which
+    # lists the requests that page sent. `header:` is a substring as `path:` is below.
     def selected_history_query : String?
       return nil unless row = visible_rows[@selected]?
       node, root = row.node, row.root
+      if route = node.route
+        return sent_from_query(route)
+      end
       return nil if node.unrequested?
       path = node.grouped && !node.query_fold ? node.fold_parent : node.path
       return nil unless path
@@ -923,6 +963,11 @@ module Gori::Tui
         terms << "path:#{FilterAst.quote(path)}"
       end
       terms.join(' ')
+    end
+
+    # The filter for the requests sent from `route`, or nil when gori captured none.
+    private def sent_from_query(route : PageRoutes::Route) : String?
+      "req.header:#{FilterAst.quote("referer: #{route.referer}")}" if route.flow_id
     end
 
     # One node's {host, method, target}, GET-preferred. A node with no captured method of
@@ -987,6 +1032,15 @@ module Gori::Tui
       end
       ordered.concat(@marks.reject { |k| seen.includes?(k) }.sort!)
       ordered
+    end
+
+    # The marked rows as URLs, in tree order: what `selected_url` answers for one row.
+    def marked_urls : Array(String)
+      index = node_index
+      marked_keys.map do |key|
+        node = index[key]?
+        node.try(&.route).try(&.url) || "#{key[0]}#{node.try(&.unrequested?) ? PageRoutes.address(key[1]) : key[1]}"
+      end
     end
 
     # The effective target set every batch verb acts on: the marks if any are set, else the
@@ -1359,19 +1413,19 @@ module Gori::Tui
         txt = node.endpoints == 1 ? "1 path" : "#{node.endpoints} paths"
       elsif !node.methods.empty?
         return rect.right - methods_width(node.methods) - 1
-      elsif js_aside?(node, host)
-        txt = JS_ASIDE
       else
-        return nil
+        txt = derived_aside(node, host) || return nil
       end
       rect.right - txt.size - 1
     end
 
-    # A row whose only claim to the tree is a JavaScript reference: a method-less path one
-    # names, or a host nothing was captured from. `cluster_start` and `draw_cluster` both ask,
-    # so the label is clipped for exactly the aside that is drawn.
-    private def js_aside?(node : Node, host : Bool) : Bool
-      host ? node.unrequested? : node.js_only?
+    # The aside of a row no captured request put in the tree: a page a client was on, else a path
+    # only JavaScript names, or a host nothing was captured from. `cluster_start` and
+    # `draw_cluster` both ask, so the label is clipped for exactly the aside that is drawn.
+    private def derived_aside(node : Node, host : Bool) : String?
+      return node.unrequested? ? JS_ASIDE : nil if host
+      return ROUTE_ASIDE if node.route
+      node.js_only? ? JS_ASIDE : nil
     end
 
     # A fold row's right-hand count. A QUERY fold counts the query strings it stands for
@@ -1402,8 +1456,9 @@ module Gori::Tui
     # otherwise the depth tone (host bright, deeper nodes normal). `in_scope` is only ever
     # set on host nodes, so depth-0 alone decides the scope branch.
     private def label_color(host : Bool, node : Node) : Color
-      return Theme.accent if node.grouped     # the synthetic [1, 2, 3 …] fold pops as accent
-      return Theme.muted if node.unrequested? # only JavaScript names it: recede behind traffic
+      return Theme.accent if node.grouped # the synthetic [1, 2, 3 …] fold pops as accent
+      # Only JavaScript names it: recede behind traffic. A page a client was on does not.
+      return Theme.muted if node.unrequested? && !node.on_route?
       if host && @scope_configured
         node.in_scope ? Theme.text_bright : Theme.muted
       else
@@ -1438,8 +1493,8 @@ module Gori::Tui
         draw_aside(screen, rect, y, bg, node.endpoints == 1 ? "1 path" : "#{node.endpoints} paths", label_end)
       elsif !host && !node.methods.empty?
         draw_methods(screen, rect, y, bg, node.methods, label_end)
-      elsif js_aside?(node, host)
-        draw_aside(screen, rect, y, bg, JS_ASIDE, label_end)
+      elsif aside = derived_aside(node, host)
+        draw_aside(screen, rect, y, bg, aside, label_end)
       end
     end
 
@@ -1741,16 +1796,17 @@ module Gori::Tui
     end
 
     # Whether `node` folds into its only child on one compact row: a plain folder — no method,
-    # tag, fold, or `js` aside of its own that the merged row would hide — whose child is a
+    # tag, fold, or `js`/`route` aside of its own that the merged row would hide — whose child is a
     # plain folder too. An endpoint leaf keeps its own row (as a file does in VS Code), and so
     # does an id/query fold: a fold row cannot be marked or tagged, so swallowing its parent
     # would take those away from the parent's path. The intermediate nodes' own expand state
-    # is moot: they draw no row.
+    # is moot: they draw no row. The `#` above a hash route is no folder of its own, so it joins a
+    # leaf too: `#/orders`.
     private def compact?(node : Node) : Bool
       return false unless node.children.size == 1 && node.methods.empty? && node.tag.nil?
-      return false if node.grouped || node.truncated || node.js_only?
+      return false if node.grouped || node.truncated || node.js_only? || node.route
       child = node.children.first
-      !child.leaf? && !child.grouped
+      (!child.leaf? || HASH_ROOTS.includes?(node.label)) && !child.grouped
     end
 
     # `total` is `visible_rows.size` — the FLATTENED tree the caller already has in hand and

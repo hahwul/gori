@@ -1,6 +1,7 @@
 require "uri"
 require "./url"
 require "./discover/url"
+require "./page_routes/route"
 
 module Gori
   # The host → path-segment endpoint tree built from distinct (host, method,
@@ -118,10 +119,17 @@ module Gori
       # `attach_js_refs!`. On a node carrying methods it is a count beside the traffic; on a
       # method-less one it is the only reason the path is known to have been named at all.
       property js_refs : Int32
-      # This node exists ONLY because JavaScript referenced it (or a path under it) — no
-      # captured request reaches it or anything below it. Never carries a method, so
-      # `endpoint_count` and every "N endpoints" figure stay traffic-only (P3).
+      # This node exists ONLY because JavaScript referenced it (or a path under it), or a client
+      # was on that page (`route`) — no captured request reaches it or anything below it.
+      # Never carries a method, so `endpoint_count` and every "N endpoints" figure stay
+      # traffic-only (P3).
       property? unrequested : Bool
+      # This path as a page a client was on, when no captured request fetched it (`PageRoutes`),
+      # stamped by `attach_page_routes!`. nil on any other node, one with methods included.
+      property route : PageRoutes::Route?
+      # An `unrequested` node on the way to such a page: a client was here, so it is not drawn
+      # receding as a path only JavaScript names is.
+      property? on_route : Bool
       # On a host (depth-0) node built from origin entries, the origin its endpoints were sent
       # to; the `label` is then `Origin#label`. nil on a path node, and on a host node of a
       # HOST-level tree (`build` over bare (host, method, target) triples — the retest diff's
@@ -151,6 +159,7 @@ module Gori
         @truncated = false
         @js_refs = 0
         @unrequested = false
+        @on_route = false
         @origin = nil
         @touched_by = nil
       end
@@ -386,6 +395,15 @@ module Gori
         hit.js_refs += r.flows
         return
       end
+      node = grow_path(host_node, segments, variants) { }
+      node.truncated = true if truncated
+      node.js_refs += r.flows
+    end
+
+    # The node `segments` lead to under `host_node`, growing `unrequested` ones where the tree has
+    # none. Yields every node on the way, the last included.
+    private def self.grow_path(host_node : Node, segments : Array(String),
+                               variants : Hash(UInt64, Hash(String, Node)), & : Node ->) : Node
       node = host_node
       acc = ""
       last = segments.size - 1
@@ -401,9 +419,28 @@ module Gori
         end
         acc = node.path.empty? ? "#{acc}/#{seg}" : node.path
         node.path = acc
+        yield node
       end
-      node.truncated = true if truncated
-      node.js_refs += r.flows
+      node
+    end
+
+    # Draw the pages a client was on that no captured request fetched (`PageRoutes`), each under
+    # the root of its own origin. An origin the tree does not hold is hidden by a lens, so its
+    # pages stay hidden with it. Runs where `attach_js_refs!` does, and before it, so what a
+    # client did comes first among the grown siblings.
+    def self.attach_page_routes!(hosts : Array(Node), routes : Enumerable(PageRoutes::Route)) : Nil
+      roots = {} of {String, String, Int32} => Node
+      hosts.each { |h| h.origin.try { |o| roots[{o.scheme, o.host.downcase, o.port}] ||= h } }
+      variants = {} of UInt64 => Hash(String, Node)
+      routes.each do |r|
+        next unless root = roots[{r.scheme, r.host.downcase, r.port}]?
+        segments, truncated = segments_of(r.path)
+        next if segments.empty?
+        node = grow_path(root, segments, variants) { |n| n.on_route = true if n.unrequested? }
+        next unless node.methods.empty?
+        node.truncated = true if truncated
+        node.route = r
+      end
     end
 
     # The captured endpoint a templated reference names (`JsRefs.segment_matches?`), or nil — so

@@ -96,6 +96,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       end
       return sitemap_repeater_marked
     end
+    if route = sitemap_controller.view.selected_route
+      return sitemap_repeater_route(route)
+    end
     if ref = sitemap_controller.view.selected_js_ref
       return sitemap_repeater_js(ref[:host], ref[:path], ref[:origin])
     end
@@ -152,6 +155,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # `selected_endpoint` resolve, so `o` and `r` never disagree about which path is under
   # the cursor — including a `{uuid}` fold, which both resolve to a real descendant.
   def sitemap_open_flow : Nil
+    if route = sitemap_controller.view.selected_route
+      return sitemap_open_route(route)
+    end
     if ref = sitemap_controller.view.selected_js_ref
       return sitemap_open_js_source(ref[:host], ref[:path], ref[:origin])
     end
@@ -174,7 +180,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # editing. It takes the place of the filter that was there, so the toast says which one.
   def sitemap_show_history : Nil
     unless query = sitemap_controller.view.selected_history_query
-      @toast = "no captured request for this path — capture it, or use Discover"
+      @toast = if sitemap_controller.view.selected_route
+                 "no captured request says it came from this page"
+               else
+                 "no captured request for this path — capture it, or use Discover"
+               end
       return
     end
     history = history_controller.view
@@ -222,11 +232,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "that reference is gone since the tree was built (its flow was deleted)"
       return
     end
-    url = Store::FlowRow.url_of(s.scheme, s.host, s.port, s.target)
-    built = Repeater::UrlRequest.structured(Repeater::UrlRequest.target(url, expand: false), "GET",
-      [] of {String, String}, nil, expand: false)
-    text = String.new(built.bytes)
-    repeater_controller.repeater_from_request(Env.literal_url(url), text, false, nil, name: "js", captured: text)
+    sitemap_bare_get(Store::FlowRow.url_of(s.scheme, s.host, s.port, s.target), "js")
     @toast = if s.flags & JsRefs::FLAG_TEMPLATED != 0
                "a GET for a JavaScript reference — replace {expr} before #{shortcut_label("repeater.send")} sends it"
              else
@@ -234,6 +240,39 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
              end
   rescue ex : Gori::Error
     @toast = "can't build a request for that reference: #{ex.message}"
+  end
+
+  # `o` on a page no request fetched: the newest request it sent, else the document it ran in,
+  # and a word on which of the two it is.
+  private def sitemap_open_route(route : PageRoutes::Route) : Nil
+    if (id = route.flow_id) && show_flow_detail(id)
+      @toast = "the newest request sent from this page"
+    elsif (id = @session.store.page_route_document(route)) && show_flow_detail(id)
+      @toast = "the document this page ran in"
+    else
+      @toast = "History holds neither this page's document nor its requests"
+    end
+  end
+
+  # `r` on a page no request fetched. Bare for `sitemap_repeater_js`'s reason. What the server
+  # answers here is the question: the application's shell, or something it was not meant to serve.
+  # It is never asked for a hash route, so there is nothing to write for one.
+  private def sitemap_repeater_route(route : PageRoutes::Route) : Nil
+    if route.hash?
+      @toast = "the server never sees what follows #, so there is no request"
+      return
+    end
+    sitemap_bare_get(route.url, "route")
+    @toast = "a bare GET for a page no request fetched — nothing sent; #{shortcut_label("repeater.send")} sends it"
+  rescue ex : Gori::Error
+    @toast = "can't build a request for that page: #{ex.message}"
+  end
+
+  private def sitemap_bare_get(url : String, name : String) : Nil
+    built = Repeater::UrlRequest.structured(Repeater::UrlRequest.target(url, expand: false), "GET",
+      [] of {String, String}, nil, expand: false)
+    text = String.new(built.bytes)
+    repeater_controller.repeater_from_request(Env.literal_url(url), text, false, nil, name: name, captured: text)
   end
 
   # Batch over the marks: one Repeater sub-tab per marked endpoint, capped (BATCH_SUBTAB_CAP)

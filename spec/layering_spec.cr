@@ -28,7 +28,7 @@ describe "layering contract" do
     # adding it costs nothing.
     # `sitemap` likewise: the tree model and its `tag:` filter (`sitemap/tag_filter.cr`), which
     # the TUI Sitemap bar, `gori run sitemap` and MCP `list_sitemap` all call.
-    subsystems = %w[store proxy probe fuzz miner discover sequencer oast authorize sitemap dom steps]
+    subsystems = %w[store proxy probe fuzz miner discover sequencer oast authorize sitemap dom steps page_routes]
 
     paths = [] of String
     subsystems.each do |name|
