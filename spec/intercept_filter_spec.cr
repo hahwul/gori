@@ -35,6 +35,25 @@ describe Gori::InterceptFilter do
     f.matches?(req(host: "evil.test")).should be_false
   end
 
+  it "reads an address as History does, in host: and as text" do
+    s = Gori::InterceptFilter::Subject.new(method: "GET", host: "acme.test", target: "/login",
+      scheme: "https", port: 8443)
+    v6 = Gori::InterceptFilter::Subject.new(method: "GET", host: "::1", target: "/x", scheme: "http", port: 8080)
+    ["host:acme.test:8443", "host:https://ACME.test:8443/login", "acme.test:8443", "https://acme.test:8443/log"].each do |q|
+      Gori::InterceptFilter.new(q).matches?(s).should be_true, q
+      Gori::InterceptFilter.new("-#{q}").matches?(s).should be_false, q
+      Gori::InterceptFilter.new(q).matches?(v6).should be_false, q
+    end
+    default = Gori::InterceptFilter::Subject.new(method: "GET", host: "acme.test", target: "/", scheme: "https", port: 443)
+    Gori::InterceptFilter.new("acme.test:443").matches?(default).should be_true
+    Gori::InterceptFilter.new("acme.test:443").matches?(s).should be_false
+    Gori::InterceptFilter.new("host:acme.test:8080").matches?(s).should be_false
+    Gori::InterceptFilter.new("host:[::1]:8080").matches?(v6).should be_true
+    Gori::InterceptFilter.new("host:MÜNCHEN.test").matches?(req(host: "xn--mnchen-3ya.test")).should be_true
+    ["://", "http://", "https://", "//"].each { |q| Gori::InterceptFilter.new(q).matches?(default).should be_false, q }
+    Gori::InterceptFilter.new("https://acme.test:443/").matches?(default).should be_true
+  end
+
   it "matches method exactly (case-insensitive)" do
     f = Gori::InterceptFilter.new("method:post")
     f.matches?(req(method: "POST")).should be_true
@@ -167,6 +186,15 @@ describe Gori::InterceptFilter do
     # status_match? tests a literal lowercase 'x', so an upcased class used to match nothing.
     Gori::InterceptFilter.new("status:5XX").matches?(res(500)).should be_true
     Gori::InterceptFilter.new("status:<400").matches?(res(200)).should be_true
+  end
+
+  # `QL.status_below`: 0 is gori's own "no response came".
+  it "leaves a failed flow out of an upper bound on status, unless it names 0" do
+    ["status:<400", "status:<=404", "status:<4xx", "status:<=5xx"].each do |q|
+      Gori::InterceptFilter.new(q).matches?(res(0)).should be_false, q
+      Gori::InterceptFilter.new("-#{q}").matches?(res(0)).should be_true, q
+    end
+    ["status:0", "status:<1", "status:<=0", "status:>=0"].each { |q| Gori::InterceptFilter.new(q).matches?(res(0)).should be_true, q }
   end
 
   it "matches port: with comparisons, and does not refuse it as a field it cannot answer" do

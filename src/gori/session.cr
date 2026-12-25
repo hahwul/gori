@@ -250,7 +250,7 @@ module Gori
           probe.start
         else
           # View-only: workbench writes (notes, issues, repeaters) still go through this
-          # store, but idle FTS is the capturer's job. A second idle indexer is the #752
+          # store, but idle indexing is the capturer's job. A second idle indexer is the #752
           # two-writer condition against the instance that actually holds the lock.
           store.pause_background_index
         end

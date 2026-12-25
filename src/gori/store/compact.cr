@@ -51,7 +51,7 @@ class Gori::Store
   # Reclaimable byte estimates per category (summed blob lengths) plus the current
   # on-disk size and flow count — fed to the compress popup so each option shows
   # roughly how much it would free. Estimates ignore per-row/page overhead and the
-  # FTS index, so the real post-VACUUM saving is usually a little larger.
+  # search index, so the real post-VACUUM saving is usually a little larger.
   # `free_bytes` is the freelist VACUUM returns with nothing selected; `pruned` is
   # keyed by the `CompactPlan::KEEP_CHOICES` value.
   record CompactStats,
@@ -368,25 +368,10 @@ class Gori::Store
       conn.exec("UPDATE rewrite_originals SET body = NULL WHERE side = 'request'")
       strip_intercept_bodies(conn, "intercept_originals", "request")
     end
-    # Dropping a body drops what `body:` searches, so the FTS index has to go with it. Both
-    # siblings already maintain it — `delete_flow_set` deletes the row's entry, `clear_flows`
-    # issues `'delete-all'` — and only this path skipped it, so `body:secret` kept hitting a
-    # flow whose body is gone AND that body's own trigram tokens (up to `FTS_INDEX_MAX` of
-    # them) stayed in the file, which is the opposite of what compact is asked for.
-    #
-    # SCOPED to the rows whose bodies were actually emptied — `changes()` right after each
-    # UPDATE, and the same `WHERE` re-expressed as the rows now carrying an empty blob with
-    # the truncation flag set. A `'delete-all'` + blanket `fts_dirty = 1` was the first
-    # version and was far too wide: the index holds HEAD text too (`flows_fts(req, resp)`),
-    # so wiping it blinded `body:` and free-text search PROJECT-WIDE — including rows compact
-    # never touched — until a drain that runs 32 rows per tick on the single writer fiber,
-    # behind which live capture blocks and which `index_pending!` makes the first `body:`
-    # query wait for. It also regrew the trigram index immediately after the VACUUM the
-    # operator had just paid for. The two siblings delete precise rowids (`delete_flow_set`,
-    # `prune_old_flows`) and only `clear_flows` wipes, because there nothing survives.
+    # The signature of a body that is gone still says what was in it, and would send every
+    # matching query to read the empty one. Emptied rows only: a row's other side may survive.
     if plan.response_bodies || plan.request_bodies
-      conn.exec("DELETE FROM flows_fts WHERE rowid IN (SELECT id FROM flows WHERE #{emptied_where(plan)})")
-      conn.exec("UPDATE flows SET fts_dirty = 1 WHERE #{emptied_where(plan)}")
+      conn.exec("UPDATE body_signatures SET sig = NULL WHERE flow_id IN (SELECT id FROM flows WHERE #{emptied_where(plan)})")
     end
     if plan.h2_frames
       # The raw h2 frame log is a detail-view-only diagnostic; each flow rebuilds
@@ -414,12 +399,11 @@ class Gori::Store
   end
 
   # Keep only the newest `keep` flows (by id, which is monotonic), cascading to
-  # their ws messages, FTS rows and orphaned h2 frames/connections — the same
+  # their ws messages, search index rows and orphaned h2 frames/connections — the same
   # cascade the retention sweep (`prune`) uses, but with an explicit keep count.
   # The rows this plan just emptied: an empty blob with the truncation flag set is exactly
   # what the two UPDATEs above leave behind, and it is stable across a re-run (a second
-  # compact re-selects the same rows and re-dirties them, which is harmless). Kept as one
-  # expression so the FTS delete and the dirty flag can never select different rows.
+  # compact re-selects the same rows and queues them again, which is harmless).
   private def self.emptied_where(plan : CompactPlan) : String
     parts = [] of String
     parts << "(response_body IS NOT NULL AND LENGTH(response_body) = 0 AND response_body_truncated = 1)" if plan.response_bodies

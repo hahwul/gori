@@ -19,11 +19,12 @@ private def build_pre_v31 : String
       rows << {"/api/me", Gori::Store::FlowState::Complete, 200, "application/json"} # 4: not an asset
       rows << {"/icon.svg", Gori::Store::FlowState::Complete, 200, "image/svg+xml"}  # 5: SVG can carry script
       rows << {"/pending.png", Gori::Store::FlowState::Pending, nil, nil}            # 6: pending — never static
+      rows << {"/upload.png", Gori::Store::FlowState::Complete, 200, "image/png"}    # 7: a PUT, marked by V31, cleared by V63
       rows.each_with_index do |(target, state, status, ct), i|
         c.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
                "request_head, request_size, state, status, content_type) " \
-               "VALUES (?,'https','a.test',443,'GET',?,'HTTP/1.1',X'00',1,?,?,?)",
-          i + 1, target, state.value, status, ct)
+               "VALUES (?,'https','a.test',443,?,?,'HTTP/1.1',X'00',1,?,?,?)",
+          i + 1, i == 6 ? "PUT" : "GET", target, state.value, status, ct)
       end
     end
   end

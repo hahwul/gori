@@ -273,7 +273,12 @@ module Gori
       scanned = 0
       cursor : Int64? = nil
       loop do
-        page = store.search(filter, PAGE, cursor, raise_on_error: true)
+        page = begin
+          store.search(filter, PAGE, cursor, raise_on_error: true, control: Store::QueryControl.new(stop))
+        rescue ex : Store::QueryCancelled
+          raise ex unless stop.call
+          return {scanned, true}
+        end
         page.each do |row|
           return {scanned, true} if stop.call
           next unless keep.call(row)

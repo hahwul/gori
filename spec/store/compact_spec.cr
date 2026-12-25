@@ -6,7 +6,7 @@ private def big_body(n : Int32) : Bytes
   Bytes.new(n) { |i| ((i % 26) + 65).to_u8 }
 end
 
-# The estimate ignores page overhead and the FTS index, so it may undershoot the saving
+# The estimate ignores page overhead and the search index, so it may undershoot the saving
 # by at most db_bytes / this.
 private ESTIMATE_TOLERANCE = 20
 

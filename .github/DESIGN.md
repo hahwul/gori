@@ -399,7 +399,7 @@ migrations in `src/gori/store/schema.cr`.
 
 - **Flow**: one captured request/response exchange, plus WS messages, h2 frames, and SSE
   events for streaming protocols. Raw request and response bytes are stored verbatim (P7);
-  the FTS text is derived for search. Targets are stored ABSOLUTE-form, which is the wire
+  the body search index is derived from them. Targets are stored ABSOLUTE-form, which is the wire
   truth.
 - **Sitemap node**: one node per distinct URL segment (P3), with operator path tags.
 - **Issue**: the final output, a human-confirmed finding, triaged, optionally linked to the
@@ -495,7 +495,8 @@ returns to Crystal); the comments that said it parked one fiber were wrong, the 
 value is unchanged.
 
 A `body:` query that cannot drain FTS because a peer holds the writer answers retryable
-`FTS_BACKLOG` rather than a short match set. `send_request` classifies a rolled-back
+`FTS_BACKLOG` rather than a short match set (gone since 2026-12-25: a query reads what is not
+indexed). `send_request` classifies a rolled-back
 `insert_flow` as `PROJECT_BUSY`, not `INVALID_ARGUMENT`.
 
 A guard against a peer is an INTERRUPTION, not a veto. Every refusal added here is one the
@@ -8085,3 +8086,36 @@ round trips out of three.
   others get ahead of a slow flow, since their answers wait in memory.
 - **A captured response body over 256 KB is not kept.** Only the sign-in form check needs it, and its
   answer is taken first (`Round.lean`).
+
+### 2026-12-25 — a body index that can only say no, so `body:` is never short (#2402)
+
+Supersedes the FTS5 trigram table (V1, V4) and the `FTS_BACKLOG` refusal. That table held the first
+8 KiB of each uncompressed text body, so `body:` missed most of what a modern page carries: a word
+deep in a script, anything behind gzip or br, `é` where JSON says `\u00e9`. `body~` read the stored
+bytes instead, found other flows for the same word, and ran a regex over every body to do it.
+
+- **The index answers "no" or "maybe", and the body answers the rest.** `body_signatures` holds one
+  Bloom filter per flow over the three-character runs of its decoded bodies, about one byte per
+  distinct run. A query asks it for the runs any match must contain, then `gori_body_match` reads the
+  flows left. A flow that has no signature yet is a maybe. So a result does not depend on how far the
+  indexer is, and the refusals and "still indexing" notes that said it might be short are gone.
+- **One reader.** `BodyText` says what a search sees of a body: decompressed, unframed, and whether it
+  is text. The index and the match both use it. A change there needs a migration that empties `sig`.
+- **`body~` uses it too**, when its pattern has a literal it cannot match without
+  (`SafeRegexp.required`). So do `rpc:` and `llm:`.
+- **What it costs.** Indexing whole decoded bodies takes about four times the CPU the first 8 KiB took,
+  still in the idle writer, a batch at a time. FTS5 over the same text took 7 to 10 times what this
+  does. A word found nowhere takes 5 ms over 12,000 flows where the table took 0.1. A word shorter
+  than three characters has no run to look up, so it reads every body.
+- **The queue moved out of `flows`.** A NULL `sig` is a flow to index; clearing `fts_dirty` rewrote the
+  flow's whole row, its body with it. V63 drops `flows_fts`, leaves that column at 0 and queues every
+  flow, so an upgraded project is searched correctly at once, and slower until its writer has been
+  idle for a while.
+- **A read of bodies yields whoever asks (P6).** It can decompress every flow in the project, and most
+  callers brought no `QueryControl`. `Store#controlled_query` gives such a query one of its own.
+- **Only `/` and characters outside ASCII match their escaped spellings.** An escaped ASCII character
+  (`%40`, `\u003c`) matches as typed: every `@` and `"` in a needle would cost its literal scan.
+
+The same round made three terms agree with the screen. `dur:12` and `size:3.4k` match what the column
+shows, rounded. `status:<400` leaves out a flow that failed with no response, whose stored 0 was never
+a status. An address (`localhost:3000`, a pasted URL) is looked for across the columns it spans.

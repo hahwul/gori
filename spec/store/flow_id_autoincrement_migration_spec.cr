@@ -20,7 +20,7 @@ private FLOW_COLUMNS = %w[id created_at scheme host port method target http_vers
   response_body_truncated unsent fts_dirty short_circuited advisory request_content_type
   connect_protocol source source_surface source_ref static_asset]
 
-private FLOW_INDEXES = %w[idx_flows_created_at idx_flows_fts_dirty idx_flows_h2_conn idx_flows_list
+private FLOW_INDEXES = %w[idx_flows_created_at idx_flows_h2_conn idx_flows_list
   idx_flows_pending idx_flows_sitemap idx_flows_sitemap_nonstatic idx_flows_sizes idx_flows_status]
 
 private def build_pre_v39(& : DB::Connection ->) : String
@@ -112,7 +112,7 @@ end
 describe "Store::Schema V39" do
   {"in place" => false, "by rebuild" => true}.each do |how, rebuild|
     describe "upgrading a V38 project #{how}" do
-      it "keeps every id, row, column position, index and FTS hit" do
+      it "keeps every id, row, column position, index and body hit" do
         path = build_pre_v39 do |c|
           plant_project(c)
           force_rebuild(c) if rebuild
@@ -138,8 +138,8 @@ describe "Store::Schema V39" do
             end
             indexes.should eq(FLOW_INDEXES)
 
-            # The contentless index is keyed by `flows.id`: a renumbered row would put this hit
-            # on another flow.
+            # V63 queues every flow by its id, so a renumbered row would put this hit on another.
+            store.index_pending!.should eq(3)
             store.search(Gori::QL.parse("body:bravo-body"), 10).map(&.id).should eq([5_i64])
             store.search(Gori::QL.parse("body:charlie-body"), 10).map(&.id).should eq([9_i64])
           end
@@ -399,22 +399,17 @@ describe "Store::Schema V39" do
 end
 
 # Everything a History reader can observe of `flows`, read raw: every column of every row (by
-# `quote()`, so a BLOB compares byte for byte), what a set of FTS queries resolve to, and the index
-# definitions.
-private record FlowsSnapshot, rows : Array(String), fts : Array(Array(Int64)), indexes : Array(String)
-
-private FTS_TERMS = ["common-word", "payload-3", "row-17", "row-2999", "tok-gap"]
+# `quote()`, so a BLOB compares byte for byte) and the index definitions. V63 drops the trigram
+# table's queue, so that index is not one of them.
+private record FlowsSnapshot, rows : Array(String), indexes : Array(String)
 
 private def snapshot(path : String) : FlowsSnapshot
   row_expr = Gori::Store::Schema::V39_FLOW_COLUMNS.split(", ").join(" || '|' || ") { |c| "quote(#{c})" }
   DB.open("sqlite3:#{path}") do |db|
     rows = db.query_all("SELECT #{row_expr} FROM flows ORDER BY id", as: String)
-    fts = FTS_TERMS.map do |term|
-      db.query_all("SELECT rowid FROM flows_fts WHERE flows_fts MATCH ? ORDER BY rowid", %("#{term}"), as: Int64)
-    end
-    indexes = db.query_all("SELECT name || ': ' || sql FROM sqlite_master " \
-                           "WHERE type = 'index' AND tbl_name = 'flows' ORDER BY name", as: String)
-    FlowsSnapshot.new(rows, fts, indexes)
+    indexes = db.query_all("SELECT name || ': ' || sql FROM sqlite_master WHERE type = 'index' " \
+                           "AND tbl_name = 'flows' AND name <> 'idx_flows_fts_dirty' ORDER BY name", as: String)
+    FlowsSnapshot.new(rows, indexes)
   end
 end
 
@@ -486,7 +481,6 @@ describe "Store::Schema V39 on an old project" do
           end
           after = snapshot(path)
           after.rows.should eq(before.rows)
-          after.fts.should eq(before.fts)
           after.indexes.should eq(before.indexes)
           # And the next id clears every id the project ever held or referenced.
           next_id.should be > (before.rows.empty? ? 0_i64 : before.rows.last.split('|').first.to_i64)
@@ -556,7 +550,6 @@ describe "Store::Schema V39 when a path fails part-way" do
       sql.should_not contain("ASC")
       after = snapshot(path)
       after.rows[0...before.rows.size].should eq(before.rows) # plus the one inserted above
-      after.fts.should eq(before.fts)
       after.indexes.should eq(before.indexes)
     ensure
       cleanup(path)

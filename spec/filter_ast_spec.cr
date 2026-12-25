@@ -29,6 +29,45 @@ private def not_nodes(node : Gori::FilterAst::Node?) : Int32
 end
 
 describe Gori::FilterAst do
+  it "tells text that spans parts of an address from a word, a path and a mistyped field" do
+    ["https://acme.test", "acme.test/login", "//acme.test", "localhost:3000", ":8443", "[::1]:80", "http://[::1]:8080/x",
+     "?u=http://acme.test"].each do |t|
+      Gori::FilterAst.address(t).should eq(t)
+    end
+    ["acme.test", "/login", "/a/b", "hsot:evil.com", "flag:reflected", "a:", ":", ""].each do |t|
+      Gori::FilterAst.address(t).should be_nil, t
+    end
+  end
+
+  it "takes a scheme or slashes with no host after them for text, not for every URL there is" do
+    ["://", "//", "http://", "https://", "https:/", "///"].each { |t| Gori::FilterAst.address(t).should be_nil, t }
+  end
+
+  it "spells an address as the URL column does" do
+    Gori::FilterAst.address("https://acme.test:443/login").should eq("https://acme.test/login")
+    Gori::FilterAst.address("http://acme.test:80?x=:80").should eq("http://acme.test?x=:80")
+    Gori::FilterAst.address("http://acme.test:443/").should eq("http://acme.test:443/")
+    Gori::FilterAst.address("https://MÜNCHEN.test/ü").should eq("https://xn--mnchen-3ya.test/ü")
+  end
+
+  it "reads the name and port out of an address, and leaves a bare name alone" do
+    read = ->(v : String) { Gori::FilterAst.host_address(v) }
+    read.call("acme.test").should be_nil
+    read.call("acme").should be_nil
+    read.call("::1").should be_nil
+    read.call("2001:db8::1").should be_nil
+    read.call("acme.test:8443").should eq({"acme.test", 8443})
+    read.call("acme:x").should be_nil
+    read.call("acme.test/login").should eq({"acme.test", nil})
+    read.call("https://acme.test:8443/a:1").should eq({"acme.test", 8443})
+    read.call("https://acme.test").should eq({"acme.test", nil})
+    read.call("[::1]:8080").should eq({"::1", 8080})
+    read.call("http://[2001:db8::1]/x").should eq({"2001:db8::1", nil})
+    read.call("MÜNCHEN.test").should eq({"xn--mnchen-3ya.test", nil})
+    read.call("https://acme.test?x=1").should eq({"acme.test", nil})
+    read.call("acme.test:8443#top").should eq({"acme.test", 8443})
+    ["", "://", "https://", "/", "[", "[]", ":", ":80", "[]:80", "https:///x"].each { |v| read.call(v).try(&.[0].should_not(be_empty)) }
+  end
   it "groups terms typed back to back, cut by operators and parens, a quote kept whole" do
     runs = ->(q : String) { Gori::FilterAst.adjacent_runs(q).map(&.map(&.source)) }
     runs.call("a b OR c (d e) NOT f -g h").should eq([["a", "b"], ["c"], ["d", "e"], ["f", "-g", "h"]])

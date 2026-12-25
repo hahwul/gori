@@ -36,7 +36,7 @@ end
 
 private CLOCK = [1_700_000_000_000_000_i64]
 
-# A current-schema project holding `flows` ({host, target, body}), each indexed for `body:`.
+# A current-schema project holding `flows` ({host, target, body}), none indexed for `body:` yet.
 private def project_with(dir : String, name : String, flows : Array({String, String, String?})) : {Gori::Project, Array(Int64)}
   Dir.mkdir_p(File.join(dir, name))
   project = Gori::Project.new(name, File.join(dir, name, Gori::Project::DB_FILE))
@@ -52,7 +52,7 @@ private def project_with(dir : String, name : String, flows : Array({String, Str
         CLOCK[0], host, target, "GET / HTTP/1.1\r\n\r\n".to_slice, "HTTP/1.1 200 OK\r\n\r\n".to_slice,
         body.try(&.to_slice))
       id = conn.scalar("SELECT last_insert_rowid()").as(Int64)
-      conn.exec("INSERT INTO flows_fts(rowid, req, resp) VALUES (?, '', ?)", id, body || "")
+      conn.exec("INSERT INTO body_signatures(flow_id) VALUES (?)", id)
       ids << id
     end
   end
@@ -263,17 +263,6 @@ describe ProjectSearchOverlay do
       ov.selected_pick.should be_nil
       active = screen_rows(ov).find(&.includes?("▎")).to_s
       active.should contain("broken-2")
-    end
-  end
-
-  it "says how many projects it could search by host and path only" do
-    with_dir do |dir|
-      proj, _ = project_with(dir, "p", [{"a.test", "/", "no-index-needle"}])
-      DB.connect("sqlite3:#{proj.db_path}") { |conn| conn.exec("DROP TABLE flows_fts") }
-      ov = ProjectSearchOverlay.new([proj])
-      type(ov, "no-index-needle")
-      search_now(ov)
-      ov.status_line.should eq("1/1 searched · 0 hits · 1 without a body index")
     end
   end
 

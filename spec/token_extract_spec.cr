@@ -71,6 +71,21 @@ describe Gori::ExtractSubject do
     Gori::TokenExtract.extract(subject, Gori::TokenLoc.new(Gori::ExtractKind::JsonPath, "user")).should_not be_nil
   end
 
+  it "reads a JSON body of any size, and gives up at once on one cut short" do
+    head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    loc = Gori::TokenLoc.new(Gori::ExtractKind::JsonPath, "token")
+    json = %( {"pad":"#{"x" * 200}","token":"T"} \n)
+    # Stored whole: `decode_max` bounds a decompression, and this body has none.
+    {json.bytesize, 64, 1_000_000}.each do |max|
+      Gori::TokenExtract.extract(Gori::ExtractSubject.response(head, json.to_slice, max), loc).should eq("T")
+    end
+    cut = Gori::ExtractSubject.response(head, json.to_slice[0, 100])
+    cut.json.should be_nil
+    cut.@text.should be_nil # nothing was parsed to find out
+    [%([1,2]), "7", %("s"), "true"].each { |doc| Gori::ExtractSubject.response(head, doc.to_slice).json.should_not be_nil }
+    ["", " ", "[", "{", "{]", "[}"].each { |doc| Gori::ExtractSubject.response(head, doc.to_slice).json.should be_nil }
+  end
+
   it "decodes once and memoises it for every body-scoped descriptor" do
     subject = Gori::ExtractSubject.response("HTTP/1.1 200 OK\r\n\r\n".to_slice, "body".to_slice)
     subject.decoded.should be(subject.decoded)

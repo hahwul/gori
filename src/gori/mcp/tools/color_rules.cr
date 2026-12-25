@@ -413,7 +413,7 @@ module Gori
 
         tool j, "create_color_rule",
           "Add a Colormarker rule colouring History rows matching a condition (FIRST enabled match paints)." do |s|
-          s.field "when", strprop("History QL, as list_history's query (ql_reference). SILENT CAVEATS: `host:` is a SUBSTRING (host:alpha.test matches xalpha.test); no status until the response lands; with NO scope rules `scope:in`/`scope:out` paint nothing; `body:` scans only the first 64 KiB of each side AS CAPTURED (gzipped bodies miss)"), required: true
+          s.field "when", strprop("History QL, as list_history's query (ql_reference). SILENT CAVEATS: `host:` is a SUBSTRING (host:alpha.test matches xalpha.test); no status until the response lands; with NO scope rules `scope:in`/`scope:out` paint nothing; `body:` reads only the first 64 KiB of each side (list_history reads it all)"), required: true
           s.field "color", strprop("built-in red, orange, yellow (default), green, blue, purple, or a custom colour's name")
           s.field "style", enumprop("full tints the row; strip paints one cell ahead of TIME (default full)", Settings::COLORMARKER_STYLES)
           s.field "name", strprop("optional label")

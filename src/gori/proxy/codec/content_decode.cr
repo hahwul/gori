@@ -163,6 +163,12 @@ module Gori::Proxy::Codec
       "(partial — stopped at the #{max_out}-byte decode cap)"
     end
 
+    # Did some layer in a `decode_full` note stop at the output cap? What it left out depends on
+    # the cap, and an outer layer that stopped leaves an inner one a short, valid-looking result.
+    def self.stopped_at_cap?(note : String?) : Bool
+      note.try(&.includes?("-byte decode cap)")) || false
+    end
+
     # Did a chunked wire body reach its terminating 0-chunk? False for a stream cut
     # mid-chunk, ended at EOF, or carrying a malformed size line — the same tolerant walk
     # `dechunk` does, asked for its verdict rather than its bytes.
@@ -355,6 +361,12 @@ module Gori::Proxy::Codec
       return false if note.nil?
       last = note.split(" · ").last
       last.starts_with?("compressed: ") || last.starts_with?("decode error")
+    end
+
+    # Whether `decode_full` handed back bytes still under a coding: a layer it could not undo
+    # (`decode_failed?`), or the ones past MAX_LAYERS.
+    def self.coding_left?(note : String?) : Bool
+      decode_failed?(note) || !!note.try(&.split(" · ").last.starts_with?("stopped after"))
     end
 
     # Whether `decode` / `decode_full` actually undid at least one coding. A single failed

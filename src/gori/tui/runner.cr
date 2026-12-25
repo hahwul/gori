@@ -266,6 +266,7 @@ module Gori::Tui
       @search_cx = 0 # caret into @search_buffer (the prompts edit through `prompt_edit`)
       @search_preedit = ""
       @search_target = :none
+      @search_detail_rev = -1_i64         # the History detail text `@search_hits` was read from
       @search_hits = [] of {Int32, Int32} # ^F hits as {line, char index}, one per occurrence
       @search_idx = 0
       @search_replace = false
@@ -1529,7 +1530,9 @@ module Gori::Tui
       # reloads a clean buffer on the way back in, so a tick-cadence query for a tab nobody
       # is looking at bought nothing.
       notes_controller.view.reload(@session.store) if @active_tab == :notes && !notes_locked?
-      search_recompute # a ^F prompt open over the reloaded view keeps fresh hits
+      # A ^F prompt open over the reloaded view keeps fresh hits. The History detail says when its
+      # text changed, and a captured body is too long to read again on every tick that did not.
+      search_recompute unless @search_target == :detail && @search_detail_rev == history_controller.view.detail_revision
     end
 
     # Never blocks: nil when no event is waiting, and (`receive?`) when the channel is closed.

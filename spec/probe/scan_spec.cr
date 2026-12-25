@@ -295,4 +295,15 @@ describe "Probe::Scan passive pass" do
       groups.should_not be_empty
     end
   end
+
+  # A scan over fewer flows than asked reads the same as a clean one, so the selection may not
+  # depend on what the search index has reached.
+  it "selects a body: match the search index has not reached" do
+    with_store do |store|
+      store.pause_background_index
+      id = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", body: "<p>needleone</p>").row.id
+      store.index_backlog.should eq(1)
+      Gori::Probe::Scan.flow_ids(store, Gori::QL.parse("body:needleone")).should eq([id])
+    end
+  end
 end

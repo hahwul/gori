@@ -31,11 +31,7 @@ module Gori
         return filter if filter.is_a?(Result)
         # Per-flow, like the TUI tree's lens: a host keeps its non-static endpoints.
         filter = QL.and(filter, QL.hide_static) if bool_arg(h, "hide_static", false)
-        # Same reason as list_history: a `body:` query reads the off-commit trigram index
-        # (Store V4), and an agent can't distinguish "absent" from "not indexed yet".
-        if fts_error = drain_fts_or_error(filter.uses_fts?)
-          return fts_error
-        end
+        store.index_for(filter)
         unrequested = bool_arg(h, "include_unrequested", false)
         untested = bool_arg(h, "untested", false)
         if bool_arg(h, "collapse_transport", false)
@@ -388,7 +384,7 @@ module Gori
         if terms.filtering? || untested
           # Before the query fold, as the tree prunes before it folds. `untested` drops on the
           # whole endpoint like `tag:`, so it pages the same way.
-          all = store.sitemap_entries_detailed(filter, Store::SITEMAP_MAX)
+          all = store.sitemap_entries_detailed(filter, Store::SITEMAP_MAX, control: read_control)
           kept = Sitemap.select_by_tags(all, tags, terms) { |e| Store::SitemapOriginEntry.new(e.scheme, e.host, e.port, e.method, e.target) }
           kept = kept.reject { |e| untested.touched?(e.scheme, e.host, e.port, e.method, e.target) } if untested
           return tag_filtered_page(all, kept, limit, offset)
@@ -397,7 +393,7 @@ module Gori
         # COUNT(*) over the same GROUP BY. Without it a full page and an exactly-full set are
         # the same answer, and this tool — unlike list_history — has no id cursor an agent
         # could probe with, so "200 endpoints" silently stood for a surface of any size.
-        rows = store.sitemap_entries_detailed(filter, limit + 1, offset: offset)
+        rows = store.sitemap_entries_detailed(filter, limit + 1, offset: offset, control: read_control)
         has_more = rows.size > limit
         {has_more ? rows.first(limit) : rows, has_more, false}
       end
@@ -433,11 +429,11 @@ module Gori
         limit, offset = pg.limit, pg.offset
         tag_capped = false
         if terms.filtering?
-          all = store.sitemap_entries(filter, Store::SITEMAP_MAX)
+          all = store.sitemap_entries(filter, Store::SITEMAP_MAX, control: read_control)
           kept = Sitemap.select_by_tags(all, store.sitemap_tags, terms) { |e| e }
           entries, has_more, tag_capped = tag_filtered_page(all, kept, limit, offset)
         else
-          entries = store.sitemap_entries(filter, limit + 1, offset: offset)
+          entries = store.sitemap_entries(filter, limit + 1, offset: offset, control: read_control)
           has_more = entries.size > limit
           entries = entries.first(limit) if has_more
         end
@@ -474,9 +470,6 @@ module Gori
         dropped = [] of String
         filter = ql_filter_or_error(h, query, dropped)
         return filter if filter.is_a?(Result)
-        if fts_error = drain_fts_or_error(filter.uses_fts?)
-          return fts_error
-        end
         locations = begin
           params_locations(h)
         rescue ex : Gori::Error
@@ -507,8 +500,10 @@ module Gori
                      all_headers: bool_arg(h, "all_headers", false),
                      max_flows: clamp(optional_int_arg(h, "max_flows"), 2000, 20_000),
                      samples: clamp(optional_int_arg(h, "samples"), 5, 50))
-                   ParamInventory.build(store, opts)
+                   store.index_for(filter)
+                   ParamInventory.build(store, opts, -> { cancelled? })
                  end
+        return err("request cancelled", "CANCELLED") if cancelled?
         rows = report.rows
         page = rows[pg.offset, pg.limit]? || [] of ParamInventory::Row
         parts = fit_rows(page) { |rj, r, _| param_row(rj, r, include_sensitive) }
@@ -666,9 +661,6 @@ module Gori
       private def openapi_filter(h, ignored : Array(String)) : QL::Filter | Result
         filter = ql_filter_or_error(h, str(h, "query"), ignored)
         return filter if filter.is_a?(Result)
-        if fts_error = drain_fts_or_error(filter.uses_fts?)
-          return fts_error
-        end
         if bool_arg(h, "in_scope", false)
           scope = Scope.load(store)
           unless scope.configured?

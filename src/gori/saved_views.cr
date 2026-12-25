@@ -259,7 +259,7 @@ module Gori
       if bad = QL.invalid_regex_terms(query).first?
         return "`#{bad}` is not a valid regex — it would match nothing"
       end
-      shape = QL.parse(query, fts: false, scope: QL::SCOPE_SHAPE_ONLY)
+      shape = QL.parse(query, scope: QL::SCOPE_SHAPE_ONLY)
       if bad = QL.analyze(query, scope: QL::SCOPE_SHAPE_ONLY).ignored.first?
         return "`#{bad}` is not a value that field takes — it would be dropped, and the view would show more"
       end
@@ -305,9 +305,9 @@ module Gori
     # guards every write path, but a view can still reach this from a peer's settings.json or a
     # hand edit, and applying it would silently un-filter the list. nil = "this view is broken";
     # the caller shows an empty list and says why, the way `reload` already does for the bar.
-    def self.filter(view : View?, *, fts : Bool = true, scope : QL::ScopeLens? = nil) : QL::Filter?
+    def self.filter(view : View?, *, scope : QL::ScopeLens? = nil) : QL::Filter?
       return QL::EMPTY unless view && view.narrowing?
-      f = QL.parse(view.query, fts: fts, scope: scope)
+      f = QL.parse(view.query, scope: scope)
       QL.reject_empty?(view.query, f) ? nil : f
     end
 

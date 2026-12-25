@@ -18,7 +18,10 @@ module Gori
   #   · An image fetched THROUGH a URL parameter (`/_next/image?url=…`) — an image proxy is a
   #     server-side fetch, the classic SSRF surface, however ordinary its response looks.
   #
-  # And only a SUCCESSFUL fetch is static. An error on a path that should be a plain file says
+  # And only a FETCH is static: a PUT or POST answered with the image it stored is an upload, and
+  # the row to look at.
+  #
+  # And only a SUCCESSFUL one. An error on a path that should be a plain file says
   # something about what is serving it, a redirect on one is as telling, and `status = 0` is
   # gori's own "no response" (an aborted intercept, an upstream failure) — hiding one of those
   # would hide the one row the operator acted on.
@@ -52,6 +55,8 @@ module Gori
     # single-slash and percent-encoded forms as well as a complete scheme.
     URL_PATH_MARKERS = {"http://", "https://", "http:/", "https:/", "http%3a", "https%3a"}
 
+    METHODS = {"GET", "HEAD"}
+
     # The project-DB key that remembers whether History and the Sitemap hide static assets.
     # Beside `scope_enabled` and `history_view`, for their reason: what the operator is looking
     # at is a property of the engagement, not of the install.
@@ -59,10 +64,10 @@ module Gori
 
     # Is this flow a static asset? `content_type` is the RESPONSE Content-Type as stored
     # (verbatim, parameters and case included), `target` the request target, `status` nil while
-    # the response is pending. A pending request is never static; only successful responses are
-    # eligible for the classification.
-    def self.static?(content_type : String?, target : String, status : Int32?) : Bool
-      return false if status.nil?
+    # the response is pending. A pending request is never static; only successful responses to
+    # one of `METHODS` are eligible for the classification.
+    def self.static?(content_type : String?, target : String, status : Int32?, method : String = "GET") : Bool
+      return false if status.nil? || !METHODS.includes?(method)
       return false unless (200..299).includes?(status) || status == 304
       return false if names_a_url?(target)
       mime = mime_of(content_type)

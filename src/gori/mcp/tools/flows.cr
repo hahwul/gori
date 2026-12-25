@@ -42,9 +42,8 @@ module Gori
         before_id = optional_int_arg(h, "before_id")
         since_id = optional_int_arg(h, "since")
         # `ids` names an EXACT set — the rows the operator marked in the TUI, handed over by
-        # `get_current_context` (#1091). Validated first, and above `drain_fts_or_error`
-        # below, for that helper's own reason: a call that is going to be refused must not
-        # take a write lock on its way to the refusal.
+        # `get_current_context` (#1091). Validated first, and above `index_for` below: a call
+        # that is going to be refused must not take a write lock on its way to the refusal.
         ids = nil.as(Array(Int64)?)
         if present?(h, "ids")
           # An explicit empty list is REFUSED, never answered with the recent-flows firehose.
@@ -80,7 +79,7 @@ module Gori
         end
         # `count_only` answers with a number and no rows (#1648). Everything that shapes ROWS
         # contradicts it and is refused, not ignored, so the number never silently means
-        # something other than "all flows the filters match". Above the FTS drain, as `ids` is.
+        # something other than "all flows the filters match". Above the index pass, as `ids` is.
         count_only = bool_arg(h, "count_only", false)
         if count_only
           clash = ids ? "ids" : before_id ? "before_id" : since_id ? "since" : describes?(h, "columns") ? "columns" : describes?(h, "fields") ? "fields" : nil
@@ -165,7 +164,7 @@ module Gori
         # every row of a 500-row page, which is the same argument that keeps `headers` off this
         # feed (see `CLI::Output.flow_row_fields`).
         #
-        # Parsed BEFORE the FTS drain below, which is a WRITE: a call that is going to be
+        # Parsed BEFORE the index pass below, which is a WRITE: a call that is going to be
         # refused must not take a write lock on its way to the refusal.
         prepared = Gori::DisplayColumns::Prepared.new([] of Store::DisplayColumn)
         if (specs = str_list(h, "columns")) && !specs.empty?
@@ -175,12 +174,7 @@ module Gori
         end
         include_sensitive = bool_arg(h, "include_sensitive", false)
         matcher = columns_matcher(prepared, include_sensitive)
-        # An agent gets one shot at this answer and cannot tell "no match" from "not indexed
-        # yet", so drain the off-commit FTS backlog (Store V4) before a query that reads it —
-        # or refuse, when this server is read-only and therefore cannot drain (see the helper).
-        if fts_error = drain_fts_or_error(filter.uses_fts?)
-          return fts_error
-        end
+        store.index_for(filter)
         return emit_history_count(filter, scope_unconfigured, h, dropped) if count_only
         # A named set is not a page: it has no cursor and no `limit` (`has_more` is true only
         # when the reply budget cut it, beside `remaining_ids`), and its short answers have to
@@ -210,33 +204,18 @@ module Gori
           # (indexed scalars) and re-runs the page only once it moves. A new flow the filter
           # rejects moves it too, and the wait goes on. A filtered re-read can scan bodies
           # over the whole tail, so under live capture it is TRIED at most once per
-          # HISTORY_REREAD_GAP — and so is the FTS drain a free-text filter needs first. Only a
-          # capturing TUI indexes in the background (`gori mcp`, `gori run` and a view-only TUI
-          # do not), so the wait drains itself; a write, so it is capped at one a second (P6).
-          # Rows still unindexed after it (a read-only server, a contended writer) are waited
-          # out: a page read past one could hand back a cursor beyond a match it omitted.
+          # HISTORY_REREAD_GAP.
           reread_at = Time.instant
           if page.empty? && !scope_unconfigured
             long_poll(wait_ms) do
               next false if (now = history_mark(filtered)) == mark
               next false if filtered && Time.instant < reread_at
-              # Each gap counts from the END of the work, so a scan slower than the gap is not
-              # followed by another straight away.
-              if filter.uses_fts? && store.fts_dirty?
-                store.drain_fts!(LONG_POLL_SLICE) unless store.read_only?
-                reread_at = Time.instant + HISTORY_REREAD_GAP
-                next false if store.fts_dirty?
-              end
               page = history_rows(filter, filtered, scope_unconfigured, fetch, before_id, since_id, rank)
+              # Counted from the END of the read, so a scan slower than the gap is not followed
+              # by another straight away.
               reread_at = Time.instant + HISTORY_REREAD_GAP
               mark = now
               !page.empty?
-            end
-            # Ran out empty with rows still unindexed: "no match" and "not indexed yet" would
-            # read the same, the ambiguity the drain above the page refuses (read-only, or a
-            # drain that kept losing the writer).
-            if wait_ms > 0 && page.empty? && filter.uses_fts? && store.fts_dirty?
-              return fts_backlog_error(store.fts_backlog, store.read_only?)
             end
           end
           page
@@ -314,9 +293,9 @@ module Gori
         if scope_unconfigured
           [] of Store::FlowRow
         elsif rank
-          store.ranked(filtered ? filter : nil, rank, fetch, history_control)
+          store.ranked(filtered ? filter : nil, rank, fetch, read_control)
         elsif filtered
-          store.search(filter, fetch, before_id, since_id, raise_on_error: true, control: history_control)
+          store.search(filter, fetch, before_id, since_id, raise_on_error: true, control: read_control)
         else
           store.recent_flows(fetch, before_id, since_id)
         end
@@ -329,7 +308,7 @@ module Gori
                                      ignored : Array(String)) : Result
         count =
           begin
-            scope_unconfigured ? 0_i64 : store.count_matching(filter, history_control)
+            scope_unconfigured ? 0_i64 : store.count_matching(filter, read_control)
           rescue ex
             return history_read_failed(ex, "count")
           end
@@ -351,10 +330,10 @@ module Gori
         end
       end
 
-      # A History read that yields to the reader fiber and stops when the client cancels the
+      # A read of captured flows that yields to the reader fiber and stops when the client cancels the
       # call (`notifications/cancelled`): a full scan of a big project is seconds of the one
       # thread `gori mcp` has (P6).
-      private def history_control : Store::QueryControl
+      private def read_control : Store::QueryControl
         Store::QueryControl.new(cancel_signal)
       end
 

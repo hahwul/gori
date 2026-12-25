@@ -479,7 +479,7 @@ MCP에도 같은 세트가 있습니다. `list_views`, `create_view`, `update_vi
 
 앱을 gori로 둘러보면 API 호출마다 `.png`, `.woff2`, `.mp4` 행이 수십 개씩 붙습니다. `v` 피커의 첫 행 <strong>`[ ] Hide static assets`</strong>가 이런 행을 숨깁니다. 그 행에서 `↵`를 누르면 체크가 바뀌고, 쓰던 뷰는 남습니다. `s`처럼 뷰와 필터 바 위에 AND로 겹치는 별도 렌즈입니다. 숨기는 동안에는 필터 줄에 `static:hidden` 칩이 보이고, 칩을 클릭하면 다시 보입니다. 이 설정은 Target → Sitemap 트리와 공유하며, 거기서는 `Space` `Z` `s`로 켜고 끕니다. 프로젝트별로 저장되고 기본값은 꺼짐입니다.
 
-이 렌즈는 QL 조건 `-static:true`([`static:`](/ko/reference/query-language/#fields))와 같으므로 필터나 저장한 뷰에도 쓸 수 있습니다. 이미지, 폰트, 오디오·비디오만 해당하고, 응답 Content-Type으로 판단합니다. Content-Type이 없는 응답(`304`)은 경로의 확장자를 봅니다. SVG, CSS, JavaScript, 소스맵, JSON, 압축 파일, PDF, HLS 재생목록, URL 파라미터로 가져온 이미지(`/_next/image?url=…` 같은 이미지 프록시)는 숨기지 않습니다. 성공한 응답이 아닌 것도 숨기지 않습니다. 에러, 리다이렉트, 응답을 받지 못한 플로우가 그렇습니다. 헤드리스에서는 `gori run history --hide-static`나 `gori run sitemap --hide-static`를, MCP에서는 `list_history`나 `list_sitemap`에 `hide_static`을 넘기면 됩니다. 둘 다 TUI 설정은 읽지 않습니다.
+이 렌즈는 QL 조건 `-static:true`([`static:`](/ko/reference/query-language/#fields))와 같으므로 필터나 저장한 뷰에도 쓸 수 있습니다. `GET`이나 `HEAD`로 받은 이미지, 폰트, 오디오·비디오만 해당하고, 응답 Content-Type으로 판단합니다. Content-Type이 없는 응답(`304`)은 경로의 확장자를 봅니다. SVG, CSS, JavaScript, 소스맵, JSON, 압축 파일, PDF, HLS 재생목록, URL 파라미터로 가져온 이미지(`/_next/image?url=…` 같은 이미지 프록시)는 숨기지 않습니다. 성공한 응답이 아닌 것도 숨기지 않습니다. 에러, 리다이렉트, 응답을 받지 못한 플로우가 그렇습니다. 헤드리스에서는 `gori run history --hide-static`나 `gori run sitemap --hide-static`를, MCP에서는 `list_history`나 `list_sitemap`에 `hide_static`을 넘기면 됩니다. 둘 다 TUI 설정은 읽지 않습니다.
 
 ## 컬럼 (`Space` `Z` `c`) {#columns}
 
@@ -778,7 +778,7 @@ Short circuit 규칙의 `source:` 행에서 답을 어디서 가져올지 고릅
 
 조건은 History 필터 바가 쓰는 것과 같은 쿼리 언어입니다. 필터 바에 있는 모든 필드에 `AND` / `OR` / `NOT`, `-부정`, `(그룹)`을 더한 형태이며, `when:` 행에서 `Tab`을 누르면 캐럿 아래 토큰이 자동완성됩니다. History 검색 바와 다르게 동작하는 세 가지가 있습니다.
 
-- **행이 답할 수 없는 항목은 저장소에서 매칭합니다.** `body:`, `header:`, `scope:`는 그리는 중인 행에 없으므로, 이런 필드를 쓴 규칙은 다시 그릴 때마다 프로젝트 데이터베이스에 묶음 쿼리 한 번으로 해석됩니다. `body:`는 캡처된 바이트를 방향마다 64 KiB씩 읽습니다. History의 `body:` 인덱스가 다루는 범위의 8배입니다. 그 상한을 넘는 매칭은 놓칩니다. `ws:`는 소켓의 처음 64개 메시지를 각각 64 KiB까지 읽습니다.
+- **행이 답할 수 없는 항목은 저장소에서 매칭합니다.** `body:`, `header:`, `scope:`는 그리는 중인 행에 없으므로, 이런 필드를 쓴 규칙은 다시 그릴 때마다 프로젝트 데이터베이스에 묶음 쿼리 한 번으로 해석됩니다. `body:`는 방향마다 앞 64 KiB를 압축을 풀어서 읽습니다. 그 뒤에 있는 매치는 필터 바의 같은 쿼리로는 찾지만 칠해지지 않습니다. `ws:`는 소켓의 처음 64개 메시지를 각각 64 KiB까지 읽습니다.
 - **`host:`는 DNS 레이블 글롭이 아니라 부분문자열입니다.** `host:alpha.test`는 `xalpha.test`도 매칭합니다.
 - **조건은 저장할 때 검사합니다.** 모르는 필드, 잘못된 정규식, 모든 플로우에 매칭되는 조건, 그 필드가 받지 않는 값은 모두 이유와 함께 거부됩니다. 그렇지 않으면 `hsot:evil.com` 같은 오타가 발동하지 않는 자유 텍스트 검색이 되고, 항목 하나가 빠진 규칙은 적어 둔 것보다 더 많이 칠하게 됩니다.
 

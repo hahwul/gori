@@ -63,8 +63,6 @@ module Gori::Tui
     @scan_total = 0
     @hits = 0
     @skipped = 0
-    @unindexed = 0
-    @no_body = 0 # projects whose bodies a long-enough needle still could not search
 
     # `labels` is the picker's discriminator map (project dir → what tells two same-named
     # projects apart), so a group header names a project exactly the way its list row does.
@@ -202,7 +200,7 @@ module Gori::Tui
       @user_moved = false
       @scroll = 0
       @needle = nil
-      @scanned = @hits = @skipped = @unindexed = @no_body = 0
+      @scanned = @hits = @skipped = 0
     end
 
     # One project's result, from the search fiber. Dropped when it belongs to an older
@@ -210,14 +208,12 @@ module Gori::Tui
     private def absorb(result : ProjectSearch::Result, gen : Int32) : Nil
       return unless gen == @generation
       @scanned += 1
-      @unindexed += result.unindexed
       if result.skipped?
         @skipped += 1
         @skip_rows << Row.new(:skipped, result)
         @sel ||= {:skip, @skip_rows.size - 1}
         return
       end
-      @no_body += 1 if !result.body_searched && (n = @needle) && ProjectSearch.body_searchable?(n)
       return if result.hits.empty?
       @hits += result.hits.size
       @hit_rows << Row.new(:header, result)
@@ -367,9 +363,6 @@ module Gori::Tui
       head = @running ? "scanning #{@scanned}/#{@scan_total}" : "#{@scanned}/#{@scan_total} searched"
       parts = [head, Gori.plural(@hits, "hit")]
       parts << "#{@skipped} skipped" if @skipped > 0
-      parts << "#{@unindexed} unindexed" if @unindexed > 0
-      # A project with no body index was searched by host and path only, whatever the needle.
-      parts << "#{@no_body} without a body index" if @no_body > 0
       parts << "host/path only" if (n = @needle) && !ProjectSearch.body_searchable?(n)
       parts.join(" · ")
     end
@@ -396,7 +389,7 @@ module Gori::Tui
       msg, detail =
         if @needle.nil? && !pending?
           {"type to search the captured flows of every project",
-           "host and path match from 1 character, bodies from #{QL::FTS_MIN_CHARS}"}
+           "host and path match from 1 character, bodies from #{ProjectSearch::BODY_MIN_CHARS}"}
         elsif pending? || @running
           {"searching…", nil}
         else
@@ -438,7 +431,6 @@ module Gori::Tui
       n = result.hits.size
       # `+` only when the search stopped reading a project at the cap with more still matching.
       meta = "#{n}#{result.truncated ? "+" : ""} hit#{n == 1 ? "" : "s"}"
-      meta += " · #{result.unindexed} unindexed" if result.unindexed > 0
       project = result.project
       label = ProjectPicker.fit_label(project.name, @labels[project.dir]?, label_width(box, meta))
       screen.text(box.x + 3, y, label, Theme.text_bright, Theme.panel, Attribute::Bold, width: label_width(box, meta))

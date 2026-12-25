@@ -90,7 +90,7 @@ module Gori
         row = detail.row
         return preflight?(detail) if row.method.upcase == "OPTIONS"
         return true if Redirect.parse(row.url).try { |uri| PUBLIC_PATHS.includes?(uri.path) }
-        media = StaticAsset.static?(row.content_type, row.target, row.status)
+        media = StaticAsset.static?(row.content_type, row.target, row.status, row.method)
         return false unless media || code_asset?(row)
         head = detail.response_head || return false
         headers = Proxy::Codec::Http1.parse_response_head(head).headers

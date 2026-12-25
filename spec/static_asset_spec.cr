@@ -33,6 +33,13 @@ describe Gori::StaticAsset do
       Gori::StaticAsset.static?("image/png", "/logo.png", 206).should be_true
     end
 
+    it "keeps an upload the server answers with the image it stored" do
+      {"PUT", "POST", "DELETE", "get"}.each do |method|
+        Gori::StaticAsset.static?("image/png", "/avatar.png", 200, method).should be_false
+      end
+      Gori::StaticAsset.static?("image/png", "/avatar.png", 200, "HEAD").should be_true
+    end
+
     it "keeps an image fetched through a URL parameter — an image proxy is an SSRF surface" do
       Gori::StaticAsset.static?("image/webp", "/_next/image?url=%2Fhero.jpg&w=640", 200).should be_false
       Gori::StaticAsset.static?("image/png", "/thumb?src=https://evil.test/x.png", 200).should be_false

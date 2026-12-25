@@ -1164,10 +1164,9 @@ module Gori
 
       # Opening a non-SQLite file (or a path we can't read) raises deep in the driver;
       # turn that into a clean CLI error instead of an unhandled backtrace.
-      # `read_only` for commands that never persist (history list/show, compare, issues
-      # list, a scope load for Outbound). A `body:` query is a write — it drains FTS —
-      # so those callers pass false. Every CLI store skips idle FTS: the process is
-      # short-lived, and an idle indexer next to a capturing TUI is the #752 condition.
+      # `read_only` for commands that never persist (compare, issues list, a scope load for
+      # Outbound). Every CLI store skips idle indexing: the process is short-lived, and an idle
+      # indexer next to a capturing TUI is the #752 condition.
       # `long_running` for a subcommand that keeps this handle open across a crawl, a sweep or
       # a stream and writes through it as it goes — see `CLI_BUSY_TIMEOUT_MS` for which.
       private def self.open_store(project : Project, *, read_only : Bool = false,
@@ -1500,12 +1499,12 @@ module Gori
         nil
       end
 
-      # Does this QL string read `flows_fts`? Shape-only: no store, so it is safe to call
-      # before `open_store` and decide whether the open has to be writable to drain.
-      private def self.query_uses_fts?(query : String?) : Bool
+      # Would the search index speed this QL string up? Shape-only: no store, so it is safe to
+      # call before `open_store` and decide whether to open for writing (see `Store#index_for`).
+      private def self.query_uses_index?(query : String?) : Bool
         return false unless q = query
         return false if q.strip.empty?
-        QL.parse(q, scope: QL::SCOPE_SHAPE_ONLY).uses_fts?
+        QL.parse(q, scope: QL::SCOPE_SHAPE_ONLY).uses_index?
       rescue
         false
       end

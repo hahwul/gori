@@ -28,7 +28,7 @@ ensure
   Gori::Settings.env_prefix = saved_prefix || "$"
 end
 
-private def sample_request(method = "GET", host = "acme.test", target = "/")
+private def sample_request(method = "GET", host = "acme.test", target = "/", body : String? = nil)
   Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64,
     scheme: "http",
@@ -38,7 +38,7 @@ private def sample_request(method = "GET", host = "acme.test", target = "/")
     target: target,
     http_version: "HTTP/1.1",
     head: "#{method} #{target} HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
-    body: nil,
+    body: body.try(&.to_slice),
     source: Gori::FlowSource::Kind::Proxy)
 end
 
@@ -316,7 +316,7 @@ describe Gori::Store do
     end
   end
 
-  it "delete_flow removes one flow and its captured WS/FTS/link dependents" do
+  it "delete_flow removes one flow and its captured WS/index/link dependents" do
     with_store do |store|
       keep = store.insert_flow(sample_request(target: "/keep"))
       gone = store.insert_flow(sample_request(target: "/gone"))
@@ -976,7 +976,7 @@ describe "Gori::Store#index_pending!" do
     path = File.tempname("gori-test", ".db")
     store = Gori::Store.open(path, background_index: false)
     begin
-      (Gori::Store::FTS_BATCH * 20).times { |i| store.insert_flow(sample_request(target: "/#{i}")) }
+      (Gori::Store::INDEX_BATCH * 20).times { |i| store.insert_flow(sample_request(method: "POST", target: "/#{i}", body: "indexed body #{i}")) }
       ticks = 0
       done = false
       spawn do
@@ -987,7 +987,7 @@ describe "Gori::Store#index_pending!" do
       rescue
       end
       Fiber.yield
-      store.index_pending!.should eq(Gori::Store::FTS_BATCH * 20)
+      store.index_pending!.should eq(Gori::Store::INDEX_BATCH * 20)
       done = true
       ticks.should be >= 10
     ensure

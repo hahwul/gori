@@ -60,7 +60,7 @@ module Gori
 
         # Parse before the open: abort skips ensure, so a bad query must not leave a store open.
         filter = sitemap_filter(query)
-        store = open_store(resolve_read_project(proj.name, proj.db), read_only: !filter.uses_fts?)
+        store = open_store(resolve_read_project(proj.name, proj.db), read_only: true)
         filter = sitemap_export_filter(store, query, filter, in_scope, hide_static)
         choice = examples ? Redact::Policy.resolve(store, redact_profile, on: true) : nil
         if err = choice.try(&.error)
@@ -96,8 +96,7 @@ module Gori
       # ensure.
       private def self.sitemap_export_filter(store : Store, query : String?, filter : QL::Filter,
                                              in_scope : Bool, hide_static : Bool) : QL::Filter
-        filter = sitemap_flow_filter(store, "sitemap export", query, filter, in_scope,
-          "endpoints out of the document")
+        filter = sitemap_flow_filter(store, "sitemap export", query, filter, in_scope)
         filter = QL.and(filter, QL.hide_static) if hide_static
         return filter unless in_scope
         scope = Scope.load(store)
