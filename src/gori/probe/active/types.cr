@@ -211,10 +211,13 @@ module Gori
         end
 
         # Whether a control for a random `path` was redirected to the same path elsewhere (http to
-        # https, a bare name to `www.`). The origin does that to every path, so none is served here.
+        # https, a bare name to `www.`). The origin does that to every path, so none is served here. A
+        # sign-in or a locale redirect names the path as well, but often behind the files that exist.
         protected def sent_along?(control : Repeater::Result, path : String) : Bool
           resp = Proxy::Codec::Http1.parse_response_head(control.head)
-          (300..399).includes?(resp.status) && !!resp.headers.get?("Location").try(&.includes?(path))
+          return false unless (300..399).includes?(resp.status)
+          authority, slash, rest = resp.headers.get?("Location").to_s.partition("//")[2].partition('/')
+          !authority.empty? && "#{slash}#{rest}" == path
         end
 
         # Whether METHOD (already upcased) is eligible for a BODY-DIFFERENTIAL rule (compares

@@ -196,7 +196,7 @@ describe Gori::Probe::Active::CmdInjectionOast do
       oob_store do |store|
         plan = rule.plan(cmdi_flow(store, "/ping?host=8.8.8.8"), Gori::Probe::Active::Options.new(oob: FakeMinter.new)).not_nil!
         value = URI::Params.parse(String.new(plan.request).lines.first.split(' ')[1].partition('?')[2])["host"]
-        {"true V", "true -c 1 V 2>&1", %(true "V"), "true 'V'", %(true "http://V/x"), "true V | cat"}.each do |template|
+        {"true V", "true -c 1 V 2>&1", %(true "V"), "true 'V'", %(true "http://V/x"), "true V | cat", %(x=$(true "V")), "x=$(true V -c 1)"}.each do |template|
           io = IO::Memory.new
           script = "nslookup() { echo DNS=$1 >&2; }; curl() { echo GET=$1 >&2; }; " + template.sub("V") { value } + "\nwait"
           Process.run("/bin/sh", ["-c", script], output: io, error: io)

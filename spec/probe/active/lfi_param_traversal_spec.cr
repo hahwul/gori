@@ -46,6 +46,10 @@ describe Lfi do
       name.call("/f?back=/list&next=/a").should eq("back")
       {"tz=Asia/Seoul", "tz=America/Argentina/Ushuaia", "accept=image/png", "from=12/24/2026"}.each { |pair| name.call("/f?#{pair}").should be_nil, pair }
       name.call("/f?img=image/logo.png").should eq("img")
+      name.call("/f?view=text/intro").should eq("view")
+      # A flag under a name that says file.
+      name.call("/f?name=reports/q1.pdf&download=true").should eq("name")
+      name.call("/f?view=pages/home.html&sort=name&dir=asc").should eq("view")
     end
   end
 

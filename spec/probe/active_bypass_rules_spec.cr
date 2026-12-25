@@ -981,6 +981,14 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         gated ? {"401 Unauthorized", "", "no"} : {"200 OK", "", n <= 7 ? "<h1>Spring sale</h1><p>All shoes at half price</p>" : (n < 15 ? "<h1>New arrivals</h1><p>Coats and hats</p>" : "<h1>Spring sale</h1><p>All shoes at half price</p>")}
       })
       probe_run_only("path_normalization_bypass", detail, faces).should be_empty
+      # A gated page that is never the same twice still is no page of an unknown path.
+      line = 0
+      log = ProbeSimOrigin.new(->(req : String) {
+        path = req.split(' ')[1]
+        words = (1..40).map { |i| "entry#{(line += 7) * i % 9973}" }.join(' ')
+        path == "/admin" ? {"401 Unauthorized", "", "no"} : {"200 OK", "", path == "/admin%20" ? "<h1>Log</h1>#{words}" : "<h1>Nothing here</h1><p>Try the search</p>"}
+      })
+      probe_run_only("path_normalization_bypass", detail, log).size.should eq(1)
       # The gated page itself comes back again.
       real = ProbeSimOrigin.new(->(req : String) {
         path = req.split(' ')[1]

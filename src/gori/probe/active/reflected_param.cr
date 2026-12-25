@@ -148,10 +148,19 @@ module Gori
         ATTRIBUTE_OPEN = Utf8.tolerant(/<[a-z][^<>]*=\s*(["'])[^"'<>]*\z/i)
         STRING_OPEN    = Utf8.tolerant(/<script\b(?:(?!<\/script).)*[=(,:\[+?]\s*(["'])[^"'\\\n]*\z/im)
 
+        # A script tag of a data block (`application/ld+json`, a template), which no browser runs.
+        DATA_BLOCK = Utf8.tolerant(/<script\b[^>]*\btype\s*=\s*["']?(?!["']|module\b|(?:text|application)\/(?:x-)?(?:java|ecma)script)[^>]*>(?:(?!<\/script).)*\z/im)
+
+        # An HTML comment that is still open, and a line of a script that is one.
+        COMMENT_OPEN = Utf8.tolerant(/<!--(?:(?!-->).)*\z/m)
+        COMMENT_LINE = Utf8.tolerant(/^[ \t]*(?:\/\/|\/?\*)[^\n]*\z/m)
+
         private def enclosing_quote(bytes : Bytes, at : Int32) : Char?
           start = {at - BEFORE, 0}.max
           before = Utf8.text(bytes[start, at - start])
-          (ATTRIBUTE_OPEN.match(before) || STRING_OPEN.match(before)).try(&.[1][0])
+          found = ATTRIBUTE_OPEN.match(before)
+          found ||= STRING_OPEN.match(before) unless DATA_BLOCK.matches?(before) || COMMENT_LINE.matches?(before)
+          found[1][0] if found && !COMMENT_OPEN.matches?(before)
         end
 
         # {tier, severity, title} for the strongest echo present. Only a raw `<` in an HTML

@@ -37,8 +37,8 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       # Only when the probe leaked something: the baseline again, and the quotes the other way round.
       String.new(plan.followups[1]).should contain("/s?id=42 ")
       String.new(plan.followups[2]).should contain("id=42%22%27 ")
-      # Only when the probe crashed the handler: two quotes, one, four and three.
-      plan.followups.last(4).map { |r| String.new(r).lines.first.scan("%27").size }.should eq([2, 1, 4, 3])
+      # Only when the probe crashed the handler: two quotes, one, three, and a double one.
+      plan.followups.last(4).map { |r| String.new(r).lines.first.scan("%27").size }.should eq([2, 1, 3, 0])
     end
   end
 
@@ -183,6 +183,25 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
         origin = ProbeSimOrigin.new(->(req : String) { {status.call(quotes.call(req)), "", "x"} })
         probe_run_only("sqli_error_based", detail, origin).should be_empty, label
       end
+      turn = 0
+      pool = ProbeSimOrigin.new(->(_req : String) { (turn += 1).even? ? {"500 X", "", "x"} : {"200 OK", "", "ok"} })
+      probe_run_only("sqli_error_based", probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=ab"), pool).should be_empty
+      # A splitter that reads both quotes, and a value in a filter language of the API's own.
+      splitter = ProbeSimOrigin.new(->(req : String) {
+        quotes.call(req).odd? || req.lines.first.scan("%22").size.odd? ? {"500 X", "", "x"} : {"200 OK", "", "ok"}
+      })
+      probe_run_only("sqli_error_based", detail, splitter).should be_empty
+      filter = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=color%20eq%20%27blue%27")
+      probe_run_only("sqli_error_based", filter, silent).should be_empty
+    end
+  end
+
+  it "does not ask for the parity of a page that answers" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?name=ab")
+      plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
+      probe_run_only("sqli_error_based", detail, plain).should be_empty
+      plain.wire.size.should eq(2)
     end
   end
 

@@ -215,14 +215,16 @@ module Gori
           unknown.all? { |i| i == first || !served?(results[i]) || same_page?(plan, results, first, i) }
         end
 
-        # Whether a variant that was sent again got its page again. None was where every unknown path is
-        # refused, and the plan ended before the repeats.
+        # Whether a variant that was sent again got past the gate again: a page that no unknown path got,
+        # though not the same one to the word (a log, a counter). None was sent again where every unknown
+        # path is refused, and the plan ended before the repeats.
         private def repeated?(plan : Plan, results : Array(Repeater::Result), hits : Array(Int32)) : Bool
           repeats = repeats_at(plan)
           return true if results.size <= repeats
+          unknown = unknown_legs(plan, results).select { |i| Evidence.complete?(results[i]) }
           hits.any? do |i|
             again = results[repeats + i]?
-            !again.nil? && served?(again) && same_page?(plan, results, repeats + i, i)
+            !again.nil? && served?(again) && unknown.none? { |control| same_page?(plan, results, repeats + i, control) }
           end
         end
 

@@ -123,6 +123,14 @@ describe A::ReflectedParam do
         %(<p>You searched for V</p>)             => low,
         %(<p class="a">V</p>)                    => low,
         %(<script>var a = 1</script><p>= "V</p>) => low,
+        # No browser runs these, and a quote alone leads out of neither.
+        %(<!-- form <input value="V"> -->)                             => low,
+        %(<!-- a --><input value="V">)                                 => medium,
+        %(<script type="application/ld+json">{"query": "V"}</script>)  => low,
+        %(<script type="text/javascript" defer>var q = "V"</script>)   => medium,
+        %(<script nonce="x" type=module>var q = "V"</script>)          => medium,
+        %(<script>\n  // query ("V")\nvar a = 1</script>)              => low,
+        %(<script>var u = "https://acme.test/"; var q = "V";</script>) => medium,
       }.each { |template, severity| probe_run_only("reflected_param", flow, page.call(template)).map(&.severity).should eq([severity]), template }
       # Only the other quote comes back raw.
       single = ProbeSimOrigin.new(->(req : String) {

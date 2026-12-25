@@ -36,9 +36,11 @@ module Gori
       #     round, after a second baseline, and must show one again. A database error that comes and
       #     goes (a lock, a lost connection) lands on one probe, not on both and neither baseline.
       # A production server hides that message behind a plain 500. So a parameter whose probe crashed the
-      # handler without one is asked for the PARITY of its quotes: two and four of them must answer like
-      # the captured request while one and three fail. Only a parser that reads a doubled quote as one
-      # character of a string counts them like that.
+      # handler without one is asked for the PARITY of its quotes: two of them must answer like
+      # the captured request while one and three fail. A parser that reads a doubled quote as one
+      # character of a string counts them like that. A shell-like splitter does so too, but fails on a
+      # double quote as well, which means nothing between single ones. A value that holds quotes itself
+      # may be in a filter language of the API's own, and is not asked.
       #
       # The signature set is deliberately narrow (curated DB diagnostics, no bare "error"/"sql"/
       # "syntax"), matched case-insensitively against the DECODED, scrubbed, capped body text so an
@@ -72,8 +74,12 @@ module Gori
         # The same break for the repeat, under a URL no cache has seen.
         PAYLOAD_AGAIN = "%22%27" # → "'
 
-        # Single quotes in the order they are asked for, and whether the handler has to fail.
-        PARITY = [{"%27%27", false}, {"%27", true}, {"%27%27%27%27", false}, {"%27%27%27", true}]
+        # Quotes in the order they are asked for, and whether the handler has to fail. Not by turns, as
+        # a pool with one broken backend would.
+        PARITY = [{"%27%27", false}, {"%27", true}, {"%27%27%27", true}, {"%22", false}]
+
+        # A quote in a value as it stands in the request.
+        QUOTED = Utf8.tolerant(/["']|%2[27]|\\u002[27]/i)
 
         # Curated, DB-specific parser diagnostics, matched case-insensitively as substrings against
         # the decoded body. Kept narrow ON PURPOSE — no bare "error"/"sql"/"syntax", which would
@@ -214,8 +220,8 @@ module Gori
         end
 
         # The captured request and up to MAX_PROBE_PARAMS probes; on a signature the captured request
-        # once more and the probe that showed it, on a crash without one the PARITY. Static annotation for the Rules sub-tab + the
-        # manual-run estimate (the analyzer sends the exact count for the flow at hand; AGGRESSIVE can
+        # once more and the probe that showed it, on a crash without one the PARITY. Static annotation
+        # for the Rules sub-tab + the manual-run estimate (the analyzer sends the exact count for the flow at hand; AGGRESSIVE can
         # send more).
         def requests_per_flow : Range(Int32, Int32)
           2..(2 + (2 + PARITY.size) * MAX_PROBE_PARAMS)
@@ -251,7 +257,7 @@ module Gori
           params = plan.params.size
           case results.size
           when 1          then !Evidence.complete?(results[0])
-          when 1 + params then (0...params).none? { |i| signature?(results, 1 + i) || crashed?(results, 1 + i) }
+          when 1 + params then (0...params).none? { |i| signature?(results, 1 + i) || silent?(plan, results, i) }
           else                 false
           end
         end
@@ -263,7 +269,7 @@ module Gori
           return (0...params).none? { |i| signature?(results, 1 + i) } if at == 0
           return leak(plan, results, at).nil? if at <= params
           param, asked = (at - 1 - params).divmod(PARITY.size)
-          !crashed?(results, 1 + param) || signature?(results, 1 + param) || !(0...asked).all? { |k| parity?(plan, results, param, k) }
+          !silent?(plan, results, param) || signature?(results, 1 + param) || !(0...asked).all? { |k| parity?(plan, results, param, k) }
         end
 
         # A handler that failed on this answer and not on the captured request. A gateway that gave up
@@ -272,6 +278,11 @@ module Gori
           return false unless (answer = results[leg]?) && Evidence.complete?(answer) && probe_status(results[0]) < 500
           status = probe_status(answer)
           status >= 500 && !status.in?(503, 504)
+        end
+
+        # Whether a parameter's first probe crashed the handler and the PARITY can tell why.
+        private def silent?(plan : Plan, results : Array(Repeater::Result), param : Int32) : Bool
+          crashed?(results, 1 + param) && !QUOTED.matches?(plan.params[param].canary)
         end
 
         # Whether leg `k` of a parameter's PARITY answered as a string literal does.
@@ -294,7 +305,7 @@ module Gori
           end
           sql, xpath = found.partition { |(_, leak)| !leak.xpath }
           silent = (0...params).select do |i|
-            crashed?(results, 1 + i) && PARITY.each_index.all? { |k| parity?(plan, results, i, k) }
+            silent?(plan, results, i) && PARITY.each_index.all? { |k| parity?(plan, results, i, k) }
           end
           [
             finding(sql, plan, detail, "sqli_error_based", "Error-based SQL injection (database error induced)"),
@@ -309,8 +320,8 @@ module Gori
           first = params.first? || return nil
           names = params.join(", ") { |i| "param `#{plan.params[i].name}`" }
           Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
-            "SQL injection (an odd number of single quotes breaks the query, an even one does not)", Store::Severity::High,
-            "#{names}: 1 and 3 quotes fail, 2 and 4 answer as before"[0, 120], detail.row.id,
+            "SQL injection (one or three single quotes break the query, two do not)", Store::Severity::High,
+            "#{names}: 1 and 3 single quotes fail, 2 and a double one answer as before"[0, 120], detail.row.id,
             leg: 2 + 2 * plan.params.size + first * PARITY.size + 1)
         end
 

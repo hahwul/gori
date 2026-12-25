@@ -402,8 +402,7 @@ module Gori
         end
 
         # Shared gate for plan + dedup_key. Returns {surface, the path-like slot (name scrubbed for
-        # PCRE/evidence safety)} for an eligible flow, else nil. One slot is probed: a name that says
-        # file goes first, then a value that ends like one, then the first that has a slash in it. The scrub stays here
+        # PCRE/evidence safety)} for an eligible flow, else nil. One slot is probed (`file_rank`). The scrub stays here
         # rather than in InsertionPoints: `path_like?` runs PCRE (`FILE_EXT`/`NUMERIC_VALUE`) over
         # the value, and Crystal's Regex RAISES on non-UTF-8; the module keeps values UNSCRUBBED so
         # rules that re-send them (all the others) preserve bytes, and lfi scrubs at the point of use.
@@ -424,13 +423,22 @@ module Gori
           {s, found.copy_with(name: found.name.scrub)}
         end
 
+        # A value that looks like a path under a name that says file, then one that ends like a file, then
+        # one with a slash. A bare word goes last, whatever its name (`download=true`, `dir=asc`).
         private def file_rank(name : String, value : String) : Int32
+          file = FILE_EXT.matches?(value)
+          return 3 unless file || value.includes?('/')
           return 0 if KNOWN_FILE_PARAMS.includes?(name.downcase)
-          FILE_EXT.matches?(value) ? 1 : 2
+          file ? 1 : 2
         end
 
+        # By the subtype: `text/intro` is a page in a directory.
+        private MEDIA_TYPE = "image\\/(?:png|jpe?g|gif|webp|avif|bmp|svg\\+xml|\\*)|text\\/(?:plain|html|css|csv|xml|javascript|markdown|\\*)|" \
+                             "audio\\/(?:mpeg|ogg|wav|mp4|webm|aac|\\*)|video\\/(?:mp4|webm|ogg|mpeg|quicktime|\\*)|font\\/(?:woff2?|ttf|otf)|" \
+                             "multipart\\/(?:form-data|mixed)|application\\/(?:(?:[\\w.-]+\\+)?(?:json|xml|zip)|pdf|javascript|octet-stream|vnd\\.[\\w.+-]+|x-[\\w.+-]+)"
+
         # Values with a slash that name no file: a media type, a date and a time zone.
-        NO_PATH = Utf8.tolerant(/\A(?:(?:image|text|audio|video|application|font|multipart)\/[\w.+-]+|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
+        NO_PATH = Utf8.tolerant(/\A(?:(?:#{MEDIA_TYPE})|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
 
         # Path-like: the value carries a `/` or a file-extension tell, or the name is a conventional
         # file/path parameter AND the value is not a bare identifier.
