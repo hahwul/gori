@@ -55,15 +55,15 @@ permissions:
   contents: read
 
 env:
-  # Five dedicated test runners plus the existing smoke runner for full runs.
-  GORI_WINDOWS_SMOKE_SHARD: '5'
+  # Six dedicated test runners plus the existing smoke runner for full runs.
+  GORI_WINDOWS_SMOKE_SHARD: '6'
 
 jobs:
   scope:
     # Which specs the Windows runner compiles and runs, by ci.yml's selector: a pull request
     # gets the specs mirroring its change, and the full suite only when the selector says so or
     # this workflow's own machinery changed. Pushes and manual runs always run the full suite.
-    # Only the full suite splits specs across all six Windows runners.
+    # Only the full suite splits specs across all seven Windows runners.
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
@@ -235,7 +235,7 @@ jobs:
           print(f"exit status {p.exitstatus}")
           sys.exit(0 if p.exitstatus == 0 else 1)
 
-      # Publish once from the smoke job. All five test jobs restore the
+      # Publish once from the smoke job. All six test jobs restore the
       # same libraries and would otherwise race to save the same key.
       - name: Save vcpkg libraries
         if: steps.setup.outputs.vcpkg-key != '' && steps.setup.outputs.vcpkg-hit != 'true'
@@ -273,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[0,1,2,3,4]' || '[0]') }}
+        shard: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[0,1,2,3,4,5]' || '[0]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:

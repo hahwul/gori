@@ -120,7 +120,7 @@ For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
 Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 6` or the third
-Windows CI shard with `GORI_WINDOWS_SMOKE_SHARD=5 scripts/spec_shard.sh --windows --plan 2 6`.
+Windows CI shard with `GORI_WINDOWS_SMOKE_SHARD=6 scripts/spec_shard.sh --windows --plan 2 7`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -144,10 +144,9 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 129 or more | 8 | 22 |
 
 All compiler processes exit before the test starts. Batches run
-sequentially on each machine. Full CI uses six test shards per platform.
-Linux runs all six on dedicated runners. Windows assigns five dedicated
-runners and reuses the application runner for the sixth shard after
-the smoke checks, sharing its libraries and dependencies.
+sequentially on each machine. Full CI uses six dedicated test runners per
+platform. Windows assigns a seventh shard to the existing application
+runner after the smoke checks, reusing the same libraries and dependencies.
 The planner budgets 165 seconds for the extra build and smoke checks. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch. The Windows workflow reuses installed vcpkg libraries on an exact
