@@ -290,9 +290,12 @@ totals exclude compilation and process startup. With timings enabled, a
 reported Linux assertion failure still fails the shard after the remaining
 batches run. Windows records the last attempt when a file is retried.
 Other runs still stop at the first failed batch. Full Linux builds log the
-compiler wall time and maximum individual process RSS in KiB. Windows CI
-polls live Crystal processes twice a second and logs the largest observed
-peak working set per build step. Neither number measures total runner RAM.
+compiler wall time and maximum individual process RSS in KiB. On hosted
+Windows runners the build step asks Windows to cap each large Crystal
+process at a 4,352 MiB resident working set. Private memory can be larger
+and Windows may page it out. The step polls twice a second and logs both
+the highest observed peak working set and the largest private allocation
+sample. These figures do not measure total runner RAM.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For
