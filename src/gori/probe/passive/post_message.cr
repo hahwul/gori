@@ -197,9 +197,9 @@ module Gori
 
           # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
           # call is anybody's.
-          def guarded(live : Bytes) : Array({Int32, Int32})
+          def guarded(live : Bytes, raw : Bytes) : Array({Int32, Int32})
             return [] of {Int32, Int32} if weak? || PostMessage.consent_protocol.matches?(body)
-            MessageGuard.new(live, from, to, destructured ? nil : param).spans
+            MessageGuard.new(live, raw, from, to, destructured ? nil : param).spans
           end
         end
 
@@ -246,7 +246,7 @@ module Gori
         def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
           live = live_bytes(code, stripped)
           spans = [] of {Int32, Int32}
-          each_handler(code, stripped) { |handler| spans.concat(handler.guarded(live)) }
+          each_handler(code, stripped) { |handler| spans.concat(handler.guarded(live, code.to_slice)) }
           spans
         end
 

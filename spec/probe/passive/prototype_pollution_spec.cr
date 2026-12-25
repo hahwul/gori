@@ -593,6 +593,15 @@ describe Gori::Probe::Passive::PrototypePollution do
     end
   end
 
+  it "takes a parameter called _ for what the caller gives" do
+    with_store do |store|
+      own = "var _=function(e){return e};"
+      proto_sink_count(js_dets(store, own + %(define(["lodash"],function(_){_.merge({},JSON.parse(q))});))).should eq(1)
+      proto_sink_count(js_dets(store, "const f=(e,_=!1)=>e;_.merge(cfg,q);")).should eq(1)
+      proto_sink_count(js_dets(store, own + "_.merge(cfg,q);")).should eq(0)
+    end
+  end
+
   it "stays linear on a script of open blocks and lodash calls" do
     with_store do |store|
       code = "_=new M;" + "{" * 60_000 + "_.set(a,b,c);" * 8_000

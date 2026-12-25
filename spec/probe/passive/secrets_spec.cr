@@ -206,6 +206,7 @@ describe Gori::Probe::Passive::Secrets do
       "mongodb+srv://myDatabaseUser:D1fficultP%40ssw0rd@cluster0.example.mongodb.net/?w=majority",
     ]
     fires = [
+      %({"AWSAccessKeyId":"#{id}","AWSSecretAccessKey":"abc","policy":"admin"}), "postgres://app:$ecretWord@db.acme.com/x",
       %({"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"}), %({"AccessKeyId":"#{id}","SecretAccessKey":"x"}),
       %({"creds":{"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"},"x":{"policy":"a"}}),
       "AccountName=shop;AccountKey=#{"b7" * 43}==", "ghp" + "_#{"a1" * 18}",

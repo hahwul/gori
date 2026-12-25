@@ -46,7 +46,7 @@ module Gori
 
           if reason = cacheable_reason(parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
             emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
-              shared_cache?(ctx, parts) ? Store::Severity::Medium : Store::Severity::Low)
+              shared_cache?(ctx, resp, parts) ? Store::Severity::Medium : Store::Severity::Low)
           end
         end
 
@@ -62,13 +62,22 @@ module Gori
         end
 
         # Do the headers let a SHARED cache keep the answer and hand it to the next visitor? `private`
-        # rules that out, and so does a request with `Authorization` unless `public` or `s-maxage` says
-        # otherwise (RFC 9111 §3.5). What is left is a copy in the user's own browser, and an answer
+        # rules that out, and so does a request with `Authorization` unless `public`, `s-maxage` or
+        # `must-revalidate` says otherwise (RFC 9111 §3.5). What is left is a copy in the user's own browser, and an answer
         # that names no lifetime at all.
-        private def shared_cache?(ctx : Context, parts : Array(String)) : Bool
+        private def shared_cache?(ctx : Context, resp : Proxy::Codec::RawResponse, parts : Array(String)) : Bool
           return true if CacheControl.shared_storeable?(parts)
           return false if CacheControl.directive?(parts, "private")
-          !!CacheControl.int(parts, "max-age").try(&.>(0)) && ctx.req.headers.get?("Authorization").nil?
+          age = CacheControl.int(parts, "max-age")
+          return false unless age ? age > 0 : lasts?(ctx, resp)
+          ctx.req.headers.get?("Authorization").nil? || CacheControl.directive?(parts, "must-revalidate")
+        end
+
+        # `Expires` later than the answer itself.
+        private def lasts?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          expires = resp.headers.get?("Expires").try { |value| HTTP.parse_time(value) } || return false
+          sent = resp.headers.get?("Date").try { |value| HTTP.parse_time(value) } || Time.unix_ms(ctx.row.created_at // 1000)
+          expires > sent
         end
 
         # application/json, application/*+json (problem+json, ld+json, …), text/json.

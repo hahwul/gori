@@ -84,6 +84,9 @@ describe Gori::Probe::Passive::ExposedConfig do
       line = "define( 'DB_PASSWORD', 'hunter2' );"
       config_files(store, "<?php\n#{line}\n").should eq(["wp-config.php credentials"])
       config_files(store, "<?php\ndefine( 'DB_PASSWORD', 'password_here' );\n").should be_empty
+      # A JSON file API, whose writer escapes the bracket.
+      config_files(store, %({"content":"\\u003c?php\\n#{line}"}), "application/json").should eq(["wp-config.php credentials"])
+      config_files(store, "<?\n#{line}\n").should eq(["wp-config.php credentials"])
       config_files(store, "# WordPress\n\n```php\n#{line}\n```\n").should be_empty
       config_files(store, %([{"content":{"rendered":"<pre>#{line}</pre>"}}]), "application/json").should be_empty
     end

@@ -824,7 +824,7 @@ module Gori
             each_span_in(spans, lo, hi) do |b, e|
               calls ||= calls_in(bytes, lo, hi)
               own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
-              next if whole_url && own && !part_taken?(bytes, e, hi)
+              next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
               next if query && whole_query?(bytes, b, e, lo)
               return label if reach(bytes, calls, Use::Request, label, lo, b, e, hi).yes?
             end
@@ -1104,14 +1104,23 @@ module Gori
         # The name in front of the `.addEventListener` / `.onmessage` whose own name starts at `pos`:
         # nil for a bare call, "" for something that is not a plain name (`frames[0].`, `port().`).
         # Walks back over bytes, so the pattern that found it keeps the literal PCRE skips ahead on.
+        #
+        # `messageEvent` is an argument: of the snippet's bare `eventer(messageEvent, …)`, or of any emitter
+        # (`socket.on(messageEvent, …)`), whose own receiver counts.
         def self.receiver_before(bytes : Bytes, pos : Int32) : String?
           i = skip_space_back(bytes, pos, 0)
+          if bytes[pos, {MESSAGE_EVENT.size, bytes.size - pos}.min] == MESSAGE_EVENT
+            return "" unless i > 0 && bytes[i - 1] == '('.ord
+            i = skip_space_back(bytes, word_start(bytes, skip_space_back(bytes, i - 1, 0), 0), 0)
+          end
           return nil unless i > 0 && bytes[i - 1] == '.'.ord
           stop = skip_space_back(bytes, i - 1, 0)
           stop -= 1 if stop > 0 && bytes[stop - 1] == '?'.ord # `window?.addEventListener`
           start = word_start(bytes, stop, 0)
           String.new(bytes[start, stop - start])
         end
+
+        private MESSAGE_EVENT = "messageEvent".to_slice
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
         # expression the `)`, `,` or `;` after it. HANDLER_WINDOW bytes on at most.

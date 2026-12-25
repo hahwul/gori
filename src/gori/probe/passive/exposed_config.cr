@@ -189,7 +189,7 @@ module Gori
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
             next unless pattern.matches?(text)
-            next if label == WP_CONFIG && !ExposedConfig.raw_php.matches?(text)
+            next if label == WP_CONFIG && !(markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
             acc << det(ctx, label, severity)
           end
           check_dotenv(ctx, acc, text) unless markup
@@ -207,6 +207,8 @@ module Gori
         end
 
         class_getter raw_php : Regex { Utf8.tolerant(/<\?php\b/) }
+        # In a JSON file API too, whose writer may escape the bracket (Go's and .NET's do), and in short.
+        class_getter php_open : Regex { Utf8.tolerant(/(?:<|\\u003[Cc])\?(?:php\b|\s|\\[nr])/) }
 
         # The first byte that is not blank opens a tag, a `<?php` file's aside.
         private def markup?(text : String) : Bool

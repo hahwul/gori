@@ -19,7 +19,7 @@ module Gori
       module LookAlike
         # Second-level labels under a two-letter country code that a registrar sells under
         # (`acme.co.uk`), for `base_domain`.
-        SECOND_LEVEL = Set{"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go"}
+        SECOND_LEVEL = Set{"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "gob", "gouv"}
 
         # nil for an IPv6 literal, which no name can embed.
         def self.host(host : String, tag : String) : String?

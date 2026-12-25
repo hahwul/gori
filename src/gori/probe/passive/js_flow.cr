@@ -247,8 +247,9 @@ module Gori
           part_taken?(bytes, k, hi) || path_cut?(bytes, lo, b, e, k, hi)
         end
 
-        # `location.pathname.slice(3)` with nothing in front of it: what is left of `/en//evil.test` is
-        # another host. A whole URL cut there has only lost its scheme.
+        # `location.pathname.slice(3)` with nothing in front of it that names the host, as it is, decoded or
+        # as one of two values: what is left of `/en//evil.test` is another host. A whole URL cut there has
+        # only lost its scheme.
         class_getter short_cut : Regex { Utf8.tolerant(/\A\s*\.(?:slice|substr|substring)\s*\(\s*[1-9]\s*\)/) }
         PATHNAME = "pathname".to_slice
 
@@ -258,7 +259,18 @@ module Gori
           while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
             i -= 1
           end
-          skip_space_back(bytes, i, lo) == lo && JsScan.short_cut.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+          leads?(bytes, lo, skip_space_back(bytes, i, lo)) && JsScan.short_cut.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+        end
+
+        # Is what starts at `i` the front of the value that starts at `lo`?
+        private def self.leads?(bytes : Bytes, lo : Int32, i : Int32) : Bool
+          return true if i == lo
+          case bytes[i - 1]
+          when '('.ord                            then !word_before?(bytes, lo, i - 1, CONCAT)
+          when '|'.ord, '&'.ord, '?'.ord, ':'.ord then true
+          when '='.ord                            then i - 2 < lo || !(bytes[i - 2].unsafe_chr.in?('=', '!'))
+          else                                         false
+          end
         end
 
         # What is read off a parsed URL: `new URL(location.href).searchParams.get("next")`,
@@ -502,7 +514,7 @@ module Gori
           return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
           if request = calls.find { |call| call.kind.request? && call.holds?(b) }
             # The page's own URL brings back the page (a PJAX refresh).
-            return false if WHOLE_URL.includes?(label) && !part_taken?(bytes, e, from)
+            return false if WHOLE_URL.includes?(label) && !own_part_taken?(bytes, request.open + 1, b, e, skip_space(bytes, e, from), from)
             return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))

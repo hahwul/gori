@@ -827,7 +827,15 @@ describe Gori::Probe::Passive::DomXss do
         %q(if(e.origin===A&&e.data.html)el.innerHTML=e.data.html),
         %q(e.origin===A&&(el.innerHTML=e.data)),
         %q(e.origin!==A||(el.innerHTML=e.data)),
-        %q(if(e.source!==window.parent)return;el.innerHTML=e.data),
+        %q(if(e.source!==frame.contentWindow)return;el.innerHTML=e.data),
+        %q(if(!/^https:\/\/(\w+\.)?acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!e.origin.endsWith(".acme.com"))return;el.innerHTML=e.data),
+        %q(if(new URL(e.origin).hostname!=="acme.com")return;el.innerHTML=e.data),
+        %q(if(!A.some(function(o){return o===e.origin}))return;el.innerHTML=e.data),
+        %q(if(!isAllowed(e.origin))return;el.innerHTML=e.data),
+        %q(if(ALLOWED[e.origin]){el.innerHTML=e.data}),
+        %q(if(e.origin!==new URL(frame.src).origin)return;el.innerHTML=e.data),
+        %q(switch(e.data.type){case"a":if(e.origin!==A)return;el.innerHTML=e.data;break}),
         "if (e.origin !== A) {\n  console.warn('odd')\n  return\n}\nel.innerHTML = e.data",
         "if (e.origin !== A) return\nel.innerHTML = e.data",
       ].each { |body| js.call(listen.call(body)).should be_empty, body }
@@ -848,9 +856,49 @@ describe Gori::Probe::Passive::DomXss do
         %q(if(e.data.a){if(e.origin!==A)return;run()}el.innerHTML=e.data),
         %q(if(e.origin!==A){if(strict)return}el.innerHTML=e.data),
         "if (e.origin === A) run()\nel.innerHTML = e.data",
+        # A look-alike host passes, or anybody does.
+        %q(if(e.origin.indexOf(location.hostname)===-1)return;el.innerHTML=e.data),
+        %q(if(!e.origin.endsWith(document.domain))return;el.innerHTML=e.data),
+        %q(if(!e.origin.match(/acme\.com/))return;el.innerHTML=e.data),
+        %q(if(!/acme\.com$/.test(e.origin))return;el.innerHTML=e.data),
+        %q(if(!HOSTS.test(e.origin))return;el.innerHTML=e.data),
+        %q(if("https://www.acme.com".indexOf(e.origin)===-1)return;el.innerHTML=e.data),
+        %q(if(new URL(e.origin).hostname.indexOf("acme.com")===-1)return;el.innerHTML=e.data),
+        %q(if(e.source!==window.parent)return;el.innerHTML=e.data),
+        %q(if(e.source===opener){el.innerHTML=e.data}),
+        %q(if(typeof e.origin==="string"){el.innerHTML=e.data}),
+        %q(if(isString(e.origin)&&e.data){el.innerHTML=e.data}),
+        %q(if(e.origin==="null"){el.innerHTML=e.data}),
+        %q(if(e.origin!==e.data.origin)return;el.innerHTML=e.data),
+        %q(if(e.origin!==new URL(document.referrer).origin)return;el.innerHTML=e.data),
+        %q(if(e.origin!==new URLSearchParams(location.search).get("origin"))return;el.innerHTML=e.data),
+        # The check covers less than it seems to.
+        %q(switch(e.data.type){case"a":if(e.origin!==A)return;save(e.data);break;case"b":el.innerHTML=e.data}),
+        "if(e.origin!==A){\n if(strict)\n  return;\n}\nel.innerHTML=e.data",
+        %q(if(e.data.a){if(e.origin!==A)return;x=e.data.k.replace(/{/g,"")}el.innerHTML=e.data),
+        %q(if(document.referrer.indexOf(e.origin)!==0)return;el.innerHTML=e.data),
+        %q(if(e.origin===A)for(const x of y){x()}el.innerHTML=e.data),
+        %q(if(e.data.a){run()}else if(e.origin!==A){return}el.innerHTML=e.data),
+        %q(if(e.data.a)if(e.origin!==A)return;el.innerHTML=e.data),
         # Somebody else's origin.
         %q(if(u.origin!==A)return;el.innerHTML=e.data),
       ].each { |body| js.call(listen.call(body)).map(&.[1]).should eq([medium]), body }
+    end
+
+    it "takes messageEvent for a window's only in the snippet's own call" do
+      js.call(%q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);)).should_not be_empty
+      js.call(%q(this.socket.on(messageEvent,function(t){el.innerHTML=t.data});)).should be_empty
+    end
+
+    it "still reports a redirect to a decoded or optional cut of the path" do
+      {
+        %q(location.href=decodeURIComponent(window.location.pathname.slice(1));),
+        %q(location.href=u||location.pathname.slice(4);),
+        %q(location.href=ok?location.pathname.slice(4):"/";),
+        %q(location.href=(location.pathname.substring(3));),
+        %q(fetch(location.pathname.slice(1)).then(r=>r.text()).then(t=>el.innerHTML=t);),
+      }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
+      js.call(%q(location.href="/app/"+location.pathname.slice(4);)).should be_empty
     end
 
     it "lowers a source that only the page itself writes" do

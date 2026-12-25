@@ -75,6 +75,11 @@ module Gori
         # minifier called that (`_=new Map`, `_={}`, `_=0`, `_=e=>`).
         class_getter underscore_assigned : Regex { Utf8.tolerant(/(?<![\w$.#])_\s*=(?!=)\s*(new\b|[\d"'`\[{!]|-\d|(?:async|function|null|void|true|false|document|class)\b|[\w$]+\s*=>|\([\w$,\s]*\)\s*=>)?/) }
 
+        # A parameter called `_`: whatever the caller gives (`define(["lodash"],function(_){`), so nothing of
+        # the script's own. Its default is no assignment either.
+        class_getter underscore_param : Regex { Utf8.tolerant(/[(,]\s*_\s*(?:=(?!=)[^,;(){}]{0,80})?(?:,[^;(){}]{0,200})?\)\s*(?:=>\s*)?\{|(?<![\w$.])_\s*=>\s*\{/) }
+        class_getter underscore_default : Regex { Utf8.tolerant(/[(,]\s*_\s*=(?!=)[^,;(){}]{0,80}(?:,[^;(){}]{0,200})?\)\s*(?:=>|\{)/) }
+
         # Is the `_` of every lodash call in `code` the script's own? The assignment that counts is the
         # last one in scope before the call, or else the first behind it (`function` and `var` are
         # hoisted), in the call's block or one around it.
@@ -84,6 +89,8 @@ module Gori
           marks = [] of {Int32, Bool?} # where, and whether the assignment is the script's own; nil for a call
           stripped.scan(underscore_assigned) { |m| marks << {m.byte_begin(0), !m[1]?.nil?} }
           return false if marks.none?(&.[1])
+          stripped.scan(underscore_default) { |m| marks.reject! { |(at, _)| m.byte_begin(0) <= at < m.byte_end(0) } }
+          stripped.scan(underscore_param) { |m| marks << {m.byte_end(0), false} }
           kept.scan(re) do |m|
             at = m.byte_begin(0)
             marks << {at, nil} unless live[at] == ' '.ord

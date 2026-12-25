@@ -276,7 +276,7 @@ module Gori
         SHARED_HOSTING = Scope::BYPASS_SHARED_HOSTING + %w[azurefd.net akamaized.net fastly.net b-cdn.net
           wordpress.com myshopify.com wixsite.com webflow.io surge.sh glitch.me repl.co replit.app
           readthedocs.io gitbook.io notion.site github.dev githubusercontent.com googleusercontent.com
-          windows.net force.com zendesk.com squarespace.com tistory.com]
+          windows.net railway.app force.com zendesk.com squarespace.com tistory.com]
 
         # A stylesheet `<link>` from the Google Fonts host, read with no userinfo in the way.
         private def ua_negotiated_css?(link : Bool, userinfo : Bool, bare : String) : Bool

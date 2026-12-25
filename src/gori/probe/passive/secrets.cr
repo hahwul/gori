@@ -25,7 +25,7 @@ module Gori
         # The password is no slot for one (`<password>`, `#{password}`, `$db_password`, `%PASSWORD%`),
         # nor MongoDB's example. On a host with no dot, which is a compose file's, it is not made of
         # the words a README writes there either (`mysecretpassword`, `password123`).
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|(?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4}@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$[A-Za-z_]+@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@)
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|(?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4}@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$(?:[A-Z_]+|\w*(?:[Pp]ass|[Pp]wd|[Ss]ecret|[Cc]red)\w*)@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@)
 
         # A vendor's own placeholder: the key format with its random part written as a run
         # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
@@ -61,11 +61,11 @@ module Gori
             # escapes the slash), or the SigV2 query parameter. `AWSAccessKeyId=` at the start of a
             # line is the downloaded `rootkey.csv`, so only the one inside a query is screened. A
             # SigV2 upload form names it in a field instead, next to the `policy` it signed, in the
-            # page or in the JSON the page builds the form from.
+            # page or in the JSON the page builds the form from; one with the secret beside it is no form.
             {/\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
               (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})
-              (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'][^{}]{0,8192}?["'][Pp]olicy["'])/x, AWS_KEY_ID},
+              (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'](?![^{}]{0,1024}?Secret)[^{}]{0,1024}?["'][Pp]olicy["'])/x, AWS_KEY_ID},
             # GitHub's documentation prints one token under every prefix.
             {/\bgh(?!._16C7e42F292c6912E7)(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
