@@ -208,4 +208,37 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
         .select(&.code.==("serialized_object")).map(&.evidence).should eq(["Java serialized object in jakarta.faces.ViewState field"])
     end
   end
+
+  it "reads a quoted cookie, a pickle and a Marshal session" do
+    with_store do |store|
+      found = ->(cookie : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", body: "ok", req_headers: "Cookie: prefs=#{cookie}\r\n")
+          .select(&.code.==("serialized_object")).map { |d| {d.evidence, d.severity} }
+      end
+      medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+      found.call(%("rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA==")).should eq([{"Java serialized object in cookie 'prefs'", medium}])
+      pickle = Base64.strict_encode(Bytes[0x80, 4, 0x95, 21, 0, 0, 0, 0, 0, 0, 0] + "}\x94(\x8c\x05theme\x94\x8c\x04dark\x94u.".to_slice)
+      found.call(%("#{pickle}")).should eq([{"Python pickle in cookie 'prefs'", medium}])
+      found.call(URI.encode_www_form(pickle)).should eq([{"Python pickle in cookie 'prefs'", medium}])
+      session = "BAh7CEkiD3Nlc3Npb25faWQGOgZFVG86HVJhY2s6OlNlc3Npb246OlNlc3Npb25J"
+      found.call(session).should eq([{"Ruby Marshal object in cookie 'prefs'", medium}])
+      found.call("#{session}--#{"9f" * 20}").should eq([{"Ruby Marshal object in cookie 'prefs'", low}])
+      # The heads alone, a Marshal of a plain string, and a token that opens like a pickle.
+      ["gASV", "BAh7", "BAhpAdI=", "gASVGwAAdjBkc2FmMjM0NTY3ODkw", "good-morning-everyone", "Basic abcdefgh12345678"]
+        .each { |cookie| {cookie, found.call(cookie)}.should eq({cookie, [] of {String?, Gori::Store::Severity}}) }
+    end
+  end
+
+  it "reads a Java stream in a JSON member and as a body of its own" do
+    with_store do |store|
+      found = ->(type : String, body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", body: "ok", method: "POST", req_headers: "Content-Type: #{type}\r\n", req_body: body)
+          .select(&.code.==("serialized_object")).map(&.evidence)
+      end
+      found.call("application/json", %({"id":1,"state" : "rO0ABXNyABFqYXZh"})).should eq(["Java serialized object in JSON member 'state'"])
+      found.call("application/json", %({"note":"starts with rO0AB"})).should be_empty
+      found.call("application/x-java-serialized-object", String.new(Bytes[0xac, 0xed, 0, 5, 0x73, 0x72])).should eq(["Java serialized object in the request body"])
+      found.call("application/octet-stream", String.new(Bytes[0xac, 0xed, 0])).should be_empty
+    end
+  end
 end

@@ -191,7 +191,9 @@ module Gori
           csps = meta_csps(ctx) if csps.empty?
           if first_csp = csps.first?
             weak_script, base_uri, resource_sources, framed_ok = assess_csp(csps)
-            acc << hdr(ctx, "weak_csp", "Weak Content-Security-Policy", Store::Severity::Low, first_csp[0, 80]) if weak_script
+            unless weak_script.none?
+              acc << hdr(ctx, "weak_csp", "Weak Content-Security-Policy", Store::Severity::Low, weak_csp_evidence(first_csp, weak_script))
+            end
             # base-uri is one of the few directives with NO fallback to default-src: omit it and
             # the document's base URL stays attacker-controllable. An injected `<base href>` (a
             # single tag, no script execution needed) re-points every RELATIVE script/resource URL
@@ -200,11 +202,11 @@ module Gori
             # ENFORCING policy (this branch) — a report-only header blocks nothing, and the
             # report-only-only case already gets csp_report_only.
             #
-            # Gated on there being a resource-source allowlist to WALK AROUND — script-src-elem,
-            # its fallbacks, or object-src. A transport/clickjacking-only policy
-            # (`upgrade-insecure-requests`, `frame-ancestors 'none'`) restricts no script source,
-            # so there is nothing for a rebased relative URL to bypass and base-uri is moot;
-            # firing there would be pure noise (this is also the only context CSP Evaluator flags).
+            # Gated on there being a script allowlist to WALK AROUND — script-src-elem or its
+            # fallbacks. A transport/clickjacking-only policy (`upgrade-insecure-requests`,
+            # `frame-ancestors 'none'`) restricts no script source, and one that admits no script at
+            # all (`default-src 'none'`, what Express puts on its own 404 page) has none to rebase, so
+            # base-uri is moot in both; firing there would be pure noise.
             if !base_uri && resource_sources
               acc << hdr(ctx, "csp_missing_base_uri", "CSP without base-uri (base-tag hijacking)", Store::Severity::Low)
             end
@@ -451,7 +453,7 @@ module Gori
         # permissive path. Fold the capabilities and directive presence as each policy is
         # parsed so a large comma-separated header cannot retain a hash for every policy.
         # The last member is whether frame-ancestors restricts framing: nil when no policy has one.
-        private def assess_csp(fields : Array(String)) : {Bool, Bool, Bool, Bool?}
+        private def assess_csp(fields : Array(String)) : {ScriptCapability, Bool, Bool, Bool?}
           shared = ScriptCapability::All
           base_uri = resource_sources = false
           framed_ok = nil.as(Bool?)
@@ -461,14 +463,30 @@ module Gori
               policy = parse_csp(serialized)
               shared &= weak_script_capabilities(policy) unless shared.none?
               base_uri ||= policy.has_key?("base-uri")
-              resource_sources ||= {"script-src-elem", "script-src", "default-src", "object-src"}.any? { |name| policy.has_key?(name) }
+              resource_sources ||= loads_listed_scripts?(policy)
               if (ancestors = policy["frame-ancestors"]?) && !ancestors.empty?
                 framed_ok = true if ancestors.none? { |s| ANY_WEB_HOST.includes?(s) }
                 framed_ok = false if framed_ok.nil?
               end
             end
           end
-          {!shared.none?, base_uri, resource_sources, framed_ok}
+          {shared, base_uri, resource_sources, framed_ok}
+        end
+
+        private def loads_listed_scripts?(policy : CspPolicy) : Bool
+          sources = policy["script-src-elem"]? || policy["script-src"]? || policy["default-src"]? || return false
+          sources.any? { |source| source != "'none'" }
+        end
+
+        # The policy as sent, with what makes it weak in front: the opening of a long one, or of the
+        # first of several, need not show any of it.
+        private def weak_csp_evidence(policy : String, weak : ScriptCapability) : String
+          why = [] of String
+          why << "'unsafe-eval'" if weak.eval?
+          why << "inline scripts" if weak.inline_element? || weak.inline_handler?
+          why << "scripts from any host" if weak.web_source?
+          why << "data: scripts" if weak.data_source?
+          "allows #{why.join(" + ")} · #{policy[0, 80]}"
         end
 
         private def weak_script_capabilities(policy : CspPolicy) : ScriptCapability

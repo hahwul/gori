@@ -48,13 +48,30 @@ module Gori
         end
 
         # A site's own front end calling its API (`app.acme.com` → `api.acme.com`) gets the same
-        # answer from a sound allowlist, so that one is Low; the active `cors_reflection` asks with a
-        # foreign Origin and reports a server that trusts any as High.
+        # answer from a sound allowlist, so that one is Low. So does a front end on another domain
+        # (`app.hubspot.com` → `api.hubapi.com`): a page the browser really loaded asked, and nothing
+        # says whether a page of someone else's would be told the same, so that one is Medium. The
+        # active `cors_reflection` asks with a foreign Origin and reports a server that trusts any as
+        # High.
         private def reflected(ctx : Context, origin : String) : Detection
-          sibling = sibling_origin?(origin, ctx)
-          cors(ctx, "cors_reflected_origin",
-            sibling ? "CORS allows a same-site Origin with credentials" : "CORS reflects a cross-origin request Origin with credentials",
-            sibling ? Store::Severity::Low : Store::Severity::High, origin.strip[0, 80])
+          title, severity =
+            if sibling_origin?(origin, ctx)
+              {"CORS allows a same-site Origin with credentials", Store::Severity::Low}
+            elsif page_asked?(origin, ctx)
+              {"CORS allows another site's Origin with credentials", Store::Severity::Medium}
+            else
+              {"CORS reflects a cross-origin request Origin with credentials", Store::Severity::High}
+            end
+          cors(ctx, "cors_reflected_origin", title, severity, origin.strip[0, 80])
+        end
+
+        # The request came from a page of that origin: the browser calls it cross-site and names the
+        # page. An Origin edited by hand leaves a Referer that says otherwise.
+        private def page_asked?(origin : String, ctx : Context) : Bool
+          return false unless ctx.req.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
+          referer = ctx.req.headers.get?("Referer").try(&.strip) || return false
+          origin = origin.strip
+          referer.starts_with?(origin) && (referer.bytesize == origin.bytesize || referer.byte_at(origin.bytesize) === '/')
         end
 
         # The browser says so (it knows the public suffixes, and that http and https are two sites),

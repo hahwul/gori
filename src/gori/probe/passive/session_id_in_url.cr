@@ -58,11 +58,11 @@ module Gori
         # The name in `pair` when it is a framework's session id with a value.
         private def session_param(pair : String) : String?
           raw, eq, value = pair.partition('=')
-          return if raw.empty? || eq.empty?
-          value = decode(value).strip.downcase
-          return if value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value)
+          return if raw.empty? || eq.empty? || value.empty?
           name = decode(raw).downcase
-          name if session_name?(name)
+          return unless session_name?(name)
+          value = decode(value).strip.downcase
+          name unless value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value)
         end
 
         private def session_name?(name : String) : Bool

@@ -50,13 +50,24 @@ module Gori
           return if CacheControl.directive?(parts, "no-store")
 
           if reason = cacheable_reason(parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
-            emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason))
+            emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
+              shared_cache?(ctx, parts) ? Store::Severity::Medium : Store::Severity::Low)
           end
         end
 
-        private def emit(ctx : Context, acc : Array(Detection), code : String, title : String, evidence : String) : Nil
-          acc << Detection.new(code, Category::HEADERS, ctx.host, ctx.url,
-            title, Store::Severity::Medium, evidence, ctx.fid)
+        private def emit(ctx : Context, acc : Array(Detection), code : String, title : String, evidence : String,
+                         severity : Store::Severity = Store::Severity::Medium) : Nil
+          acc << Detection.new(code, Category::HEADERS, ctx.host, ctx.url, title, severity, evidence, ctx.fid)
+        end
+
+        # Do the headers let a SHARED cache keep the answer and hand it to the next visitor? `private`
+        # rules that out, and so does a request with `Authorization` unless `public` or `s-maxage` says
+        # otherwise (RFC 9111 §3.5). What is left is a copy in the user's own browser, and an answer
+        # that names no lifetime at all.
+        private def shared_cache?(ctx : Context, parts : Array(String)) : Bool
+          return true if CacheControl.shared_storeable?(parts)
+          return false if CacheControl.directive?(parts, "private")
+          !!CacheControl.int(parts, "max-age").try(&.>(0)) && ctx.req.headers.get?("Authorization").nil?
         end
 
         # application/json, application/*+json (problem+json, ld+json, …), text/json.
@@ -91,7 +102,7 @@ module Gori
                             "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
                             "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
                             "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid",
-                            "lang", "language", "locale", "next_locale", "i18next", "theme", "tz", "timezone"}.map(&.to_slice)
+                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
                              "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_"}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
@@ -114,7 +125,9 @@ module Gori
           false
         end
 
-        private def self.tracking?(name : Bytes) : Bool
+        # A cookie that is the same thing for a visitor nobody signed in: the edge's, an analytics or
+        # consent script's, or a display setting.
+        def self.tracking?(name : Bytes) : Bool
           return true if Cookies.edge?(name)
           return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
@@ -129,13 +142,15 @@ module Gori
         # says so with `Last-Modified` and byte ranges, or with nginx's ETag where its gzip filter
         # took the ranges away. A request that sent `Authorization` keeps the finding, since the
         # server may have checked it before opening the file.
+        private STATIC_JSON = {".json", ".map", ".webmanifest"}
+
         private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           return false if ctx.req.headers.get?("Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if path.starts_with?("/.well-known/")
           parts = ctx.cache_control
           return true if parts.includes?("public") && parts.includes?("immutable")
-          return false unless path.ends_with?(".json")
+          return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
           return false unless modified = resp.headers.get?("Last-Modified")
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" ||

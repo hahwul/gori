@@ -22,11 +22,13 @@ module Gori
                           "pass", "passphrase",
                           "jwt", "apikey", "authorization", "bearer", "sessiontoken",
                           "privatetoken", "accesskey", "apitoken", "apisecret",
+                          "appsecret", "consumersecret", # WooCommerce's `consumer_key=ck_…&consumer_secret=cs_…`
                           "xapikey", "xaccesstoken", "xauthtoken", "secretaccesskey"}
-        # Session identifiers, and the token of a link sent by mail, which works once.
+        # The token of a link sent by mail, which works once.
         LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
                           "invitationtoken", "unlocktoken"}
-        MED_PARAMS = Set{"session", "sessionid", "sid"} | LINK_TOKENS
+        # Session identifiers, and the key of an Azure API Management or Azure Maps subscription.
+        MED_PARAMS = Set{"session", "sessionid", "sid", "subscriptionkey", "ocpapimsubscriptionkey"} | LINK_TOKENS
         LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
@@ -92,8 +94,11 @@ module Gori
         private def severity(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name, value = query.norms[idx], query.pairs[idx][1]
           return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(ctx, name, value)
-          return if other_word?(query, name, value)
+          return if other_word?(query, name, value) || names_another_thing?(ctx, query, idx)
           return Store::Severity::Low if meant_for_a_page?(value) || firebase_download?(ctx, query)
+          return tier unless name.in?("sid", "session", "sessionid")
+          return if SecretInUrl.plain_word.matches?(value)
+          return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"
           return if analytics_sid?(query, value)
           # Engine.IO names the polling transport it is on (Socket.IO sends this on every request), and
@@ -108,14 +113,39 @@ module Gori
           name == "pw" && (!query.login_id? || SecretInUrl.pixels.matches?(value))
         end
 
+        # A parameter that only shares its name with a credential: the CSRF field of a Laravel or
+        # Symfony form (`_token`), which a search form submits by GET; the order PayPal sends a buyer
+        # back with (`?token=5O190127TN364715T&PayerID=…`, `?token=EC-…`); and the search a Shopify
+        # result link belongs to (`?_pos=2&_sid=c1f4d0a83&_ss=r`).
+        private def names_another_thing?(ctx : Context, query : Query, idx : Int32) : Bool
+          raw, value = query.pairs[idx]
+          case query.norms[idx]
+          when "token"
+            return !value.starts_with?("eyJ") if decode(raw) == "_token"
+            SecretInUrl.paypal_order.matches?(value) &&
+              (value.starts_with?("EC-") || query.named?("payerid") || ctx.host.downcase.ends_with?("paypal.com"))
+          when "sid" then query.named?("pos", "ss")
+          else            false
+          end
+        end
+
+        class_getter paypal_order : Regex { /\A(?:EC-)?[0-9A-Z]{17}\z/ }
+
+        # `?session=morning` and `?session=42` are a conference's session or a row's number. No
+        # generator of session ids makes the first, and only a poor one makes the second.
+        class_getter plain_word : Regex { /\A(?:[a-z]{1,12}|[A-Z][a-z]{1,11})\z/ }
+        class_getter record_number : Regex { /\A\d{1,8}\z/ }
+
         # A key that ships in a page and is limited by what it may do there.
         private def meant_for_a_page?(value : String) : Bool
           SecretInUrl.public_google_key.matches?(value) || SecretInUrl.supabase_anon?(value)
         end
 
         # A value made to be read by every visitor: a Mapbox `pk.`, a Supabase, Stripe or PostHog
-        # publishable key, and the address of a crypto TOKEN, which is what `token=0x…` names.
-        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|pk_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
+        # publishable key, the Checkout session Stripe adds to the shop's own success page
+        # (`session_id=cs_live_…`, worth nothing without the secret key), and the address of a crypto
+        # TOKEN, which is what `token=0x…` names.
+        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|(?:pk|cs)_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
         class_getter pixels : Regex { /\A\d{1,4}\z/ }
 
         def self.public_value?(value : String) : Bool
@@ -207,19 +237,22 @@ module Gori
         # A field that names what a page DOES about a password holds no password.
         class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover|change|update|require|expire|\A(?:is(?!su)|has(?!h)|must|needs?|force|allow|enable)/ }
 
+        # Every name `password_word` takes holds one of these.
+        class_getter password_gate : Regex { /pas|pw|pswd|senha|contrase|mdp|kennw|wacht/ }
+
         class_getter bare_pass : Regex { /\Apass\d?\z/ }
 
         private def password_param?(norm : String) : Bool
-          (norm.includes?("pass") || norm.includes?("pw") || norm.includes?("pswd")) &&
-            SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
+          SecretInUrl.password_gate.matches?(norm) && SecretInUrl.password_name?(norm) && !SecretInUrl.password_action.matches?(norm)
         end
 
         # A name once lowercased and stripped of punctuation: the password words themselves with
         # whatever stands in front (`confirm_password`, `user[pwd]`), a number or a role behind
         # (`password1`, `password_new`), and `pass` only behind a word that makes it a password
         # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not), as is `pw` (`userPw`,
-        # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out.
-        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
+        # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out. Also what
+        # a login form calls it in Portuguese, Spanish, French, German and Dutch.
+        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
 
         def self.password_name?(name : String) : Bool
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))

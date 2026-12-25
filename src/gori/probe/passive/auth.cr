@@ -2,6 +2,8 @@ require "base64"
 require "socket"
 require "./rule"
 require "./secrets"
+require "./secret_in_url"
+require "./jwt"
 
 module Gori
   module Probe
@@ -15,12 +17,13 @@ module Gori
       #   * response `WWW-Authenticate: Basic` — the server challenges for Basic over cleartext, so
       #     the browser will send credentials in the clear on the next request (Medium).
       # Bearer tokens are reusable credentials too (RFC 6750 §5.3), even when opaque rather
-      # than JWT-shaped, and so is one under the schemes `Token` (Django REST Framework, Rails) and
-      # `JWT`, or a JWT with no scheme at all. Report the observed cleartext submission without recording the token.
+      # than JWT-shaped, and so is one under the schemes `Token` (Django REST Framework, Rails),
+      # `JWT` and `ApiKey` (Elasticsearch), one with no scheme at all, and one in a header of its own
+      # (`X-Auth-Token`, `X-API-Key`). Report the observed cleartext submission without recording the token.
       class Auth < Rule
         def info : RuleInfo
           RuleInfo.new("auth", "Insecure authentication",
-            "Flags Basic authentication and Bearer token submission over cleartext http://.",
+            "Flags Basic authentication, and Bearer tokens and API keys in request headers, over cleartext http://.",
             Category::HEADERS)
         end
 
@@ -34,6 +37,11 @@ module Gori
             acc << Detection.new("insecure_bearer_auth", Category::HEADERS, ctx.host, ctx.url,
               "Bearer token sent over cleartext HTTP", Store::Severity::High,
               "request Authorization: #{scheme} (token redacted)", ctx.fid)
+          elsif found = token_header(ctx)
+            name, sev = found
+            acc << Detection.new("insecure_bearer_auth", Category::HEADERS, ctx.host, ctx.url,
+              sev.high? ? "Access token sent over cleartext HTTP" : "API key sent over cleartext HTTP", sev,
+              "request #{name} (value redacted)", ctx.fid)
           end
 
           if ctx.req.headers.get_all("Authorization").any? { |v| basic_credentials?(v) }
@@ -51,13 +59,47 @@ module Gori
           end
         end
 
+        # Headers beyond `Authorization` that carry a user's token (High), next to the ones of
+        # `JwtWeaknesses`, and those that carry an application's key (Medium). Lower case.
+        TOKEN_HEADERS = {"x-vault-token", "private-token", "x-subject-token"}
+        KEY_HEADERS   = {"x-api-key", "api-key", "apikey", "ocp-apim-subscription-key"}
+
+        # Long enough that it is no number, flag or word.
+        class_getter opaque : Regex { /\A[A-Za-z0-9._~+\/=:-]{16,}\z/ }
+
+        private def token_header(ctx : Context) : {String, Store::Severity}?
+          best = nil.as({String, Store::Severity}?)
+          ctx.req.headers.each do |h|
+            next unless sev = header_tier(h.name)
+            next if best && best[1] >= sev
+            value = h.value.strip
+            next unless Auth.opaque.matches?(Utf8.subject(value)) && !public_value?(value)
+            best = {h.name, sev}
+          end
+          best
+        end
+
+        private def header_tier(name : String) : Store::Severity?
+          return Store::Severity::High if JwtWeaknesses.token_header(name) || named?(TOKEN_HEADERS, name)
+          Store::Severity::Medium if named?(KEY_HEADERS, name)
+        end
+
+        private def named?(names, name : String) : Bool
+          names.any? { |known| known.compare(name, case_insensitive: true) == 0 }
+        end
+
+        private def public_value?(value : String) : Bool
+          SecretInUrl.public_value?(value) || SecretInUrl.public_google_key.matches?(value) || SecretInUrl.supabase_anon?(value)
+        end
+
         # The scheme of a header that carries a reusable token, as this rule spells it, or nil.
         private def bearer_scheme(value : String) : String?
           scheme, separator, token = value.strip.partition(' ')
           if separator.empty?
-            return scheme.starts_with?("eyJ") && scheme.count('.') == 2 ? "a JWT with no scheme" : nil
+            return "a JWT with no scheme" if scheme.starts_with?("eyJ") && scheme.count('.') == 2
+            return Auth.opaque.matches?(Utf8.subject(scheme)) ? "a token with no scheme" : nil
           end
-          {"Bearer", "Token", "JWT"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token)
+          {"Bearer", "Token", "JWT", "ApiKey", "Api-Key"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token)
         end
 
         # What a page sends before anyone signed in, when it builds the header from a variable that

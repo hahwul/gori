@@ -84,19 +84,37 @@ describe Gori::Probe::Passive::Cookies do
     end
   end
 
-  it "reports a CDN or load balancer cookie without Secure as Low, any other as Medium" do
+  it "reports a cookie of the edge's, a tracker's or a display setting without Secure as Low, any other as Medium" do
     with_store do |store|
       severity = ->(name : String) {
         probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{name}=x; Path=/\r\n\r\n")
           .find!(&.code.==("cookie_no_secure")).severity
       }
       %w[AWSALB AWSALBCORS AWSELB __cf_bm _cfuvid ARRAffinity BIGipServerpool_web incap_ses_123_456 datadome
-        GCLB GAESA pxcts _pxhd ApplicationGatewayAffinityCORS TS01a2b3c4 TS5bc5f3e3027].each do |name|
+        GCLB GAESA pxcts _pxhd ApplicationGatewayAffinityCORS TS01a2b3c4 TS5bc5f3e3027
+        _ga _ga_1A2B _fbp OptanonConsent theme NEXT_LOCALE i18n_redirected].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Low), name
       end
-      %w[sid JSESSIONID auth_token _ga cf_token myawsalb TSESSION TSabcdef TS01A2B3C4 TS_token].each do |name|
+      %w[sid JSESSIONID auth_token _gat3 cf_token myawsalb TSESSION TSabcdef TS01A2B3C4 TS_token].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Medium), name
       end
+    end
+  end
+
+  it "asks no HttpOnly of a cookie the page's own script keeps, or the CDN's" do
+    with_store do |store|
+      %w[_ga theme locale _shopify_y __cf_bm].each { |name| cookie_codes(store, "#{name}=x; Secure").should_not contain("cookie_no_httponly") }
+      %w[sid _csrf cf_token themes].each { |name| cookie_codes(store, "#{name}=x; Secure").should contain("cookie_no_httponly") }
+    end
+  end
+
+  it "reports one missing Secure once" do
+    with_store do |store|
+      secure = ->(cookie : String) { cookie_codes(store, cookie).select(&.in?("cookie_no_secure", "cookie_samesite_none_insecure", "cookie_partitioned_insecure")) }
+      secure.call("sid=abc; HttpOnly; SameSite=None; Partitioned").should eq(["cookie_samesite_none_insecure"])
+      secure.call("sid=abc; HttpOnly; SameSite=None").should eq(["cookie_samesite_none_insecure"])
+      secure.call("sid=abc; HttpOnly; SameSite=Lax; Partitioned").should eq(["cookie_partitioned_insecure"])
+      secure.call("sid=abc; HttpOnly; SameSite=Lax").should eq(["cookie_no_secure"])
     end
   end
 end

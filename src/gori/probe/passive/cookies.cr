@@ -91,18 +91,11 @@ module Gori
             has_secure = flags.has_key?("secure")
             prefixed = check_prefix(ctx, name, flags, has_secure, acc)
 
-            # Secure: the generic issue is subsumed by the more specific prefix violation, so a
-            # prefixed cookie reports at most one Secure-related issue.
-            if ctx.scheme == "https" && !has_secure && !prefixed
-              edge = Cookies.edge?(name)
-              acc << cookie(ctx, "cookie_no_secure",
-                edge ? "CDN or load balancer cookie without Secure flag" : "Cookie without Secure flag",
-                edge ? Store::Severity::Low : Store::Severity::Medium, name)
-            end
-            unless flags.has_key?("httponly") || script_read_csrf?(name)
+            samesite = flags["samesite"]?.try(&.downcase)
+            check_secure(ctx, name, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
+            unless flags.has_key?("httponly") || script_read_csrf?(name) || CacheableApi.tracking?(name.to_slice)
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
-            samesite = flags["samesite"]?.try(&.downcase)
             if samesite.nil?
               acc << cookie(ctx, "cookie_no_samesite", "Cookie without SameSite attribute", Store::Severity::Low, name)
             elsif !{"none", "lax", "strict"}.includes?(samesite)
@@ -113,11 +106,32 @@ module Gori
               acc << cookie(ctx, "cookie_samesite_none_insecure",
                 "Cookie SameSite=None without Secure", Store::Severity::Medium, name)
             end
-            if flags.has_key?("partitioned") && !has_secure
+            if flags.has_key?("partitioned") && !has_secure && samesite != "none"
               acc << cookie(ctx, "cookie_partitioned_insecure", "Partitioned cookie without Secure",
                 Store::Severity::Medium, name)
             end
           end
+        end
+
+        # A cookie that browsers refuse without Secure has a finding of its own that says so, and is
+        # never sent, so the generic one adds nothing. A prefixed cookie is the same case.
+        private def needs_secure?(flags : Hash(String, String), samesite : String?) : Bool
+          samesite == "none" || flags.has_key?("partitioned")
+        end
+
+        # Losing a cookie of the edge's, a tracker's or a display setting over HTTP gives nobody a
+        # session. Nor is HttpOnly asked of them (`check`): the page's script reads the last two, and
+        # the first is not the application's to set.
+        private def check_secure(ctx : Context, name : String, acc : Array(Detection)) : Nil
+          title, sev =
+            if Cookies.edge?(name)
+              {"CDN or load balancer cookie without Secure flag", Store::Severity::Low}
+            elsif CacheableApi.tracking?(name.to_slice)
+              {"Analytics or display cookie without Secure flag", Store::Severity::Low}
+            else
+              {"Cookie without Secure flag", Store::Severity::Medium}
+            end
+          acc << cookie(ctx, "cookie_no_secure", title, sev, name)
         end
 
         def self.deletion?(raw : String) : Bool
