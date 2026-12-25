@@ -56,10 +56,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # One, another for JSON values below the root, and another without the typed values when the
-        # server refused the first (`marked`).
+        # One, another for JSON values below the root, and others with fewer values when the server
+        # refused the first (`marked`).
         def requests_per_flow : Range(Int32, Int32)
-          1..3
+          1..MAX_GROUPS
         end
 
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
@@ -97,17 +97,21 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           # JSON escapes the quote and nothing else of the marker, so an API that answers in JSON and
           # did so has escaped the value for where it stands.
-          json = response_content_type(result).try { |type| Gori::MediaType.json?(type) }
+          type = response_content_type(result)
+          json = type.try { |media| Gori::MediaType.json?(media) }
           hits = reflections(result, plan.params).map { |(p, s, page)| json && !s.includes?('"') ? {p, "", ""} : {p, s, page} }
           return [] of Detection if hits.empty?
           # A raw `<` is a tag only in a page the browser shows: not in a header, nor in the "click
           # here" body behind a redirect.
-          shown = Gori::MediaType.html_document?(response_content_type(result)) && !(300..399).includes?(probe_status(result))
+          shown = Gori::MediaType.html_document?(type) && !(300..399).includes?(probe_status(result))
           in_page = shown ? hits.select { |(_, _, page)| tier_of(page) == 2 } : [] of {Param, String, String}
           # Grade on the strongest echo: a raw `<` anywhere outranks a bare quote, which outranks
           # an escaped echo. Only the params at that tier are named, so the evidence describes the
           # finding rather than mixing an injection point in with correctly-escaped output.
           tier, sev, title = grade(hits, html: !in_page.empty?)
+          if tier == 1 && shown && !(open = breakouts(decoded_text(result), hits)).empty?
+            hits, sev, title = open, Store::Severity::Medium, "Reflected parameter (a quote ends the attribute or script string it stands in)"
+          end
           names = (in_page.empty? ? hits.select { |(_, s, _)| tier_of(s) == tier } : in_page)
             .map { |(p, s, _)| "#{p.name} (#{p.location}#{s.empty? ? "" : ", #{s} survived"})" }
           names.uniq!
@@ -119,6 +123,35 @@ module Gori
         private def tier_of(survived : String) : Int32
           return 2 if survived.includes?('<')
           survived.empty? ? 0 : 1
+        end
+
+        # The hits whose value stands between the very quotes that came back raw.
+        private def breakouts(body : String, hits : Array({Param, String, String})) : Array({Param, String, String})
+          bytes = body.to_slice
+          hits.select do |(param, _, page)|
+            next false if page.empty?
+            from = seen = 0
+            found = false
+            while !found && (seen += 1) <= MAX_ECHOES && (at = body.byte_index(param.canary, from))
+              from = at + param.canary.bytesize
+              quote = enclosing_quote(bytes, at)
+              found = !quote.nil? && marker_read(bytes, from).includes?(quote)
+            end
+            found
+          end
+        end
+
+        MAX_ECHOES =  16
+        BEFORE     = 400
+
+        # `<input value='`, and `var q = "` or `f('` on the line of a script.
+        ATTRIBUTE_OPEN = Utf8.tolerant(/<[a-z][^<>]*=\s*(["'])[^"'<>]*\z/i)
+        STRING_OPEN    = Utf8.tolerant(/<script\b(?:(?!<\/script).)*[=(,:\[+?]\s*(["'])[^"'\\\n]*\z/im)
+
+        private def enclosing_quote(bytes : Bytes, at : Int32) : Char?
+          start = {at - BEFORE, 0}.max
+          before = Utf8.text(bytes[start, at - start])
+          (ATTRIBUTE_OPEN.match(before) || STRING_OPEN.match(before)).try(&.[1][0])
         end
 
         # {tier, severity, title} for the strongest echo present. Only a raw `<` in an HTML
@@ -233,8 +266,17 @@ module Gori
             end
             consumed += 1
           end
-          consumed == MARKER.size ? io.to_s : raw_prefix(bytes, at)
+          return io.to_s if consumed == MARKER.size
+          tag_after?(bytes, at) ? "<>" : raw_prefix(bytes, at)
         end
+
+        # A filter that drops or doubles the quotes leaves the `<>` behind them, which no page writes itself.
+        private def tag_after?(bytes : Bytes, at : Int32) : Bool
+          TAG_AFTER.matches?(Utf8.text(bytes[at, {TAG_REACH, bytes.size - at}.min]))
+        end
+
+        TAG_AFTER = Utf8.tolerant(/\A(?:["'\\]|&quot;|&#0?3[49];){0,6}<>/)
+        TAG_REACH = 40
 
         # The leading run of MARKER characters following `at` verbatim, with no escape stepping.
         private def raw_prefix(bytes : Bytes, at : Int32) : String

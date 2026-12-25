@@ -59,8 +59,13 @@ module Gori
         NUMERIC_VALUE = /\A-?\d+(?:\.\d+)?\z/
 
         # A parameter that names the column to sort by, and a value that is one.
-        SORT_PARAMS = Set{"sort", "order", "orderby", "order_by", "sortby", "sort_by", "sortfield", "sort_field"}
-        COLUMN      = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
+        SORT_PARAMS = Set{"sort", "order", "orderby", "order_by", "sortby", "sort_by", "sortfield", "sort_field",
+                          "ordering", "sidx", "sort_column", "order_column"}
+        COLUMN    = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
+        DIRECTION = /\A(?:asc|desc)\z/i
+
+        # `1,2,3`, as it stands between the parentheses of an IN.
+        NUMBERS = /\A\d+(?:(?:,|%2C)\d+)+\z/i
 
         # A TRUE/FALSE pair, URL-encoded (wire-ready) so `InsertionPoints::Change` wraps it around the
         # param's raw value with no re-encode (the RAW strategy). `{a}` and `{b}` are the two numbers
@@ -88,6 +93,8 @@ module Gori
         private QUOTE = %q((?:\\?'|&#0?39;|&#x27;|&apos;|%27|\\u0027))
         private GAP   = %q((?: |\+|%20|&nbsp;))
         private EQUAL = %q((?:=|%3D|&#0?61;|&#x3D;|\\u003d))
+        private OPEN  = "(?:\\(|%28|&#0?40;|&#x28;)"
+        private CLOSE = "(?:\\)|%29|&#0?41;|&#x29;)"
 
         # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Asked of every parameter,
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
@@ -117,6 +124,16 @@ module Gori
         # more often than most, and no predicate can follow it.
         ORDER_CTX = Breakout.new("sort", "CASE%20WHEN%20{a}%3D{b}%20THEN%20", "%20ELSE%20NULL%20END",
           Utf8.tolerant(/CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}([\w.]{1,64})#{GAP}ELSE#{GAP}NULL#{GAP}END/i))
+
+        # A sort DIRECTION, which is no value a bound parameter can hold either: `desc,(CASE WHEN 1=1 THEN 1
+        # ELSE (SELECT 1 UNION SELECT 2) END)` sorts by a constant as well, and with `1=2` fails with
+        # more rows than a value may have (SQLite alone takes the first).
+        DIRECTION_CTX = Breakout.new("direction", "", "%2C(CASE%20WHEN%20{a}%3D{b}%20THEN%201%20ELSE%20(SELECT%201%20UNION%20SELECT%202)%20END)",
+          Utf8.tolerant(/(?:,|%2C|&#0?44;)#{OPEN}CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}1#{GAP}ELSE#{GAP}#{OPEN}SELECT#{GAP}1#{GAP}UNION#{GAP}SELECT#{GAP}2#{CLOSE}#{GAP}END#{CLOSE}()/i))
+
+        # A list inside IN (…): `1,2,3) AND (1=1`.
+        LIST_CTX = Breakout.new("list", "", ")%20AND%20({a}%3D{b}",
+          Utf8.tolerant(/#{CLOSE}#{GAP}AND#{GAP}#{OPEN}[135]#{EQUAL}[1-6]()/i))
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
@@ -198,21 +215,30 @@ module Gori
           BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "\\1") }
         end
 
-        BREAKOUTS = [STRING_CTX, NUMERIC_CTX, LIKE_CTX, ORDER_CTX]
+        # What AGGRESSIVE asks of every parameter, and those that need a value of their kind (`fitted`).
+        GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
+        FITTED    = {"sort" => ORDER_CTX, "dir" => DIRECTION_CTX, "list" => LIST_CTX}
+        BREAKOUTS = GENERAL + FITTED.values
 
         # What every `echo` holds. PCRE looks for its first letters far faster than for the many
         # spellings of a quote that the patterns themselves start with.
-        ECHO = Utf8.tolerant(/AND#{GAP}#{QUOTE}?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|CASE#{GAP}WHEN#{GAP}[135]/i)
+        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{OPEN})?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|CASE#{GAP}WHEN#{GAP}[135]/i)
 
         # The breakouts one param gets, by its name and its captured value as spelled.
         private def contexts(name : String, raw_value : String, aggressive : Bool) : Array(Breakout)
           # A JSON value's name is its path.
           key = name.scrub.downcase.rpartition('.')[2]
-          sorts = SORT_PARAMS.includes?(key) && COLUMN.matches?(raw_value.scrub)
-          return sorts ? BREAKOUTS : BREAKOUTS.first(3) if aggressive
-          return [STRING_CTX, ORDER_CTX] if sorts
+          fitted = fitted(key, raw_value.scrub)
+          return fitted ? GENERAL + [fitted] : GENERAL if aggressive
+          return [STRING_CTX, fitted] if fitted
           return [STRING_CTX, LIKE_CTX] if LfiParamTraversal::SEARCH_PARAMS.includes?(key)
           numeric?(raw_value) ? [STRING_CTX, NUMERIC_CTX] : [STRING_CTX]
+        end
+
+        private def fitted(key : String, value : String) : Breakout?
+          return DIRECTION_CTX if DIRECTION.matches?(value)
+          return LIST_CTX if NUMBERS.matches?(value)
+          ORDER_CTX if SORT_PARAMS.includes?(key) && COLUMN.matches?(value)
         end
 
         private def numeric?(raw_value : String) : Bool
@@ -221,13 +247,13 @@ module Gori
 
         # Suffix with |aggr under aggressive opts: aggressive adds breakouts, so the
         # ACTIVE↔AGGRESSIVE backfill re-arm must not suppress an already-seen surface before the
-        # wider breakouts run. By default `|num` and `|sort` name the params that get a pair for their
+        # wider breakouts run. By default `|num`, `|sort` and the like name the params that get a pair for their
         # value, so an earlier `?id=alice` does not stand for a later `?id=42`.
         private def key_string(detail : Store::FlowDetail, method : String, path : String,
                                slots : Array(InsertionPoints::Slot), opts : Options) : String
           key = InsertionPoints.dedup_key("sqli_boolean_based", detail, method, path, slots)
           return "#{key}|aggr" if opts.aggressive
-          {"num" => NUMERIC_CTX, "sort" => ORDER_CTX}.each do |tag, wanted|
+          {"num" => NUMERIC_CTX}.merge(FITTED).each do |tag, wanted|
             names = slots.select { |s| contexts(s.name, s.raw_value, false).includes?(wanted) }.map(&.name).sort!
             key += "|#{tag}:#{names.join(',')}" unless names.empty?
           end

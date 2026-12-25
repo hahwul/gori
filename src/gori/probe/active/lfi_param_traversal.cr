@@ -401,8 +401,9 @@ module Gori
           s
         end
 
-        # Shared gate for plan + dedup_key. Returns {surface, the first path-like slot (name
-        # scrubbed for PCRE/evidence safety)} for an eligible flow, else nil. The scrub stays here
+        # Shared gate for plan + dedup_key. Returns {surface, the path-like slot (name scrubbed for
+        # PCRE/evidence safety)} for an eligible flow, else nil. One slot is probed: a name that says
+        # file goes first, then a value that ends like one, then the first that has a slash in it. The scrub stays here
         # rather than in InsertionPoints: `path_like?` runs PCRE (`FILE_EXT`/`NUMERIC_VALUE`) over
         # the value, and Crystal's Regex RAISES on non-UTF-8; the module keeps values UNSCRUBBED so
         # rules that re-send them (all the others) preserve bytes, and lfi scrubs at the point of use.
@@ -413,21 +414,29 @@ module Gori
           return nil unless status && (200..299).includes?(status)
           rb = detail.response_body
           return nil if rb.nil? || rb.empty?
-          found = s.slots.find do |slot|
+          fitting = s.slots.select do |slot|
             next false if slot.raw_value.empty?
             v = slot.value.scrub
             next false if v.includes?("..") # already-traversing / degenerate
             path_like?(slot.key.scrub, v)
           end
-          return nil unless found
+          found = fitting.min_by? { |slot| file_rank(slot.key.scrub, slot.value.scrub) } || return nil
           {s, found.copy_with(name: found.name.scrub)}
         end
+
+        private def file_rank(name : String, value : String) : Int32
+          return 0 if KNOWN_FILE_PARAMS.includes?(name.downcase)
+          FILE_EXT.matches?(value) ? 1 : 2
+        end
+
+        # Values with a slash that name no file: a media type, a date and a time zone.
+        NO_PATH = Utf8.tolerant(/\A(?:(?:image|text|audio|video|application|font|multipart)\/[\w.+-]+|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
 
         # Path-like: the value carries a `/` or a file-extension tell, or the name is a conventional
         # file/path parameter AND the value is not a bare identifier.
         private def path_like?(name : String, value : String) : Bool
           return value.starts_with?('/') if SEARCH_PARAMS.includes?(name.downcase)
-          return true if value.includes?('/')
+          return true if value.includes?('/') && !NO_PATH.matches?(value)
           return true if FILE_EXT.matches?(value)
           KNOWN_FILE_PARAMS.includes?(name.downcase) && !NUMERIC_VALUE.matches?(value)
         end

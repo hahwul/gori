@@ -101,7 +101,7 @@ module Gori
           fitting = surface.slots.first(opts.max_params).select do |candidate|
             rfi_shaped?(candidate.key.scrub, candidate.value.scrub)
           end
-          # A name that says file goes before a value that has a slash in it (`tz=Asia/Seoul`).
+          # A name that says file goes before a value that has a slash in it.
           slot = fitting.find { |candidate| RFI_PARAMS.includes?(candidate.key.scrub.downcase) } || fitting.first?
           slot ? {surface, slot} : nil
         end
@@ -115,6 +115,7 @@ module Gori
         end
 
         private def path_like?(value : String) : Bool
+          return FILE_EXT.matches?(value) if LfiParamTraversal::NO_PATH.matches?(value)
           value.starts_with?('/') || value.starts_with?("./") || value.starts_with?("../") ||
             value.includes?('/') || value.includes?('\\') || FILE_EXT.matches?(value)
         end
