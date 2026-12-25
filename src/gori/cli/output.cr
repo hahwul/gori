@@ -1198,6 +1198,24 @@ module Gori
         JSON.build { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text, project_id: project_id) }
       end
 
+      {% if flag?(:with_simdutf) %}
+        @[Link("simdutf")]
+        private lib LibSimdUTF
+          fun valid_utf8 = simdutf_validate_utf8(buf : UInt8*, len : LibC::SizeT) : Bool
+        end
+      {% end %}
+
+      # Most bodies are already UTF-8. Validate the whole byte range, including
+      # anything after a NUL, and leave replacement of malformed sequences to Crystal.
+      private def self.note_json_text(text : String) : String
+        {% if flag?(:with_simdutf) %}
+          return text if LibSimdUTF.valid_utf8(text, text.bytesize)
+        {% else %}
+          return text if text.valid_encoding?
+        {% end %}
+        text.scrub
+      end
+
       # Text labels are terminal-scrubbed. JSON is
       # not a terminal, so ESC/CR stay (JSON escapes them and a note is multi-line BY DESIGN) —
       # but the UTF-8 half of that guarantee still applies here, and this path had neither.
@@ -1222,7 +1240,7 @@ module Gori
           j.field "lines", Notes.line_count(text)
           j.field "bytes", text.bytesize
           j.field "current", current
-          j.field "text", text.scrub if with_text
+          j.field "text", note_json_text(text) if with_text
         end
       end
 

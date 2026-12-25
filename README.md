@@ -204,6 +204,12 @@ If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is miss
 [Installation guide](https://gori.hahwul.com/getting-started/installation/) covers the system
 libraries, the `-Dwithout_native_codecs` offline build and the `-Dwithout_http3` build.
 
+Note JSON exports use Crystal's UTF-8 validator by default. For large exports,
+`shards build -Dwith_simdutf` selects [simdutf](https://github.com/simdutf/simdutf)'s
+experimental C API for note bodies. Install the full shared library with
+`simdutf_validate_utf8` available to the linker and runtime loader (tested with
+simdutf 9.6.0). Both builds use Crystal to replace invalid bytes.
+
 For a small local test run, try `just test-light spec/local_time_spec.cr`. The
 [test guide](.github/CONTRIBUTING.md#choosing-a-task) covers testing changed files,
 running isolated specs and splitting larger suites into batches.
