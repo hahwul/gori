@@ -228,7 +228,8 @@ module Gori
                               detail : Store::FlowDetail) : Nil
         plan.followups.each_with_index do |req, i|
           break if rule.stop_after?(plan, results)
-          if (plan.standby.includes?(i) && !Evidence.refused?(results[0], detail.row.status)) || rule.needless?(plan, results, detail)
+          waits_for = plan.standby[i]?
+          if (waits_for && !Evidence.refused?(results[waits_for], detail.row.status)) || rule.needless?(plan, results, detail)
             results << Evidence::UNSENT
           else
             results << sender.send(req, Fuzz::Backend.all_verbatim(req))

@@ -159,6 +159,7 @@ module Gori
           # Apollo Server refuses a GET it takes for a cross-site form (no JSON content type, no
           # such header) before it looks at the query, which read as introspection being off.
           kept << "Apollo-Require-Preflight: true"
+          kept << (GraphqlIntrospection.accept(lines) || ACCEPT)
           io = IO::Memory.new
           io << kept.join(eol) << eol << eol
           Fuzz::ContentLength.sync(io.to_slice, false)
@@ -178,7 +179,7 @@ module Gori
           lines[1..].each do |l|
             kept << l unless body_framing_header?(l)
           end
-          kept.insert(1, "Content-Type: application/json")
+          kept.insert_all(1, ["Content-Type: application/json", accept(lines) || ACCEPT])
           io = IO::Memory.new
           io << kept.join(eol) << eol << eol
           io << body
@@ -190,12 +191,22 @@ module Gori
           parts.size == 3 ? parts[2] : "HTTP/1.1"
         end
 
-        # Content-Length / Content-Type / Transfer-Encoding — the framing headers this rule sets or
-        # drops itself; keeping a captured one would misframe the fixed probe body.
+        # A browser that opened the endpoint asks for HTML, and a server then answers with its
+        # explorer page, or refuses.
+        ACCEPT = "Accept: application/graphql-response+json, application/json;q=0.9"
+
+        # The captured `Accept` line of a client that is no browser page: an API may insist on its own type.
+        def self.accept(lines : Array(String)) : String?
+          line = lines.find { |l| l.partition(':')[0].strip.compare("accept", case_insensitive: true) == 0 }
+          line unless line.nil? || line.downcase.includes?("text/html")
+        end
+
+        # Content-Length / Content-Type / Transfer-Encoding: the framing headers this rule sets or
+        # drops itself; keeping a captured one would misframe the fixed probe body. And Accept.
         def self.body_framing_header?(line : String) : Bool
           return false unless c = line.index(':')
           name = line[0...c].strip.downcase
-          name == "content-length" || name == "content-type" || name == "transfer-encoding"
+          name.in?("content-length", "content-type", "transfer-encoding", "accept")
         end
       end
     end

@@ -554,6 +554,44 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
+  it "asks a sort direction and a list of numbers in their own way" do
+    with_store do |store|
+      rows = (1..40).map { |i| "row #{i} of the list" }
+      run = ->(target : String, answer : String -> String) {
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
+        rule.dedup_key(detail).should eq(rule.plan(detail).not_nil!.dedup_key)
+        origin = ProbeSimOrigin.new(->(req : String) {
+          {"200 OK", "", answer.call(URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["p"])}
+        })
+        probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence)
+      }
+      truth = ->(v : String) { v.match(/(\d)=(\d)/).try { |m| m[1] == m[2] } }
+      # MySQL, PostgreSQL and SQL Server fail on the subquery that has two rows.
+      run.call("/l?p=desc", ->(v : String) {
+        v == "desc" || (v.starts_with?("desc,(CASE WHEN ") && truth.call(v)) ? long_page(rows) : "Server error"
+      }).should eq(["param `p`"])
+      run.call("/l?p=3,5,8", ->(v : String) {
+        long_page(v == "3,5,8" || (v.starts_with?("3,5,8) AND (") && truth.call(v)) ? rows : [] of String)
+      }).should eq(["param `p`"])
+      # One that knows its two words, and one that prints what it got.
+      run.call("/l?p=desc", ->(v : String) { v == "desc" ? long_page(rows) : "no" }).should be_empty
+      run.call("/l?p=desc", ->(v : String) { long_page(rows + [v]) }).should be_empty
+      run.call("/l?p=3,5,8", ->(v : String) { long_page(rows + [v]) }).should be_empty
+    end
+  end
+
+  # The address of the page is part of it, so its shape is new under every URL.
+  it "fires on an empty result in a page that prints its own address" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        found = sql_rows(name_of(req))
+        {"200 OK", "", "<link rel=canonical data-id=#{req.includes?("cache_bust") ? "a1" : "b2 c3"}>#{found.empty? ? EMPTY_BODY : BASELINE_BODY}"}
+      })
+      probe_run_only("sqli_boolean_based", detail, origin).size.should eq(1)
+    end
+  end
+
   it "leaves an anti-CSRF token alone and probes a cache buster last" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n",

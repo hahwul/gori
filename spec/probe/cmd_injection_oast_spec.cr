@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/probe_harness"
 
 # The out-of-band (OAST) blind OS command-injection rule: `CmdInjectionOast` plants a shell-
 # breakout payload, `OutOfBand.sweep` promotes it when the target's shell calls back. Both halves
@@ -171,6 +172,40 @@ describe Gori::Probe::Active::CmdInjectionOast do
         Gori::Probe::Active::Options.new(oob: minter, allow_unsafe: true)).should_not be_nil
     end
   end
+
+  it "reads the fields of a form under allow_unsafe" do
+    oob_store do |store|
+      body = "ip=8.8.8.8&Submit=Submit"
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/exec", method: "POST", req_body: body,
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n")
+      opts = Gori::Probe::Active::Options.new(oob: FakeMinter.new, allow_unsafe: true)
+      plan = rule.plan(detail, opts).not_nil!
+      plan.params.map { |p| {p.location, p.name} }.should eq([{"form", "ip"}])
+      head, _, sent = String.new(plan.request).partition("\r\n\r\n")
+      sent.should contain("nslookup")
+      head.should contain("Content-Length: #{sent.bytesize}")
+      rule.dedup_key(detail, opts).should eq(plan.dedup_key)
+      rule.plan(detail, Gori::Probe::Active::Options.new(oob: FakeMinter.new)).should be_nil
+    end
+  end
+
+  {% unless flag?(:win32) %}
+    # A real /bin/sh, with both tools replaced by functions that report their argument: a line that sh
+    # cannot parse runs nothing at all.
+    it "runs the lookup and the fetch in unquoted, double-quoted and single-quoted sh contexts" do
+      oob_store do |store|
+        plan = rule.plan(cmdi_flow(store, "/ping?host=8.8.8.8"), Gori::Probe::Active::Options.new(oob: FakeMinter.new)).not_nil!
+        value = URI::Params.parse(String.new(plan.request).lines.first.split(' ')[1].partition('?')[2])["host"]
+        {"true V", "true -c 1 V 2>&1", %(true "V"), "true 'V'", %(true "http://V/x"), "true V | cat", %(x=$(true "V")), "x=$(true V -c 1)"}.each do |template|
+          io = IO::Memory.new
+          script = "nslookup() { echo DNS=$1 >&2; }; curl() { echo GET=$1 >&2; }; " + template.sub("V") { value } + "\nwait"
+          Process.run("/bin/sh", ["-c", script], output: io, error: io)
+          io.to_s.should contain("DNS=abc123deadbeef.oast.example"), template
+          io.to_s.should contain("GET=http://abc123deadbeef.oast.example"), template
+        end
+      end
+    end
+  {% end %}
 
   it "confirms nothing on the sending socket (blind by construction)" do
     oob_store do |store|

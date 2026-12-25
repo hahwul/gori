@@ -38,6 +38,21 @@ describe Lfi do
     end
   end
 
+  it "takes the parameter that names a file, not the first one with a slash" do
+    with_store do |store|
+      name = ->(target : String) { Lfi.new.plan(flow(store, target)).try(&.params.first.name) }
+      name.call("/f?back=/list&file=docs/a.pdf").should eq("file")
+      name.call("/f?back=/list&src=a.pdf").should eq("src")
+      name.call("/f?back=/list&next=/a").should eq("back")
+      {"tz=Asia/Seoul", "tz=America/Argentina/Ushuaia", "accept=image/png", "from=12/24/2026"}.each { |pair| name.call("/f?#{pair}").should be_nil, pair }
+      name.call("/f?img=image/logo.png").should eq("img")
+      name.call("/f?view=text/intro").should eq("view")
+      # A flag under a name that says file.
+      name.call("/f?name=reports/q1.pdf&download=true").should eq("name")
+      name.call("/f?view=pages/home.html&sort=name&dir=asc").should eq("view")
+    end
+  end
+
   it "does not let a bare file name stand for a value with a directory" do
     with_store do |store|
       bare, dir = flow(store, "/f?file=a.pdf"), flow(store, "/f?file=docs/a.pdf")

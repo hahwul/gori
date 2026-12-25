@@ -122,6 +122,17 @@ describe A::ExposedFiles do
       everywhere = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: text/plain\r\n", GIT_CONFIG} })
       probe_run_only(ID, page_flow(store), everywhere).should be_empty
       everywhere.wire.size.should eq(1)
+      # `http://` to `https://`, the bare name to `www.`: every path goes along.
+      moved = ProbeSimOrigin.new(->(req : String) { {"301 Moved Permanently", "Location: https://www.acme.test#{path_of(req)}\r\n", ""} })
+      probe_run_only(ID, page_flow(store), moved).should be_empty
+      moved.wire.size.should eq(1)
+      # A sign-in page or a locale names the path as well, and stands behind the files.
+      ["/login?next=", "/en"].each do |prefix|
+        gated = ProbeSimOrigin.new(->(req : String) {
+          path_of(req) == "/.env" ? {"200 OK", "Content-Type: text/plain\r\n", DOTENV} : {"302 Found", "Location: #{prefix}#{path_of(req)}\r\n", ""}
+        })
+        probe_run_only(ID, page_flow(store), gated).map(&.code).should eq(["exposed_config"]), prefix
+      end
       rule.requests_per_flow.should eq(1..8)
     end
   end

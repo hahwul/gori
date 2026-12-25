@@ -66,16 +66,16 @@ module Gori
         end
 
         # The captured refusal rides in the one Param: its status as `location`, its Location
-        # path as `canary`, so `stop_after?` (which sees no detail) can judge [0].
+        # path as `canary`, so `stop_after?` (which sees no detail) can judge the refusals.
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           path, refusal = gate(detail) || return nil
           head, body = detail.request_head, detail.request_body
           token = "gori#{Random::Secure.hex(8)}"
           probe = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"])
           control = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])
-          Plan.new(rebuild_with_headers(head, body, DROP, [] of String),
-            [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", path),
-            [probe, control, probe, control])
+          # The probe goes first: a site that is not vulnerable refuses it, and that is one request.
+          Plan.new(probe, [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", path),
+            [rebuild_with_headers(head, body, DROP, [] of String), control, probe, control])
         end
 
         # At the first leg that did not go as a bypass goes.
@@ -83,18 +83,18 @@ module Gori
           results.size == 5 || !as_bypass?(plan, results, results.size - 1)
         end
 
-        # [refused, probe, control, probe, control]: a probe is served, everything else refused. Twice,
+        # [probe, refused, control, probe, control]: a probe is served, everything else refused. Twice,
         # since a pool with one backend that lets the request through gives one such pair by itself.
         private def as_bypass?(plan : Plan, results : Array(Repeater::Result), i : Int32) : Bool
-          i.odd? ? served?(results[i], results[0]) : refused_as_captured?(plan, results[i])
+          i.divisible_by?(3) ? served?(results[i], results[1]?) : refused_as_captured?(plan, results[i])
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless results.size == 5 && (0...5).all? { |i| as_bypass?(plan, results, i) }
           [Detection.new("nextjs_middleware_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Next.js middleware bypassed with x-middleware-subrequest", Store::Severity::High,
-            "#{detail.row.status} → #{probe_status(results[1])} with x-middleware-subrequest; a random value is still refused",
-            detail.row.id, leg: 1)]
+            "#{detail.row.status} → #{probe_status(results[0])} with x-middleware-subrequest; a random value is still refused",
+            detail.row.id, leg: 0)]
         rescue
           [] of Detection
         end
@@ -162,10 +162,10 @@ module Gori
         end
 
         # A whole 2xx that is neither the refusal page again nor a sign-in form served in place.
-        private def served?(probe : Repeater::Result, base : Repeater::Result) : Bool
+        private def served?(probe : Repeater::Result, base : Repeater::Result?) : Bool
           return false unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
           body = decoded_body(probe.head, probe.body) || Bytes.empty
-          !same_page?(body, decoded_body(base.head, base.body) || Bytes.empty) &&
+          !(base && same_page?(body, decoded_body(base.head, base.body) || Bytes.empty)) &&
             !SignIn.password_field.matches?(String.new(body).scrub)
         end
 

@@ -44,6 +44,29 @@ describe A::ReflectedParam do
     end
   end
 
+  # `category` takes only what it knows, so every request that changes it is refused.
+  it "asks about one value at a time when the text values are refused together" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp&category=books&page=2", body: "x")
+      strict = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)
+        q["category"] == "books" && q["page"].to_i? ? {"200 OK", "Content-Type: text/html\r\n", "<p>#{q["q"]}</p>"} : {"400 Bad Request", "", "no"}
+      })
+      probe_run_only("reflected_param", flow, strict).map(&.evidence).should eq([%(q (query, "'<> survived))])
+      # All, those that take text, `q` and `category`.
+      strict.wire.size.should eq(4)
+      loose = ProbeSimOrigin.new(->(req : String) { {query(req)["page"].to_i? ? "200 OK" : "400 Bad Request", "", "ok"} })
+      probe_run_only("reflected_param", flow, loose).should be_empty
+      loose.wire.size.should eq(2)
+      template = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)
+        q["category"] == "books" && q["page"].to_i? ? {"200 OK", "", q["q"].gsub("{{7*7}}", "49").gsub("{{7*8}}", "56")} : {"400 Bad Request", "", "no"}
+      })
+      probe_run_only("ssti", flow, template).map(&.evidence).should eq(["q"])
+      template.wire.size.should eq(5)
+    end
+  end
+
   it "takes a time with an offset, a list of ids and an empty field for typed values" do
     with_store do |store|
       {"since=2026-12-25T10:00:00%2B09:00", "since=2026-12-25+10:00:00", "ids=1,2,3", "min=", "on=true"}.each do |typed|
@@ -52,7 +75,7 @@ describe A::ReflectedParam do
       end
       # All of them empty: any may take text.
       flow = probe_capture_flow(store, HTML_OK, target: "/s?q=&min=", body: "x")
-      A::ReflectedParam.new.plan(flow).not_nil!.followups.should be_empty
+      A::ReflectedParam.new.plan(flow).not_nil!.followups.map { |r| query(String.new(r)).count { |(_, v)| !v.empty? } }.should eq([1, 1])
     end
   end
 
@@ -79,6 +102,55 @@ describe A::ReflectedParam do
       })
       probe_run_only("ssti", flow, template).map(&.evidence).should eq(["q"])
       template.wire.size.should eq(3)
+    end
+  end
+
+  it "grades a raw quote by what stands around it" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      # The brackets are escaped, the quotes are not.
+      page = ->(template : String) {
+        ProbeSimOrigin.new(->(req : String) {
+          {"200 OK", "Content-Type: text/html\r\n", template.sub("V") { query(req)["q"].gsub('<', "&lt;").gsub('>', "&gt;") }}
+        })
+      }
+      medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+      {
+        %(<input name="q" value="V">)            => medium,
+        %(<input name='q' value='V'>)            => medium,
+        %(<script>\nvar q = "V";\n</script>)     => medium,
+        %(<script>track('search', 'V')</script>) => medium,
+        %(<p>You searched for V</p>)             => low,
+        %(<p class="a">V</p>)                    => low,
+        %(<script>var a = 1</script><p>= "V</p>) => low,
+        # No browser runs these, and a quote alone leads out of neither.
+        %(<!-- form <input value="V"> -->)                             => low,
+        %(<!-- a --><input value="V">)                                 => medium,
+        %(<script type="application/ld+json">{"query": "V"}</script>)  => low,
+        %(<script type="text/javascript" defer>var q = "V"</script>)   => medium,
+        %(<script nonce="x" type=module>var q = "V"</script>)          => medium,
+        %(<script>\n  // query ("V")\nvar a = 1</script>)              => low,
+        %(<script>var u = "https://acme.test/"; var q = "V";</script>) => medium,
+      }.each { |template, severity| probe_run_only("reflected_param", flow, page.call(template)).map(&.severity).should eq([severity]), template }
+      # Only the other quote comes back raw.
+      single = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "Content-Type: text/html\r\n", %(<input value="#{query(req)["q"].gsub('"', "&quot;").gsub('<', "&lt;").gsub('>', "&gt;")}">)}
+      })
+      probe_run_only("reflected_param", flow, single).map(&.severity).should eq([low])
+    end
+  end
+
+  it "sees the tag behind quotes that a filter dropped or doubled" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      {
+        ->(v : String) { v.delete("\"'") },
+        ->(v : String) { v.gsub("'", "''") },
+        ->(v : String) { v.gsub("'", "''").gsub("\"", "&quot;") },
+      }.each do |filter|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<p>#{filter.call(query(req)["q"])}</p>"} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([Gori::Store::Severity::Medium])
+      end
     end
   end
 

@@ -205,6 +205,25 @@ describe A::CorsReflection do
     end
   end
 
+  # The policy of an endpoint that takes only writes shows nowhere but in its preflights.
+  it "asks a captured preflight for a write, and leaves one that does not grant the method" do
+    with_store do |store|
+      flow = ->(method : String) {
+        probe_capture_flow(store, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: https://app.acme.com\r\n#{CREDS}\r\n",
+          method: "OPTIONS", status: 204, host: "api.acme.com", target: "/api/transfer", content_type: nil,
+          req_headers: "Origin: https://app.acme.com\r\nAccess-Control-Request-Method: #{method}\r\n", body: nil)
+      }
+      reflecting = ProbeSimOrigin.new(->(req : String) {
+        {"204 No Content", "Access-Control-Allow-Origin: #{origin_of(req)}\r\nAccess-Control-Allow-Methods: GET, PUT\r\n#{CREDS}", ""}
+      }, API)
+      {"POST" => 1, "PUT" => 1, "DELETE" => 0, "GET" => 0}.each do |method, hits|
+        dets = probe_run_only(ID, flow.call(method), reflecting)
+        dets.size.should eq(hits), method
+        dets.each(&.severity.should(eq(Gori::Store::Severity::Medium)))
+      end
+    end
+  end
+
   it "skips the look-alike leg for an IPv6 host, which no name can embed" do
     with_store do |store|
       v6 = rule.plan(cors_flow(store, host: "[::1]")).not_nil!
