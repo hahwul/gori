@@ -18,11 +18,11 @@ module Gori
       # must not know the MCP surface exists (spec/layering_spec.cr). One finding per host.
       class LlmPromptInjection < Rule
         # What each alternative of `override` must contain, one regex apiece: together they gave PCRE
-        # nothing to skip on (26µs over an 18 KB page, 5µs apart). Each starts behind the letter that
-        # a page is full of or that `/i` widens (an opening `s` also stands for U+017F, 15.5µs), and
-        # goes by the verb, since "directives" and "instructions" are in most bundles.
+        # nothing to skip on (26µs over an 18 KB page, 5µs apart). By the verb, since "directives" and
+        # "instructions" are in most bundles. `gard` and `ystem` because an `s` under `/i` also
+        # stands for U+017F, which costs the skip (20µs against 1.5µs over 52 KB).
         class_getter override_gates : Array(Regex) do
-          [/gnore(?<=ignore)#{GAP}#{NEXT}/i, /isregard(?<=disregard)#{GAP}#{NEXT}/i, /orget(?<=forget)#{GAP}#{NEXT}/i,
+          [/ignore#{GAP}#{NEXT}/i, /gard(?<=disregard)#{GAP}#{NEXT}/i, /forget#{GAP}#{NEXT}/i,
            /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) }
         end
         # The tool names of `tool_call` by their last part, then the word before it: `_start` and
