@@ -59,6 +59,11 @@ describe "Store#issues_page" do
       all = store.issues
       store.issues_page(3, 11).should eq({all[3, 11], all.size})
       expected = all.select { |issue| issue.host == "day.test" }
+      store.issues { |row| row.host == "day.test" }.should eq(expected)
+      store.issue_rows { |row| row.host == "day.test" }.map(&.id).should eq(expected.map(&.id))
+      store.count_issues { |row| row.host == "day.test" }.should eq(size)
+      store.issues { false }.should be_empty
+      store.issues { true }.should eq(all)
       page, total = store.issues_page(1, size - 2) { |row| row.host == "day.test" }
       page.should eq(expected[1, size - 2])
       total.should eq(size)

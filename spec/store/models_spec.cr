@@ -1,4 +1,18 @@
 require "../support/store"
+require "../../src/gori/cvss"
+
+describe "Gori::Store::IssueBase#with_notes" do
+  it "retains every field and the resolved score when attaching or replacing a writeup" do
+    [nil, "7.50", "AV:N/AC:L/Au:N/C:P/I:P/A:P", "unknown"].each do |cvss|
+      row = Gori::Store::IssueRow.new(9_i64, 10_i64, 11_i64, "회의", Gori::Store::Severity::High,
+        "work.test", 12_i64, Gori::Store::Status::Confirmed, cvss)
+      expected = Gori::Store::Issue.new(9_i64, 10_i64, 11_i64, "회의", Gori::Store::Severity::High,
+        "work.test", 12_i64, "new\0notes", Gori::Store::Status::Confirmed, cvss)
+      row.with_notes("new\0notes").should eq(expected)
+      row.with_notes("old").with_notes("new\0notes").should eq(expected)
+    end
+  end
+end
 
 private def cut_detail(request_cut : Bool, response_cut : Bool) : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(

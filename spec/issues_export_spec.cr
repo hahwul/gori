@@ -84,6 +84,14 @@ describe Gori::Issues::Export do
   end
 
   describe ".json" do
+    it "keeps long notes intact when escapes and replacement characters grow the document" do
+      raw = ("회의\n\0\"\\\t" * 2048) + String.new(Bytes[0xff, 0xe2, 0x82])
+      issue = Gori::Store::Issue.new(1_i64, 0_i64, 0_i64, "title", Gori::Store::Severity::Info, nil, nil, raw)
+      json = Gori::Issues::Export.json([issue])
+      JSON.parse(json)[0]["notes"].as_s.should eq(raw.scrub)
+      Gori::Issues::Export.json([] of Gori::Store::Issue).should eq("[]")
+    end
+
     it "scrubs a linked flow's url/label so the report stays valid UTF-8" do
       with_store do |store|
         # `target` is built by a plain `String.new` over the wire (h2 `:path` included), so a

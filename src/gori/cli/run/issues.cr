@@ -129,19 +129,17 @@ module Gori
       # Large writeups stay in SQLite unless the report includes their contents.
       private def self.issues_count(store : Store, filter : Issues::Filter?) : Int32
         return store.count_issues unless filter
-        store.issue_rows.count { |row| filter.matches?(row) }
+        store.count_issues { |row| filter.matches?(row) }
       end
 
       private def self.issues_report(store : Store, project_name : String, filter : Issues::Filter?,
                                      format : Symbol, include_sensitive : Bool) : {String, Int32}
         if format == :text
-          rows = store.issue_rows
-          rows = filter.apply(rows) if filter
+          rows = filter ? store.issue_rows { |row| filter.matches?(row) } : store.issue_rows
           return {issues_text(rows), rows.size}
         end
 
-        issues = store.issues
-        issues = filter.apply(issues) if filter
+        issues = filter ? store.issues { |row| filter.matches?(row) } : store.issues
         content = case format
                   when :json     then Issues::Export.json(issues, store)
                   when :markdown then Issues::Export.markdown(issues, store, project_name, Redact::Policy.ambient(store))
@@ -159,11 +157,11 @@ module Gori
           # The file's bytes on STDOUT, for a pipe; the count goes to STDERR so STDOUT is only
           # the document. A terminal still gets them scrubbed, for the reason below.
           doc = stdout.tty? ? Issues::Export.scrub_controls(content) : content
-          stdout.print(doc.ends_with?('\n') ? doc : "#{doc}\n")
+          stdout.puts doc
           stderr.puts "exported #{Gori.plural(count, "issue")} → stdout"
         elsif path = export_path
           begin
-            write_issues_file(path, project, content.ends_with?('\n') ? content : "#{content}\n")
+            write_issues_file(path, project, content)
           rescue ex : IO::Error
             failed_abort("gori run issues: cannot write to #{path}: #{ex.message}")
           end
@@ -188,7 +186,7 @@ module Gori
           info = file.info
           database_files.check!(info)
           file.truncate if info.file?
-          file.print(document)
+          file.puts document
         end
       end
 
