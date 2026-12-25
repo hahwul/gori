@@ -475,15 +475,25 @@ awk -F '\t' '$2 ~ /^spec\/tui\// { ui[$1]++ ; next } { regular[$1]++ }
 groups() {
   awk -F '\t' '{ paths[$1] = paths[$1] "|" $2 } END { for (i in paths) print paths[i] }'
 }
-for i in 0 1 2 3; do
-  scripts/spec_shard.sh --plan "$i" 4 > "shard-$i"
-  diff -u <(cut -f2 "shard-$i") <(scripts/spec_shard.sh "$i" 4)
-  GORI_SPEC_BATCH_FILES=37 scripts/spec_shard.sh --plan "$i" 4 > smaller
+# The two oversized files have opposite costs on Linux and Windows.
+# Change ownership without changing a single batch or its require order.
+printf 'spec/a_spec.cr\t0\t300\t0\nspec/b_spec.cr\t0\t0\t1200\n' > scripts/spec_weights.tsv
+for i in {0..5}; do
+  scripts/spec_shard.sh --plan "$i" 6 > "shard-$i"
+  diff -u <(cut -f2 "shard-$i") <(scripts/spec_shard.sh "$i" 6)
+  GORI_SPEC_BATCH_FILES=37 scripts/spec_shard.sh --plan "$i" 6 > smaller
   diff -u <(cut -f2 "shard-$i") <(cut -f2 smaller)
   awk -F '\t' '{ if (++n[$1] > 37) exit 1 }' smaller
   groups < "shard-$i"
 done > ci-groups
 diff -u <(groups < local-plan | sort) <(sort ci-groups)
+for i in {0..5}; do
+  scripts/spec_shard.sh --windows --plan "$i" 6 > "win-shard-$i"
+  groups < "win-shard-$i"
+done > win-groups
+diff -u <(sort ci-groups) <(sort win-groups)
+diff -u <(printf '0\tspec/a_spec.cr\n') shard-0
+diff -u <(printf '0\tspec/b_spec.cr\n') win-shard-0
 for size in 0 257 invalid; do
   if GORI_SPEC_BATCH_FILES=$size scripts/run_specs.sh local spec/demo; then exit 1; fi
 done
@@ -578,8 +588,11 @@ diff -u "$runner" <(printf '%s\n' "$@")
 cat "$runner" >> windows-files
 EOF_WIN
 chmod +x scripts/windows_specs.sh
+GORI_SPEC_BATCH_FILES=37 scripts/run_specs.sh windows shard 0 6
+diff -u <(scripts/spec_shard.sh --windows 0 6) windows-files
+: > windows-files
 GORI_SPEC_BATCH_FILES=37 scripts/run_specs.sh windows shard 3 4
-diff -u <(scripts/spec_shard.sh 3 4) windows-files
+diff -u <(scripts/spec_shard.sh --windows 3 4) windows-files
 
 # A debug build keeps symbols and passes the line filter to the executable.
 cat > bin/crystal <<'EOF_DEBUG'
@@ -608,9 +621,23 @@ printf 'file\tfull_app\tseconds\n' > old.tsv
 printf 'spec/tui/z light_spec.cr\t1\t100\nspec/removed_spec.cr\t1\t90\n' >> old.tsv
 printf 'file\tfull_app\tseconds\nspec/other_spec.cr\t0\t0.7\n' > latest.tsv
 printf 'spec/tui/z light_spec.cr\t0\t2\nspec/tui/y_spec.cr\t0\t\nspec/tui/000_spec.cr\t1\t0.2\n' >> latest.tsv
-printf 'file\tfull_app\tseconds\nspec/tui/z light_spec.cr\t0\t12\n' > win.tsv
-python3 scripts/spec_profile.py --weights old.tsv latest.tsv --windows win.tsv > scripts/spec_weights.tsv
-diff -u <(printf 'file\tlight\tseconds\nspec/other_spec.cr\t1\t0\nspec/tui/y_spec.cr\t1\t0\nspec/tui/z light_spec.cr\t1\t3\n') scripts/spec_weights.tsv
+printf 'file\tfull_app\tseconds\nspec/tui/z light_spec.cr\t1\t12\n' > win.tsv
+printf 'file\tfull_app\tseconds\nspec/tui/z light_spec.cr\t1\t20\nspec/removed_spec.cr\t0\t99\nspec/tui/000_spec.cr\t0\t8\n' > win2.tsv
+python3 scripts/spec_profile.py --weights old.tsv latest.tsv --windows win.tsv --windows win2.tsv > scripts/spec_weights.tsv
+diff -u - scripts/spec_weights.tsv <<'EXPECTED'
+file	light	seconds	windows_seconds
+spec/other_spec.cr	1	0	0
+spec/tui/000_spec.cr	0	0	8
+spec/tui/y_spec.cr	1	0	0
+spec/tui/z light_spec.cr	1	51	16
+EXPECTED
+python3 scripts/spec_profile.py --weights old.tsv latest.tsv > shared.tsv
+diff -u - shared.tsv <<'EXPECTED'
+file	light	seconds
+spec/other_spec.cr	1	0
+spec/tui/y_spec.cr	1	0
+spec/tui/z light_spec.cr	1	51
+EXPECTED
 
 # Two large neighbours cannot share a 1.75 MiB TUI batch. Shift the cuts
 # without changing require order, dropping files or violating either cap.
@@ -636,12 +663,14 @@ diff -u <(groups < measured-plan | sort) <(sort measured-groups)
 
 # A full compilation outweighs a two-minute isolated suite. A longer
 # suite can take priority without changing the local compiler inputs.
-printf 'spec/tui/z light_spec.cr\t1\t120\n' > scripts/spec_weights.tsv
+printf 'spec/tui/z light_spec.cr\t1\t120\t480\n' > scripts/spec_weights.tsv
 printf 'spec/tui/y_spec.cr\t1\t0\nspec/missing_spec.cr\t0\t999\n' >> scripts/spec_weights.tsv
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 2 3)
+diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 2 3)
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
+diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 0 3)
 # A light subset must not force an additional build for a small selection.
 diff -u <(printf '0\t%s\n' spec/tui/{000,y}_spec.cr) \
   <(scripts/spec_shard.sh --batches spec/tui/{000,y}_spec.cr)
