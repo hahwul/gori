@@ -65,7 +65,7 @@ describe "Gori::Miner::Engine: an endpoint that refuses names it does not know" 
     run = mine(backend, names + known)
     run.found.should eq(["isAdmin", "role"])
     run.findings.all?(&.confidence.confirmed?).should be_true
-    run.progress.names_done.should eq(302)
+    run.progress.names_done.should eq(304) # `id` and `state`, which the page uses, as well
     run.progress.names_untested.should eq(0)
     run.notes.should contain("json refuses a name it does not know with HTTP 400")
     backend.sent.should be < 40

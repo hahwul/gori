@@ -275,8 +275,7 @@ module Gori::Miner
                    seed : Inject::Seed? = nil,
                    @limiter : LimitBackend? = nil,
                    @reader : Reader = Reader.new,
-                   @side_by_side : Bool = true,
-                   @keep_samples : Bool = false)
+                   @side_by_side : Bool = true)
       @seed = seed || Inject::Seed.new(@base)
       @echoed = Hash(Location, Int32).new
       @header_muted = Set(Location).new
@@ -366,7 +365,7 @@ module Gori::Miner
         header_controls: header_controls, header_muted: @header_muted,
         contents: contents(locations, refused, gates, refs, probes, base.metrics.status), echoes: @echoed,
         size_muted: size_muted, loose: @loose, gates: gates, listings: listings(locations, width, refs, probes),
-        lone: gates.to_h { |loc| {loc, lone(loc, refs[loc])} }, samples: @keep_samples ? samples : [] of Probe)
+        lone: gates.to_h { |loc| {loc, lone(loc, refs[loc])} }, samples: samples)
     end
 
     # The untouched request's answers — `samples` when there are some already — each location's

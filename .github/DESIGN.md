@@ -8362,3 +8362,31 @@ showed such an app as one document and its API. `PageRoutes` brings the pages ba
 - **The `Referer` half is not stored.** The answer is memoized on a reading of both tables (newest id, row
   count, and for the reports their times), and only added flows are read (`bench/page_routes_bench.cr`). `source` comes off
   `idx_flows_list`, since in the row it sits behind the bodies.
+
+### 2026-12-25: The Miner asks for the names the page itself uses (#2423)
+
+No list has `shipTo` or `order[ref]`, however long it is, and a name that is not in the list is never
+found. The answer to the untouched request is read anyway, and it often spells them out: in its forms,
+in the queries of its links, and in the keys of its scripts and its JSON.
+
+- **The engine reads them, so there is no option.** `Engine#take_page_names` runs once, after the first
+  calibration. It costs no request to learn them, and all three surfaces get the same names. This is
+  not a read of the project's captures, which stays opt-in on the CLI and MCP (#1352): the page is the
+  run's own answer. Script files are not fetched, since the run was allowed one URL.
+- **Behind the names somebody asked for, before the list** (`Engine#asked`: `--name` and `--payload-from`).
+  A run that is cut short has asked for the likeliest first. `names_total` grows by what is new, and the
+  run's note says how many and names three.
+- **A listing is told of its candidates last.** `Listing#watch` keeps the counts of the names it is given
+  and drops the rest, and nearly every one of these names stands on the page. Told of the old list first,
+  a page that prints what it ignores looked as if it had listed them all.
+- **The target chose these bytes.** Only what is shaped like a field's name is taken
+  (`Params.field_name?`, the rule for JSON fields), 200 at most, two of a numbered family, and nothing
+  that `Env` reads as a token: a finding called `x$ENV.API_KEY`, sent on to the Repeater, would hand the
+  operator's secret to the page that made the name up. ASP.NET's `ctl00$user` is lost to that.
+- **A name that takes something away is not sent on a guess.** `?delete=1` may well do it, and the value
+  passes send exactly that. `PageNames::TAKES_AWAY` is a list of words, so another word for it gets
+  through, and `--name` still sends any of them. The built-in list is not filtered: it was the operator's
+  to read before the run. `__proto__` and its like are left out for the same reason: what they do to a
+  JavaScript server stays done.
+- **The width is settled before the names are known.** A name so long that a full probe of its like would
+  not fit is left out (`Engine#fits?`), because a short probe is padded up to that width.
