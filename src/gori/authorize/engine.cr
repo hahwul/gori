@@ -9,6 +9,7 @@ require "./body_diff"
 require "./identity"
 require "./lane"
 require "./passive"
+require "./patience"
 require "./round"
 require "./verdict"
 
@@ -75,7 +76,21 @@ module Gori
 
       # Did this identity's request reach the socket?
       def sent? : Bool
-        !@verdict.no_effect? && !@exchange.try(&.refused)
+        !@verdict.no_effect? && !not_asked? && !@exchange.try(&.refused)
+      end
+
+      # The error of an identity left out because the baseline got no answer (`Round#leave_out`).
+      # `Patience::SILENT` is that of a whole request.
+      NOT_ASKED = "not sent: the baseline got no answer, so there is nothing to compare with"
+
+      def not_asked? : Bool
+        @summary.error.in?(NOT_ASKED, Patience::SILENT)
+      end
+
+      # Did the answer ask for a sign-in, by its status, where it leads or what it is? A 403 does not:
+      # it knows who asked.
+      def asked_to_sign_in? : Bool
+        @summary.unauthenticated? || @note.in?(Round::SIGN_IN_NOTES)
       end
 
       def copy_with(*, verdict : Verdict = @verdict, object : String? = @object,
@@ -112,7 +127,8 @@ module Gori
       # Which part of the request held the object id (`path 2`, `?user_id`), on an object id
       # test. nil for an ordinary run.
       getter object_position : String?
-      # Sends that are no identity's trial: the baseline asked once more (`Round#settle`).
+      # Sends that are no identity's trial: the baseline asked once more (`Round#settle`), and those a
+      # rate limit turned away before the one that counts (`Patience`).
       getter repeats : Int32
 
       def initialize(@flow_id, @method, @url, @trials, @blocked = 0_i64, @blocked_reason = nil,
@@ -169,10 +185,10 @@ module Gori
         @trials.count { |t| t.verdict.no_effect? && !t.baseline? && !t.control? }
       end
 
-      # Requests that reached the wire: a `no_effect` trial is never sent, and a gate-refused one
-      # never left gori.
+      # Requests that reached the wire: a `no_effect` trial and one without a baseline to compare it
+      # with are never sent, and a gate-refused one never left gori.
       def sent_count : Int32
-        @trials.count { |t| !t.verdict.no_effect? } + @repeats - @blocked.to_i
+        @trials.count { |t| !t.verdict.no_effect? && !t.not_asked? } + @repeats - @blocked.to_i
       end
 
       # `uncompared?` for the reason a NETWORK gives — the socket-level twin of
@@ -211,7 +227,7 @@ module Gori
       # — read off the SAME field the predicate tests, so the two can never disagree.
       def baseline_denied_reason : String?
         denied = @trials.find { |t| t.baseline? && t.summary.denied? }.try(&.summary) || return nil
-        denied.refusal || "answered #{denied.status}"
+        denied.denial || "answered #{denied.status}"
       end
 
       # Non-baseline identities whose response matched the baseline — the rows worth a look,
@@ -235,7 +251,16 @@ module Gori
       # The live engine's Outbound, so a run's `stop` also ends a wait for the project budget.
       def initialize(@backend_factory : BackendFactory, @outbound : Gori::Outbound? = nil,
                      @h3_backend_factory : H3BackendFactory? = nil,
-                     @lane_factory : BackendFactory? = nil)
+                     @lane_factory : BackendFactory? = nil, *, @timeout : Time::Span = ACTIVE_TIMEOUT,
+                     @pause : Time::Span = Patience::PAUSE)
+        @patience = {} of Fuzz::Origin => Patience
+      end
+
+      # One per origin for all the flows of a run: a limit one of them trips holds the others too.
+      private def patience(origin : Fuzz::Origin, stop : Proc(Bool)?) : Patience
+        patience = @patience[origin] ||= Patience.new(@timeout, @pause)
+        patience.stop = stop
+        patience
       end
 
       # Connections for one worker of a run over many flows, which closes it. Without a factory
@@ -288,7 +313,7 @@ module Gori
         }, ->(origin : Fuzz::Origin, http2 : Bool, sni : String?) {
           Fuzz::Sender.new(origin, outbound, http2, verify_upstream, sni, timeout: timeout,
             slot_overlay: false, overrides: overrides, keep_alive: true, idle_conns: 1).as(Fuzz::Backend)
-        })
+        }, timeout: timeout)
       end
 
       # Replay `detail` under every identity — baseline first, so the others can be judged
@@ -333,7 +358,7 @@ module Gori
           end
         }
         round = Round.new(base_bytes, backend_for, origin, row.method.upcase, url, similar,
-          request_target ? nil : detail)
+          request_target ? nil : detail, patience(origin, stop))
         begin
           return nil unless play(round, ordered, stop) # stopped part-way — see the note above
         ensure
@@ -347,6 +372,10 @@ module Gori
       private def play(round : Round, ordered : Array(Identity), stop : Proc(Bool)?) : Bool
         ordered.each do |id|
           return false if stop.try(&.call)
+          if why = round.pointless
+            round.leave_out(id, why)
+            next
+          end
           # nil: the stop ended this identity's wait for the project budget, so it was never
           # sent and the set is partial (an Error trial here completed it).
           round.send(id) || return false

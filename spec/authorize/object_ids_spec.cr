@@ -32,8 +32,8 @@ private class ObjectOrigin < Gori::Fuzz::Backend
     if status == 302
       return Gori::Repeater::Result.new("HTTP/1.1 302 X\r\nLocation: #{body}\r\nContent-Length: 0\r\n\r\n".to_slice, nil, nil, 1_000_i64)
     end
-    Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice,
-      body.to_slice, nil, 1_000_i64)
+    head = "HTTP/1.1 #{status} X\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_000_i64)
   end
 end
 
@@ -141,6 +141,14 @@ describe Gori::Authorize::ObjectIds do
     result.compared.map(&.identity).should eq(["bob", "as-captured"])
     result.baseline_for(trial(result, "as-captured", "2077")).not_nil!.identity.should eq("bob")
     result.same_count.should eq(0)
+  end
+
+  it "counts a request that was sent again" do
+    asked = 0
+    origin = ObjectOrigin.new { |_, _| (asked += 1).odd? ? {429, "slow down"} : {403, "no"} }
+    engine = Gori::Authorize::Engine.new(->(_o : Gori::Fuzz::Origin, _h : Bool, _s : String?) { origin.as(Gori::Fuzz::Backend) }, pause: 1.millisecond)
+    result = OI.run(engine, flow, object_test, IDENTITIES).not_nil!
+    {origin.sent.size, result.sent_count}.should eq({12, 12})
   end
 
   it "strips every header an identity uses as a session from the credential-less request, never Host" do

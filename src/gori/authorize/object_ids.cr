@@ -247,17 +247,19 @@ module Gori::Authorize
       targets = test.targets(detail)
       groups = [] of Array(Trial)
       blocked = 0_i64
+      repeats = 0
       reason = nil.as(String?)
       test.runs(identities).each_with_index do |(value, ids), i|
         part = engine.run(detail, ids, stop, request_target: targets[i], similar: Verdict::Same) || return nil
         last = part.trials.size - 1
         groups << part.trials.map_with_index { |t, n| t.copy_with(object: value, control: n == last) }
         blocked += part.blocked
+        repeats += part.repeats
         reason ||= part.blocked_reason
       end
       row = detail.row
       Target.new(row.id > 0 ? row.id : nil, row.method, row.url,
-        refine(groups, test.owners.map(&.[1])), blocked, reason, test.position.label)
+        refine(groups, test.owners.map(&.[1])), blocked, reason, test.position.label, repeats: repeats)
     end
 
     # Weaken every `same` the answers do not support, one group per id. Pure, so it is spec'd

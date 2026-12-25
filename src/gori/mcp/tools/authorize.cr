@@ -115,7 +115,7 @@ module Gori
       private def apply_authorize_target(ajob : AuthorizeJob, target : Authorize::Target) : Nil
         ajob.replayed += 1
         ajob.sent += target.sent_count
-        ajob.errors += target.trials.count(&.meta.errored?)
+        ajob.errors += target.trials.count { |t| t.meta.errored? && !t.not_asked? }
         ajob.blocked += target.blocked
         ajob.blocked_reason ||= target.blocked_reason
         ajob.fully_blocked += 1 if target.fully_blocked?
@@ -131,6 +131,7 @@ module Gori
         ajob.bypasses += target.same_count
         ajob.reviews += target.compared.count(&.verdict.review?)
         ajob.untested += target.untested_count
+        ajob.signed_out.add(target)
         # Stored for the life of the job, and no payload reads the request or body bytes: the
         # counts above were taken from the full target, the stored one keeps only the head.
         stored = target.without_bytes
@@ -298,6 +299,9 @@ module Gori
         left_out = ajob.plan.left_out.map(&.name).join(", ")
         # On every verdict: a result about the identities that took part is not one about the rest.
         summary = "#{summary.rchop('.')}. Not tested: #{Serialize.text(left_out)} (no id in 'object_ids')" unless left_out.empty?
+        if note = ajob.signed_out.note
+          summary = "#{summary.rchop('.')}. #{Serialize.text(note)}"
+        end
         j.field "summary", summary
       end
 
@@ -373,8 +377,9 @@ module Gori
         # "look at the bodies" sends the caller the wrong way.
         anchored =
           if (n = ajob.baseline_denied) > 0
-            " · #{n} of them had a DENIED baseline (4xx/5xx, or sent to sign in), so nothing on those could be " \
-            "judged — refresh the baseline identity's credential and re-run"
+            " · #{n} of them had a DENIED baseline (4xx/5xx, sent to sign in, or an error in a 200), so nothing on those " \
+            "could be judged — the baseline trial's `note` says which. Refresh its credential if the session " \
+            "expired, and re-run"
           else
             ""
           end
@@ -783,7 +788,7 @@ module Gori
           "where a non-baseline identity got the baseline's response; never paged, overflow ids " \
           "in `bypasses_unshown_ids`). `results` pages per-identity detail (verdict, status, " \
           "size, delta, error). `unanswered_count`: every send failed, evidence of nothing. " \
-          "`baseline_denied_count`: the BASELINE itself got 4xx/5xx or a sign-in, so its rows are `review`, " \
+          "`baseline_denied_count`: the BASELINE itself got 4xx/5xx, a sign-in or an error, so its rows are `review`, " \
           "not bypasses. `skipped` / `failed[]`: selected flows NOT replayed." do |s|
           s.field "job_id", strprop("id from authorize_start"), required: true
           s.field "wait_ms", job_wait_prop

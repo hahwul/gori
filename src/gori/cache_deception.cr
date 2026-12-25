@@ -168,7 +168,7 @@ module Gori
       control = control_target.trials.first?
       return nil unless control
 
-      sent += control_target.trials.size - control_target.blocked.to_i
+      sent += control_target.sent_count
       classify(target, control, control_blocked: control_target.fully_blocked?,
         control_blocked_reason: control_target.blocked_reason, sent_count: sent)
     end
