@@ -3,6 +3,7 @@ require "base64"
 require "./rule"
 require "../../decoder/serialized"
 require "../../media_type"
+require "../../ascii_bytes"
 
 module Gori
   module Probe
@@ -60,7 +61,7 @@ module Gori
         class_getter pickle : Regex { /\Ag(?:AJ|AN|AS|AW)[A-Za-z0-9+\/_\-]{8,}={0,2}\z/ }
         # The Java stream in a JSON member, and as a body of its own.
         class_getter java_json : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*:\s*"rO0AB/) }
-        class_getter java_json_gate : Regex { Utf8.tolerant(/rO0AB/) }
+        JAVA_MEMBER = "\"rO0AB".to_slice
         JAVA_STREAM = Bytes[0xac, 0xed, 0x00, 0x05]
 
         # An `<input …>` that both names itself a ViewState field AND carries a value, capturing
@@ -125,7 +126,7 @@ module Gori
             end
           end
 
-          query_pairs(ctx.req.target).each do |name, value|
+          ctx.query_pairs.each do |(name, value)|
             if fmt = classify(value)
               mark(hits, fmt, "parameter '#{display(name)}'", request_severity(name, value))
             end
@@ -147,8 +148,8 @@ module Gori
           if ctx.detail.request_body.try { |body| body.size > 4 && body[0, 4] == JAVA_STREAM }
             return mark(hits, "Java serialized object", "the request body", Store::Severity::Medium)
           end
-          return unless Gori::MediaType.json_document?(ctx.req.headers.get?("Content-Type"))
-          return unless (body = ctx.request_body_text) && SerializedObject.java_json_gate.matches?(body)
+          return unless ctx.detail.request_body.try { |body| AsciiBytes.index(body, JAVA_MEMBER) }
+          return unless Gori::MediaType.json_document?(ctx.req.headers.get?("Content-Type")) && (body = ctx.request_body_text)
           body.scan(SerializedObject.java_json) do |m|
             mark(hits, "Java serialized object", "JSON member '#{evidence_text(m[1])}'", Store::Severity::Medium)
           end
@@ -311,18 +312,6 @@ module Gori
             name = pair[0...eq].strip
             next if name.empty?
             yield name, pair[(eq + 1)..].strip
-          end
-        end
-
-        # Query pairs from the request target (same shape as SecretInUrl.query_pairs).
-        private def query_pairs(target : String) : Array({String, String})
-          target = target.scrub
-          qi = target.index('?')
-          return [] of {String, String} unless qi
-          target[(qi + 1)..].split('&').compact_map do |pair|
-            next if pair.empty?
-            eq = pair.index('=')
-            eq ? {pair[0...eq], pair[(eq + 1)..]} : nil
           end
         end
 

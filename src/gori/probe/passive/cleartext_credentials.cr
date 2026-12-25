@@ -191,7 +191,7 @@ module Gori
         end
 
         private def no_secret?(value : String) : Bool
-          NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value)
+          NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value) || SecretInUrl.public_value?(value)
         end
 
         # `pw` alone is as often a width; beside a login name it is the password (`id=…&pw=…`).

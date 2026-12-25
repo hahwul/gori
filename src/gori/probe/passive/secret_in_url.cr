@@ -191,7 +191,7 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          pairs = query_pairs(ctx.req.target)
+          pairs = ctx.query_pairs
           return if pairs.empty?
           query = Query.new(pairs)
           # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
@@ -290,35 +290,12 @@ module Gori
 
         private def decode(name : String) : String
           # scrub: percent-decoding RE-introduces invalid UTF-8 (e.g. `%80`) even when the raw
-          # target was already scrubbed in query_pairs, so normalize's gsub(/[-_]/) would raise.
+          # target was already scrubbed (`Context#query_pairs`), so normalize's gsub(/[-_]/) would raise.
           # A real secret/param name is ASCII, so scrubbing can't hide a match. (rescue → `name`,
-          # which query_pairs already scrubbed, so both branches yield valid UTF-8.)
+          # which the Context already scrubbed, so both branches yield valid UTF-8.)
           URI.decode_www_form(name).scrub
         rescue
           name
-        end
-
-        # {name, raw value} for each query pair; bare flags carry an empty value.
-        private def query_pairs(target : String) : Array({String, String})
-          # Byte-level fast guard: '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone
-          # '?' char (never a lead/continuation byte), and scrub only maps invalid sequences to
-          # U+FFFD (EF BF BD) — it can neither add nor drop a 0x3f byte. So a query-less URL
-          # early-outs here with the SAME [] result, skipping scrub's full-URL UTF-8 decode.
-          # This rule runs on EVERY flow (not response-gated) and most flows are query-less.
-          return [] of {String, String} unless target.to_slice.index(0x3f_u8)
-          # The target comes from parse_request_head unscrubbed, so it can carry invalid
-          # UTF-8 (legacy Shift-JIS/Latin-1 GET forms, binary tokens, mojibake). PCRE
-          # raises on the first illegal byte, which would propagate up and make the whole
-          # flow's passive+active scan silently skip. Scrub once here (a JWT/secret is
-          # ASCII, so dropping non-UTF-8 bytes elsewhere can't hide a real match).
-          target = target.scrub
-          qi = target.index('?')
-          return [] of {String, String} unless qi
-          target[(qi + 1)..].split('&').compact_map do |pair|
-            next if pair.empty?
-            eq = pair.index('=')
-            eq ? {pair[0...eq], pair[(eq + 1)..]} : {pair, ""}
-          end
         end
       end
     end

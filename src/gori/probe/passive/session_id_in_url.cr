@@ -41,24 +41,32 @@ module Gori
           # none of them early-outs here without the full-URL scrub (this rule runs on every flow).
           slice = target.to_slice
           paren = slice.index(0x28_u8)
-          return unless paren || slice.index(0x3f_u8) || slice.index(0x3b_u8)
-          scrubbed = target.scrub
-          qi = scrubbed.index('?')
-          path = qi ? scrubbed[0...qi] : scrubbed
-          query = qi ? scrubbed[(qi + 1)..] : ""
-          name = "asp.net_sessionid (path)" if paren && SessionIdInUrl.aspnet_segment.matches?(path)
-          # Servlet URL rewriting (`encodeURL`) puts the id in a PATH parameter,
-          # `/cart;jsessionid=0A1B`, never the query — the canonical shape this rule names first.
-          (path.split(';').skip(1) + query.split('&')).each { |pair| name ||= session_param(pair) }
+          query_at = slice.index(0x3f_u8)
+          return unless paren || query_at || slice.index(0x3b_u8)
+          name = path_session(query_at ? target.byte_slice(0, query_at) : target) ||
+                 ctx.query_pairs.each { |(raw, value)| (found = session_param(raw, value)) && break found }
           return unless name
           acc << Detection.new("session_id_in_url", Category::INFOLEAK, ctx.host, ctx.url,
             "Session identifier in URL", Store::Severity::Medium, name, ctx.fid) # one per flow is enough
         end
 
-        # The name in `pair` when it is a framework's session id with a value.
-        private def session_param(pair : String) : String?
-          raw, eq, value = pair.partition('=')
-          return if raw.empty? || eq.empty? || value.empty?
+        private def path_session(path : String) : String?
+          path = Utf8.subject(path)
+          return "asp.net_sessionid (path)" if path.includes?('(') && SessionIdInUrl.aspnet_segment.matches?(path)
+          return unless path.includes?(';')
+          # Servlet URL rewriting (`encodeURL`) puts the id in a PATH parameter,
+          # `/cart;jsessionid=0A1B`, never the query — the canonical shape this rule names first.
+          path.split(';').skip(1).each do |pair|
+            raw, _, value = pair.partition('=')
+            found = session_param(raw, value)
+            return found if found
+          end
+          nil
+        end
+
+        # The name `raw` when it is a framework's session id with a value.
+        private def session_param(raw : String, value : String) : String?
+          return if raw.empty? || value.empty?
           name = decode(raw).downcase
           return unless session_name?(name)
           value = decode(value).strip.downcase
@@ -70,6 +78,7 @@ module Gori
         end
 
         private def decode(name : String) : String
+          return name unless name.includes?('%') || name.includes?('+')
           URI.decode_www_form(name).scrub
         rescue
           name

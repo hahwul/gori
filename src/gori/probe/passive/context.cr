@@ -225,6 +225,29 @@ module Gori
           @js = MediaType.javascript?(content_type)
         end
 
+        # {name, value} of each pair in the request's query, still percent-encoded; a bare flag has an
+        # empty value. Split once for the rules that read every parameter: a page's analytics call
+        # has sixty of them.
+        getter query_pairs : Array({String, String}) { split_query(req.target) }
+
+        private def split_query(target : String) : Array({String, String})
+          # '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone '?' char, and most flows have
+          # none.
+          return [] of {String, String} unless qi = target.byte_index('?')
+          # The target comes from parse_request_head unscrubbed, so it can carry invalid
+          # UTF-8 (legacy Shift-JIS/Latin-1 GET forms, binary tokens, mojibake). PCRE
+          # raises on the first illegal byte, which would propagate up and make the whole
+          # flow's passive+active scan silently skip. Scrub once here (a JWT/secret is
+          # ASCII, so dropping non-UTF-8 bytes elsewhere can't hide a real match).
+          pairs = [] of {String, String}
+          Utf8.subject(target.byte_slice(qi + 1)).split('&') do |pair|
+            next if pair.empty?
+            name, _, value = pair.partition('=')
+            pairs << {name, value}
+          end
+          pairs
+        end
+
         def request_origin : String?
           req.headers.get?("Origin")
         end
