@@ -30,18 +30,27 @@ private def mark_only(text : String, query : String, max_x : Int32, x = 0, w = 4
   backend
 end
 
-# The RETIRED mark loop, kept as the oracle for the rewrite (see the equivalence describe at
-# the bottom of the file): `String#index` on character offsets, `Wrap.row_col` re-measured
-# from the row start for every match, and a character-index slice for the segment. Every
-# line below is the body this file's subject replaced, reaching `row_col` / `slice_left_text`
-# from outside the module and carrying its own copy of the private `strip_hidden`.
+# Keep the retired character-offset search independent of SearchMemo. Every
+# wrapped row uses the same non-overlapping matches, even in reverse order.
+private def reference_hits(lower : String, q : String) : Array(Int32)
+  hits = [] of Int32
+  return hits if q.empty?
+  pos = 0
+  while i = lower.index(q, pos)
+    hits << i
+    pos = i + q.size
+  end
+  hits
+end
+
+# Retain the old per-row clipping, column measurement and character slices.
 private def reference_mark(screen : Screen, x : Int32, y : Int32, line : String,
                            a : Int32, b : Int32, query : String, max_x : Int32,
                            conceal : Array({Int32, Int32})? = nil, xoff : Int32 = 0,
-                           lower : String? = nil) : Nil
+                           hits : Array(Int32)? = nil) : Nil
   return if query.empty? || line.empty? || a >= b
   q = query.downcase
-  dl = lower || line.downcase
+  dl = line.downcase
   same = dl.size == line.size
   src = same ? line : dl
   lo, hi = a, b
@@ -49,10 +58,10 @@ private def reference_mark(screen : Screen, x : Int32, y : Int32, line : String,
     return unless a <= 0 && b >= line.size
     lo, hi = 0, dl.size
   end
-  pos = 0
-  while i = dl.index(q, pos)
+  (hits || reference_hits(dl, q)).each do |i|
+    break if i >= hi
     pos = i + q.size
-    next if i >= hi || pos <= lo
+    next if pos <= lo
     # Apply the whole-glyph paint rule independently of the scan cursor.
     ma = {Screen.cluster_start(src, i), lo}.max
     mb = {Screen.cluster_end(src, pos), hi}.min
@@ -417,12 +426,13 @@ describe "Gori::Tui::Wrap.mark_search (single unwrapped row)" do
     frame = ->(line : String, query : String, memo : Wrap::SearchMemo?, conceal : Array({Int32, Int32})?, oracle : Bool) do
       # The real row bounds: `layout` never breaks inside a cluster, which `ColRun` assumes.
       lay = Wrap.layout(line, w, conceal)
+      hits = reference_hits(line.downcase, query.downcase) if oracle
       (0...lay.rows).map do |r|
         a = lay.start_of(r)
         b = lay.end_of(r)
         bk = MemoryBackend.new(w + 8, 1)
         if oracle
-          reference_mark(Screen.new(bk), 2, 0, line, a, b, query, w + 2, conceal)
+          reference_mark(Screen.new(bk), 2, 0, line, a, b, query, w + 2, conceal, hits: hits)
         else
           Wrap.mark_search(Screen.new(bk), 2, 0, line, a, b, query, w + 2, conceal, memo: memo)
         end
@@ -472,13 +482,14 @@ describe "Gori::Tui::Wrap.mark_search (single unwrapped row)" do
       lay = Wrap.layout(line, w)
       rows = lay.rows
       order = (0...rows).to_a.reverse + [rows // 2, 0, rows - 1]
+      hits = reference_hits(line.downcase, "needle")
       order.each do |r|
         a = lay.start_of(r)
         b = lay.end_of(r)
         got = MemoryBackend.new(w + 8, 1)
         want = MemoryBackend.new(w + 8, 1)
         Wrap.mark_search(Screen.new(got), 0, 0, line, a, b, "needle", w, memo: memo)
-        reference_mark(Screen.new(want), 0, 0, line, a, b, "needle", w)
+        reference_mark(Screen.new(want), 0, 0, line, a, b, "needle", w, hits: hits)
         got.bg_grid.should eq(want.bg_grid)
       end
     end

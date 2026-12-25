@@ -7,7 +7,7 @@ on:
     # No `branches:` filter: Windows work lands as stacked PRs.
     paths:
       - .github/workflows/windows.yml
-      - .github/actions/setup-windows/action.yml
+      - .github/actions/setup-windows/**
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
@@ -28,7 +28,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/windows.yml
-      - .github/actions/setup-windows/action.yml
+      - .github/actions/setup-windows/**
       - scripts/build-windows.sh
       - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
@@ -83,7 +83,7 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             mode=$(scripts/ci_test_scope.sh 'HEAD^1')
             if ! git diff --quiet 'HEAD^1...HEAD' -- .github/workflows/windows.yml \
-              .github/actions/setup-windows/action.yml scripts/build-windows.sh \
+              .github/actions/setup-windows scripts/build-windows.sh \
               scripts/windows_specs.sh scripts/windows_specs.py packaging/windows/vcpkg.json; then
               mode=full
             fi
@@ -109,7 +109,9 @@ jobs:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}
           GC_FREE_SPACE_DIVISOR: "8"
         # Keep static linking and use the spec builds' low-memory flags for smoke.
-        run: scripts/build-windows.sh src/main.cr bin/gori.exe --no-debug --single-module --threads 1
+        run: |
+          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
+            scripts/build-windows.sh src/main.cr bin/gori.exe --no-debug --single-module --threads 1
       - name: Smoke test
         # Proxy one http and one MITM'd https request, then read them back from the store:
         # sockets, TLS, the CA, SQLite and the writer fiber, end to end.
@@ -252,7 +254,8 @@ jobs:
           TEMP: ${{ runner.temp }}
         run: |
           test -n "$CRYSTAL_LIBRARY_PATH"
-          scripts/run_specs.sh windows shard "$GORI_WINDOWS_SMOKE_SHARD" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
+          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
+            scripts/run_specs.sh windows shard "$GORI_WINDOWS_SMOKE_SHARD" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
       - name: Save example timings
         if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
         uses: actions/upload-artifact@v6
@@ -294,9 +297,11 @@ jobs:
           if [ "$MODE" = "full" ]; then
             test "${{ strategy.job-total }}" = "$GORI_WINDOWS_SMOKE_SHARD"
             export GORI_SPEC_TIMINGS_DIR="bin/timings/${{ matrix.shard }}"
-            scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
+            pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
+              scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
           else
-            scripts/build-windows.sh --specs changed 'HEAD^1'
+            pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
+              scripts/build-windows.sh --specs changed 'HEAD^1'
           fi
 
       - name: Save example timings

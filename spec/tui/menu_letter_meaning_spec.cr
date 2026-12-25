@@ -50,8 +50,9 @@ module MenuLetterMeaning
 
   alias Pair = {String, String}
 
-  # `violations`, swept once on first use. The sweep builds every profile × keyset, which takes
-  # seconds: run at load time it was paid by every process linking this file, examples or not.
+  # All profiles read the same definitions. Build the registry once, on demand,
+  # so each lookup in the sweep is cheap and unrelated examples pay nothing.
+  class_getter(registry : Gori::Verb::Registry) { Gori::Verbs.registry }
   class_getter(found : Hash(Pair, Set(String))) { violations }
 
   # Where `Runner#editor_pane?` is true, from each controller's own #editor_pane?: the
@@ -118,7 +119,7 @@ module MenuLetterMeaning
   record Row, id : String, key : Char, scope : Gori::Verb::Scope, sections : Array(Symbol)?
 
   def rows : Array(Row)
-    reg = Gori::Verbs.registry
+    reg = registry
     listed = reg.select { |v| !v.hidden? && !v.scope.global? && !v.scope.editor? }
     verbs = listed.compact_map do |v|
       next unless k = v.menu_key
@@ -142,7 +143,7 @@ module MenuLetterMeaning
   record Level2, opener : Char, row : Row
 
   def level2_rows : Array(Level2)
-    reg = Gori::Verbs.registry
+    reg = registry
     listed = reg.select { |v| !v.hidden? && !v.scope.global? && !v.scope.editor? }
     members = listed.compact_map do |v|
       next unless (fid = v.family) && (k = reg.l2_key(v))
@@ -176,7 +177,7 @@ module MenuLetterMeaning
   # `scope`: the view `ActionContext.capture` builds for focus :menu, read off the registry
   # the way `SpaceMenu` reads it — static family rows included, availability ignored.
   def tab_bar_rows : Array(Row)
-    reg = Gori::Verbs.registry
+    reg = registry
     fold = Gori::Verb::Registry::SUBTABS_FOLD
     scopes = reg.compact_map { |v| v.scope unless v.hidden? || NO_TAB_BAR.includes?(v.scope) }.uniq!
     scopes.flat_map do |scope|
@@ -237,7 +238,7 @@ module MenuLetterMeaning
   end
 
   class_getter strip_scopes : Set(Gori::Verb::Scope) do
-    Gori::Verbs.registry.compact_map do |v|
+    registry.compact_map do |v|
       v.scope if Gori::Verb::Registry::SUBTAB_SECTIONS.includes?(v.section)
     end.to_set
   end
@@ -250,7 +251,7 @@ module MenuLetterMeaning
     deep = level2_rows
     Gori::Verb::OsProfile::Os.each do |os|
       Gori::Verb::Keyset::Kind.each do |ks|
-        keymap = Gori::Verb::Keymap.build(Gori::Verbs.registry, os, Gori::Verb::Keymap::NO_OVERRIDES, ks)
+        keymap = Gori::Verb::Keymap.build(registry, os, Gori::Verb::Keymap::NO_OVERRIDES, ks)
         where = "#{Gori::Verb::Keyset.name_of(ks)}/#{os.to_s.downcase}"
         menu.each { |v| check_keymap(found, keymap, v, where, ks) }
         bar.each { |v| check_tab_bar(found, keymap, v, where, ks) }
@@ -281,7 +282,7 @@ module MenuLetterMeaning
   # before a level-1 key that opens a card is a no-op, so the card's next letter is read
   # bare too: `Z c` then stops capture exactly as a level-1 `c` would.
   def bare_answer(keymap : Gori::Verb::Keymap, chord : Gori::Verb::Chord, v : Row) : String?
-    reg = Gori::Verbs.registry
+    reg = registry
     if editor_only?(v) && (e = keymap.lookup_in(chord, Gori::Verb::Scope::Editor))
       return e if live_everywhere_shown?(reg[e], v)
     end
@@ -298,11 +299,11 @@ module MenuLetterMeaning
                            ks : Gori::Verb::Keyset::Kind) : Nil
     chord = chord_for(v.key)
     e = editor_view?(v) ? keymap.lookup_in(chord, Gori::Verb::Scope::Editor) : nil
-    e = nil if e && !live_where_shown?(Gori::Verbs.registry[e], v)
+    e = nil if e && !live_where_shown?(registry[e], v)
     note(found, v, e, where, ks)
     id = keymap.lookup_in(chord, v.scope)
-    note(found, v, id, where, ks) if id && live_where_shown?(Gori::Verbs.registry[id], v)
-    return if id && live_everywhere_shown?(Gori::Verbs.registry[id], v)
+    note(found, v, id, where, ks) if id && live_where_shown?(registry[id], v)
+    return if id && live_everywhere_shown?(registry[id], v)
     note(found, v, global_fallthrough(keymap, chord, v, e), where, ks)
   end
 
@@ -318,7 +319,7 @@ module MenuLetterMeaning
   # opens that same card. A dropped `space` before `>` lands where `space >` does.
   def same_meaning?(other : String, v : Row) : Bool
     return true if other == v.id
-    (fid = Gori::Verbs.registry.opens_family(other)) ? "family:#{fid}" == v.id : false
+    (fid = registry.opens_family(other)) ? "family:#{fid}" == v.id : false
   end
 
   # Is `other`'s chord live in SOME section this row is drawn in (`Definition#chord_sections`)?
@@ -406,7 +407,7 @@ describe "space-menu letters vs the keys the same tab answers (R1)" do
   it "exempts only vim motions that leave the buffer and the network alone" do
     vim = Gori::Verb::Keyset::VIM
     MenuLetterMeaning::VIM_MOTIONS.each do |id|
-      v = Gori::Verbs.registry[id]? || fail "#{id} is gone — drop it from VIM_MOTIONS"
+      v = MenuLetterMeaning.registry[id]? || fail "#{id} is gone — drop it from VIM_MOTIONS"
       vim.has_key?(id).should be_true, "#{id} is not a vim keyset row"
       # Never the send, triage, danger or wipe band: a motion only moves or selects.
       {:none, :view}.should contain(v.group), "#{id} sits in the #{v.group} band"
@@ -417,7 +418,7 @@ describe "space-menu letters vs the keys the same tab answers (R1)" do
 
   it "exempts only editor edits that stay inside the pane's own buffer" do
     MenuLetterMeaning::EDITOR_EDITS.each do |id|
-      v = Gori::Verbs.registry[id]? || fail "#{id} is gone — drop it from EDITOR_EDITS"
+      v = MenuLetterMeaning.registry[id]? || fail "#{id} is gone — drop it from EDITOR_EDITS"
       v.scope.should eq(Gori::Verb::Scope::Editor)
       v.group.should eq(:none), "#{id} sits in the #{v.group} band"
       # READ only: in INS the letter is text, and outside an editor pane the verb is not there.

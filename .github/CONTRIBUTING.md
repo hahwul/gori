@@ -96,6 +96,8 @@ limits still builds once.
 | Spec paths | Maximum files per build | Maximum spec source per build |
 | --- | ---: | ---: |
 | Batches with TUI controller integration specs | 44 | 1.75 MiB |
+| TUI integration specs after reserving controllers | 106 | 1.75 MiB |
+| Isolated specs in separate TUI builds | 176 | 1.75 MiB |
 | Other `spec/tui/` batches | 88 | 1.75 MiB |
 | Other specs | 176 | 3.5 MiB |
 
@@ -104,7 +106,9 @@ cap before shard assignment so CI can build the two halves in parallel.
 When separating isolated tests leaves multiple integration batches and up
 to 32 controllers, the planner can reserve one 32-file build for them.
 It fills spare slots with the smallest remaining UI integration specs by
-source size and checks the byte limit before reserving the build.
+source size and checks the byte limit before reserving the build. It tries
+the higher integration cap only if it saves a build, still fits the byte
+budget and leaves enough work for the requested runners.
 Controller specs marked as isolated in
 `scripts/spec_weights.tsv` do not trigger the extra split. A single file over
 its byte limit builds alone. Imports and generated code also affect peak
@@ -135,14 +139,15 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | --- | ---: | ---: |
 | 21–31 | 8 | 8 |
 | 32 (reserved for controllers) | 20 | 30 |
-| 33–128 | 12 | 16 |
+| 33–88 | 12 | 16 |
+| 89–128 | 14 | 22 |
 | 129 or more | 8 | 22 |
 
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses six dedicated test runners per
 platform. Windows assigns a seventh shard to the existing application
 runner after the smoke checks, reusing the same libraries and dependencies.
-The planner budgets 180 seconds for that runner's earlier work. Windows
+The planner budgets 165 seconds for the extra build and smoke checks. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch. The Windows workflow reuses installed vcpkg libraries on an exact
 cache hit for the runner image, architecture, manifest and build script. A
@@ -154,8 +159,8 @@ This changes only the execution queue. Failed files run once more, one at a
 time, after the initial queue finishes.
 
 When separating isolated TUI specs saves a full application compile, the
-planner gives them their own batches. They can span several builds under the
-same file and byte limits. The planner shifts the boundaries between
+planner gives them their own batches. They share the regular file limit
+and the TUI byte limit. The planner shifts the boundaries between
 neighbouring integration specs to reduce the largest TUI batch, keeping
 the paths in each batch sorted.
 
@@ -166,12 +171,14 @@ limits, the remaining regular batches against their byte limit, and keeps
 enough batches for all requested runners.
 
 The planner assigns whole batches to runners. It estimates 100 seconds to
-compile the shared application and 125 seconds for a 32-file controller
-batch. Isolated batches skip this charge. It adds one second per 64 KiB of
-weighted source and the recorded example times. TUI and mixed batches count
+compile the shared application, 115 seconds for TUI integrations above
+88 files and 125 seconds for a 32-file controller batch. Isolated batches
+skip this charge. The planner adds one second per 64 KiB of weighted
+source and the recorded example times. TUI and mixed batches count
 bytes twice. Linux and Windows use separate timings to assign the same batches
-to runners. Windows divides its times by four to account for concurrent file
-workers. The on-disk file list determines which specs run.
+to runners. For Windows the estimate is the greater of the longest file
+time and the total divided by four, since each worker runs a whole file.
+The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
 exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
@@ -283,7 +290,9 @@ totals exclude compilation and process startup. With timings enabled, a
 reported Linux assertion failure still fails the shard after the remaining
 batches run. Windows records the last attempt when a file is retried.
 Other runs still stop at the first failed batch. Full Linux builds log the
-compiler wall time and maximum individual process RSS in KiB.
+compiler wall time and maximum individual process RSS in KiB. Windows CI
+polls live Crystal processes twice a second and logs the largest observed
+peak working set per build step. Neither number measures total runner RAM.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For

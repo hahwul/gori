@@ -48,6 +48,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       max_bytes = 3584 * 1024
       ui_weight = 2
       controller_target = 32
+      integration_cap = 106
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
@@ -55,7 +56,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         if (fields[2] == 1) light[fields[1]] = 1
         # windows_specs.sh runs four files at once. Older inventories
         # only have a single shared time estimate.
-        seconds[fields[1]] = windows && columns >= 4 ? fields[4] / 4 : fields[3] + 0
+        if (windows && columns >= 4) {
+          serial[fields[1]] = fields[4] + 0
+          seconds[fields[1]] = fields[4] / 4
+        } else seconds[fields[1]] = fields[3] + 0
       }
       close(hints)
     }
@@ -80,12 +84,13 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     # Keep related files in path order within each group. Charge TUI specs
     # twice the weight: their shared UI code costs more to compile even in a
     # small batch. Keep a single build for small mixed selections.
-    function pack(paths, num, weight, workers,   i, path, limit) {
+    function pack(paths, num, weight, workers, cap,   i, path, limit) {
+      if (!cap) cap = max_files / weight
       for (i = 1; i <= num; i++) {
         path = paths[i]
         if (i == 1 || count[b] >= limit || group_bytes[b] + weight * sizes[path] > max_bytes) {
           b++
-          limit = take(num - i + 1, max_files / weight, workers--)
+          limit = take(num - i + 1, cap, workers--)
         }
         add(path, weight)
       }
@@ -157,22 +162,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     function ui_slot(i, start, groups) {
       return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
     }
-    # Separate isolated specs when that saves a full application build.
-    # They may need several small builds. Try shifting the cuts around the
-    # sorted paths to minimize the largest source footprint. Retain the
-    # original require order inside each batch, including the one that wraps.
-    function split_ui(   cap, groups, start, best, low, high, i, j, slot, bytes, small, n, dedicated, builds) {
-      cap = max_files / ui_weight
-      groups = batches(heavy_count, cap)
-      if (!groups || groups >= ui_batches) return 0
-
-      if (groups > 1) {
-        dedicated = reserve_controllers(controller_target)
-        groups = batches(heavy_count, cap)
-      }
-      builds = groups + (dedicated > 0)
-      if (batches(other_count, max_files) + builds + batches(light_count, cap) < total) return 0
-
+    # Rotate cuts in path order to minimize the largest source footprint.
+    function best_cut(groups,   start, best, low, high, i, j, bytes) {
       low = max_bytes + 1
       for (start = 0; start * groups < heavy_count; start++) {
         for (j = 0; j < groups; j++) bytes[j] = 0
@@ -184,7 +175,34 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         }
         if (high < low) { best = start; low = high }
       }
-      if (low > max_bytes) return 0
+      return low <= max_bytes ? best : -1
+    }
+    # Separating controllers lets the remaining integrations share larger
+    # builds. Keep the byte limit, the required number of runners and the
+    # original require order even when the last group wraps around.
+    function split_ui(   cap, groups, best, i, j, slot, small, n, dedicated, builds, fewer, spare) {
+      cap = max_files / ui_weight
+      groups = batches(heavy_count, cap)
+      if (!groups || groups >= ui_batches) return 0
+
+      if (groups > 1) {
+        dedicated = reserve_controllers(controller_target)
+        groups = batches(heavy_count, cap)
+      }
+      spare = batches(other_count, max_files) + (dedicated > 0) + batches(light_count, cap)
+      if (spare + groups < total) return 0
+
+      best = -1
+      if (dedicated) {
+        fewer = batches(heavy_count, integration_cap)
+        if (fewer < groups && spare + fewer >= total) {
+          best = best_cut(fewer)
+          if (best >= 0) groups = fewer
+        }
+      }
+      if (best < 0) best = best_cut(groups)
+      if (best < 0) return 0
+      builds = groups + (dedicated > 0)
 
       # The worker checks above and in fill_light account for each group.
       # Use the same batch boundaries in a local run and on every runner.
@@ -197,16 +215,19 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         b++
         for (i = 0; i < heavy_count; i++)
           if (slot[i] == j) add(heavy[i], ui_weight)
+        if (count[b] > cap) dense[b] = 1
       }
       pack(reserved, dedicated, ui_weight, 1)
       for (i = 1; i <= NR; i++)
         if (all[i] in isolated) small[++n] = all[i]
-      pack(small, n, ui_weight, 1)
+      # These files do not import the application. Keep the TUI byte
+      # budget but allow the regular file limit, leaving no worker idle.
+      pack(small, n, ui_weight, total - b - 1, max_files)
       return 1
     }
     # Controller integration specs import much of the UI. Split those
     # groups before scheduling so each build can go to a different runner.
-    function make_batches(   g, cap, remaining, n, k, path, full) {
+    function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest) {
       last = -1
       for (g = 0; g <= b; g++) {
         cap = controllers[g] ? max_files / 4 : max_files
@@ -215,16 +236,23 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           last++
           batch_size[last] = take(remaining, cap, 1)
           remaining -= batch_size[last]
-          full = 0
+          full = elapsed = longest = 0
           for (k = 0; k < batch_size[last]; k++) {
             path = files[++n]
             batch[n] = last
             if (!(path in light)) full = 1
-            cost[last] += seconds[path] + weight_bytes[path] / 65536
+            elapsed += seconds[path]
+            if (serial[path] > longest) longest = serial[path]
+            cost[last] += weight_bytes[path] / 65536
           }
-          # Charge the application once per build. Allow extra time
-          # for the reserved batch with more frequent GC.
-          if (full) cost[last] += (controllers[g] && count[g] == controller_target ? 125 : 100)
+          # A Windows worker must finish the longest file on its own.
+          cost[last] += (elapsed > longest ? elapsed : longest)
+          # Denser UI builds retain more code and collect more often.
+          if (full) {
+            cost[last] += 100
+            if (controllers[g] && count[g] == controller_target) cost[last] += 25
+            if (dense[g]) cost[last] += 15
+          }
         }
       }
     }
@@ -261,9 +289,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # Whole batches keep local and CI compiler inputs identical.
       make_batches()
       # The last Windows CI runner builds and smoke-tests the application
-      # first. Allow three minutes for that work before assigning its share.
+      # first. Charge only the extra time beyond normal runner setup.
       smoke = windows && total > 1 && ENVIRON["GORI_WINDOWS_SMOKE_SHARD"] == total - 1
-      if (smoke) load[total - 1] = 180
+      if (smoke) load[total - 1] = 165
       for (i = 0; i <= last; i++) {
         next_batch = -1
         for (j = 0; j <= last; j++)
