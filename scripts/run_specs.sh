@@ -49,8 +49,8 @@ compile_specs() (
         driver_flags=(--codegen-gc 22)
       elif (( count == 32 )); then
         # The reserved controller batch also needs headroom during inference.
-        divisor=16
-        driver_flags=(--codegen-gc 26)
+        divisor=20
+        driver_flags=(--codegen-gc 30)
       elif (( count > 32 )); then
         # UI integration batches retain more of the inference heap.
         divisor=12

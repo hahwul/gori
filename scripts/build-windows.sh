@@ -83,7 +83,10 @@ fi
 printf '%s\n' "$openssl_version" >"$overlay/openssl_VERSION"
 CRYSTAL_LIBRARY_PATH="$(cygpath -w "$overlay");$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$libdir")"
 export CRYSTAL_LIBRARY_PATH
-actual=$(crystal eval 'require "openssl"; print LibSSL::OPENSSL_VERSION')
+# Crystal resolves the version when it expands the bindings. Check that
+# same constant without linking and starting a throwaway executable.
+actual=$(crystal build --no-codegen --stdin-filename check_openssl.cr \
+  <<< 'require "openssl"; {{ print LibSSL::OPENSSL_VERSION }}')
 if [[ "$actual" != "$openssl_version" ]]; then
   echo "build-windows: Crystal selected OpenSSL $actual, expected $openssl_version" >&2
   exit 1
@@ -94,6 +97,10 @@ if [[ $src == --specs ]]; then
   # sequential build on the runner. Each batch still gets its own executable.
   shift
   exec scripts/run_specs.sh windows "$@"
+fi
+if [[ -n ${GORI_WINDOWS_SMOKE_SHARD:-} && -n ${GITHUB_OUTPUT:-} ]]; then
+  # The full suite reuses the verified overlay and dependencies after smoke.
+  echo "library-path=$CRYSTAL_LIBRARY_PATH" >> "$GITHUB_OUTPUT"
 fi
 shift 2
 mkdir -p "$(dirname "$out")"

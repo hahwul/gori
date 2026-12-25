@@ -54,12 +54,16 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Six dedicated test runners plus the existing smoke runner for full runs.
+  GORI_WINDOWS_SMOKE_SHARD: '6'
+
 jobs:
   scope:
     # Which specs the Windows runner compiles and runs, by ci.yml's selector: a pull request
     # gets the specs mirroring its change, and the full suite only when the selector says so or
     # this workflow's own machinery changed. Pushes and manual runs always run the full suite.
-    # Only the full suite uses all six runners (`specs` below).
+    # Only the full suite splits specs across all seven Windows runners.
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
@@ -87,8 +91,7 @@ jobs:
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Windows spec scope: $mode"
 
-  # The application and spec runner have independent inputs after scope.
-  # Build them on separate runners so neither waits for the other.
+  # Start the application build alongside the dedicated spec runners.
   smoke:
     needs: scope
     runs-on: windows-latest
@@ -238,6 +241,24 @@ jobs:
           path: C:/vcpkg/installed
           key: ${{ steps.setup.outputs.vcpkg-key }}
 
+      - name: Run the remaining full-suite batches
+        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' && steps.build.outcome == 'success' }}
+        env:
+          CRYSTAL_LIBRARY_PATH: ${{ steps.build.outputs.library-path }}
+          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
+          GORI_SPEC_TIMINGS_DIR: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}
+        run: |
+          test -n "$CRYSTAL_LIBRARY_PATH"
+          scripts/run_specs.sh windows shard "$GORI_WINDOWS_SMOKE_SHARD" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
+      - name: Save example timings
+        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: spec-times-windows-${{ env.GORI_WINDOWS_SMOKE_SHARD }}-${{ github.run_attempt }}
+          path: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}/*.tsv
+          retention-days: 7
+          if-no-files-found: ignore
+
   specs:
     needs: scope
     if: needs.scope.outputs.mode != 'none'
@@ -265,8 +286,9 @@ jobs:
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
         run: |
           if [ "$MODE" = "full" ]; then
+            test "${{ strategy.job-total }}" = "$GORI_WINDOWS_SMOKE_SHARD"
             export GORI_SPEC_TIMINGS_DIR="bin/timings/${{ matrix.shard }}"
-            scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "${{ strategy.job-total }}"
+            scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
           else
             scripts/build-windows.sh --specs changed 'HEAD^1'
           fi

@@ -9,7 +9,7 @@ cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
 cp scripts/windows_specs.py "$tmp/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
-unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR
+unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -523,6 +523,25 @@ done > win-groups
 diff -u <(sort ci-groups) <(sort win-groups)
 diff -u <(printf '0\tspec/a_spec.cr\n') shard-0
 diff -u <(printf '0\tspec/b_spec.cr\n') win-shard-0
+# The smoke runner starts later. Assign it fewer batches without changing
+# the files or the order within any build. Linux ignores the Windows load.
+(
+  mkdir -p smoke/{scripts,spec}
+  cp scripts/spec_shard.sh smoke/scripts/
+  cd smoke
+  for f in a b c; do
+    dd if=/dev/zero of="spec/${f}_spec.cr" bs=1048576 count=0 seek=2 2>/dev/null
+  done
+  scripts/spec_shard.sh --windows 1 2 > normal
+  diff -u <(echo spec/b_spec.cr) normal
+  export GORI_WINDOWS_SMOKE_SHARD=1
+  diff -u normal <(scripts/spec_shard.sh 1 2)
+  diff -u <(printf 'spec/a_spec.cr\nspec/b_spec.cr\n') <(scripts/spec_shard.sh --windows 0 2)
+  diff -u <(echo spec/c_spec.cr) <(scripts/spec_shard.sh --windows 1 2)
+  # With just two builds the smoke runner still has work.
+  mv spec/c_spec.cr spare
+  diff -u normal <(scripts/spec_shard.sh --windows 1 2)
+)
 for size in 0 257 invalid; do
   if GORI_SPEC_BATCH_FILES=$size scripts/run_specs.sh local spec/demo; then exit 1; fi
 done
@@ -583,7 +602,7 @@ run
 run
 driver 31 8 unchanged
 run
-driver 32 16 26
+driver 32 20 30
 run
 driver 33 12 16
 run

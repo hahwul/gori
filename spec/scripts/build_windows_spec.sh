@@ -3,7 +3,7 @@
 # for the native tools let the Linux scope runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
-unset GORI_VCPKG_CACHE_HIT
+unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -66,9 +66,14 @@ cat >bin/crystal <<'EOF'
 set -eu
 case "$1" in
   env) echo libs ;;
-  eval) echo check >> steps; echo "${SELECTED_VERSION:-3.5.4}" ;;
   build)
     [[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
+    if [[ $2 == --no-codegen ]]; then
+      [[ $3 == --stdin-filename && $(cat) == 'require "openssl"; {{ print LibSSL::OPENSSL_VERSION }}' ]]
+      echo check >> steps
+      echo "${SELECTED_VERSION:-3.5.4}"
+      exit
+    fi
     [[ $3 == -o && $5 == --static ]]
     echo "build ${6:-}" >> steps ;;
   *) exit 1 ;;
@@ -93,9 +98,11 @@ diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\n') steps
 
 # An exact hit skips only vcpkg. Both builds still verify the overlay.
 : >steps
-GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
+export GITHUB_OUTPUT="$tmp/outputs"
+GORI_WINDOWS_SMOKE_SHARD=6 GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
 GORI_VCPKG_CACHE_HIT=true bash "$script" --specs shard 0 1
 diff -u <(printf 'check\nshards\nbuild --no-debug\ncheck\nshards\nbuild --no-debug\nrun\n') steps
+[[ $(cat "$GITHUB_OUTPUT") == "library-path=$PWD/.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib" ]]
 : >steps
 if GORI_VCPKG_CACHE_HIT=true SELECTED_VERSION=wrong bash "$script" dummy.cr bin/dummy.exe; then exit 1; fi
 diff -u <(printf 'check\n') steps
