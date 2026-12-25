@@ -50,6 +50,8 @@ module Gori
         #   key       — what the application calls the field: `name`, or the last member name of a
         #               JSON path. A rule that judges a parameter by its name reads this one.
         #   nested    — a JSON value below the root object.
+        #   carrier   — the query or form parameter a JSON value was read out of
+        #               (`filter={"q":"lamp"}`), nil for one of a JSON body. Such a value is `nested`.
         record Slot,
           loc : Miner::Location,
           index : Int32,
@@ -58,7 +60,16 @@ module Gori
           value : String,
           raw_value : String,
           key : String = name,
-          nested : Bool = false
+          nested : Bool = false,
+          carrier : Carrier? = nil
+
+        # A class, since a slot cannot hold another one by value.
+        class Carrier
+          getter slot : Slot
+
+          def initialize(@slot : Slot)
+          end
+        end
 
         # What a rule does to ONE slot's value. Exactly one strategy per change:
         #   REPLACE — `replace` is a DECODED value; `build` encodes it for the slot's location
@@ -167,15 +178,11 @@ module Gori
           slots = [] of Slot
           numbers = [] of Slot
 
-          if locations.includes?(Miner::Location::Query)
-            each_pair(query) do |idx, raw_name, raw_value|
-              slots << Slot.new(Miner::Location::Query, idx, decode(raw_name), raw_name,
-                decode(raw_value), raw_value)
-            end
-          end
-
           want_form = locations.includes?(Miner::Location::Form)
           want_json = locations.includes?(Miner::Location::Json)
+          if locations.includes?(Miner::Location::Query)
+            add_pairs(Miner::Location::Query, query, want_json, slots, numbers)
+          end
           want_parts = locations.includes?(Miner::Location::Multipart)
           body = detail.request_body
           if (want_form || want_json || want_parts) && body && body_rebuildable?(detail)
@@ -184,17 +191,16 @@ module Gori
             # bodyless query-only GET/HEAD never reaches here, so its dedup key never allocates the
             # header block (the reflected_param fast path).
             ct = content_type(detail.request_head)
-            if want_form && ct.includes?("x-www-form-urlencoded")
+            # A JSON document is one whatever it is called: `fetch` with a string body says
+            # `text/plain`, a Next.js action too, and curl's `-d` says it is a form.
+            json = want_json && json_text?(body) &&
+                   each_json_value(body) { |slot, number| (number ? numbers : slots) << slot }
+            if !json && want_form && ct.includes?("x-www-form-urlencoded")
               # Not `.scrub`: this is the body the probe re-sends. `each_pair` slices on scanned
               # byte offsets, so an untouched field carrying a raw non-UTF-8 byte survives verbatim.
-              each_pair(String.new(body)) do |idx, raw_name, raw_value|
-                slots << Slot.new(Miner::Location::Form, idx, decode(raw_name), raw_name,
-                  decode(raw_value), raw_value)
-              end
-            elsif want_parts && ct.starts_with?("multipart/form-data")
+              add_pairs(Miner::Location::Form, String.new(body), want_json, slots, numbers)
+            elsif !json && want_parts && ct.starts_with?("multipart/form-data")
               each_part(detail.request_head, body) { |part| slots << part.slot unless part.file }
-            elsif want_json && ct.includes?("json")
-              each_json_value(body) { |slot, number| (number ? numbers : slots) << slot }
             end
           end
 
@@ -207,6 +213,38 @@ module Gori
           end
 
           Surface.new(method_up, path, slots, numbers)
+        end
+
+        # The parameters of a query or a form, with the values of a JSON document in place of the
+        # parameter that holds it when `inside`.
+        private def self.add_pairs(loc : Miner::Location, text : String, inside : Bool,
+                                   slots : Array(Slot), numbers : Array(Slot)) : Nil
+          each_pair(text) do |idx, raw_name, raw_value|
+            slot = Slot.new(loc, idx, decode(raw_name), raw_name, decode(raw_value), raw_value)
+            slots << slot unless inside && add_embedded(slot, slots, numbers)
+          end
+        end
+
+        # The values of the JSON document `slot` holds (a tRPC `input`, react-admin's `filter`): text
+        # behind the closing brace only breaks the document. False when it holds no string, so that
+        # the parameter itself still stands for `ids=[1,2]`.
+        private def self.add_embedded(slot : Slot, slots : Array(Slot), numbers : Array(Slot)) : Bool
+          document = slot.value.to_slice
+          return false unless document.size <= NESTED_JSON_CAP && json_text?(document)
+          carrier = Carrier.new(slot)
+          text = false
+          each_json_value(document) do |value, number|
+            text ||= !number
+            (number ? numbers : slots) << value.copy_with(nested: true, carrier: carrier,
+              name: value.name.starts_with?('[') ? "#{slot.name}#{value.name}" : "#{slot.name}.#{value.name}",
+              key: value.key.empty? ? slot.name : value.key)
+          end
+          text
+        end
+
+        private def self.json_text?(bytes : Bytes) : Bool
+          first = bytes.find { |b| !b.unsafe_chr.ascii_whitespace? }
+          first == '{'.ord || first == '['.ord
         end
 
         # `slots` without the members a GraphQL or JSON-RPC envelope is read by. Changing `query`,
@@ -233,11 +271,17 @@ module Gori
         # `name@location` tokens. Length-prefixing stops a name containing '@'/','/':' from
         # colliding with a different set; sorting makes a reordered query dedup to one probe. This
         # is exactly reflected_param's historic format, now shared so every rule keys the same way.
+        # A list is one surface whatever its length (`ids=["a","b"]`).
         def self.dedup_key(rule_id : String, detail : Store::FlowDetail, method_upcase : String,
                            path : String, slots : Array(Slot)) : String
-          sig = slots.map { |s| "#{s.name.bytesize}:#{s.name}@#{s.loc.label}" }.sort!.join(",")
+          sig = slots.map do |s|
+            name = s.nested ? s.name.scrub.gsub(LIST_INDEX, "[]") : s.name
+            "#{name.bytesize}:#{name}@#{s.loc.label}"
+          end.uniq!.sort!.join(",")
           "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{path}|#{sig}"
         end
+
+        private LIST_INDEX = /\[\d+\]/
 
         # Rebuild `detail`'s request with each (slot ⇒ change) applied and every other byte
         # verbatim, the request line normalized to origin-form, per-location encoding, and
@@ -249,6 +293,7 @@ module Gori
           path, query = split_target(Active.origin_form(target))
           body = detail.request_body
           new_body = body
+          changes = with_carriers(changes)
 
           # Query: rebuild from the FULL split list so bare flags / empty / no-'=' segments pass
           # through verbatim; splitting-then-joining an unchanged query is the identity.
@@ -297,6 +342,22 @@ module Gori
           b = new_body || Bytes.empty
           io.write(b) unless b.empty?
           Fuzz::ContentLength.sync(io.to_slice, false)
+        end
+
+        # `changes` with those to values inside a parameter's JSON document made one change of that
+        # parameter.
+        private def self.with_carriers(changes : Array({Slot, Change})) : Array({Slot, Change})
+          inside = {} of Slot => Array({Slot, Change})
+          plain = changes.reject do |edit|
+            carrier = edit[0].carrier || next false
+            (inside[carrier.slot] ||= [] of {Slot, Change}) << edit
+          end
+          return changes if inside.empty?
+          inside.each do |outer, edits|
+            document = rebuild_json(outer.value.to_slice, edits) || next
+            plain << {outer, Change.new(replace: String.new(document))}
+          end
+          plain
         end
 
         # ── internals ────────────────────────────────────────────────────────────────
@@ -460,14 +521,14 @@ module Gori
           end
         end
 
-        # Yield {slot, is a number} for every string and number of a JSON body, the root's own
-        # first. Once per address, in first-appearance order, reading the LAST occurrence's value:
-        # what `JSON.parse(..)` reports, minus its failure on a number past Int64/Float64. Not
-        # `.scrub`: must read the same bytes build splices into, and a string value may carry
-        # non-UTF-8 bytes. `true`, `false` and `null` are no slots.
-        private def self.each_json_value(body : Bytes, & : Slot, Bool ->) : Nil
+        # Yield {slot, is a number} for every string and number of a JSON document, the root's own
+        # first, or false when it is none. Once per address, in first-appearance order, reading the
+        # LAST occurrence's value: what `JSON.parse(..)` reports, minus its failure on a number past
+        # Int64/Float64. Not `.scrub`: must read the same bytes build splices into, and a string
+        # value may carry non-UTF-8 bytes. `true`, `false` and `null` are no slots.
+        private def self.each_json_value(body : Bytes, & : Slot, Bool ->) : Bool
           last = {} of String => JsonSpans::Leaf
-          (json_leaves(body) || return).each { |leaf| last[leaf.pointer] = leaf }
+          (json_leaves(body) || return false).each { |leaf| last[leaf.pointer] = leaf }
           last.each_value do |leaf|
             raw = String.new(body[leaf.value_start, leaf.value_end - leaf.value_start])
             string = raw.starts_with?('"')
@@ -476,6 +537,21 @@ module Gori
             yield Slot.new(Miner::Location::Json, -1, leaf.label, leaf.pointer, value, value,
               leaf.key, nested: leaf.depth > 1), !string
           end
+          true
+        end
+
+        # Where the application's own arguments sit in the JSON body `slots` came from: `variables` of
+        # a GraphQL request and `params` of a JSON-RPC call when they hold any value, else the root ("").
+        def self.arguments_at(slots : Array(Slot)) : String
+          slots.each do |slot|
+            next unless slot.loc.json? && slot.carrier.nil?
+            at = case slot.raw_name
+                 when "/query"   then "/variables" if GRAPHQL_DOCUMENT.matches?(slot.value.scrub)
+                 when "/jsonrpc" then "/params"
+                 end
+            return at if at && slots.any? { |s| s.loc.json? && s.raw_name.rpartition('/')[0] == at }
+          end
+          ""
         end
 
         # Enumerate header / cookie slots from the head bytes. Byte-safe line walk (skips a line

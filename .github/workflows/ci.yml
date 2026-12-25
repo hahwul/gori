@@ -26,6 +26,7 @@ on:
       - scripts/spec_order.py
       - scripts/spec_profile.py
       - scripts/windows_specs.sh
+      - scripts/windows_specs.py
       - spec/scripts/spec_runners_spec.sh
       - scripts/bench_check.sh
       - scripts/script_check.sh

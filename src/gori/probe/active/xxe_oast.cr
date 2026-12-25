@@ -75,7 +75,7 @@ module Gori
           return false unless body.valid_encoding?
           return false if body.includes?('\0') || body.includes?("<!DOCTYPE")
           if encoding = body.match(/\A\x{FEFF}?<\?xml\s[^?]*encoding\s*=\s*["']([^"']+)["']/)
-            return false unless {"utf-8", "us-ascii"}.includes?(encoding[1].downcase)
+            return false unless ASCII_BASED.includes?(encoding[1].downcase)
           end
           true
         end
@@ -87,9 +87,13 @@ module Gori
                               (media.starts_with?("application/") && media.ends_with?("+xml"))
           parts.skip(1).all? do |part|
             name, _, encoding = part.partition('=')
-            name.strip != "charset" || {"utf-8", "us-ascii"}.includes?(encoding.strip.strip('"'))
+            name.strip != "charset" || ASCII_BASED.includes?(encoding.strip.strip('"'))
           end
         end
+
+        # Where the inserted ASCII reads as itself. SOAP services still declare the Latin ones; the
+        # body is spliced as it came, and one that is not valid UTF-8 as well is left alone.
+        ASCII_BASED = {"utf-8", "us-ascii", "iso-8859-1", "iso-8859-15", "windows-1252"}
 
         # SystemLiteral is not an XML attribute: '&' in a provider URL must remain literal,
         # not '&amp;' (which would change the callback token). Choose an absent quote instead.

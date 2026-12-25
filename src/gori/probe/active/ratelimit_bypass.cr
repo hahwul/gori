@@ -18,7 +18,7 @@ module Gori
       #   control  again
       #   probe    again with the same claimed IP, and if that is limited, with a fresh one
       # and flags a Medium bypass only when both controls are 429 and both probes were SERVED
-      # (2xx/3xx). The controls make the finding attributable: a window that elapsed since the
+      # (`served?`). The controls make the finding attributable: a window that elapsed since the
       # capture serves the first one, and the rule stops there.
       #
       # The first control goes out BEFORE the probe, and one served probe is not enough, because of
@@ -80,8 +80,8 @@ module Gori
           last = results.last? || return true
           case results.size
           when 1, 3 then !limited?(last)
-          when 2    then !served?(last)
-          else           served?(last)
+          when 2    then !served?(plan, last)
+          else           served?(plan, last)
           end
         end
 
@@ -90,7 +90,7 @@ module Gori
           return [] of Detection if results.size < 4
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status.
           return [] of Detection unless limited?(results[0]) && limited?(results[2])
-          return [] of Detection unless served?(results[1]) && results[3..].any? { |r| served?(r) }
+          return [] of Detection unless served?(plan, results[1]) && results[3..].any? { |r| served?(plan, r) }
           status = probe_status(results[1])
           [Detection.new("ratelimit_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible rate-limit bypass via spoofed client-IP header", Store::Severity::Medium,
@@ -100,10 +100,23 @@ module Gori
           [] of Detection
         end
 
-        # A served response is any success/redirect. Another 4xx/5xx is ambiguous (the limiter may
-        # have changed its answer, not been bypassed) and is intentionally not flagged.
-        private def served?(result : Repeater::Result) : Bool
-          result.ok? && (200..399).includes?(probe_status(result))
+        # The request got past the limiter: a success, a redirect, or the application's own verdict on
+        # it (a wrong password, an unknown id), which is what guessing behind a limiter is after. A
+        # proxy that dislikes the forged headers says 400 as well, so that one has to come as JSON. A
+        # 403 or a 5xx stays ambiguous: the limiter, or a WAF, may have changed its answer. So does a
+        # 404 where the probe names another host as well: that host may have no such page.
+        private def served?(plan : Plan, result : Repeater::Result) : Bool
+          return false unless result.ok?
+          status = probe_status(result)
+          return !other_host?(plan) if status == 404
+          (200..399).includes?(status) || VERDICTS.includes?(status) ||
+            (status == 400 && response_content_type(result).includes?("json"))
+        end
+
+        VERDICTS = {401, 422}
+
+        private def other_host?(plan : Plan) : Bool
+          Proxy::Codec::Http1.parse_request_head(plan.followups[0]).headers.has?("X-Forwarded-Host")
         end
 
         private def limited?(result : Repeater::Result) : Bool

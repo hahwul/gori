@@ -85,7 +85,7 @@ module Gori
             slots.flat_map { |slot| (1..REPEATS).map { |round| pair.call(slot, round) } })
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES),
             slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.value) },
-            InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots), followups)
+            InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots), followups, shared: 1)
         end
 
         # One grouped Detection per host, listing the params whose lone `\` changed the response
@@ -95,10 +95,10 @@ module Gori
           hits = confirmed(plan, results)
           return [] of Detection if hits.empty?
           base = page(plan, results[0])
-          names = hits.map { |i| "#{plan.params[i].name}#{describe_break(base, page(plan, results[unlike_leg(i)]))}" }
+          names = hits.map { |i| "#{plan.params[i].name}#{describe_break(base, page(plan, results[unlike_leg(plan, i)]))}" }
           [Detection.new("backslash_powered", Category::ACTIVE, detail.row.host, detail.row.url,
             "Server-side string interpretation (backslash escaping)", Store::Severity::Medium,
-            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(hits.first))]
+            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(plan, hits.first))]
         rescue
           [] of Detection
         end

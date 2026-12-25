@@ -417,9 +417,13 @@ module Gori
             next false if slot.raw_value.empty?
             v = slot.value.scrub
             next false if v.includes?("..") # already-traversing / degenerate
-            path_like?(slot.key.scrub, v)
+            path_like?(slot.key.scrub, v) || included?(s.path, slot.key.scrub, v)
           end
-          found = fitting.min_by? { |slot| file_rank(slot.key.scrub, slot.value.scrub) } || return nil
+          found = fitting.min_by? do |slot|
+            name, value = slot.key.scrub, slot.value.scrub
+            path_like?(name, value) ? file_rank(name, value) : 4 # `lang=en` after `file=report`
+          end
+          return nil unless found
           {s, found.copy_with(name: found.name.scrub)}
         end
 
@@ -439,6 +443,19 @@ module Gori
 
         # Values with a slash that name no file: a media type, a date and a time zone.
         NO_PATH = Utf8.tolerant(/\A(?:(?:#{MEDIA_TYPE})|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
+
+        # `index.php?page=about` and `/?view=home`: a word that a PHP site puts between a directory and
+        # `.php`. PHP takes `..` out of a path before it opens it, so the fold through a made-up
+        # directory works there. The names are ordinary ones, so the path has to look like it too.
+        PAGE_PARAMS = Set{"page", "view", "p", "inc", "content", "section", "module", "load", "pg"}
+        PART_PARAMS = Set{"lang", "language", "locale", "theme", "skin", "layout"}
+        WORD        = /\A[a-z][\w-]{1,40}\z/i
+
+        private def included?(path : String, name : String, value : String) : Bool
+          return false unless WORD.matches?(value)
+          php = path.ends_with?(".php")
+          PAGE_PARAMS.includes?(name.downcase) ? php || path == "/" : php && PART_PARAMS.includes?(name.downcase)
+        end
 
         # Path-like: the value carries a `/` or a file-extension tell, or the name is a conventional
         # file/path parameter AND the value is not a bare identifier.

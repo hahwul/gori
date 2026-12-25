@@ -47,13 +47,14 @@ module Gori
         # The other servers' index pages, each with the same two markers: a literal of the page, which
         # is also the prefilter, and what must stand beside it. Python's `http.server` and Tomcat share
         # a title, IIS names the parent directory in a way of its own and has none to name at the root,
-        # then Jetty and Express's serve-index. Caddy has no marker a page could not hold by chance.
+        # then Jetty, Vercel's `serve` and Express's serve-index. Caddy has no marker a page could not hold by chance.
         class_getter others : Array({Regex, Regex, Regex}) do
           [
             {/irectory [Ll]isting [Ff]or \[?\//, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
             {/\[To Parent Directory\]/, /<title>[^<]* - \/[^<]*<\/title>/i, /\[To Parent Directory\]<\/A>/i},
             {/ - \/<\/title>/, /<title>[^<]{1,255} - \/<\/title>/, /<H1>[^<]{1,255} - \/<\/H1><hr>/},
             {/Directory: \//, /<title>\s*Directory: \/[^<]*<\/title>/i, /<h1[^>]*>\s*Directory: \//i},
+            {/<title>Files within /, /<title>Files within [^<]{1,255}<\/title>/, /<ul id="files"/},
             {/listing directory \//, /<title>\s*listing directory \/[^<]*<\/title>/i, /<ul id="files"/i},
           ].map { |(needle, title, beside)| {Utf8.tolerant(needle), Utf8.tolerant(title), Utf8.tolerant(beside)} }
         end

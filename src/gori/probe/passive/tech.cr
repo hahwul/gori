@@ -211,7 +211,7 @@ module Gori
             {/\bwindow\.__NUXT__\b|\/_nuxt\//, "tech_nuxt", "Nuxt", false},
             {[/\bdata-v-[0-9a-f]{6,10}\b/, /\b__VUE__\b/, /\bVue\.createApp\b/], "tech_vue", "Vue", false},
             {/\bng-version\s*=\s*"([^"]+)"|\bng-app\b|\[ng-version\]/, "tech_angular", "Angular", true},
-            {/\bjquery[-.](\d+\.\d+(?:\.\d+)?)(?:\.min)?\.js\b|\bjQuery\.fn\.jquery\b|\/jquery(?:\.min)?\.js\b/, "tech_jquery", "jQuery", true},
+            {/\bj(?:query(?:[-.](\d+\.\d+(?:\.\d+)?)(?:\.slim)?(?:\.min)?\.js\b|(?<![.\-]jquery)(?<!types\/jquery)(?:@(\d+\.\d+(?:\.\d+)?)(?![\w.-])|\/(\d+\.\d+(?:\.\d+)?)\/(?:dist\/)?jquery(?:\.slim)?(?:\.min)?\.js\b)|(?<=\/wp-includes\/js\/jquery\/jquery)(?:\.min)?\.js\?ver=(\d+\.\d+(?:\.\d+)?)|(?<=\/jquery)(?:\.slim)?(?:\.min)?\.js\b)|Query\.fn\.jquery\b)/, "tech_jquery", "jQuery", true},
             {/<meta\s+name="generator"\s+content="WordPress\s+(\d+\.\d+(?:\.\d+)?)"|\/wp-(?:content|includes)\//, "tech_wordpress", "WordPress", true},
           ] of {Regex | Array(Regex), String, String, Bool}).map do |(markers, code, label, has_version)|
             {(markers.is_a?(Regex) ? [markers] : markers).map { |re| Utf8.tolerant(re) }, code, label, has_version}
@@ -227,7 +227,7 @@ module Gori
             # The first hit may be a version-less alternative (WordPress prints its
             # `/wp-content/` stylesheets before the generator meta), so look past it for one.
             ver = nil
-            text.scan(re) { |m| break ver = m[1] if m[1]? } if has_version
+            text.scan(re) { |m| (ver = m.captures.compact.first?) && break } if has_version
             title = ver ? "#{label} #{ver}" : label
             acc << tech(ctx, code, title, ver)
           end

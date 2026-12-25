@@ -16,6 +16,20 @@ private def confirmed(results : Array(Gori::Repeater::Result)) : Array(Gori::Rep
   results + results[2..]
 end
 
+private class Timed < Gori::Fuzz::Backend
+  getter origin : Gori::Fuzz::Origin = Gori::Fuzz::Origin.new("https", "acme.test", 443)
+
+  def initialize(&@handler : String -> Int64 | String)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    case took = @handler.call(String.new(bytes))
+    in Int64  then tresp(took)
+    in String then tresp(1_i64, took)
+    end
+  end
+end
+
 private def flow(store, target = "/diag?host=example.org")
   probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
 end
@@ -44,7 +58,7 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
       plan = rule.plan(flow(store, "/d?a=1&b=2&c=3&d=4")).not_nil!
       plan.params.size.should eq(Rule::MAX_PROBE_PARAMS)
       (plan.followups.size + 1).should eq(rule.requests_per_flow.end)
-      rule.requests_per_flow.should eq(4..10)
+      rule.requests_per_flow.should eq(3..10)
       rule.dedup_key(flow(store)).should eq(rule.plan(flow(store)).try(&.dedup_key))
     end
   end
@@ -130,6 +144,26 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
         rule.plan(post).should be_nil
         rule.plan(post, P::Active::Options.new(allow_unsafe: true)).should_not be_nil
       end
+    end
+  end
+
+  # `delays` answers each request's sleep, 0 for none; the durations of what was really sent.
+  it "sends the short sleep only behind a long one that held, and repeats only a pair that scaled" do
+    with_store do |store|
+      sends = ->(delay : Int32, String -> Int64 | String) do
+        sent = [] of String
+        origin = Timed.new do |wire|
+          sent << (URI.decode_www_form(wire.lines.first).match(/sleep (\d+)\)/).try(&.[1]) || "-")
+          delay.call(sent.last.to_i? || 0, wire)
+        end
+        dets = probe_run_only("cmd_injection_time_based", flow(store, "/d?a=1&host=x"), origin)
+        {sent, dets.size}
+      end
+      sends.call(->(_d : Int32, _w : String) { T0.as(Int64 | String) }).should eq({ %w[- - 4 4], 0 })
+      sends.call(->(_d : Int32, _w : String) { "timed out".as(Int64 | String) }).should eq({ %w[-], 0 })
+      sends.call(->(d : Int32, _w : String) { (d == 0 ? T0 : "timed out").as(Int64 | String) }).should eq({ %w[- - 4 4], 0 })
+      host = ->(d : Int32, w : String) { (w.includes?("host=x%24") ? T0 + d * 1_010_000 : T0).as(Int64 | String) }
+      sends.call(host).should eq({ %w[- - 4 4 2 04 02], 1 })
     end
   end
 end

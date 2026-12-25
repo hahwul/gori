@@ -822,7 +822,7 @@ module Gori::Probe
 
     def spec_worker_task(rule : Active::Rule, plan : Active::Plan, detail : Store::FlowDetail) : Int32?
       line = @spec_line ||= Line.new
-      execute_active(rule, plan, detail, worker_sender(detail, line))
+      execute_active(rule, plan, detail, worker_sender(detail, line), Active::Answers.new)
     end
 
     def spec_release_worker_sender : Nil

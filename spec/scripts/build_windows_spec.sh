@@ -3,6 +3,7 @@
 # for the native tools let the Linux scope runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
+unset GORI_VCPKG_CACHE_HIT
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -65,7 +66,7 @@ cat >bin/crystal <<'EOF'
 set -eu
 case "$1" in
   env) echo libs ;;
-  eval) echo check >> steps; echo 3.5.4 ;;
+  eval) echo check >> steps; echo "${SELECTED_VERSION:-3.5.4}" ;;
   build)
     [[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
     [[ $3 == -o && $5 == --static ]]
@@ -79,3 +80,22 @@ diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\nrun\nbuild --no-debug\
 : >steps
 bash "$script" dummy.cr bin/dummy.exe --release
 diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --release\n') steps
+
+# Missing install metadata and partial hits still take the install path.
+: >steps
+GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
+diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\n') steps
+mkdir -p C:/vcpkg/installed/vcpkg
+echo installed > C:/vcpkg/installed/vcpkg/status
+: >steps
+GORI_VCPKG_CACHE_HIT=false bash "$script" dummy.cr bin/dummy.exe --no-debug
+diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\n') steps
+
+# An exact hit skips only vcpkg. Both builds still verify the overlay.
+: >steps
+GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
+GORI_VCPKG_CACHE_HIT=true bash "$script" --specs shard 0 1
+diff -u <(printf 'check\nshards\nbuild --no-debug\ncheck\nshards\nbuild --no-debug\nrun\n') steps
+: >steps
+if GORI_VCPKG_CACHE_HIT=true SELECTED_VERSION=wrong bash "$script" dummy.cr bin/dummy.exe; then exit 1; fi
+diff -u <(printf 'check\n') steps

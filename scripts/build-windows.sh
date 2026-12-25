@@ -34,27 +34,35 @@ if [[ -z "$baseline" ]]; then
   echo "build-windows: packaging/windows/vcpkg.json has no builtin-baseline" >&2
   exit 1
 fi
-# VCPKG_ROOT may be a developer checkout. Never switch a parent repository
-# or carry local port edits into the pinned build.
-if [[ ! -e "$vcpkg_root/.git" ]]; then
-  echo "build-windows: expected a vcpkg checkout at $vcpkg_root" >&2
-  exit 1
+installed=C:/vcpkg/installed
+libdir="$installed/$triplet/lib"
+# Only setup-windows supplies an exact hit for the same hosted image,
+# manifest and installer. Partial restores, local and release builds still
+# use vcpkg. Always check the selected OpenSSL version below.
+if [[ ${GORI_VCPKG_CACHE_HIT:-} == true && -s $installed/vcpkg/status && -d $libdir ]]; then
+  echo "Using cached $triplet libraries for vcpkg baseline $baseline"
+else
+  # VCPKG_ROOT may be a developer checkout. Never switch a parent repository
+  # or carry local port edits into the pinned build.
+  if [[ ! -e "$vcpkg_root/.git" ]]; then
+    echo "build-windows: expected a vcpkg checkout at $vcpkg_root" >&2
+    exit 1
+  fi
+  changes=$(git -C "$vcpkg_root" status --porcelain --untracked-files=no)
+  if [[ -n "$changes" ]]; then
+    echo "build-windows: refusing to switch $vcpkg_root with local changes" >&2
+    exit 1
+  fi
+  if ! git -C "$vcpkg_root" cat-file -e "${baseline}^{commit}" 2>/dev/null; then
+    git -C "$vcpkg_root" fetch --no-tags origin "$baseline" \
+      || git -C "$vcpkg_root" fetch --no-tags origin master
+  fi
+  git -C "$vcpkg_root" checkout --detach --no-overwrite-ignore "$baseline"
+  echo "vcpkg baseline ${baseline}"
+  vcpkg install --triplet "$triplet" \
+    --x-manifest-root="packaging/windows" \
+    --x-install-root="$installed"
 fi
-changes=$(git -C "$vcpkg_root" status --porcelain --untracked-files=no)
-if [[ -n "$changes" ]]; then
-  echo "build-windows: refusing to switch $vcpkg_root with local changes" >&2
-  exit 1
-fi
-if ! git -C "$vcpkg_root" cat-file -e "${baseline}^{commit}" 2>/dev/null; then
-  git -C "$vcpkg_root" fetch --no-tags origin "$baseline" \
-    || git -C "$vcpkg_root" fetch --no-tags origin master
-fi
-git -C "$vcpkg_root" checkout --detach --no-overwrite-ignore "$baseline"
-echo "vcpkg baseline ${baseline}"
-vcpkg install --triplet "$triplet" \
-  --x-manifest-root="packaging/windows" \
-  --x-install-root="C:/vcpkg/installed"
-libdir="C:/vcpkg/installed/$triplet/lib"
 overlay="$PWD/.windows-openssl"
 mkdir -p "$overlay"
 for name in ssl crypto; do

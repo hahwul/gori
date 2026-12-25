@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
 cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
+cp scripts/windows_specs.py "$tmp/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
 unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR
@@ -221,7 +222,8 @@ file=${2%:*}
 while (( $# )); do
   if [[ $1 == --junit_output ]]; then
     [[ $2 == "$GORI_SPEC_JUNIT_DIR/$file.xml" ]]
-    mkdir -p "$(dirname "$2")"
+    # All shared report directories must exist before any worker starts.
+    [[ -d $GORI_SPEC_JUNIT_DIR/suite/nested && -d $(dirname "$2") ]]
     count=$(wc -l < "$file.lines")
     echo "<testsuite><testcase file='spec/$file' line='1' time='$count'/></testsuite>" > "$2"
     shift 2
@@ -245,18 +247,45 @@ end
 EOF
 echo 'it "retry" do' > retry.cr
 cp retry.cr fail.cr
-GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr > retry.log
+mkdir -p suite/nested
+cp retry.cr suite/nested/other.cr
+GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr suite/nested/other.cr > retry.log
 diff -u <(printf '2\n3\n4\n') 'sample tests.cr.lines'
 [[ $(cat retry.txt) == retry.cr && $(wc -l < retry.cr.lines) == 2 ]]
 # One report per file, even after a retry. Keep only the final attempt.
 python3 scripts/spec_profile.py --junit reports > reports.tsv
-diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\n') reports.tsv
+diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\nspec/suite/nested/other.cr\t1\t1\n') reports.tsv
 if scripts/windows_specs.sh runner fail.cr > failure.log; then exit 1; fi
 [[ $(wc -l < fail.cr.lines) == 2 ]]
+grep -q 'failing: 1 (of 1 retried alone)' failure.log
+if scripts/windows_specs.sh runner 2>no-files.log; then exit 1; fi
 if scripts/windows_specs.sh runner missing.cr 2>missing.log; then exit 1; fi
 echo 'describe "no matching declarations" do' > empty.cr
 if scripts/windows_specs.sh runner empty.cr 2>empty.log; then exit 1; fi
 grep -q 'No example locations in empty.cr' empty.log
+
+printf '#!/bin/sh\nexec sleep 20\n' > bin/sleeper
+chmod +x bin/sleeper
+# Timing hints affect the queue only. Use the Windows column, preserve
+# ties and keep unmeasured files even when the snapshot is out of date.
+PYTHONPATH=scripts python3 - <<'PY'
+from pathlib import Path
+import windows_specs as win
+
+weights = Path("scripts/spec_weights.tsv")
+files = ["new", "slow here", "same", "slow elsewhere"]
+assert win.scheduled(files) == files
+weights.write_text("file\tlight\tseconds\twindows_seconds\n"
+                   "slow elsewhere\t0\t99\t1\nslow here\t1\t0\t20\n"
+                   "removed\t1\t0\t100\nsame\t0\t1\t20\n")
+assert win.scheduled(files) == ["slow here", "same", "slow elsewhere", "new"]
+weights.write_text("same\t0\t10\n")
+assert win.scheduled(files) == ["same", "new", "slow here", "slow elsewhere"]
+weights.unlink()
+
+win.TIMEOUT = 0.1
+assert "TIMEOUT" in win.run("sleeper", [])
+PY
 
 # Local reruns reuse the existing cache and execute again, CI always builds.
 export XDG_CACHE_HOME="$tmp/local-cache"

@@ -111,6 +111,17 @@ describe Gori::Probe::Active::XxeOast do
     end
   end
 
+  it "takes a document in an ASCII-based encoding, spliced as it came" do
+    with_store do |store|
+      opts = Gori::Probe::Active::Options.new(allow_unsafe: true, oob: XmlMinter.new)
+      body = %(<?xml version="1.0" encoding="ISO-8859-1"?><a><b>keep</b></a>)
+      plan = rule.plan(xml_flow(store, body, content_type: "text/xml; charset=iso-8859-1"), opts).not_nil!
+      String.new(plan.request).should end_with("<a><b>keep</b></a>")
+      latin = String.new(Bytes[0x3c, 0x61, 0x3e, 0xe9, 0x3c, 0x2f, 0x61, 0x3e]) # <a>é</a>
+      rule.plan(xml_flow(store, latin, content_type: "text/xml; charset=iso-8859-1"), opts).should be_nil
+    end
+  end
+
   it "declines existing DTDs, unknown prologs, unsupported encodings and large bodies" do
     with_store do |store|
       minter = XmlMinter.new

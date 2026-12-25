@@ -232,8 +232,8 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
-  it "requests_per_flow is 6..10, and up to 18 with a candidate (default posture)" do
-    rule.requests_per_flow.should eq(6..18)
+  it "requests_per_flow is 4..6, and up to 18 with a candidate (default posture)" do
+    rule.requests_per_flow.should eq(4..18)
   end
 
   it "drops a delay the confirming pair does not repeat, and one shorter than the sleep asked for" do

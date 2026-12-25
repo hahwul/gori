@@ -1,6 +1,7 @@
 require "./types"
 require "./insertion_points"
 require "./paired_rule"
+require "./error_based_sqli"
 require "./lfi_param_traversal"
 require "../../utf8"
 
@@ -50,8 +51,9 @@ module Gori
       class BooleanBlindSqli < PairedRule
         # Probe at most this many params per flow (enumeration order, across all locations). The
         # default keeps the automatic scan light-touch: a parameter that reaches no query costs one
-        # request, two when its name or value asks for a second breakout. AGGRESSIVE raises both the
-        # cap and the breakout set (`contexts`).
+        # request, one more when it is a number or a column, and for other text the quotes that
+        # `error_based_sqli` asks about anyway. AGGRESSIVE raises both the cap and the breakout set
+        # (`contexts`).
         MAX_PROBE_PARAMS            =  3
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
@@ -107,8 +109,8 @@ module Gori
 
         # LIKE '%…%' context: `%' AND '1%'='1` / `%' AND '1%'='2`. The usual shape of a search box,
         # where STRING_CTX cannot land: the `%'` the query itself appends closes the last literal,
-        # so `'1'='1%'` is false and its TRUE leg returns nothing. By default only a parameter with
-        # the name of a search box gets it.
+        # so `'1'='1%'` is false and its TRUE leg returns nothing. By default a search box gets it, and
+        # any other text.
         LIKE_CTX = Breakout.new("like", "", "%25%27%20AND%20%27{a}%25%27%3D%27{b}",
           Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]()/i))
 
@@ -143,12 +145,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # One request for the captured page and one per breakout of a parameter that reaches no
-        # query; `PairedRule` has what a candidate adds. Two breakouts at most by default. AGGRESSIVE
+        # One request for the captured page and one per parameter that reaches no query, or two for a
+        # number and for text; `PairedRule` has what a candidate adds. Two breakouts at most by default. AGGRESSIVE
         # sends more (every breakout, ≤10 params) but the sub-tab annotation reports the default
         # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(2 * MAX_PROBE_PARAMS)
+          2..PairedRule.most(2 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -163,27 +165,54 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY (`owners`).
-          asked = slots.flat_map { |slot| contexts(slot.name, slot.raw_value, opts.aggressive).map { |b| {slot, b} } }
+          login = login?(slots.map(&.name))
+          asked = slots.flat_map { |slot| contexts(slot.name, slot.raw_value, opts.aggressive, login).map { |b| {slot, b} } }
           pair = ->(slot : InsertionPoints::Slot, b : Breakout, round : Int32) do
             {b.falsy(round), b.truthy(round)}.map { |change| InsertionPoints.build(detail, [{slot, change}]) }
           end
           pairs = asked.map { |(slot, b)| pair.call(slot, b, 0) }
           repeats = asked.flat_map { |(slot, b)| (1..REPEATS).map { |round| pair.call(slot, b, round) } }
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
+          gates = slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: ErrorBasedSqli::PAYLOAD)}]) }
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
-            key_string(detail, s.method, s.path, slots, opts), paired_followups(detail, pairs, repeats))
+            key_string(detail, s.method, s.path, slots, opts), paired_followups(detail, pairs, repeats, gates),
+            shared: 1 + gates.size)
+        end
+
+        # One gate per parameter, the quotes of `error_based_sqli`: behind them no query parses. They
+        # speak for the LIKE pair of a parameter that is no search field, which few need. The other
+        # pairs are asked in any case, since a handler that catches the error may answer with the very
+        # page that was captured (`{"available":false}`).
+        private def gates(plan : Plan) : Int32
+          plan.params.size
+        end
+
+        private def gate(plan : Plan, index : Int32) : Int32?
+          owner, breakout = asked(plan)[index]? || return nil
+          owner if breakout.label == LIKE_CTX.label && !search?(plan.params[owner].name)
+        end
+
+        # Nor is the LIKE pair asked of a validator, which refuses the string pair's false leg as it
+        # did the quotes. In a LIKE that leg is a query that parses.
+        private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
+          return true if super
+          owner = gate(plan, index) || return false
+          string = asked(plan).index { |(param, _)| param == owner } || return false
+          quotes, leg = results[1 + owner]?, results[unlike_leg(plan, string)]?
+          return false unless quotes && leg && Evidence.complete?(quotes) && Evidence.complete?(leg)
+          probe_status(quotes).in?(400, 422) && !Differential::Baseline.moved?(page(plan, quotes), page(plan, leg))
         end
 
         # Fire a param when ANY of its breakouts shows TRUE≈baseline AND FALSE≉baseline both times.
         # One grouped Critical Detection per host.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          owner = owners(plan)
+          owner = asked(plan).map(&.[0])
           hits = confirmed(plan, results).uniq! { |pair| owner[pair] }
           return [] of Detection if hits.empty?
           names = hits.map { |pair| "param `#{plan.params[owner[pair]].name}`" }
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Boolean-based blind SQL injection (true/false differential)", Store::Severity::Critical,
-            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(hits.first))]
+            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(plan, hits.first))]
         rescue
           [] of Detection
         end
@@ -195,11 +224,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # The param, by index, that each pair of the plan probes. A default plan has fewer pairs than
-        # an AGGRESSIVE one, whatever its parameters are.
-        private def owners(plan : Plan) : Array(Int32)
+        # The param, by index, and the breakout of each pair of the plan. A default plan has fewer pairs
+        # than an AGGRESSIVE one, whatever its parameters are.
+        private def asked(plan : Plan) : Array({Int32, Breakout})
+          login = login?(plan.params.map(&.name))
           default, every = {false, true}.map do |aggressive|
-            plan.params.each_with_index.flat_map { |(p, i)| Array.new(contexts(p.name, p.canary, aggressive).size, i) }.to_a
+            plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login).map { |b| {i, b} } }.to_a
           end
           pair_count(plan) == default.size ? default : every
         end
@@ -211,6 +241,7 @@ module Gori
         end
 
         private def without_echo(text : String) : String
+          text = text.gsub(GATE_ECHO, "") if GATE_ECHO.matches?(text)
           return text unless ECHO.matches?(text)
           BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "\\1") }
         end
@@ -224,15 +255,34 @@ module Gori
         # spellings of a quote that the patterns themselves start with.
         ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{OPEN})?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|CASE#{GAP}WHEN#{GAP}[135]/i)
 
+        # The quotes of a gate, as a page prints them behind the value.
+        GATE_ECHO = Utf8.tolerant(/#{QUOTE}(?:\\?"|&#0?34;|&#x22;|&quot;|%22|\\u0022)/i)
+
+        # Whether these are the fields of a login, which counts its failures and compares with `=`.
+        private def login?(names : Array(String)) : Bool
+          names.any? { |name| PASSWORD.matches?(name.scrub) }
+        end
+
+        PASSWORD = /(?:pass(?:word|wd|phrase)?|pwd)\]?\z/i
+
+        private def search?(name : String) : Bool
+          LfiParamTraversal::SEARCH_PARAMS.includes?(field(name))
+        end
+
+        # A JSON value's name is its path.
+        private def field(name : String) : String
+          name.scrub.downcase.rpartition('.')[2]
+        end
+
         # The breakouts one param gets, by its name and its captured value as spelled.
-        private def contexts(name : String, raw_value : String, aggressive : Bool) : Array(Breakout)
-          # A JSON value's name is its path.
-          key = name.scrub.downcase.rpartition('.')[2]
-          fitted = fitted(key, raw_value.scrub)
+        private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool = false) : Array(Breakout)
+          fitted = fitted(field(name), raw_value.scrub)
           return fitted ? GENERAL + [fitted] : GENERAL if aggressive
           return [STRING_CTX, fitted] if fitted
-          return [STRING_CTX, LIKE_CTX] if LfiParamTraversal::SEARCH_PARAMS.includes?(key)
-          numeric?(raw_value) ? [STRING_CTX, NUMERIC_CTX] : [STRING_CTX]
+          return [STRING_CTX, LIKE_CTX] if search?(name)
+          return [STRING_CTX, NUMERIC_CTX] if numeric?(raw_value)
+          # A filter by a part of a name goes by the name of its column (`?title=lamp`).
+          login || raw_value.empty? || TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX] : [STRING_CTX, LIKE_CTX]
         end
 
         private def fitted(key : String, value : String) : Breakout?

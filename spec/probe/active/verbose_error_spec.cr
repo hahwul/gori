@@ -201,6 +201,31 @@ describe A::VerboseError do
       end
     end
 
+    it "inside the envelope of a GraphQL or JSON-RPC call, which would not reach the handler broken" do
+      with_store do |store|
+        {
+          %({"operationName":"U","query":"query U($id: ID!){user(id:$id){name}}","variables":{"id":"42"}}) => %("variables":{"id":["42"]}}),
+          %({"jsonrpc":"2.0","method":"user.get","params":{"id":"42","n":5},"id":1})                       => %("params":{"id":["42"],"n":[5]},"id":1}),
+        }.each do |body, sent|
+          crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", PYTHON_TRACE}
+          backend = ProbeSimOrigin.new(->(req : String) { req.ends_with?(sent) ? crash : {"400 Bad Request", HTML, "bad request"} })
+          run(store, backend, post_flow(store, "application/json", body), UNSAFE).size.should eq(1), sent
+        end
+        # Nothing to change inside, so the envelope itself.
+        backend = origin({"200 OK", HTML, PAGE})
+        run(store, backend, post_flow(store, "application/json", %({"jsonrpc":"2.0","method":"ping","id":1})), UNSAFE)
+        backend.wire.first.should end_with(%({"jsonrpc":["2.0"],"method":["ping"],"id":[1]}))
+      end
+    end
+
+    it "on a parameter that holds a JSON document, sent as an array itself" do
+      with_store do |store|
+        backend = origin({"200 OK", HTML, PAGE})
+        run(store, backend, search_flow(store, target: "/s?filter=%7B%22q%22:%22x%22,%22n%22:1%7D&ids=%5B1%5D"))
+        backend.wire.first.should start_with("GET /s?filter%5B%5D=%7B%22q%22:%22x%22,%22n%22:1%7D&ids%5B%5D=%5B1%5D ")
+      end
+    end
+
     it "keeps an anti-CSRF token scalar so the handler still runs" do
       with_store do |store|
         crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", PYTHON_TRACE}

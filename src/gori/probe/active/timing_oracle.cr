@@ -64,6 +64,22 @@ module Gori
           (sent // 2 - cases...cases).none? { |i| confirms?(t0, results[2 + 2 * i]?, results[3 + 2 * i]?) }
         end
 
+        # The short leg of a pair whose long one was cut off or came back too soon, and the repeat of a
+        # pair that did not scale: neither can confirm any more. Most parameters reach no interpreter,
+        # and an origin that hangs on one payload would hang on the next.
+        def self.needless?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          pair, leg = (results.size - 2).divmod(2)
+          return false if pair < 0
+          if leg == 1
+            long = results.last
+            return !Evidence.complete?(long) || long.duration_us < MIN_LONG_US
+          end
+          first = pair - cases(plan)
+          return false if first < 0
+          t0 = stable_baseline(results) || return true
+          !confirms?(t0, results[2 + 2 * first]?, results[3 + 2 * first]?)
+        end
+
         # The cases whose pair scaled both times. Case `i`'s long leg sits at `2 + 2 * i`.
         def self.confirmed(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
           t0 = stable_baseline(results) || return [] of Int32

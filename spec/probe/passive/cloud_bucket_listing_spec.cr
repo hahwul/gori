@@ -91,4 +91,14 @@ describe Gori::Probe::Passive::CloudBucketListing do
         req_headers: "Authorization: Firebase x\r\n")).should_not contain("cloud_bucket_listing")
     end
   end
+
+  it "reads a GCS list of folders alone, asked for with a delimiter" do
+    with_store do |store|
+      folders = %({\n  "kind": "storage#objects",\n  "prefixes": [\n    "backups/",\n    "users/"\n  ]\n})
+      bucket(store, folders, target: "/storage/v1/b/acme/o?delimiter=/", ct: "application/json")
+        .select(&.code.==("cloud_bucket_listing")).map(&.evidence).should eq(["GCS JSON object list"])
+      empty = %({\n  "kind": "storage#objects",\n  "prefixes": []\n})
+      probe_codes_of(bucket(store, empty, ct: "application/json")).should_not contain("cloud_bucket_listing")
+    end
+  end
 end

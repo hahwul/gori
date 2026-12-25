@@ -94,12 +94,16 @@ module Gori
       #
       # `standby` holds the indexes of follow-ups that are sent only when the server refused an earlier
       # request (`Evidence.refused?`), each with the index of that one's result, see `Rule#marked`.
+      #
+      # `shared` counts the requests from the first on that another check of the same flow may have
+      # asked already (`Answers`).
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
         probe_timeout : Time::Span? = nil,
         oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
-        standby : Hash(Int32, Int32) = {} of Int32 => Int32
+        standby : Hash(Int32, Int32) = {} of Int32 => Int32,
+        shared : Int32 = 0
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority
@@ -293,13 +297,16 @@ module Gori
         # `probe_slots` for a rule that changes every parameter in one request, nil when there are
         # none or more than it may touch. One group per request: the JSON values below the root go
         # in a second one, since a validator that refuses one of them (an enum, a date) answers for
-        # the whole request, and would hide what the first group shows on its own.
-        protected def batch_groups(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
-                                   opts : Options) : Array(Array(InsertionPoints::Slot))?
+        # the whole request, and would hide what the first group shows on its own. The parameters
+        # that hold a JSON document make a third when `documents`, for what an application prints of
+        # one that it could not parse.
+        protected def batch_groups(surface : InsertionPoints::Surface, detail : Store::FlowDetail, opts : Options,
+                                   documents : Bool = false) : Array(Array(InsertionPoints::Slot))?
           slots = probe_slots(InsertionPoints.application_slots(surface.slots), detail, opts)
           nested, flat = slots.partition(&.nested)
           return nil if slots.empty? || flat.size > opts.max_params
-          [flat, nested.first(opts.max_params)].reject(&.empty?)
+          whole = documents ? nested.compact_map(&.carrier.try(&.slot)).uniq! : [] of InsertionPoints::Slot
+          [flat, nested.first(opts.max_params), whole.first(opts.max_params)].reject(&.empty?)
         end
 
         # `groups` of a batch rule with a canary for each slot, and what its plan needs of them.
@@ -328,26 +335,40 @@ module Gori
         # reads no line that long refuses them all. So a batch rule asks once more when its first
         # group was refused, with those of its slots alone that take any text, and no more of them
         # than ROOM holds `payload` bytes each. Refused again, it asks about up to ALONE of them one by
-        # one.
-        protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32) : Marked
+        # one, and then about the typed ones: only one of those need be the strict one. A typed one
+        # that stands alone gets a second try only from a rule that spells it otherwise (`in_place`).
+        protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32, respelled : Bool = false) : Marked
           marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
           params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
-          free = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 && !TYPED_VALUE.matches?(slot.value.scrub) }
+          own = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 }
+          typed, free = own.partition { |(slot, _)| typed?(slot) }
           # An empty field may be of any type (`min=&max=`).
           filled = free.reject { |(slot, _)| slot.value.empty? }
           free = (filled.empty? ? free : filled).first({ROOM // payload, 1}.max)
           spares = marks.size
           joint = !free.empty? && free.size < marks.first.size
           marks << free if joint
-          free.first(ALONE).each { |mark| marks << [mark] } if free.size > 1
+          alone = joint && free.size == 1 ? typed : free + typed
+          alone.first(ALONE).each { |mark| marks << [mark] } if marks.first.size > 1 || (respelled && !typed.empty?)
           Marked.new(params, marks, spares, joint)
         end
 
         # What a query string may be long behind IIS, less the captured one.
         ROOM = 1600
 
+        # `payload` in place of the value. Asked `again` after a refusal, a typed value keeps its
+        # start: `/^\d+/` looks no further than that and hands the rest on. Not the first time,
+        # since the page about a value that is no number (`parseInt(id)` is NaN) prints it too.
+        protected def in_place(slot : InsertionPoints::Slot, payload : String, again : Bool) : InsertionPoints::Change
+          InsertionPoints::Change.new(replace: again && typed?(slot) ? "#{slot.value}#{payload}" : payload)
+        end
+
+        private def typed?(slot : InsertionPoints::Slot) : Bool
+          TYPED_VALUE.matches?(slot.value.scrub)
+        end
+
         # A number, a list of them, a boolean, a date or a UUID.
-        TYPED_VALUE = /\A(?:-?\d+(?:[.:,-]\d+)*(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?|true|false|\h{8}(?:-\h{4}){3}-\h{12})\z/i
+        TYPED_VALUE = /\A(?:-?\d+(?:[.:,-]\d+)*(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?|true|false|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z/i
 
         # The finding of a one-probe rule whose plan carries a second group (`batch_groups`): each
         # answer is read on its own, and the strongest one is reported with the request behind it.
@@ -548,10 +569,11 @@ module Gori
 
         # The request with the given slots' shape changed and every other byte verbatim: each query,
         # form or multipart key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), and when a JSON slot is among
-        # them every top-level member the block accepts is wrapped in `json_open`…`json_close`.
+        # them every top-level member the block accepts is wrapped in `json_open`…`json_close`, or every
+        # one of the object that the root holds as `json_at`.
         # Content-Length re-synced for a body change.
         protected def reshaped(detail : Store::FlowDetail, path : String, slots : Array(InsertionPoints::Slot),
-                               key_suffix : String, json_open : String, json_close : String,
+                               key_suffix : String, json_open : String, json_close : String, json_at : String = "",
                                & : JsonSpans::Member, Bytes -> Bool) : Bytes
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           query = Active.origin_form(target).partition('?')[2]
@@ -565,7 +587,13 @@ module Gori
           json = slots.any?(&.loc.json?)
           if json
             original = body
-            body = wrapped_json(original, json_open, json_close) { |m| yield m, original }
+            from, to = json_at.empty? ? {0, body.size} : (member_span(body, json_at) || {0, 0})
+            part = original[from, to - from]
+            io = IO::Memory.new(body.size + 32)
+            io.write(original[0, from])
+            io.write(wrapped_json(part, json_open, json_close) { |m| yield m, part })
+            io.write(original[to, original.size - to])
+            body = io.to_slice
           end
           bytes = rebuild_query(detail.request_head, body, path, query)
           in_form.empty? && in_parts.empty? && !json ? bytes : Fuzz::ContentLength.sync(bytes, true)
@@ -575,6 +603,12 @@ module Gori
           list = pairs.split('&')
           slots.each { |slot| list[slot.index] = "#{slot.raw_name}#{key_suffix}=#{slot.raw_value}" }
           list.join('&')
+        end
+
+        # Where the value of the root's member `key` lies, the last one of that name.
+        private def member_span(body : Bytes, key : String) : {Int32, Int32}?
+          JsonSpans.root_object(body).try &.members.reverse_each.find { |m| m.key == key }
+            .try { |m| {m.value_start, m.value_end} }
         end
 
         # Every top-level member the block accepts is wrapped; a duplicated key is wrapped at every

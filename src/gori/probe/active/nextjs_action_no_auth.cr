@@ -114,7 +114,8 @@ module Gori
           # (An empty-bodied mutation bypass isn't detectable by response diffing — accepted FN.)
           answer = action_result(stripped)
           original = action_result(captured)
-          return [] of Detection if answer.empty? || original.empty?
+          # An action that returned nothing has nothing to keep from anyone.
+          return [] of Detection if answer.empty? || original.empty? || VOID_RESULT.matches?(Utf8.text(original))
           return [] of Detection unless Differential.page(200, answer).same?(Differential.page(200, original))
 
           aid = action_id(Proxy::Codec::Http1.parse_request_head(detail.request_head))
@@ -125,6 +126,9 @@ module Gori
         rescue
           [] of Detection
         end
+
+        # The one row of an action that returned `undefined` or `null`.
+        VOID_RESULT = /\A\d+:(?:"\$undefined"|null)\s*\z/
 
         # The RSC payload without row 0, `0:{"a":"$@1","f":"","b":"<build id>"}`. Next.js sends that
         # row for every action, so on a short result it outweighs the result.

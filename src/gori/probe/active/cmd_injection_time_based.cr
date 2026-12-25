@@ -44,11 +44,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a (long, short) pair per parameter, sent again to confirm a candidate.
+        # 2 baselines + a long leg per parameter, the short one where that was slow, and both again to
+        # confirm a candidate.
         # AGGRESSIVE raises the parameter cap, but the sub-tab annotation reports the default
         # posture like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          4..(2 + 4 * MAX_PROBE_PARAMS)
+          3..(2 + 4 * MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -79,6 +80,10 @@ module Gori
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           TimingOracle.stop_after?(plan, results)
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          TimingOracle.needless?(plan, results)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
