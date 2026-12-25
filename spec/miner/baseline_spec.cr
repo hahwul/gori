@@ -501,6 +501,20 @@ describe "Gori::Miner.decide against a width-matched control" do
     M.decide(report, probe, no_candidates, loc, ref, byte_delta: 0).kind.should eq(M::DiffKind::Length)
   end
 
+  it "allows a page that takes names apart one word for each seam in them" do
+    M.seams("page_size-maxCount").should eq(3)
+    M.seams("X-Forwarded-For").should eq(2)
+    M.seams("URL").should eq(0)
+    report = mk_report(status: 200, base_length: 100_i64, length_tol: 10_i64, base_words: 50, words_tol: 5)
+    spelled = mk_probe(status: 200, length: 510_i64, words: 100)
+    echoes = mk_ref(length: 500_i64, words: 80, echo: 1.0).copy_with(apart: 1.0)
+    M.decide(report, spelled, no_candidates, loc, echoes, seams: 20).kind.should eq(M::DiffKind::None)
+    M.decide(report, spelled, no_candidates, loc, echoes).kind.should eq(M::DiffKind::Words)
+    # One that prints a name as it is has no use for the allowance.
+    verbatim = mk_ref(length: 500_i64, words: 80, echo: 1.0)
+    M.decide(report, spelled, no_candidates, loc, verbatim, seams: 20).kind.should eq(M::DiffKind::Words)
+  end
+
   it "reads the status off the control too" do
     # A location whose control comes back 403 is one where 403 is the ordinary answer; a
     # candidate that gets 200 is the anomaly, and against the baseline's 200 it looked normal.
