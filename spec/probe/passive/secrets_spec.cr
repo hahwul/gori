@@ -190,4 +190,60 @@ describe Gori::Probe::Passive::Secrets do
       entry[0].matches?(text).should be_true, text
     end
   end
+
+  # What a vendor publishes, and what a signature names, is in many pages and opens nothing.
+  it "passes over an upload form's key id, a published key and a slot for a password" do
+    id = PROBE_AWS_KEY_ID
+    policy = %("x-amz-security-token":"#{"T0" * 400}","policy":"eyJleHA","signature":"a=")
+    azurite = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/" + "K1SZFPTOtr/KBHBeksoGMGw=="
+    silent = [
+      %({"url":"https://b.s3.amazonaws.com/","fields":{"key":"a","AWSAccessKeyId":"#{id}",#{policy}}}),
+      %(<input type="hidden" name="AWSAccessKeyId" value="#{id}"><input type="hidden" name="policy" value="eyJleHA">),
+      "AKIA" + "111111111EXAMPLE", "ghp" + "_16C7e42F292c6912E7710c838347Ae178B4a",
+      "AccountName=devstoreaccount1;AccountKey=#{azurite}",
+      "postgres://user:\#{password}@host/db", "postgres://user:%PASSWORD%@host/db", "postgres://user:$db_password@host/db",
+      "postgres://postgres:mysecretpassword@db:5432/app", "postgres://user:YourStrongPassword@host/db",
+      "mongodb+srv://myDatabaseUser:D1fficultP%40ssw0rd@cluster0.example.mongodb.net/?w=majority",
+    ]
+    fires = [
+      %({"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"}), %({"AccessKeyId":"#{id}","SecretAccessKey":"x"}),
+      %({"creds":{"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"},"x":{"policy":"a"}}),
+      "AccountName=shop;AccountKey=#{"b7" * 43}==", "ghp" + "_#{"a1" * 18}",
+      "postgres://svc:YourStrongPassword@db.acme.test/app", "postgres://app:kX9fj2Lq0aPz@db:5432/app",
+      "mysql://app:secretsauce77@db",
+    ]
+    matched = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.any? { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) } }
+    silent.each { |text| {text, matched.call(text)}.should eq({text, false}) }
+    fires.each { |text| {text, matched.call(text)}.should eq({text, true}) }
+  end
+
+  it "recognizes each vendor's token at its own length, alone and inside a URL" do
+    label = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.select { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) }.map(&.[1]) }
+    alnum, hex = "a1B2c3D4", "0a1b2c3d"
+    telegram = ":AA" + alnum * 4 + "x"
+    {
+      "https://api.telegram.org/bot1234567890#{telegram}/sendMessage"            => "Telegram bot token",
+      "1234567890#{telegram}"                                                    => "Telegram bot token",
+      "https://hooks.slack.com/workflows/T0ABC/A0ABC/123456789/#{alnum * 3}"     => "Slack webhook url",
+      "https://hooks.slack.com/triggers/T0ABC/123456789/#{hex * 4}"              => "Slack webhook url",
+      "https://discord.com/api/v10/webhooks/123456789012345678/#{alnum * 8}abcd" => "Discord webhook url",
+      "hvs.#{alnum * 3}"                                                         => "HashiCorp Vault token",
+      "#{alnum}a1B2c3.atlasv1.#{alnum * 8}abc"                                   => "Terraform Cloud token",
+      "pat#{alnum}a1B2c3.#{hex * 8}"                                             => "Airtable access token",
+      "pat-na1-#{hex}-1234-1234-1234-#{hex}0a1b"                                 => "HubSpot access token",
+      "ntn_12345678901#{alnum * 4}abc"                                           => "Notion token",
+      "lin_api_#{alnum * 5}"                                                     => "Linear API key",
+      "NRAK-#{"A1B2C3D4E" * 3}"                                                  => "New Relic user key",
+      "PMAK-#{hex * 3}-#{hex * 4}0a"                                             => "Postman API key",
+      "whsec_#{alnum * 4}"                                                       => "Stripe webhook secret",
+      "npm_#{alnum * 4}abcd"                                                     => "npm access token",
+      "glsa_#{alnum * 4}_#{hex}"                                                 => "Grafana service account token",
+      "dop_v1_#{hex * 8}"                                                        => "DigitalOcean token",
+    }.each do |text, name|
+      {text, label.call(text)}.should eq({text, [name]})
+      {text, label.call("x#{text}")}.should eq({text, [] of String}) unless text.starts_with?("https")
+    end
+    ["x1234567890#{telegram}", "12345678901#{telegram}", "x.atlasv1.#{alnum * 8}abc", "hvs.#{"abcdefgh" * 3}"]
+      .each { |text| {text, label.call(text)}.should eq({text, [] of String}) }
+  end
 end

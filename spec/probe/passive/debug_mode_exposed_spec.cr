@@ -41,4 +41,38 @@ describe Gori::Probe::Passive::DebugModeExposed do
       end
     end
   end
+
+  it "flags the exception pages of Rack, Sinatra and Symfony" do
+    with_store do |store|
+      {
+        "<p>You're seeing this error because you use <code>Rack::ShowExceptions</code>.</p>"           => "Rack/Sinatra debug page (show_exceptions)",
+        "You're seeing this error because you have\nenabled the <code>show_exceptions</code> setting." => "Rack/Sinatra debug page (show_exceptions)",
+        %(<div class="exception-summary "><div class="container">)                                     => "Symfony exception page (APP_DEBUG)",
+        %(<div class="trace trace-as-html" id="trace-box-1">)                                          => "Symfony exception page (APP_DEBUG)",
+      }.each { |body, label| debug_pages(store, body).should eq([label]) }
+      debug_pages(store, "<p>Why am I seeing this error because you use &lt;code&gt;Rack::ShowExceptions?</p>").should be_empty
+    end
+  end
+
+  it "finds a toolbar at the end of a long page" do
+    with_store do |store|
+      page = "<p>#{"lorem ipsum " * 8}</p>" * 1500
+      debug_pages(store, %(<html>#{page}<div id="djDebug" class="djdt-hidden"></body>)).should eq(["Django Debug Toolbar"])
+      debug_pages(store, %(<html>#{page}<script src="/_debugbar/assets/javascript?v=1"></script></body>)).should eq(["Laravel Debugbar"])
+    end
+  end
+
+  # An upgrade guide names the package, an answer the class.
+  it "takes Ignition's and Whoops's names for their page only on an error" do
+    with_store do |store|
+      {"composer require spatie/laravel-ignition" => "Laravel Ignition debug page", "at Whoops\\Run->handleError()" => "PHP Whoops error page"}.each do |text, label|
+        found = ->(status : Int32) do
+          probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n", status: status, body: "<p>#{text}</p>")
+            .select(&.code.==("debug_mode_exposed")).map(&.evidence)
+        end
+        found.call(500).should eq([label])
+        found.call(200).should be_empty
+      end
+    end
+  end
 end

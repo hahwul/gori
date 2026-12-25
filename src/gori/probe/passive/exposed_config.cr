@@ -66,7 +66,8 @@ module Gori
             {/\A\x{FEFF}?(?:(?:(?:#|(?![\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
-            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,/,
+            # `wp-config-sample.php` ships with `password_here`.
+            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,(?!\s*['"]password_here['"])/,
              WP_CONFIG, Store::Severity::High},
             # Spring Boot Actuator /env: the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,
@@ -108,13 +109,15 @@ module Gori
 
         # A line of a `.env`: `KEY=value` with an optional `export`.
         class_getter env_line : Regex { /\A(?:export\s+)?([A-Z][A-Z0-9_.\-]*)\s*=\s*(.*)\z/i }
-        class_getter env_secret : Regex { /SECRET|PASSWORD|PASSWD|_PASS\z|TOKEN|_KEY\z|_URI\z|DATABASE_URL|_DSN\z/i }
+        class_getter env_secret : Regex { /SECRET|PASSWORD|PASSWD|_PASS\z|_PWD\z|TOKEN|_KEY\z|_URI\z|DATABASE_URL|_DSN\z/i }
+        # `REDIS_URL=redis://:p4ss@cache:6379`, under whatever name.
+        class_getter url_password : Regex { /\A[a-z][a-z0-9+.\-]*:\/\/[^\s\/:@]*:[^\s\/@]+@/i }
 
         # The structure alone: at least two assignments, nothing that is not one, and one of them a
         # secret that has a value. `Active::ExposedFiles`, whose body answered to `/.env` itself,
         # needs no more.
         def self.dotenv_lines?(text : String) : Bool
-          secret_line?(text) { |key, value| env_secret.matches?(key) && !value.empty? && value != "null" && !value.starts_with?('#') }
+          secret_line?(text) { |key, value| (env_secret.matches?(key) || url_password.matches?(value)) && !value.empty? && value != "null" && !value.starts_with?('#') }
         end
 
         # The same for a body nobody asked for by that name. It must open as one does, name the
@@ -130,20 +133,21 @@ module Gori
         class_getter dotenv_secret : Regex { Utf8.tolerant(/(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|password|secret)[ \t]*=[ \t]*["']?[^\s"'#]/) }
 
         # Every line is an assignment, a comment or an ini section, there are two of the first, and
-        # the block accepts one of them. A value in double quotes may run over lines (a PEM key).
+        # the block accepts one of them. A quoted value may run over lines (a PEM key).
         private def self.secret_line?(text : String, & : String, String -> Bool) : Bool
           lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') || l.starts_with?(';') || l.starts_with?("//") || ini_section.matches?(l) }
           # The scan prefix may have cut the last line.
           lines.pop if lines.size > 2 && text.bytesize >= SCAN_PREFIX
           return false if lines.size < 2
-          secret = quoted = false
+          secret = false
+          quote = nil
           lines.each do |line|
-            if quoted
-              quoted = !line.ends_with?('"')
+            if quote
+              quote = nil if line.ends_with?(quote)
               next
             end
             m = env_line.match(line) || return false
-            quoted = m[2].starts_with?('"') && m[2].count('"') == 1
+            quote = m[2][0]?.try { |c| c if c.in?('"', '\'') && m[2].count(c) == 1 }
             secret ||= yield m[1], m[2].strip(%q('" ))
           end
           secret
@@ -174,12 +178,13 @@ module Gori
 
           # A page of markup is not one of these files, it quotes one (a post about exposed `.git`
           # directories, WordPress or Spring docs). phpinfo() is the one that IS a page, and an
-          # include can put wp-config.php into one: raw, where a page that quotes it writes `&lt;?php`.
+          # include can put wp-config.php into one: raw, where a page that quotes it writes
+          # `&lt;?php`. So does a post served as JSON or Markdown, or it quotes the one line.
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
             next unless pattern.matches?(text)
-            next if markup && label == WP_CONFIG && !ExposedConfig.raw_php.matches?(text)
+            next if label == WP_CONFIG && !ExposedConfig.raw_php.matches?(text)
             acc << det(ctx, label, severity)
           end
           check_dotenv(ctx, acc, text) unless markup

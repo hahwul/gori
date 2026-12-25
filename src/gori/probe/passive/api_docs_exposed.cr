@@ -74,6 +74,13 @@ module Gori
         class_getter spec_version : Regex { Utf8.tolerant(/"openapi"\s*:\s*"3|"swagger"\s*:\s*"2/) }
         class_getter spec_paths : Regex { Utf8.tolerant(/"paths"\s*:/) }
 
+        # What a specification's first member is called, whichever order it was written in. A large
+        # document is read past its first 64 KiB only when it opens so: that decode was half of what
+        # a big JSON answer cost.
+        class_getter spec_opening : Regex do
+          Utf8.tolerant(/\A\x{FEFF}?\s*+\{\s*+"(?:openapi|swagger|info|paths|components|servers|security|tags|webhooks|externalDocs|definitions|parameters|responses|securityDefinitions|basePath|host|schemes|consumes|produces|jsonSchemaDialect|x-[^"\\]{1,64})"/)
+        end
+
         # The same document in YAML, which no server agrees on a type for: its version key opens the
         # file, behind comments, and `paths` is a key of the first level.
         class_getter yaml_version : Regex do
@@ -82,7 +89,7 @@ module Gori
         class_getter yaml_paths : Regex { Utf8.tolerant(/^["']?paths["']?[ \t]*:/m) }
 
         # Types a server sends a specification under besides JSON's own.
-        FILE_TYPES = Set{"text/plain", "application/octet-stream", "text/yaml", "text/x-yaml", "text/vnd.yaml",
+        FILE_TYPES = Set{"text/plain", "application/octet-stream", "binary/octet-stream", "text/yaml", "text/x-yaml", "text/vnd.yaml",
                          "application/yaml", "application/x-yaml", "application/vnd.oai.openapi"}
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -125,7 +132,7 @@ module Gori
           # A normal JSON response stays on the shared 64 KiB prefix. Only a capped prefix
           # that does not already contain the complete structural pair gets the bounded second
           # look, preventing broad large-body work while recovering late `paths` objects.
-          if ctx.body_capped? && !(ApiDocsExposed.spec_version.matches?(text) && ApiDocsExposed.spec_paths.matches?(text))
+          if ctx.body_capped? && ApiDocsExposed.spec_opening.matches?(text) && !(ApiDocsExposed.spec_version.matches?(text) && ApiDocsExposed.spec_paths.matches?(text))
             text = ctx.structured_body_text
           end
           return unless text && ApiDocsExposed.spec_version.matches?(text) && ApiDocsExposed.spec_paths.matches?(text)

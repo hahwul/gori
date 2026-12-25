@@ -97,4 +97,17 @@ describe Gori::Probe::Passive::ApiDocsExposed do
         .should_not contain("api_docs_exposed")
     end
   end
+
+  # The second look costs another decode, so a large answer of any other shape does without it.
+  it "looks past the body prefix only for a document that opens as a specification" do
+    with_store do |store|
+      found = ->(opening : String) do
+        body = %({#{opening}"components":{"x":"#{"a" * 70_000}"},"openapi":"3.0.3","paths":{"/u":{}}})
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+          content_type: "application/json", body: body)).includes?("api_docs_exposed")
+      end
+      ["", %("info":{},), %("x-logo":{},), %("tags":[],)].each { |opening| {opening, found.call(opening)}.should eq({opening, true}) }
+      [%("data":[],), %("id":1,)].each { |opening| {opening, found.call(opening)}.should eq({opening, false}) }
+    end
+  end
 end

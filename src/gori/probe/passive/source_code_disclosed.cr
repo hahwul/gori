@@ -59,7 +59,7 @@ module Gori
         # `application/x-trash` is what Debian's mime.types gives `.bak`, `.old` and `~` files.
         PAGE_TYPES = {"text/html", "application/xhtml+xml", "text/plain", "application/octet-stream",
                       "application/x-httpd-php", "application/x-httpd-php-source", "application/x-php",
-                      "text/x-php", "application/x-trash"}
+                      "text/x-php", "application/x-trash", "binary/octet-stream"}
 
         # What a request carrying source would hold, lowercased: raw and percent-encoded.
         REQUEST_OPENERS = {"<?php", "%3c%3fphp", "<%@", "%3c%25@", "%3c%25%40"}

@@ -155,9 +155,13 @@ module Gori
         # The `anon` JWT of a Supabase project, which its docs put in the page: row-level security is
         # what guards the data. `service_role` is the secret one.
         def self.supabase_anon?(value : String) : Bool
+          supabase_role?(value, "anon")
+        end
+
+        def self.supabase_role?(value : String, role : String) : Bool
           return false unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
           claims = Base64.decode_string(segment)
-          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"anon"))
+          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
         rescue Base64::Error
           false
         end

@@ -78,6 +78,15 @@ module Gori
             {[] of Regex,
              /<title>Starlette Debugger<\/title>/,
              "Starlette debug page", Store::Severity::Medium},
+            # `Rack::ShowExceptions`, and Sinatra's copy of it, by the footer that names the setting.
+            {[] of Regex,
+             /seeing this error because you\s+(?:use\s+<code>Rack::ShowExceptions<\/code>|have\s+enabled\s+the\s+<code>show_exceptions<\/code>)/,
+             "Rack/Sinatra debug page (show_exceptions)", Store::Severity::Medium},
+            # Symfony's exception page, which a production install with `APP_DEBUG=1` has without the
+            # profiler and its header.
+            {[] of Regex,
+             /<div class="(?:exception-summary[ "]|trace trace-as-html")/,
+             "Symfony exception page (APP_DEBUG)", Store::Severity::Medium},
             # Laravel Ignition (the modern debug page). Its client bundle / config marker.
             {[/ignition/i, /flare-client/i],
              /laravel-ignition|"ignitionConfig"|flare-client/i,
@@ -102,8 +111,20 @@ module Gori
             {[] of Regex,
              /<h1>An unhandled exception occurred while processing the request\.<\/h1>/,
              "ASP.NET Core developer exception page", Store::Severity::Medium},
-            # The toolbars a framework adds to every page: queries, session, configuration, each by
-            # the element or the asset it puts there itself.
+          ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
+            {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
+          end
+        end
+
+        # Names of a package or a class, which an upgrade guide or an answer prints too. The page
+        # itself is always an error.
+        ERROR_ONLY = Set{"Laravel Ignition debug page", "PHP Whoops error page"}
+
+        # The toolbars a framework adds to every page: queries, session, configuration, each by the
+        # element or the asset it puts there itself. They stand just before `</body>`, so they are
+        # looked for in the larger prefix.
+        class_getter toolbars : Array({Array(Regex), Regex, String, Store::Severity}) do
+          ([
             {[/debugbar/i] of Regex,
              /<script\b[^>]{0,200}>[^<]{0,300}?new PhpDebugBar\.DebugBar\(|(?:src|href)\s*=\s*["'][^"'<>\s]{0,200}\/_debugbar\/assets\//,
              "Laravel Debugbar", Store::Severity::Medium},
@@ -129,13 +150,18 @@ module Gori
           text = ctx.body_text
           return if text.nil? || text.empty?
 
-          DebugModeExposed.signatures.each do |(prefilters, pattern, label, severity)|
-            next unless prefilters.empty? || prefilters.any?(&.matches?(text))
-            next unless pattern.matches?(text)
-            acc << det(ctx, label, severity)
-          end
-
+          error = ctx.response.try(&.status.>=(400))
+          report(ctx, acc, text, DebugModeExposed.signatures) { |label| error || !ERROR_ONLY.includes?(label) }
+          report(ctx, acc, ctx.client_body_text || text, DebugModeExposed.toolbars) { true }
           check_aspnet(ctx, acc, text)
+        end
+
+        private def report(ctx : Context, acc : Array(Detection), text : String,
+                           table : Array({Array(Regex), Regex, String, Store::Severity}), & : String -> Bool) : Nil
+          table.each do |(prefilters, pattern, label, severity)|
+            next unless prefilters.empty? || prefilters.any?(&.matches?(text))
+            acc << det(ctx, label, severity) if pattern.matches?(text) && yield label
+          end
         end
 
         # Symfony's web profiler stamps X-Debug-Token(-Link) on EVERY response while it is on, so

@@ -21,7 +21,11 @@ module Gori
 
         # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
         # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|(?:db|root|user)[_\-]?pass(?:word|wd)?@(?![\w\-]+\.)|changeme@|secret@|yourpass|&lt;|%3C)|[<{\[•]|\$[{\x28]|%\x28|\$[A-Z_]+@|\*{3}|\d{1,5};)[^\s:@\/]{8,}@)
+        #
+        # The password is no slot for one (`<password>`, `#{password}`, `$db_password`, `%PASSWORD%`),
+        # nor MongoDB's example. On a host with no dot, which is a compose file's, it is not made of
+        # the words a README writes there either (`mysecretpassword`, `password123`).
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|(?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4}@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$[A-Za-z_]+@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@)
 
         # A vendor's own placeholder: the key format with its random part written as a run
         # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
@@ -38,31 +42,36 @@ module Gori
 
         # The third field is an optional prefilter, true of every text the pattern matches. A
         # caller reading a short value can ignore it.
+        #
+        # PCRE skips to a pattern's first two bytes, so a pattern whose prefix opens on a pair every
+        # script is full of (`li`, `np`, `gl`) opens on the rarer end of that prefix instead and looks
+        # back for the rest: 20µs a megabyte against 60 to 120.
         class_getter patterns : Array({Regex, String, Regex?}) do
           ([
-            # The two key ids AWS itself publishes as documentation placeholders are screened out.
-            # `AKIAIOSFODNN7EXAMPLE` (and its `ASIA` temporary-credential twin) is the SigV4
-            # signing example carried verbatim through the AWS docs, the CLI guide and every
-            # tutorial quoting them, and `AKIAI44QH8DHBEXAMPLE` is the IAM guide's; a page
-            # reproducing one is documenting AWS, not leaking a key. This is the same retirement
-            # the Google client id and the Mapbox `pk.` token below got, narrowed to a fixed pair
-            # of world-known strings rather than a heuristic — a real key id is unscreened, and
-            # the example SECRET beside them (`wJalrXUtnFEMI/…EXAMPLEKEY`) is a shapeless 40-char
-            # blob that no pattern here ever matched.
+            # The key ids AWS publishes as documentation placeholders all end in `EXAMPLE`
+            # (`AKIAIOSFODNN7EXAMPLE` in the SigV4 signing example, `AKIAI44QH8DHBEXAMPLE` in the IAM
+            # guide, a dozen more across the service guides); a page reproducing one is documenting
+            # AWS, not leaking a key. One real id in 36^7 ends so. The example SECRET beside them
+            # (`wJalrXUtnFEMI/…EXAMPLEKEY`) is a shapeless 40-char blob that no pattern here ever
+            # matched.
             #
             # Nor does a SIGNATURE that names its key: a presigned S3 URL or an upload form carries
             # the id so the bucket can look the key up, and the secret never leaves the server. That
             # is the id followed by its SigV4 scope (`/20260101/us-east-1/…`, however the page
             # escapes the slash), or the SigV2 query parameter. `AWSAccessKeyId=` at the start of a
-            # line is the downloaded `rootkey.csv`, so only the one inside a query is screened.
-            {/\b(?:AKIA|ASIA)(?!IOSFODNN7EXAMPLE\b|I44QH8DHBEXAMPLE\b)[0-9A-Z]{16}\b
+            # line is the downloaded `rootkey.csv`, so only the one inside a query is screened. A
+            # SigV2 upload form names it in a field instead, next to the `policy` it signed, in the
+            # page or in the JSON the page builds the form from.
+            {/\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
-              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})/x, AWS_KEY_ID},
-            {/\bgh(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
+              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})
+              (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'][^{}]{0,8192}?["'][Pp]olicy["'])/x, AWS_KEY_ID},
+            # GitHub's documentation prints one token under every prefix.
+            {/\bgh(?!._16C7e42F292c6912E7)(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
-            {/\bglpat-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
-            {/\bglptt-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{40})(?![0-9A-Za-z_\-])/, "GitLab pipeline trigger token"},
+            {/pat-(?<=\bglpat-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
+            {/tt-(?<=\bglptt-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{40})(?![0-9A-Za-z_\-])/, "GitLab pipeline trigger token"},
             # Every issued Slack token carries numeric team/user/bot id segments, so a body with no
             # digit at all is the docs placeholder (`xoxb-your-bot-token`, `xoxb-xxxxxxxx-xxxx`).
             # The lookahead is BOUNDED (≤32, no digits in its own class): an unbounded `[0-9A-Za-z\-]*\d`
@@ -73,7 +82,7 @@ module Gori
             # Stripe LIVE keys only (test keys aren't sensitive); the prefix is distinctive.
             {/\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/, "Stripe secret key"},
             {/\bSG\.[\w\-]{16,}\.[\w\-]{16,}\b/, "SendGrid API key"},
-            {/\bnpm_[0-9A-Za-z]{36}\b/, "npm access token"},
+            {/m_(?<=\bnpm_)[0-9A-Za-z]{36}\b/, "npm access token"},
             # The header alone is not a key: crypto libraries carry it to parse or build a PEM, and
             # docs print it around a placeholder. So key material must follow, 40 base64 characters
             # where every real key's first line has 64. What may stand between is the line break as
@@ -108,7 +117,7 @@ module Gori
             # these as `GOCSPX-` + 28 chars since 2021, so it is prefix-anchored and high-
             # confidence like the rest of this list, and a server has no business emitting one.
             {/\bGOCSPX-[A-Za-z0-9_\-]{28}\b/, "Google OAuth client secret"},
-            {/\bhttps:\\?\/\\?\/hooks\.slack\.com\\?\/services\\?\/T[0-9A-Za-z]+\\?\/B[0-9A-Za-z]+\\?\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
+            {/\bhttps:\\?\/\\?\/hooks\.slack\.com\\?\/(?:services\\?\/T[0-9A-Za-z]+\\?\/B[0-9A-Za-z]+|workflows\\?\/T[0-9A-Z]+\\?\/A[0-9A-Z]+\\?\/\d+|triggers\\?\/[TE][0-9A-Z]+\\?\/\d+)\\?\/[0-9A-Za-z]{16,}/, "Slack webhook url"},
             {/\bSK[0-9a-f]{32}\b/, "Twilio api key"},
             # LLM provider keys. Both vendors' formats are prefix-anchored and long, so the
             # prefix alone is already the discriminator — the length floors just stop a prose
@@ -125,23 +134,33 @@ module Gori
             {/\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{20,}/, "Square access token"},
             # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part. Anchored on
             # its `:AA`, with the id looked back for: opening on `\d{8,10}` made every digit of a
-            # minified bundle a start to try, which was most of this whole list's time.
-            {/:AA(?<=\b\d{8}:AA|\b\d{9}:AA|\b\d{10}:AA)[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
+            # minified bundle a start to try, which was most of this whole list's time. In the API's
+            # own URL the id follows `bot`.
+            {/:AA(?<=\b\d{8}:AA|\b\d{9}:AA|\b\d{10}:AA|\bbot\d{8}:AA|\bbot\d{9}:AA|\bbot\d{10}:AA)[A-Za-z0-9_\-]{32,35}\b/, "Telegram bot token"},
             {/\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}/, "PyPI API token"},
             # Hugging Face user/org access token (`hf_` + 34 alphanumerics) and DigitalOcean
             # personal / OAuth / refresh tokens (`dop_v1_` / `doo_v1_` / `dor_v1_` + 64 hex). Both
             # are fixed-length, so the trailing \b keeps a longer or shorter run from matching.
             {/\bhf_[A-Za-z0-9]{34}\b/, "Hugging Face token"},
-            {/\bdo[opr]_v1_[a-f0-9]{64}\b/, "DigitalOcean token"},
+            {/_v1_(?<=\bdo[opr]_v1_)[a-f0-9]{64}\b/, "DigitalOcean token"},
             # Azure Storage connection string — AccountKey is the credential; the surrounding
             # DefaultEndpointsProtocol/AccountName literals make it unmistakable.
-            # .NET's JSON writers escape `+` and `=`.
-            {/AccountKey(?:=|\\u003[Dd])(?:[A-Za-z0-9+\/]|\\u002[Bb]|\\\/){86}(?:==|(?:\\u003[Dd]){2})/, "Azure Storage account key"},
+            # .NET's JSON writers escape `+` and `=`. The storage and Cosmos emulators have one fixed
+            # key each, which Microsoft publishes and its SDK carries.
+            {/AccountKey(?:=|\\u003[Dd])(?!Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1|C2y6yDjf5\/R\+ob0N8A7Cgv30VRDJIWE)(?:[A-Za-z0-9+\/]|\\u002[Bb]|\\\/){86}(?:==|(?:\\u003[Dd]){2})/, "Azure Storage account key"},
             {/SharedAccessKey=[A-Za-z0-9+\/]{43}=(?![A-Za-z0-9+\/=])/, "Azure Service Bus key"},
             # Vendor keys with a prefix of their own and a fixed shape, none of them meant for a
             # page. A format with a weak prefix (`dapi`, `r8_`, `key-`) is left out.
-            {/\bhvs\.[A-Za-z0-9_\-]{90,120}(?![A-Za-z0-9_\-])/, "HashiCorp Vault token"},
-            {/\bglsa_[A-Za-z0-9]{32}_[0-9a-fA-F]{8}\b/, "Grafana service account token"},
+            {/\bhvs\.(?:[A-Za-z0-9_\-]{90,120}|(?=[A-Za-z]{0,23}\d)[A-Za-z0-9]{24})(?![A-Za-z0-9_\-])/, "HashiCorp Vault token"},
+            {/\.atlasv1\.(?<=\b[A-Za-z0-9]{14}\.atlasv1\.)[A-Za-z0-9_\-=]{60,70}/, "Terraform Cloud token"},
+            {/\bpat[A-Za-z0-9]{14}\.[0-9a-f]{64}\b/, "Airtable access token"},
+            {/\bpat-(?:na|eu)\d-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/, "HubSpot access token"},
+            {/tn_(?<=\bntn_)\d{11}[A-Za-z0-9]{35}\b/, "Notion token"},
+            {/_api_(?<=\blin_api_)[A-Za-z0-9]{40}\b/, "Linear API key"},
+            {/\bNRAK-[A-Z0-9]{27}\b/, "New Relic user key"},
+            {/\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b/, "Postman API key"},
+            {/\bwhsec_[A-Za-z0-9+\/]{32,}/, "Stripe webhook secret"},
+            {/sa_(?<=\bglsa_)[A-Za-z0-9]{32}_[0-9a-fA-F]{8}\b/, "Grafana service account token"},
             {/\bdckr_[po]at_[A-Za-z0-9_\-]{27,}/, "Docker Hub token"},
             {/\bATATT3xFfGF0[A-Za-z0-9_\-=]{60,}/, "Atlassian API token"},
             {/\bsb_secret_[A-Za-z0-9_\-]{22,}/, "Supabase secret key"},
@@ -150,7 +169,7 @@ module Gori
             {/\bsk-or-v1-[0-9a-f]{64}\b/, "OpenRouter API key"},
             {/\bxai-[A-Za-z0-9]{80}\b/, "xAI API key"},
             {/\bxkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16}\b/, "Brevo API key"},
-            {/\bdiscord(?:app)?\.com\\?\/api\\?\/webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
+            {/\bdiscord(?:app)?\.com\\?\/api\\?\/(?:v\d{1,2}\\?\/)?webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
             # A database/broker URI carrying inline credentials — the single most common shape a
             # leaked config file or a stack trace exposes. Guarded twice against the tutorial /
             # docs-page false positive that a bare `scheme://user:pass@host` would produce: the
@@ -166,7 +185,7 @@ module Gori
             # Nor is `postgres:postgres@db` one: the user's name again, on a host with no dot, is
             # the compose file every image's README prints. On a real host it stays reported, and so
             # is `root:rootpassword`. JDBC's `sqlserver://host:1433;user=a@b` has a port there.
-            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net)\b)[\w.\-]+/,
+            {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net|mongodb\.net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?)} }
         end
