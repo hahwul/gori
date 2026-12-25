@@ -52,6 +52,8 @@ compile_specs() (
         divisor=16
         driver_flags=(--codegen-gc 26)
       elif (( count > 32 )); then
+        # UI integration batches retain more of the inference heap.
+        divisor=12
         driver_flags=(--codegen-gc 16)
       fi
     fi

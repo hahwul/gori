@@ -134,7 +134,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | --- | ---: | ---: |
 | 21–31 | 8 | 8 |
 | 32 (reserved for controllers) | 16 | 26 |
-| 33–128 | 8 | 16 |
+| 33–128 | 12 | 16 |
 | 129 or more | 8 | 22 |
 
 All compiler processes exit before the test starts. Batches run
