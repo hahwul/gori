@@ -54,12 +54,14 @@ module Gori::Tui
     # about to change. The typed query then filters this fixed list; the Runner re-checks a
     # picked tab row in the state it will run in. nil ⇒ Global only.
     def capture(here : ActionContext?, ctx : Verb::ExecContext) : Nil
-      @tab_all = here ? @registry.for_view(here.scope, here.section, ctx, here.subtabs) : [] of Verb::Definition
-      # Other panes can supply a location hint only. They never join the
-      # executable results, even when the operator presses Enter on a miss.
-      @other_panes.clear
+      # Check availability once at capture. Other panes supply hints only.
       if here
-        @other_panes = @registry.for_scope(here.scope, ctx).reject { |v| @tab_all.includes?(v) }
+        @tab_all, @other_panes = @registry.for_scope(here.scope, ctx).partition do |verb|
+          Verb::Registry.in_view?(verb.section, here.section, here.subtabs)
+        end
+      else
+        @tab_all.clear
+        @other_panes.clear
       end
       @tab_titles.clear
       (@tab_all + @other_panes).each do |verb|

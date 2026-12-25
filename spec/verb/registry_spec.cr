@@ -183,6 +183,27 @@ describe Gori::Verb do
       reg.has_section?(scope, :tab).should be_true
     end
 
+    it "keeps scope order but resolves late family registration and availability on each lookup" do
+      reg = Registry.new
+      scope = Gori::Verb::Scope::Notes
+      ctx = FakeExecContext.new
+      reg.for_scope(scope, ctx).should be_empty
+      enabled = false
+      reg.register(Definition.new("test.first", "First", "", scope, intent: :to_z) { |_| nil })
+      reg.register(Definition.new("test.other", "Other", "", Gori::Verb::Scope::Body) { |_| nil })
+      reg.register(Definition.new("test.hidden", "Hidden", "", scope, hidden: true) { |_| nil })
+      reg.register(Definition.new("test.live", "Live", "", scope, available: ->(_c : ExecContext) { enabled }) { |_| nil })
+      reg.for_scope(scope, ctx).map(&.id).should eq(["test.first"])
+      reg.register_family(Gori::Verb::Family.new(:show, "Show…", 'Z', :view, [{:to_z, 'z'}]))
+      reg.registered_in_view(scope, :common).map(&.id).should eq(%w[test.first test.live])
+      reg.registered_in_view(scope, :common).first.family.should eq(:show)
+      enabled = true
+      reg.for_scope(scope, ctx).map(&.id).should eq(%w[test.first test.live])
+      reg.for_scope(scope, ctx).first.family.should eq(:show)
+      enabled = false
+      reg.for_scope(scope, ctx).map(&.id).should eq(["test.first"])
+    end
+
     it "gates verbs by availability (P4) and hides cursor verbs from the palette" do
       reg = Gori::Verbs.registry
       ctx = FakeExecContext.new
@@ -204,6 +225,33 @@ describe Gori::Verb do
       ctx = FakeExecContext.new
       reg.search("quit", ctx).first.id.should eq("app.quit")
       reg.search("zzxq-nope", ctx).should be_empty
+    end
+
+    it "keeps title word boundaries, keyword prefixes and separated words in distinct score tiers" do
+      scope = Gori::Verb::Scope::Notes
+      word = Definition.new("demo.a", "오늘의-Calendar", "", scope) { |_| nil }
+      keyword = Definition.new("demo.b", "Open", "", scope, keywords: ["calendar"]) { |_| nil }
+      inside = Definition.new("demo.c", "Recalculate", "", scope) { |_| nil }
+      top = Gori::Fuzzy.score("cal", "cal").not_nil!
+      Registry.score(word, "cal").should eq(top - 1)
+      Registry.score(keyword, "cal").should eq(top - 2)
+      Registry.score(inside, "cal").should eq(Gori::Fuzzy.score("cal", "recalculate demo.c"))
+      reg = Registry.new
+      reg.rank([inside, keyword, word], "CAL").should eq([word, keyword, inside])
+      reg.rank([inside, keyword, word], "cal\topen").should eq([keyword])
+      Registry.strong?(keyword, "cal\topen").should be_true
+    end
+
+    it "keeps input order for tied scores and registration order within each browse group" do
+      reg = Registry.new
+      verbs = Array.new(60) do |i|
+        Definition.new("calendar.#{60 - i}", "Show calendar", "", Gori::Verb::Scope::Global) { |_| nil }
+      end
+      verbs.each { |v| reg.register(v) }
+      ctx = FakeExecContext.new
+      reg.for_scope(Gori::Verb::Scope::Global, ctx).should eq(verbs)
+      reg.rank(verbs.reverse, "calendar").should eq(verbs.reverse)
+      reg.for_scope(Gori::Verb::Scope::Global, ctx, "show").should eq(verbs)
     end
 
     it "ranks a displayed title once and ignores bare counts and scattered letters in it" do
