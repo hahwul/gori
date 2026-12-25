@@ -260,6 +260,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # Assign the largest remaining batch to the least loaded runner.
       # Whole batches keep local and CI compiler inputs identical.
       make_batches()
+      # The last Windows CI runner builds and smoke-tests the application
+      # first. Allow three minutes for that work before assigning its share.
+      smoke = windows && total > 1 && ENVIRON["GORI_WINDOWS_SMOKE_SHARD"] == total - 1
+      if (smoke) load[total - 1] = 180
       for (i = 0; i <= last; i++) {
         next_batch = -1
         for (j = 0; j <= last; j++)
@@ -267,6 +271,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         best = 0
         for (j = 1; j < total; j++)
           if (load[j] < load[best]) best = j
+        # Even a small suite must give the smoke runner a nonempty plan.
+        if (smoke && i == last && !smoke_assigned) best = total - 1
+        if (best == total - 1) smoke_assigned = 1
         owner[next_batch] = best
         load[best] += cost[next_batch] + 1
       }
