@@ -229,6 +229,15 @@ jobs:
           print(f"exit status {p.exitstatus}")
           sys.exit(0 if p.exitstatus == 0 else 1)
 
+      # Publish once from the smoke job. All six test jobs restore the
+      # same libraries and would otherwise race to save the same key.
+      - name: Save vcpkg libraries
+        if: steps.setup.outputs.vcpkg-key != '' && steps.setup.outputs.vcpkg-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:/vcpkg/installed
+          key: ${{ steps.setup.outputs.vcpkg-key }}
+
   specs:
     needs: scope
     if: needs.scope.outputs.mode != 'none'

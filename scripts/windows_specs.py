@@ -41,13 +41,10 @@ def locations(file):
     return args
 
 
-def run(runner, file, args):
+def run(runner, args):
     # One process per file. On Windows a native FAST_FAIL can abort the
     # executable while unwinding an exception. Keep all other results.
     command = [runner, "--verbose", *args]
-    report = os.environ.get("GORI_SPEC_JUNIT_DIR")
-    if report:
-        command.extend(("--junit_output", f"{report}/{file}.xml"))
     # Keep verbose output off the Python heap. Waiting for a pipe to close
     # can hang after a timeout if another process inherited the write end.
     with tempfile.TemporaryFile() as log:
@@ -65,7 +62,7 @@ def run(runner, file, args):
 def attempt(runner, cases, workers, log):
     failed = []
     with ThreadPoolExecutor(max_workers=workers) as pool, open(log, "w", encoding="utf-8") as stream:
-        jobs = {pool.submit(run, runner, file, args): file for file, args in cases.items()}
+        jobs = {pool.submit(run, runner, args): file for file, args in cases.items()}
         for job in as_completed(jobs):
             file = jobs[job]
             output = job.result()
@@ -82,6 +79,14 @@ def main(runner, files):
         raise SystemExit("No spec files supplied")
     start = time.monotonic()
     cases = {file: locations(file) for file in scheduled(files)}
+    report = os.environ.get("GORI_SPEC_JUNIT_DIR")
+    if report:
+        # Crystal's JUnit formatter creates the parent on startup. On
+        # Windows simultaneous mkdir calls can abort an otherwise good run.
+        for directory in {Path(file).parent for file in cases}:
+            (Path(report) / directory).mkdir(parents=True, exist_ok=True)
+        for file, args in cases.items():
+            args.extend(("--junit_output", f"{report}/{file}.xml"))
     retry = attempt(runner, cases, WORKERS, "spec-results.txt")
     Path("retry.txt").write_text("".join(f"{file}\n" for file in retry), encoding="utf-8")
     # Heavy specs can time out under contention. Wait for all workers

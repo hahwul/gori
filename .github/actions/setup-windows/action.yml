@@ -1,6 +1,9 @@
 name: Set up the Windows build
 description: Install Crystal and restore static libraries for the hosted Windows toolchain.
 outputs:
+  vcpkg-key:
+    description: Cache key for publishing a successful install on a known image.
+    value: ${{ steps.image.outputs.id != '' && steps.cache.outputs.cache-primary-key || '' }}
   vcpkg-hit:
     description: The manifest, build script and hosted toolchain all match.
     value: ${{ steps.image.outputs.id != '' && steps.cache.outputs.cache-hit == 'true' }}
@@ -16,8 +19,8 @@ runs:
         if [[ -n ${ImageOS:-} && -n ${ImageVersion:-} ]]; then
           echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
         fi
-    - name: Cache vcpkg libraries
-      uses: actions/cache@v4
+    - name: Restore vcpkg libraries
+      uses: actions/cache/restore@v4
       id: cache
       with:
         path: C:/vcpkg/installed

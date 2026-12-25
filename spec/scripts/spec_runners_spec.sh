@@ -222,7 +222,8 @@ file=${2%:*}
 while (( $# )); do
   if [[ $1 == --junit_output ]]; then
     [[ $2 == "$GORI_SPEC_JUNIT_DIR/$file.xml" ]]
-    mkdir -p "$(dirname "$2")"
+    # All shared report directories must exist before any worker starts.
+    [[ -d $GORI_SPEC_JUNIT_DIR/suite/nested && -d $(dirname "$2") ]]
     count=$(wc -l < "$file.lines")
     echo "<testsuite><testcase file='spec/$file' line='1' time='$count'/></testsuite>" > "$2"
     shift 2
@@ -246,12 +247,14 @@ end
 EOF
 echo 'it "retry" do' > retry.cr
 cp retry.cr fail.cr
-GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr > retry.log
+mkdir -p suite/nested
+cp retry.cr suite/nested/other.cr
+GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr suite/nested/other.cr > retry.log
 diff -u <(printf '2\n3\n4\n') 'sample tests.cr.lines'
 [[ $(cat retry.txt) == retry.cr && $(wc -l < retry.cr.lines) == 2 ]]
 # One report per file, even after a retry. Keep only the final attempt.
 python3 scripts/spec_profile.py --junit reports > reports.tsv
-diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\n') reports.tsv
+diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\nspec/suite/nested/other.cr\t1\t1\n') reports.tsv
 if scripts/windows_specs.sh runner fail.cr > failure.log; then exit 1; fi
 [[ $(wc -l < fail.cr.lines) == 2 ]]
 grep -q 'failing: 1 (of 1 retried alone)' failure.log
@@ -281,7 +284,7 @@ assert win.scheduled(files) == ["same", "new", "slow here", "slow elsewhere"]
 weights.unlink()
 
 win.TIMEOUT = 0.1
-assert "TIMEOUT" in win.run("sleeper", "test", [])
+assert "TIMEOUT" in win.run("sleeper", [])
 PY
 
 # Local reruns reuse the existing cache and execute again, CI always builds.
