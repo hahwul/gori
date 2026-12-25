@@ -341,9 +341,13 @@ module Gori
         # `changes` with those to values inside a parameter's JSON document made one change of that
         # parameter.
         private def self.with_carriers(changes : Array({Slot, Change})) : Array({Slot, Change})
-          inside, plain = changes.partition { |(s, _)| s.carrier }
+          inside = {} of Slot => Array({Slot, Change})
+          plain = changes.reject do |edit|
+            carrier = edit[0].carrier || next false
+            (inside[carrier.slot] ||= [] of {Slot, Change}) << edit
+          end
           return changes if inside.empty?
-          inside.group_by { |(s, _)| s.carrier.not_nil!.slot }.each do |outer, edits|
+          inside.each do |outer, edits|
             document = rebuild_json(outer.value.to_slice, edits) || next
             plain << {outer, Change.new(replace: String.new(document))}
           end

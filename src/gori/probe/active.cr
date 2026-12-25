@@ -397,7 +397,7 @@ module Gori
               plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
               on_plant.try &.call(rule.info.id, plan.params)
             end
-            turn.note(result) unless answers.replayed?
+            turn.note(result, answers.replayed?)
             unless result.ok?
               coverage.try &.judged(rule, detail, [result], found: false)
               report_refusal(result, detail, refusals, on_error)

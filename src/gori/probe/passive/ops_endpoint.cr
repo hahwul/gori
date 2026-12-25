@@ -155,13 +155,18 @@ module Gori
           b = text.to_slice
           i = lead(b)
           case b[i]?
-          when '#'.ord then prometheus?(b, i) ? PROMETHEUS : (HAPROXY if starts_at?(b, i, HAPROXY_CSV))
+          when '#'.ord then hash_kind(b, i)
           when '{'.ord then json_kind(text, b, i)
           when 'A'.ord then NGINX if OpsEndpoint.nginx_status.matches?(text)
           when 'p'.ord then PHP_FPM if OpsEndpoint.fpm_text.matches?(text)
           when 'J'.ord then HEAP_DUMP if i == 0 && hprof?(b)
           when '<'.ord then html_kind(text, b, i)
           end
+        end
+
+        private def self.hash_kind(b : Bytes, i : Int32) : Kind?
+          return PROMETHEUS if prometheus?(b, i)
+          HAPROXY if starts_at?(b, i, HAPROXY_CSV)
         end
 
         # The Content-Type that endpoint's software sends.

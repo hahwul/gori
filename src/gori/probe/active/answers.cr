@@ -15,7 +15,7 @@ module Gori
         MAX_KEPT = 16
         MAX_BODY = 512 * 1024
 
-        # Whether the last answer was one already known. It says nothing about the origin now.
+        # Whether the last answer was one already known.
         getter? replayed = false
 
         def initialize

@@ -462,7 +462,10 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")
       n = 0
-      origin = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", long_page([(n += 1).in?(2, 3) ? "offer of the week" : "news"])} })
+      origin = ProbeSimOrigin.new(->(_req : String) do
+        n += 1
+        {"200 OK", "", long_page([n.in?(2, 3) ? "offer of the week" : "news"])}
+      end)
       probe_run_only("sqli_boolean_based", detail, origin).should be_empty
       origin.wire.size.should eq(10) # and the first leg that asks again
     end

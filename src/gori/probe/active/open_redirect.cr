@@ -211,23 +211,36 @@ module Gori
         # fires solely when the probe response's `Location` parses to PROBE_HOST as its own
         # authority. So a wrong guess here costs one request, not a false finding.
         private def first_driving_param(pairs : Array(String), loc : String, own_host : String) : {Int32, String}?
-          loc_auth = Active.url_authority(loc)
-          local = loc_auth.nil? ? loc.strip : own_path(loc.strip, loc_auth[0], own_host)
-          weak = nil
-          home = nil
+          loc = loc.strip
+          host = Active.url_authority(loc).try(&.[0])
+          local = host ? own_path(loc, host, own_host) : loc
+          best = nil
+          said = Claim::None
           pairs.each_with_index do |pair, i|
             raw_name, _, raw_value = pair.partition('=')
             next if raw_name.empty? || raw_value.empty?
-            value = decode(raw_value)
-            # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
-            path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
-            if (loc_auth && Active.url_authority(value).try(&.[0]) == loc_auth[0]) || (path && PATH_LIKE.matches?(value))
-              return {i, decode(raw_name)}
-            end
-            weak ||= {i, decode(raw_name)} if path || (loc_auth && bare_host(value) == loc_auth[0])
-            home ||= {i, decode(raw_name)} if value == "/" && loc.strip == "/" && navigation?(decode(raw_name))
+            claim = claim(raw_name, raw_value, loc, host, local)
+            best, said = {i, decode(raw_name)}, claim if claim > said
+            break if claim.target?
           end
-          weak || home
+          best
+        end
+
+        # How sure a parameter is to have driven the redirect.
+        private enum Claim
+          None
+          Home   # `/`, where the name says it is one (`navigation?`)
+          Word   # a word or a bare host
+          Target # a URL or a path
+        end
+
+        private def claim(raw_name : String, raw_value : String, loc : String, host : String?, local : String?) : Claim
+          value = decode(raw_value)
+          # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
+          path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
+          return Claim::Target if (host && Active.url_authority(value).try(&.[0]) == host) || (path && PATH_LIKE.matches?(value))
+          return Claim::Word if path || (host && bare_host(value) == host)
+          value == "/" && loc == "/" && navigation?(decode(raw_name)) ? Claim::Home : Claim::None
         end
 
         # `next=/`, what a login page is given for the home page. It says nothing by itself, since `/`
