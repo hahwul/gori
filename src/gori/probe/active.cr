@@ -239,9 +239,12 @@ module Gori
       end
 
       # The answer to request `index` of `plan` (0 is the primary), from an earlier check of the same
-      # flow where the plan allows that. Both send loops go through here.
+      # flow where the plan allows that. Both send loops go through here. The captured request is
+      # asked anew unless it is a GET: a login that succeeds is what clears the count of those that
+      # did not.
       def self.ask(plan : Plan, index : Int32, request : Bytes, sender : Fuzz::Backend, answers : Answers) : Repeater::Result
-        answers.fetch(request, index < plan.shared) { sender.send(request, Fuzz::Backend.all_verbatim(request)) }
+        shared = index < plan.shared && (index > 0 || request[0, 4]? == "GET ".to_slice)
+        answers.fetch(request, shared) { sender.send(request, Fuzz::Backend.all_verbatim(request)) }
       end
 
       # The `{http2, http3}` pair an active probe of `detail` rides. A rule picks its craft

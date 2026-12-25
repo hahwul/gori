@@ -31,8 +31,8 @@ module Gori
       # An unlike leg always goes before its like leg: a rate limiter or WAF that trips mid-sequence
       # can then only spoil the LATER leg, which declines, instead of forging the difference.
       #
-      # A rule can put GATES before the pairs: a request that would trip the interpreters of several
-      # pairs at once. A pair whose gate got the captured page is not asked.
+      # A rule can put GATES before the pairs, requests that trip the interpreter behind some of them.
+      # A pair whose gate got the captured page is not asked, nor is a gate with no pair behind it.
       abstract class PairedRule < Rule
         CONTROLS = 3
         REPEATS  = 2
@@ -79,7 +79,6 @@ module Gori
           # is a point to decide at.
           case results.size - gates
           when 1 - gates     then !Evidence.complete?(results[0])
-          when 1             then (0...pairs).all? { |i| barred?(plan, results, i) }
           when 1 + pairs     then (0...pairs).none? { |i| moved?(plan, results, unlike_leg(plan, i)) }
           when 2 + pairs     then baseline(plan, results).nil?
           when 2 + 2 * pairs then (0...pairs).none? { |i| difference(plan, results, i) }
@@ -93,7 +92,8 @@ module Gori
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           pairs = pair_count(plan) || return true
           at = results.size - gates(plan)
-          return barred?(plan, results, at - 1) if 1 <= at <= pairs
+          return (0...pairs).none? { |i| gate(plan, i) == results.size - 1 } if at < 1
+          return barred?(plan, results, at - 1) if at <= pairs
           like = at - 2 - pairs
           return false if like < 0
           return !moved?(plan, results, unlike_leg(plan, like)) if like < pairs

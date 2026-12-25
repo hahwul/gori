@@ -48,7 +48,7 @@ module Gori
         # One, another for JSON values below the root, and another without the typed values when the
         # server refused the first (`marked`).
         def requests_per_flow : Range(Int32, Int32)
-          1..MAX_GROUPS
+          1..MAX_GROUPS + 1
         end
 
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
@@ -60,7 +60,7 @@ module Gori
           end
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          groups = batch_groups(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts, documents: true) || return nil
           InsertionPoints.dedup_key("crlf_injection", detail, s.method, s.path, groups.flatten)
         end
 
@@ -94,7 +94,7 @@ module Gori
           end
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          groups = batch_groups(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts, documents: true) || return nil
 
           batch = marked(groups, payload: 36)
           requests = batch.groups.map do |slots|

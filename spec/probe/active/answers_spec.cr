@@ -67,6 +67,19 @@ describe A::Answers do
     end
   end
 
+  # A login that succeeds clears the count of those that did not.
+  it "asks a captured POST anew for each rule, and the quotes once" do
+    origin = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "welcome"} })
+    {"GET" => [1, 1], "POST" => [2, 1]}.each do |method, asked|
+      answers = A::Answers.new
+      request = "#{method} /login HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+      plan = A::Plan.new(request, [] of A::Param, "k", ["#{method} /login?q=' HTTP/1.1\r\nHost: h\r\n\r\n".to_slice], shared: 2)
+      origin.wire.clear
+      2.times { {plan.request, plan.followups[0]}.each_with_index { |req, i| A.ask(plan, i, req, origin, answers) } }
+      {"/login ", "/login?q"}.map { |target| origin.wire.count(&.includes?(target)) }.to_a.should eq(asked), method
+    end
+  end
+
   # It says nothing about the origin, so it must not end a silent streak.
   it "says when an answer was not asked for" do
     answers = A::Answers.new

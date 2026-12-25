@@ -297,13 +297,16 @@ module Gori
         # `probe_slots` for a rule that changes every parameter in one request, nil when there are
         # none or more than it may touch. One group per request: the JSON values below the root go
         # in a second one, since a validator that refuses one of them (an enum, a date) answers for
-        # the whole request, and would hide what the first group shows on its own.
-        protected def batch_groups(surface : InsertionPoints::Surface, detail : Store::FlowDetail,
-                                   opts : Options) : Array(Array(InsertionPoints::Slot))?
+        # the whole request, and would hide what the first group shows on its own. The parameters
+        # that hold a JSON document make a third when `documents`, for what an application prints of
+        # one that it could not parse.
+        protected def batch_groups(surface : InsertionPoints::Surface, detail : Store::FlowDetail, opts : Options,
+                                   documents : Bool = false) : Array(Array(InsertionPoints::Slot))?
           slots = probe_slots(InsertionPoints.application_slots(surface.slots), detail, opts)
           nested, flat = slots.partition(&.nested)
           return nil if slots.empty? || flat.size > opts.max_params
-          [flat, nested.first(opts.max_params)].reject(&.empty?)
+          whole = documents ? nested.compact_map(&.carrier.try(&.slot)).uniq! : [] of InsertionPoints::Slot
+          [flat, nested.first(opts.max_params), whole.first(opts.max_params)].reject(&.empty?)
         end
 
         # `groups` of a batch rule with a canary for each slot, and what its plan needs of them.
@@ -332,8 +335,9 @@ module Gori
         # reads no line that long refuses them all. So a batch rule asks once more when its first
         # group was refused, with those of its slots alone that take any text, and no more of them
         # than ROOM holds `payload` bytes each. Refused again, it asks about up to ALONE of them one by
-        # one, and then about the typed ones: only one of those need be the strict one.
-        protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32) : Marked
+        # one, and then about the typed ones: only one of those need be the strict one. A typed one
+        # that stands alone gets a second try only from a rule that spells it otherwise (`in_place`).
+        protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32, respelled : Bool = false) : Marked
           marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
           params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
           own = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 }
@@ -345,17 +349,18 @@ module Gori
           joint = !free.empty? && free.size < marks.first.size
           marks << free if joint
           alone = joint && free.size == 1 ? typed : free + typed
-          alone.first(ALONE).each { |mark| marks << [mark] } if marks.first.size > 1
+          alone.first(ALONE).each { |mark| marks << [mark] } if marks.first.size > 1 || (respelled && !typed.empty?)
           Marked.new(params, marks, spares, joint)
         end
 
         # What a query string may be long behind IIS, less the captured one.
         ROOM = 1600
 
-        # `payload` in place of the value. A typed value keeps its start, since `parseInt` and a pattern
-        # with no end look no further than that and hand the rest on.
-        protected def in_place(slot : InsertionPoints::Slot, payload : String) : InsertionPoints::Change
-          InsertionPoints::Change.new(replace: typed?(slot) ? "#{slot.value}#{payload}" : payload)
+        # `payload` in place of the value. Asked `again` after a refusal, a typed value keeps its
+        # start: `/^\d+/` looks no further than that and hands the rest on. Not the first time,
+        # since the page about a value that is no number (`parseInt(id)` is NaN) prints it too.
+        protected def in_place(slot : InsertionPoints::Slot, payload : String, again : Bool) : InsertionPoints::Change
+          InsertionPoints::Change.new(replace: again && typed?(slot) ? "#{slot.value}#{payload}" : payload)
         end
 
         private def typed?(slot : InsertionPoints::Slot) : Bool

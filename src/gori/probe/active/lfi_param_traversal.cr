@@ -419,7 +419,11 @@ module Gori
             next false if v.includes?("..") # already-traversing / degenerate
             path_like?(slot.key.scrub, v) || included?(s.path, slot.key.scrub, v)
           end
-          found = fitting.min_by? { |slot| file_rank(slot.key.scrub, slot.value.scrub) } || return nil
+          found = fitting.min_by? do |slot|
+            name, value = slot.key.scrub, slot.value.scrub
+            path_like?(name, value) ? file_rank(name, value) : 4 # `lang=en` after `file=report`
+          end
+          return nil unless found
           {s, found.copy_with(name: found.name.scrub)}
         end
 

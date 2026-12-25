@@ -482,6 +482,17 @@ describe "insertion-point coverage (body params)" do
       end
     end
 
+    it "is one surface whatever the length of its lists" do
+      with_store do |store|
+        keys = [%(["a"]), %(["a","b","c"]), %([{"k":"a"}])].map do |tags|
+          d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?tags=#{URI.encode_www_form(tags)}")
+          Gori::Probe::Active::ErrorBasedSqli.new.dedup_key(d).not_nil!
+        end
+        keys[1].should eq(keys[0])
+        keys[2].should_not eq(keys[0])
+      end
+    end
+
     it "is read out of a query or form parameter, which goes back as one value" do
       with_store do |store|
         input = URI.encode_www_form(%({"0":{"json":{"q":"a b","page":2}}}))

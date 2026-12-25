@@ -88,10 +88,10 @@ module Gori
           return nil unless diff_method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts) || return nil
 
-          batch = marked(groups, payload: 130)
+          batch = marked(groups, payload: 130, respelled: true)
           requests = {EXPR_A, EXPR_B}.to_a.flat_map do |expr|
-            batch.groups.map do |slots|
-              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, in_place(slot, polyglot(canary, expr))} })
+            batch.groups.map_with_index do |slots, i|
+              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, in_place(slot, polyglot(canary, expr), again: i >= batch.spares)} })
             end
           end
           key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)

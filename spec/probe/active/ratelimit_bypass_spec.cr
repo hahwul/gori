@@ -84,6 +84,12 @@ describe Gori::Probe::Active::RateLimitBypass do
         })
         probe_run_only("ratelimit_bypass", limited, origin).size.should eq(found), "#{status} #{headers}"
       end
+      # AGGRESSIVE names another host as well, which may have no such page.
+      origin = ProbeSimOrigin.new(->(req : String) {
+        req.includes?("X-Forwarded-For") ? {"404 Not Found", json, "no"} : {"429 Too Many Requests", "", "slow down"}
+      })
+      probe_run_only("ratelimit_bypass", limited, origin).size.should eq(1)
+      probe_run_only("ratelimit_bypass", limited, origin, Gori::Probe::Active::Options.new(aggressive: true)).should be_empty
     end
   end
 end

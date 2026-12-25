@@ -136,12 +136,12 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       n = 0
       origin = ProbeSimOrigin.new(->(_req : String) {
         n += 1
-        n == 2 ? {"429 Too Many Requests", "Retry-After: 1\r\n", "slow down"} : {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
+        n == 3 ? {"429 Too Many Requests", "Retry-After: 1\r\n", "slow down"} : {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
       })
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
         target: "/users?name=alice", body: BASELINE_BODY)
       probe_run_only("sqli_boolean_based", detail, origin).should be_empty
-      origin.wire.size.should eq(2)
+      origin.wire.size.should eq(3)
     end
   end
 
@@ -150,7 +150,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
   it "fires when the false predicate crashes a handler behind a gateway (502)" do
     with_store do |store|
       origin = ProbeSimOrigin.new(->(req : String) {
-        if URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["name"]?.try(&.matches?(/' AND '(?:1'='2|3'='4|5'='6)\z|'"\z/))
+        if URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["name"]?.try(&.matches?(/' AND '(?:1'='2|3'='4|5'='6)\z/))
           {"502 Bad Gateway", "Content-Type: application/json\r\n", %({"message": "Internal server error"})}
         else
           {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
@@ -247,7 +247,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
-  # `str_replace("'", "", $id)` in front of `WHERE id = $id`: the quotes leave no trace.
+  # `str_replace("'", "", $id)` in front of `WHERE id = $id`.
   it "finds an injection into a number that loses its quotes on the way" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/orders?id=7")
@@ -257,22 +257,70 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
         m.nil? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", m[1]? == m[2]? ? "Order 7: a desk lamp" : "No such order"}
       })
       probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `id`"])
-      origin.wire.count(&.includes?("%27%20AND")).should eq(0)
     end
   end
 
-  # A worker that dies on the broken query says nothing about the page.
-  it "goes on behind quotes that got no answer, and not behind a limiter" do
+  # The quotes decide about the LIKE pair alone. A worker that dies on the broken query says nothing.
+  it "asks the LIKE pair behind quotes that got no answer, and not behind a limiter" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")
       run = ->(status : String) {
         origin = ProbeSimOrigin.new(->(req : String) {
           name_of(req).ends_with?(%('")) ? {status, "", "no"} : {"200 OK", "", long_page(sql_rows(name_of(req)))}
         })
-        {probe_run_only("sqli_boolean_based", detail, origin).size, origin.wire.size}
+        found = probe_run_only("sqli_boolean_based", detail, origin).size
+        {found, origin.wire.any?(&.includes?("%25%27%20AND"))}
       }
-      run.call("503 Service Unavailable").should eq({1, 14})
-      run.call("429 Too Many Requests").should eq({0, 2})
+      run.call("503 Service Unavailable").should eq({1, true})
+      run.call("429 Too Many Requests").should eq({1, false})
+    end
+  end
+
+  # `catch { taken = true }` around the query behind `/available?username=`.
+  it "finds an injection whose broken query answers like the captured value" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/available?username=alice")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        name = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["username"]
+        {"200 OK", "Content-Type: application/json\r\n", %({"available": #{name.count('\'').even? && sql_rows(name).empty?}})}
+      })
+      probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `username`"])
+    end
+  end
+
+  it "asks no LIKE pair of a value that a validator refuses" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        name_of(req).matches?(/\A\w+\z/) ? {"200 OK", "", "alice"} : {"400 Bad Request", "", "name: letters only"}
+      })
+      probe_run_only("sqli_boolean_based", detail, origin).should be_empty
+      origin.wire.size.should eq(5)
+      origin.wire.any?(&.includes?("%25%27")).should be_false
+    end
+  end
+
+  # A login locks an account after some failures in a row, and a success starts the count anew.
+  it "keeps a login below its lockout" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login", method: "POST",
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "user=ann&pass=s3cret")
+      failures = 0
+      origin = ProbeSimOrigin.new(->(req : String) {
+        form = URI::Params.parse(req.partition("\r\n\r\n")[2])
+        # `WHERE user = '…' AND pass = '…'`
+        ok = {"user" => "ann", "pass" => "s3cret"}.all? { |key, value| form[key].matches?(/\A#{value}(?:' AND '(\d)'='\1)?\z/) }
+        if failures >= 3
+          {"429 Too Many Requests", "", "locked"}
+        else
+          failures = ok ? 0 : failures + 1
+          {"200 OK", "", ok ? "welcome back" : "wrong user or password"}
+        end
+      })
+      rules = P::Active::RULES.map(&.info.id).reject(&.in?("sqli_error_based", "sqli_boolean_based")).to_set
+      dets = P::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: origin, disabled: rules,
+        opts: P::Active::Options.new(allow_unsafe: true))
+      dets.map(&.code).should contain("sqli_boolean_based")
     end
   end
 
@@ -281,8 +329,8 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?page=2")
       page = ->(req : String) { URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["page"] }
-      # The captured page, the quotes and the number, with the rest where one of them moved.
-      cost = {"reads the leading digits" => 3, "prints it" => 3, "keeps every digit" => 5}
+      # Both false legs, then the captured page and the true legs where one of them moved.
+      cost = {"reads the leading digits" => 3, "prints it" => 3}
       {
         "reads the leading digits" => ->(v : String) { {"200 OK", "", "Page #{v.to_i(strict: false)} of the list"} },
         "refuses the rest"         => ->(v : String) { v == "2" ? {"200 OK", "", "Page 2"} : {"400 Bad Request", "", "page: not a number"} },
@@ -292,7 +340,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       }.each do |label, answer|
         origin = ProbeSimOrigin.new(->(req : String) { answer.call(page.call(req)) })
         probe_run_only("sqli_boolean_based", detail, origin).should be_empty, label
-        origin.wire.size.should eq(cost[label]? || 7), label
+        origin.wire.size.should eq(cost[label]? || 6), label
       end
     end
   end
@@ -453,7 +501,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/users?name=alice")
       origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "", long_page(["you searched #{name_of(req)}"])} })
       probe_run_only("sqli_boolean_based", detail, origin).should be_empty
-      origin.wire.size.should eq(2)
+      origin.wire.size.should eq(3)
     end
   end
 

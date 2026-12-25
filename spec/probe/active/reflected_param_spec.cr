@@ -184,8 +184,8 @@ describe A::ReflectedParam do
     end
   end
 
-  # `parseInt(page)` or `/^\d+/` lets through whatever starts with a number.
-  it "leaves a typed value in front of what it plants" do
+  # `/^\d+/` lets through whatever starts with a number.
+  it "asks again with a typed value in front of what it plants" do
     with_store do |store|
       flow = probe_capture_flow(store, HTML_OK, target: "/s?id=42", body: "x")
       origin = ProbeSimOrigin.new(->(req : String) {
@@ -193,12 +193,43 @@ describe A::ReflectedParam do
         id.matches?(/\A\d+/) ? {"200 OK", "Content-Type: text/html\r\n", "<p>No item #{id}</p>"} : {"400 Bad Request", "", "no"}
       })
       probe_run_only("reflected_param", flow, origin).map(&.evidence).should eq([%(id (query, "'<> survived))])
-      query(origin.wire[0])["id"].should start_with("42gq")
+      origin.wire.map { |req| query(req)["id"][0, 4] }.last.should eq("42gq")
+      origin.wire.size.should eq(2)
       template = ProbeSimOrigin.new(->(req : String) {
         id = query(req)["id"]
         id.matches?(/\A\d+/) ? {"200 OK", "", id.gsub("{{7*7}}", "49").gsub("{{7*8}}", "56")} : {"400 Bad Request", "", "no"}
       })
       probe_run_only("ssti", flow, template).map(&.evidence).should eq(["id"])
+    end
+  end
+
+  # `parseInt("42…")` is 42, so only a value with no number in front reaches the page about it.
+  it "reaches the page that says a value is no number" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?id=42", body: "x")
+      {"reflected_param" => %(id (query, "'<> survived)), "ssti" => "id"}.each do |rule, evidence|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          id = query(req)["id"]
+          page = "<p>No item #{id.gsub("{{7*7}}", "49").gsub("{{7*8}}", "56")}</p>"
+          id.to_i?(strict: false) ? {"200 OK", "Content-Type: text/html\r\n", "<p>Item</p>"} : {"400 Bad Request", "Content-Type: text/html\r\n", page}
+        })
+        probe_run_only(rule, flow, origin).map(&.evidence).should eq([evidence])
+      end
+    end
+  end
+
+  # V8 quotes what it could not read: `Unexpected token 'g', "gq…" is not valid JSON`.
+  it "asks about a parameter that holds JSON as a whole too" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?filter=%7B%22q%22%3A%22lamp%22%7D&page=1", body: "x")
+      broken = ProbeSimOrigin.new(->(req : String) {
+        filter = query(req)["filter"]
+        valid = JSON.parse(filter) rescue nil
+        valid ? {"200 OK", "Content-Type: text/html\r\n", "ok"} : {"400 Bad Request", "Content-Type: text/html\r\n", "not JSON: #{filter}"}
+      })
+      probe_run_only("reflected_param", flow, broken).map(&.evidence).should eq([%(filter (query, "'<> survived))])
+      cookie = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Set-Cookie: f=#{query(req)["filter"]}\r\n", "ok"} })
+      probe_run_only("crlf_injection", flow, cookie).map(&.evidence).should eq(["filter"])
     end
   end
 

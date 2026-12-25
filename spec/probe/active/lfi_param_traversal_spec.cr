@@ -186,6 +186,9 @@ describe Lfi do
       name.call("/?view=home").should eq("view")
       name.call("/index.php?lang=en").should eq("lang")
       {"/list?page=about", "/index.php?page=2", "/?lang=en", "/?sort=name", "/index.php?q=lamp"}.each { |target| name.call(target).should be_nil, target }
+      # Behind a parameter that names a file whatever the page is.
+      name.call("/index.php?lang=en&file=report").should eq("file")
+      name.call("/view.php?page=home&template=report").should eq("template")
 
       detail = flow(store, "/index.php?page=about", "about us")
       serve = ->(open : String -> String?) {

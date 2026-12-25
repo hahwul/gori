@@ -56,10 +56,10 @@ module Gori
             Category::ACTIVE)
         end
 
-        # One, another for JSON values below the root, and others with fewer values when the server
-        # refused the first (`marked`).
+        # One, another for JSON values below the root, one more for a parameter that holds such a
+        # document, and others with fewer values when the server refused the first (`marked`).
         def requests_per_flow : Range(Int32, Int32)
-          1..MAX_GROUPS
+          1..MAX_GROUPS + 1
         end
 
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
@@ -68,7 +68,7 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          groups = batch_groups(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts, documents: true) || return nil
           InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, groups.flatten)
         end
 
@@ -76,12 +76,12 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless method_allowed?(s.method, opts)
-          groups = batch_groups(s, detail, opts) || return nil
+          groups = batch_groups(s, detail, opts, documents: true) || return nil
 
-          batch = marked(groups, payload: 24)
-          requests = batch.groups.map do |slots|
+          batch = marked(groups, payload: 24, respelled: true)
+          requests = batch.groups.map_with_index do |slots, i|
             InsertionPoints.build(detail, slots.map do |(slot, canary)|
-              {slot, in_place(slot, ReflectedParam.probe_value(canary))}
+              {slot, in_place(slot, ReflectedParam.probe_value(canary), again: i >= batch.spares)}
             end)
           end
           key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, groups.flatten)

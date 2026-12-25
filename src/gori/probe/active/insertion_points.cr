@@ -271,11 +271,17 @@ module Gori
         # `name@location` tokens. Length-prefixing stops a name containing '@'/','/':' from
         # colliding with a different set; sorting makes a reordered query dedup to one probe. This
         # is exactly reflected_param's historic format, now shared so every rule keys the same way.
+        # A list is one surface whatever its length (`ids=["a","b"]`).
         def self.dedup_key(rule_id : String, detail : Store::FlowDetail, method_upcase : String,
                            path : String, slots : Array(Slot)) : String
-          sig = slots.map { |s| "#{s.name.bytesize}:#{s.name}@#{s.loc.label}" }.sort!.join(",")
+          sig = slots.map do |s|
+            name = s.nested ? s.name.scrub.gsub(LIST_INDEX, "[]") : s.name
+            "#{name.bytesize}:#{name}@#{s.loc.label}"
+          end.uniq!.sort!.join(",")
           "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{path}|#{sig}"
         end
+
+        private LIST_INDEX = /\[\d+\]/
 
         # Rebuild `detail`'s request with each (slot ⇒ change) applied and every other byte
         # verbatim, the request line normalized to origin-form, per-location encoding, and
