@@ -503,9 +503,14 @@ EOF_LOOKUP
 cat > bin/spec-compiler/fixture <<'EOF_DRIVER'
 #!/usr/bin/env bash
 set -eu
+codegen=unchanged
+if [[ $1 == --codegen-gc ]]; then
+  codegen=$2
+  shift 2
+fi
 [[ $# == 1 && -n $MALLOC_CONF && $GC_MARKERS == 4 ]]
 count=$(awk 'END { print NR }')
-echo "driver $count $GC_FREE_SPACE_DIVISOR" >> steps
+echo "driver $count $GC_FREE_SPACE_DIVISOR $codegen" >> steps
 [[ -z ${BUILD_FAIL:-} ]]
 cat > "$1" <<'RUN'
 #!/usr/bin/env bash
@@ -526,6 +531,7 @@ GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:1
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
 for count in 31 32 33 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
 printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
+printf '%s\n' "${many[@]:0:32}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 32 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
 scripts/run_specs.sh ci "${many[@]:0:20}"
 CRYSTAL_OPTS=--error-trace scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -533,25 +539,26 @@ if BUILD_FAIL=1 scripts/run_specs.sh ci "${many[@]:0:21}"; then exit 1; fi
 diff -u - steps <<'EXPECTED'
 build
 run
-driver 129 22
+driver 129 8 22
 run
 run
-driver 31 8
+driver 31 8 unchanged
 run
-driver 32 26
+driver 32 16 26
 run
-driver 33 16
+driver 33 8 16
 run
-driver 128 16
+driver 128 8 16
 run
-driver 125 13
-driver 21 8
+driver 125 13 unchanged
+driver 32 8 unchanged
+driver 21 8 unchanged
 run
 build
 run
 build
 run
-driver 21 8
+driver 21 8 unchanged
 EXPECTED
 
 # A Windows shard must compile only what its per-file driver receives.

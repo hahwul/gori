@@ -46,6 +46,7 @@ end
 
 lib LibGC
   fun collect_and_unmap = GC_gcollect_and_unmap
+  fun set_free_space_divisor = GC_set_free_space_divisor(value : LibC::SizeT)
 end
 
 # This compiler only builds without debug info. Local SSA names would be
@@ -110,6 +111,11 @@ class Crystal::Program
   end
 
   def codegen(node, single_module = false, debug = Debug::Default, frame_pointers = FramePointers::Auto)
+    # Only here does LLVM's IR start growing alongside the typed program.
+    # Use the tighter GC budget for this phase of the outer build.
+    if divisor = compiler.try(&.codegen_divisor)
+      LibGC.set_free_space_divisor(divisor)
+    end
     LibGC.collect_and_unmap
     previous_def
   end
@@ -135,6 +141,7 @@ end
 
 class Crystal::Compiler
   getter? separate_backend = false
+  getter codegen_divisor : UInt64?
 
   private def codegen(program, units : Array(CompilationUnit), output_filename, output_dir)
     # Crystal also creates a compiler for macro runs. It must finish compiling
@@ -178,6 +185,10 @@ class Crystal::Compiler
       return new_program([Source.new("spec", "")]).macro_compile(args[1])
     when "--emit"
       return emit_objects(args[1], args[2], args[3..])
+    when "--codegen-gc"
+      args.shift
+      @codegen_divisor = args.shift.to_u64
+      abort "Expected a positive GC divisor" if @codegen_divisor == 0
     end
     @separate_backend = true
     self.single_module = false

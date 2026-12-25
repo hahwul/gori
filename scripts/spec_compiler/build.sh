@@ -34,8 +34,9 @@ tmp=$(mktemp -d bin/spec-compiler/build.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
 # Apply layout changes only to a private copy of the pinned compiler.
-# This frontend never enables wants_doc. Variables, arguments and assignments
-# can inherit ASTNode's empty doc accessors, saving a pointer per node.
+# This frontend never enables wants_doc. Variables, arguments, calls and
+# assignments can inherit ASTNode's empty doc accessors. Explicitly typing
+# visibility puts it beside the global flag on calls and paths in 1.22.3.
 # config.cr reads VERSION relative to the compiler source tree.
 command -v patch >/dev/null || unsupported
 crystal_path=$(crystal env CRYSTAL_PATH)

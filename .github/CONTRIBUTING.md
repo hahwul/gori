@@ -125,9 +125,18 @@ Use `GORI_SPEC_COMPILER=0 just test` to compare against stock Crystal.
 Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
-The prepared compiler uses four GC markers. Its divisor is `8` below 32 files,
-`26` at 32 files (the controller batch size), `16` for 33–128 files and `22`
-above 128 files. Existing environment settings take precedence.
+The prepared compiler uses four GC markers. A lower divisor during type
+inference saves time scanning the heap. Code generation needs more frequent
+collections because LLVM IR shares memory with the typed program. An explicit
+`GC_FREE_SPACE_DIVISOR` applies to both phases.
+
+| Files per batch | Type inference | Code generation |
+| --- | ---: | ---: |
+| 21–31 | 8 | 8 |
+| 32 (reserved for controllers) | 16 | 26 |
+| 33–128 | 8 | 16 |
+| 129 or more | 8 | 22 |
+
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses four independent shards. Windows
 prepares native dependencies once per runner and builds one static executable
