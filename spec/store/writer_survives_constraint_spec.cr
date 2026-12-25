@@ -43,13 +43,13 @@ private def collide_scope_update(store : Gori::Store) : Bool
   store.update_scope_rule(first, "include", "host", "peer.test")
 end
 
-# A flow with a body-searchable target, so inserting a pile of them leaves a pile of `fts_dirty`
-# rows — the backlog the IndexBatch examples below measure the drain against.
+# A flow with a body-searchable target, so inserting a pile of them leaves a pile of queued
+# ones — the backlog the IndexBatch examples below measure the drain against.
 private def searchable_pair(i : Int32) : {Gori::Store::CapturedRequest, Gori::Store::CapturedResponse?}
   req = Gori::Store::CapturedRequest.new(
     created_at: 1_i64, scheme: "http", host: "a.test", port: 80, method: "GET",
     target: "/p#{i}", http_version: "HTTP/1.1",
-    head: "GET /p#{i} HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
+    head: "GET /p#{i} HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, body: "searchable #{i}".to_slice, source: Gori::FlowSource::Kind::Proxy)
   {req, nil.as(Gori::Store::CapturedResponse?)}
 end
 
@@ -148,19 +148,19 @@ end
 # fan-out (`fail_reply` → 0) and once by the unconditional `index_replies.each` after the batch,
 # which runs on both branches because the rows it indexes were dirtied by earlier, already
 # committed batches. The reply channel is buffered(1) and its caller receives exactly once, so
-# `index_pending!` read the 0, took its `break if n == 0` and returned with the FTS backlog still
-# dirty — the silent under-report `Store#flush`'s barrier exists to prevent.
+# `index_pending!` read the 0, took its `break if n == 0` and returned with the backlog still
+# queued — the silent under-report `Store#flush`'s barrier exists to prevent.
 describe "Store#index_pending! when the writer batch it rode in on rolls back" do
-  it "drains the whole FTS backlog instead of stopping at the rollback's reply" do
+  it "drains the whole backlog instead of stopping at the rollback's reply" do
     constraint_store do |store|
       conn_id = store.insert_h2_connection("h2.test", 443, "h2")
       conn_id.should be > 0
 
-      # More than FTS_BATCH (32) so one index slice cannot finish the backlog: an early break
+      # More than INDEX_BATCH (64) so one index slice cannot finish the backlog: an early break
       # leaves rows dirty, which is the observable under-report.
-      pairs = (1..40).map { |i| searchable_pair(i) }
-      store.insert_import_batch_ids(pairs).size.should eq(40)
-      store.fts_backlog.should eq(40)
+      pairs = (1..80).map { |i| searchable_pair(i) }
+      store.insert_import_batch_ids(pairs).size.should eq(80)
+      store.index_backlog.should eq(80)
 
       # No yield between these two calls, so both ops land in ONE writer batch: the frame is
       # taken as `first`, the IndexBatch is drained in behind it. Nothing may be inserted between
@@ -175,8 +175,8 @@ describe "Store#index_pending! when the writer batch it rode in on rolls back" d
       # vacuous and must say so rather than pass).
       store.write_failures.should be > 0
 
-      n.should be > 0                # HEAD: 0 — the `fail_reply` reply, read instead of the real count
-      store.fts_backlog.should eq(0) # HEAD: 8 — the drain broke after a single 32-row slice
+      n.should be > 0                  # HEAD: 0 — the `fail_reply` reply, read instead of the real count
+      store.index_backlog.should eq(0) # an early break leaves 16
       close_within(store, 20.seconds).should be_true
     end
   end

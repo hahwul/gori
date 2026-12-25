@@ -13,7 +13,9 @@ module Gori
     # Opt-in cooperative reads (P6). Only the query's exclusively checked-out
     # connection gets a handler; the writer and other readers never inherit it.
     class QueryControl
-      STEPS = 1000
+      # VDBE operations between two looks at the clock. A row costs a dozen or two, and one that
+      # has its bodies decoded and matched can take a millisecond.
+      STEPS = 100
       SLICE = 4.milliseconds
 
       getter? cancelled = false
@@ -50,8 +52,11 @@ module Gori
     # across reads. Finishing one must not hide the others from Store#close.
     @controlled_reads = Hash(QueryControl, Int32).new(0)
 
+    # A query that reads bodies gets a control of its own when the caller brought none: it can
+    # decompress every flow in the project, on the thread that proxies (P6).
     private def controlled_query(sql : String, args : Array(DB::Any), control : QueryControl?,
                                  & : DB::ResultSet ->) : Nil
+      control ||= QueryControl.new if sql.includes?(BodyMatchFn::NAME)
       if control
         raise QueryCancelled.new("store closed") if @closed
         control.check!

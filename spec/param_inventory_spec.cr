@@ -288,10 +288,12 @@ describe Gori::ParamInventory do
   it "stops early when asked and flags the partial result" do
     with_store do |store|
       3.times { pi_flow(store, "/a?x=1") }
-      calls = 0
-      report = PI.build(store, stop: -> { (calls += 1) > 1 })
+      calls = 0 # the search asks three times, then each flow does
+      report = PI.build(store, stop: -> { (calls += 1) > 4 })
       report.flows_scanned.should eq(1)
       report.truncated.should be_true
+      report = PI.build(store, stop: -> { true })
+      {report.flows_scanned, report.truncated}.should eq({0, true})
     end
   end
 

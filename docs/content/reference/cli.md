@@ -134,7 +134,7 @@ A flag that two commands named differently answers to both names: `--request-fil
 
 `cache-deception` and `cache-poisoning` check all named flow ids before sending; a missing id ends the run with the `NOT_FOUND` object under `--json`. An unreadable `send --request-file` and command usage refusals return `INVALID_ARGUMENT` objects under `--json`.
 
-Read subcommands open the store read-only and never take the capture lock, so they are safe to run against a project a live TUI is capturing into. A `body:` query drains the search index and is therefore a write. A `--db` file that is not a gori project (another tool's SQLite database, or an empty file) is refused before anything touches it. Commands that create their database (`import --db`, `capture --db`) still initialise an empty file, but refuse one that holds another tool's tables.
+Read subcommands open the store read-only and never take the capture lock, so they are safe to run against a project a live TUI is capturing into. `history` with a `body:` query opens it for writing, to index flows that are still waiting for the search index. A `--db` file that is not a gori project (another tool's SQLite database, or an empty file) is refused before anything touches it. Commands that create their database (`import --db`, `capture --db`) still initialise an empty file, but refuse one that holds another tool's tables.
 
 Write subcommands share that project's WAL database with the TUI and MCP. They serialize through
 the Store writer and can run while the TUI is open, but a capture commit can temporarily own the
@@ -1807,7 +1807,7 @@ Precedence decides which colour a row gets. Every enabled Match & Replace rule r
 
 `--when` is a History QL condition, with the same grammar and fields as the filter bar above the list it paints, `~regex` and `AND` / `OR` / `NOT` / `-negation` / `(grouping)` included. A term the captured row can answer (`host:` `path:` `url:` `method:` `scheme:` `status:` `proto:`) is matched in memory with no query. The rest (`body:` `header:` `size:` `dur:` `stub:` `static:` `src:` `scope:`) resolve against the project database in one batched query per rule per repaint. gori warns about four cases that would otherwise fail silently:
 
-- **`body:` *scans* here and does not read the text index.** So a colour rule reaches binary bodies the filter bar's `body:` skips, but only the first 64 KiB of each side, and the bytes are as *captured*, so a match past that bound or inside a compressed body is not painted. (Warned.)
+- **`body:` reads only the first 64 KiB of each side here**, because the rule runs while the list is drawn. A compressed body is decompressed from that prefix. A match past it is found by the filter bar but not painted. (Warned.)
 - **`host:` is a substring, not a DNS-label glob.** `host:alpha.test` also matches `xalpha.test`. (Warned.)
 - **A flow with no response yet has no status.** A `status:` rule paints the row once the response lands. (Warned.)
 - **`scope:` follows the project's scope rules and ignores the `s` display lens.** With no scope rules configured *nothing* is in scope, so `scope:in` and `scope:out` both paint nothing, while a negated one (`-scope:in`) paints every row. (Warned.)

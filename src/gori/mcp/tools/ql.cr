@@ -33,7 +33,7 @@ module Gori
         # in fact applied.
         # Before the lens, which is a store read: a call that is going to be refused for the way
         # it is SPELLED must not go to the database on its way to the refusal (the same rule the
-        # FTS drain in `list_history` states for its own write).
+        # index pass in `list_history` states for its own write).
         if unknown = ql_unknown_field_error(h, query)
           return unknown
         end

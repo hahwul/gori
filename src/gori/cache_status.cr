@@ -162,13 +162,17 @@ module Gori
       end
 
       # Next.js says `HIT`/`STALE`/`MISS`, LiteSpeed `hit`, `hit,litemage` or `miss`. An exact
-      # `PRERENDER` is Vercel's static prerender cache answering — served from a cache.
+      # `PRERENDER` is Vercel's static prerender cache answering — served from a cache. The cache
+      # after ` from ` (`MISS from hitachi-edge.example`) is a name, not an answer.
       private def vendor_signal(value : String) : Signal?
-        d = value.strip.downcase
-        hit = d.includes?("hit") || d.includes?("stale") || d.includes?("updating") ||
-              d.includes?("revalidated") || d == "prerender"
-        miss = d.includes?("miss") || d.includes?("expired")
-        dynamic = d.includes?("bypass") || d == "dynamic" || d == "pass" || d == "none"
+        hit = miss = dynamic = false
+        value.downcase.split(',') do |part|
+          d = part.partition(" from ").first.strip
+          hit ||= d.includes?("hit") || d.includes?("stale") || d.includes?("updating") ||
+                  d.includes?("revalidated") || d == "prerender"
+          miss ||= d.includes?("miss") || d.includes?("expired")
+          dynamic ||= d.includes?("bypass") || d == "dynamic" || d == "pass" || d == "none"
+        end
         return Signal::Hit if hit
         return Signal::Miss if miss
         return Signal::Dynamic if dynamic

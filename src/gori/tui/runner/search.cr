@@ -89,14 +89,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when :repeater_response then repeater_controller.current_view.try(&.response_search_hits(query)) || none
     when :notes             then notes_controller.view.search_hits(query)
     when :project           then project_controller.view.search_hits(query)
-    when :detail            then history_controller.view.detail_search_hits(query)
-    when :intercept         then intercept_controller.view.edit_search_hits(query)
-    when :decoder_input     then decoder_controller.input_area.search_hits(query)
-    when :decoder_output    then decoder_controller.output_search_hits(query)
-    when :fuzz_template     then fuzzer_controller.current_view.try(&.template_search_hits(query)) || none
-    when :fuzz_detail       then fuzzer_controller.current_view.try(&.detail_search_hits(query)) || none
-    when :authorize_detail  then authorize_controller.view.detail.read.search_hits(query)
-    else                         none
+    when :detail
+      history_controller.view.detail_search_hits(query).tap { @search_detail_rev = history_controller.view.detail_revision }
+    when :intercept        then intercept_controller.view.edit_search_hits(query)
+    when :decoder_input    then decoder_controller.input_area.search_hits(query)
+    when :decoder_output   then decoder_controller.output_search_hits(query)
+    when :fuzz_template    then fuzzer_controller.current_view.try(&.template_search_hits(query)) || none
+    when :fuzz_detail      then fuzzer_controller.current_view.try(&.detail_search_hits(query)) || none
+    when :authorize_detail then authorize_controller.view.detail.read.search_hits(query)
+    else                        none
     end
   end
 

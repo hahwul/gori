@@ -1,10 +1,10 @@
 require "../support/store"
 
-private def fc_flow(store : Gori::Store, path : String = "/a") : Int64
+private def fc_flow(store : Gori::Store, path : String = "/a", body : String? = nil) : Int64
   store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "http", host: "fc.test", port: 80, method: "GET",
     target: path, http_version: "HTTP/1.1", head: "GET #{path} HTTP/1.1\r\n\r\n".to_slice,
-    source: Gori::FlowSource::Kind::Proxy))
+    body: body.try(&.to_slice), source: Gori::FlowSource::Kind::Proxy))
 end
 
 private def fc_changes(store : Gori::Store) : Gori::Store::FlowChanges
@@ -22,8 +22,7 @@ private def with_changes_store(events : Channel(Gori::Store::FlowEvent)? = nil, 
   end
 end
 
-# The first write also creates the writer's connection, and an indexing pass left over from it
-# would move `indexed` under an example that is not about it.
+# The first write also creates the writer's connection.
 private def fc_settle(store : Gori::Store) : Gori::Store::FlowChanges
   store.flush
   fc_changes(store)
@@ -93,7 +92,7 @@ describe "Store#flow_changes" do
     end
   end
 
-  it "moves for another connection's commit, and counts indexing apart" do
+  it "moves for another connection's commit, and stands still for indexing" do
     with_changes_store do |store, path|
       fc_flow(store)
       before = fc_settle(store)
@@ -106,9 +105,12 @@ describe "Store#flow_changes" do
       after = fc_changes(store)
       after.peer.should_not eq(before.peer)
 
-      fc_flow(store)
-      store.flush
-      fc_changes(store).indexed.should be > after.indexed
+      # Indexing changes no search result, so History has nothing to look at again.
+      store.pause_background_index
+      fc_flow(store, body: "a body to index")
+      settled = fc_changes(store)
+      store.index_pending!.should be > 0
+      fc_changes(store).should eq(settled)
     end
   end
 
@@ -134,7 +136,6 @@ describe "Store#flow_changes" do
       "store.cr abandon_all_pending",
       "store.cr delete_flows_through",
       "store.cr fold_live_chunks",
-      "store.cr index_pending_batch",
       "store.cr insert_imported_ws",
       "store.cr insert_one",
       "store.cr insert_ws_one",

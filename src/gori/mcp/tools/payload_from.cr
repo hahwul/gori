@@ -55,7 +55,6 @@ module Gori
           j.field "skipped_sensitive", r.skipped_sensitive
           j.field "skipped_oversize", r.skipped_oversize
           j.field "framing_values", r.framing_values
-          j.field("index_backlog", r.fts_backlog) if r.fts_backlog > 0
           j.field("note", r.note) if r.note
           j.field "summary", Serialize.text(r.summary)
         end

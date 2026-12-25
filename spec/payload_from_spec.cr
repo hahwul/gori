@@ -160,42 +160,19 @@ describe Gori::PayloadFrom do
       end
     end
 
-    it "drains the search index first by default, and a live surface that will not gets the backlog on the report" do
-      with_store do |store|
-        store.pause_background_index # otherwise the idle indexer races the example
-        pf_flow(store, "/a?apple=1", resp_body: "the needle is here")
-        store.fts_backlog.should be >= 1
-        # the TUI's way: no drain, so the unindexed flow is invisible to `body:` — and SAID to be
-        live = resolve(store, "body:needle param-names", drain_fts: false)
-        live.values.should be_empty
-        live.report.fts_backlog.should be >= 1
-        live.report.summary.should contain("search index is")
-        # the one-shot way: drain, then read
-        drained = resolve(store, "body:needle param-names")
-        drained.values.should eq(["apple"])
-        drained.report.fts_backlog.should eq(0)
-      end
-    end
-
-    it "refuses, rather than answer from a partial index, when a read-only project cannot drain" do
+    it "selects a flow the search index has not reached, on a read-only project too" do
       path = File.tempname("gori-pf-ro", ".db")
       begin
-        rw = Gori::Store.open(path)
-        rw.pause_background_index
+        rw = Gori::Store.open(path, background_index: false)
         pf_flow(rw, "/a?apple=1", resp_body: "the needle is here")
+        rw.index_backlog.should eq(1)
+        values(rw, "body:needle param-names").should eq(["apple"])
         rw.close
         ro = Gori::Store.open(path, read_only: true)
-        begin
-          ro.fts_backlog.should be >= 1
-          refuses(/not yet indexed for the free-text term/) { values(ro, "body:needle param-names") }
-          values(ro, "param-names").should eq(["apple"]) # a selection that does not read the index is unaffected
-        ensure
-          ro.close
-        end
+        values(ro, "body:needle param-names").should eq(["apple"])
+        ro.close
       ensure
-        File.delete?(path)
-        File.delete?("#{path}-wal")
-        File.delete?("#{path}-shm")
+        delete_db_files(path)
       end
     end
 

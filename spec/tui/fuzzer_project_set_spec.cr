@@ -198,15 +198,14 @@ describe "Fuzzer Project payload set" do
       end
     end
 
-    it "does not drain the search index on the event loop: a body: source says the index is behind" do
+    it "reads a body: source in flows the search index has not reached" do
       with_store do |store|
         store.pause_background_index
         seed(store, "/a?alphaparam=1", resp_body: "the needle is here")
         view = project_view(SetSpec.project("body:needle", Gori::PayloadFrom::Projection::ParamNames, false))
-        _e, err = view.build_engine(false, Gori::Scope.load(store), nil, store)
-        # nothing was indexed, and the TUI did not wait for a writer to index it: the refusal says why
-        err.to_s.should contain("produced no values")
-        err.to_s.should contain("search index is 1 flow behind")
+        engine, _err = view.build_engine(false, Gori::Scope.load(store), nil, store)
+        engine.not_nil!.total.should eq(1_i64)
+        store.index_backlog.should eq(1)
       end
     end
 

@@ -145,8 +145,7 @@ end
 
 # Every live table with a column that holds a flow id, found from the schema itself.
 private def flow_ref_columns(db : DB::Database) : Array({String, String})
-  tables = db.query_all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' " \
-                        "AND name NOT LIKE 'flows_fts%'", as: String)
+  tables = db.query_all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", as: String)
   tables.flat_map do |t|
     db.query_all("SELECT name FROM pragma_table_info(?) WHERE name IN ('flow_id', 'sample_flow_id')", t, as: String)
       .map { |c| {t, c} }

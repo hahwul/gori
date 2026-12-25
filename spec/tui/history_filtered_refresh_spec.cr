@@ -238,7 +238,7 @@ describe "HistoryView filtered refresh" do
       store.set_setting("heartbeat", "1")
       b = fr_flow(store, "/hit/2")
       fr_respond(store, b, 200)
-      store.flush # indexed, which only a `body:` filter can see
+      store.flush
       view.unannounced_change?(store).should be_false
 
       store.delete_flow(a).should be_true
@@ -255,15 +255,30 @@ describe "HistoryView filtered refresh" do
     end
   end
 
-  it "asks again as the index catches up under a filter that reads it" do
+  it "adds a body: match without re-asking, and leaves a flush with many bodies to the worker" do
     with_store do |store|
-      store.flush
+      respond = ->(id : Int64, size : Int32) do
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 X\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: ("needle " + "x" * size).to_slice, content_type: "text/plain"))
+      end
+      fr_flow(store, "/first")
       view = fr_view(store, "body:needle")
-      view.unannounced_change?(store)
-      fr_flow(store, "/hit/1")
-      store.flush
-      view.unannounced_change?(store).should be_true
-      view.unannounced_change?(store).should be_false
+      add = ->(size : Int32) { id = fr_flow(store, "/n"); respond.call(id, size); [{id, :inserted}, {id, :updated}] }
+      fr_flush(view, store, add.call(10))
+      view.fetches.should eq(1)
+      view.rows.map(&.id).should eq(fr_full(store, "body:needle"))
+      # One body too large to read between two frames, and then too many small ones.
+      fr_flush(view, store, add.call(HistoryView::INC_MAX_BODY_BYTES))
+      view.fetches.should eq(2)
+      fr_flush(view, store, Array.new(HistoryView::INC_MAX_BODIES + 1) { add.call(10) }.flatten)
+      view.fetches.should eq(3)
+      view.rows.map(&.id).should eq(fr_full(store, "body:needle"))
+      # A filter that reads none goes on extending.
+      other = fr_view(store, "path:/n")
+      fr_flush(other, store, Array.new(HistoryView::INC_MAX_BODIES + 1) { add.call(10) }.flatten)
+      other.fetches.should eq(1)
+      other.rows.map(&.id).should eq(fr_full(store, "path:/n"))
     end
   end
 

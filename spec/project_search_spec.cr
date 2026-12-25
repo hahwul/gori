@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "compress/gzip"
 
 # The cross-project search behind the picker's ^F (#1229). The regression it exists to avoid is
 # the first example: a search over the registry must not write, migrate or lock a single one of
@@ -38,8 +39,8 @@ end
 
 private CLOCK = [1_700_000_000_000_000_i64]
 
-# A flow in V1's columns only, so a database at any version takes it. `indexed: false` leaves
-# it for the off-commit indexer (`fts_dirty = 1`, which only V4+ has).
+# A flow in V1's columns only, so a database at any version takes it, written to whichever
+# search index that version has. `indexed: false` leaves it queued for the off-commit indexer.
 private def add_flow(conn : DB::Connection, host : String, target : String, *,
                      req : String? = nil, resp : String? = nil, status : Int32? = 200,
                      indexed : Bool = true, resp_head : String = "HTTP/1.1 200 OK\r\n\r\n",
@@ -51,7 +52,11 @@ private def add_flow(conn : DB::Connection, host : String, target : String, *,
     CLOCK[0], host, target, "GET #{target} HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
     req.try(&.to_slice), resp_head.to_slice, resp.try(&.to_slice), status, content_type)
   id = conn.scalar("SELECT last_insert_rowid()").as(Int64)
-  if indexed
+  if conn.query_one?("SELECT 1 FROM sqlite_master WHERE name = 'body_signatures'", as: Int64)
+    sides = [{Bytes.empty, (req || "").to_slice, nil}, {resp_head.to_slice, (resp || "").to_slice, content_type}]
+    sig = Gori::Store::BodySignature.build(sides.map(&.as(Gori::Store::BodySignature::Side))) if indexed
+    conn.exec("INSERT INTO body_signatures(flow_id, sig) VALUES (?, ?)", id, sig)
+  elsif indexed
     conn.exec("INSERT INTO flows_fts(rowid, req, resp) VALUES (?, ?, ?)", id, req || "", resp || "")
   else
     conn.exec("UPDATE flows SET fts_dirty = 1 WHERE id = ?", id)
@@ -211,46 +216,37 @@ describe Gori::ProjectSearch do
     end
   end
 
-  it "skips a not-yet-indexed body the indexer will skip too, so the answer holds once it drains" do
+  it "reads compressed and long bodies, and no image" do
     with_dir do |dir|
       proj = project_in(dir, "p")
       conn = build_db(proj.db_path)
-      add_flow(conn, "z.test", "/gz", resp: "…skip-needle…", indexed: false,
-        resp_head: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n")
-      add_flow(conn, "z.test", "/png", resp: "…skip-needle…", indexed: false, content_type: "image/png")
-      text = add_flow(conn, "z.test", "/json", resp: "…skip-needle…", indexed: false,
-        content_type: "application/json")
+      io = IO::Memory.new
+      Compress::Gzip::Writer.open(io, &.print("zipped skip-needle"))
+      gzip = add_flow(conn, "z.test", "/gz", resp_head: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n")
+      conn.exec("UPDATE flows SET response_body = ? WHERE id = ?", io.to_slice, gzip)
+      conn.exec("UPDATE body_signatures SET sig = NULL WHERE flow_id = ?", gzip)
+      add_flow(conn, "z.test", "/png", resp: "\x89PNG\0\0skip-needle", content_type: "image/png")
+      long = add_flow(conn, "z.test", "/json", resp: "x" * 20_000 + "skip-needle", content_type: "application/json")
       conn.close
-      search_all([proj], "skip-needle").first.hits.map(&.flow_id).should eq([text])
+      search_all([proj], "skip-needle").first.hits.map(&.flow_id).should eq([long, gzip])
     end
   end
 
-  it "says when a database has no body index, so a long needle's empty answer is not overread" do
+  # A project gori has not opened since V63 keeps its trigram table, and the search may not
+  # upgrade it: what that table indexed is found through it, and the flows it had not reached
+  # are read.
+  it "searches an older project through its trigram table" do
     with_dir do |dir|
       proj = project_in(dir, "p")
-      conn = build_db(proj.db_path)
-      add_flow(conn, "n.test", "/x", resp: "no-index-needle")
-      conn.exec("DROP TABLE flows_fts")
+      conn = build_db(proj.db_path, version: 62)
+      stale = add_flow(conn, "p.test", "/item", resp: "old text")
+      kept = add_flow(conn, "p.test", "/kept", resp: "old text")
+      conn.exec("UPDATE flows SET response_body = ?, fts_dirty = 1 WHERE id = ?", "new text".to_slice, stale)
+      fresh = add_flow(conn, "p.test", "/fresh", resp: "some new text", indexed: false)
       conn.close
-      result = search_all([proj], "no-index-needle").first
-      result.skipped.should be_nil
-      result.hits.should be_empty
-      result.body_searched.should be_false
-    end
-  end
-
-  it "searches the current body while an older version is still indexed" do
-    with_dir do |dir|
-      proj = project_in(dir, "p")
-      conn = build_db(proj.db_path)
-      id = add_flow(conn, "p.test", "/item", resp: "old text")
-      url = add_flow(conn, "p.test", "/old text", resp: "old text")
-      conn.exec("UPDATE flows SET response_body = ?, fts_dirty = 1", "new text".to_slice)
-      conn.close
-
-      result = search_all([proj], "old text").first
-      result.hits.map { |hit| {hit.flow_id, hit.match} }.should eq([{url, PS::Match::Url}])
-      search_all([proj], "new text").first.hits.map(&.flow_id).should eq([url, id])
+      search_all([proj], "old text").first.hits.map(&.flow_id).should eq([kept])
+      search_all([proj], "new text").first.hits.map { |hit| {hit.flow_id, hit.match} }
+        .should eq([{fresh, PS::Match::Body}, {stale, PS::Match::Body}])
     end
   end
 
@@ -263,24 +259,6 @@ describe Gori::ProjectSearch do
       result = search_all([proj], "secret-value").first
       result.skipped.should be_nil
       result.hits.map(&.match).should eq([PS::Match::Body])
-      result.unindexed.should eq(0)
-    end
-  end
-
-  it "scans the bodies the index has not reached yet, and counts the rest as unindexed" do
-    with_dir do |dir|
-      proj = project_in(dir, "dirty")
-      conn = build_db(proj.db_path)
-      # Oldest: a match past the scan window, so it can only be COUNTED, never found.
-      add_flow(conn, "d.test", "/too-old", resp: "dirty-needle", indexed: false)
-      PS::DIRTY_SCAN_MAX.times { |i| add_flow(conn, "d.test", "/filler/#{i}", resp: "filler", indexed: false) }
-      fresh = add_flow(conn, "d.test", "/fresh", resp: "…the DIRTY-NEEDLE, just captured", indexed: false)
-      conn.close
-      result = search_all([proj], "dirty-needle").first
-      result.hits.map(&.flow_id).should eq([fresh])
-      result.hits.first.match.should eq(PS::Match::Body)
-      # 502 dirty rows, the newest 500 scanned.
-      result.unindexed.should eq(2)
     end
   end
 
@@ -304,7 +282,7 @@ describe Gori::ProjectSearch do
     end
   end
 
-  it "searches only host and path for a needle under the trigram floor" do
+  it "searches only host and path for a needle under three characters" do
     with_dir do |dir|
       proj = project_in(dir, "p")
       conn = build_db(proj.db_path)
@@ -312,7 +290,6 @@ describe Gori::ProjectSearch do
       host_hit = add_flow(conn, "zq.test", "/y")
       conn.close
       result = search_all([proj], "zq").first
-      result.body_searched.should be_false
       result.hits.map(&.flow_id).should eq([host_hit])
       PS.body_searchable?("zq").should be_false
       PS.body_searchable?("zqx").should be_true

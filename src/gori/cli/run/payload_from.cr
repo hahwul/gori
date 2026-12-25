@@ -69,8 +69,7 @@ module Gori
       # reads captured data, so it needs a project the operator NAMED: a `--flow` / `--repeater`
       # seed, `--project` / `--db` and `GORI_PROJECT` all name one, and a bare `--request` / stdin run
       # (deliberately outside any project) does not — reading the ambient default there would put
-      # another engagement's values into this run, silently. `read_only` unless a source's query
-      # reads the search index (a `body:` term drains it, which is a write).
+      # another engagement's values into this run, silently.
       private def self.open_payload_from_store(cmd : String, specs : Array(PayloadFrom::Spec),
                                                named_project : Bool, project_name : String?, db_path : String?) : Store?
         return nil if specs.empty?
@@ -79,7 +78,7 @@ module Gori
                 "project's data in silently is not something it will do (a --request/stdin run is deliberately outside " \
                 "any project). Pass --project NAME or --db PATH, or set #{DEFAULT_PROJECT_ENV}."
         end
-        open_store(resolve_read_project(project_name, db_path), read_only: specs.none? { |s| PayloadFrom.uses_fts?(s) })
+        open_store(resolve_read_project(project_name, db_path), read_only: true)
       end
 
       # What a source read, one line each, with the flag that lifts the cap that ended it. Never a

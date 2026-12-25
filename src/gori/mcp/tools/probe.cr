@@ -70,7 +70,7 @@ module Gori
         concurrency = clamp(optional_int_arg(h, "concurrency"), Settings.probe_concurrency, Settings::PROBE_CONCURRENCY_MAX)
 
         opts = Probe::Active::Options.new(allow_unsafe: unsafe, aggressive: aggressive)
-        ids = Probe::Scan.flow_ids(store, filter)
+        ids = Probe::Scan.flow_ids(store, filter, read_control)
         # Cap only the ACTIVE sends (network volume); the request-free PASSIVE scan always
         # covers every flow. (An earlier version truncated `ids`, which silently dropped
         # passive coverage of the newest flows under active:true.)

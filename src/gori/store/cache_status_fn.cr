@@ -18,7 +18,7 @@ module Gori
   # only for a `body~`/`header~` scan.
   #
   # Registered per pooled connection beside the byte-safe REGEXP and the scope match functions
-  # (see `Store.configure_connections`). ProjectSearch's cross-project FTS lookup does not
+  # (see `Store.configure_connections`). ProjectSearch's cross-project lookup does not
   # compile QL fields and therefore does not need this function.
   module CacheStatusFn
     # `SQLITE_TRANSIENT` (-1): copy the result bytes now. The token is a static literal so

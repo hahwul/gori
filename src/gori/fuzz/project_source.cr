@@ -35,11 +35,11 @@ module Gori::Fuzz
     # Read the project. Idempotent. An EMPTY answer is refused: a Fuzzer set with no values
     # sends no requests, exits clean, and reads as "nothing there" — the report says why
     # instead (no flows matched, nothing of that kind in them, everything withheld as sensitive).
-    def resolve!(store : Store, *, drain_fts : Bool = true, stop : -> Bool = -> { false }) : PayloadFrom::Report
+    def resolve!(store : Store, *, stop : -> Bool = -> { false }) : PayloadFrom::Report
       if (r = @report) && @resolved
         return r
       end
-      resolved = PayloadFrom.resolve(store, @spec, drain_fts: drain_fts, stop: stop)
+      resolved = PayloadFrom.resolve(store, @spec, stop: stop)
       if resolved.values.empty?
         raise PayloadFrom::Error.new("payload source produced no values — #{resolved.report.summary}")
       end

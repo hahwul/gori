@@ -111,8 +111,7 @@ module Gori
       getter reason : String?
       getter content_type : String?
       # Content-Encoding header value (nil = none/identity). Extracted once by the proxy
-      # where the response headers are already parsed, so the store writer can decide FTS
-      # skipping without re-parsing the raw head per flow.
+      # where the response headers are already parsed, without re-parsing the raw head per flow.
       getter content_encoding : String?
       getter head : Bytes
       getter body : Bytes? # captured body, possibly truncated to the capture cap

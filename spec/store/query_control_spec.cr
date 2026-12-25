@@ -1,4 +1,5 @@
 require "../support/store"
+require "compress/gzip"
 
 private class ObservedQueryControl < Gori::Store::QueryControl
   getter started = Channel(Nil).new(1)
@@ -64,6 +65,40 @@ describe Gori::Store::QueryControl do
       receive_within(control.started)
       stop = true
       receive_within(result).should eq(:cancelled)
+    end
+  end
+
+  # P6: such a read can decompress every flow in the project, on the thread that proxies.
+  it "hands the scheduler back during a read of bodies whoever asks" do
+    with_store do |store|
+      zipped = IO::Memory.new
+      Compress::Gzip::Writer.open(zipped) { |gz| 60_000.times { |i| gz << i << " words " } }
+      20.times do
+        id = seed_query_flow(store)
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\n".to_slice, body: zipped.to_slice))
+      end
+      absent = Gori::QL.parse("body~absent\\d")
+      {
+        "search"                   => -> { store.search(absent, 10).size },
+        "count_matching"           => -> { store.count_matching(absent).to_i },
+        "flow_ids"                 => -> { store.flow_ids(absent).size },
+        "sitemap_entries"          => -> { store.sitemap_entries(absent).size },
+        "sitemap_origin_entries"   => -> { store.sitemap_origin_entries(absent).size },
+        "sitemap_entries_detailed" => -> { store.sitemap_entries_detailed(absent).size },
+      }.each do |name, read|
+        turns = 0
+        done = false
+        spawn do
+          until done
+            turns += 1
+            Fiber.yield
+          end
+        end
+        read.call.should eq(0)
+        done = true
+        turns.should be > 0, name
+      end
     end
   end
 

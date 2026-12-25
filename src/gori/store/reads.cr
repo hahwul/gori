@@ -130,20 +130,9 @@ module Gori
     # `spec/store/list_index_spec.cr`, which must read the SQL this builds, not a copy of it.
     def search_sql(filter : QL::Filter, limit : Int32, before_id : Int64? = nil,
                    since_id : Int64? = nil) : {String, Array(DB::Any)}
-      if driver = filter.fts_driver
-        # Driven from the index (see `QL::Filter#fts_driver`): CROSS JOIN pins `flows_fts` as the
-        # outer loop, so FTS5 yields matching rowids in the ORDER BY's direction and the scan
-        # stops at LIMIT. `id` is still `flows.id` — `flows_fts` has no such column.
-        phrase, rest, rest_args = driver
-        args = [phrase.as(DB::Any)] + rest_args
-        from = "#{SELECT_ROW.sub(/FROM flows\z/, "FROM flows_fts CROSS JOIN flows ON flows.id = flows_fts.rowid")} " \
-               "WHERE flows_fts MATCH ? AND #{rest}"
-        id = "flows_fts.rowid"
-      else
-        args = filter.args.dup
-        from = "#{SELECT_ROW} WHERE (#{filter.sql})"
-        id = "id"
-      end
+      args = filter.args.dup
+      from = "#{SELECT_ROW} WHERE (#{filter.sql})"
+      id = "id"
       if since_id
         args << since_id
         args << limit
@@ -160,7 +149,7 @@ module Gori
 
     # Newest-first flows matching a compiled QL filter. `before_id` is a cursor for
     # paging into older matches (stable as new rows append, unlike OFFSET).
-    # `raise_on_error` propagates a SQLite execution failure (a malformed FTS phrase,
+    # `raise_on_error` propagates a SQLite execution failure (a malformed term,
     # or a pathological query hitting SQLite's expression-tree-depth limit) instead of
     # degrading to no matches. History and one-shot callers pass true so a failed
     # query is reported distinctly from a genuinely empty result. `control` opts
@@ -214,10 +203,10 @@ module Gori
     # rows, for a scan that reads each flow itself. Selecting rows to keep only their ids held
     # 200k FlowRows at once on a whole-capture `probe_scan`. Raises on a failed query, like
     # `search(raise_on_error: true)`, the call it replaces.
-    def flow_ids(filter : QL::Filter?) : Array(Int64)
+    def flow_ids(filter : QL::Filter?, control : QueryControl? = nil) : Array(Int64)
       ids = [] of Int64
       sql, args = filter ? {"SELECT id FROM flows WHERE #{filter.sql} ORDER BY id ASC", filter.args.dup} : {"SELECT id FROM flows ORDER BY id ASC", [] of DB::Any}
-      @db.query(sql, args: args) do |rs|
+      controlled_query(sql, args, control) do |rs|
         rs.each { ids << rs.read(Int64) }
       end
       ids
@@ -813,8 +802,8 @@ module Gori
 
     # An event stream the proxy is still relaying has no `response_body` yet: its bytes so far
     # are in `flow_live_chunks` (V50, #1631), and every `get_flow` reader — History's detail and
-    # EVENTS pane, MCP `get_flow`, `gori run history show` — sees them here. QL and FTS read the
-    # column, so they see the body only once the stream closes.
+    # EVENTS pane, MCP `get_flow`, `gori run history show` — sees them here. QL reads the
+    # column, so it sees the body only once the stream closes.
     private def with_live_body(detail : FlowDetail?, body_max : Int32?) : FlowDetail?
       return detail unless detail && detail.row.state.pending? && detail.response_body.nil?
       body = Store.live_body(@db, detail.row.id, body_max) || return detail
@@ -925,7 +914,7 @@ module Gori
       Math.max(count - @retention_flows, 0_i64)
     end
 
-    # Hard-delete one History flow and its captured dependents (WS messages, FTS row,
+    # Hard-delete one History flow and its captured dependents (WS messages, search index row,
     # entity_links that pointed at it, detached references, and its h2 frame log when no sibling
     # flow still shares the connection). Writer-fiber only so it races cleanly with live capture.
     # `exec_task_ok`, for `delete_flows`' reason below: a DELETE reports nothing through
@@ -964,7 +953,7 @@ module Gori
       }, flows: true)
     end
 
-    # Wipe every captured History flow in this project (and their WS/FTS/h2 logs, flow
+    # Wipe every captured History flow in this project (and their WS/index/h2 logs, flow
     # entity_links and the JS references derived from their bodies). Repeater-owned WS rows (repeater_id set) and workbench sessions
     # are left intact, and so are `sitemap_tags`: a tag is the OPERATOR'S memo on a path, in
     # the same class as a note or an issue, and `history clear` clears captured traffic rather
@@ -981,9 +970,7 @@ module Gori
         keep_captured_refs(c, nil)
         # Captured WS only — WebSocket-Repeater output is keyed by repeater_id.
         c.exec("DELETE FROM ws_messages WHERE repeater_id IS NULL")
-        # contentless FTS: per-row DELETE is a tombstone; wipe the whole index in one go
-        # so a large clear doesn't leave a full-size tombstone table behind.
-        c.exec("INSERT INTO flows_fts(flows_fts) VALUES('delete-all')")
+        c.exec("DELETE FROM body_signatures")
         c.exec("DELETE FROM entity_links WHERE ref_kind = 'flow'")
         detach_flow_refs(c, nil)
         c.exec("DELETE FROM js_refs")
@@ -1003,8 +990,6 @@ module Gori
         # AUTOINCREMENT) the table emptied here handed the next connection id 1, which shared its
         # frame log with the still-open one. The retention sweep's activity-gated reap drops each
         # row once its connection goes quiet.
-        # No index backlog bookkeeping to undo: a pending re-index is the row's own
-        # `fts_dirty` flag, so deleting the rows deletes the backlog with them.
         nil
       }, flows: true)
     end
@@ -1018,7 +1003,7 @@ module Gori
       args = ids.map(&.as(DB::Any))
       keep_captured_refs(conn, ids)
       conn.exec("DELETE FROM ws_messages WHERE flow_id IN (#{marks}) AND repeater_id IS NULL", args: args)
-      conn.exec("DELETE FROM flows_fts WHERE rowid IN (#{marks})", args: args)
+      conn.exec("DELETE FROM body_signatures WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM entity_links WHERE ref_kind = 'flow' AND ref_id IN (#{marks})", args: args)
       detach_flow_refs(conn, ids)
       conn.exec("DELETE FROM js_refs WHERE flow_id IN (#{marks})", args: args)
@@ -1066,6 +1051,15 @@ module Gori
       @db.query_one?("SELECT MAX(id) FROM flows", as: Int64?)
     rescue
       nil
+    end
+
+    # How many flows are past `through` or named in `ids`, and the bytes they hold: what a filter
+    # that reads bodies has to read to answer for them.
+    def flow_volume(through : Int64, ids : Array(Int64)) : {Int64, Int64}
+      args = [through] of DB::Any
+      args.concat(ids)
+      @db.query_one("SELECT COUNT(*), COALESCE(SUM(request_size + COALESCE(response_size, 0)), 0) FROM flows " \
+                    "WHERE id > ? OR id IN (#{Array.new(ids.size, "?").join(',')})", args: args, as: {Int64, Int64})
     end
 
     # The highest flow id this project has ever issued, deleted or not: `sqlite_sequence`'s
@@ -1242,19 +1236,18 @@ module Gori
     # connection leaves out that connection's own commits, which is exactly what `data_version`
     # above cannot do. It carries the connection's number too, because a replacement starts a
     # new count. `silent` moves for this process's deletes, clears and retention sweeps, and
-    # for an event dropped on a full channel. `indexed` moves as the trigram index catches up,
-    # which only a `uses_fts?` filter can see.
+    # for an event dropped on a full channel.
     #
     # `spec/store/flow_changes_spec.cr` lists every statement that writes these tables, so a
     # new silent one cannot be added unnoticed.
-    record FlowChanges, peer : {Int32, Int64}, silent : Int64, indexed : Int64
+    record FlowChanges, peer : {Int32, Int64}, silent : Int64
 
     # nil when it cannot be told (no writer connection yet, or one about to be replaced): the
     # caller must then assume everything changed.
     def flow_changes : FlowChanges?
       return nil if @writer_conn_suspect || !(conn = @writer_conn)
       version = conn.scalar("PRAGMA data_version").as(Int64)
-      FlowChanges.new({@writer_conn_epoch, version}, @silent_flow_changes, @flows_indexed)
+      FlowChanges.new({@writer_conn_epoch, version}, @silent_flow_changes)
     rescue
       nil
     end
@@ -1340,8 +1333,8 @@ module Gori
     # group set is the same either way. The order inside `statuses` was never specified and
     # follows whichever index the planner picks for the filter (ascending off this one).
     def sitemap_entries_detailed(filter : QL::Filter = QL::EMPTY, limit : Int32 = SITEMAP_MAX, *,
-                                 offset : Int32 = 0,
-                                 raise_on_error : Bool = false) : Array(SitemapEntry)
+                                 offset : Int32 = 0, raise_on_error : Bool = false,
+                                 control : QueryControl? = nil) : Array(SitemapEntry)
       rows = [] of SitemapEntry
       args = filter.args.dup
       args << limit
@@ -1355,7 +1348,7 @@ module Gori
             "FROM flows WHERE #{filter.sql} " \
             "GROUP BY host, target, method, scheme, port, http_version " \
             "ORDER BY host, target, method, scheme, port, http_version LIMIT ? OFFSET ?"
-      @db.query(sql, args: args) do |rs|
+      controlled_query(sql, args, control) do |rs|
         rs.each do
           rows << SitemapEntry.new(
             rs.read(String), rs.read(String), rs.read(Int32), rs.read(String),
@@ -1365,6 +1358,8 @@ module Gori
         end
       end
       rows
+    rescue ex : QueryCancelled
+      raise ex
     rescue ex
       raise ex if raise_on_error
       ::Log.warn { "sitemap query failed: #{ex.message}" } # gori.log, not STDERR (see #search, #411)
@@ -1456,7 +1451,7 @@ module Gori
     rescue ex : QueryCancelled
       raise ex
     rescue ex
-      # The Sitemap's `/` filter feeds user QL here; a malformed FTS phrase or a query
+      # The Sitemap's `/` filter feeds user QL here; a malformed term or a query
       # too complex for SQLite raises. The live TUI must never crash (degrade to no
       # matches, mirrors #search); the one-shot CLI passes raise_on_error so a failed
       # query reads distinctly from a genuinely empty tree.

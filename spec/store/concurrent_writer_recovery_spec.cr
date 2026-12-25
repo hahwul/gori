@@ -55,7 +55,7 @@ private def capture(i : Int32) : Gori::Store::CapturedRequest
   Gori::Store::CapturedRequest.new(
     created_at: i.to_i64, scheme: "http", host: "a.test", port: 80, method: "GET",
     target: "/p#{i}", http_version: "HTTP/1.1",
-    head: "GET /p#{i} HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
+    head: "GET /p#{i} HTTP/1.1\r\nHost: a.test\r\n\r\n".to_slice, body: "a body to index".to_slice, source: Gori::FlowSource::Kind::Proxy)
 end
 
 # Takes the WAL write lock the way a peer gori's writer would, runs the block, and gives it back.
@@ -71,7 +71,7 @@ private def while_peer_writes(peer : DB::Database, &)
 end
 
 describe "Gori::Store writer against a second writer on the same database" do
-  # THE REPORTED BUG, end to end. The FTS indexer is the write an otherwise-idle gori keeps
+  # THE REPORTED BUG, end to end. The body indexer is the write an otherwise-idle gori keeps
   # making, so it is where two open gori collide first — and because capture shares the writer's
   # connection with it, an indexer that wedged that connection took capture down with it. What
   # the operator saw was a TUI still running, still proxying, and quietly saving nothing.
@@ -96,11 +96,11 @@ describe "Gori::Store writer against a second writer on the same database" do
     end
   end
 
-  it "keeps indexing after a peer held the write lock through an FTS batch" do
+  it "keeps indexing after a peer held the write lock through an index batch" do
     contended_store do |store, peer|
       store.insert_flow(capture(1)).should be > 0
       store.flush
-      store.fts_backlog.should eq(0)
+      store.index_backlog.should eq(0)
 
       store.insert_flow(capture(2)).should be > 0
       while_peer_writes(peer) do
@@ -108,11 +108,11 @@ describe "Gori::Store writer against a second writer on the same database" do
       end
 
       # Nothing was lost — the row is still dirty — and the drain now completes. HEAD: the
-      # backlog stayed dirty forever, which is the ~250 ms "FTS index batch failed" loop in
+      # backlog stayed dirty forever, which is the ~250 ms "index batch failed" loop in
       # gori.log that the report opens with.
-      store.fts_backlog.should be > 0
+      store.index_backlog.should be > 0
       store.index_pending!.should be > 0
-      store.fts_backlog.should eq(0)
+      store.index_backlog.should eq(0)
       close_within(store, 20.seconds).should be_true
     end
   end
@@ -194,7 +194,7 @@ describe "Gori::Store writer against a second writer on the same database" do
     end
   end
 
-  it "does not leak a handle per idle FTS collision either" do
+  it "does not leak a handle per idle index collision either" do
     contended_store do |store, peer, path|
       store.insert_flow(capture(1)).should be > 0
       store.flush
@@ -206,9 +206,9 @@ describe "Gori::Store writer against a second writer on the same database" do
         sleep 40.milliseconds
       end
       store.insert_flow(capture(3)).should be > 0
-      store.fts_backlog.should be > 0 # idle skip must not pretend the backlog is empty
+      store.index_backlog.should be > 0 # idle skip must not pretend the backlog is empty
       store.flush
-      store.fts_backlog.should eq(0)
+      store.index_backlog.should eq(0)
 
       peer.close
       close_within(store, 20.seconds).should be_true
@@ -344,19 +344,17 @@ describe "a read-only Gori::Store" do
         peer.close
       end
 
-      # It also cannot DRAIN the FTS backlog, and `index_pending!` says so by not moving it —
-      # the surfaces that query that index have to consult `read_only?` rather than trust a
-      # drain that silently did nothing (MCP's list_history/list_sitemap refuse with
-      # FTS_BACKLOG). Dirty the row from outside, since this store cannot.
+      # It also cannot index, and `index_pending!` says so by not moving the backlog. A search
+      # reads the bodies instead. Queue the row from outside, since this store cannot.
       seed2 = DB.open(url)
       begin
-        seed2.exec("UPDATE flows SET fts_dirty = 1")
+        seed2.exec("INSERT OR REPLACE INTO body_signatures(flow_id) SELECT id FROM flows")
       ensure
         seed2.close
       end
-      store.fts_backlog.should be > 0
+      store.index_backlog.should be > 0
       store.index_pending!.should eq(0)
-      store.fts_backlog.should be > 0 # unchanged: nothing here can index it
+      store.index_backlog.should be > 0 # unchanged: nothing here can index it
 
       close_within(store, 20.seconds).should be_true
     ensure
@@ -389,7 +387,7 @@ describe "a read-only Gori::Store" do
   end
 end
 
-describe "Gori::Store background FTS indexing" do
+describe "Gori::Store background indexing" do
   it "does not idle-drain when background_index is off" do
     path = File.tempname("gori-no-idle", ".db")
     url = "sqlite3:#{path}?journal_mode=wal&busy_timeout=1"
@@ -398,12 +396,12 @@ describe "Gori::Store background FTS indexing" do
     store = Gori::Store.new(db, nil, background_index: false)
     begin
       store.insert_flow(capture(1)).should be > 0
-      store.fts_backlog.should be > 0
+      store.index_backlog.should be > 0
       # Several idle ticks would have drained this if the flag were on (FAST is 5 ms).
       sleep 50.milliseconds
-      store.fts_backlog.should be > 0
+      store.index_backlog.should be > 0
       store.index_pending!.should be > 0
-      store.fts_backlog.should eq(0)
+      store.index_backlog.should eq(0)
       close_within(store, 20.seconds).should be_true
     ensure
       close_within(store, 10.seconds)
@@ -423,7 +421,7 @@ describe "Gori::Store background FTS indexing" do
       store.pause_background_index
       store.insert_flow(capture(1)).should be > 0
       sleep 50.milliseconds
-      store.fts_backlog.should be > 0
+      store.index_backlog.should be > 0
       close_within(store, 20.seconds).should be_true
     ensure
       close_within(store, 10.seconds)

@@ -203,7 +203,6 @@ module Gori
       framing_values : Int32,
       include_sensitive : Bool,
       locations : Array(String),
-      fts_backlog : Int32 = 0,
       note : String? = nil do
       # The policy, as a word both an operator and an agent read the same way.
       def policy : String
@@ -228,7 +227,6 @@ module Gori
           in .bytes?  then "stopped at the #{MAX_BYTES // (1024 * 1024)} MiB value budget"
           end
         end
-        parts << "the search index is #{Gori.plural(fts_backlog, "flow")} behind, so a body:/free-text term may miss some" if fts_backlog > 0
         if n = note
           parts << n
         end
@@ -280,50 +278,24 @@ module Gori
       end
     end
 
-    # Would resolving `spec` read the free-text search index (`body:` and bare words)? A surface
-    # asks BEFORE it opens the project, to decide whether its handle may be read-only.
-    def uses_fts?(spec : Spec) : Bool
-      return false if spec.query.empty?
-      QL.parse(spec.query, scope: QL::SCOPE_SHAPE_ONLY).uses_fts?
-    end
-
     # ── resolution ────────────────────────────────────────────────────────────
 
     # Read `spec` out of `store`.
     #
-    # `drain_fts` — a one-shot surface (CLI, MCP) drains the off-commit search index first and
-    # REFUSES when it cannot, because a `body:` selection over a partial index silently omits
-    # flows; the live TUI passes false and gets the backlog on the report instead, since it must
-    # not stall its frame waiting for a writer.
-    #
     # `stop` is polled between flows; a stopped read returns what it had, capped `Flows`.
-    def resolve(store : Store, spec : Spec, *, drain_fts : Bool = true,
-                stop : -> Bool = -> { false }) : Resolved
+    def resolve(store : Store, spec : Spec, *, stop : -> Bool = -> { false }) : Resolved
       if spec.projection.extracted? && !spec.include_sensitive
         raise Error.new("`extracted` reads values your extract rules pulled out of responses — session tokens and " \
                         "CSRF nonces among them — so it is refused unless you say you want them (the sensitive-value " \
                         "opt-in). The reads are of stored responses only; no live binding is touched")
       end
       filter = compile_query(store, spec.query)
-      backlog = 0
-      if filter.uses_fts?
-        if drain_fts
-          pending = store.drain_fts!
-          unless pending.zero?
-            raise Error.new("#{Gori.plural(pending, "flow")} are not yet indexed for the free-text term in " \
-                            "#{spec.query.inspect}, so the selection would silently omit them — retry in a moment " \
-                            "(a gori capturing this project holds the writer that indexes them), or select without body:/free text")
-          end
-        else
-          backlog = store.fts_backlog
-        end
-      end
       c = Collector.new(value_cap(spec), MAX_BYTES)
       scanned, cut, note = walk(store, spec, filter, c, stop)
       capped = c.capped_by || (cut ? Cap::Flows : nil)
       report = Report.new(spec.label, spec.projection, spec.query, c.values.size, scanned, capped,
         spec.max_flows, c.max_values, c.skipped_sensitive, c.skipped_oversize, c.framing,
-        spec.include_sensitive, spec.effective_locations.map(&.label), backlog, note)
+        spec.include_sensitive, spec.effective_locations.map(&.label), note)
       Resolved.new(c.values, report)
     rescue ex : DB::Error | SQLite3::Exception
       raise Error.new("cannot read the project for payload source #{spec.label.inspect}: #{ex.message}")

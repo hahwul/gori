@@ -1,7 +1,7 @@
 # Store-scale benchmark: the "large number of request/response" path.
 #
 # Measures (a) sustained INSERT throughput through the single writer fiber +
-# batching + FTS tokenization — the capture funnel — and (b) how READ query
+# batching + body signatures — the capture funnel — and (b) how READ query
 # latency scales as the flows table grows to 10k / 100k / 300k rows.
 #
 # Build: crystal build bench/store_bench.cr -o bin/store_bench --release
@@ -26,7 +26,7 @@ HOSTS   = ["api.example.com", "cdn.example.com", "auth.acme.io", "shop.acme.io",
 METHODS = ["GET", "POST", "PUT", "GET", "GET"] # GET-heavy, realistic
 TARGETS = ["/api/v1/users/1/profile", "/assets/app.js", "/login", "/checkout", "/img/logo.png"]
 
-# A JSON-ish response body of `n` bytes, varied per-row so FTS has real trigrams.
+# A JSON-ish response body of `n` bytes, varied per-row so the index has real trigrams.
 def text_body(n : Int32, seed : Int32) : Bytes
   base = %({"id":#{seed},"token":"tok_#{seed}abcdef","name":"user#{seed}","data":")
   buf = Bytes.new(n)
@@ -40,9 +40,7 @@ def text_body(n : Int32, seed : Int32) : Bytes
   buf
 end
 
-# When BENCH_BINARY=1 the response is octet-stream so the store SKIPS FTS
-# tokenization but still writes the body BLOB — isolates BLOB-write cost from
-# trigram-index cost.
+# When BENCH_BINARY=1 the bodies are declared octet-stream.
 BINARY       = ENV["BENCH_BINARY"]? == "1"
 REQBODY      = ENV["BENCH_REQBODY"]? == "1"
 REQ_HEAD_BIN = ("GET /api/v1/users/12345/profile HTTP/1.1\r\n" +
@@ -80,7 +78,7 @@ def populate(store : Store, base : Int32, count : Int32, body_size : Int32, conc
       (base + w * per...base + (w + 1) * per).each do |i|
         body = body_size > 0 ? text_body(body_size, i) : nil
         # Realistic default: GET-heavy, so requests are bodyless; only responses carry
-        # a body (and get FTS-indexed). BENCH_REQBODY=1 puts a body on requests too.
+        # a body (and get indexed). BENCH_REQBODY=1 puts a body on requests too.
         req_body = REQBODY ? body : nil
         id = store.insert_flow(make_req(i, req_body))
         store.update_response(make_resp(id, i, body)) if id > 0
@@ -140,13 +138,13 @@ scales.each do |target|
   qs = {
     "recent_flows(200)      "  => -> { store.recent_flows(200); nil },
     "recent_flows page@mid  "  => -> { store.recent_flows(200, before_id: n // 2); nil },
-    "search body: (FTS)     "  => -> { store.search(QL.parse("body:tok_5000"), 200); nil },
+    "search body:           "  => -> { store.search(QL.parse("body:tok_5000"), 200); nil },
     "search host: (LIKE)    "  => -> { store.search(QL.parse("host:acme"), 200); nil },
     "search header: (scan)  "  => -> { store.search(QL.parse("header:nginx"), 200); nil },
     "search status:5xx      "  => -> { store.search(QL.parse("status:5xx"), 200); nil },
     "search host~ (regex)   "  => -> { store.search(QL.parse("host~^a"), 200); nil },
     "search header:RARE(scan)" => -> { store.search(QL.parse("header:zzqxnomatch"), 200); nil },
-    "search body:RARE (FTS)  " => -> { store.search(QL.parse("body:zzqxnomatch"), 200); nil },
+    "search body:RARE        " => -> { store.search(QL.parse("body:zzqxnomatch"), 200); nil },
     "search body:zz (LIKE)   " => -> { store.search(QL.parse("body:zz"), 200); nil },
     "search freetext RARE    " => -> { store.search(QL.parse("zzqxnomatch"), 200); nil },
     "flow_status_counts     "  => -> { store.flow_status_counts; nil },

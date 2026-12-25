@@ -1048,4 +1048,4 @@ Fuzzer의 Payload 오버레이가 기억하는 워드리스트입니다. 프로�
 
 ## 프로젝트와 데이터베이스 {#projects-database}
 
-각 프로젝트는 최대 `retention.max_flows`개의 플로우를 보관합니다(기본 100,000, [retention](#retention) 참고). 그보다 오래된 것은 정리됩니다. 각 프로젝트는 SQLite 데이터베이스(`crystal-db` / `crystal-sqlite3` 사용)입니다. 여기에는 플로우, WebSocket 메시지, 스코프 규칙, 이슈, match 규칙, HTTP/2 프레임, repeater 및 fuzz 세션, 호스트 오버라이드, sitemap 태그, miner 세션, Probe 이슈가 담기고, 플로우 본문의 전문 검색 인덱스도 들어 있습니다. 저장하는 요청/응답 본문은 `network.capture_max_mib`(기본 2 MiB)로 상한이 걸려 있습니다. 더 큰 본문은 데이터베이스에서 잘리지만 실제 와이어 크기는 기록됩니다. `--db PATH`로 어떤 프로젝트의 데이터베이스든 직접 엽니다. `gori run`과 `gori mcp`는 `--project NAME`으로 이름이 지정된 프로젝트도 고를 수 있습니다.
+각 프로젝트는 최대 `retention.max_flows`개의 플로우를 보관합니다(기본 100,000, [retention](#retention) 참고). 그보다 오래된 것은 정리됩니다. 각 프로젝트는 SQLite 데이터베이스(`crystal-db` / `crystal-sqlite3` 사용)입니다. 여기에는 플로우, WebSocket 메시지, 스코프 규칙, 이슈, match 규칙, HTTP/2 프레임, repeater 및 fuzz 세션, 호스트 오버라이드, sitemap 태그, miner 세션, Probe 이슈가 담기고, 플로우 본문의 검색 인덱스도 들어 있습니다. 저장하는 요청/응답 본문은 `network.capture_max_mib`(기본 2 MiB)로 상한이 걸려 있습니다. 더 큰 본문은 데이터베이스에서 잘리지만 실제 와이어 크기는 기록됩니다. `--db PATH`로 어떤 프로젝트의 데이터베이스든 직접 엽니다. `gori run`과 `gori mcp`는 `--project NAME`으로 이름이 지정된 프로젝트도 고를 수 있습니다.

@@ -43,6 +43,23 @@ describe Gori::QL do
     Gori::QL.parse("size:>=1M").args.should eq([1048576_i64])
   end
 
+  it "reads an equality on dur: or a size: with a unit as what its column rounds to" do
+    Gori::QL.parse("dur:12").sql.should eq("((duration_us >= ? AND duration_us < ?))")
+    Gori::QL.parse("dur:12").args.should eq([11_500_i64, 12_500_i64])
+    Gori::QL.parse("dur:=12ms").args.should eq([11_500_i64, 12_500_i64])
+    Gori::QL.parse("dur:1.2").args.should eq([1_150_i64, 1_250_i64])
+    Gori::QL.parse("dur:1.5s").args.should eq([1_450_000_i64, 1_550_000_i64])
+    # Typed to the microsecond, or past it, it names that one microsecond.
+    Gori::QL.parse("dur:0.123").args.should eq([123_i64, 124_i64])
+    Gori::QL.parse("dur:0.1234567").args.should eq([123_i64, 124_i64])
+    Gori::QL.parse("ttfb:12").sql.should eq("((ttfb_us >= ? AND ttfb_us < ?))")
+    Gori::QL.parse("respsize:3.4kb").args.should eq([3431_i64, 3534_i64])
+    Gori::QL.parse("size:1M").args.should eq([524_288_i64, 1_572_864_i64])
+    # A plain byte count is exact, and so is every other comparison.
+    Gori::QL.parse("respsize:3482").args.should eq([3482_i64])
+    Gori::QL.parse("dur:>=12").args.should eq([12_000_i64])
+  end
+
   it "compiles AND-ed terms with parameterised values" do
     f = Gori::QL.parse("host:acme status:>=500")
     f.sql.should eq("((host) LIKE ? ESCAPE '\\' AND status >= ?)")
@@ -65,6 +82,25 @@ describe Gori::QL do
     Gori::QL.parse("status:<4xx").args.should eq([400])  # below the class floor
     Gori::QL.parse("status:>4xx").args.should eq([500])  # strictly above the 4xx class
     Gori::QL.parse("status:<=4xx").args.should eq([500]) # at or below the class (status < 500)
+  end
+
+  # A failed flow is stored with status 0. `status:<400` listed every one of them as a success.
+  it "leaves a flow that got no response out of an upper bound, unless 0 is what it names" do
+    with_store do |store|
+      ids = {200, 404, 0}.map do |status|
+        id = capture(store, "a.test", "GET", "/#{status}", status == 0 ? nil : status)
+        if status == 0
+          store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 0, head: Bytes.empty,
+            state: Gori::Store::FlowState::Error, error: "connection refused"))
+        end
+        id
+      end
+      hits = ->(q : String) { store.search(Gori::QL.parse(q), 10).map(&.id).sort! }
+      ["status:<400", "status:<=399", "status:<4xx", "status:<=3xx"].each { |q| hits.call(q).should eq([ids[0]]), q }
+      ["status:<1", "status:<=0", "status:0"].each { |q| hits.call(q).should eq([ids[2]]), q }
+      hits.call("status:>=400").should eq([ids[1]])
+      hits.call("-status:<400").should eq([ids[1], ids[2]])
+    end
   end
 
   it "escapes LIKE metacharacters so % and _ match literally" do
@@ -108,13 +144,16 @@ describe Gori::QL do
     Gori::QL.parse("   ").sql.should eq("1")
   end
 
-  it "compiles a body: term to an FTS substring (quoted-phrase) match" do
+  it "compiles a body: term to a signature check and a read of the flows it lets through" do
     f = Gori::QL.parse("body:token")
-    f.sql.should eq("(id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?))")
-    f.args.should eq([%("token")])
+    f.sql.should contain("CASE WHEN gori_body_maybe(")
+    f.sql.should contain("gori_body_match(")
+    f.args.should contain("(?i)token")
+    f.uses_index?.should be_true
+    Gori::QL.parse("host:a").uses_index?.should be_false
   end
 
-  # Stripping them (FTS phrase safety) searched a DIFFERENT needle than the one typed —
+  # Stripping them searched a DIFFERENT needle than the one typed —
   # `"a<TAB>b"` found `ab` — so the term is dropped instead, and `analyze` names it.
   it "drops a body:/header: value carrying a control/NUL char rather than searching it altered" do
     {"body:to\u0000ke\u001fn", "body:\"a\tb\"", "header:x\u0001y", "resp.body:to\u0000ken"}.each do |q|
@@ -126,7 +165,7 @@ describe Gori::QL do
   end
 
   it "searches a literal quote written as \\\" inside quotes" do
-    Gori::QL.parse(%(body:"\\"role\\":\\"admin\\""), fts: true).args.should eq([%("""role"":""admin""")])
+    Gori::QL.parse(%(body:"\\"role\\":\\"admin\\"")).args.should contain(%((?i)"role"\\:"admin"))
   end
 
   # …and a value made ENTIRELY of control bytes strips to "", which `like("")` turns into
@@ -138,7 +177,7 @@ describe Gori::QL do
     only_control = Gori::QL.parse("body:\u0001\u001f")
     only_control.args.should be_empty
     only_control.sql.should_not contain("request_body")
-    only_control.sql.should_not contain("flows_fts")
+    only_control.uses_index?.should be_false
     # The genuinely-empty spelling already behaved this way; now the two agree.
     only_control.sql.should eq(Gori::QL.parse("body:").sql)
     # Negated, the broadening was an EXCLUDE-everything - same fix, same term dropped.
@@ -148,15 +187,11 @@ describe Gori::QL do
     Gori::QL.analyze("body:\u0001").clean?.should be_false
   end
 
-  it "compiles a body: value below the 3-char trigram floor like any other literal needle" do
-    # Only the INDEX has a length floor; the term itself does not change shape, so a short
-    # needle takes the very clause an index-free longer one takes — one NUL-transparent,
-    # NULL-guarded REGEXP per body column. It used to be an `instr` per ASCII case
-    # permutation per column (eight full-BLOB scans for two characters), which also folded
-    # case by a different rule at 1-2 characters than at 3.
+  it "reads the bodies for a value the index is too coarse for" do
     short = Gori::QL.parse("body:ab")
-    short.sql.should eq(Gori::QL.parse("body:abc", fts: false).sql)
-    short.args.should eq(["(?i)ab", "(?i)ab"])
+    short.sql.should_not contain("gori_body_maybe")
+    short.uses_index?.should be_false
+    short.args.should contain("(?i)ab")
   end
 
   # The <3-char fallback used `CAST(request_body AS TEXT)`, which SQLite truncates at the first
@@ -164,9 +199,7 @@ describe Gori::QL do
   # shorter needle matching fewer rows) that cannot be explained to an operator. This is a tool
   # whose targets deliberately put NULs in bodies, so the short path scans the raw bytes
   # through SafeRegexp, which is NUL-transparent. Asserted against a real store because the bug lived in SQLite's
-  # cast, not in the SQL text. (The FTS >=3-char path's handling of a NUL is the trigram
-  # tokenizer's, which varies by SQLite build, so it is deliberately not pinned here — this
-  # test targets the blob fallback that the fix actually changed.)
+  # cast, not in the SQL text.
   it "finds a short (<3-char) body: needle that sits AFTER a NUL byte" do
     with_store do |store|
       buried = store.insert_flow(Gori::Store::CapturedRequest.new(
@@ -409,9 +442,11 @@ describe Gori::QL do
       "|| (CASE WHEN target = '' OR substr(target, 1, 1) = '/' THEN target ELSE '/' || target END)) END) REGEXP ?)")
 
     body = Gori::QL.parse("body~secret\\d+")
-    body.sql.should eq("(((request_body IS NOT NULL AND CAST(request_body AS TEXT) REGEXP ?) OR " \
-                       "(response_body IS NOT NULL AND CAST(response_body AS TEXT) REGEXP ?)))")
-    body.args.should eq(["secret\\d+", "secret\\d+"])
+    body.sql.should contain("(request_body IS NOT NULL AND gori_body_match(?, request_head, request_body, NULL, 0)) OR " \
+                            "(response_body IS NOT NULL AND gori_body_match(?, response_head, response_body, content_type, 0))")
+    body.args.last(2).should eq(["secret\\d+", "secret\\d+"])
+    # Nothing in it is required, so there is nothing to ask the index first.
+    Gori::QL.parse("body~\\d+").args.should eq(["\\d+", "\\d+"])
 
     # `method` and `scheme` are text columns too: `method~^P(OST|UT)$` is the one-term spelling
     # of "every write verb", which `method:` (exact) could only say as a three-way OR.
@@ -430,7 +465,7 @@ describe Gori::QL do
   end
 
   it "picks the first separator so a regex value may itself contain ':'" do
-    Gori::QL.parse("body~https?://x").args.should eq(["https?://x", "https?://x"])
+    Gori::QL.parse("body~https?://x").args.last(2).should eq(["https?://x", "https?://x"])
   end
 
   it "emits a never-matches clause for an invalid ~ regex (no raise)" do
@@ -727,8 +762,6 @@ describe "Gori::Store#search (QL)" do
         head: "GET /about HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
         body: "nothing here".to_slice, source: Gori::FlowSource::Kind::Proxy))
 
-      store.flush # body: reads the trigram index, which is written off-commit (Store V4)
-
       hits = store.search(Gori::QL.parse("body:secrettoken"), 50).map(&.id).sort
       hits.should eq([req_match, resp_match].sort) # case-insensitive, req + resp
 
@@ -745,10 +778,8 @@ describe "Gori::Store#search (QL)" do
     end
   end
 
-  # `header:`/`body:` search BOTH sides; `req.`/`resp.` picks one. The fast path is an FTS5
-  # COLUMN FILTER over `flows_fts(req, resp)` — a table that already stored the two sides apart —
-  # so these pin that the filter really scopes rather than being ignored by the MATCH parser,
-  # which would silently return the two-sided answer and look like it worked.
+  # `header:`/`body:` search BOTH sides; `req.`/`resp.` picks one. The search index has one
+  # signature per flow, not per side, so these pin that the read behind it is what scopes.
   it "scopes header:/body: to one side with a req./resp. prefix" do
     with_store do |store|
       req_side = store.insert_flow(Gori::Store::CapturedRequest.new(
@@ -767,7 +798,6 @@ describe "Gori::Store#search (QL)" do
         body: "<input value=secrettoken>".to_slice))
 
       quiet = capture(store, "acme.test", "GET", "/about", 200) # no body either side
-      store.flush                                               # body: reads the off-commit trigram index
 
       ids = ->(q : String) { store.search(Gori::QL.parse(q), 50).map(&.id).sort }
 
@@ -1655,6 +1685,55 @@ describe "Gori::Store#search (QL)" do
   end
 end
 
+describe "Gori::QL over a pasted address" do
+  it "finds the flows an address names, whichever parts of it one column holds" do
+    with_store do |store|
+      proxied = capture_on_port(store, "http", "localhost", 3000, "http://localhost:3000/login?x=1")
+      tunnelled = capture_on_port(store, "https", "acme.test", 8443, "/login?x=1")
+      default = capture_on_port(store, "https", "acme.test", 443, "/admin")
+      v6 = capture_on_port(store, "http", "::1", 8080, "/x")
+      idn = capture_on_port(store, "https", "xn--mnchen-3ya.test", 443, "/")
+      found = ->(q : String) { store.search(Gori::QL.parse(q), 50).map(&.id).sort! }
+      # Free text: a whole URL, and an address without its scheme.
+      found.call("https://acme.test:8443/login").should eq([tunnelled])
+      found.call("acme.test:8443").should eq([tunnelled])
+      found.call("acme.test:443").should eq([default]) # a default port, which no URL spells
+      found.call("https://acme.test:443/admin").should eq([default])
+      found.call("localhost:3000/login").should eq([proxied])
+      Gori::QL.analyze("localhost:3000/login").ignored.should be_empty
+      Gori::QL.field_shaped?("localhost", "3000/login").should be_false
+      Gori::QL.field_shaped?("stauts", "500").should be_true
+      found.call("münchen.test").should eq([idn])
+      found.call("acme.test/admin").should eq([default])
+      found.call("localhost:3000").should eq([proxied])
+      found.call("-acme.test:8443").should eq([proxied, default, v6, idn])
+      # A scheme names no address: only the flow with a URL for a target holds one.
+      ["://", "http://", "//"].each { |q| found.call(q).should eq([proxied]), q }
+      found.call("https://").should be_empty
+      # A path alone and a bare word answer as they did.
+      found.call("/login").should eq([proxied, tunnelled])
+      found.call("acme").should eq([tunnelled, default])
+      # `host:` given the same.
+      found.call("host:acme.test:8443").should eq([tunnelled])
+      found.call("host:https://acme.test/admin").should eq([tunnelled, default])
+      found.call("host:https://acme.test?x=1").should eq([tunnelled, default])
+      found.call("host:localhost:3000").should eq([proxied])
+      found.call("host:localhost:3001").should be_empty
+      found.call("host:[::1]:8080").should eq([v6])
+      found.call("host:::1").should eq([v6])
+      found.call("host:MÜNCHEN.test").should eq([idn])
+      found.call("https://münchen.test/").should eq([idn])
+      found.call("-host:acme.test:8443").should eq([proxied, default, v6, idn])
+    end
+  end
+
+  it "adds nothing to a word that is no address" do
+    Gori::QL.parse("login").sql.scan("LIKE").size.should eq(3)
+    Gori::QL.parse("/login").sql.scan("LIKE").size.should eq(3)
+    Gori::QL.parse("host:acme.test").sql.should eq("((host) LIKE ? ESCAPE '\\')")
+  end
+end
+
 describe "Gori::QL.port_text_hint" do
   it "names a term read as host:port, and leaves fields, typos and quoted words alone" do
     Gori::QL.port_text_hint("host:a localhost:8080")
@@ -1782,29 +1861,6 @@ describe "Gori::QL ws: term" do
     Gori::QL.ws_match("ws~[").should be_nil
     Gori::QL.ws_match(%(WS:"two words")).should eq(Gori::QL.ws_message_cond("two words", regex: false))
     Gori::QL.ws_match("").should be_nil
-  end
-end
-
-describe "Gori::QL::Filter#fts_driver" do
-  it "carries the phrase and the rest of a top-level AND around a positive body: term" do
-    Gori::QL.parse("body:alpha").fts_driver.should eq({"\"alpha\"", "1", [] of DB::Any})
-    driver = Gori::QL.parse("host:a.test resp.body:alpha").fts_driver.not_nil!
-    driver[0].should eq(%(resp : "alpha"))
-    driver[1].should_not contain("flows_fts")
-    driver[2].should eq(Gori::QL.parse("host:a.test").args)
-  end
-
-  it "is nil where the index cannot drive the query" do
-    ["-body:alpha", "NOT body:alpha", "body:alpha OR host:a", "NOT (body:alpha host:a)",
-     "body:al", "host:a.test"].each do |q|
-      Gori::QL.parse(q).fts_driver.should be_nil, q
-    end
-    Gori::QL.parse("body:alpha", fts: false).fts_driver.should be_nil
-  end
-
-  it "survives QL.and on either side" do
-    Gori::QL.and(Gori::QL.parse("host:a"), Gori::QL.parse("body:alpha")).fts_driver.not_nil![0].should eq(%("alpha"))
-    Gori::QL.and(Gori::QL.parse("body:alpha"), Gori::QL.parse("host:a")).fts_driver.not_nil![0].should eq(%("alpha"))
   end
 end
 

@@ -294,24 +294,21 @@ describe Gori::SafeRegexp do
         upper = store.insert_flow(body.call("A SQL INJECTION"))
         kelvin = store.insert_flow(body.call("5 \u{212A} units"))
 
-        ids = ->(query : String, fts : Bool) do
-          store.search(Gori::QL.parse(query, fts: fts), 50, raise_on_error: true).map(&.id).sort!
+        ids = ->(query : String) { store.search(Gori::QL.parse(query), 50, raise_on_error: true).map(&.id).sort! }
+        # `body:` is `body~` with an escaped needle, the fast path's biggest caller, and it must
+        # still reach the ſ row, before the index has seen it and after.
+        2.times do
+          ids.call("body:sql").should eq([long_s, plain, upper].sort)
+          ids.call("body:units").should eq([kelvin])
+          ids.call("body~(?i)sql").should eq([long_s, plain, upper].sort)
+          # `~` is case-sensitive, so these two split the rows byte-exactly.
+          ids.call("body~sql").should eq([plain])
+          ids.call("body~SQL").should eq([upper])
+          # A shorter needle never matches fewer rows than a longer one.
+          ids.call("body:s").should contain(long_s)
+          ids.call("body:sq").should eq(ids.call("body:sql"))
+          store.index_pending!
         end
-        # `body:` without the FTS index is `body~` with an escaped needle (body_literal_cond),
-        # the fast path's biggest caller — and it must still reach the ſ row.
-        ids.call("body:sql", false).should eq([long_s, plain, upper].sort)
-        ids.call("body:units", false).should eq([kelvin])
-        ids.call("body~(?i)sql", true).should eq([long_s, plain, upper].sort)
-        # `~` is case-sensitive, so these two split the rows byte-exactly.
-        ids.call("body~sql", true).should eq([plain])
-        ids.call("body~SQL", true).should eq([upper])
-
-        # And the needle's LENGTH no longer changes the fold rule. A 1-2 char `body:` used
-        # to be `instr` over ASCII case permutations, so `body:s` byte-matched s/S only
-        # while `body:sql` (a `(?i)` REGEXP) also reached ſ — a shorter needle matching
-        # FEWER rows than a longer one. Both spellings are the same clause now.
-        ids.call("body:s", true).should contain(long_s)
-        ids.call("body:sq", true).should eq(ids.call("body:sql", false))
       end
     end
   end
@@ -523,5 +520,64 @@ describe "the regex budget on the proxy path" do
     t = Time.instant
     Gori::TokenExtract.regex(subject, slow).should be_nil
     (Time.instant - t).should be < 1.second
+  end
+end
+
+describe "Gori::SafeRegexp.required" do
+  it "reads the literals a match cannot do without" do
+    {
+      "secret\\d+"            => ["secret"],
+      "(?i)token=\\w+&id="    => ["token=", "&id="],
+      "^api\\.v1/users$"      => ["api.v1/users"],
+      "colou?r"               => ["colo", "r"],
+      "ab+c"                  => ["ab", "c"],
+      "ab{2}c"                => ["a", "c"],
+      "(foo|bar)baz[xyz]*qux" => ["baz", "qux"],
+      "(?:a(?=b)c)?tail"      => ["tail"],
+      "로그인\\s"                => ["로그인"],
+      "a{x"                   => ["a{x"],
+      "abc{\t0,1}d"           => ["ab", "d"],
+    }.each { |pattern, runs| Gori::SafeRegexp.required(pattern).should eq(runs) }
+  end
+
+  it "claims nothing about a pattern it does not read with certainty" do
+    ["foo|bar", "(?x)a b", "(?i-s)a|b", "a(?#note)b", "\\Qa.b\\E", "a\\x41b", "a\\1", "a(*SKIP)b", "abc(?x)d e", "[abc", "(abc",
+     "a\\cAb", "a\\p{L}b", "abc)", "(?C'a)bcd(e')xyz"].each do |pattern|
+      Gori::SafeRegexp.required(pattern).should be_empty
+    end
+  end
+
+  # A literal wrongly called required is a match nobody is told about, so PCRE2 is asked.
+  it "holds over generated patterns and the text they match" do
+    rng = Random.new(7)
+    atoms = ["a", "b", "ab", "K", "s", "é", "\\.", "\\\\", "\\d", "\\s", ".", "[ab]", "[^a]", "[]a]", "[[:alpha:]]", "(a)", "(?:ab|b)", "(?=a)",
+             "(?!b)", "(b(a)?)", "{", "}", "{2", "-", " ", "\\/"]
+    suffixes = ["", "", "", "", "?", "*", "+", "??", "+?", "{2}", "{0}", "{0,1}", "{1,}", "{,2}", "|"]
+    alphabet = "aabbAK\u212AsſéÉ.\\d12 {}2-/".chars
+    matches = 0
+    6000.times do
+      source = Array.new(rng.rand(1..6)) { atoms.sample(rng) + suffixes.sample(rng) }.join
+      source = "(?i)" + source if rng.next_bool
+      regex = begin
+        Regex.new(source)
+      rescue ArgumentError
+        next
+      end
+      needs = Gori::SafeRegexp.required(source)
+      next if needs.empty?
+      fold = source.starts_with?("(?i)")
+      12.times do
+        text = Array.new(rng.rand(1..12)) { alphabet.sample(rng) }.join
+        next unless regex.matches?(text)
+        matches += 1
+        needs.each do |need|
+          next if fold ? text.matches?(Regex.new(Regex.escape(need), Regex::Options::IGNORE_CASE)) : text.includes?(need)
+          fail "#{source} matches #{text.inspect}, which lacks #{need.inspect}"
+        end
+        slot = Gori::SafeRegexp.slot(source.to_unsafe, source.bytesize)
+        fail "#{source} is not found in #{text.inspect}" unless Gori::SafeRegexp.hit?(slot, text.to_slice)
+      end
+    end
+    matches.should be > 2000
   end
 end

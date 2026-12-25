@@ -196,11 +196,10 @@ describe Gori::Colormarker do
       end
     end
 
-    # The reason Colormarker compiles with `fts: false`. Indexing is off-commit, so a row
-    # captured a moment ago has no `flows_fts` row yet — and the render path can neither drain
-    # the backlog nor wait for it. Nothing here calls `index_pending!`, which is the assertion:
-    # the rule must paint the flow that just arrived, not the flow the indexer has caught up to.
-    it "matches a body the text index has not indexed yet" do
+    # Indexing is off-commit and the render path can neither work the backlog off nor wait for
+    # it. Nothing here calls `index_pending!`, which is the assertion: the rule must paint the
+    # flow that just arrived, not the flow the indexer has caught up to.
+    it "matches a body the search index has not reached yet" do
       with_globals do
         with_store do |store|
           fresh = captured(store, "acme.test", "/upload", body: "id=1&token=freshvalue")

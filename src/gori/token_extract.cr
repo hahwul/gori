@@ -151,10 +151,11 @@ module Gori
 
     # `text` parsed as JSON (`RawJson`), once: N jsonpath extractors over one response were N
     # full parses (8 over a 200 KB body blocked the scheduler ~33 ms per response). nil when it
-    # is not JSON.
+    # is not JSON, which a document cut short is not: the parser would read all of it to say so.
     def json : JSON::Any?
       return @json if @json_done
       @json_done = true
+      return nil if cut_short?(decoded)
       @json = begin
         RawJson.parse(text)
       rescue JSON::ParseException
@@ -164,6 +165,16 @@ module Gori
 
     @json : JSON::Any? = nil
     @json_done = false
+
+    # An object or array whose last byte does not close it.
+    private def cut_short?(bytes : Bytes) : Bool
+      closing = case bytes.find { |b| !AsciiBytes.whitespace?(b) }
+                when 0x7b_u8 then 0x7d_u8 # {}
+                when 0x5b_u8 then 0x5d_u8 # []
+                else              return false
+                end
+      bytes[bytes.rindex! { |b| !AsciiBytes.whitespace?(b) }] != closing
+    end
 
     private def parse_headers : Proxy::Codec::HeaderList
       return Proxy::Codec::HeaderList.new if @head.empty?
