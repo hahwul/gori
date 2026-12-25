@@ -107,13 +107,13 @@ module Gori
         # 404 where the probe names another host as well: that host may have no such page.
         private def served?(plan : Plan, result : Repeater::Result) : Bool
           return false unless result.ok?
-          case status = probe_status(result)
-          when 200..399, 401, 422 then true
-          when 400                then response_content_type(result).includes?("json")
-          when 404                then !other_host?(plan)
-          else                         false
-          end
+          status = probe_status(result)
+          return !other_host?(plan) if status == 404
+          (200..399).includes?(status) || VERDICTS.includes?(status) ||
+            (status == 400 && response_content_type(result).includes?("json"))
         end
+
+        VERDICTS = {401, 422}
 
         private def other_host?(plan : Plan) : Bool
           Proxy::Codec::Http1.parse_request_head(plan.followups[0]).headers.has?("X-Forwarded-Host")
