@@ -126,12 +126,21 @@ module Gori
         key = Sitemap.tag_path(path)
         text = clear ? "" : tag.to_s
         matched = store.sitemap_node_exists?(host, key)
-        js_node = matched == false && JsRefs.unrequested_node?(store, host, key)
+        node = sitemap_derived_node(store, host, key) if matched == false
         busy_abort("gori run sitemap tag", "NOT applied (project busy) — the node is unchanged") unless store.set_sitemap_tag(host, key, text)
         where = "#{CLI::Output.term_safe(host)}#{CLI::Output.term_safe(key)}"
         puts text.empty? ? "Tag cleared on #{where}." : "Tagged #{where}: #{CLI::Output.term_safe(text)}"
-        if warning = tag_match_warning(matched, host, key, text, js_node)
+        if warning = tag_match_warning(matched, host, key, text, node)
           STDERR.puts "gori run sitemap tag: warning: #{warning}"
+        end
+      end
+
+      # What the tree draws at a path no captured request reaches, or nil for nothing.
+      private def self.sitemap_derived_node(store : Store, host : String, key : String) : String?
+        if PageRoutes.at?(store.page_routes[0], host, key)
+          "page route (the TUI Sitemap, `gori run sitemap --routes`)"
+        elsif JsRefs.unrequested_node?(store, host, key)
+          "JavaScript-referenced node (the TUI Sitemap, `gori run sitemap --js-refs`)"
         end
       end
 
@@ -140,11 +149,10 @@ module Gori
       # `Store#sitemap_node_exists?` reads as three cases rather than as branches inside the
       # command body (which is also what kept its complexity in budget).
       private def self.tag_match_warning(matched : Bool?, host : String, key : String,
-                                         text : String, js_node : Bool = false) : String?
+                                         text : String, node : String? = nil) : String?
         return nil if text.empty? || matched
-        if js_node
-          "no captured endpoint at #{host}#{key} — the tag shows on its JavaScript-referenced node " \
-          "(the TUI Sitemap, `gori run sitemap --js-refs`)"
+        if node
+          "no captured endpoint at #{host}#{key} — the tag shows on its #{node}"
         elsif matched.nil?
           "tag stored, but there are more than #{Store::SITEMAP_MAX} captured endpoints so " \
           "it could not be confirmed against one — check with `gori run sitemap`"
@@ -163,6 +171,7 @@ module Gori
         group = true
         fold_query = true
         js_refs = false
+        routes = false
         untested = false
         format = :text
         lenient = false
@@ -188,6 +197,7 @@ module Gori
           p.on("--no-fold-query", "Don't fold query-string variants (/search?q=1, /search?q=2) onto their path") { fold_query = false }
           p.on("--untested", "Only endpoints with no recorded flow from #{FlowSource::Kind.active.join("/", &.token)} and no saved fuzz run (unrecorded, unsaved sweeps leave no trace)") { untested = true }
           p.on("--js-refs", "Also draw the endpoints captured JavaScript references and nobody requested (see `sitemap js --scan`)") { js_refs = true }
+          p.on("--routes", "Also draw the pages a client was on that no captured request fetched (a single-page app's own navigation, read from Referer and from the DOM hooks)") { routes = true }
           format_flag(p, [:text, :json, :paths], "Output: text (default tree) | json | paths") { |f| format = f }
         end
         # Accept a positional QL too ("gori run sitemap host:api" / "-status:404"), mirroring
@@ -228,7 +238,7 @@ module Gori
         filter = QL.and(filter, QL.hide_static) if hide_static
         hosts, truncated = begin
           collect_sitemap(store, filter, limit, in_scope, group, fold_query,
-            js_refs: js_refs, narrowed: !query.to_s.strip.empty?, tags: tags, untested: untested)
+            js_refs: js_refs, routes: routes, narrowed: !query.to_s.strip.empty?, tags: tags, untested: untested)
         rescue ex
           failed_abort("gori run sitemap: query #{query.inspect} failed: #{ex.message}")
         ensure
@@ -274,7 +284,7 @@ module Gori
       # the TUI lens's per-flow SQL filter and conservative on url-level includes.
       private def self.collect_sitemap(store : Store, filter : QL::Filter, limit : Int32,
                                        in_scope : Bool, group : Bool, fold_query : Bool, *,
-                                       js_refs : Bool = false, narrowed : Bool = false,
+                                       js_refs : Bool = false, routes : Bool = false, narrowed : Bool = false,
                                        tags : Sitemap::TagTerms? = nil, untested : Bool = false) : {Array(Sitemap::Node), Bool}
         entries = store.sitemap_origin_entries(filter, limit, raise_on_error: true)
         # Measured HERE, on the raw read, and not after the folds: every step below collapses
@@ -289,6 +299,7 @@ module Gori
         # query (a reference is not a flow the query can judge — `JsRefs.attach!`). --in-scope
         # below then drops a host's references with the host.
         scope = Scope.load(store) if js_refs || in_scope
+        attach_sitemap_routes(store, hosts, narrowed) if routes
         attach_sitemap_js_refs(store, hosts, scope, narrowed, tested) if js_refs
         Sitemap.stamp_tags!(hosts, store.sitemap_tags)
         Sitemap.filter_by_tags!(hosts, tags.positives, tags.negatives) if tags
@@ -310,6 +321,17 @@ module Gori
         coverage.stamp!(hosts)
         hosts.each { |h| h.endpoints = Sitemap.endpoint_count(h) }
         {hosts, truncated}
+      end
+
+      # `--routes`: the pages no request fetched onto the built tree, or a note saying why none are.
+      private def self.attach_sitemap_routes(store : Store, hosts : Array(Sitemap::Node), narrowed : Bool) : Nil
+        if narrowed
+          STDERR.puts "gori run sitemap: --routes draws nothing under a query — a page route is not a flow the query can match"
+          return
+        end
+        routes, capped = store.page_routes(raise_on_error: true)
+        STDERR.puts "gori run sitemap: --routes kept the newest #{Store::PAGE_ROUTES_MAX} pages read from Referer only" if capped
+        PageRoutes.attach!(hosts, routes, nil, lens: false)
       end
 
       # `--js-refs`: the stored references onto the built tree, or a note saying why none are —

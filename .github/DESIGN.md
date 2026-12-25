@@ -8332,3 +8332,33 @@ only that it could not see them.
   is still missed, so the note about what was left says that the values went out after it.
 
 With nothing hidden, 816 names cost 22 requests with a random value alone and 49 with both passes.
+
+### 2026-12-25 — A page nobody fetched is a route, and never a flow (#2422)
+
+Refines: [P3](#p3), [P4](#p4), [P6](#p6), and 2026-12-23 "DOM hooks change the page, so the operator
+turns them on". A single-page app moves with `history.pushState`, which sends nothing, so the Sitemap
+showed such an app as one document and its API. `PageRoutes` brings the pages back from two sources.
+
+- **`Referer` first, because it costs nothing.** The next request a page makes names it. That needs
+  nothing in the page, no switch, and works on a project captured last month. It misses a page that
+  asked for nothing, a hash route, and a site whose `Referrer-Policy` hides the path.
+- **The DOM hooks for those three.** They change what the browser is served, so they stay the
+  operator's switch and gain no second one. The script listens to `navigation`'s
+  `currententrychange` and wraps nothing: a wrapped `pushState` is one the page can see. A browser
+  without `navigation` reports what `popstate` and `hashchange` say, and misses a `pushState`.
+- **No query is reported or stored, and no fragment that is not a path.** An OAuth answer comes back
+  in the fragment, and a hash router rewrites it to `#/access_token=…`, which reads as a path. So a
+  route loses its parameters, and one that still gives a value to a name is none. A rare route such
+  as `#/tag/a=b` is lost with it, which is the cheaper mistake.
+- **Only what a client sent.** The Referer of a Repeater or Fuzzer request is somebody's payload.
+- **A derived row, like a JavaScript reference.** No method, in no count, and History, QL and the
+  exports never see it. Unlike one it needs no scan and no toggle: each is a page a client was on.
+  A hooked page can report what it likes, so the origin is the one the report was sent to.
+- **A hash route hangs from its document** (`/app/#/orders`), so ids fold and tags stick as they do
+  on a path. That is no URL and no request target: the copy, the scope rule and the crawl use the
+  address or the document, and there is no request to write for one.
+- **It says "no request fetched it", so that is asked of the flows** and not of the tree, whose own
+  read stops at `SITEMAP_MAX`. A page from the browser's cache fits the words too, and is listed.
+- **The `Referer` half is not stored.** The answer is memoized on a reading of both tables (newest id, row
+  count, and for the reports their times), and only added flows are read (`bench/page_routes_bench.cr`). `source` comes off
+  `idx_flows_list`, since in the row it sits behind the bodies.

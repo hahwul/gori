@@ -43,7 +43,7 @@ module Gori
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--ca-dir=DIR", "Directory for the root CA (default #{Paths.default_ca_dir}), as `gori --ca-dir` and `gori ca` take it") { |v| ca_dir = v }
           format_flag(p, [:text, :json, :jsonl], "Output: text (default) | jsonl (one object per flow, streamed) | json (one array, closed when the capture stops)") { |f| format = f }
-          p.on("--dom-hooks", "Add gori's script to the pages in scope and record what they write to dangerous sinks (read them with `gori run dom`). Needs a scope include rule; the response recorded in History stays the origin's") { dom_hooks = true }
+          p.on("--dom-hooks", "Add gori's script to the pages in scope and record what they write to dangerous sinks (read them with `gori run dom`) and the pages they show without a request (`gori run sitemap --routes`). Needs a scope include rule; the response recorded in History stays the origin's") { dom_hooks = true }
           p.on("--for=DURATION", "Stop after DURATION (e.g. 30s, 5m, 1h)") { |v| every = parse_duration(v) }
           p.on("--max=N", "Stop after N completed flows") { |v| max = parse_count(v, "--max") }
           p.on("--ready-file=PATH", "Once listening, write {host, port, listening, ca, pid, db, applied_generation} as JSON to PATH (atomically, again when a scope reload applies a new generation); removed on exit") do |v|

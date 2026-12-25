@@ -118,6 +118,19 @@ describe Gori::Dom::Hooks do
     end
   end
 
+  it "stores the pages a report shows under the origin it was sent to" do
+    with_hooks do |hooks, store|
+      hooks.enable
+      store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "app.test", port: 8443,
+        method: "GET", target: "/app?x=1", http_version: "HTTP/1.1", head: "GET /app?x=1 HTTP/1.1\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      hooks.report(hooks.script.path, "https", "app.test", 8443, %({"d":"/app","r":["/app/users","/app#/orders"]}).to_slice)
+      await_reports(hooks, 1)
+      store.page_routes[0].map(&.url).should eq(["https://app.test:8443/app#/orders", "https://app.test:8443/app/users"])
+      store.dom_event_count(Gori::Dom::Kind::Sink).should eq(0)
+    end
+  end
+
   it "stores what it took when the session ends right after" do
     with_hooks do |hooks, store|
       hooks.enable

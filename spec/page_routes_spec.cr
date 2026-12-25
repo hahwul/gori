@@ -1,0 +1,178 @@
+require "./support/store"
+require "../src/gori/js_refs"
+require "../src/gori/page_routes"
+
+# Pages a client was on that no captured request fetched, read off `Referer` (`PageRoutes`).
+# The store half is spec/store/page_routes_spec.cr.
+
+private alias PR = Gori::PageRoutes
+
+private def head(referer : String, name = "Referer") : Bytes
+  "GET /api/me HTTP/1.1\r\nHost: spa.test\r\n#{name}: #{referer}\r\nAccept: */*\r\n\r\n".to_slice
+end
+
+describe Gori::PageRoutes do
+  describe ".referer" do
+    it "answers the value without its query and fragment, whatever the header's case" do
+      PR.referer(head("https://spa.test/app/users/42?tab=info")).should eq("https://spa.test/app/users/42")
+      PR.referer(head("https://spa.test/app#top", "referer")).should eq("https://spa.test/app")
+      PR.referer(head("https://spa.test/app", "REFERER")).should eq("https://spa.test/app")
+    end
+
+    it "answers nil without one, and does not read one out of the body" do
+      PR.referer("GET / HTTP/1.1\r\nHost: spa.test\r\n\r\nReferer: https://spa.test/x".to_slice).should be_nil
+      PR.referer(head("https://spa.test/x", "X-Referer")).should be_nil
+      PR.referer(head("")).should be_nil
+    end
+  end
+
+  describe ".resolve" do
+    it "names the page on its own origin, as the Sitemap names the path" do
+      PR.resolve("https://spa.test/app/users/42").should eq({"https", "spa.test", 443, "/app/users/42"})
+      PR.resolve("http://SPA.test:8080/app/").should eq({"http", "spa.test", 8080, "/app"})
+      PR.resolve("https://[::1]:8443/app").should eq({"https", "::1", 8443, "/app"})
+    end
+
+    # The captured request for `//dup/a` keeps both slashes, and the page has to meet it.
+    it "keeps the path as the client spelled it" do
+      PR.resolve("https://spa.test//dup/a").should eq({"https", "spa.test", 443, "//dup/a"})
+      PR.resolve("https://spa.test/a%20b/%EC%9D%BC").should eq({"https", "spa.test", 443, "/a%20b/%EC%9D%BC"})
+    end
+
+    it "refuses what names no page" do
+      # A bare origin is all a cross-origin request carries by default.
+      PR.resolve("https://spa.test/").should be_nil
+      PR.resolve("https://spa.test").should be_nil
+      # A stylesheet is the referrer of its fonts, and a worker script of its requests.
+      {"app.css", "worker.js", "w.mjs", "logo.png"}.each { |f| PR.resolve("https://spa.test/assets/#{f}").should be_nil }
+      PR.resolve("about:blank").should be_nil
+      PR.resolve("/app").should be_nil
+      PR.resolve("android-app://com.app/x").should be_nil
+      PR.resolve("https://spa.test/a b").should be_nil
+      PR.resolve(String.new(Bytes[0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x68, 0x2f, 0xff])).should be_nil
+      PR.resolve("https://spa.test:99999999999/x").should be_nil
+    end
+
+    it "keeps a dotted last segment that is no asset" do
+      PR.resolve("https://spa.test/u/jane.doe").should eq({"https", "spa.test", 443, "/u/jane.doe"})
+    end
+  end
+
+  describe ".reported" do
+    it "names a path, and a hash route under its document" do
+      PR.reported("/app/users").should eq({"/app/users", "/app/users"})
+      PR.reported("/app/").should eq({"/app", "/app/"})
+      PR.reported("/app#/orders/7").should eq({"/app/#/orders/7", "/app#/orders/7"})
+      PR.reported("/#/orders").should eq({"/#/orders", "/#/orders"})
+      PR.reported("/app/#!/orders/").should eq({"/app/#!/orders", "/app/#!/orders"})
+    end
+
+    # An OAuth answer comes back in the fragment, and a query holds whatever the page puts there.
+    it "keeps no query, and no fragment that is not a route" do
+      PR.reported("/cb?code=s3cret#access_token=s3cret").should eq({"/cb", "/cb"})
+      PR.reported("/app?a=1#/reset?token=s3cret").should eq({"/app/#/reset", "/app#/reset"})
+      PR.reported("/app#top").should eq({"/app", "/app"})
+      PR.reported("/app#/").should eq({"/app", "/app"})
+    end
+
+    # AngularJS and Angular rewrite `#access_token=…` to `#/access_token=…`, and an authorization
+    # server appends its answer to a redirect URI that already has a hash route.
+    it "keeps no token a hash router took for a route" do
+      {"/app#/access_token=s3cret&token_type=bearer", "/app#/id_token=s3cret", "/app#/id_token%3Ds3cret",
+       "/app#!/access_token=s3cret"}.each { |address| PR.reported(address).should eq({"/app", "/app"}) }
+      {"/app#/cb#access_token=s3cret", "/app#/cb&access_token=s3cret", "/app#/cb;token=s3cret"}.each do |address|
+        PR.reported(address).should eq({"/app/#/cb", "/app#/cb"})
+      end
+      PR.reported("/app#/users;sort=asc/7;tab=a").should eq({"/app/#/users/7", "/app#/users/7"})
+      {"/app#/cb%3Faccess_token%3Ds3cret", "/app#/cb&access_token=a/b+c="}.each do |address|
+        PR.reported(address).should eq({"/app/#/cb", "/app#/cb"})
+      end
+    end
+
+    it "keeps a route whose punctuation is no parameter" do
+      {"/r&d/team", "/a;b/c", "/item/YWJj==", "/item/YWJj%3D%3D/edit", "/list:all"}.each do |route|
+        PR.reported("/app##{route}").should eq({"/app/##{route}", "/app##{route}"})
+      end
+    end
+
+    it "refuses what no address bar holds" do
+      {"", "app", "/", "/#", "/#/", "/?a=1", "https://evil.test/x", "/a b", "/a\r\nX: y", "#/orders",
+       String.new(Bytes[0x2f, 0xff])}.each { |address| PR.reported(address).should be_nil }
+    end
+  end
+
+  it "knows the part of a hash route a request can carry" do
+    PR.request_path("/app/#/orders").should eq("/app")
+    PR.request_path("/#!/orders").should eq("")
+    PR.request_path("/app/users").should eq("/app/users")
+    {PR.address("/app/#/u"), PR.address("/#/u"), PR.address("/app/u")}.should eq({"/app#/u", "/#/u", "/app/u"})
+    hash = PR::Route.new("https", "spa.test", 8443, "/app/#/orders", nil, "/app", "/app#/orders")
+    {hash.url, hash.hash?}.should eq({"https://spa.test:8443/app#/orders", true})
+    route("/app").hash?.should be_false
+  end
+
+  it "leaves out an address deeper than the tree draws" do
+    deep = "/a" * Gori::Sitemap::MAX_DEPTH
+    PR.resolve("https://spa.test#{deep}").should be_nil
+    PR.reported(deep).should be_nil
+    PR.reported("/a").should_not be_nil
+  end
+
+  it "reads only the flows a client sent" do
+    PR::CLIENT_SOURCES.map(&.token).sort!.should eq(["import", "proxy"])
+  end
+end
+
+describe "Sitemap.attach_page_routes!" do
+  origin = {"https", "spa.test", 443}
+
+  it "marks the page, and counts nothing" do
+    hosts = tree("/app", "/api/orders")
+    Gori::Sitemap.attach_page_routes!(hosts, [route("/app/users/42", 7_i64)])
+    app = hosts[0].child?("app").not_nil!
+    users = app.child?("users").not_nil!
+    page = users.child?("42").not_nil!
+    page.route.try(&.flow_id).should eq(7)
+    page.path.should eq("/app/users/42")
+    page.methods.should be_empty
+    {users.unrequested?, users.on_route?, users.route.try(&.flow_id)}.should eq({true, true, nil})
+    {app.unrequested?, app.on_route?}.should eq({false, false})
+    Gori::Sitemap.endpoint_count(hosts[0]).should eq(2)
+  end
+
+  it "leaves a captured path alone, in any query spelling, and marks a folder that was never fetched" do
+    hosts = tree("/search?q=shoes", "/shop/cart")
+    Gori::Sitemap.attach_page_routes!(hosts, [route("/search"), route("/shop")])
+    hosts[0].children.map(&.label).should eq(["search?q=shoes", "shop"])
+    hosts[0].children.map(&.route.try(&.flow_id)).should eq([nil, 1])
+    hosts[0].child?("shop").not_nil!.unrequested?.should be_false
+  end
+
+  it "adds no root: an origin the tree lacks was hidden by a lens" do
+    hosts = tree("/app")
+    Gori::Sitemap.attach_page_routes!(hosts, [
+      PR::Route.new("https", "other.test", 443, "/x", 1_i64),
+      PR::Route.new("http", "spa.test", 80, "/x", 1_i64),
+    ])
+    hosts.size.should eq(1)
+    hosts[0].children.map(&.label).should eq(["app"])
+  end
+
+  it "shares a node with a JavaScript reference to the same path" do
+    hosts = tree("/app")
+    Gori::Sitemap.attach_page_routes!(hosts, [route("/admin/users")])
+    Gori::Sitemap.attach_js_refs!(hosts, [Gori::Store::JsRefNode.new(*origin, "/admin/users", 2),
+                                          Gori::Store::JsRefNode.new(*origin, "/admin/keys", 1)]) { false }
+    admin = hosts[0].child?("admin").not_nil!
+    admin.children.map { |c| {c.label, c.route.try(&.flow_id), c.js_refs, c.on_route?} }
+      .should eq([{"users", 1, 2, true}, {"keys", nil, 1, false}])
+  end
+end
+
+private def route(path : String, id = 1_i64) : PR::Route
+  PR::Route.new("https", "spa.test", 443, path, id)
+end
+
+private def tree(*targets : String) : Array(Gori::Sitemap::Node)
+  Gori::Sitemap.build(targets.map { |t| Gori::Store::SitemapOriginEntry.new("https", "spa.test", 443, "GET", t) }.to_a)
+end

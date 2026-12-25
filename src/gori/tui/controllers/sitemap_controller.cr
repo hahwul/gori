@@ -263,13 +263,8 @@ module Gori::Tui
       if !confirmed && hidden_marks_card?("COPY PATHS", "Copy", confirm_verb: "copy") { |co| copy_row(co, confirmed: true) }
         return
       end
-      keys = cursor_only ? [] of {String, String} : @sitemap.marked_keys
-      text = if keys.empty?
-               @sitemap.selected_url || ""
-             else
-               keys.map { |(origin, path)| "#{origin}#{path}" }.join("\n")
-             end
-      copy_text(text, keys.size > 1 ? "#{keys.size} paths" : nil)
+      urls = cursor_only ? [] of String : @sitemap.marked_urls
+      copy_text(urls.empty? ? @sitemap.selected_url || "" : urls.join('\n'), urls.size > 1 ? "#{urls.size} paths" : nil)
     end
 
     # The universal tree gesture: a double-click on a row's LABEL folds or unfolds a folder
@@ -453,7 +448,7 @@ module Gori::Tui
         generation, plan, result = done
         if generation == @search_generation
           @sitemap.searching = false
-          @sitemap.apply_reload(result[0], result[1], plan, result[2], result[3]) if result
+          @sitemap.apply_reload(result[0], result[1], plan, result[2], result[3], result[4]) if result
         end
         start_search
         true

@@ -1319,6 +1319,7 @@ module Gori
         # Say it rather than silently showing a short path: this node's `path` is a PREFIX
         # of a target that ran past Sitemap::MAX_DEPTH segments.
         io << "  … +depth (truncated)" if node.truncated
+        io << "  (route: no request fetched it)" if node.route
         sitemap_js_label(node, io)
         if by = node.touched_by
           io << "  (touched: " << by.join(", ") { |src, n| "#{src} #{n}" } << ')'
@@ -1418,7 +1419,11 @@ module Gori
       # QUERY fold is marked `query_fold:true` and DOES carry `path` (the path-only endpoint)
       # plus `queries` (how many query strings it stands for). Under `--js-refs` a node may add
       # `js_refs` (flows whose JavaScript references it) and `unrequested:true` (it exists only
-      # because of such a reference; a host can carry it too). An endpoint or query fold an
+      # because of such a reference; a host can carry it too). Under `--routes` a page a client
+      # was on and no request fetched carries `route`: its `url`, `flow_id` (the newest request
+      # sent from it) and `document` (the path of the document whose hooked script reported it),
+      # each of the last two only when known. It is `unrequested` unless traffic reaches something
+      # below it. An endpoint or query fold an
       # active tool sent flows to adds `touched_by` (tool → recorded flows or saved fuzz results). The stable, documented machine contract. Unlike the text tree
       # (which collapses a numeric fold and shows one representative under an ID fold),
       # JSON always keeps every child nested — the complete tree, with `grouped` as the
@@ -1474,6 +1479,17 @@ module Gori
         io << '}'
       end
 
+      private def self.sitemap_route_json(io : IO, r : PageRoutes::Route) : Nil
+        io << %(,"route":{"url":)
+        r.url.scrub.to_json(io)
+        r.flow_id.try { |id| io << %(,"flow_id":) << id }
+        if doc = r.document
+          io << %(,"document":)
+          doc.scrub.to_json(io)
+        end
+        io << '}'
+      end
+
       # Everything a node object emits BEFORE its "children" array — split out so the walk
       # below can be iterative. The caller closes the object (and the array, if any).
       private def self.sitemap_node_json_open(io : IO, node : Sitemap::Node) : Nil
@@ -1519,9 +1535,11 @@ module Gori
         # so a consumer can tell a real leaf from a cut one instead of trusting the path.
         io << %(,"truncated":true) if node.truncated
         # `js_refs`: flows whose JavaScript references this path (`--js-refs`, #1243).
-        # `unrequested`: the node exists only because of such a reference — no captured request
+        # `route`: a client was on this page (`--routes`).
+        # `unrequested`: the node exists only because of one of the two — no captured request
         # reaches it or anything under it, and it never carries `methods`.
         io << %(,"js_refs":) << node.js_refs if node.js_refs > 0
+        node.route.try { |r| sitemap_route_json(io, r) }
         io << %(,"unrequested":true) if node.unrequested?
         # Active tool token → recorded flows or saved fuzz results (`Sitemap::Coverage`); absent when none touched it.
         if by = node.touched_by

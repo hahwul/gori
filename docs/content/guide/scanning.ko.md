@@ -138,12 +138,15 @@ gori run dom show 12 --project acme           # the value, the call stack and th
 
 MCP는 같은 행을 `list_dom_events`로 읽습니다. 훅을 켜는 MCP 도구는 없습니다.
 
+훅이 켜져 있는 동안에는 싱글 페이지 앱에서 서버에 아무것도 요청하지 않은 화면도 Sitemap에 [`route` 행](/ko/guide/proxy/#page-routes)으로 나옵니다.
+
 ### 훅이 바꾸는 것 {#dom-hooks}
 
 훅은 브라우저가 받는 페이지를 바꿉니다. 캐시나 Content-Security-Policy 자체를 테스트할 때는 끄세요.
 
 - HTML 페이지에 인라인 스크립트 하나를 넣고, 페이지의 Content-Security-Policy에서 그 스크립트와 보고를 허용합니다.
 - 페이지를 압축 없이, `If-None-Match`와 `If-Modified-Since` 없이 요청하고, 브라우저에는 캐시하지 말라고 알립니다.
+- 스크립트는 페이지 안에서 일어나는 이동을 듣습니다. history 함수를 바꿔치기하지 않으며, 경로와 해시 라우트만 보고하고 쿼리는 보고하지 않습니다.
 - 스크립트는 같은 오리진의 `/__gori_dom/` 아래 경로로 보고합니다. gori가 직접 응답하며, 서버로 보내거나 History에 남기지 않습니다.
 - History에는 서버가 보낸 응답이 그대로 남습니다. 브라우저가 훅이 들어간 페이지를 받았는지, 아니라면 이유가 무엇인지 플로우의 노트에 나옵니다.
 
