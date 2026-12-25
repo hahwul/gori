@@ -1,4 +1,6 @@
 require "../support/unit"
+require "../../src/gori/error"
+require "../../src/gori/tui/highlight"
 require "../support/memory_backend"
 
 include Gori::Tui

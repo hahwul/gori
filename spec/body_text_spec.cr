@@ -1,4 +1,5 @@
 require "./support/unit"
+require "../src/gori/error"
 require "compress/gzip"
 require "../src/gori/body_text"
 
