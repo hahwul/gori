@@ -39,7 +39,7 @@ module Gori
   #
   #   ROW tier — every term answerable from a `FlowRow` (see `ROW_FIELDS`). Matched in memory by
   #     `InterceptFilter`, exactly as before, with no store access at all.
-  #   STORE tier — anything else. Compiled by `QL.parse(…, fts: false)` and answered by one
+  #   STORE tier — anything else. Compiled by `QL.parse` and answered by one
   #     `Store#ids_matching` over the ids being painted.
   #
   # `scope:` belongs to the STORE tier for a reason one step removed from the others: the rules
@@ -88,8 +88,7 @@ module Gori
     # DEFAULTS TO 2 MiB and can be raised, and this scan runs on the History render path. Measured
     # on cap-sized bodies, resolving one screenful (60 rows) uncapped took ~460 ms — half a second
     # of stall per screen, on the list a proxy scrolls all day. At 64 KiB the same screenful is
-    # single-digit milliseconds, and it is still 8× what History's own `body:` index covers, so a
-    # colour rule remains STRICTLY more thorough than the query that inspired it.
+    # single-digit milliseconds. History's own `body:` has no such cap: it runs off the render path.
     BODY_SCAN_MAX = 64 * 1024
 
     # Bumped by every mutator and by `reload`. History compares it once per frame to decide
@@ -486,16 +485,12 @@ module Gori
     # because the reason is.
     USEFUL_FIELDS = QL::FIELDS
 
-    # What each field means IN A COLOUR RULE. QL's own text is right for a QUERY and wrong here for
-    # the two content fields, because `compile` parses with `fts: false, body_max: BODY_SCAN_MAX`:
-    # a rule scans the stored bytes rather than the trigram index, and reads 64 KiB of each side
-    # rather than the index's 8 KiB. Telling a rule author "8 KiB/side, via an index that lags
-    # capture" would be wrong about both the mechanism and the bound — in the direction that makes
-    # them narrow a rule that did not need narrowing.
+    # What each field means IN A COLOUR RULE. QL's own text is right but for one bound: a rule is
+    # judged on the render path, so `compile` has it read BODY_SCAN_MAX of each side.
     FIELD_HELP = QL::FIELD_HELP.merge({
-      "body"      => "body bytes as captured — 64 KiB/side scan",
-      "req.body"  => "request body as captured — 64 KiB scan",
-      "resp.body" => "response body as captured — 64 KiB scan",
+      "body"      => "body text — first 64 KiB of each side",
+      "req.body"  => "request body — first 64 KiB",
+      "resp.body" => "response body — first 64 KiB",
     })
 
     # As a proc, built once — the rule overlay draws this every frame while the condition row has
@@ -582,7 +577,7 @@ module Gori
       if bad = analysis.ignored.first?
         return "`#{bad}` is not a value that field takes — it would be dropped, and the rule would paint more"
       end
-      shape = QL.parse(match_filter, fts: false, scope: QL::SCOPE_SHAPE_ONLY)
+      shape = QL.parse(match_filter, scope: QL::SCOPE_SHAPE_ONLY)
       return "this condition matches every flow" if QL.reject_empty?(match_filter, shape)
       nil
     end
@@ -609,17 +604,11 @@ module Gori
       notes = [] of String
       terms = QL.fields_used(match_filter)
       fields = terms.map { |u| QL.canonical_field(u.name) }
-      # The inverse of the note that used to stand here ("`body:` never matches here"). It is
-      # worth saying because the difference runs the OTHER way from what an operator who knows
-      # History's `body:` would assume: the filter bar's reads a trigram index bounded at
-      # `Store::FTS_INDEX_MAX` bytes per side, and a rule cannot, because the index lags capture
-      # and a colour has to be right for the row that just arrived. So a rule can paint rows the
-      # identical query does not list. See `QL.parse`'s `fts:`.
+      # The one place a rule and the same words in the filter bar part: the bar reads whole
+      # bodies, on a fiber of its own, and a rule is judged while the list is drawn.
       if fields.any?(&.in?("body", "req.body", "resp.body"))
-        notes << "a body term scans here rather than reading the text index, so it reaches " \
-                 "binary bodies the filter bar's `body:` skips — but only the first " \
-                 "#{BODY_SCAN_MAX // 1024} KiB of each side, and the bytes are as CAPTURED, so " \
-                 "a match past that bound, or inside a compressed body, is not painted."
+        notes << "a body term reads only the first #{BODY_SCAN_MAX // 1024} KiB of each side here, so " \
+                 "the filter bar can list a row this does not paint."
       end
       if fields.includes?("ws")
         notes << "a ws term reads only a socket's first #{QL::WS_SCAN_MESSAGES} messages here, " \
@@ -727,7 +716,7 @@ module Gori
     private def self.resolve_over(store : Store, match_filter : String, rows : Array(Store::FlowRow),
                                   lens : QL::ScopeLens?) : Resolved
       return Resolved.new(InterceptFilter.new(match_filter), nil) if row_answerable?(match_filter)
-      sql = QL.parse(match_filter, fts: false, body_max: BODY_SCAN_MAX, scope: lens)
+      sql = QL.parse(match_filter, body_max: BODY_SCAN_MAX, scope: lens)
       Resolved.new(nil, preview_hits(store, sql, rows))
     end
 
@@ -798,7 +787,7 @@ module Gori
         if Colormarker.row_answerable?(r.match_filter)
           Compiled.new(r, InterceptFilter.new(r.match_filter), nil)
         else
-          Compiled.new(r, nil, QL.parse(r.match_filter, fts: false, body_max: BODY_SCAN_MAX, scope: lens))
+          Compiled.new(r, nil, QL.parse(r.match_filter, body_max: BODY_SCAN_MAX, scope: lens))
         end
       end
     end

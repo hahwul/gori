@@ -70,7 +70,7 @@ module Gori
         concurrency = clamp(optional_int_arg(h, "concurrency"), Settings.probe_concurrency, Settings::PROBE_CONCURRENCY_MAX)
 
         opts = Probe::Active::Options.new(allow_unsafe: unsafe, aggressive: aggressive)
-        ids = Probe::Scan.flow_ids(store, filter)
+        ids = probe_flow_ids(filter)
         # Cap only the ACTIVE sends (network volume); the request-free PASSIVE scan always
         # covers every flow. (An earlier version truncated `ids`, which silently dropped
         # passive coverage of the newest flows under active:true.)
@@ -109,6 +109,14 @@ module Gori
           scope_configured, capped, unsafe, aggressive, limit, affected_limit, scan_errors,
           oob_inert: oob_inert_rules(store, rules, active), persist: persist, dropped: dropped, coverage: coverage,
           query: str(h, "query")))
+      end
+
+      # None once the call is cancelled: `scan_all` stops on the same signal, and the report says so.
+      private def probe_flow_ids(filter : QL::Filter?) : Array(Int64)
+        Probe::Scan.flow_ids(store, filter, read_control)
+      rescue ex : Store::QueryCancelled
+        raise ex unless cancelled?
+        [] of Int64
       end
 
       # `in_scope` narrows the REPORT to in-scope hosts — the same host-level lens the TUI Probe

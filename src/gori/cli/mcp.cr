@@ -270,8 +270,8 @@ module Gori::CLI
         # never prune the user's history; and under --read-only, never WRITE it either —
         # a store that only reads starts no writer fiber, so this process stops competing
         # for SQLite's single writer slot with the TUI capturing into the same db (#752).
-        # Even with actions on, skip the idle FTS drain: `index_pending!` still runs on a
-        # `body:` query, and an idle tick against a capturing TUI is the #752 condition.
+        # Even with actions on, skip the idle indexing: an idle tick against a capturing TUI is the
+        # #752 condition, and a `body:` query indexes a long backlog itself (`Store#index_for`).
         Store.open(resolved, events: nil, retention_flows: Store::RETENTION_UNLIMITED,
           read_only: read_only, background_index: false)
       rescue ex : DB::Error | SQLite3::Exception | Error

@@ -43,8 +43,8 @@ module Gori
         # writable, long-running store exactly as --scan does.
         writes = scanning || unpacking
         project = resolve_read_project(o.proj.name, o.proj.db)
-        store = open_store(project, read_only: !writes && !filter.uses_fts?, long_running: writes)
-        filter = sitemap_flow_filter(store, "sitemap js", query, filter, false, "flows out of the scan") if scanning
+        store = open_store(project, read_only: !writes, long_running: writes)
+        filter = sitemap_flow_filter(store, "sitemap js", query, filter, false) if scanning
         report = begin
           sitemap_js_scan(store, filter, o) if scanning
           sitemap_js_unpack(store, project, o) if unpacking

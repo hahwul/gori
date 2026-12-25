@@ -227,14 +227,11 @@ describe Gori::Import do
     skips.notes.last.should eq("+5 more skipped")
   end
 
-  it "indexes the imported request body for FTS body: search (response-bearing entry)" do
+  it "finds the imported request body with body: (response-bearing entry)" do
     har = File.tempname("gori", ".har")
     begin
-      # A response is present, so the import writer takes the insert_one + update_one path and
-      # the row is left `fts_dirty` for the off-commit indexer (Store V4) — which indexes BOTH
-      # sides in one pass. The distinctive token lives ONLY in the REQUEST body, so a body: hit
-      # proves the indexer populated the request FTS column for an imported pair, not just the
-      # response side it was re-dirtied for.
+      # A response is present, so the import writer takes the insert_one + update_one path. The
+      # token lives only in the request body, so a hit proves both sides were queued and indexed.
       File.write(har, <<-JSON)
         {
           "log": {

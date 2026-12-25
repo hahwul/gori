@@ -110,19 +110,16 @@ describe "History list covering index (schema V37)" do
     end
   end
 
-  # `body:` in a top-level AND is driven from `flows_fts` (QL::Filter#fts_driver): FTS5 hands
-  # rowids out in the ORDER BY's direction, so a page stops at LIMIT instead of materialising
-  # every match into an `id IN (…)` list first.
-  it "drives a body: page from flows_fts without materialising its matches" do
+  # A page of `body:` walks the rowids newest first and probes each flow's signature by its key,
+  # so it stops at LIMIT without materialising or sorting the matches.
+  it "walks a body: page by rowid, with one signature probe a flow" do
     with_store do |store|
-      [{"body:alpha", nil}, {"resp.body:alpha host:api", nil}, {"body:alpha -method:GET", 5000_i64}].each do |(q, before)|
+      [{"body:alpha", nil}, {"resp.body:alpha host:api", nil}, {"body:alpha OR host:api", 5000_i64}].each do |(q, before)|
         plan = search_plan(store, q, before)
-        plan.should start_with("SCAN flows_fts VIRTUAL TABLE INDEX"), "#{q}: #{plan}"
-        plan.should contain("INTEGER PRIMARY KEY (rowid=?)"), "#{q}: #{plan}"
+        plan.should contain("SEARCH body_signatures USING INTEGER PRIMARY KEY (rowid=?)"), "#{q}: #{plan}"
         plan.should_not contain("LIST SUBQUERY"), "#{q}: #{plan}"
         plan.should_not contain("TEMP B-TREE"), "#{q}: #{plan}"
       end
-      search_plan(store, "body:alpha OR host:api").should contain("LIST SUBQUERY") # the IN form stays
     end
   end
 

@@ -66,9 +66,9 @@ gori mcp --read-only
 
 A read-only server also keeps no writer. It never writes the project it serves and runs no background indexing, so it does not contend with a TUI capturing into the same project (SQLite allows a single writer). The exception is a database written by an older gori, which is migrated on open because this build cannot read it otherwise.
 
-A default (actions-on) server still has a writer (`send_request` and `create_issue` need one), but it does not idle-index. Free-text search drains the backlog on demand. The capturing TUI keeps the index current in the background.
+A default (actions-on) server still has a writer (`send_request` and `create_issue` need one), but it does not index in the background. The capturing TUI does that.
 
-Free-text search (`body:`) reads an index built off the capture commit, and a read-only server cannot build it. If flows are still waiting to be indexed, such a query is refused with `FTS_BACKLOG` instead of being answered from a partial index. Open the project in gori, or drop `--read-only`, to drain it.
+A `body:` search is complete on every server. A flow the search index has not reached is read directly, which is only slower. When many flows are waiting, a default server first spends up to a second indexing them, so the next search is faster. A read-only server cannot, so open the project in gori once if its `body:` searches are slow.
 
 ### Permissions from Settings {#permissions-from-preferences}
 

@@ -11,6 +11,7 @@ require "./store/sqlite_text"
 require "./store/safe_regexp"
 require "./store/scope_match"
 require "./store/cache_status_fn"
+require "./store/body_signature"
 require "./store/schema"
 require "./store/compact"
 require "./store/scope_rules"
@@ -198,15 +199,16 @@ module Gori
       end
     end
 
-    # Asks the writer to index one slice of the FTS backlog and report how many rows it did
+    # Asks the writer to index one slice of the backlog and report how many flows it did
     # (see Store#index_pending!). Deliberately NOT an ExecTask: an ExecTask body runs inside
     # the batch's shared transaction, and indexing needs its OWN — both so a nested
     # transaction isn't opened on the same connection, and so an index failure rolls back
     # only itself instead of the captured flows batched alongside it.
     struct IndexBatch < WriteOp
       getter reply : Channel(Int32)
+      getter? wait : Bool # for another process's write lock, or give up at once
 
-      def initialize(@reply)
+      def initialize(@reply, @wait = true)
       end
     end
 
@@ -221,18 +223,19 @@ module Gori
 
     BATCH_MAX = 128
 
-    # Flows re-indexed per idle indexing transaction (see index_pending_batch). Small
-    # enough that a batch can't hold the writer long enough to delay a capture that
-    # arrives mid-batch; large enough to amortize the transaction over many rows.
-    FTS_BATCH = 32
-    # How long the writer waits for capture work before spending the idle time on the FTS
+    # What one indexing transaction takes on: at most this many flows, and none after this long.
+    # It holds the writer and the event loop, and a flow costs anything from microseconds to the
+    # ~25 ms of a gzipped 4 MiB body.
+    INDEX_BATCH = 64
+    INDEX_SLICE = 8.milliseconds
+    # How long the writer waits for capture work before spending the idle time on the index
     # backlog. FAST while there may be work (so a backlog drains at a useful rate), SLOW
     # once a batch comes back empty (so a quiet session isn't waking up 200×/s for nothing).
-    FTS_IDLE_TICK_FAST = 5.milliseconds
-    FTS_IDLE_TICK_SLOW = 250.milliseconds
-    # Ceiling on the backlog probe (see #fts_backlog). The exact number stops mattering
-    # once it's "lots"; capping it keeps the probe O(cap) instead of O(backlog).
-    FTS_BACKLOG_PROBE_MAX = 10_000
+    INDEX_TICK_FAST = 5.milliseconds
+    INDEX_TICK_SLOW = 250.milliseconds
+    # A one-shot search indexes a backlog longer than this first, for this long (`Store#index_for`).
+    INDEX_WORTH  = 200
+    INDEX_BUDGET = 1.second
 
     # Keep at most this many newest flows; older ones (and their ws/h2 rows) are
     # pruned so the DB plateaus instead of growing forever (freed pages are
@@ -301,19 +304,6 @@ module Gori
     # any such statement chunks by this; the chunks stay inside one exec_task, so a batch is
     # still one transaction. Well under 999 to leave room for the SET/WHERE args beside them.
     ID_CHUNK = 400
-    # Per-side ceiling on body text fed to the FTS index. Every byte becomes a 3-byte-window
-    # token, so this is a WORK budget, measured at roughly 30µs per indexed KiB (SQLite 3.51,
-    # arm64, one flow per transaction). Indexing runs off the capture commit (V4), so the cap
-    # no longer bounds capture latency directly — it bounds how fast the backlog drains, and
-    # how much index a burst leaves to catch up on. At 64 KiB one text response cost the
-    # indexer ~2ms; 8 KiB keeps the common case (JSON APIs, small HTML) fully indexed at ~250µs.
-    #
-    # The trade is search RECALL, not correctness: `body:` (FTS) sees only the first
-    # 8 KiB per side, while `body~<regex>` still scans the whole stored BLOB, so anything
-    # past the cap stays findable — just with a table scan instead of an index hit. Raising
-    # this affects only flows indexed AFTERWARDS; already-indexed rows keep their entries.
-    FTS_INDEX_MAX = 8 * 1024
-
     @events : Channel(FlowEvent)?
     # Second post-commit notification channel feeding the Probe analyzer. Separate from
     # `@events` because a Crystal Channel is single-consumer — the TUI history refresh and
@@ -346,18 +336,17 @@ module Gori
     # with this process, such as the Fuzzer's spool: a crash may corrupt it. Its fsyncs run on
     # the thread the proxy shares, so a spool that kept up with large responses stalled both.
     #
-    # `read_only` opens a store that never writes: no writer fiber, and so no background FTS
+    # `read_only` opens a store that never writes: no writer fiber, and so no background
     # indexer either. SQLite allows exactly one writer, so a second gori process that opens the
     # same project only to READ it (`gori mcp --read-only`, `gori run history`, a count for a
     # delete preview) should not be contending for that slot at all — see the note on
     # @read_only in #initialize (#752).
     #
-    # `background_index` is the idle FTS drain on the writer fiber. The capture-lock holder
+    # `background_index` is the idle indexing on the writer fiber. The capture-lock holder
     # (the TUI that is actually proxying) should leave it on: that is the process that should
     # keep the index current. Every other long-lived opener — `gori mcp` even with actions
     # enabled, a view-only second TUI — passes false, because an idle tick that takes the
-    # write lock is the #752 two-writer condition, and those surfaces already drain on demand
-    # (`index_pending!` before a `body:` query). Ignored when `read_only` (there is no writer).
+    # write lock is the #752 two-writer condition. Ignored when `read_only` (there is no writer).
     #
     def self.open(path : String, events : Channel(FlowEvent)? = nil,
                   probe_events : Channel(FlowEvent)? = nil,
@@ -510,6 +499,8 @@ module Gori
         # `gori_cache_status(response_head)` for QL `cache:` — computed on read, so it costs a
         # query that names the field and nothing else (see CacheStatusFn).
         CacheStatusFn.install(sqlite.to_unsafe)
+        # `gori_body_maybe` and `gori_body_match`, what QL `body:` and `body~` compile to.
+        BodyMatchFn.install(sqlite.to_unsafe)
         sqlite.exec("PRAGMA mmap_size = #{MMAP_SIZE}")
         # After migrate. A read-only store must not be able to write even if a caller forgets
         # the @writes-closed degradation — SQLite refuses the statement instead of taking
@@ -586,7 +577,7 @@ module Gori
     end
 
     # Whether a project database holds nothing anyone put there: every table empty but the ones
-    # gori fills by itself (SQLite's bookkeeping, the FTS index's own rows, and the `env.syntax`
+    # gori fills by itself (SQLite's bookkeeping, an old search index's own rows, and the `env.syntax`
     # setting a new project is stamped with). Every table, not a list of the ones that hold
     # operator data, so a table a later migration adds counts as content until said otherwise.
     # nil when it cannot tell, which `gori run project prune` reads as "keep".
@@ -862,13 +853,11 @@ module Gori
       @events_since_trim = 0
       @h2_unattributed_reaped = false # writer-fiber-only; see `prune`
       @reaped_h2_conns = [] of Int64  # writer-fiber-only; see `prune`
-      # Writer-fiber-only hint: does `flows.fts_dirty = 1` possibly have rows? Starts true so a
-      # db reopened with a backlog (a killed process, or a batch dropped under saturation) gets
-      # drained without waiting for a capture to hint at it; set false the moment an indexing
-      # batch comes back empty, and true again whenever a committed batch dirtied a row. Only a
-      # HINT — it decides how eagerly the writer wakes to index, never whether a row is indexed
-      # (the `fts_dirty` column is the truth). Single writer fiber ⇒ no lock.
-      @fts_backlog_hint = true
+      # Writer-fiber-only hint: is any flow possibly waiting to be indexed? Starts true so a db
+      # reopened with a backlog gets drained without waiting for a capture to hint at it; false
+      # the moment an indexing batch comes back empty, true again whenever a committed batch
+      # queued a flow. Only how eagerly the writer wakes: a NULL `body_signatures.sig` is the queue.
+      @index_hint = true
       # Bumped after every committed probe_issues mutation (upsert/delete/status).
       # The TUI polls this every main-loop tick — more reliable than PRAGMA data_version
       # (same-process writer visibility is flaky) or the droppable Probe event channel.
@@ -880,13 +869,12 @@ module Gori
       # tell "the connection release raised" from "the loop itself died".
       @writer_loop_exited = false
       # Set when a write on the writer's connection failed, so the NEXT use of that connection
-      # takes a fresh one instead (see `writer_conn`). Writer-fiber-only, like @fts_backlog_hint.
+      # takes a fresh one instead (see `writer_conn`). Writer-fiber-only, like @index_hint.
       @writer_conn_suspect = false
       # What `flow_changes` reports besides the writer connection's own counter. Written by the
       # writer fiber only, each right after the commit it describes.
       @writer_conn_epoch = 0
       @silent_flow_changes = 0_i64
-      @flows_indexed = 0_i64
       # What `edit_mark` reports besides that counter, under the same rule.
       @edit_commits = 0_i64
       # A read-only store starts no writer fiber, so it does not contend for SQLite's one
@@ -917,14 +905,13 @@ module Gori
     # writer slot. The one write it can still make is the schema migration at open, and only
     # when the database is genuinely behind this binary (see Schema.migrate!).
     #
-    # Callers that read the FTS index must consult this: `index_pending!` cannot drain on a
-    # read-only store, so a non-zero `fts_backlog` there is permanent for this process and a
-    # `body:` query will under-report until whoever owns the writer catches up.
+    # The search index does not advance on one either. A `body:` query then reads the flows it
+    # lacks: slower, never short of an answer.
     def read_only? : Bool
       @read_only
     end
 
-    # Stop the idle FTS drain on this store's writer. Explicit `index_pending!` / `flush`
+    # Stop the idle indexing on this store's writer. Explicit `index_pending!` / `flush`
     # still run: those are ops on `@writes`, not the timeout tick. Called by a view-only
     # Session once it fails to take the capture lock — the capturer beside it already
     # drains, and a second idle writer is the #752 contention.
@@ -950,10 +937,8 @@ module Gori
 
     # --- write API (called from proxy fibers) --------------------------------
     #
-    # BARRIER NOTE: a returned flow write is committed and readable through every projection
-    # query — but NOT necessarily through `body:`/free-text yet. Trigram indexing moved off the
-    # commit path (V4/`fts_dirty`), so a caller that must see its own write in an FTS query
-    # calls #flush (or #index_pending!) first; a live surface reports #fts_backlog instead.
+    # A returned flow write is committed and visible to every query, `body:` included: a flow the
+    # search index has not reached yet is read instead (see BodySignature).
 
     # Inserts a Pending flow (request captured) and returns its new id.
     # Blocks the caller until the row is committed.
@@ -1188,11 +1173,7 @@ module Gori
     # round-trip also flushes the fire-and-forget h2-frame writes that precede it (a clean
     # read barrier).
     #
-    # The index drain is part of the barrier on purpose: trigram indexing is off-commit
-    # (V4/`fts_dirty`), so without it a caller that flushed and then ran a `body:` query
-    # would silently under-report — the exact failure the flag exists to prevent. No hot path
-    # calls this; it is the one-shot/`spec` barrier, where correctness beats latency. A live
-    # surface (the TUI) must NOT use it — it reports #fts_backlog instead of stalling.
+    # The search index is caught up too, for a caller whose next step reads the database file.
     def flush : Nil
       await_writes
       index_pending!
@@ -1204,92 +1185,45 @@ module Gori
       exec_task ->(_c : DB::Connection) { nil }
     end
 
-    # Indexes the whole FTS backlog, blocking until it is empty; returns the flows indexed.
-    # Runs on the writer connection (one batch per round-trip) so it interleaves with capture
-    # rather than locking it out.
-    def index_pending! : Int32
+    # Indexes the flows still queued and returns how many it did. Runs on the writer connection
+    # (one batch per round-trip) so it interleaves with capture rather than locking it out.
+    #
+    # With a `budget` it takes what fits in that, and stops at once when another process is
+    # writing. Without one it runs until the queue is empty.
+    def index_pending!(budget : Time::Span? = nil) : Int32
       total = 0
+      deadline = budget.try { |span| Time.instant + span }
       begin
-        loop do
+        until deadline && Time.instant >= deadline
           reply = Channel(Int32).new(1) # buffered: the writer must never block sending a reply
-          @writes.send(IndexBatch.new(reply))
+          @writes.send(IndexBatch.new(reply, wait: budget.nil?))
           n = reply.receive
           break if n == 0
           total += n
           # This fiber and the writer hand off to each other without ever leaving the run
           # queue empty, and the scheduler polls I/O only when it is: an MCP server's reader
-          # could not answer `ping` or read `notifications/cancelled` for the ~2 s a 20k-flow
-          # backlog takes. Same shape as the scan loop's yield (#1791).
+          # could not answer `ping` or read `notifications/cancelled` until the backlog was done.
+          # Same shape as the scan loop's yield (#1791).
           Fiber.yield
         end
       rescue Channel::ClosedError
-        # store closing — stop draining; the rows stay dirty and durable for the next open
+        # store closing or read-only: the queue is in the database, for the next writer
       end
       total
     end
 
-    # How long `drain_fts!` keeps trying, and how long it waits between attempts.
-    #
-    # `index_pending!` reports a batch that lost SQLite's single writer slot to a capturing
-    # peer as "0 indexed" and takes its `break if n == 0` there. That contract is deliberate —
-    # a contended write must never hang capture — but it means one call gives up the instant
-    # it collides, and the collision is over microseconds later. Measured against a live
-    # capture: 4 of 40 one-shot `body:` queries were refused for a backlog that had not
-    # drained, and every single one of those succeeded on an immediate re-run. So the refusal
-    # was reporting to the operator something the process could have waited out inside one
-    # keystroke's worth of time.
-    #
-    # A second of short sleeps, for the same reason `OpenLock::CONTENTION_BUDGET` is what it
-    # is: the callers are one-shot surfaces (a CLI query, an MCP tool, a scan's selection),
-    # nothing is proxied on this fiber, and the alternative is handing back a refusal for a
-    # transient. Bounded, so a peer that holds the writer indefinitely still ends in a
-    # sentence rather than a hang — and the LIVE surface (the TUI) must not call this at all:
-    # it reports `fts_backlog` as a note and keeps rendering.
-    FTS_DRAIN_BUDGET = 1.second
-    FTS_DRAIN_RETRY  = 10.milliseconds
-
-    # Drain the off-commit trigram index and answer what is STILL dirty — 0 when a
-    # `body:`/free-text query can now see every stored flow.
-    #
-    # The return of `index_pending!` says nothing about that (see the constants above), so
-    # this reads `fts_backlog` after each attempt and retries a contended one rather than
-    # reporting it. The answer is the ONLY thing a caller should branch on; a caller that
-    # branches on the drain's return is asking a different question than the one it needs.
-    #
-    # A read-only store has no writer to drain with, so it answers immediately: waiting a
-    # second to learn what is already permanent for this process is pure latency.
-    def drain_fts!(budget : Time::Span = FTS_DRAIN_BUDGET) : Int32
-      return fts_backlog if read_only?
-      index_pending!
-      remaining = fts_backlog
-      return 0 if remaining.zero?
-      deadline = Time.instant + budget
-      while Time.instant < deadline
-        sleep FTS_DRAIN_RETRY
-        index_pending!
-        remaining = fts_backlog
-        return 0 if remaining.zero?
-      end
-      remaining
+    # For a one-shot surface about to run `filter` (`gori run history`, MCP `list_history`): works
+    # off a long backlog, which no TUI may ever do for a project that is only scripted. Purely for
+    # the next query's speed, since this one reads whatever is not indexed. Not for the TUI, whose
+    # writer does this while idle.
+    def index_for(filter : QL::Filter) : Nil
+      return if !filter.uses_index? || read_only? || index_backlog(INDEX_WORTH + 1) <= INDEX_WORTH
+      index_pending!(INDEX_BUDGET)
     end
 
-    # Whether any flow is waiting to be (re)indexed: `fts_backlog` stopped at the first row,
-    # for a caller that polls it. A failed probe RAISES, unlike `fts_backlog`: its caller
-    # decides whether a page is complete, and a failure read as "clean" would hand back a
-    # cursor past a match the partial index left out.
-    def fts_dirty? : Bool
-      !@db.query_one?("SELECT 1 FROM flows WHERE fts_dirty = 1 LIMIT 1", as: Int32).nil?
-    end
-
-    # How many flows are waiting to be (re)indexed for `body:`/free-text search — i.e. how
-    # far behind the search index is. Capped at FTS_BACKLOG_PROBE_MAX (a bigger number would
-    # only ever be shown as "lots"), and answered from the partial index, so it is cheap
-    # enough for a live surface to poll. 0 means every stored flow is searchable.
-    def fts_backlog : Int32
-      @db.scalar("SELECT COUNT(*) FROM (SELECT 1 FROM flows WHERE fts_dirty = 1 LIMIT #{FTS_BACKLOG_PROBE_MAX})")
-        .as(Int64).to_i32
-    rescue
-      0 # a failed probe must never break a render/poll; it only understates the note
+    # How many flows are waiting to be indexed, counted up to `max`.
+    def index_backlog(max : Int32 = 10_000) : Int32
+      @db.scalar("SELECT COUNT(*) FROM (SELECT 1 FROM body_signatures WHERE sig IS NULL LIMIT ?)", max).as(Int64).to_i32
     end
 
     # --- shared read helper (used by both issues.cr and probe_issues.cr) ---
@@ -1552,7 +1486,7 @@ module Gori
     private def write_transaction(conn : DB::Connection, *, try_lock : Bool = false, & : DB::Connection ->) : Nil
       previous = nil.as(Int64?)
       if try_lock
-        # Idle FTS must not wait `busy_timeout` on the writer fiber — capture ops queue
+        # Idle indexing must not wait `busy_timeout` on the writer fiber — capture ops queue
         # behind it, and the proxy stalls for the full timeout (P6). `0` is fail-now;
         # capture batches keep the connection's configured wait.
         previous = conn.scalar("PRAGMA busy_timeout").as(Int64)
@@ -1588,7 +1522,7 @@ module Gori
     private def index_batch_safely(*, try_lock : Bool = false) : Int32?
       index_pending_batch(writer_conn, try_lock: try_lock)
     rescue ex
-      ::Log.warn { "FTS index batch skipped (no usable writer connection): #{ex.message}" } # gori.log (#411)
+      ::Log.warn { "search index batch skipped (no usable writer connection): #{ex.message}" } # gori.log (#411)
       nil
     end
 
@@ -1621,7 +1555,7 @@ module Gori
       @writer_loop_exited = false
       begin
         loop do
-          # Wait for capture work, but spend an idle wait on the FTS backlog instead of just
+          # Wait for capture work, but spend an idle wait on the index backlog instead of just
           # parking (see await_op). Capture ALWAYS wins: an op arriving mid-wait is taken
           # immediately, and indexing only ever runs between batches, never inside one.
           first = await_op
@@ -1642,7 +1576,7 @@ module Gori
           # Index requests are pulled OUT of the batch: they need their own transaction (see
           # IndexBatch) and they must be answered whether or not the batch itself committed —
           # the rows they index were dirtied by EARLIER, already-committed batches.
-          index_replies = ops.compact_map { |op| op.as?(IndexBatch).try(&.reply) }
+          index_asks = ops.compact_map(&.as?(IndexBatch))
           # …which is why a batch of NOTHING BUT index requests has no transaction to open. It
           # matters now that the transaction is IMMEDIATE (see write_transaction): an empty
           # deferred BEGIN/COMMIT was free, whereas an empty IMMEDIATE one takes the write lock,
@@ -1766,9 +1700,9 @@ module Gori
           # branch can block or throw back into the loop.
           if committed
             deferred.each(&.call)
-            # Any committed flow write left a row `fts_dirty` — tell the idle wait to start
-            # looking again (see @fts_backlog_hint).
-            @fts_backlog_hint = true if ops.any? { |op| dirties_fts?(op) }
+            # Any committed flow write may have queued a flow for the index: tell the idle wait
+            # to start looking again (see @index_hint).
+            @index_hint = true if ops.any? { |op| queues_index?(op) }
             # Count bulk-import rows too — an InsertImportBatch inserts many flows in ONE op,
             # so counting it as a single InsertFlow (or 0) let a large import bypass the
             # retention sweep, keeping the DB far over its cap until enough live captures accrue.
@@ -1794,11 +1728,11 @@ module Gori
               @events_since_trim = 0 if trim_events_safely
             end
           else
-            # NOT the IndexBatch ops: `index_replies` (collected from this same `ops` array) is
+            # NOT the IndexBatch ops: `index_asks` (collected from this same `ops` array) is
             # answered just below, outside the if/else, on both branches. Answering them here too
             # puts a second value in a buffered(1) channel whose caller receives exactly once, so
-            # `index_pending!` would read this 0, take its `break if n == 0` and return with the
-            # FTS backlog still dirty — the silent under-report `#flush`'s barrier exists to stop.
+            # `index_pending!` would read this 0, take its `break if n == 0` and return with flows
+            # still queued.
             # `batched` is `ops` minus exactly those; the two exclusions are one and the same.
             batched.each { |op| fail_reply(op) }
           end
@@ -1808,7 +1742,7 @@ module Gori
           # landed in one batch both make progress. `index_batch_safely` re-asks `writer_conn`
           # each time — the batch or the prune above may have retired the connection they ran
           # on, and indexing must not inherit a dead one.
-          index_replies.each(&.send(index_batch_safely || 0))
+          index_asks.each { |ask| ask.reply.send(index_batch_safely(try_lock: !ask.wait?) || 0) }
           # The callers just answered (and the subscribers just published to) hand work back
           # to this fiber without ever leaving the run queue empty, and the scheduler polls I/O
           # only when it is: under a sustained burst a new connection's accept, or any fiber
@@ -1947,7 +1881,7 @@ module Gori
       # (cutoff is always > 0 here) matched EVERY repeater row and wiped saved repeater traffic
       # on each sweep. Gate on repeater_id so repeater-owned rows are never reaped by flow retention.
       conn.exec("DELETE FROM ws_messages WHERE flow_id <= ? AND repeater_id IS NULL", cutoff)
-      conn.exec("DELETE FROM flows_fts WHERE rowid <= ?", cutoff)
+      conn.exec("DELETE FROM body_signatures WHERE flow_id <= ?", cutoff)
       # JS references are derived from their flow's body (V35) and go with it.
       conn.exec("DELETE FROM js_refs WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM js_ref_scans WHERE flow_id <= ?", cutoff)
@@ -2108,7 +2042,7 @@ module Gori
 
     # An event stream cut off by a crash or a shutdown keeps the events it relayed (#1631): its
     # live chunks become the stored body, marked truncated because the stream never ended, and
-    # the row is re-dirtied so FTS indexes it. The table only ever holds open streams' bytes,
+    # the row is queued for the index again. The table only ever holds open streams' bytes,
     # so reading its keys is cheap.
     private def fold_live_chunks(conn : DB::Connection, ids : Array(Int64)) : Nil
       live = conn.query_all("SELECT DISTINCT flow_id FROM flow_live_chunks", as: Int64)
@@ -2116,7 +2050,8 @@ module Gori
       (live & ids).each do |id|
         if body = Store.live_body(conn, id) # the contiguous prefix: see `live_body`
           conn.exec("UPDATE flows SET response_body = ?, response_size = COALESCE(LENGTH(response_head), 0) + ?, " \
-                    "response_body_truncated = 1, fts_dirty = 1 WHERE id = ?", body, body.size.to_i64, id)
+                    "response_body_truncated = 1 WHERE id = ?", body, body.size.to_i64, id)
+          queue_index(conn, id)
         end
         conn.exec("DELETE FROM flow_live_chunks WHERE flow_id = ?", id)
       end
@@ -2139,22 +2074,20 @@ module Gori
       nil
     end
 
-    # Blocking receive that puts an otherwise-idle writer to work on the FTS backlog.
+    # Blocking receive that puts an otherwise-idle writer to work on the index backlog.
     # Returns the next op, or nil when the channel closed.
     #
-    # This is what makes trigram indexing off-commit affordable without a second connection:
-    # SQLite has ONE writer, so the index work must still run on this fiber — the win is that
-    # it no longer sits INSIDE the transaction a proxy fiber is blocked on. Capture keeps
-    # strict priority (an op arriving during the wait is returned at once, and a batch is
-    # never interrupted), so under sustained load indexing simply falls behind and the
-    # backlog drains in the gaps — which is what `fts_backlog` exists to make visible.
+    # SQLite has ONE writer, so the index work must run on this fiber; what matters is that it
+    # does not sit INSIDE the transaction a proxy fiber is blocked on. Capture keeps strict
+    # priority (an op arriving during the wait is returned at once), so under sustained load
+    # indexing falls behind and catches up in the gaps, and a query meanwhile reads more bodies.
     private def await_op : WriteOp?
       loop do
         # No idle drain: just wait for an op. MCP and a view-only TUI reach here so they
         # do not take the WAL write lock every few milliseconds against a capturing peer
         # (#752). `index_pending!` is still an op and still runs.
         return @writes.receive unless @background_index
-        tick = @fts_backlog_hint ? FTS_IDLE_TICK_FAST : FTS_IDLE_TICK_SLOW
+        tick = @index_hint ? INDEX_TICK_FAST : INDEX_TICK_SLOW
         select
         when op = @writes.receive
           return op
@@ -2164,143 +2097,87 @@ module Gori
           # and it is not only this fiber that would wait: SQLite's busy handler sleeps inside
           # C without yielding and the scheduler is single-threaded (no -Dpreview_mt), so that
           # wait stops capture, the proxy and the render loop with it (#752). `== 0` is
-          # confirmed empty; `nil` is "still dirty, lock was busy" and must not clear the hint.
-          @fts_backlog_hint = false if index_batch_safely(try_lock: true) == 0
+          # confirmed empty; `nil` is "lock was busy" and must not clear the hint.
+          @index_hint = false if index_batch_safely(try_lock: true) == 0
         end
       end
     rescue Channel::ClosedError
-      nil # closing: the writer_loop exits; any remaining fts_dirty rows survive in the db
+      nil # closing: the writer_loop exits; what is still queued survives in the db
     end
 
-    # Re-indexes up to FTS_BATCH dirty flows in one transaction; returns how many it did
-    # (`0` = backlog empty, `nil` = skipped or failed). Reads the text back out of the row rather than carrying it in
-    # memory: that is what makes the backlog crash-safe and unbounded-in-size safe, and the
-    # readback is cheap next to the tokenization it feeds (the body is SQL-capped to
-    # FTS_INDEX_MAX before it ever crosses into Crystal).
+    # Indexes the newest queued flows in one transaction, up to INDEX_BATCH and INDEX_SLICE;
+    # returns how many (`0` = none queued, `nil` = skipped or failed). Newest first, because
+    # those are the rows a list shows.
     #
-    # A failure here must not kill the writer or lose capture: it runs in its own
-    # transaction and swallows errors, leaving the rows dirty for the next attempt.
+    # A failure here must not kill the writer or lose capture: it runs in its own transaction and
+    # swallows errors, leaving the flows queued for the next attempt.
     private def index_pending_batch(conn : DB::Connection, *, try_lock : Bool = false) : Int32?
-      rows = [] of {Int64, Bytes, Int64?, Bytes?, Int64?, String?}
-      begin
-        # Cheap lock-free probe first, served by the partial index on `fts_dirty`. An idle
-        # writer runs this every FTS_IDLE_TICK, and an empty backlog must not open a write
-        # transaction at all — under BEGIN IMMEDIATE that would claim the WAL write lock several
-        # times a second on a project with nothing left to index.
-        return 0 unless conn.query_one?("SELECT 1 FROM flows WHERE fts_dirty = 1 LIMIT 1", as: Int32)
-        write_transaction(conn, try_lock: try_lock) do |c|
-          # SELECTed INSIDE the transaction, and the placement is load-bearing rather than
-          # tidiness. Read outside it, these rows are a snapshot taken BEFORE the write lock is
-          # held — and taking that lock can block for the whole `busy_timeout` while a peer
-          # process commits an `update_one` for one of these very flows. The batch would then
-          # index the PRE-update text and clear `fts_dirty` on the row the peer had just
-          # re-dirtied, leaving that response permanently unfindable by `body:` while
-          # `fts_backlog` reports 0 — a silent index hole, reachable only with two gori on one
-          # project. Inside the transaction the write lock is already held, so nothing can
-          # commit between the read and the clear.
-          #
-          # `content_type` comes from the COLUMN, not from re-parsing response_head: it is the
-          # value the proxy already extracted from that head, and it is what the old on-commit
-          # path skipped binary bodies on. A synthesised response (an import, a test double) can
-          # carry a content type that never appeared in its head bytes, and deriving the marker
-          # from the head would silently start indexing a binary body those callers marked.
-          #
-          # TWO phases, so a body the skip rule rejects is never read: `substr(body, 1, N)` loads
-          # the WHOLE blob before cutting it (only `length()` is served from the record header),
-          # so an image or a gzip stream was copied out in full just to be thrown away. Phase one
-          # reads what decides the skip — heads, content_type, body lengths; phase two fetches
-          # the capped body for the sides that will actually be indexed.
-          c.query(
-            "SELECT id, request_head, length(request_body), response_head, length(response_body), " \
-            "content_type FROM flows WHERE fts_dirty = 1 ORDER BY id LIMIT ?", FTS_BATCH) do |rs|
-            rs.each do
-              rows << {rs.read(Int64), rs.read(Bytes), rs.read(Int64?),
-                       rs.read(Bytes?), rs.read(Int64?), rs.read(String?)}
-            end
-          end
-          rows.each do |(id, req_head, req_len, resp_head, resp_len, resp_ct)|
-            # The request side has no content_type column, so its marker comes from its head —
-            # exactly what the old path did for the request body. The same rule as
-            # `body_fts_text`, split so it runs before the body is fetched.
-            want_req = (req_len || 0) > 0 && Store.body_fts_indexed?(req_head)
-            want_resp = (resp_len || 0) > 0 && !resp_head.nil? && Store.body_fts_indexed?(resp_head, resp_ct)
-            req_body, resp_body = fts_capped_bodies(c, id, want_req, want_resp)
-            req = req_body.try { |b| Store.fts_text(req_head, b) } || ""
-            resp = resp_head.try { |head| resp_body.try { |b| Store.fts_text(head, b) } } || ""
-            # Contentless FTS5 forbids UPDATE, so a refresh is DELETE (a cheap tombstone under
-            # contentless_delete=1) + INSERT. Unconditional rather than tracking whether this row
-            # was ever indexed: it makes a re-index idempotent — and a double index pass, or one
-            # racing a peer process, can't leave two entries matching the same rowid.
-            c.exec("DELETE FROM flows_fts WHERE rowid = ?", id)
-            c.exec("INSERT INTO flows_fts(rowid, req, resp) VALUES (?, ?, ?)", id, req, resp)
-            c.exec("UPDATE flows SET fts_dirty = 0 WHERE id = ?", id)
-          end
+      # Cheap lock-free probe first, served by the partial index on the queue. An idle writer runs
+      # this every INDEX_TICK, and an empty queue must not open a write transaction at all: under
+      # BEGIN IMMEDIATE that would claim the WAL write lock several times a second.
+      return 0 unless conn.query_one?("SELECT 1 FROM body_signatures WHERE sig IS NULL LIMIT 1", as: Int32)
+      done = 0
+      deadline = Time.instant + INDEX_SLICE
+      write_transaction(conn, try_lock: try_lock) do |c|
+        # Read INSIDE the transaction, and the placement is load-bearing. Read outside it, a body
+        # is a snapshot from BEFORE the write lock is held, and a peer process can commit an
+        # `update_one` for the same flow while this one waits for the lock. The batch would then
+        # store the signature of the OLD body over the peer's queue mark, and `body:` would never
+        # find that response. With the lock held, nothing can commit in between.
+        ids = c.query_all("SELECT flow_id FROM body_signatures WHERE sig IS NULL ORDER BY flow_id DESC LIMIT ?",
+          INDEX_BATCH, as: Int64)
+        ids.each do |id|
+          write_signature(c, id)
+          done += 1
+          break if Time.instant >= deadline
         end
-        @flows_indexed += rows.size
-        rows.size
-      rescue ex
-        # gori.log, not STDERR (#411). The rows stay dirty, so this self-heals; fts_backlog
-        # keeps reporting them so a persistent failure is visible rather than silent.
-        ::Log.warn { "FTS index batch failed (#{rows.size} flow(s), will retry): #{ex.message}" }
-        if try_lock
-          # Fail-now BUSY is not a poisoned connection: reset the BEGIN statement and keep it.
-          recover_writer_conn
-        else
-          mark_writer_conn_suspect
-        end
-        nil
       end
-    end
-
-    # Phase two of `index_pending_batch`: the FTS_INDEX_MAX-capped bodies of the sides it will
-    # index (nil for a side it skips), in one point read on the primary key.
-    private def fts_capped_bodies(conn : DB::Connection, id : Int64, req : Bool, resp : Bool) : {Bytes?, Bytes?}
-      if req && resp
-        conn.query_one("SELECT substr(request_body, 1, ?), substr(response_body, 1, ?) FROM flows WHERE id = ?",
-          FTS_INDEX_MAX, FTS_INDEX_MAX, id, as: {Bytes?, Bytes?})
-      elsif req
-        {conn.query_one("SELECT substr(request_body, 1, ?) FROM flows WHERE id = ?", FTS_INDEX_MAX, id, as: Bytes?), nil}
-      elsif resp
-        {nil, conn.query_one("SELECT substr(response_body, 1, ?) FROM flows WHERE id = ?", FTS_INDEX_MAX, id, as: Bytes?)}
+      done
+    rescue ex
+      # gori.log, not STDERR (#411). The flows stay queued, so this self-heals.
+      ::Log.warn { "search index batch failed (will retry): #{ex.message}" }
+      if try_lock
+        # Fail-now BUSY is not a poisoned connection: reset the BEGIN statement and keep it.
+        recover_writer_conn
       else
-        {nil, nil}
+        mark_writer_conn_suspect
       end
+      nil
     end
 
-    # The FTS text for one side, given that side's raw head and its already-capped body.
-    # Skips a body that is binary by content type or compressed by Content-Encoding — the same
-    # rule the old on-commit path applied. `ct`, when given (the response side), is the stored
-    # content_type column and takes precedence over whatever the head says; the head is still
-    # scanned for Content-Encoding, which has no column.
-    #
-    # Class-level, and public, because the indexer is not the only reader that has to agree with
-    # it: `ProjectSearch` scans the bodies the index has not reached yet, and a body it matched
-    # that the indexer then skips would flip the same search's answer once the backlog drains.
-    def self.body_fts_text(head : Bytes, body : Bytes?, ct : String? = nil) : String
-      return "" if body.nil? || body.empty?
-      body_fts_indexed?(head, ct) ? fts_text(head, body) : ""
+    # `content_type` is the COLUMN, not the response head re-read: a synthesised response (an
+    # import, a test double) can state one that never appeared in its head bytes, and `body:`
+    # passes the same column. A zero-length signature is spelled X'': bound, it would be NULL,
+    # which is the queue mark.
+    private def write_signature(conn : DB::Connection, id : Int64) : Nil
+      sides = [] of BodySignature::Side
+      conn.query("SELECT request_head, request_body, response_head, response_body, content_type " \
+                 "FROM flows WHERE id = ?", id) do |rs|
+        rs.each do
+          req_head, req_body = rs.read(Bytes?), rs.read(Bytes?)
+          resp_head, resp_body, type = rs.read(Bytes?), rs.read(Bytes?), rs.read(String?)
+          sides << {req_head || Bytes.empty, req_body, nil} if req_body
+          sides << {resp_head || Bytes.empty, resp_body, type} if resp_body
+        end
+      end
+      args = [] of DB::Any
+      slot = Store.blob_slot(args, BodySignature.build(sides))
+      args << id
+      conn.exec("UPDATE body_signatures SET sig = #{slot} WHERE flow_id = ?", args: args)
     end
 
-    # The text half of `body_fts_text`, for a body already known to be indexed. The chunk
-    # framing comes out first: gori stores it, and a word it cut in two matched neither half.
-    def self.fts_text(head : Bytes, body : Bytes) : String
-      String.new(Proxy::Codec::ContentDecode.unframed(head, body))
+    # Marks a flow whose body was just written or replaced. In the body's own transaction, so a
+    # signature never answers for a body it was not made from.
+    private def queue_index(conn : DB::Connection, id : Int64) : Nil
+      conn.exec("INSERT OR REPLACE INTO body_signatures (flow_id, sig) VALUES (?, NULL)", id)
     end
 
-    # The skip half of `body_fts_text`, for a caller that decides before it has the body (the
-    # indexer does, so it never reads a body it would drop): does a non-empty body under this
-    # head and content type get indexed at all?
-    def self.body_fts_indexed?(head : Bytes, ct : String? = nil) : Bool
-      return false if ct && binary_content?(ct)
-      !skip_body_fts?(head)
-    end
-
-    # Does this op leave a flow row `fts_dirty`? (Only flow writes touch the index.)
-    private def dirties_fts?(op : WriteOp) : Bool
+    # Can this op queue a flow for the index?
+    private def queues_index?(op : WriteOp) : Bool
       op.is_a?(InsertFlow) || op.is_a?(UpdateResp) || op.is_a?(InsertImportBatch)
     end
 
-    # Inserts the request row, marked `fts_dirty` for the off-commit indexer.
+    # Inserts the request row and queues its body for the index.
     private def insert_one(conn : DB::Connection, req : CapturedRequest, unsent : Bool = false) : Int64
       # request_size is the TRUE wire size (body_size when the BLOB was truncated),
       # so the History size column stays honest even for a capped body.
@@ -2355,9 +2232,9 @@ module Gori
       args << 0
       res = conn.exec(head_slot == "?" ? SQL_INSERT_FLOW : SQL_INSERT_FLOW_EMPTY_HEAD, args: args)
       # The INSERT's own result carries the rowid — no separate `SELECT last_insert_rowid()`.
-      # No flows_fts write here: `fts_dirty = 1` hands the trigram work to the off-commit
-      # indexer, so a capture commit no longer pays for tokenization (see V4 / await_op).
       id = res.last_insert_id
+      # Indexing is off the commit path (see await_op): this is one row in a narrow table.
+      queue_index(conn, id) if req.body.try(&.size.> 0)
       # An Intercept edit's pre-edit request (V44), in the flow's own transaction so the row
       # never reads as edited without its original, nor the other way round.
       if orig = req.intercept_original
@@ -2425,8 +2302,8 @@ module Gori
       "(created_at, scheme, host, port, method, target, http_version, " \
       " sni, alpn, tls_version, request_head, request_body, request_size, state, " \
       " h2_conn_id, h2_stream_id, request_body_truncated, unsent, short_circuited, advisory, " \
-      " request_content_type, connect_protocol, source, source_surface, source_ref, static_asset, fts_dirty) " \
-      "VALUES (?,?,?,?,?,?,?,?,?,?,#{head_slot},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)"
+      " request_content_type, connect_protocol, source, source_surface, source_ref, static_asset) " \
+      "VALUES (?,?,?,?,?,?,?,?,?,?,#{head_slot},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
     end
 
     private SQL_INSERT_FLOW            = sql_insert_flow("?")
@@ -2452,8 +2329,7 @@ module Gori
             -- an origin's 2xx status while its body is incomplete. Persist the decision here,
             -- after the response arrives, rather than classifying pending requests or per row
             -- on every read.
-            static_asset = CASE WHEN ? = 1 THEN gori_static_asset(?, target, ?) ELSE 0 END,
-            fts_dirty = 1
+            static_asset = CASE WHEN ? = 1 THEN gori_static_asset(?, target, ?, method) ELSE 0 END
           WHERE id = ?
           SQL
         resp.head, resp.body, resp.status, resp.reason, resp.content_type,
@@ -2478,11 +2354,9 @@ module Gori
       # An Intercept edit already keeps the origin's response (V54): the rules' hits only.
       write_rewrite(conn, resp.flow_id, RuleTarget::Response, resp.rewrite,
         original: !write_intercept_response_original(conn, resp))
-      # `fts_dirty = 1` again: the response side just appeared (or changed), so whatever the
-      # indexer wrote for this row is stale. Re-dirtying an already-dirty row is a no-op, so
-      # the common case — response landing before the indexer ever reached the row — is
-      # indexed exactly ONCE, with both sides, instead of the old empty-insert + delete +
-      # re-insert. That also makes a double update_response idempotent (last write wins).
+      # Queued again: whatever the indexer wrote for this flow lacks this body. A response that
+      # lands before the indexer reached the flow, the common case, is indexed once with both sides.
+      queue_index(conn, resp.flow_id) if resp.body.try(&.size.> 0)
     end
 
     # The interim 1xx heads that preceded this response (V45), in the response's own
@@ -2498,80 +2372,6 @@ module Gori
         conn.exec("INSERT INTO flow_interims (flow_id, seq, status, head, relayed, omitted) VALUES (?, ?, ?, ?, ?, ?)",
           flow_id, seq, h.status, h.head, h.relayed? ? 1 : 0, interims.omitted)
       end
-    end
-
-    # Skip body FTS for clearly-binary content types (images/media/archives/
-    # octet-stream/protobuf) — never usefully body-searched and the dominant byte
-    # volume. Text AND unknown types are still indexed so search isn't quietly lost.
-    private def self.binary_content?(ct : String?) : Bool
-      return false unless ct
-      c = ct.downcase
-      c.starts_with?("image/") || c.starts_with?("video/") || c.starts_with?("audio/") ||
-        c.starts_with?("font/") || c.includes?("octet-stream") || c.includes?("pdf") ||
-        c.includes?("zip") || c.includes?("protobuf") || c.includes?("grpc") ||
-        c.starts_with?("application/wasm")
-    end
-
-    # Skip FTS for a body that is binary by content type OR compressed by Content-Encoding —
-    # both markers read in ONE pass over the head. A non-identity Content-Encoding means the
-    # body is stored in COMPRESSED wire form: high-entropy bytes that explode the trigram
-    # index while being unsearchable for readable text (you can't `body:` a gzip stream).
-    private def self.skip_body_fts?(head : Bytes) : Bool
-      ct, ce = head_markers(head)
-      binary_content?(ct) || encoded?(ce)
-    end
-
-    # {Content-Type, Content-Encoding} header values from a raw head BLOB (either nil), read
-    # in a single pass so a skip decision costs one scan, not one per header. The LAST of a
-    # repeated header wins (unlike `MediaType.of`, which takes the first).
-    #
-    # Run per flow by the FTS indexer, so a pure-ASCII head is walked as bytes
-    # (`AsciiBytes.each_head_field`, the same line/chomp/colon/strip rules as the `String` scan
-    # below) and allocates only the two values; a head with any byte >= 0x80 takes the
-    # `String` scan verbatim (1.9µs / 2.5 KB → 0.18µs / 80 B, `bench/head_markers_bench.cr`).
-    # Public (`:nodoc:`) only so `spec/store/head_markers_spec.cr` can hold the two paths to
-    # one answer.
-    #
-    # :nodoc:
-    def self.head_markers(head : Bytes) : {String?, String?}
-      return head_markers_string(head) unless AsciiBytes.ascii_only?(head)
-      ct = nil.as(String?)
-      ce = nil.as(String?)
-      AsciiBytes.each_head_field(head) do |na, nz, va, vz|
-        if AsciiBytes.range_eq_ci?(head, na, nz, CONTENT_TYPE_NAME)
-          ct = String.new(head[va, vz - va])
-        elsif AsciiBytes.range_eq_ci?(head, na, nz, CONTENT_ENCODING_NAME)
-          ce = String.new(head[va, vz - va])
-        end
-      end
-      {ct, ce}
-    end
-
-    private CONTENT_TYPE_NAME     = "content-type".to_slice
-    private CONTENT_ENCODING_NAME = "content-encoding".to_slice
-
-    private def self.head_markers_string(head : Bytes) : {String?, String?}
-      ct = nil.as(String?)
-      ce = nil.as(String?)
-      String.new(head).each_line do |raw|
-        line = raw.chomp
-        break if line.empty?
-        idx = line.index(':')
-        next unless idx
-        case line[0...idx].strip.downcase
-        when "content-type"     then ct = line[(idx + 1)..].strip
-        when "content-encoding" then ce = line[(idx + 1)..].strip
-        end
-      end
-      {ct, ce}
-    end
-
-    # A non-identity Content-Encoding ⇒ the body is compressed (skip it from FTS). `ce` comes
-    # from head_markers already stripped, so downcase alone suffices.
-    private def self.encoded?(ce : String?) : Bool
-      return false unless ce
-      c = ce.downcase
-      !c.empty? && c != "identity"
     end
 
     private def insert_ws_one(conn : DB::Connection, op : InsertWs) : Nil
@@ -2715,7 +2515,7 @@ module Gori
 
     private SQL_LIVE_HEAD =
       "UPDATE flows SET response_head = ?, status = ?, reason = ?, content_type = ?, response_size = ?, " \
-      "ttfb_us = ?, fts_dirty = 1 WHERE id = ? AND state = #{FlowState::Pending.value}"
+      "ttfb_us = ? WHERE id = ? AND state = #{FlowState::Pending.value}"
 
     private SQL_APPEND_LIVE =
       "INSERT OR REPLACE INTO flow_live_chunks (flow_id, off, bytes) SELECT ?, ?, ? " \

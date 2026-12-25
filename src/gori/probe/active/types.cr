@@ -287,7 +287,7 @@ module Gori
           if wanted = TEXT_ASSETS[ext]?
             return row.status == 200 && type.downcase.includes?(wanted)
           end
-          StaticAsset::MEDIA_EXT.includes?(ext) && StaticAsset.static?(type, row.target, row.status)
+          StaticAsset::MEDIA_EXT.includes?(ext) && StaticAsset.static?(type, row.target, row.status, row.method)
         end
 
         # `probe_slots` for a rule that changes every parameter in one request, nil when there are

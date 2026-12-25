@@ -186,11 +186,9 @@ describe Gori::MCP::Server do
         pv = mcp_tool_payload(mcp_drive(store, %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"preview_color_rule","arguments":{"when":"body:secret"}}}))[0])
         pv["would_match"].as_i64.should eq(0) # nothing captured in this store to match
         pv["would_paint"].as_i64.should eq(0)
-        # The note is now the OPPOSITE claim: `body:` works here, and reaches further than the
-        # same term in the filter bar does.
-        pv["notes"][0].as_s.should contain("scans here rather than reading the text index")
-        pv["notes"][0].as_s.should contain("as CAPTURED") # ...and says what that costs
-        store.color_rules.size.should eq(1)               # the preview created nothing
+        # `body:` reads less here than the same term in the filter bar does.
+        pv["notes"][0].as_s.should contain("reads only the first 64 KiB of each side here")
+        store.color_rules.size.should eq(1) # the preview created nothing
       end
     end
 

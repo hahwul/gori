@@ -54,9 +54,8 @@ module Gori
 
         # Parse before the open: abort skips ensure, so a bad query must not leave a store open.
         filter = sitemap_filter(query)
-        store = open_store(resolve_read_project(proj.name, proj.db), read_only: !filter.uses_fts?)
-        filter = sitemap_flow_filter(store, "sitemap params", query, filter, in_scope,
-          "parameters out of the inventory")
+        store = open_store(resolve_read_project(proj.name, proj.db), read_only: true)
+        filter = sitemap_flow_filter(store, "sitemap params", query, filter, in_scope)
         wanted = ParamInventory::ALL_LOCATIONS
         if picked = locations
           wanted = picked
@@ -105,19 +104,13 @@ module Gori
 
       # The part of a per-flow Sitemap read (`sitemap params`, `sitemap export`) that needs the
       # open store: a `scope:` term recompiled under the project's lens (the pre-open parse used
-      # the shape-only one), and a `body:` query refused while the trigram index is behind —
-      # `lost` names what would silently go missing. Closes the store before aborting, since
-      # abort skips the caller's ensure. One home, so the two commands cannot drift apart.
+      # the shape-only one). One home, so the commands cannot drift apart.
       private def self.sitemap_flow_filter(store : Store, sub : String, query : String?, filter : QL::Filter,
-                                           in_scope : Bool, lost : String) : QL::Filter
+                                           in_scope : Bool) : QL::Filter
         if (q = query) && QL.uses_scope?(q)
           lens = Scope.ql_lens(store)
           filter = QL.parse(q, scope: lens)
           Run.scope_query_notes(q, lens, in_scope).each { |n| STDERR.puts "gori run #{sub}: #{n}" }
-        end
-        if err = fts_backlog_error(store, filter,
-             "#{query.inspect} would leave #{lost} with nothing saying so. Nothing was printed;")
-          fts_backlog_abort(store, "gori run #{sub}: #{err}")
         end
         filter
       end

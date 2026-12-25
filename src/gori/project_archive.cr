@@ -837,8 +837,8 @@ module Gori
           refuse_respelled_names!(conn, tables, own) if own
           validate_core_schema!(conn, version, tables)
           # An id counter already at the top of int64 is refused either way. Say that
-          # before `PRAGMA quick_check`, which walks every page, including the contentless
-          # FTS index. A counter this build will not open does not need that walk, and the
+          # before `PRAGMA quick_check`, which walks every page, the bodies
+          # included. A counter this build will not open does not need that walk, and the
           # refusal the operator sees stays the one about the counter.
           refuse_exhausted_ids!(conn, tables, version) if importing
           quick_check = conn.scalar("PRAGMA quick_check").as(String)
@@ -1029,11 +1029,11 @@ module Gori
           state ttfb_us duration_us error h2_conn_id h2_stream_id],
       }
       if version == Store::Schema::VERSION
-        required["flows"] += %w[unsent fts_dirty short_circuited advisory request_content_type
+        required["flows"] += %w[unsent short_circuited advisory request_content_type
           connect_protocol source source_surface source_ref static_asset]
         required.merge!(
           {
-            "flows_fts"          => %w[req resp],
+            "body_signatures"    => %w[flow_id sig],
             "settings"           => %w[key value],
             "scope_rules"        => %w[id kind match_type pattern],
             "match_rules"        => %w[id enabled target part pattern replacement position op match_kind name host body_file respond respond_args],
@@ -1308,6 +1308,9 @@ module Gori
             end
             conn.exec("DELETE FROM host_overrides") if table_exists?(conn, "host_overrides")
             drop_live_streams(conn)
+            # A signature says which flows `body:` need not read, so a wrong one hides a flow from it.
+            # Made again here, from the bodies.
+            conn.exec("UPDATE body_signatures SET sig = NULL") if table_exists?(conn, "body_signatures")
             # A global rule's id was numbered by the exporting install, like GLOBAL_OVERRIDE_KEYS:
             # here it would name whatever local global rule holds that id. No install issues id 0
             # and `RuleRef.parse?` refuses it, so the flow still reads as rewritten (ORIGINAL kept)

@@ -75,7 +75,7 @@ describe "Store live chunks (V50)" do
         fail "unexpected #{ev}"
       else
       end
-      # QL / FTS read the column, which stays NULL until the stream closes.
+      # QL reads the column, which stays NULL until the stream closes.
       store.@db.scalar("SELECT response_body IS NULL FROM flows WHERE id = ?", id).should eq(1)
 
       store.update_response(lc_final(id, "data: one\n\ndata: two\n\ndata: three\n\n"))
@@ -131,7 +131,7 @@ describe "Store live chunks (V50)" do
       detail.row.state.should eq(Gori::Store::FlowState::Error)
       lc_body(store, id).should eq("data: one\n\ndata: two\n\n")
       store.get_flow(other).not_nil!.response_body.should be_nil
-      store.@db.scalar("SELECT fts_dirty FROM flows WHERE id = ?", id).should eq(1)
+      store.search(Gori::QL.parse("body:\"data: two\""), 10).map(&.id).should eq([id])
       detail.row.response_size.should eq(LC_HEAD.bytesize + 22)
       # The head the stream showed stays, and the body says it was cut off; a flow that never
       # got a head is a failure with no status, as before.

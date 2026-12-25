@@ -2494,10 +2494,29 @@ module Gori
       # `clear_intercept_state!` wipes at the next capture start.
       V62 = ["ALTER TABLE intercept_held ADD COLUMN client_gone INTEGER NOT NULL DEFAULT 0"]
 
+      # V63 — the search index is one Bloom filter per flow (`Store::BodySignature`) and no longer the
+      # FTS5 trigram table, which could only afford the first 8 KiB of the uncompressed bodies.
+      # A NULL `sig` is a flow still to index, and is read by the query instead: so an upgrade
+      # queues every flow and answers completely from the first query on.
+      #
+      # `flows.fts_dirty` stays, always 0: dropping a column rewrites every row, bodies and all. The
+      # queue lives here because clearing that flag rewrote the flow's whole row, its body with it.
+      V63 = [
+        "CREATE TABLE IF NOT EXISTS body_signatures (flow_id INTEGER PRIMARY KEY, sig BLOB)",
+        "CREATE INDEX IF NOT EXISTS idx_body_signatures_pending ON body_signatures (flow_id) WHERE sig IS NULL",
+        # Not a flow still waiting for its response (state 0): an older gori capturing beside this one
+        # would write that response without queueing it again. A flow with no row is read every time.
+        "INSERT OR REPLACE INTO body_signatures (flow_id, sig) SELECT id, NULL FROM flows WHERE state <> 0",
+        "DROP INDEX IF EXISTS idx_flows_fts_dirty",
+        "DROP TABLE IF EXISTS flows_fts",
+        # An upload answered with the image it stored was marked static (`StaticAsset::METHODS`).
+        "UPDATE flows SET static_asset = 0 WHERE static_asset = 1 AND method NOT IN ('GET', 'HEAD')",
+      ]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|
@@ -2571,6 +2590,8 @@ module Gori
       # first and leave only their seeds; those in ADDED_COLUMNS are skipped when their column is there.
       private def self.run_statements(conn : DB::Connection, statements : Array(String)) : Array(String)
         if statements.same?(V39)
+          # Its seed reads the FTS table, which a wound-back project dropped at V63.
+          conn.exec(V1.find!(&.includes?("flows_fts")).sub("TABLE", "TABLE IF NOT EXISTS"))
           rebuild_v39(conn) unless autoincrement_in_place(conn.as(SQLite3::Connection))
           V39_SEED
         elsif statements.same?(V40)

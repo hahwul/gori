@@ -202,7 +202,7 @@ class Gori::Tui::RepeaterView
     end
     return if cw <= 0
     line_text = ->(i : Int32) { resp_line_text(rv, i) }
-    sel_spans = active ? resp_sel_spans_if(lit) : nil
+    sel_total = active ? resp_selection_total(lit) : nil
     # Active: the shared anchor + wrap memo, so this card can be scrolled and the caret walked
     # through it. Inactive: pinned to row 0 with a local layout, which is what it always did
     # (it is 7 rows showing a 4-5 line head — there is nothing to scroll to).
@@ -221,7 +221,7 @@ class Gori::Tui::RepeaterView
       Highlight.draw(screen, body.x + gw, y, shown, width: cw)
       next unless active
       text = line_text.call(vr.li)
-      paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_spans, vr.a, vr.b,
+      paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_total, vr.a, vr.b,
         clip_x: body.x + gw, clip_w: cw)
       next unless searching
       Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
@@ -349,7 +349,7 @@ class Gori::Tui::RepeaterView
       resp_record_metrics(gw, cw)
     end
     return if cw <= 0
-    sel_spans = active ? resp_sel_spans_if(lit) : nil
+    sel_total = active ? resp_selection_total(lit) : nil
     line_text = ->(i : Int32) { lines[i][0] }
     rows = active ? resp_rows(cw, body.h, lines.size, line_text) : resp_static_rows(cw, body.h, lines.size, line_text)
     xs = active ? resp_xscroll : 0
@@ -364,7 +364,7 @@ class Gori::Tui::RepeaterView
         shown = Highlight.slice_left_text(shown, xs) if xs > 0
         screen.text(body.x + gw, y, shown, color, width: cw)
         next unless active
-        paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_spans, vr.a, vr.b,
+        paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_total, vr.a, vr.b,
           clip_x: body.x + gw, clip_w: cw)
         next unless searching
         Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
@@ -383,7 +383,7 @@ class Gori::Tui::RepeaterView
     cw = {rect.w - gw, 0}.max
     resp_record_metrics(gw, cw)
     return if cw <= 0
-    sel_spans = resp_sel_spans_if(focused)
+    sel_total = resp_selection_total(focused)
     # Reveal substitutes a 1-column marker for every control char (tab → '→', CR → '␍'),
     # which is exactly what `Screen.grapheme_cols` already scores them, so the wrap of the
     # RAW line and the wrap of the revealed line are the same break — no second layout.
@@ -400,7 +400,7 @@ class Gori::Tui::RepeaterView
       styled = Reveal.styled(line[vr.a...vr.b], eol, cw + xs)
       styled = Highlight.slice_left(styled, xs) if xs > 0
       Highlight.draw(screen, rect.x + gw, y, styled, width: cw)
-      paint_resp_line_chrome(screen, rect.x + gw, y, vr.li, line, focused, sel_spans, vr.a, vr.b,
+      paint_resp_line_chrome(screen, rect.x + gw, y, vr.li, line, focused, sel_total, vr.a, vr.b,
         clip_x: rect.x + gw, clip_w: cw, reveal: true)
       next unless searching
       Wrap.mark_search(screen, rect.x + gw, y, line, vr.a, vr.b, @search_hl, rect.x + gw + cw, xoff: xs,
@@ -444,7 +444,7 @@ class Gori::Tui::RepeaterView
     cw = {rect.w - gw, 0}.max
     resp_record_metrics(gw, cw)
     return if cw <= 0
-    sel_spans = resp_sel_spans_if(focused)
+    sel_total = resp_selection_total(focused)
     # The wrap is computed on the PLAIN text (`line_text`) and the styled overlay is then
     # sliced to the same char range — Highlight is a 1:1 colour overlay, so one layout
     # describes both and the colours cannot land a column off the glyphs.
@@ -455,14 +455,14 @@ class Gori::Tui::RepeaterView
     rows.each_with_index do |vr, i|
       li = vr.li
       y = rect.y + i
-      need_plain = (focused && resp_navigable? && (li == @resp_cursor.cy || sel_spans)) || searching
+      need_plain = (focused && resp_navigable? && (li == @resp_cursor.cy || sel_total)) || searching
       text = need_plain ? resp_line_text(rv, li) : nil
       draw_resp_gutter(screen, rect.x, y, gw, vr, focused)
       row = Highlight.slice_chars(styled_resp_line(rv, li), vr.a, vr.b)
       shown = xs > 0 ? Highlight.slice_left(row, xs) : row
       Highlight.draw(screen, rect.x + gw, y, shown, width: cw)
       marks.try { |m| m.paint(screen, rect.x + gw, y, row, li, vr.a, vr.b, cw, xs) { resp_line_text(rv, li) } }
-      paint_resp_line_chrome(screen, rect.x + gw, y, li, text, focused, sel_spans, vr.a, vr.b,
+      paint_resp_line_chrome(screen, rect.x + gw, y, li, text, focused, sel_total, vr.a, vr.b,
         clip_x: rect.x + gw, clip_w: cw) if text
       if (t = text) && searching
         Wrap.mark_search(screen, rect.x + gw, y, t, vr.a, vr.b, @search_hl, rect.x + gw + cw, xoff: xs, memo: @resp_search_memo)
@@ -493,20 +493,17 @@ class Gori::Tui::RepeaterView
   # derived from `x`, because the diff pane's `x` is the TEXT's start, two columns inside the
   # pane, and clipping there would blank two cells that are on screen.
   private def paint_resp_line_chrome(screen : Screen, x : Int32, y : Int32, li : Int32, line : String,
-                                     focused : Bool, sel_spans : Array({Int32, Int32, Int32})? = nil,
+                                     focused : Bool, sel_total : Int32? = nil,
                                      rs : Int32 = 0, re : Int32 = -1,
                                      clip_x : Int32 = 0, clip_w : Int32 = 0,
                                      reveal : Bool = false) : Nil
     return unless focused && resp_navigable?
     re = line.size if re < 0
-    if spans = sel_spans
-      spans.each do |(l, x0, x1)|
-        next unless l == li
-        a = {x0, rs}.max
-        b = {x1, re}.min
-        paint_char_span_bg(screen, x, y, line, a, b, Theme.accent_bg, rs, clip_x, clip_w,
-          reveal: reveal) if a < b
-      end
+    if sel_total && (span = @resp_cursor.highlight_span(li, line.size, sel_total))
+      a = {span[0], rs}.max
+      b = {span[1], re}.min
+      paint_char_span_bg(screen, x, y, line, a, b, Theme.accent_bg, rs, clip_x, clip_w,
+        reveal: reveal) if a < b
     end
     return unless li == @resp_cursor.cy
     cx = @resp_cursor.cx.clamp(0, line.size)
@@ -523,11 +520,10 @@ class Gori::Tui::RepeaterView
     screen.cursor(px, y)
   end
 
-  # Selection spans once per frame (lazy line_at; only selected range materialised).
-  private def resp_sel_spans_if(focused : Bool) : Array({Int32, Int32, Int32})?
-    return nil unless focused && resp_navigable? && @resp_cursor.selection?
-    size, line_at = resp_line_source
-    @resp_cursor.highlight_spans(size, line_at)
+  # How many lines the selection is over, or nil when there is none to draw. Each drawn row
+  # resolves its own span: a selection down a long body is mostly lines not on screen.
+  private def resp_selection_total(focused : Bool) : Int32?
+    resp_line_source[0] if focused && resp_navigable? && @resp_cursor.selection?
   end
 
   # The diff pane draws a 2-column "+ "/"- " decoration in front of each line, so the
@@ -543,7 +539,7 @@ class Gori::Tui::RepeaterView
     @resp_last_h = rect.h
     resp_record_metrics(gw, cw)
     return if cw <= 0
-    sel_spans = resp_sel_spans_if(focused)
+    sel_total = resp_selection_total(focused)
     # The pane scrolls in rows of the DECORATED line, so that is what the anchor, the wrap
     # memo and the click inverse all index — `resp_line_source` hands out the bare text,
     # which is 2 columns narrower and would wrap at different offsets. `resp_drawn_source`
@@ -572,7 +568,7 @@ class Gori::Tui::RepeaterView
       tx = rect.x + gw + {DIFF_PREFIX_COLS - vr.a, 0}.max
       ts = {vr.a - DIFF_PREFIX_COLS, 0}.max
       te = {vr.b - DIFF_PREFIX_COLS, 0}.max
-      paint_resp_line_chrome(screen, tx, y, vr.li, d.text, focused, sel_spans, ts, te,
+      paint_resp_line_chrome(screen, tx, y, vr.li, d.text, focused, sel_total, ts, te,
         clip_x: rect.x + gw, clip_w: cw)
       # Mark only the line text, so the highlights match what response_search_lines
       # counts (d.text) rather than the diff decoration.

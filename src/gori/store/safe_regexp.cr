@@ -51,7 +51,8 @@ module Gori
   # NUL-terminated pointer, and so silently stops scanning at the first embedded NUL),
   # we read the FULL byte length via `value_bytes` so content past a NUL — common in a
   # body that mixes binary and text — is still matched. A pattern that is a plain literal
-  # skips PCRE2 altogether (see the literal fast path below) — the same answer, ~10x.
+  # skips PCRE2 altogether (see the literal fast path below) — the same answer, ~10x — and one
+  # that is not still skips it for every haystack without a literal the pattern requires.
   module SafeRegexp
     # SQLite fires this scalar callback once per row. A query's WHERE clause holds a
     # small FIXED set of regex patterns — one per `~` term / regex scope rule — constant
@@ -358,6 +359,153 @@ module Gori
       Literal.new(buf[0, n], fold, long_s, kelvin)
     end
 
+    # The longest literal every match of `pattern` holds, for `hit?`; NOT_LITERAL when there is
+    # none of two bytes.
+    private def self.needed_literal(pattern : String) : Literal
+      best = required(pattern).flat_map(&.scan(/[[:ascii:]]+/).map(&.[0])).max_by?(&.bytesize)
+      return NOT_LITERAL unless best && best.bytesize >= 2
+      fold = LEADING_FLAGS.match(pattern).try(&.[1].includes?('i')) || false
+      Literal.new(best.to_slice, fold, fold && best.matches?(/s/i), fold && best.matches?(/k/i))
+    rescue
+      NOT_LITERAL # a pattern that is not valid UTF-8: `match_bytes` answers for it
+    end
+
+    LEADING_FLAGS = /\A\(\?([imsUJ]*)(?:-[imsUJ]*)?\)/
+
+    # The literals every match of `pattern` holds, whatever its flags: the runs of plain
+    # characters at its top level. Empty when there is none, and for anything this does not read
+    # with certainty, since a wrong answer here is a match nobody is told about. Groups, classes
+    # and whatever a quantifier makes optional only ever end a run.
+    # `spec/store/safe_regexp_spec.cr` holds it to PCRE2 over generated patterns.
+    def self.required(pattern : String) : Array(String)
+      return [] of String if {"\\Q", "\\E", "\\c"}.any? { |escape| pattern.includes?(escape) }
+      RequiredRuns.new(pattern[(LEADING_FLAGS.match(pattern).try(&.end(0)) || 0)..].chars).read || [] of String
+    end
+
+    private class RequiredRuns
+      # Escapes that stand for a class, an anchor or one control character. Any other letter or
+      # digit after a backslash takes arguments, or is a backreference.
+      SIMPLE_ESCAPES = "dDwWsSbBhHvVRAzZnrtfea"
+
+      def initialize(@chars : Array(Char))
+        @runs = [] of String
+        @run = [] of Char
+      end
+
+      # nil for a pattern this cannot read, and for one with a `|` at its top level.
+      def read : Array(String)?
+        i = 0
+        while c = @chars[i]?
+          case c
+          when '|', ')', '*', '+', '?' then return nil
+          when '('                     then after = group_end(i, top: true)
+          when '['                     then after = class_end(i)
+          when '.', '^', '$'           then after = i + 1
+          when '\\'
+            escaped = @chars[i + 1]? || return nil
+            unless escaped.ascii_alphanumeric?
+              i = literal(escaped, i + 2)
+              next
+            end
+            after = SIMPLE_ESCAPES.includes?(escaped) ? i + 2 : nil
+          else
+            i = literal(c, i + 1)
+            next
+          end
+          return nil unless after
+          cut
+          i = quantifier_end(after)
+        end
+        cut
+        @runs
+      end
+
+      private def cut : Nil
+        @runs << @run.join unless @run.empty?
+        @run.clear
+      end
+
+      # One plain character, `after` being where what follows it starts. Kept when nothing makes
+      # it optional; any quantifier ends the run, since the character may repeat.
+      private def literal(c : Char, after : Int32) : Int32
+        stop = quantifier_end(after)
+        @run << c if stop == after || @chars[after] == '+'
+        cut if stop != after
+        stop
+      end
+
+      # Past the quantifier at `i`, or `i` itself. Braces are read as widely as any PCRE2 does.
+      private def quantifier_end(i : Int32) : Int32
+        case @chars[i]?
+        when '*', '+', '?' then stop = i + 1
+        when '{'
+          stop = i + 1
+          while (c = @chars[stop]?) && (c.ascii_number? || c.in?(',', ' ', '\t'))
+            stop += 1
+          end
+          return i unless @chars[stop]? == '}'
+          stop += 1
+        else return i
+        end
+        @chars[stop]?.in?('?', '+') ? stop + 1 : stop
+      end
+
+      # Past the class opened at `i`, or nil when it never closes.
+      private def class_end(i : Int32) : Int32?
+        i += 1
+        i += 1 if @chars[i]? == '^'
+        i += 1 if @chars[i]? == ']' # first in a class, it is a member
+        while c = @chars[i]?
+          case c
+          when ']'  then return i + 1
+          when '\\' then i += 2
+          when '['  then i = posix_end(i)
+          else           i += 1
+          end
+        end
+        nil
+      end
+
+      # Past a `[:name:]` inside a class; a bare `[` is a member of it.
+      private def posix_end(i : Int32) : Int32
+        return i + 1 unless @chars[i + 1]? == ':'
+        stop = i + 2
+        while @chars[stop]?.try(&.ascii_letter?) || @chars[stop]? == '^'
+          stop += 1
+        end
+        @chars[stop]? == ':' && @chars[stop + 1]? == ']' ? stop + 2 : i + 1
+      end
+
+      # Past the group opened at `i`. nil for a comment, a verb, extended syntax, and at the top
+      # level a flag setting, which changes how the rest of the pattern reads.
+      private def group_end(i : Int32, top : Bool = false) : Int32?
+        return nil if @chars[i + 1]? == '*' || !options_read?(i, top)
+        i += 1
+        i += 1 if @chars[i]? == '?'
+        while c = @chars[i]?
+          case c
+          when ')'  then return i + 1
+          when '('  then i = group_end(i) || return nil
+          when '['  then i = class_end(i) || return nil
+          when '\\' then i += 2
+          else           i += 1
+          end
+        end
+        nil
+      end
+
+      private def options_read?(i : Int32, top : Bool) : Bool
+        return true unless @chars[i + 1]? == '?'
+        return false if @chars[i + 2]? == '#'
+        stop = i + 2
+        while (c = @chars[stop]?) && (c.ascii_letter? || c == '-' || c == '^')
+          return false if c.in?('x', 'C') # a callout's string can hold a `)`
+          stop += 1
+        end
+        stop == i + 2 || !(top && @chars[stop]? == ')')
+      end
+    end
+
     # `true` / `false`, or `nil` when this cannot answer and PCRE2 must.
     #
     # A HIT is always final: ASCII case folding is a strict subset of PCRE2's, so anything
@@ -533,7 +681,7 @@ module Gori
     # evicted the other on every call — allocating per row again, which is exactly what this
     # exists to stop. Four holds every realistic query at once; the lookup is a `memcmp` per
     # slot, and a scan with one pattern still does exactly one.
-    record Slot, pattern : String, lit : Literal
+    record Slot, pattern : String, lit : Literal, need : Literal
 
     SLOT_MAX = 4
     @@slots = [] of Slot
@@ -548,9 +696,24 @@ module Gori
       # Bounded for the reason `@@cache` is: a realistic scan uses a handful of patterns, so
       # this can never evict one mid-scan.
       @@slots.clear if @@slots.size >= SLOT_MAX
-      fresh = Slot.new(pattern, literal(pattern) || NOT_LITERAL)
+      lit = literal(pattern)
+      fresh = Slot.new(pattern, lit || NOT_LITERAL, lit ? NOT_LITERAL : needed_literal(pattern))
       @@slots << fresh
       fresh
+    end
+
+    # Does the slot's pattern match `hay`? The literal search where the pattern is one, and where
+    # it is a regex the literal it cannot match without: most rows of a `body~secret\d+` scan hold
+    # no `secret`, and PCRE2 (with the copy and the scrub in front of it) then never sees them.
+    def self.hit?(slot : Slot, hay : Bytes) : Bool
+      whole = !slot.lit.needle.empty?
+      lit = whole ? slot.lit : slot.need
+      unless hay.empty? || lit.needle.empty?
+        found = literal_match?(hay.to_unsafe, hay.size, lit)
+        return false if found == false
+        return true if found && whole
+      end
+      match_bytes(slot.pattern, hay.to_unsafe, hay.size)
     end
 
     # Closure-free proc (no captured locals) so it is valid as a C callback, matching
@@ -558,19 +721,11 @@ module Gori
     FN = ->(context : LibSQLite3::SQLite3Context, _argc : Int32, argv : LibSQLite3::SQLite3Value*) do
       args = Slice.new(argv, 2)
       slot = SafeRegexp.slot(LibSQLite3.value_text(args[0]), LibSQLite3.value_bytes(args[0]))
-      lit = slot.lit
       # value_text first (forces the text representation + keeps the pointer valid),
       # then value_bytes for its true length — so an embedded NUL doesn't truncate.
       hay_ptr = LibSQLite3.value_text(args[1])
       hay_len = LibSQLite3.value_bytes(args[1])
-      empty = hay_ptr.null? || hay_len <= 0
-      matched =
-        if !empty && !lit.needle.empty? &&
-           !(answer = SafeRegexp.literal_match?(hay_ptr, hay_len, lit)).nil?
-          answer
-        else
-          SafeRegexp.match_bytes(slot.pattern, hay_ptr, empty ? 0 : hay_len)
-        end
+      matched = SafeRegexp.hit?(slot, hay_ptr.null? ? Bytes.empty : Bytes.new(hay_ptr, hay_len, read_only: true))
       LibSQLite3.result_int(context, matched ? 1 : 0)
       nil
     end

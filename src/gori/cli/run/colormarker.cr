@@ -278,9 +278,9 @@ module Gori
           p.banner = "Usage: gori run colormarker add --when=FILTER [options]\n\n" \
                      "--when is a History QL condition (#{Colormarker::USEFUL_FIELDS.join(": ")}:,\n" \
                      "plus ~regex, AND/OR/NOT and -negation) — the same query the History filter\n" \
-                     "bar takes, matched against the captured flow. `body:` here SCANS the stored\n" \
-                     "bytes rather than the text index, so it also paints matches that same term\n" \
-                     "in the filter bar misses. `host:` is a SUBSTRING, not a DNS-label glob.\n" \
+                     "bar takes, matched against the captured flow. `body:` here reads only the\n" \
+                     "first 64 KiB of each side, so the filter bar can list a row this does not\n" \
+                     "paint. `host:` is a SUBSTRING, not a DNS-label glob.\n" \
                      "Display only: a colour rule never modifies traffic."
           project_options(p, proj, "update")
           p.on("-wFILTER", "--when=FILTER", "Condition the flow must match (required)") { |v| filter = v }

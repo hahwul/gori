@@ -80,7 +80,7 @@ module Gori::Tui
     # instead (see `cold_hint`), or nothing at all when the token is a deliberate free-text word.
     # `help` is the BACKEND's explanation of a field name, not QL's by assumption: the grammar is
     # shared and the semantics are not. `body:` at a hold gate reads the bytes in hand, so QL's
-    # "via index: 8 KiB/side, no compressed" would be a confident lie on the Intercept bar — see
+    # "body text, decompressed" would be a confident lie on the Intercept bar — see
     # `InterceptFilter::FIELD_HELP`. Defaulting to QL keeps the store-backed surfaces (History,
     # Sitemap, colour rules) on one line of wiring.
     def self.render(screen : Screen, x : Int32, y : Int32, w : Int32,

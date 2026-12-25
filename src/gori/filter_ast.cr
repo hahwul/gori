@@ -1,4 +1,5 @@
 require "levenshtein"
+require "./scope_url"
 
 module Gori
   # The boolean grammar shared by every filter surface — History QL, Intercept catch
@@ -630,18 +631,67 @@ module Gori
         return namespaces.any? { |prefix| name.starts_with?(prefix) }
       end
       return true if ID_FIELDS.includes?(name.downcase)
-      !(port_like?(value) && yield.nil?)
+      !(port_like?(value.partition(AFTER_AUTHORITY).first) && yield.nil?)
     end
 
     # `request.acme.test:8443`: a host that happens to start like a namespace. No field has two dots.
     def self.dotted_authority?(name : String, value : String) : Bool
-      name.count('.') > 1 && port_like?(value)
+      name.count('.') > 1 && port_like?(value.partition(AFTER_AUTHORITY).first)
     end
 
     # One to five ASCII digits — the shape of a TCP port, and of nothing a field value has to
     # be that a known field would not already have claimed.
     def self.port_like?(value : String) : Bool
       value.size.in?(1..5) && value.each_char.all?(&.ascii_number?)
+    end
+
+    # What a backend looks for in the whole URL too, when free text could name more than one part
+    # of an address (`https://acme.test/login`, `acme.test/login`, `localhost:3000`), which no
+    # single column holds. nil for a path alone (`/login`), which is in the target, and for a
+    # scheme with nothing after it (`https://`), which is in every URL.
+    def self.address(text : String) : String?
+      slash = text.index('/')
+      if slash && (text.starts_with?("//") || (slash > 0 && text[slash - 1] == ':'))
+        return nil if text[slash..].lstrip('/').empty?
+      elsif slash.nil? || slash == 0
+        return nil unless text.each_char.cons_pair.any? { |(a, b)| a == ':' && b.ascii_number? }
+      end
+      as_url(text)
+    end
+
+    # The name in punycode and no default port, as the URL column spells them.
+    private def self.as_url(text : String) : String
+      scheme, sep, rest = text.partition("://")
+      scheme, rest = "", text if sep.empty?
+      stop = rest.index(AFTER_AUTHORITY) || rest.size
+      host = rest[0...stop]
+      host = ScopeUrl.ascii(host.downcase) unless host.ascii_only?
+      case scheme.downcase
+      when "https" then host = host.rchop(":443")
+      when "http"  then host = host.rchop(":80")
+      end
+      "#{scheme}#{sep}#{host}#{rest[stop..]}"
+    end
+
+    AFTER_AUTHORITY = /[\/?#]/
+
+    # The name and port a `host:` value spells when it is an address and not a bare name, or nil.
+    # A name outside ASCII comes back as the punycode a request carries it in.
+    def self.host_address(value : String) : {String, Int32?}?
+      rest = value.partition("://").last.presence || value
+      rest = rest.partition(AFTER_AUTHORITY).first
+      port = nil
+      if rest.starts_with?('[')
+        name, _, tail = rest.lchop.partition(']')
+        port = tail.lchop(':').to_i? if tail.starts_with?(':')
+      else
+        name = rest
+        head, _, tail = rest.rpartition(':')
+        # More than one colon is an IPv6 address, which has no brackets to end at.
+        name, port = head, tail.to_i? if !head.empty? && !head.includes?(':') && port_like?(tail)
+      end
+      name = ScopeUrl.ascii(name.downcase) unless name.ascii_only?
+      {name, port} unless name.empty? || name == value
     end
 
     # The spelling a name a backend does NOT implement most likely meant, or nil when nothing

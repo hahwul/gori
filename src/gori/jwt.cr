@@ -2,6 +2,7 @@ require "base64"
 require "json"
 require "uri"
 require "./decoder/codecs"
+require "./utf8"
 require "./jwt/forge"
 require "./jwt/crack"
 require "./jwt/jwe"
@@ -370,7 +371,7 @@ module Gori
       # of flows (which carry no JWT). Equivalent: `eyJ` is ASCII, and scrub never alters ASCII
       # bytes nor synthesizes them, so its presence in the raw bytes == presence in the string.
       return unless contains_eyj?(body)
-      String.new(body).scrub.scan(SCAN_RE) { |m| yield label, m[0] }
+      Utf8.text(body).scan(SCAN_RE) { |m| yield label, m[0] }
     end
 
     # How many tokens could open in `value`: each one that is not a token costs `narrow` a raise.

@@ -30,7 +30,7 @@ def seed_history(path : String, count : Int32) : Nil
         16, ?, 1, 'proxy', CASE WHEN x % 10 < 4 THEN 1 ELSE 0 END
       FROM n
       SQL
-    db.exec "INSERT INTO flows_fts(rowid, req, resp) SELECT id, '', CAST(response_body AS TEXT) FROM flows"
+    db.exec "INSERT INTO body_signatures(flow_id) SELECT id FROM flows"
   end
 end
 
@@ -107,6 +107,7 @@ SIZES.each do |size|
     puts "seeding #{size} flows, #{BODY}B bodies"
     seed_history(path, size)
     store = Gori::Store.open(path, retention_flows: 0, background_index: false)
+    store.index_pending!
     queries.each do |query|
       filter = Gori::QL.parse(query, scope: lens)
       expected = nil.as(Array(Int64)?)

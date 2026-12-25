@@ -138,12 +138,12 @@ module Gori
         # payload is as likely to be protobuf as text, and decoding would allocate per message and
         # turn non-UTF-8 bytes into U+FFFD. `value` is already downcased by `parse_term`.
         case field
-        when :host   then s.host.downcase.includes?(value)
+        when :host   then InterceptFilter.host_match?(s, value)
         when :path   then s.path.downcase.includes?(value)
         when :url    then s.url.downcase.includes?(value)
         when :method then s.method.compare(value, case_insensitive: true) == 0
         when :scheme then s.scheme.compare(value, case_insensitive: true) == 0
-        when :status then (st = s.status) ? InterceptFilter.status_match?(st, value) : false
+        when :status then (st = s.status) ? InterceptFilter.status_term?(st, value) : false
           # No `8xx` class on a port, as `QL.port_cond` has none: the two bars agree on the term.
         when :port   then (pt = s.port) && !value.includes?('x') ? InterceptFilter.status_match?(pt, value) : false
         when :proto  then InterceptFilter.proto_name(s.proto) == value
@@ -151,8 +151,9 @@ module Gori
         when :body   then (p = s.payload) ? AsciiBytes.contains_ci?(p, value.to_slice) : false
         when :never  then false # an uncompilable `~`, or a refused field — see `parse_term`
         else                    # :text — free-text substring over method/host/target
-          s.method.downcase.includes?(value) || s.host.downcase.includes?(value) ||
-            s.target.downcase.includes?(value)
+          s.method.downcase.includes?(value) || s.target.downcase.includes?(value) ||
+            (value.includes?('/') ? s.host.downcase.includes?(value) : InterceptFilter.host_match?(s, value)) ||
+            FilterAst.address(value).try { |address| s.url.downcase.includes?(address) } || false
         end
       end
     end
@@ -695,6 +696,14 @@ module Gori
       regex_hit?(pattern, source, String.new(hay))
     end
 
+    # `QL.host_cond` over a live message.
+    protected def self.host_match?(subject : Subject, value : String) : Bool
+      host = subject.host.downcase
+      return true if host.includes?(value)
+      return false unless address = FilterAst.host_address(value)
+      host.includes?(address[0]) && (address[1].nil? || address[1] == subject.port)
+    end
+
     # Map a field name to its Term symbol. An unknown field is treated as free text
     # over the WHOLE token (mirrors QL's "unknown field → free text" fallback).
     private def self.field_symbol(field : String) : Symbol
@@ -719,6 +728,13 @@ module Gori
     # Numeric / status-class comparison, mirroring QL.status_cond's semantics so the
     # live gate and the History `status:` query agree. Supports <,<=,>,>=,= and an
     # `Nxx` class (e.g. `5xx` → 500..599; `>=4xx` → >=400). Unparsable → no match.
+    # `status_match?` for the `status:` field, where an upper bound leaves out 0, gori's own "no
+    # response came", unless 0 is all it can name (`QL.status_below`).
+    protected def self.status_term?(actual : Int32, value : String) : Bool
+      return false if actual == 0 && value.starts_with?('<') && status_match?(1, value)
+      status_match?(actual, value)
+    end
+
     def self.status_match?(actual : Int32, value : String) : Bool
       op = "="
       rest = value

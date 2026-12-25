@@ -2109,9 +2109,7 @@ module Gori::Tui
         grpc_fields: grpc_field_specs,
         verify: verify, sni: sni_override, overrides: overrides, env_vars: operator_env_vars,
         evidence_literals: captured_bind_names,
-        # The project a Project set reads (#1352). The live TUI reports the search-index backlog
-        # instead of waiting on a writer (`project_drain_fts: false`): this runs on the event loop.
-        project: project, project_drain_fts: false)
+        project: project) # the one a Project set reads (#1352)
       options = @session_options.try(&.apply(options)) || options
       @payload_reports = [] of Gori::PayloadFrom::Report # a failed build must not leave the last run's
       @macro_info = nil                                  # …nor its macro

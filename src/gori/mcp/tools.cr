@@ -2050,6 +2050,8 @@ module Gori
         # that made it read like a crash. The identical class of mistake reported through the
         # typed path (`err(…, "INVALID_ARGUMENT")`) has always come back correctly.
         err(ex.message || "invalid arguments for '#{name}'", "INVALID_ARGUMENT")
+      rescue Store::QueryCancelled
+        err("request cancelled", "CANCELLED")
       rescue ex
         result.try(&.operator_note).try { |note| release_operator_note(note) }
         Log.warn(exception: ex) { "tool #{name} failed" }
@@ -2870,57 +2872,6 @@ module Gori
       # a capturing TUI, or an unwritable disk) — transient, so retryable.
       private def busy(message : String) : Result
         err(message, "PROJECT_BUSY", retryable: true)
-      end
-
-      # Make the off-commit FTS index safe to query, or say why it isn't.
-      #
-      # Trigram indexing runs off the capture commit (Store V4), so a `body:`/free-text query
-      # has to drain the backlog first or it answers from a partial index — and an agent gets
-      # one shot at that answer, unable to tell "no match" from "not indexed yet". Normally we
-      # simply drain. A READ-ONLY store cannot: it has no writer fiber, by design (#752), so a
-      # backlog there is permanent for this process however long the agent waits.
-      #
-      # Returning an error rather than the partial rows is the same call the stranded-cursor
-      # guard in list_history makes — silently answering "nothing matched" to a question we did
-      # not actually get to ask is the failure worth refusing. `retryable`, because whoever owns
-      # the writer will drain it. Returns nil when the query is safe to run.
-      #
-      # BOTH branches answer from what is STILL dirty, never from the drain's return: a batch
-      # that loses SQLite's single writer slot to a capturing peer is reported as "0 indexed"
-      # and `index_pending!` takes its `break if n == 0` there (that contract is what keeps a
-      # contended write from hanging capture), so a drain that RETURNED can still leave rows
-      # dirty. Trusting the return answered `body:` off a partial index and called it complete —
-      # the same silence the read-only branch exists to refuse, reached through the writable
-      # door instead. `Store#drain_fts!` asks the right question AND retries a contended
-      # attempt, so an agent is not handed a retryable error for a collision it would have won
-      # on the next call; it short-circuits on a read-only store, where there is nothing to
-      # drain with and the backlog is permanent for this process.
-      private def drain_fts_or_error(uses_fts : Bool) : Result?
-        return nil unless uses_fts
-        s = @store
-        return nil if s.nil?
-        read_only = s.read_only?
-        backlog = s.drain_fts!
-        return nil if backlog.zero?
-        fts_backlog_error(backlog, read_only)
-      end
-
-      # The FTS_BACKLOG refusal itself, for `drain_fts_or_error` and a `list_history` wait that
-      # ran out with the index still partial.
-      private def fts_backlog_error(backlog : Int32, read_only : Bool) : Result
-        if read_only
-          err("#{backlog} flow(s) are not yet indexed for free-text search, and this server is " \
-              "read-only (gori mcp --read-only) so it cannot index them — a body:/free-text " \
-              "result would silently omit them. Open the project in gori, or restart this server " \
-              "without --read-only, to drain the index; or query without a free-text term.",
-            "FTS_BACKLOG", retryable: true)
-        else
-          err("#{backlog} flow(s) are still not indexed for free-text search after draining: this " \
-              "project's writer was busy (a gori capturing beside this server holds SQLite's " \
-              "single writer slot), so the index is still partial and a body:/free-text result " \
-              "would silently omit them. Retry — whoever holds the writer drains the rest.",
-            "FTS_BACKLOG", retryable: true)
-        end
       end
 
       # Emits scope_decision / matched scope_rule_id / effective_host onto an

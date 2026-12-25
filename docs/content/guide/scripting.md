@@ -38,7 +38,7 @@ destructive verbs (`history delete`, `history clear`, `project delete`).
 
 `gori run capture` differs on one point. It **creates or reopens** its target, while reads require a project that already exists.
 
-Read subcommands open the store read-only and never take the capture lock, so they are safe to run against a project a live TUI is capturing into. SQLite WAL lets readers and the writer run at the same time. A `body:` query is the exception, because answering it drains the search index, which is a write.
+Read subcommands open the store read-only and never take the capture lock, so they are safe to run against a project a live TUI is capturing into. SQLite WAL lets readers and the writer run at the same time. The exception is a `body:` query with many flows still to index: `history` then opens the store for writing and indexes for up to a second, so the next one is faster.
 
 Write subcommands use the same WAL database as the TUI and MCP and serialize through the Store
 writer. They may run while the TUI is open, but a capture commit can briefly own SQLite's writer

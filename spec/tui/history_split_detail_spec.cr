@@ -179,6 +179,52 @@ describe "HistoryView split detail" do
     end
   end
 
+  it "trades the two halves' views on a step across the split instead of building them again" do
+    with_split(true) do
+      with_store do |store|
+        view = opened(store, 140)
+        drawn(view, 140)
+        request, response = view.@detail_cache.not_nil!.head, view.@split_companion.not_nil![1].head
+        view.detail_pane_advance(1).should be_true
+        b = drawn(view, 140)
+        view.@detail_cache.not_nil!.head.should be(response)
+        view.@split_companion.not_nil![0].should eq(:request)
+        view.@split_companion.not_nil![1].head.should be(request)
+        b.contains?("resp-line-1").should be_true
+        b.contains?("X-Req-Marker: left-side").should be_true
+        view.detail_search_lines("resp-line-80").size.should eq(1) # the response's text, not the request's
+        # Another rendering of the same bytes still builds both.
+        view.toggle_unicode_decoding
+        drawn(view, 140)
+        view.@detail_cache.not_nil!.head.should_not be(response)
+        view.@split_companion.not_nil![1].head.should_not be(request)
+      end
+    end
+  end
+
+  it "says when the detail's text may have changed, and lets it go on close" do
+    with_split(true) do
+      with_store do |store|
+        view = opened(store, 140)
+        drawn(view, 140)
+        rev = view.detail_revision
+        drawn(view, 140)
+        view.scroll_detail(3)
+        view.refresh_detail(store).should be_false # a settled flow has nothing new
+        view.detail_revision.should eq(rev)
+        view.reveal = true # another line space over the same bytes
+        view.detail_revision.should_not eq(rev)
+        rev = view.detail_revision
+        drawn(view, 140)
+        view.@reveal_lines.should_not be_nil
+        view.detail_pane_advance(1).should be_true
+        view.detail_revision.should_not eq(rev)
+        view.close_detail
+        view.@reveal_lines.should be_nil
+      end
+    end
+  end
+
   # Frames logged while the split is off are not redrawn then, so they have to be there when
   # it comes back.
   it "shows the frames that arrived while the split was off" do

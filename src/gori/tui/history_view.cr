@@ -404,9 +404,10 @@ module Gori::Tui
       @split_companion = nil.as({Symbol, DetailView}?)
       @companion_rows = nil.as({CompanionKey, Array({Wrap::Row, Highlight::Line})}?)
       @detail_pane = initial_detail_pane
-      @detail_focus = :strip                 # :strip (chip row) | :body (caret/text) — two-level detail focus
-      @search_hl = ""                        # active ^F query → highlight in the detail body
-      @reveal = false                        # 'w' shows whitespace/CR/LF as glyphs (smuggling)
+      @detail_focus = :strip # :strip (chip row) | :body (caret/text) — two-level detail focus
+      @search_hl = ""        # active ^F query → highlight in the detail body
+      @reveal = false        # 'w' shows whitespace/CR/LF as glyphs (smuggling)
+      @detail_revision = 0_i64
       @reveal_lines = nil.as(Array(String)?) # cached revealed lines, keyed on the pane bytes ptr
       @reveal_lines_src = Pointer(UInt8).null
       @detail_hex_cols = HexView::COLS         # bytes per hex row, as the last frame drew them
@@ -1108,32 +1109,15 @@ module Gori::Tui
     # typo'd status:/dur:/size: or a broken body~[regex isn't misread as "no traffic".
     private def query_note_for(filter : QL::Filter, store : Store,
                                lens : QL::ScopeLens?, view_filter : QL::Filter?) : String?
-      # A VIEW can read the trigram index too (`body:`, free text), and with a blank bar this
-      # method used to return before the backlog probe — so during a capture burst the list
-      # under-reported with no signal at all, which is the exact silence `fts_backlog_note`
-      # exists to break. The CLI and MCP both drain-or-refuse for a view; the TUI must not
-      # stall, so it says so instead.
-      if @query.blank?
-        return nil unless active_view && (vf = view_filter)
-        return fts_backlog_note(vf, store)
-      end
+      return nil if @query.blank?
       if QL.reject_empty?(@query, filter)
         return QL.reject_empty_reason(@query, scope: lens) || "invalid filter — no valid terms"
       end
       bad = QL.invalid_regex_terms(@query)
       return "invalid regex in #{bad.first}" unless bad.empty?
-      # Ahead of the backlog and lens notes, which send the operator to a control that is not
+      # Ahead of the lens notes, which send the operator to a control that is not
       # the problem — those are about a query that RAN, this is about one that was mistyped.
       if note = mistyped_note
-        return note
-      end
-      # First of the notes that describe a query which RAN, and that order is the point: the
-      # index lag is the one note here that is TRUE ONLY RIGHT NOW (the backlog drains), it
-      # explains an empty list on its own, and a scope note returning ahead of it made it
-      # unreachable for every query naming `scope:` — sending an operator to the lens for a
-      # list that was merely still indexing. The unknown-field note above outranks even this
-      # one, because a typo will not start matching when the index catches up.
-      if note = fts_backlog_note(filter, store)
         return note
       end
       # A `scope:` term that runs cleanly and returns NOTHING is indistinguishable on this list
@@ -1218,24 +1202,6 @@ module Gori::Tui
       return nil unless QL.fields_used(view.query).any? { |f| f.name == "src" }
       return nil unless store.pre_provenance_flows?
       "flows captured before gori recorded provenance match no `src:` term — try All"
-    end
-
-    # `body:`/free-text read the trigram index, which is written OFF the capture commit
-    # (Store V4) so a busy proxy is never throttled by tokenization. The cost is that during
-    # a burst the newest flows are captured but not yet indexed — and "not indexed yet" would
-    # otherwise be indistinguishable from "no match", which on a security proxy is the kind of
-    # silence that hides a finding. So SAY it. A live view must not stall to fix this (the
-    # one-shot CLI/MCP surfaces call Store#index_pending! instead), and the backlog drains on
-    # its own as soon as capture goes quiet.
-    #
-    # Probed only for a filter that actually reads the index, since reload re-runs on every
-    # tick while a filter is active.
-    private def fts_backlog_note(filter : QL::Filter, store : Store) : String?
-      return nil unless filter.uses_fts?
-      pending = store.fts_backlog
-      return nil if pending == 0
-      count = pending >= Store::FTS_BACKLOG_PROBE_MAX ? "#{Store::FTS_BACKLOG_PROBE_MAX}+" : pending.to_s
-      "body search is #{count} flow(s) behind — still indexing"
     end
 
     # The order of the rows actually on screen. A settings change only takes
@@ -1329,12 +1295,16 @@ module Gori::Tui
       seen, @flow_changes = @flow_changes, store.flow_changes
       now = @flow_changes
       return true if now.nil? || seen.nil? || @search_error
-      return true unless now.peer == seen.peer && now.silent == seen.silent
-      now.indexed != seen.indexed && (@inc_prepared || @inc_base).try(&.[0].filter.uses_fts?) != false
+      now.peer != seen.peer || now.silent != seen.silent
     end
 
     # More moved flows than this in one flush and the whole question is cheaper to re-ask.
     INC_MAX_UPDATES = 500
+
+    # …and more flows or stored bytes than this, for a filter that reads bodies: an extension runs
+    # on the UI fiber, and the whole question on a worker that yields (P6).
+    INC_MAX_BODIES     = 16
+    INC_MAX_BODY_BYTES = 256 * 1024
 
     # A filtered list under capture, brought up to date WITHOUT re-running its question.
     #
@@ -1348,10 +1318,8 @@ module Gori::Tui
     #
     # Returns false, and the caller re-asks the whole question, whenever the extension could
     # differ from it: a change no event describes (`@inc_full`), a different question or order,
-    # a `body:` term (the trigram index catches up OFF the capture commit, so a flow can start
-    # matching with no event at all), a capped window that lost rows (the full answer would
-    # backfill from below it) or, ranked, whose last place got worse, or more new matches than
-    # one page.
+    # a capped window that lost rows (the full answer would backfill from below it) or, ranked,
+    # whose last place got worse, or more new matches than one page.
     private def refresh_filtered(store : Store) : Bool
       return false unless base = extendable_base
       request, through, identity = base
@@ -1398,7 +1366,7 @@ module Gori::Tui
       return nil if @inc_full || !filtering?
       return nil unless base = @inc_base
       return nil unless base[2] == search_identity && newest_first? == Settings.history_newest_first?
-      return nil if base[0].filter.uses_fts? || @inc_updated.size > INC_MAX_UPDATES
+      return nil if @inc_updated.size > INC_MAX_UPDATES
       base
     end
 
@@ -1406,17 +1374,22 @@ module Gori::Tui
     # extension could differ from the full answer (a page of new matches, a full window losing rows).
     private def extension_rows(store : Store, request : SearchRequest,
                                through : Int64) : {Array(Store::FlowRow), Array(Store::FlowRow)}?
+      ids = @inc_updated.select { |id| id <= through } # `fresh` asks about the ones past it
+      return nil if request.filter.reads_bodies? && too_many_bodies?(store.flow_volume(through, ids))
       fresh = store.search(request.filter, PAGE, since_id: through, raise_on_error: true)
       return nil if fresh.size >= PAGE
-      ids = @inc_updated.to_a
       moved = [] of Store::FlowRow
       moved = store.search(QL.and(request.filter, ids_filter(ids)), ids.size, raise_on_error: true) unless ids.empty?
       if @inc_capped
-        still = moved.map(&.id).to_set
+        still = (moved + fresh).map(&.id).to_set
         return nil if @rows.any? { |r| @inc_updated.includes?(r.id) && !still.includes?(r.id) }
       end
       return {fresh, moved} unless request.rank.try(&.ttfb?)
       {store.with_late_columns(fresh), store.with_late_columns(moved)} # what the merge ranks by
+    end
+
+    private def too_many_bodies?(volume : {Int64, Int64}) : Bool
+      volume[0] > INC_MAX_BODIES || volume[1] > INC_MAX_BODY_BYTES
     end
 
     private def ids_filter(ids : Array(Int64)) : QL::Filter
@@ -2135,6 +2108,8 @@ module Gori::Tui
       @detail_rpc_summary = nil
       @decoded_id = nil
       @detail_hex_bytes = nil
+      @reveal_lines = nil # one String per line of the body
+      @reveal_lines_src = Pointer(UInt8).null
       @detail_read.reset
     end
 
@@ -2326,6 +2301,7 @@ module Gori::Tui
     def toggle_detail_hex : Nil
       return if log_pane? # frames/events have no raw-bytes hex; don't strand a hidden flag
       @detail_hex = !@detail_hex
+      @detail_revision += 1
       @detail_scroll = 0 # row-based offset differs from the line-based one
       @split_marks.clear
       detail_wrap_reset
@@ -2908,6 +2884,7 @@ module Gori::Tui
     def reveal=(on : Bool) : Nil
       return if @reveal == on
       @reveal = on
+      @detail_revision += 1
       @detail_scroll = 0
       @split_marks.clear
       # Reveal renders on its own line space, so the memo (keyed only by line index and
@@ -3362,11 +3339,19 @@ module Gori::Tui
     private def set_detail_pane(pane : Symbol) : Nil
       @split_marks[@detail_pane] = {@detail_scroll, @detail_read.cy}
       SPLIT_LEFT_PANES.includes?(pane) ? (@split_left = pane) : (@split_right = pane)
+      # The split already built what the other half shows: the two halves trade views, so a
+      # step across the split does not parse both bodies again.
+      left, shown = @detail_pane, @detail_cache
+      arriving = @split_companion.try { |(held, dv)| dv if held == pane }
       @detail_pane = pane
       @detail_scroll = 0
       detail_wrap_reset
       drop_detail_cache       # pane switch changes the content
       @detail_hex_bytes = nil # …and the hex source bytes
+      if arriving && shown
+        @detail_cache = arriving
+        @split_companion = {left, shown}
+      end
       @detail_read.reset
       # Restore where the operator left this pane (split or single-pane alike); open_detail
       # clears @split_marks when switching flows.
@@ -4017,7 +4002,7 @@ module Gori::Tui
           io << "\n… [truncated]" if shown.size > cap || body.try { |b| b.size > cap }
         end
       end
-      String.new(io.to_slice).scrub.split('\n').map(&.rstrip('\r'))
+      Utf8.text(io.to_slice).split('\n').map(&.rstrip('\r'))
     end
 
     # The captured-at column: an absolute local MM-DD HH:MM:SS timestamp, or a compact
@@ -4545,8 +4530,8 @@ module Gori::Tui
     # windowed + soft-wrapped. Split out of render_detail to keep that dispatch's
     # cyclomatic complexity under ameba's threshold.
     # Steady-scroll hot path: only materialises/styles VISIBLE lines — never the full
-    # multi-MiB body. Full plain-line materialisation is reserved for selection spans
-    # (rare) and caret/search helpers outside the every-frame loop.
+    # multi-MiB body. Full plain-line materialisation is left to the caret and search
+    # helpers outside the every-frame loop.
     private def render_detail_body(screen : Screen, body : Rect, focused : Bool = true) : Nil
       dv = detail_view
       total = dv.total
@@ -4556,11 +4541,7 @@ module Gori::Tui
       detail_record_metrics(gw, cw)
       return if cw <= 0
       ensure_detail_visible(body.h) if detail_navigable? && focused
-      # Selection spans only fetch lines in the selected range (lazy line_at).
-      sel_spans = if focused && detail_navigable? && @detail_read.selection?
-                    size, line_at = detail_line_source
-                    @detail_read.highlight_spans(size, line_at)
-                  end
+      selecting = focused && detail_navigable? && @detail_read.selection?
       # The wrap is computed on the PLAIN text (`line_text`) and the styled overlay is then
       # sliced to the same char range — Highlight is a 1:1 colour overlay, so one layout
       # describes both and the colours cannot land a column off the glyphs.
@@ -4580,9 +4561,9 @@ module Gori::Tui
         shown = xs > 0 ? Highlight.slice_left(row, xs) : row
         Highlight.draw(screen, body.x + gw, y, shown, width: cw)
         marks.try { |m| m.paint(screen, body.x + gw, y, row, li, vr.a, vr.b, cw, xs) { detail_line_text(dv, li) } }
-        need_plain = (focused && detail_navigable? && (li == @detail_read.cy || sel_spans)) || searching
+        need_plain = (focused && detail_navigable? && (li == @detail_read.cy || selecting)) || searching
         plain = need_plain ? detail_line_text(dv, li) : nil
-        paint_detail_line_chrome(screen, body.x + gw, y, li, plain, focused, sel_spans, vr.a, vr.b) if plain
+        paint_detail_line_chrome(screen, body.x + gw, y, li, plain, focused, total, vr.a, vr.b) if plain
         # The plain-text line feeds ONLY the search overlay, so skip it when no query is
         # active (else every frame builds/scans discarded strings per row).
         if (text = plain) && searching
@@ -4642,14 +4623,6 @@ module Gori::Tui
       # Reveal substitutes a 1-column marker for every control char (tab → '→', CR → '␍'),
       # which is exactly what `Screen.grapheme_cols` already scores them, so the wrap of the
       # RAW line and the wrap of the revealed line are the same break — no second layout.
-      # The ⇧-selection tint, exactly as render_detail_body computes it: `detail_line_source`
-      # answers these same reveal lines while they are shown, and Reveal keeps one column per
-      # control char, so the span columns line up with the glyphs. Passing nil here left the
-      # selection invisible in reveal mode while `y` still copied it.
-      sel_spans = if focused && detail_navigable? && @detail_read.selection?
-                    size, line_at = detail_line_source
-                    @detail_read.highlight_spans(size, line_at)
-                  end
       rows = detail_rows(cw, body.h, total, ->(i : Int32) { lines[i] })
       xs = detail_xscroll
       searching = !@search_hl.empty?
@@ -4664,7 +4637,7 @@ module Gori::Tui
         styled = Reveal.styled(line[vr.a...vr.b], eol, cw + xs)
         styled = Highlight.slice_left(styled, xs) if xs > 0
         Highlight.draw(screen, body.x + gw, y, styled, width: cw)
-        paint_detail_line_chrome(screen, body.x + gw, y, vr.li, line, focused, sel_spans, vr.a, vr.b,
+        paint_detail_line_chrome(screen, body.x + gw, y, vr.li, line, focused, total, vr.a, vr.b,
           reveal: true)
         next unless searching
         Wrap.mark_search(screen, body.x + gw, y, line, vr.a, vr.b, @search_hl, body.x + gw + cw,
@@ -4695,20 +4668,17 @@ module Gori::Tui
     # it outside the visible content: it addresses a column the base draw did not paint, and a
     # block caret over the gutter — or over the pane next door — is a lie about where it is.
     private def paint_detail_line_chrome(screen : Screen, x : Int32, y : Int32, li : Int32,
-                                         line : String, focused : Bool,
-                                         sel_spans : Array({Int32, Int32, Int32})? = nil,
+                                         line : String, focused : Bool, total : Int32,
                                          rs : Int32 = 0, re : Int32 = -1,
                                          *, reveal : Bool = false) : Nil
       return unless focused && detail_navigable?
       re = line.size if re < 0
       cw = @detail_last_cw
-      if spans = sel_spans
-        spans.each do |(l, x0, x1)|
-          next unless l == li
-          a = {x0, rs}.max
-          b = {x1, re}.min
-          paint_char_span_bg(screen, x, y, line, a, b, Theme.accent_bg, rs, cw, reveal: reveal) if a < b
-        end
+      # Resolved for this row alone: a selection down a long body is mostly lines not on screen.
+      if span = @detail_read.highlight_span(li, line.size, total)
+        a = {span[0], rs}.max
+        b = {span[1], re}.min
+        paint_char_span_bg(screen, x, y, line, a, b, Theme.accent_bg, rs, cw, reveal: reveal) if a < b
       end
       return unless li == @detail_read.cy
       cx = @detail_read.cx.clamp(0, line.size)
@@ -5108,18 +5078,29 @@ module Gori::Tui
       @path_memo.clear if @path_memo.size > @max_rows
     end
 
+    # Moves when what the detail shows may have changed, so a reader of its text (an open ^F
+    # prompt) knows when to read it again.
+    def detail_revision : Int64
+      expire_detail_view
+      @detail_revision
+    end
+
     # The detail content as a windowed view (request/response head + body with HTTP
     # syntax highlighting). The non-HTTP panes — raw h2 frames, WebSocket messages,
     # opaque gRPC hex — are bounded, so they go in `head` (eager, wrapped plain);
     # only a plain request/response body is windowed (styled per visible line).
     private def detail_view : DetailView
-      # theme switched → rebuild with new colours; schema loaded/cleared → rebuild the tree
+      expire_detail_view
+      @detail_cache ||= build_detail_view
+    end
+
+    # theme switched → rebuild with new colours; schema loaded/cleared → rebuild the tree
+    private def expire_detail_view : Nil
       if @detail_cache_rev != Theme.revision || @detail_schema_rev != Protobuf::Schemas.revision
         drop_detail_cache
       end
       @detail_cache_rev = Theme.revision
       @detail_schema_rev = Protobuf::Schemas.revision
-      @detail_cache ||= build_detail_view
     end
 
     # Drop the memoized detail view AND its per-line styled-body cache together — the styled
@@ -5127,6 +5108,7 @@ module Gori::Tui
     # move in lockstep. Every site that invalidates the detail view goes through here (mirrors
     # RepeaterView#drop_resp_view_cache).
     private def drop_detail_cache : Nil
+      @detail_revision += 1
       @detail_word_press = nil
       @detail_cache = nil
       @split_companion = nil

@@ -246,10 +246,6 @@ module Gori::Fuzz
     # store. `Plan.build` resolves every `ProjectSource` against it — the one place a project is
     # read for a run — and a source with no project to read is refused there, by name.
     property project : Gori::Store?
-    # Drain the off-commit search index before a `body:`/free-text source query runs, and refuse
-    # when it cannot (the default: one-shot CLI and MCP). The live TUI passes false — it must not
-    # stall its frame waiting for a writer — and reads the backlog off the report instead.
-    property? project_drain_fts : Bool
     # Whether a `¦chain` may run an `exec:` step (false: MCP's `exec` denied, see
     # `MCP::Tools#exec_refusal`). Checked before the seed rendering, which already runs a chain.
     property? commands_allowed : Bool
@@ -283,7 +279,6 @@ module Gori::Fuzz
                    @grpc_fields : Array(String) = [] of String,
                    @ws_messages : Array(WsMessageSource)? = nil,
                    @project : Gori::Store? = nil,
-                   @project_drain_fts : Bool = true,
                    @commands_allowed : Bool = true,
                    @run_hooks : Bool = true)
     end
@@ -881,7 +876,7 @@ module Gori::Fuzz
         next unless src.is_a?(ProjectSource)
         store = options.project || raise PayloadFrom::Error.new(
           "payload source #{src.spec.label.inspect} reads the project's captured data, and this run has no project to read")
-        reports << src.resolve!(store, drain_fts: options.project_drain_fts?)
+        reports << src.resolve!(store)
       end
       reports
     end

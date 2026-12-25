@@ -4,6 +4,7 @@ require "./proto"        # Proto::Kind, used by the `proto:` term below
 require "./flow_source"  # FlowSource::Kind, used by the `src:` term below
 require "./cache_status" # CacheStatus::Signal, used by the `cache:` term below
 require "./client_tag"   # ClientTag.valid?, used by the `client:` term below
+require "./store/body_signature"
 
 module Gori
   # The query language (DESIGN.md §4): a Lucene/KQL-style boolean filter over the
@@ -33,28 +34,19 @@ module Gori
     struct Filter
       getter sql : String # safe to splice into "WHERE ..."; values are in `args`
       getter args : Array(DB::Any)
-      # The same filter split as `<FTS phrase> AND <rest sql, rest args>`, when its top level is
-      # an AND (or a lone term) holding a positive `body:` index term. `sql` stays complete —
-      # every other caller splices it as before — and only `Store#search` reads this: driving
-      # the query from `flows_fts` lets FTS5 hand rowids out newest-first and stop at LIMIT,
-      # where `id IN (SELECT rowid …)` materialises every match first (593 ms → 1.2 ms for a
-      # common needle at 500k flows). OR, NOT and a negated term keep the IN form only.
-      getter fts_driver : {String, String, Array(DB::Any)}?
 
-      def initialize(@sql : String, @args : Array(DB::Any), @fts_driver : {String, String, Array(DB::Any)}? = nil)
+      def initialize(@sql : String, @args : Array(DB::Any))
       end
 
-      # Does answering this filter read the trigram index? `body:` is the only term that
-      # compiles to a `flows_fts` subquery — and only when compiled with `fts: true`, the
-      # default (see `body_cond`) — and nothing else mentions that table, so matching the name
-      # is exact rather than heuristic. (Free text does NOT: it compiles to a substring test
-      # over method/host/target. This comment claimed otherwise for a while; the test was
-      # always right and only its explanation was wrong.)
-      # Callers use it to decide whether a stale index would corrupt their answer:
-      # indexing is off-commit (Store V4), so a one-shot surface drains the backlog first
-      # (Store#index_pending!) while a live one reports Store#fts_backlog instead of stalling.
-      def uses_fts? : Bool
-        @sql.includes?("flows_fts")
+      # Does the search index make this filter faster? Only faster: a flow it has not reached yet
+      # is read instead (`Store::BodySignature`), so no answer depends on it.
+      def uses_index? : Bool
+        @sql.includes?("body_signatures")
+      end
+
+      # Does answering it decompress and read bodies?
+      def reads_bodies? : Bool
+        @sql.includes?(Store::BodyMatchFn::NAME)
       end
     end
 
@@ -171,7 +163,8 @@ module Gori
       one header NAME: req.header~(?im)^authorization: (-req.header~… = requests without it).
 
       Comparisons (status port size reqsize respsize dur duration ttfb): status:>=500  size:>10000  ttfb:>2s (ms default; ms|s)
-      Status class: status:5xx  status:4xx
+      Status class: status:5xx  status:4xx   status:<N leaves out status 0 (failed, no response).
+      dur: ttfb: and a size: with a unit match what the column shows: dur:12 = 12 ms rounded.
       Protocol: proto:ws  proto:grpc  proto:sse  proto:http   HTTP version: proto:h1  proto:h2  proto:h3
 
       Short-circuited: stub:true|false — responses gori fabricated from a Match&Replace short-circuit
@@ -205,28 +198,24 @@ module Gori
       either direction; unindexed scan. -ws:x keeps flows with no matching (or no) messages.
 
       JSON-RPC / MCP: rpc:tools/call  rpc:tools/ — REQUEST body is a JSON-RPC call whose method starts
-      with the value (case-sensitive); unindexed, compressed bodies are not read, and a nested "method"
-      key counts too.
+      with the value (case-sensitive); a nested "method" key counts too.
 
       LLM API calls: llm:true|false  llm:claude — REQUEST body has a "model" and "messages" or "input"
       (OpenAI chat/responses, Anthropic messages, on any host). Any other value is a case-insensitive
-      SUBSTRING of the model name. Unindexed, compressed bodies are not read, and an embeddings
-      request (model + input) matches too.
+      SUBSTRING of the model name. An embeddings request (model + input) matches too.
 
       Regex (~): host~^api\\.  body~secret\\d+  path~/admin — on host path url method scheme header body
       ws (and req./resp. header/body). Case-sensitive; (?i) folds. `~` on another QL field is DROPPED;
       on a name that is not a QL field the whole token is free text.
 
-      body: USES A BOUNDED INDEX: only the FIRST 8 KiB of each side, and no binary or compressed body.
-      So body: can MISS content that is there. body~regex scans the stored bytes with no cap — use it
-      when body: comes back empty.
-      A chunked body: body: reads it reassembled; body~ reads the stored bytes, chunk-size lines
-      included, so a chunk boundary can split what a regex looks for.
-      NEITHER READS A COMPRESSED BODY (gori stores wire bytes): body: skips it and body~ sees the
-      compressed bytes. Under NEGATION, -body:secret KEEPS every compressed response, so a "clean"
-      result has not looked. Probe custom rules decode; QL does not.
+      body: reads each side's text as its reader sees it: decompressed, chunks joined, whole (up to
+      8 MiB decoded). It also finds a `/` JSON wrote as \\/ and a NON-ASCII character JSON or a form
+      escaped (\\u00e9  %C3%A9); other escapes (%40, \\u003c, + for a space) only as typed. A BINARY
+      body (image, archive, protobuf) is left out: body~ reads those bytes too, and a chunked body's
+      framing. Under a coding gori cannot undo (compress, dcb, dcz) neither finds text: -body:x KEEPS it.
 
-      Free text (no field:): substring of method, host or target (case-insensitive).
+      Free text (no field:): substring of method, host or target (case-insensitive); an address
+      (https://a.test/login, a.test/login, localhost:3000) also of the whole URL.
 
       Errors: a term with an invalid value (status:>=foo) or unknown value is DROPPED and the rest
       applies — a dropped term BROADENS the result, and inside NOT/OR it can shift what matches
@@ -370,12 +359,7 @@ module Gori
     def self.and(a : Filter, b : Filter) : Filter
       return b if a.sql == "1"
       return a if b.sql == "1"
-      driver = if d = a.fts_driver
-                 {d[0], "(#{d[1]}) AND (#{b.sql})", d[2] + b.args}
-               elsif d = b.fts_driver
-                 {d[0], "(#{a.sql}) AND (#{d[1]})", a.args + d[2]}
-               end
-      Filter.new("(#{a.sql}) AND (#{b.sql})", a.args + b.args, driver)
+      Filter.new("(#{a.sql}) AND (#{b.sql})", a.args + b.args)
     end
 
     # Boolean structure (AND/OR/NOT, parentheses, quoting) comes from the shared
@@ -383,17 +367,9 @@ module Gori
     # backend rejects (bad numeric, unknown proto) folds away, and a combinator left
     # with nothing folds away in turn — so a query whose every term was dropped
     # yields EMPTY, exactly as the old flat parser did.
-    # `fts: false` compiles `body:` to the BLOB scan instead of the trigram-index subquery —
-    # everything else is bit-for-bit the same query. It exists for a caller that cannot tolerate
-    # the index's LAG rather than one that dislikes its bounds: indexing is off-commit (Store V4),
-    # so the row captured a moment ago has no `flows_fts` row yet. A one-shot surface drains the
-    # backlog first (`Store#index_pending!`) and a live one reports it (`Store#fts_backlog`), but
-    # Colormarker can do neither — it answers "paint this row?" on the render path, for a row that
-    # is often SECONDS old, and a colour that arrives whenever the indexer catches up is worse than
-    # one computed the slow way. The scan reads the same bytes `body~` does, so `body:` here is
-    # `body~` with a literal needle: no 8 KiB bound and no text-only rule. See `body_cond`.
     # `body_max` bounds how many BYTES of each side's body a `body:`/`body~` term reads, by
-    # compiling the column as `substr(col, 1, N)`. nil (the default) reads all of it. It exists
+    # compiling the column as `substr(col, 1, N)`; a compressed one is decoded to at most N bytes
+    # too. nil (the default) reads all of it. It exists
     # for a caller on an INTERACTIVE path: a body is capped at capture time by
     # `Settings.capture_max` (2 MiB by default, and raisable), so an uncapped scan of one
     # screenful of cap-sized bodies measures ~460 ms — a visible stall, per screen, on the list
@@ -408,23 +384,11 @@ module Gori
     # rather than silently compiled to something. Threaded through `parse` rather than ANDed
     # onto the result by the caller so `scope:` is an ordinary term: it negates (`-scope:in`),
     # it groups (`NOT (scope:in OR host:cdn)`), and it can sit inside an OR.
-    def self.parse(query : String, *, fts : Bool = true, body_max : Int32? = nil,
-                   scope : ScopeLens? = nil) : Filter
-      tree = FilterAst.build(FilterAst.parse(query)) { |t| term_to_sql(t, fts, body_max, scope) }
+    def self.parse(query : String, *, body_max : Int32? = nil, scope : ScopeLens? = nil) : Filter
+      tree = FilterAst.build(FilterAst.parse(query)) { |t| term_to_sql(t, body_max, scope) }
       return EMPTY unless tree
       args = [] of DB::Any
-      Filter.new(wrap_sql(tree, args), args, fts_driver(tree))
-    end
-
-    # The first positive index term at the top level, and the rest of an AND around it (see
-    # `Filter#fts_driver`). Matched on the exact fragment `fts_cond` emits: a negated term reads
-    # `NOT (…)` and a grouped one sits under a NOT or OR node, so neither is taken.
-    private def self.fts_driver(tree : FilterAst::Tree(SqlTerm)) : {String, String, Array(DB::Any)}?
-      kids = tree.op.and? ? tree.children : [tree]
-      i = kids.index { |k| k.op.leaf? && k.leaf[0] == FTS_MATCH_SQL } || return nil
-      args = [] of DB::Any
-      rest = kids.each_with_index.reject { |(_, j)| j == i }.map { |(k, _)| tree_sql(k, args) }.to_a
-      {kids[i].leaf[1].first.as(String), rest.empty? ? "1" : "(#{rest.join(" AND ")})", args}
+      Filter.new(wrap_sql(tree, args), args)
     end
 
     # A bare leaf/negation is parenthesised at the top so the fragment is always safe
@@ -941,7 +905,7 @@ module Gori
       "duration"    => "total response time — duration:>1.5s",
       "ttfb"        => "time to first byte — ttfb:>500ms",
       "header"      => "head bytes, BOTH sides — see req./resp.",
-      "body"        => "body via index: 8 KiB/side, no compressed",
+      "body"        => "body text, decompressed; body~ adds binary",
       "ws"          => "WebSocket text/binary messages — ws~ regex",
       "rpc"         => "JSON-RPC/MCP method prefix — rpc:tools/call",
       "llm"         => "LLM API call — true/false or model: llm:gpt",
@@ -1022,8 +986,7 @@ module Gori
     # security proxy, and the direction a field list can never warn about. They live here, beside
     # the code that causes them, and Help's Query page renders them verbatim.
     CAVEATS = [
-      {"compressed bodies", "body: skips them, body~ reads the gzip — neither matches"},
-      {"-body: on a big body", "the index stops at 8 KiB/side, so it KEEPS a deep hit"},
+      {"binary bodies", "body: skips images, archives, protobuf; body~ reads them"},
       {"path: vs the query string", "path: matches both, so -path:x drops ?q=x too"},
       {"status: dur: ttfb: respsize:", "pending flows never match, even with negation"},
       {"a dropped term broadens", "status:>=foo is ignored, not refused — use ql_explain"},
@@ -1100,7 +1063,7 @@ module Gori
 
     # `term.text` arrives already stripped of its quotes and `-` prefix by the grammar;
     # the negation rides on `term.negate?` and wraps whatever the field compiled to.
-    private def self.term_to_sql(term : FilterAst::Term, fts : Bool = true,
+    private def self.term_to_sql(term : FilterAst::Term,
                                  body_max : Int32? = nil, scope : ScopeLens? = nil) : SqlTerm?
       text = term.text
       return nil if text.empty?
@@ -1108,7 +1071,7 @@ module Gori
       result =
         if split = split_field(text)
           field, value, op = split
-          op == :regex ? regex_cond(field, value, text, body_max) : field_cond(field, value, text, fts, body_max, scope)
+          op == :regex ? regex_cond(field, value, text, body_max) : field_cond(field, value, text, body_max, scope)
         else
           free_text(text)
         end
@@ -1119,14 +1082,14 @@ module Gori
     end
 
     private def self.field_cond(field : String, value : String, term : String,
-                                fts : Bool = true, body_max : Int32? = nil,
+                                body_max : Int32? = nil,
                                 scope : ScopeLens? = nil) : {String, Array(DB::Any)}?
       return nil if value.empty?
       # Resolve an accepted-but-not-offered spelling to its canonical name FIRST, so every arm
       # below (and `size_cond`'s own three-way switch) sees one name per concept.
       field = FIELD_ALIASES.fetch(field, field)
       case field
-      when "host"                                then contains_cond("host", value)
+      when "host"                                then host_cond(value)
       when "url"                                 then contains_cond(URL_EXPR, value)
       when "path"                                then contains_cond(PATH_EXPR, value)
       when "method"                              then {"upper(method) = ?", [value.upcase] of DB::Any}
@@ -1137,7 +1100,7 @@ module Gori
       when "size", "reqsize", "respsize"         then size_cond(field, value)
       when "dur", "duration", "ttfb"             then duration_cond(value, field == "ttfb" ? "ttfb_us" : "duration_us")
       when "header", "req.header", "resp.header" then header_cond(value, side_of(field))
-      when "body", "req.body", "resp.body"       then body_cond(value, fts, body_max, side_of(field))
+      when "body", "req.body", "resp.body"       then body_cond(value, body_max, side_of(field))
       when "ws"                                  then ws_cond(value, regex: false, body_max: body_max)
       when "rpc"                                 then rpc_cond(value, body_max)
       when "llm"                                 then llm_cond(value, body_max)
@@ -1432,21 +1395,7 @@ module Gori
       numeric_cond(column, value)
     end
 
-    # Body search uses the trigram FTS index over request/response body text —
-    # case-insensitive SUBSTRING matching (so `body:token` still finds "mytokenvalue"),
-    # indexed instead of scanning every BLOB. NOT the same result set as the old LIKE
-    # scan, and `REFERENCE` now says so: the index covers only the first
-    # `Store::FTS_INDEX_MAX` bytes per side and skips binary/compressed bodies, so
-    # `body:` can miss content `body~` finds. The value is passed as a quoted FTS phrase (embedded
-    # quotes doubled) so arbitrary characters can't form FTS operator syntax. A
-    # bodyless flow has an empty FTS row, so it never matches and `-body:x`
-    # correctly KEEPS it. The trigram index needs >=3 characters, so shorter
-    # values take the index-free spelling below instead — the same NUL-transparent,
-    # NULL-guarded literal REGEXP `fts:`-off `body:` takes, so the needle's LENGTH never
-    # changes what `body:` means.
-    # The body columns a `side` selects — both, or one. Named because `body_cond`,
-    # `body_literal_cond` and `body_regex_cond` each build their own clause and must not be able
-    # to disagree about what `resp.` means.
+    # The body columns a `side` selects — both, or one.
     private def self.body_columns(side : Symbol?) : Array(String)
       case side
       when :req  then ["request_body"]
@@ -1463,91 +1412,61 @@ module Gori
       end
     end
 
-    # The `flows_fts` column for one side. The index is `fts5(req, resp, …)` — the two sides were
-    # stored apart from the start (see `store/schema.cr`), so a side-scoped `body:` is a column
-    # filter on an index that already exists, not a new one.
-    private def self.fts_column(side : Symbol) : String
-      side == :req ? "req" : "resp"
-    end
-
-    # The trigram tokenizer's floor: `flows_fts MATCH` cannot answer a needle shorter than this.
-    FTS_MIN_CHARS = 3
-
-    # :nodoc: — internal, but NOT private: `ProjectSearch` reads other projects' databases over
-    # a raw read-only handle and has to spell `body:`'s needle folding and its FTS term exactly
-    # as this module does, or the picker's cross-project search and History would disagree
-    # about what a needle matches (#1229). NUL and the other control characters go: neither
-    # the FTS phrase nor a LIKE pattern can carry them safely.
-    def self.strip_controls(value : String) : String
-      value.chars.reject(&.control?).join
-    end
-
-    # :nodoc: — the indexed half of `body:`, for the same caller as `strip_controls`. nil when
-    # the needle (after the strip) is under `FTS_MIN_CHARS`, which the index cannot answer; the
-    # caller decides what a short needle means instead. The value is a quoted FTS phrase with
-    # its embedded quotes doubled — a contiguous-substring match that no character in it can
-    # turn into FTS operator syntax, and still a single bound `?`.
-    def self.fts_cond(value : String, side : Symbol? = nil) : {String, Array(DB::Any)}?
-      value = strip_controls(value)
-      return nil if value.size < FTS_MIN_CHARS
-      phrase = %("#{value.gsub('"', "\"\"")}") # quoted phrase → contiguous substring match
-      # An FTS5 COLUMN FILTER (`resp : "phrase"`) narrows the match to one indexed column. The
-      # column name is this module's own constant, never user input — the value stays inside the
-      # quoted phrase whose embedded quotes were doubled just above — so the term is still not an
-      # injection surface, and it stays a single bound `?`.
-      phrase = "#{fts_column(side)} : #{phrase}" if side
-      {FTS_MATCH_SQL, [phrase] of DB::Any}
-    end
-
-    # What `fts_cond` compiles to; `fts_driver` recognises a term by it.
-    FTS_MATCH_SQL = "id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?)"
-
-    private def self.body_cond(value : String, fts : Bool = true,
-                               body_max : Int32? = nil, side : Symbol? = nil) : {String, Array(DB::Any)}?
-      # A control character (NUL, a quoted tab) drops the term, and `analyze` reports it: the FTS
-      # phrase cannot carry one, and STRIPPING it searched a different needle than the one
-      # typed (`a<TAB>b` found `ab`). A value made only of control bytes used to strip to "",
-      # which `like("")` made `'%%'` — every flow with a body — so this keeps that case dropped.
-      return nil if value.each_char.any?(&.control?)
-      # Under the trigram minimum the FTS index cannot answer — but the term is still a
-      # literal substring search, and `body_literal_cond` IS that search: NUL-transparent
-      # (SafeRegexp reads the haystack by its true byte length, so a body of
-      # `head\0NULNEEDLE tail` is not invisible to `body:nu` the way a BLOB→TEXT `LIKE`
-      # made it) and NULL-guarded, so `-body:x` still keeps a bodyless flow.
-      #
-      # This used to be spelled as `instr` over every ASCII case permutation of the needle,
-      # because `instr` is case-SENSITIVE and `body:` promises case-insensitive matching.
-      # That cost up to four permutations x two body columns = EIGHT full-BLOB scans per row
-      # where one now suffices, and it folded case by a DIFFERENT rule than every longer
-      # needle used — `body:s` and `body:sql` disagreeing about `ſ` for no reason an operator
-      # could see. One spelling for every needle length, and the shorter needle can no longer
-      # match fewer rows than the longer one.
-      return body_literal_cond(value, body_max, side) unless fts && (indexed = fts_cond(value, side))
-      indexed
-    end
-
-    # The index-free spelling of `body:` (see `parse`'s `fts:`): `body~` with the needle escaped
-    # down to a literal, which makes "`body:` here means `body~` with a literal needle" exactly
-    # true rather than approximately so — one clause, one set of NULL guards, one scan.
+    # `body:`: a case-insensitive substring of either side's text, read as `BodyText` reads it —
+    # decompressed and with the chunk framing out — so a word is found wherever a reader would see
+    # it. A binary body is left out: three letters turn up in any image. `body~` reads those too.
     #
-    # NOT `CAST(… AS TEXT) LIKE '%needle%'`, which is the obvious spelling and the wrong one:
-    # SQLite's own text conversion stops at the first embedded NUL, while `body~` runs through
-    # `Gori::SafeRegexp`, which reads the haystack by its true `value_bytes` length precisely so
-    # a body mixing binary and text is scanned whole. LIKE would have made `body:token` silently
-    # miss what `body~token` finds — in a tool whose targets deliberately put NULs in bodies, and
-    # in exactly the direction `body_cond`'s short-needle branch above already refused to fail.
-    private def self.body_literal_cond(value : String, body_max : Int32? = nil,
-                                       side : Symbol? = nil) : {String, Array(DB::Any)}
-      # A control character drops the term in `body_cond` before this runs, so the escaped literal
-      # can never carry a NUL of its own. `(?i)` because `body:` promises case-insensitive
-      # matching where `body~` is case-SENSITIVE by default.
-      body_regex_cond("(?i)#{Regex.escape(value)}", body_max, side)
+    # nil for a control character (NUL, a quoted tab), which `analyze` reports as dropped.
+    private def self.body_cond(value : String, body_max : Int32? = nil, side : Symbol? = nil) : SqlTerm?
+      return nil if value.each_char.any?(&.control?)
+      body_match(body_pattern(value), [value], body_max, side, text_only: true)
+    end
+
+    # `body:needle` for `ProjectSearch`, whose databases may be too old to have signatures.
+    def self.body_text_cond(needle : String, *, indexed : Bool = true) : SqlTerm?
+      body_match(body_pattern(needle), indexed ? [needle] : [] of String, nil, nil, text_only: true)
+    end
+
+    # `value` as the pattern `body:` matches: itself, case-insensitively, however JSON or a form
+    # spells it. A `/` matches JSON's `\/` (PHP's default), and a character outside ASCII its
+    # `\uXXXX` and `%XX` forms, the only ones most APIs and every form send it in.
+    # `Store::BodySignature` indexes the same spellings. ASCII letters keep one spelling: `%6C`
+    # for `l` is somebody's evasion, and `body~` can say so.
+    def self.body_pattern(value : String) : String
+      "(?i)" + value.each_char.join do |char|
+        next %q(\\?/) if char == '/'
+        next Regex.escape(char.to_s) if char.ascii?
+        spelled = [char, char.downcase, char.upcase].uniq!.flat_map do |c|
+          [c.to_s.to_utf16.join { |unit| "\\\\u%04x" % unit }, c.to_s.bytes.join { |byte| "%%%02X" % byte }]
+        end
+        "(?:#{char}|#{spelled.join('|')})"
+      end
+    end
+
+    # Whether `pattern` matches a body column, NULL-guarded (a bodyless flow contributes no match,
+    # so `-body~x` keeps it). `runs` are literals every match holds: a flow whose signature lacks
+    # one is answered without reading its bodies, and one that has no signature yet is read. One
+    # CASE rather than two ANDed terms, because SQLite evaluates a term with a correlated subquery
+    # last, and here it has to come first.
+    private def self.body_match(pattern : String, runs : Array(String), body_max : Int32?, side : Symbol?,
+                                *, text_only : Bool) : SqlTerm
+      mode = (body_max.try(&.to_i64) || 0_i64) << 1 | (text_only ? Store::BodyMatchFn::MODE_TEXT : 0_i64)
+      params = [] of DB::Any
+      match = body_columns(side).join(" OR ") do |col|
+        params << pattern
+        head, type = col == "request_body" ? {"request_head", "NULL"} : {"response_head", "content_type"}
+        "(#{col} IS NOT NULL AND gori_body_match(?, #{head}, #{body_col(col, body_max)}, #{type}, #{mode}))"
+      end
+      lookup = Store::BodySignature.lookup(runs, binary: !text_only)
+      return {"(#{match})", params} unless lookup
+      {"(CASE WHEN gori_body_maybe((SELECT sig FROM body_signatures WHERE body_signatures.flow_id = flows.id), ?) " \
+       "THEN (#{match}) ELSE 0 END)", [lookup] of DB::Any + params}
     end
 
     # `rpc:`: a flow whose request body is a JSON-RPC call naming that method — a PREFIX, so
     # `rpc:tools/` is every MCP tool method. `body~` over the request with the needle escaped, so
-    # it shares that term's case and NUL rules and its limit: a compressed body is not read. No
-    # capture-time parse and no migration (P6); it costs only in a query that uses it.
+    # it shares that term's case and NUL rules. No capture-time parse and no migration (P6); it
+    # costs only in a query that uses it.
     #
     # The body must also say `"jsonrpc":"2.0"`, the line `JsonRpc` draws, so a REST body with a
     # `method` key does not match. A `/` matches JSON's `\/` too (PHP's default). A `"method"` key
@@ -1555,8 +1474,8 @@ module Gori
     private def self.rpc_cond(value : String, body_max : Int32?) : SqlTerm?
       return nil if value.each_char.any?(&.control?)
       needle = value.split('/').join(%q(\\?/)) { |part| Regex.escape(part) }
-      method, margs = body_regex_cond(%q("method"\s*:\s*") + needle, body_max, :req)
-      version, vargs = body_regex_cond(%q("jsonrpc"\s*:\s*"2\.0"), body_max, :req)
+      method, margs = request_body_cond(%q("method"\s*:\s*") + needle, body_max)
+      version, vargs = request_body_cond(%q("jsonrpc"\s*:\s*"2\.0"), body_max)
       {"(#{method} AND #{version})", margs + vargs}
     end
 
@@ -1573,17 +1492,15 @@ module Gori
       return nil if value.each_char.any?(&.control?)
       flag = flag?(value)
       needle = flag.nil? ? "(?i:[^\"]*#{value.split('/').join(%q(\\?/)) { |part| Regex.escape(part) }})" : ""
-      model, margs = body_regex_cond(%q("model"\s*:\s*") + needle, body_max, :req)
-      shape, sargs = body_regex_cond(%q("(?:messages|input)"\s*:), body_max, :req)
+      model, margs = request_body_cond(%q("model"\s*:\s*") + needle, body_max)
+      shape, sargs = request_body_cond(%q("(?:messages|input)"\s*:), body_max)
       {"#{flag == false ? "NOT " : ""}(#{model} AND #{shape})", margs + sargs}
     end
 
     # `ws:` / `ws~`: a flow whose WebSocket transcript holds a matching MESSAGE. A subquery over
-    # `ws_messages`, with no index (P6): `flows_fts` indexing was moved off the capture commit
-    # because trigram tokenization was the dominant capture cost (Store V4), and a busy socket
-    # writes far more rows than a page does. The term costs only at query time, and only in a
-    # query that uses it. If a measured scan ever proves too slow, the upgrade is a contentless
-    # trigram FTS over `ws_messages` fed by a dirty flag like V4, in a NEW migration.
+    # `ws_messages`, with no index (P6): a busy socket writes far more rows than a page does. The
+    # term costs only at query time, and only in a query that uses it. If a measured scan ever
+    # proves too slow, the upgrade is a `Store::BodySignature` per message, in a NEW migration.
     #
     # Repeater-tab rows carry `flow_id = 0`, so they never join a flow.
     #
@@ -1613,7 +1530,7 @@ module Gori
     # control character in a literal (dropped, as `body:` drops one), or a regex that does not
     # compile (the QL term turns that into a never-match before it reaches here).
     #
-    # The literal form is built as `body_literal_cond` builds it — `(?i)` + an escaped needle
+    # The literal form is `(?i)` + an escaped needle
     # through the same REGEXP — so `ws:` and `ws~` share one clause, one case rule and one NUL
     # rule: `Gori::SafeRegexp` reads the haystack by its true byte length, so a NUL before the
     # needle does not hide it the way a `CAST … LIKE` would.
@@ -1679,15 +1596,24 @@ module Gori
         case op
         when ">=" then return {"status >= ?", [base] of DB::Any}
         when ">"  then return {"status >= ?", [base + 100] of DB::Any}
-        when "<=" then return {"status < ?", [base + 100] of DB::Any}
-        when "<"  then return {"status < ?", [base] of DB::Any}
+        when "<=" then return status_below("<", base + 100)
+        when "<"  then return status_below("<", base)
         else           return {"(+status >= ? AND +status < ?)", [base, base + 100] of DB::Any}
         end
       end
 
       n = rest.to_i?
       return nil unless n
+      return status_below(op, n) if op.starts_with?('<')
       {"status #{op} ?", [n] of DB::Any}
+    end
+
+    # Status 0 is gori's own "no response came": an aborted intercept, an upstream failure. It is
+    # not under 400 in any sense an operator means, so an upper bound leaves it out unless 0 is
+    # the only thing the bound could name. `+status`: see above.
+    private def self.status_below(op : String, bound : Int32) : {String, Array(DB::Any)}
+      return {"status #{op} ?", [bound] of DB::Any} if bound < 1 || (op == "<" && bound == 1)
+      {"(status #{op} ? AND +status > 0)", [bound] of DB::Any}
     end
 
     # `port:` — the server port every row carries, so two services on one host can be told apart
@@ -1707,34 +1633,26 @@ module Gori
     # dropped, like a bad status:).
     private def self.numeric_cond(column : String, value : String) : {String, Array(DB::Any)}?
       op, rest = split_op(value)
-      scale = 1.0
-      lower_rest = rest.downcase
-      if lower_rest.ends_with?("kb")
-        rest = rest[0...-2]
-        scale = 1024.0
-      elsif lower_rest.ends_with?('k')
-        rest = rest[0...-1]
-        scale = 1024.0
-      elsif lower_rest.ends_with?("mb")
-        rest = rest[0...-2]
-        scale = 1024.0 * 1024.0
-      elsif lower_rest.ends_with?('m')
-        rest = rest[0...-1]
-        scale = 1024.0 * 1024.0
-      elsif lower_rest.ends_with?("gb")
-        rest = rest[0...-2]
-        scale = 1024.0 * 1024.0 * 1024.0
-      elsif lower_rest.ends_with?('g')
-        rest = rest[0...-1]
-        scale = 1024.0 * 1024.0 * 1024.0
-      elsif lower_rest.ends_with?('b')
-        rest = rest[0...-1]
-      end
+      rest, scale = byte_unit(rest)
       n = rest.to_f?
       return nil unless n && n.finite?
       bytes = (n * scale).round
       return nil unless bytes.abs < 9.0e18
+      return rounds_to(column, bytes, scale, rest) if op == "=" && scale > 1
       {"#{column} #{op} ?", [bytes.to_i64] of DB::Any}
+    end
+
+    BYTE_UNITS = {
+      "kb" => 1024.0, "k" => 1024.0,
+      "mb" => 1024.0 ** 2, "m" => 1024.0 ** 2,
+      "gb" => 1024.0 ** 3, "g" => 1024.0 ** 3,
+      "b" => 1.0,
+    }
+
+    # `3.4kb` as `3.4` and how many bytes one of them is.
+    private def self.byte_unit(text : String) : {String, Float64}
+      BYTE_UNITS.each { |unit, scale| return {text[0...-unit.size], scale} if text.downcase.ends_with?(unit) }
+      {text, 1.0}
     end
 
     # dur: is milliseconds (how latency reads), compared against the microsecond
@@ -1762,7 +1680,17 @@ module Gori
       # QL.parse (a crash on a single TUI keystroke); size: drops the same way via
       # to_i64?. 9e18 is safely inside Int64 and astronomically beyond any real latency.
       return nil unless us.abs < 9.0e18
+      return rounds_to(column, us, scale_us, rest) if op == "="
       {"#{column} #{op} ?", [us.to_i64] of DB::Any}
+    end
+
+    # `dur:12` and `size:3.4kb` name what the DUR and SIZE columns show, which is rounded: every
+    # value that rounds to `typed` at the precision it was typed with. Exactly 12000 µs is a flow
+    # nobody has.
+    private def self.rounds_to(column : String, value : Float64, scale : Float64, typed : String) : {String, Array(DB::Any)}
+      half = scale / 2 / 10.0 ** {typed.partition('.')[2].size, 9}.min
+      low, high = (value - half).ceil, {value + half, value + 1}.max.ceil
+      {"(#{column} >= ? AND #{column} < ?)", [low.to_i64, high.to_i64] of DB::Any}
     end
 
     # header: substring-matches the raw request/response head bytes (request line /
@@ -1774,12 +1702,9 @@ module Gori
     # BYTE-wise, not `CAST(... AS TEXT) LIKE`: SQLite truncates a BLOB→TEXT cast at the
     # first NUL, so a head that stored an embedded NUL (header-injection / smuggling
     # cases — the codec keeps the octets, P7) made every header after the NUL invisible
-    # to `header:` while `header~` (SafeRegexp over the full blob) still found it. Same
-    # trap `body_cond` already routed around, and the same way: ONE case-insensitive
-    # literal REGEXP, which SafeRegexp makes both NUL-transparent and (for a literal)
-    # allocation-free. A short needle used to take an `instr` per ASCII case permutation
-    # per head column instead — more scans, and a different fold rule at 1-2 characters
-    # than at 3, which `body_cond` explains at more length.
+    # to `header:` while `header~` (SafeRegexp over the full blob) still found it. So: ONE
+    # case-insensitive literal REGEXP, which SafeRegexp makes both NUL-transparent and (for a
+    # literal) allocation-free.
     private def self.header_cond(value : String, side : Symbol? = nil) : {String, Array(DB::Any)}?
       return nil if value.each_char.any?(&.control?) # see `body_cond`
       pat = "(?i)#{Regex.escape(value)}"
@@ -1871,16 +1796,15 @@ module Gori
       canonical(field)
     end
 
-    # NULL-guarded REGEXP over both body columns (a bodyless flow contributes no match,
-    # so `-body~x` keeps it — same null-safety as the body: LIKE fallback above).
-    private def self.body_regex_cond(value : String, body_max : Int32? = nil,
-                                     side : Symbol? = nil) : {String, Array(DB::Any)}
-      params = [] of DB::Any
-      conds = body_columns(side).map do |col|
-        params << value
-        "(#{col} IS NOT NULL AND CAST(#{body_col(col, body_max)} AS TEXT) REGEXP ?)"
-      end
-      {"(#{conds.join(" OR ")})", params}
+    # `body~`: the regex over every body, binary ones as the bytes they are. What it reads is
+    # `BodyText`'s, so a compressed body is decoded first; a chunked one is read both whole and as
+    # stored, so a pattern about the chunk framing still has it.
+    private def self.body_regex_cond(value : String, body_max : Int32? = nil, side : Symbol? = nil) : SqlTerm
+      body_match(value, SafeRegexp.required(value), body_max, side, text_only: false)
+    end
+
+    private def self.request_body_cond(pattern : String, body_max : Int32?) : SqlTerm
+      body_match(pattern, SafeRegexp.required(pattern), body_max, :req, text_only: true)
     end
 
     # A body column as the caller wants it READ: whole, or its first `body_max` bytes. The
@@ -1921,9 +1845,26 @@ module Gori
     # Same folding rule as `field_cond`'s substring arms — see `contains_cond`.
     private def self.free_text(word : String) : {String, Array(DB::Any)}
       method_sql, method_args = contains_cond("method", word)
-      host_sql, host_args = contains_cond("host", word)
+      host_sql, host_args = word.includes?('/') ? contains_cond("host", word) : host_cond(word)
       target_sql, target_args = contains_cond("target", word)
-      {"(#{method_sql} OR #{host_sql} OR #{target_sql})", method_args + host_args + target_args}
+      sql, args = "#{method_sql} OR #{host_sql} OR #{target_sql}", method_args + host_args + target_args
+      if address = FilterAst.address(word)
+        url_sql, url_args = contains_cond(URL_EXPR, address)
+        sql, args = "#{sql} OR #{url_sql}", args + url_args
+      end
+      {"(#{sql})", args}
+    end
+
+    # The column holds a bare hostname, so a value that is an address (`localhost:3000`, a pasted
+    # URL, `[::1]`) is also matched as the name and port it spells.
+    private def self.host_cond(value : String) : {String, Array(DB::Any)}
+      sql, args = contains_cond("host", value)
+      return {sql, args} unless address = FilterAst.host_address(value)
+      name_sql, name_args = contains_cond("host", address[0])
+      if port = address[1]
+        name_sql, name_args = "(#{name_sql} AND port = ?)", name_args + [port] of DB::Any
+      end
+      {"(#{sql} OR #{name_sql})", args + name_args}
     end
 
     # Build a LIKE pattern, neutralising the LIKE metacharacters % and _ (and the

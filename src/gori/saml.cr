@@ -3,6 +3,8 @@ require "compress/deflate"
 require "uri"
 require "./pretty"
 require "./entity"
+require "./utf8"
+require "./ascii_bytes"
 require "./import/xml_mini"
 require "./saml/attacks"
 
@@ -85,11 +87,11 @@ module Gori
     # The response side: an IdP auto-POST HTML form carrying the SAMLResponse back.
     private def from_response_html(resp_body : Bytes?) : Doc?
       return nil if resp_body.nil? || resp_body.empty? || resp_body.size > MAX_XML
-      # scrub: String.new does NOT validate UTF-8, and Regex#match (below, in from_html_form)
-      # raises on an invalid byte — a hostile/binary response body with "SAMLResponse" in it
-      # would otherwise crash every surface that decodes SAML (TUI detail, `run show`, MCP).
-      s = String.new(resp_body).scrub
-      s.includes?("SAMLResponse") ? from_html_form(s) : nil
+      return nil unless AsciiBytes.index(resp_body, "SAMLResponse".to_slice)
+      # Repaired, because Regex#match (below, in from_html_form) raises on an invalid byte: a
+      # hostile/binary response body with "SAMLResponse" in it would otherwise crash every
+      # surface that decodes SAML (TUI detail, `run show`, MCP).
+      from_html_form(Utf8.text(resp_body))
     end
 
     # A one-line summary of a Doc for a pane/CLI header.

@@ -207,8 +207,7 @@ module Gori
         # bad query must not leave a store handle open.
         filter = sitemap_filter(query, strict)
 
-        store = open_store(resolve_read_project(proj.name, proj.db),
-          read_only: !filter.uses_fts?)
+        store = open_store(resolve_read_project(proj.name, proj.db), read_only: true)
         # A `scope:` term needs the project's scope rules, which are in the store that just
         # opened — so the one term this command cannot compile before the open is recompiled
         # after it. Only when the query actually names the field: nothing else about the filter
@@ -222,15 +221,6 @@ module Gori
           # note is about two different questions composing rather than one repeated — which is
           # exactly what an operator looking at an empty tree needs to hear.
           Run.scope_query_notes(q, lens, in_scope).each { |n| STDERR.puts "gori run sitemap: #{n}" }
-        end
-        # The `--query body:…` drain (see `fts_backlog_error`), and it lives HERE rather than in
-        # `collect_sitemap` for the wording: the rescue just below frames everything it catches
-        # as `query … failed`, and a busy writer is not a bad query — it is a tree with endpoints
-        # missing from it, which is the one thing a sitemap must not be silent about.
-        if err = fts_backlog_error(store, filter,
-             "#{query.inspect} would leave endpoints out of the tree with nothing saying so. " \
-             "Nothing was printed;")
-          fts_backlog_abort(store, "gori run sitemap: #{err}")
         end
         # `--hide-static` is per-FLOW, unlike `--in-scope` here: it joins the flow filter the tree is
         # built from, exactly as the TUI's lens joins `flow_filter_of`, so a host survives it with
@@ -286,10 +276,6 @@ module Gori
                                        in_scope : Bool, group : Bool, fold_query : Bool, *,
                                        js_refs : Bool = false, narrowed : Bool = false,
                                        tags : Sitemap::TagTerms? = nil, untested : Bool = false) : {Array(Sitemap::Node), Bool}
-        # A `--query body:…` filter arrives here already drained and CHECKED — see
-        # `cmd_sitemap_tree`, which refuses outright when the off-commit trigram index (Store V4)
-        # is still behind.
-        # The drain used to sit on this line, where a leftover backlog had no way to be reported.
         entries = store.sitemap_origin_entries(filter, limit, raise_on_error: true)
         # Measured HERE, on the raw read, and not after the folds: every step below collapses
         # rows, so by the time the tree exists the cut is invisible. Same test as

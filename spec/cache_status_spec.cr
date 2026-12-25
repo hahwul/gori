@@ -144,6 +144,10 @@ describe Gori::CacheStatus do
   describe "hit signals (served from a shared cache)" do
     it "reads X-Cache: HIT and its 'HIT from …' variants" do
       classify("X-Cache: HIT").should eq(:hit)
+      # The cache's own name after ` from ` is not an answer.
+      classify("X-Cache: MISS from hitachi-edge.example").should eq(:miss)
+      classify("X-Cache: Error from white-stale.example").should eq(:none)
+      classify("X-Cache: MISS from hit.example, HIT from edge.example").should eq(:hit)
       classify("X-Cache: Hit from cloudfront").should eq(:hit)
     end
 

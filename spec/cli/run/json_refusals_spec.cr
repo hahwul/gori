@@ -349,14 +349,7 @@ describe "gori run --json — every abort answers" do
     end
   end
 
-  it "codes a backlog, a peer that did not answer and a missing row as MCP does" do
-    glob_files(JsonRefusals::ROOT, "*.cr").each do |path|
-      File.read(path).each_line.with_index do |line, i|
-        next unless line.includes?("if err = fts_backlog_error(")
-        File.read_lines(path)[i, 4].join.should contain("fts_backlog_abort("), failure_message: "#{path}:#{i + 1}"
-      end
-    end
-    JsonRefusals.method("history.cr", "fts_backlog_abort").should contain(%("FTS_BACKLOG", retryable: true))
+  it "codes a peer that did not answer and a missing row as MCP does" do
     JsonRefusals.method("issues.cr", "refuse_missing_issue_evidence").should contain("not_found_abort")
     JsonRefusals.method("notes.cr", "cmd_notes_delete").should contain(%("CONFIRM_REQUIRED"))
     JsonRefusals.method("capture.cr", "refuse_capture").should contain(%(retryable: kind == "busy"))

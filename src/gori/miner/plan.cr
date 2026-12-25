@@ -126,9 +126,6 @@ module Gori::Miner
     # The project `project_names` are read from — passed in like `overrides`, since only a surface
     # can reach a store. A name source with no project to read is refused.
     property project : Gori::Store?
-    # Drain the off-commit search index before a `body:`/free-text source query, and refuse when it
-    # cannot: the default for one-shot CLI and MCP. The live TUI passes false.
-    property? project_drain_fts : Bool
 
     def initialize(@request : String = "",
                    *,
@@ -144,8 +141,7 @@ module Gori::Miner
                    @sni : String? = nil,
                    @overrides : Gori::HostOverrides? = nil,
                    @project_names : Array(PayloadFrom::Spec) = [] of PayloadFrom::Spec,
-                   @project : Gori::Store? = nil,
-                   @project_drain_fts : Bool = true)
+                   @project : Gori::Store? = nil)
     end
   end
 
@@ -395,7 +391,7 @@ module Gori::Miner
         end
         store = options.project || raise PayloadFrom::Error.new(
           "payload source #{spec.label.inspect} reads the project's captured data, and this run has no project to read")
-        resolved = PayloadFrom.resolve(store, spec, drain_fts: options.project_drain_fts?)
+        resolved = PayloadFrom.resolve(store, spec)
         reports << resolved.report
         resolved.values
       end

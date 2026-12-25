@@ -200,6 +200,7 @@ describe Gori::ProjectArchive do
   it "exports a compact WAL snapshot and imports a fresh project without local sidecars" do
     with_archive_project do |registry, project, store, root|
       store.insert_flow(archive_request("/captured"))
+      store.@db.exec("UPDATE body_signatures SET sig = X''") # says the flow holds nothing to find
       store.set_setting(Gori::Store::SESSION_SLOTS_KEY,
         Gori::SessionSlot.serialize([Gori::SessionSlot.new("admin",
           [{"Authorization", "Bearer session-secret"}])]))
@@ -252,6 +253,7 @@ describe Gori::ProjectArchive do
         imported_store = Gori::Store.open(imported.db_path)
         begin
           imported_store.count.should eq(1)
+          imported_store.@db.scalar("SELECT COUNT(*) FROM body_signatures WHERE sig = X''").should eq(0)
           imported_store.setting(Gori::Store::SESSION_SLOTS_KEY).not_nil!.should contain("session-secret")
           imported_store.setting(Gori::Env::PROJECT_VARS_KEY).not_nil!.should contain("env-secret")
           imported_store.setting(Gori::Settings::PROJECT_UPSTREAM_AUTH_KEY).should be_nil

@@ -1,6 +1,7 @@
 require "./screen"
 require "./theme"
 require "../env"
+require "../utf8"
 require "termisu"
 
 module Gori::Tui
@@ -146,8 +147,7 @@ module Gori::Tui
         len = finish - start
         return "" if len <= 0
         return @memo.line if @memo.i == i
-        line = String.new(@bytes[start, len])
-        line = line.scrub unless @verbatim
+        line = @verbatim ? String.new(@bytes[start, len]) : Utf8.text(@bytes[start, len])
         line = line.rstrip('\r')
         @memo.i = i
         @memo.line = line
@@ -1466,7 +1466,7 @@ module Gori::Tui
       # `.scrub` maps invalid UTF-8 to U+FFFD (width-1, printable) so a body with stray
       # bytes never feeds raw invalid sequences into width/search math — mirrors the
       # `.scrub` the Fuzzer/Repeater/Comparer views already apply on their byte→line seam.
-      String.new(bytes).scrub.split('\n').map(&.rstrip('\r'))
+      Utf8.text(bytes).split('\n').map(&.rstrip('\r'))
     end
 
     # The media type from the first `Content-Type` header, lowercased and

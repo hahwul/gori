@@ -65,9 +65,6 @@ module Gori
         dropped = [] of String
         filter = ql_filter_or_error(h, str(h, "query"), dropped)
         return filter if filter.is_a?(Result)
-        if fts_error = drain_fts_or_error(filter.uses_fts?)
-          return fts_error
-        end
         if bool_arg(h, "in_scope", false)
           scope = Scope.load(store)
           return err("in_scope:true but no scope rules are configured — nothing is in scope",

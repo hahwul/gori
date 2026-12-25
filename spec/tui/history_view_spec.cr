@@ -138,13 +138,11 @@ describe Gori::Tui::HistoryView do
     end
   end
 
-  # Trigram indexing is off the capture commit (Store V4), so a `body:` filter in a LIVE view
-  # can legitimately be answered from an index that hasn't caught up. The view must not stall
-  # to fix that (the one-shot CLI/MCP surfaces drain instead) — it must SAY it, or an operator
-  # reads "no flows match" as "this traffic doesn't exist", which on a security proxy is how a
-  # finding gets missed.
-  it "notes a lagging body-search index instead of silently under-reporting" do
+  # Indexing is off the capture commit, so a live `body:` filter meets flows the index has not
+  # reached. They are read, so nothing is missing from the list and there is nothing to say.
+  it "lists a body: match the search index has not reached" do
     with_store do |store|
+      store.pause_background_index
       id = store.insert_flow(Gori::Store::CapturedRequest.new(
         created_at: 1_i64, scheme: "http", host: "h.test", port: 80,
         method: "POST", target: "/submit", http_version: "HTTP/1.1",
@@ -154,18 +152,6 @@ describe Gori::Tui::HistoryView do
       view = HistoryView.new
       view.start_query
       "body:lagindexbodytoken".each_char { |c| view.query_insert(c) }
-      view.reload(store)
-
-      # Captured but not yet indexed: no rows, and a note that explains WHY there are none.
-      view.@rows.should be_empty
-      note = view.@query_note
-      note.should_not be_nil
-      note.not_nil!.should contain("body search")
-      note.not_nil!.should contain("1")
-
-      # Once the index catches up the flow appears and the note goes away — the gap is
-      # temporary, so the warning must not become permanent furniture.
-      store.flush
       view.reload(store)
       view.@rows.map(&.id).should eq([id])
       view.@query_note.should be_nil
@@ -281,36 +267,6 @@ describe Gori::Tui::HistoryView do
     end
   end
 
-  # The index-lag note is the one note here that is true only RIGHT NOW, and it explains an empty
-  # list on its own — a scope note returning ahead of it made it unreachable for every query
-  # naming `scope:`, sending an operator to the lens for a list that was merely still indexing.
-  it "lets the index-backlog note win over a scope note" do
-    with_store do |store|
-      id = store.insert_flow(Gori::Store::CapturedRequest.new(
-        created_at: 1_i64, scheme: "http", host: "acme.test", port: 80,
-        method: "POST", target: "/x", http_version: "HTTP/1.1",
-        head: "POST /x HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
-        body: "lagindexbodytoken".to_slice, source: Gori::FlowSource::Kind::Proxy))
-      store.update_response(Gori::Store::CapturedResponse.new(
-        flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
-        body: "lagindexbodytoken".to_slice))
-      scope = Gori::Scope.load(store)
-      view = HistoryView.new
-      view.set_scope(scope)
-      view.start_query
-      # A `body:` term (so the filter reads flows_fts) AND a scope term, with the backlog undrained
-      # and no scope rules — both notes are live, and the transient one has to be the one shown.
-      "body:lagindexbodytoken scope:in".each_char { |c| view.query_insert(c) }
-      view.reload(store)
-      view.@query_note.not_nil!.should contain("body search")
-
-      # Drain the index: now the scope state is what is left to explain the empty list.
-      store.flush
-      view.reload(store)
-      view.@query_note.not_nil!.should contain("no scope rules")
-    end
-  end
-
   it "completes the two values scope: takes, which the field name cannot suggest" do
     view = HistoryView.new
     view.start_query
@@ -372,20 +328,6 @@ describe Gori::Tui::HistoryView do
     view.query_backspace
     view.query_insert('g')
     view.query_suggestions.should eq(["proto:grpc", "proto:grpcs"])
-  end
-
-  # A filter that never touches flows_fts must not pay for (or display) the backlog probe:
-  # its answer is complete the moment the row commits.
-  it "does not note the index backlog for a filter that doesn't read it" do
-    with_store do |store|
-      add_flow(store, "GET", "/a", 200)
-      view = HistoryView.new
-      view.start_query
-      "method:GET".each_char { |c| view.query_insert(c) }
-      view.reload(store)
-      view.@rows.size.should eq(1)
-      view.@query_note.should be_nil
-    end
   end
 
   it "splits the list rect for Req/Res preview when history_preview is on" do

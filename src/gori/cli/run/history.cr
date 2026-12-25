@@ -137,15 +137,6 @@ module Gori
           abort_closing(store, "gori run history delete: #{err}")
         end
         filter = QL.parse(q, scope: lens)
-        # A `body:`/free-text delete drains the trigram index first, because an under-reporting
-        # query here means SILENTLY SPARING flows the operator asked to delete — and refuses the
-        # whole delete when the drain did not finish. Under-deleting while printing a count is
-        # the one direction this command cannot degrade in.
-        if err = fts_backlog_error(store, filter,
-             "#{q.inspect} cannot see all of them and this delete would silently spare some. " \
-             "NOTHING was deleted;")
-          fts_backlog_abort(store, "gori run history delete: #{err}")
-        end
         ids = begin
           matching_flow_ids(store, filter)
         rescue ex
@@ -203,38 +194,6 @@ module Gori
       private def self.delete_confirmation_error(q : String, count : Int32, yes : Bool) : String?
         return nil if yes
         "refusing to delete #{Gori.plural(count, "flow")} matching #{q.inspect} without --yes"
-      end
-
-      # Drain the off-commit trigram index for a `body:`/free-text query, and return the refusal
-      # the operator is owed when the drain did not finish — nil when the query is safe to run
-      # (including every query that never touches the index at all).
-      #
-      # Trigram indexing runs off the capture commit (Store V4), so draining is what makes a
-      # one-shot answer exact instead of "whatever happened to be indexed". `drain_fts!`, not
-      # a bare `index_pending!`: that one reports a batch that lost SQLite's single writer slot
-      # to a capturing peer as "0 indexed" and returns NORMALLY with rows still dirty, so every
-      # caller read it as success and printed a short answer with no marker on it. `drain_fts!`
-      # answers what is still dirty and RETRIES a contended attempt first, which is what keeps
-      # this from refusing a query for a collision that was over a millisecond later.
-      #
-      # `consequence` is the caller's own sentence for what a partial index would do to ITS
-      # answer — a listing omits rows, a delete spares flows, a tree loses endpoints, and those
-      # are three different things to be warned about. The head is shared so the cause is worded
-      # once. Lives in this file, with the other `*_error` guards, because two of its three call
-      # sites are here; `cmd_sitemap_tree` is the third (same `Run` module).
-      private def self.fts_backlog_error(store : Store, filter : QL::Filter,
-                                         consequence : String) : String?
-        return nil unless filter.uses_fts?
-        pending = store.drain_fts!
-        return nil if pending.zero?
-        "#{Gori.plural(pending, "flow")} could not be indexed for free-text search " \
-        "(this project's writer is busy — another gori is capturing it), so #{consequence} " \
-        "Retry in a moment."
-      end
-
-      # Coded as MCP codes it: the query is fine, and the backlog drains by itself.
-      private def self.fts_backlog_abort(store : Store, message : String) : NoReturn
-        abort_closing(store, message, "busy", "FTS_BACKLOG", retryable: true)
       end
 
       # Flows per delete transaction. Big enough that a routine cleanup is one or two fsyncs,
@@ -448,15 +407,11 @@ module Gori
                 "--format har carries — pass --format har, or use `gori run show <id> --redact-preview` for one flow"
         end
 
-        # `body:` drains FTS, which is a write. Everything else is a read (#752).
-        #
-        # A `--view` forces the writable open even when `-q` needs nothing: the view's own query
-        # can contain `body:`, and it is not knowable until the store is open (a PROJECT view
-        # lives in this database). Opening read-only and discovering that afterwards would leave
-        # the listing silently short of whatever the off-commit index had not caught up on —
-        # exactly what `fts_backlog_error` refuses to let a one-shot answer do.
+        # Everything here is a read (#752), but a `body:` query on a project no TUI has open is
+        # also what indexes it (`Store#index_for`). A `--view` may hold one too, and that is not
+        # knowable until the store is open.
         with_store(resolve_read_project(proj.name, proj.db),
-          read_only: !query_uses_fts?(query) && view_name.nil?) do |store|
+          read_only: !query_uses_index?(query) && view_name.nil?) do |store|
           # Judged against the highest id this project has EVER issued, as MCP `list_history`
           # judges `since`: a cursor at a deleted flow still tails, one past the mark was not
           # issued here and would answer `[]` until capture climbed past it.
@@ -535,18 +490,6 @@ module Gori
             # order it: a cheap `host LIKE` rejects a row before the lens is consulted.
             combined = QL.and(QL.and(QL.and(scope_filter, view_filter), filter), static_filter)
             failed = "query #{q.inspect}"
-            # Trigram indexing is off-commit (Store V4), so a `body:`/free-text query run
-            # right after a capture — or against a db a killed process left behind — would
-            # under-report until the backlog drains. A one-shot answer must be exact, so
-            # wait for it here rather than silently returning fewer rows.
-            #
-            # And a drain that did not FINISH is a refusal, not a short listing: see
-            # `fts_backlog_error`. Refused rather than warned, because this listing IS the
-            # answer — a caveat on STDERR is gone the moment the rows are piped to a file.
-            if err = fts_backlog_error(store, combined,
-                 "#{q.inspect} would silently omit them. Nothing was #{count_only ? "counted" : "listed"};")
-              fts_backlog_abort(store, "gori run history: #{err}")
-            end
           elsif in_scope || view_filter != QL::EMPTY || hide_static
             # `view_filter` belongs in this condition and not only in the AND above: without
             # it a `--view` with no `-q` and no `--in-scope` falls through to `recent_flows`,
@@ -554,13 +497,8 @@ module Gori
             # everything.
             combined = QL.and(QL.and(scope_filter, view_filter), static_filter)
             failed = "view #{view_name.inspect}" if view_name
-            # Same drain-or-refuse the query branch runs, for the same reason: a view is free
-            # to use `body:`, and this listing IS the answer.
-            if err = fts_backlog_error(store, combined,
-                 "the #{view_name.inspect} view would silently omit them. Nothing was #{count_only ? "counted" : "listed"};")
-              fts_backlog_abort(store, "gori run history: #{err}")
-            end
           end
+          store.index_for(combined) if combined
           if count_only
             emit_history_count(store, scope_unconfigured, combined, failed, format, query)
             next

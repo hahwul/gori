@@ -12,7 +12,7 @@ Match a field with `field:value` (substring or exact, depending on the field):
 
 | Field | Matches |
 |-------|---------|
-| `host` | Request host |
+| `host` | Request host. An address works too: `host:acme.test:8443` and `host:https://acme.test/login` match the name, and the port when there is one |
 | `port` | Server port, an integer (`port:8443`, `port:>=8000`), so two services on one host can be told apart |
 | `path` | Request path **and query string**, so `-path:x` also drops `?q=x` |
 | `url` | Full URL |
@@ -29,13 +29,13 @@ Match a field with `field:value` (substring or exact, depending on the field):
 | `duration` | Total response time in milliseconds, equivalent to `dur` |
 | `ttfb` | Time to first byte in milliseconds |
 | `header` | Substring over the head (request + response headers) |
-| `body` | Full-text match over bodies (trigram FTS index) |
+| `body` | Text of the request or response body, decompressed ([below](#matching-request-and-response-content)) |
 | `ws` | A WebSocket flow whose socket carried a TEXT or BINARY message containing the value, in either direction ([below](#websocket-messages)) |
 | `rpc` | A flow whose request body is a JSON-RPC call (MCP included) whose method starts with the value ([below](#json-rpc-methods)) |
 | `llm` | `true` / `false`, or part of a model name. A flow whose request body is an LLM API call ([below](#llm-calls)) |
 | `stub` | `true` / `false`. Flows gori answered itself from a [short-circuit rule](/guide/proxy/#short-circuit), with no origin involved |
 | `rewritten` | `true` / `false`, or one rule as `project/4` / `global/3`. Flows a [Match & Replace rule](/guide/proxy/#match-replace) changed. A rule that matched and changed nothing is not recorded, and a flow captured before gori recorded rules matches neither `true` nor a rule |
-| `static` | `true` / `false`. Images, fonts and audio/video, by response Content-Type (by path extension when there is none). Not SVG, CSS, JS or an image proxy (`?url=`), and only a successful fetch (2xx or 304). `-static:true` is the [hide-static lens](/guide/proxy/#hide-static) |
+| `static` | `true` / `false`. Images, fonts and audio/video, by response Content-Type (by path extension when there is none). Only a `GET` or `HEAD`, so an upload is never one. Not SVG, CSS, JS or an image proxy (`?url=`), and only a successful fetch (2xx or 304). `-static:true` is the [hide-static lens](/guide/proxy/#hide-static) |
 | `scope` | `in` / `out`. The project's scope rules ([below](#scope-in-scope-out)) |
 | `cache` | `hit` / `miss` / `dynamic` / `none`: the cache verdict read from the response's cache headers (`Age`, `X-Cache`, `CF-Cache-Status`, `Cache-Status`, …). `none` is a real value (no verdict, which includes a pending flow). A `cache:` query adds a CACHE column to History |
 
@@ -187,7 +187,7 @@ status:2xx      status:4xx      status:5xx
 
 ## Comparisons
 
-Numeric fields (`status`, `port`, `size`, `reqsize`, `respsize`, `dur`, `duration`, `ttfb`) support comparison operators `<`, `<=`, `>`, `>=`, `=`:
+Numeric fields (`status`, `port`, `size`, `reqsize`, `respsize`, `dur`, `duration`, `ttfb`) support comparison operators `<`, `<=`, `>`, `>=`, `=`. With no operator the value is `=`:
 
 ```text
 status:>=500        server errors
@@ -195,7 +195,10 @@ size:>100000        large exchanges
 dur:>500            slower than 500 ms
 dur:<2s             faster than 2 s (s / ms suffixes allowed)
 ttfb:>2s           time to first byte over 2 s
+dur:12              shown as 12 ms (11.5 up to 12.5), and dur:1.2 as 1.2 ms
 size:>100k          byte fields take k/kb, m/mb, g/gb suffixes
+size:3.4k           shown as 3.4 KB; with no suffix the byte count is exact
+status:<400         a flow that failed with no response is not below 400
 status:>=4xx        a class shorthand takes a comparison too
 ```
 
@@ -241,9 +244,8 @@ surfaces otherwise load.
 
 `rpc:method` matches a flow whose request body is a JSON-RPC call naming that method. The
 value is a case-sensitive prefix, so `rpc:tools/` is every MCP tool method and `rpc:tools/call`
-is only the calls. Like `body~`, it scans the stored request bytes with no index, so a compressed
-request body is not read, and a `"method"` key nested inside `params` counts too. The body must
-carry `"jsonrpc":"2.0"`, and a `/` in the value also matches JSON's escaped `\/`.
+is only the calls. A compressed request body is decompressed, and a `"method"` key nested inside
+`params` counts too. The body must carry `"jsonrpc":"2.0"`, and a `/` in the value also matches JSON's escaped `\/`.
 
 ```text
 rpc:tools/call                         every MCP tool call
@@ -266,8 +268,7 @@ llm:claude status:>=400                failed calls to any Claude model
 -llm:true host:api.example             the rest of that host's traffic
 ```
 
-Like `rpc:`, it scans the stored request bytes with no index, and a compressed request body is
-not read. It reads the request only, so an embeddings request (`model` and `input`) matches too.
+Like `rpc:`, it reads the request only, decompressed, so an embeddings request (`model` and `input`) matches too.
 The LLM pane in History's detail view reads the reply as well and leaves that one out.
 
 ## Combining Terms
@@ -275,7 +276,7 @@ The LLM pane in History's detail view reads the reply as well and leaves that on
 - Terms separated by spaces are **AND**-ed together. `AND` may also be written out.
 - `OR` matches either side. `NOT` and a `-` prefix both negate.
 - Parentheses group. Precedence is `NOT` then `AND` then `OR`.
-- A bare word (no `field:`) is free text over method, host, and target. It never searches a header or a body: use `body:card` for that. When a bare word finds nothing, every surface says so.
+- A bare word (no `field:`) is free text over method, host, and target. An address (`https://acme.test/login`, `acme.test/login`, `localhost:3000`) is looked for in the whole URL too. It never searches a header or a body: use `body:card` for that. When a bare word finds nothing, every surface says so.
 - A bare word shaped like a comparison typed without its colon (`status>=400`, `host=api`) stays free text, so it usually matches nothing. The History and Sitemap empty states, `gori run history` and MCP `ql_explain` then name the colon form (`status:>=400`). A quoted or negated word is taken as intended.
 - A field whose value is typed after whitespace (`path~` on one line, `^/login` on the next) is two terms: the empty `path~` is dropped and `^/login` is searched as free text. The same surfaces name the joined form (`path~^/login`).
 - An unknown `field:` name is read as a typo, not as free text: `gori run history`, `gori run sitemap` (and its `params`, `js` and `export` verbs), `gori run probe`, `gori run diff` and `gori run authorize` **refuse** it, name the nearest real field, and exit non-zero. The MCP query tools refuse it as `QUERY_SYNTAX`. `--lenient` (MCP `lenient:true`) searches the token as text instead, as every surface used to do silently (`methd:GET` then matches nothing and looks like an empty project). The TUI filter bar still accepts a half-typed name as you type it.
@@ -355,10 +356,10 @@ Both the Intercept and colour-rule bars Tab-complete field names and known value
 
 Queries and colour rules read `body:` differently:
 
-- In a **query**, `body:` reads a trigram index, which is fast but bounded to the first 8 KiB of each side and skips binary and compressed bodies. `body~regex` scans the stored bytes instead, with no bound. A chunked body is indexed reassembled, so `body:` finds a word that a chunk boundary cuts, while `body~regex` reads the chunk-size lines too.
-- In a **colour rule**, `body:` always scans, and reads the first 64 KiB of each side. Indexing happens after capture, and a rule paints the row as it arrives, so it has to scan. The 64 KiB bound keeps a screenful of large bodies from stalling the list. A colour rule therefore paints rows the identical query does not list, but a match past 64 KiB is not painted.
+- In a **query**, `body:` finds text anywhere in the body, whatever its size, as a reader would see it: decompressed, with a chunked body put back together. A `/` also matches JSON's `\/`, and a character outside ASCII its `\uXXXX` and `%XX` spellings; an escaped ASCII character (`%40`, `\u003c`) is found only as you type it. It skips binary bodies such as images and archives. `body~regex` reads those too, and the chunk-size lines of a chunked body. gori builds a search index in the background, and a flow it has not reached yet is read directly, so the index changes only how long a query takes.
+- In a **colour rule**, `body:` reads the first 64 KiB of each side, because the rule runs while the list is drawn. A match past 64 KiB is found by the query but not painted.
 
-No `body:` term, on any surface, decompresses what it reads, so none of them finds a string inside a gzipped body. That includes an extract rule's condition, which is evaluated before the response is decoded. Only the extraction that follows sees decompressed text. To match on compressed content, match something outside it: a header, the path, or the response size.
+A compressed body is decompressed for queries and colour rules only. In flight, `body:` reads the bytes as they are, so it finds nothing inside a gzipped body. That includes an extract rule's condition, which is evaluated before the response is decoded. Only the extraction that follows sees decompressed text. To match on compressed content there, match something outside it: a header, the path, or the response size.
 
 ## Caveats
 
@@ -367,7 +368,7 @@ In a few cases a query result looks complete even though some rows were never ch
 - **A pending flow** has no status, duration, time to first byte or response size, so it drops out of both `status:` and `-status:` (and the same for `dur`, `duration`, `ttfb` and `respsize`).
 - **A dropped term widens the query.** A value gori cannot read (`status:>=foo`) is ignored, not refused, but it is named: `gori run` prints a warning (`--strict` refuses instead), and the MCP query tools list it in the reply's `ignored_terms` (pass `strict:true` to have them refuse the query instead). `list_history` with `count_only` is the exception: a count has no rows to show that the filter moved, so it refuses such a query unless you pass `strict:false`. Check what survived with `ql_explain`.
 - **A bad regex is an error**, never silently dropped: `body~[` fails the whole query.
-- **`-body:` on a big body** keeps a hit past the 8 KiB index bound, because the index never saw it.
+- **A body gori cannot decompress** (an unknown coding, or one cut off at the capture cap) is searched as far as it could be read, so `-body:` can keep a flow whose text it never saw.
 
 ## Examples
 
