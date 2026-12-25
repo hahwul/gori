@@ -96,6 +96,12 @@ private HAL_SESSIONS = %({"_links":{"self":{"href":"https://acme.test/api"},"ses
 private HAL_SERVICE = %({"_links":{"self":{"href":"https://acme.test/v1"},"health":{"href":"https://acme.test/v1/health"},) +
                       %("metrics":{"href":"https://acme.test/v1/metrics"},"orders":{"href":"https://acme.test/v1/orders"}}})
 
+private HAPROXY = "<!DOCTYPE HTML>\n<html><head><title>Statistics Report for HAProxy on lb1</title>\n<style>#{"td{color:#000}\n" * 300}</style></head>" \
+                  "<body><h1><a href=\"http://www.haproxy.org/\">HAProxy version 2.8.5</a></h1>\n<h2>Statistics Report for pid 8</h2></body></html>"
+private APACHE_INFO = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n" \
+                      "<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n <title>Server Information</title>\n</head>\n" \
+                      "<body><h1 style=\"text-align: center\">\nApache Server Information</h1>\n</body></html>"
+
 private def hprof(id_size = 8_u8, lead = "")
   String.new(lead.to_slice + "JAVA PROFILE 1.0.2".to_slice + Bytes[0, 0, 0, 0, id_size, 0, 0, 1, 0x8c, 0xff, 0xfe, 0x01, 0x02, 0xc3, 0x28])
 end
@@ -136,6 +142,28 @@ private ROWS = [
   {"JVM heap dump with 4-byte identifiers", nil, hprof(4_u8), 200, "", "JVM heap dump"},
   {"JVM heap dump served as an attachment", "application/octet-stream", hprof, 200, "Content-Disposition: attachment; filename=\"heapdump\"\r\n", "JVM heap dump"},
 
+  {"HAProxy statistics page", "text/html", HAPROXY, 200, "", "HAProxy statistics"},
+  {"HAProxy statistics as CSV", "text/plain", "# pxname,svname,qcur,qmax,scur,smax,slim,stot,\nweb,FRONTEND,,,1,2,2000,9,\n", 200, "", "HAProxy statistics"},
+  {"Apache server-info", "text/html; charset=UTF-8", APACHE_INFO, 200, "", "Apache server-info"},
+  {"actuator request history, credentials kept", ACTUATOR_CT,
+   %({"exchanges":[{"request":{"method":"GET","uri":"https://acme.test/me","headers":{"cookie":["JSESSIONID=8F3A"]}}}]}), 200, "",
+   "Spring Boot Actuator request history with credentials"},
+  {"actuator request history, credentials left out", ACTUATOR_CT,
+   %({"traces":[{"request":{"method":"GET","uri":"https://acme.test/me","headers":{"accept":["*/*"]}}}]}), 200, "",
+   "Spring Boot Actuator request history"},
+  {"actuator mappings", ACTUATOR_CT, %({"contexts":{"application":{"mappings":{"dispatcherServlets":{}}}}}), 200, "", "Spring Boot Actuator mappings"},
+  {"actuator beans", ACTUATOR_CT, %({"contexts":{"app-1":{"beans":{"a.b":{"aliases":[],"scope":"singleton"}}}}}), 200, "", "Spring Boot Actuator beans"},
+  {"actuator conditions", ACTUATOR_CT, %({"contexts":{"application":{"positiveMatches":{}}}}), 200, "", "Spring Boot Actuator conditions"},
+  {"actuator thread dump", ACTUATOR_CT, %({"threads":[{"threadName":"main","threadId":1}]}), 200, "", "Spring Boot Actuator thread dump"},
+  {"actuator loggers", ACTUATOR_CT, %({"levels":["OFF","ERROR"],"loggers":{"ROOT":{"effectiveLevel":"INFO"}}}), 200, "", "Spring Boot Actuator loggers"},
+
+  {"an actuator's health", ACTUATOR_CT, %({"status":"UP"}), 200, "", nil},
+  {"an actuator's request history before the first request", ACTUATOR_CT, %({"exchanges":[]}), 200, "", "Spring Boot Actuator request history"},
+  {"configprops, which exposed_config reports", ACTUATOR_CT, %({"contexts":{"application":{"beans":{"a":{"prefix":"spring.x","properties":{}}}}}}), 200, "", nil},
+  {"a trading API's exchanges", "application/json", %({"exchanges":[{"name":"NYSE"}]}), 200, "", nil},
+  {"a forum's threads", "application/json", %({"threads":[{"threadName":"Welcome"}]}), 200, "", nil},
+  {"an article about HAProxy's statistics", "text/html", "<html><head><title>Statistics Report for HAProxy, explained</title></head><body><p>Read it.</p></body></html>", 200, "", nil},
+  {"a page titled Server Information", "text/html", "<html><head><title>Server Information</title></head><body><h1>Our game server</h1></body></html>", 200, "", nil},
   {"metrics quoted in an HTML <pre>", "text/html", "<html><body><pre>#{PROM}</pre></body></html>", 200, "", nil},
   {"a Prometheus file as a code host's raw view", "text/plain; charset=utf-8", PROM, 200, "", nil},
   {"a Prometheus file as a download", PROM_CT, PROM, 200, "Content-Disposition: attachment; filename=metrics.txt\r\n", nil},

@@ -338,15 +338,17 @@ module Gori
       single_op(h)
     end
 
-    # Whether a request target names a GraphQL endpoint: `/graphql` anywhere in its path, or a `gql`
-    # path segment, the other common spelling.
+    # Whether a request target names a GraphQL endpoint: a `graphql` or `gql` segment of its path,
+    # with an operation behind it at most (`/graphql/<hash>/UserByName`). Not an article or a
+    # script about GraphQL (`/blog/graphql-vs-rest`, `/assets/graphql/client.js`).
     def endpoint_path?(target : String) : Bool
       bytes = target.to_slice
       bytes = bytes[0, bytes.index('?'.ord.to_u8) || bytes.size]
-      return true if AsciiBytes.contains_ci?(bytes, ENDPOINT_PATH)
-      return false unless AsciiBytes.contains_ci?(bytes, ENDPOINT_SHORT)
-      target.partition('?')[0].split('/').any? { |segment| segment.compare("gql", case_insensitive: true) == 0 }
+      return false unless AsciiBytes.contains_ci?(bytes, ENDPOINT_PATH) || AsciiBytes.contains_ci?(bytes, ENDPOINT_SHORT)
+      ENDPOINT.matches?(String.new(bytes).scrub)
     end
+
+    ENDPOINT = /\/(?:graphql(?:[\-_]?(?:api|gateway|public|private|internal|server|proxy|v?\d+))?|gql)(?:\.(?:json|php|aspx?))?(?:\/[^\/.]+){0,2}\/?\z/i
 
     # Whether a JSON request body is a GraphQL request, for the fingerprint and the active probes:
     # one operation, a batch of them, or a persisted query. The object form needs only a `query`
@@ -356,19 +358,20 @@ module Gori
       return false unless AsciiBytes.contains_ci?(body, QUERY_KEY) || AsciiBytes.contains_ci?(body, PERSISTED_KEY)
       json = RawJson.parse(Utf8.text(body)) # numbers of any size (#1200)
       if q = json.as_h?.try(&.["query"]?).try(&.as_s?)
-        doc = q.lstrip
-        return true if DOCUMENT_OPENERS.any? { |opener| doc.starts_with?(opener) }
+        return true if DOCUMENT_OPENER.matches?(q)
       end
       !from_json_any(json).nil?
     rescue JSON::ParseException
       false
     end
 
-    ENDPOINT_PATH    = "/graphql".to_slice
-    ENDPOINT_SHORT   = "/gql".to_slice
-    QUERY_KEY        = "\"query\"".to_slice
-    PERSISTED_KEY    = "\"persistedquery\"".to_slice
-    DOCUMENT_OPENERS = {"{", "query", "mutation", "subscription", "fragment"}
+    ENDPOINT_PATH  = "/graphql".to_slice
+    ENDPOINT_SHORT = "/gql".to_slice
+    QUERY_KEY      = "\"query\"".to_slice
+    PERSISTED_KEY  = "\"persistedquery\"".to_slice
+
+    # A selection set, or a keyword with what may follow it: `query optimization tips` is a search.
+    DOCUMENT_OPENER = /\A[\s,]*+(?:\#[^\n]*+\n[\s,]*+)*+(?:\{|(?:query|mutation|subscription)\b\s*+(?:[({@]|\w++\s*+[({@])|fragment\s++\w++\s++on\b)/
 
     # One JSON envelope object → its op. Returns nil for an object that is neither a
     # document-bearing request nor a persisted query.

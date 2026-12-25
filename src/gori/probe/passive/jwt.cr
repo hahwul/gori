@@ -185,7 +185,8 @@ module Gori
 
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)
-          unless claims.has_key?("exp")
+          # Keycloak's own login state, which its cookie bounds.
+          unless claims.has_key?("exp") || location.ends_with?(" KC_RESTART")
             acc << det(ctx, "jwt_no_expiry", Category::HEADERS,
               "JWT without an exp claim (never expires)", Store::Severity::Low, location)
           end

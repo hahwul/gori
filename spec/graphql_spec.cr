@@ -75,6 +75,13 @@ describe Gori::Graphql do
       {"/graphql", "/api/v1/GraphQL?op=me", "/x/gql"}.each { |t| GQL.endpoint_path?(t).should be_true, t }
       {"/login?next=/graphql", "/x?p=/gql/", "/gqlx"}.each { |t| GQL.endpoint_path?(t).should be_false, t }
     end
+
+    it "takes a whole segment, with an operation behind it at most" do
+      {"/api/graphql/", "/graphql/v1", "/graphql/batch", "/graphql/GetUser?x=1", "/graphql/1f3a/UserByName", "/admin/api/2024-01/graphql.json",
+       "/graphql.php", "/graphql-api", "/graphql_v2", "/graphqlv2"}.each { |t| GQL.endpoint_path?(t).should be_true, t }
+      {"/blog/graphql-vs-rest", "/assets/graphql-DkP3a9.js", "/static/graphql/client.js", "/graphqlhttp-docs", "/docs/graphql/a/b/c"}
+        .each { |t| GQL.endpoint_path?(t).should be_false, t }
+    end
   end
 
   describe ".from_query" do

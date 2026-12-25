@@ -195,4 +195,11 @@ describe Gori::Probe::Passive::MimeConfusion do
         body: %({"a":1})).should be_empty
     end
   end
+
+  it "leaves an empty JSON answer under text/html alone" do
+    with_store do |store|
+      ["{}", "[]", " {}\n"].each { |body| mime(store, content_type: "text/html", body: body).should be_empty, body }
+      [%({"q":"x"}), "[1]", "[{}]"].each { |body| codes(mime(store, content_type: "text/html", body: body)).should eq(["mime_json_as_html"]), body }
+    end
+  end
 end

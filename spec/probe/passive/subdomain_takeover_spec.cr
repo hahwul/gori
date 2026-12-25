@@ -107,4 +107,15 @@ describe Gori::Probe::Passive::SubdomainTakeover do
       found.call("www.acme.test", "/backups/db.sql", "nginx", aws).should be_true
     end
   end
+
+  it "reads an absent bucket on the provider's own name as nothing to claim, whoever speaks S3" do
+    with_store do |store|
+      error = %(<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><BucketName>acme</BucketName></Error>)
+      ["acme.oss-cn-hangzhou.aliyuncs.com", "acme-1250000000.cos.ap-seoul.myqcloud.com", "acme.obs.cn-north-4.myhuaweicloud.com",
+       "acme.s3.fr-par.scw.cloud", "acme.ewr1.vultrobjects.com", "storage.yandexcloud.net"].each do |host|
+        takeovers(store, host: host, content_type: "application/xml", body: error).should be_empty, host
+      end
+      takeovers(store, host: "static.acme.test", content_type: "application/xml", body: error).size.should eq(1)
+    end
+  end
 end

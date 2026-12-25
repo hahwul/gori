@@ -33,7 +33,10 @@ module Gori
         # `api.internal-tools.example.com`, which is an ordinary public name and would have been a
         # standing false positive. The leading guard is the mirror, so `x.corp.example.com` (where
         # `corp` is not the last label) stays out too.
-        class_getter internal_host : Regex { /(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])/i }
+        #
+        # A CSP may name the zone (`*.corp.internal`), and EC2 names a host after its address with no
+        # suffix at all (`ip-10-0-12-34`).
+        class_getter internal_host : Regex { /(?<![\w.-])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])|(?<![\w.-])ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w-])/i }
 
         # Distinct (header, value) leaks reported per response. A proxy chain can stamp the same
         # address into half a dozen headers; the group accumulates evidence across flows anyway, so
@@ -104,7 +107,7 @@ module Gori
             next if version?(name, value, m)
             return m[0] unless own_name?(m[0], host) || BodyLeaks::NETWORK_NAMES.includes?(m[0])
           end
-          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) }
+          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0].lchop("*."), host) }
           bigip_backend(name, value)
         end
 

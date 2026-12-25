@@ -132,4 +132,20 @@ describe Gori::Probe::Passive::InternalHostLeak do
       end
     end
   end
+
+  it "reads a zone of a policy, and an EC2 name without a suffix" do
+    with_store do |store|
+      {"Content-Security-Policy: default-src 'self' https://*.corp.acme.internal" => "Content-Security-Policy: *.corp.acme.internal",
+       "X-Served-By: ip-10-0-12-34"                                               => "X-Served-By: ip-10-0-12-34",
+       "Via: 1.1 ip-172-31-4-9 (squid)"                                           => "Via: ip-172-31-4-9",
+       "X-Served-By: ip-10-0-12-34.ec2.internal"                                  => "X-Served-By: ip-10-0-12-34.ec2.internal"}.each do |header, evidence|
+        leaks(store, "#{header}\r\n").map(&.evidence).should eq([evidence]), header
+      end
+      ["X-Served-By: ip-52-10-12-34", "X-Served-By: ip-172-40-4-9", "X-Tag: ship-10-0-12-34", "X-Tag: ip-10-0-12-34-56"].each do |header|
+        leaks(store, "#{header}\r\n").should be_empty, header
+      end
+      # The zone the operator is already in.
+      leaks(store, "Content-Security-Policy: default-src *.acme.corp\r\n", host: "portal.acme.corp").should be_empty
+    end
+  end
 end

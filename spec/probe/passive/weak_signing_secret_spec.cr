@@ -467,4 +467,24 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       run(req_headers: "Authorization: Token #{jwt(key)}\r\n").map(&.evidence).should eq(["Authorization: HS256"]), key
     end
   end
+
+  it "tries the Flask documentation's keys, and those of two self-hosted chat front ends" do
+    ["_5#y2L\"F4Q8z\n\xec]/", "A0Zr98j/3yX R~XHH!jmN]LWX/,?RT",
+     "192b9bdd22ab9ed4d12e236c78afcb9a393ec15f71bbf5dc987d54727823bcbf"].each do |key|
+      run(req_headers: "Cookie: session=#{flask(key)}\r\n").map(&.code).should eq(["cookie_weak_secret"]), key.scrub
+    end
+    ["16f8c0ef4a5d391b26034086c628469d3f9f497f08163ab9b40137092f2909ef", "t0p-s3cr3t", "bezkoder-secret-key"].each do |key|
+      run(req_headers: "Authorization: Bearer #{jwt(key)}\r\n").map(&.code).should eq(["jwt_weak_secret"]), key
+    end
+  end
+
+  it "tries what a Base64-decoded default comes to, for a JWT" do
+    decoded = ->(text : String) { String.new(Base64.decode(text)) }
+    {decoded.call("SecretKey01234567890123456789012345678901234567890123456789012345678"),
+     decoded.call("404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970"),
+     decoded.call("secr"), decoded.call("secret"), decoded.call("mySecretKey")}.each do |key|
+      run(req_headers: "Authorization: Bearer #{jwt(key, "HS512")}\r\n").map(&.evidence).should eq(["Authorization: HS512"]), key.to_slice.hexstring
+      run(req_headers: "Cookie: session=#{flask(key)}\r\n").should be_empty
+    end
+  end
 end

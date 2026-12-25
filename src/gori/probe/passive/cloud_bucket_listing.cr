@@ -42,7 +42,7 @@ module Gori
         class_getter firebase : Regex do
           Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:/)
         end
-        class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{/) }
+        class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{|"prefixes"\s*:\s*\[\s*"/) }
 
         # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept.
         SIGNED_QUERY = {"x-amz-signature".to_slice, "x-amz-credential".to_slice,

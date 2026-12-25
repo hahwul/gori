@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
@@ -150,6 +151,36 @@ describe Gori::Probe::Passive::Tech do
     with_store do |store|
       flow = capture_flow(store, resp_headers: "X-Powered-By: Express\r\nX-Powered-By: \r\nX-Powered-By: ASP.NET\r\n")
       Gori::Probe::Passive.analyze(flow).select(&.code.==("tech_powered_by")).map(&.evidence).should eq(["Express", "ASP.NET"])
+    end
+  end
+
+  it "reads jQuery's version off the path a CDN and WordPress give it" do
+    with_store do |store|
+      {"https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" => "3.6.0",
+       "https://code.jquery.com/jquery-3.7.1.slim.min.js"                  => "3.7.1",
+       "https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"      => "3.7.1",
+       "/wp-includes/js/jquery/jquery.min.js?ver=3.7.1"                    => "3.7.1",
+       "/js/jquery.min.js"                                                 => nil,
+       "/js/jquery-ui-1.13.2.min.js"                                       => false}.each do |src, version|
+        found = Gori::Probe::Passive.analyze(capture_flow(store, body: %(<script src="#{src}"></script>))).select(&.code.==("tech_jquery"))
+        found.map(&.title).should eq(version == false ? [] of String : [version ? "jQuery #{version}" : "jQuery"]), src
+      end
+    end
+  end
+
+  it "names GraphQL by its endpoint and its documents, not by a page about it" do
+    with_store do |store|
+      named = ->(target : String, body : String?) do
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json",
+          target: target, method: body ? "POST" : "GET", req_headers: "Content-Type: application/json\r\n", req_body: body, body: "{}")
+        Gori::Probe::Passive.analyze(flow).any?(&.code.==("tech_graphql"))
+      end
+      ["/blog/graphql-vs-rest", "/assets/graphql-DkP3a9.js", "/docs/graphql/intro.html"].each { |t| named.call(t, nil).should be_false, t }
+      ["/graphql", "/api/graphql/", "/graphql/batch", "/admin/api/2024-01/graphql.json"].each { |t| named.call(t, nil).should be_true, t }
+      named.call("/api/search", %({"query":"query planner tuning"})).should be_false
+      named.call("/api/search", %({"query":"fragment shader"})).should be_false
+      named.call("/api", %({"query":"# me\\nquery Me($id: ID!) { user(id: $id) { id } }"})).should be_true
+      named.call("/api", %({"query":"{ me { id } }"})).should be_true
     end
   end
 end

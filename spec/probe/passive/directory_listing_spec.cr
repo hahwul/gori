@@ -104,4 +104,13 @@ describe Gori::Probe::Passive::DirectoryListing do
       end
     end
   end
+
+  it "flags the index of Vercel's serve" do
+    with_store do |store|
+      page = %(<!DOCTYPE html><html><head><title>Files within app/dist/</title></head><body><main><header><h1><i>Index of&nbsp;</i>dist/</h1></header>) +
+             %(<ul id="files"><li><a href="/dist/backup.zip" class="file zip">backup.zip</a></li></ul></main></body></html>)
+      listing(store, body: page).size.should eq(1)
+      listing(store, body: %(<html><head><title>Files within a project</title></head><body><ul><li>src</li></ul></body></html>)).should be_empty
+    end
+  end
 end
