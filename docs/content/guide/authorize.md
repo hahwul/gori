@@ -100,6 +100,8 @@ A run replays up to four requests at once. The identities of one request still g
 
 Connections are reused from request to request, but never between identities. Connection-oriented authentication (NTLM, Negotiate, common on internal engagements) authenticates the connection, not the message, so on a shared socket an identity that dropped `Cookie` would still be served the baseline's content, and the run would report a bypass that does not exist. A request that signs in that way always gets a new connection.
 
+When the server says to slow down (a `429`, or a `503` with `Retry-After`), all requests to that host wait as long as it asks, 30 seconds at most, and the refused one is sent again, up to twice. An unsafe method is not sent again. gori stops waiting when three waits in a row did not help, or six for one identity or one page. When five different pages in a row get no answer at all, the host is taken for down: for the next minute its requests read `error` without being sent. `Ctrl-R` on the tab runs those again.
+
 `Ctrl-X` stops. The stop is polled between requests and between identities, so it takes effect at the next send. A request cut short mid-identity yields no verdict, so a partial set of trials never reads as "enforced". With [passive replay](#passive-replay) on, a stop also pauses passive replay until your next `Ctrl-R`, or until you switch passive off and on with `p`.
 
 The queue and its results are not saved with the project. Quitting or leaving the project asks first while a run has flagged a request. Filing an issue from a result saves the two exchanges it is about.
@@ -133,7 +135,7 @@ Each identity's status and body are compared with the baseline's. Bodies are dec
 | Verdict | Means |
 |---------|-------|
 | `baseline` | This row *is* the baseline |
-| `different` | A different status **class** (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination, or a `200` whose short JSON body is itself a refusal, such as `{"code":403,"msg":"…"}` |
+| `different` | A different status **class** (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination, or a `200` that [turns the identity away](#refused-at-200) |
 | `same` | Same status class, and the decoded body is identical, byte for byte, or differs only in values that change on every request. Or two redirects to the same place |
 | `review` | Same status class, another body. When the two are similar, the row says how many values differ. Or this identity got a 2xx the baseline did not (`403 → 200`, `304 → 200`); or the answer [decides nothing](#answers-that-decide-nothing); or the baseline itself was not served, so there was nothing to anchor against |
 | `error` | This identity's send failed (TLS, DNS, timeout, refused); nothing was compared |
@@ -144,21 +146,42 @@ The per-request row aggregates them: **BYPASS** (the TUI row reads `⚠ N same`)
 
 A request nothing answered has neither a `same` nor a `different` verdict, so an aggregate built from those two alone would call it enforced. Every surface reports it as `error` instead: the tab paints the row `error`, `gori run authorize` prints `[x] error` for it, and the MCP verdict is `error` with an `unanswered_count` beside it. When nothing in the run was compared (every request either refused by the gate or unanswered), the CLI says so on its summary line and exits non-zero, so a script that gates on the exit code does not read a dead host as an endpoint that held.
 
-A body that is similar but not identical may be one leaked page with a fresh CSRF token or timestamp in it, or another user's own page. To tell them apart, gori sends the baseline once more after the other identities, for a `GET` only. Values that also changed for the baseline do not count. When nothing else differs, the row reads `same`, with a note such as `the baseline's own page: only 1 value differs, and it changes on every request`. When something else does, it reads `review` and counts what is left: `similar, not identical: 18 values differ from the baseline's`. Two users' own order lists look like that.
+A body that is similar but not identical may be one leaked page with a fresh CSRF token or timestamp in it, or another user's own page. To tell them apart, gori sends the baseline once more after the other identities, for a `GET` only. Values that also changed for the baseline do not count. When nothing else differs, the row reads `same`, with a note such as `the baseline's own page: only 1 value differs, and it changes on every request`. When something else does, it reads `review` and counts what is left: `similar, not identical: 18 values differ from the baseline's`. Two users' own order lists look like that. When the captured response already settles it, the extra request is not sent.
+
+When the two bodies have another shape, the note says how much of the baseline's page this one holds: `another page or record: it holds 12% of the values in the baseline's`. A high share is the row to open first.
+
+An identity whose session has expired reads `different` on every row, which looks enforced. When an identity that brings its own credential was asked to sign in by every answer, over three or more requests, the summary says so: `low-priv was asked to sign in on all 12 requests: its session may have expired`. [Refresh the slot](#refreshing-a-slot) and run again.
 
 Every summary counts the `review` answers as `N to review`, next to the bypasses. An identity whose headers changed nothing in this request is not sent, and the row says so: `enforced · 1 not tested`. Similar means a SimHash distance of at most 3 and a size within 10%.
 
 A note also names a credential that a matching identity still sent, such as `this identity still sent the baseline's X-Api-Key`. That header may be what let it in, so add it to the identity's **remove** list and run again.
+
+### Refused at 200 {#refused-at-200}
+
+Many sites refuse with a `200`. These read `different`, with a note that says which it was:
+
+- a short JSON body with an error in it, or a gRPC status other than `OK`
+- an empty body, or JSON with no data in it (`[]`, `{"items":[],"total":0}`), where the baseline got some
+- a page that only sends the browser on as it loads: a script that sets `location`, goes back or closes the window, a meta refresh, or a form that posts itself to an identity provider
+- a sign-in form, an app shell, or a page that says access was refused, in English, Korean, Japanese, Chinese and a few other languages
+- a page that shares next to nothing with the baseline's, neither values nor tags, when the capture shows that the baseline's stands still
+
+None of these count when more than the site's own frame came with them: some of the baseline's rows beside a sign-in form, a record with a few fields masked, or the data left in a script or a form field. One value is enough: a name in a JSON answer, or a phone number or a mail address on a page. That reads `review`, and the note says how much of the baseline's data came along. A name on a page is not noticed when nothing else is left of the baseline's.
+
+For a method that is not safe, such as `POST`, the action may have been carried out all the same, or have failed because the baseline had just done it. So these are `review` too: an empty answer, an error that does not mention access, a script that moves on (`Saved.` and back to the list), and a `400`, `404`, `409`, `410`, `412` or `422` that does not say access was refused, where the baseline was served.
 
 ### A baseline that was not served {#a-baseline-that-was-not-served}
 
 When the baseline did not get the page, nothing can be compared with it, and every identity on that request reads `review`. The baseline's row says why, and the summary counts it as `had a denied baseline`. That is a `4xx` or `5xx`, and also:
 
 - a redirect to a sign-in page
-- a redirect or a sign-in form, where the captured response was a page
-- a `200` whose short JSON body is a refusal, such as `{"code":401,"msg":"…"}`
+- a redirect, a sign-in form, a script that sends the browser on, or a page that says access was refused, where the captured response was a page
+- a `200` whose short JSON body holds an error and no data, such as `{"code":401,"msg":"…"}`, or a gRPC status other than `OK`
+- a bot check, or a refusal over the CSRF token
 
 The usual cause is an expired session. [Refresh the slot](#refreshing-a-slot) or capture the request again.
+
+When the baseline's request gets no answer at all, the other identities are not asked, and the request reads `error`.
 
 ### Answers that decide nothing {#answers-that-decide-nothing}
 
@@ -166,15 +189,21 @@ These read `review` with a note, because neither `same` nor `different` would be
 
 | Answer | Why |
 |--------|-----|
-| `429`, `503`, `502`, `504`, `408`, `425` for this identity | The server was busy. It refused nobody |
-| A `3xx` or `4xx` with the baseline's page in its body | The check ran after the page was written, so the page leaked |
+| `429`, `503`, `502`, `504`, `408`, `425` or `520` to `530` for this identity, or a body or a gRPC status that says the same | The server was busy. It refused nobody |
+| A bot check (Cloudflare, AWS WAF, Akamai, DataDome, a captcha) | It judges the client, not the identity |
+| A refusal over the CSRF token | The request carries the baseline's token. The endpoint itself may be open |
+| A `3xx` or `4xx` with the baseline's page in its body, or a good part of it | The check ran after the page was written, so the page leaked |
+| A response that was cut short | What is missing may have been the page |
+| A `GET` whose baseline answer holds no data: an empty body, `[]`, a tracking pixel | There was nothing to refuse |
+| A baseline that did not get what its capture holds | Its session may have expired, or the data has changed |
+| A page that only sends the browser on (for a safe method), or is a denial itself | Test the page it leads to |
 | A redirect back to the same URL | A cookie, language or HTTPS bounce |
 | Both only redirected to another form of the same URL | `http` to `https`, `www.` or a trailing slash. Test the URL it leads to |
 | An app shell | A single-page app answers every route with the same empty page. Test the API requests it makes |
 | `OPTIONS`, a WebSocket handshake, or the sign-in page itself | Everybody gets the same answer |
 | A `HEAD` or `304` pair with no `ETag` or `Content-Length` | There is nothing to compare |
 
-This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200 and a per-user page end up.
+This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a per-user page and a denial page that gori did not recognize end up.
 
 ## Another User's Object
 
@@ -217,6 +246,7 @@ A selection can reach flows that cannot be replayed meaningfully. gori names eve
 | **an identity it names no longer exists** | An object id row names an identity you have since deleted or renamed | Open the row with `Space` → `o` and set the ids again |
 | **outside project scope** | The outbound gate refused the target before the socket | `--allow-unscoped` (CLI), `allow_unscoped:true` (MCP), or add a scope include rule |
 | **already queued** | The same flow was named twice | — |
+| **the same request as another one here** | `--query` only. A page opened ten times, or a poll, is replayed once: the newest capture with the same bytes, session and status. A different `Referer` does not make it another request | Name the flow by id |
 | **no flow with that id** | A flow id you named does not exist (a typo, or a pruned flow) | — |
 | **sent by gori, not the browser** | Passive replay only: the flow is gori's own traffic (a Repeater send, a fuzz row, an agent's request), not something you browsed | — |
 

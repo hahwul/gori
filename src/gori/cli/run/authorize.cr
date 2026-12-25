@@ -179,7 +179,8 @@ module Gori
         # took every remaining flow AND the whole buffered `--format json` array with it.
         failed = 0
         untested = 0 # identities never sent for a request (`Target#untested_count`)
-        wire = 0     # `Target#sent_count`: a `NoEffect` identity or a gate refusal never reached the wire
+        signed_out = Authorize::SignedOut.new(plan.identities)
+        wire = 0 # `Target#sent_count`: a `NoEffect` identity or a gate refusal never reached the wire
         on_error = ->(detail : Store::FlowDetail, ex : Exception) {
           failed += 1
           report_authorize_failure(detail, ex)
@@ -188,6 +189,7 @@ module Gori
           tally[authorize_tally_key(target)] += 1
           wire += target.sent_count
           untested += target.untested_count
+          signed_out.add(target)
           if target.fully_blocked?
             blocked_runs += 1
             blocked_reason ||= target.blocked_reason
@@ -204,6 +206,7 @@ module Gori
         end
         puts CLI::Output.authorize_array_json(buffered) if format == :json
         authorize_done(sent, total, wire, tally[:bypass], tally[:review], failed, unanswered, baseline_denied, untested)
+        signed_out.note.try { |note| STDERR.puts "note: #{CLI::Output.term_safe(note)}" }
         # …and, on the same summary, any identity whose `$NAME` went out LITERALLY. This is the
         # surface the drain exists for: a slot overlay that resolved to nothing sends the
         # identity UNAUTHENTICATED, the resource answers 401 exactly as it does for anonymous,

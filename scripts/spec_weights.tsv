@@ -2,8 +2,12 @@ file	light	seconds	windows_seconds
 spec/agent_presence_spec.cr	0	0	6
 spec/ascii_bytes_spec.cr	1	0	0
 spec/authorize/body_diff_spec.cr	1	0	0
+spec/authorize/bounce_spec.cr	1	0	0
+spec/authorize/content_spec.cr	1	0	0
+spec/authorize/envelope_spec.cr	1	0	0
 spec/authorize/plan_spec.cr	0	0	16
 spec/authorize/refusal_spec.cr	1	0	0
+spec/authorize/told_spec.cr	1	0	0
 spec/binary_document_readers_spec.cr	0	0	12
 spec/bindings_proxy_extract_spec.cr	0	0	5
 spec/bindings_slots_spec.cr	0	0	4

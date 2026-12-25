@@ -1515,6 +1515,7 @@ module Gori
         property reviews = 0
         # Identities not sent for a request because they change nothing in it.
         property untested = 0
+        getter signed_out : Authorize::SignedOut { Authorize::SignedOut.new(@plan.identities) }
         # Flows that RAISED before any send — a stored h2 pseudo-header head is the reachable
         # one. Counted and named per flow rather than failing the job: one unreplayable
         # capture in a fifty-flow selection is not a reason to throw away the other

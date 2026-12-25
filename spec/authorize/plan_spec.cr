@@ -25,19 +25,21 @@ private ONE_IDENT_JSON = <<-JSON
 private def seed(store : Gori::Store, method : String = "GET", target : String = "/admin",
                  host : String = "acme.test", complete : Bool = true,
                  short_circuited : Bool = false, cookie : Bool = true,
-                 source : Gori::FlowSource::Kind = Gori::FlowSource::Kind::Proxy) : Int64
+                 source : Gori::FlowSource::Kind = Gori::FlowSource::Kind::Proxy,
+                 session : String = "ADMIN", headers : String = "", body : String? = nil,
+                 status : Int32 = 200, sni : String? = nil) : Int64
   head = String.build do |s|
     s << method << ' ' << target << " HTTP/1.1\r\nHost: " << host << "\r\n"
-    s << "Cookie: session=ADMIN\r\n" if cookie
-    s << "\r\n"
+    s << "Cookie: session=" << session << "\r\n" if cookie
+    s << headers << "\r\n"
   end
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_i64, scheme: "https", host: host, port: 443,
     method: method, target: target, http_version: "HTTP/1.1",
-    head: head.to_slice, short_circuited: short_circuited, source: source))
+    head: head.to_slice, body: body.try(&.to_slice), short_circuited: short_circuited, source: source, sni: sni))
   if complete
     store.update_response(Gori::Store::CapturedResponse.new(
-      flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
+      flow_id: id, status: status, head: "HTTP/1.1 #{status} OK\r\n\r\n".to_slice,
       body: "ok".to_slice, duration_us: 1_000_i64))
   end
   store.flush
@@ -144,6 +146,41 @@ describe Gori::Authorize::Plan do
         plan.skipped.map(&.reason).should eq([:duplicate])
         plan.skipped.first.flow_id.should eq(id)
         Plan.skip_tally(plan.skipped).should eq("1 already queued")
+      end
+    end
+
+    describe "one request captured several times" do
+      it "is replayed once for a query, as its newest capture" do
+        with_store do |store|
+          ids = Array.new(3) { |i| seed(store, headers: "Referer: https://acme.test/#{i}\r\nIf-None-Match: \"#{i}\"\r\n") }
+          plan = Plan.build(options(store, query: "host:acme.test"), ungated_outbound)
+          plan.targets.map(&.row.id).should eq([ids.last])
+          Plan.skip_tally(plan.skipped).should eq("2 the same request as another one here")
+        end
+      end
+
+      it "is replayed each time when it is named by id" do
+        with_store do |store|
+          ids = Array.new(2) { seed(store) }
+          plan = Plan.build(options(store, flow_ids: ids, query: "host:acme.test"), ungated_outbound)
+          plan.targets.map(&.row.id).should eq(ids)
+        end
+      end
+
+      it "is another question from another session, with another body, or answered with another status" do
+        with_store do |store|
+          seed(store)
+          seed(store, session: "BOB")
+          seed(store, status: 302)
+          seed(store, headers: "X-Tenant: 2\r\n")
+          seed(store, target: "/admin?p=2")
+          seed(store, method: "POST", body: "a=1")
+          seed(store, method: "POST", body: "a=2")
+          seed(store, method: "POST", body: "a=2", headers: "If-Match: \"1\"\r\n")
+          seed(store, sni: "front.test")
+          plan = Plan.build(options(store, query: "host:acme.test", unsafe_methods: true), ungated_outbound)
+          {plan.targets.size, plan.skipped.size}.should eq({9, 0})
+        end
       end
     end
 

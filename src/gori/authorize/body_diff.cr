@@ -26,6 +26,10 @@ module Gori
         def mostly_stable? : Bool
           @stable >= @shifting * STABLE_SHARE
         end
+
+        def differing : Int32
+          @moving + @fixed
+        end
       end
 
       # The next value of a body and the separators before it.
@@ -48,12 +52,16 @@ module Gori
           true
         end
 
+        # Locals and a pointer: this loop is nearly all a comparison costs.
         private def take(separators : Bool) : Bytes
-          from = @at
-          while @at < @body.size && SEPARATOR.unsafe_fetch(@body.unsafe_fetch(@at)) == separators
-            @at += 1
+          ptr = @body.to_unsafe
+          stop = @body.size
+          from = at = @at
+          while at < stop && SEPARATOR.unsafe_fetch(ptr[at]) == separators
+            at &+= 1
           end
-          @body[from, @at - from]
+          @at = at
+          @body[from, at - from]
         end
       end
 
@@ -80,14 +88,14 @@ module Gori
 
       def self.compare(base : Bytes, other : Bytes, again : Bytes? = nil) : Report?
         return nil if {base.size, other.size, again.try(&.size) || 0}.max > MAX_BODY
-        walks = [Walk.new(base), Walk.new(other)]
-        walks << Walk.new(again) if again
+        one, two, three = Walk.new(base), Walk.new(other), again.try { |body| Walk.new(body) }
         tally = Tally.new
-        until walks.all?(&.done?)
-          return nil unless walks.all?(&.next?) && walks.all? { |walk| walk.gap == walks[0].gap }
-          tally.add(walks[0].value, walks[1].value, walks[2]?.try(&.value))
+        while one.next?
+          return nil unless two.next? && one.gap == two.gap
+          return nil if three && !(three.next? && one.gap == three.gap)
+          tally.add(one.value, two.value, three.try(&.value))
         end
-        tally.report
+        tally.report if two.done? && (three.nil? || three.done?)
       end
 
       # Could `other` be one more value of what gave the baseline `one` and then `two`? About as
