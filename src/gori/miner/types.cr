@@ -281,6 +281,39 @@ module Gori
           "#{name[0, size - INDEX_DIGITS]}#{(i % 4096).to_s(16).rjust(INDEX_DIGITS, '0')}"
         end
       end
+
+      # The same made-up name without a digit in it.
+      def self.lettered(name : String) : String
+        name.tr("0123456789", "ghijklmnop")
+      end
+
+      # Fewest letters and digits `like` makes up: `s` must not come out as another real name.
+      LIKE_MIN = 4
+
+      # A made-up name of the same shape as `name` (`pageSize` as `kqzxRtwm`), so that whatever a
+      # page does to names of that length and make-up it does to both. What stands before the first
+      # separator is kept: a target that takes any `x-…` takes this one too.
+      def self.like(name : String) : String
+        bytes = name.to_slice
+        from = bytes.index { |b| b === '-' || b === '_' || b === '.' || b === ':' }.try(&.succ) || 0
+        from = 0 if from == bytes.size
+        shape = bytes[from..]
+        short = {LIKE_MIN - shape.count(&.unsafe_chr.ascii_alphanumeric?), 0}.max
+        raw = Random::Secure.random_bytes(short + shape.size)
+        String.build(bytes.size + short) do |io|
+          io.write(bytes[0, from])
+          short.times { |i| io.write_byte(0x61_u8 + raw[i] % 26) }
+          shape.each_with_index do |b, i|
+            drawn = raw[short + i]
+            case b
+            when 0x61..0x7a then io.write_byte(0x61_u8 + drawn % 26)
+            when 0x41..0x5a then io.write_byte(0x41_u8 + drawn % 26)
+            when 0x30..0x39 then io.write_byte(0x30_u8 + drawn % 10)
+            else                 io.write_byte(b)
+            end
+          end
+        end
+      end
     end
 
     # All knobs for a run. A mutable class (the TUI config overlay binds one instance);

@@ -388,4 +388,159 @@ describe "Gori::Miner::Engine: what it does not take for granted" do
     left_out.should be <= 2
     found.should be >= 38
   end
+
+  describe "a target that stops answering for a while" do
+    # Nothing gets an answer from request 6 on. The pauses of a run add up to 63 ms here.
+    {1, 5, 20}.each do |long|
+      it "finds what it was asked meanwhile, #{long} ms later" do
+        down = [] of Time::Instant
+        backend = ScriptedBackend.new do |n, line|
+          down << Time.instant if n == 6
+          next nil if n > 5 && Time.instant - down[0] < long.milliseconds
+          {200, carries?(line, "p77") ? BIG : PAGE}
+        end
+        run = mine(backend, names)
+        run.found.should eq([{"p77", M::Evidence::Length, confirmed}])
+        run.progress.names_done.should eq(600)
+        run.progress.names_untested.should eq(0)
+        run.stopped.should be_false
+      end
+    end
+
+    it "asks a name again whose confirmation was cut off" do
+      alone = 0
+      backend = ScriptedBackend.new do |_, line|
+        only = line.scan(/[&?](\w+)=/).map(&.[1]) == ["q", "p77"]
+        alone += 1 if only
+        next nil if only && {2, 3}.includes?(alone) # the first one is what nominated it
+        {200, carries?(line, "p77") ? BIG : PAGE}
+      end
+      mine(backend, names, concurrency: 1).found.should eq([{"p77", M::Evidence::Length, confirmed}])
+    end
+
+    it "leaves out the name that takes it down each time, and no other" do
+      down = 0
+      backend = ScriptedBackend.new do |_, line|
+        down = 4 if carries?(line, "p300")
+        next nil if (down -= 1) >= 0
+        {200, carries?(line, "p77") ? BIG : PAGE}
+      end
+      run = mine(backend, names)
+      run.found.map(&.[0]).should contain("p77")
+      run.found.map(&.[0]).should_not contain("p301")
+      run.progress.names_done.should eq(600)
+      run.progress.names_untested.should be <= 1
+      run.stopped.should be_false
+    end
+
+    it "ends, and says so, when it does not come back" do
+      backend = ScriptedBackend.new { |n, _| n < 6 ? {200, PAGE} : nil }
+      run = mine(backend, names)
+      run.found.should be_empty
+      run.stopped.should be_true
+      run.errors.join.should contain("stopped answering")
+      run.progress.names_done.should be < 300
+      backend.sent.should be < 30
+    end
+
+    # Three connections in ten break, whatever they carry.
+    it "does not take a broken connection for a name's doing" do
+      random = Random.new(11)
+      8.times do
+        backend = ScriptedBackend.new { |n, _| n > 5 && random.rand < 0.3 ? nil : {200, PAGE} }
+        mine(backend, names, retries: 1).found.should be_empty
+      end
+    end
+  end
+
+  # One request in ten fails on the server, so two in a row are no proof.
+  it "finishes on a target that only drops some of its requests" do
+    backend = ScriptedBackend.new { |i, _| i > 12 && i % 60 < 3 ? nil : {200, PAGE} }
+    run = mine(backend, names, concurrency: 1, buckets: 1)
+    run.stopped.should be_false
+    run.progress.names_done.should eq(600)
+    run.progress.names_untested.should be < 6
+  end
+
+  it "waits for the target however often its page changed before" do
+    login = "<h1>Please sign in</h1> <form>Email Password Remember</form>"
+    backend = ScriptedBackend.new do |i, _|
+      next {503, "down"} if 700 <= i < 703
+      {200, i > 40 && i < 700 && i % 60 < 2 ? login : PAGE}
+    end
+    run = mine(backend, (1..6000).map { |i| "p#{i}" }, concurrency: 1, buckets: 8)
+    run.stopped.should be_false
+    run.progress.names_done.should eq(6000)
+  end
+
+  it "keeps a name that breaks the connection where others do now and then" do
+    found = (1..60).count do |seed|
+      random = Random.new(seed)
+      backend = ScriptedBackend.new { |i, line| carries?(line, "p77") || i > 12 && random.rand < 0.3 ? nil : {200, PAGE} }
+      mine(backend, names.first(128), retries: 1).found.any?(&.[0].==("p77"))
+    end
+    found.should be > 48
+  end
+
+  it "does not take dropped requests for a name's doing when each name is asked by itself" do
+    wrong = (1..30).sum do |seed|
+      random = Random.new(seed)
+      backend = ScriptedBackend.new { |i, _| i > 14 && random.rand < 0.3 ? nil : {200, PAGE} }
+      mine(backend, names.first(300), concurrency: 10, buckets: 1).found.size
+    end
+    wrong.should be < 4
+  end
+
+  describe "a page that prints its own URL" do
+    permalink = ->(line : String) { "#{PAGE}<a href='#{line.split(' ')[1]}'>permalink</a>" }
+    other = "<h1>Trace</h1> <form>Email Password Remember</form>"
+
+    it "is searched when a parameter replaces it" do
+      backend = ScriptedBackend.new { |_, line| {200, carries?(line, "p77") ? other : permalink.call(line)} }
+      mine(backend, names).found.map(&.[0]).should eq(["p77"])
+      backend.sent.should be < 60
+    end
+
+    it "does not cost a request for each name when another one comes once" do
+      odd = true
+      backend = ScriptedBackend.new do |_, line|
+        next {200, permalink.call(line)} unless odd && carries?(line, "p1")
+        odd = false
+        {200, other}
+      end
+      mine(backend, names).found.should be_empty
+      backend.sent.should be < 40
+    end
+  end
+
+  it "wants a server error three times" do
+    alone = 0
+    backend = ScriptedBackend.new do |_, line|
+      only = line.scan(/[&?](\w+)=/).map(&.[1]) == ["q", "p1"]
+      {only && (alone += 1) <= 3 ? 500 : 200, PAGE}
+    end
+    mine(backend, ["p1"], concurrency: 1).found.should be_empty
+    alone.should be > 3
+  end
+
+  # Whatever carries `logout` ends the session, and the next requests get the login page behind
+  # the same 200 until it is there again.
+  describe "a name that shows the login page for a moment" do
+    login = "<h1>Please sign in</h1> <form>Email Password Remember</form>"
+
+    {1, 2, 3, 6}.each do |long|
+      it "does not hide the others, #{long} requests long" do
+        out = 0
+        backend = ScriptedBackend.new do |_, line|
+          out = long if carries?(line, "logout")
+          next {200, login} if (out -= 1) >= 0
+          {200, carries?(line, "p77") ? BIG : PAGE}
+        end
+        run = mine(backend, names[0, 300] + ["logout"], concurrency: 1)
+        run.found.map(&.[0]).should contain("p77")
+        (run.found.map(&.[0]) - ["p77", "logout"]).should be_empty
+        run.notes.should_not contain("varies by itself")
+      end
+    end
+  end
 end

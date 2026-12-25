@@ -589,18 +589,19 @@ describe "Gori::Miner::Baseline#calibrate reference guards" do
   base = "GET /s?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
   loc = M::Location::Query
 
-  it "builds NO reference from a width the target never accepted" do
-    # The target refuses every request carrying gori's control names, at every width. Locking
-    # the refusal in as the anchor makes every ordinary 200 a Status diff — the whole wordlist
-    # reported as hidden parameters, at Confirmed confidence.
+  it "takes the refusal for the reference when one made-up name is refused" do
+    # The target refuses every request carrying gori's control names, at every width.
     # `refuse_over: 1` — the base request's own `q` is fine, any control on top of it is not,
     # at every width down to one candidate.
     backend = WidthAwareBackend.new(refuse_over: 1)
     b = M::Baseline.new(backend, base, calibrate_cfg(stability_rounds: 2))
     report = b.calibrate([loc], {loc => 32})
-    report.reference_for(loc).should be_nil
-    report.reflection_only[loc]?.should be_true
-    report.warning.not_nil!.should contain("refuses every bucket width")
+    # The refusal is the anchor of what is refused the same way, one name at a time.
+    report.reference_for(loc).not_nil!.probe.metrics.status.should eq(400)
+    report.width_for(loc).should eq(1)
+    report.gates.should eq(Set{loc})
+    report.expects?(200, loc).should be_false
+    report.note.not_nil!.should contain("each name is asked by itself")
   end
 
   it "mines a location that reacts only in BYTES against a reference" do

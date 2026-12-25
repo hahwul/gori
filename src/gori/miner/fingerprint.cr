@@ -2,6 +2,7 @@ require "../fuzz/matcher"
 require "../fuzz/response_page"
 require "../repeater/engine"
 require "./content"
+require "./listing"
 
 module Gori::Miner
   # A decoded view of one response: metrics + the SET of canary tokens that appear in the
@@ -21,7 +22,10 @@ module Gori::Miner
     # The body, for calibration to read (`Content.of`). Dropped once it has.
     page : Fuzz::ResponsePage? = nil,
     # What of the location's calibrated text this response moved (`Content#read`).
-    moved : Content::Moved = Content::NONE do
+    moved : Content::Moved = Content::NONE,
+    # The candidates it does not name, at a location that names whatever it does not know
+    # (`Listing`).
+    unlisted : Array(String) = [] of String do
     # Whether `needle` (a `gq`+8-hex canary) was reflected. The ONE place reflection
     # membership is decided — both decide() (candidate detection) and the Baseline echo-API
     # control call this, so the suppression control can't drift from the detection it gates.

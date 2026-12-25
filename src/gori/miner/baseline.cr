@@ -109,13 +109,20 @@ module Gori::Miner
     # What `settle` learned about one location: the width to mine it at, the control probe it
     # ended on, the reference to diff against (nil = the plain baseline), and whether the
     # location must have its metric findings disabled — either because the target refuses every
-    # width, or because the size of its reaction to unknown parameters does not reproduce.
+    # width, or because the size of its reaction to unknown parameters does not reproduce. `gate`:
+    # it refuses names it does not know, and the reference is that refusal.
     record Settled,
       width : Int32,
       probe : Probe?,
       reference : Reference?,
       refused : Bool,
-      mute : Bool = false
+      mute : Bool = false,
+      gate : Bool = false
+
+    # What a location that refuses unknown names says to one of them by itself, whatever width it
+    # is mined at: `field` is a word of `{"errors":[{"field":"x"}]}` once, and at a width of 128 it
+    # is one 128 times.
+    record Lone, content : Content?, listing : Listing?
 
     record Report,
       status : Int32?,
@@ -190,14 +197,20 @@ module Gori::Miner
       size_muted : Set(Location) = Set(Location).new,
       # Statuses a location gives by itself now and then, whatever it is sent
       # (`Engine#send_probe`).
-      loose : Hash(Location, Set(Int32)) = Hash(Location, Set(Int32)).new do
+      loose : Hash(Location, Set(Int32)) = Hash(Location, Set(Int32)).new,
+      # Locations that refuse a request for one name they do not know (a strict schema). The
+      # refusal is what an answer is compared with there, and any other one means a known name.
+      gates : Set(Location) = Set(Location).new,
+      # Locations whose page names every parameter it does not know.
+      listings : Hash(Location, Listing) = Hash(Location, Listing).new,
+      lone : Hash(Location, Lone) = Hash(Location, Lone).new do
       def reachable? : Bool
         reachable
       end
 
       # Whether a probe answering `status` at `loc` answered as calibration was.
       def expects?(status : Int32?, loc : Location) : Bool
-        ordinary?(status, loc) || !!status.try { |s| statuses.includes?(s) }
+        ordinary?(status, loc) || !gates.includes?(loc) && !!status.try { |s| statuses.includes?(s) }
       end
 
       # …and with the page the run is judged against, not the error of a target that fails now
@@ -235,7 +248,23 @@ module Gori::Miner
     @loose = Hash(Location, Set(Int32)).new
     @seed : Inject::Seed
     # The pages each location's controls came back with, by status, for `Content.of`.
-    @pages = Hash(Location, Array({Int32?, Bytes})).new { |all, loc| all[loc] = [] of {Int32?, Bytes} }
+    @pages = Hash(Location, Array(ControlPage)).new { |all, loc| all[loc] = [] of ControlPage }
+
+    # A control's page, and the made-up names (long ones?) it answered.
+    record ControlPage, status : Int32?, body : Bytes, names : Array(String), long : Bool do
+      def width : Int32
+        names.size
+      end
+
+      # How many of the names it prints.
+      def printed : Int32
+        Listing.counts(body, names).count { |times| times > 0 }
+      end
+
+      def names_all? : Bool
+        printed == width
+      end
+    end
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
@@ -336,6 +365,7 @@ module Gori::Miner
       header_sets = probes.map(&.headers)
       header_controls = Hash(Location, Set(String)).new
       refused = [] of Location
+      gates = locations.each_with_index.select { |(_, j)| settled[j].try(&.gate) }.map(&.[0]).to_set
       size_muted = Set(Location).new
       locations.each_with_index do |loc, j|
         outcome = settled[j] || Settled.new(wide[j], controls[j], nil, false)
@@ -352,7 +382,7 @@ module Gori::Miner
         reflects_all[loc] = @echoed.has_key?(loc)
       end
 
-      note = calibration_note(refs, size_muted)
+      note = calibration_note(refs, size_muted, gates)
       Report.new(base.metrics.status, length_tol, words_tol, lines_tol,
         base.metrics.length, base.metrics.words, base.metrics.lines,
         stable, reflection_only, reflects_all,
@@ -362,8 +392,9 @@ module Gori::Miner
         # these in place (`Engine#widen_headers`).
         header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup,
         header_controls: header_controls, header_muted: @header_muted,
-        contents: contents(locations, refused, probes, base.metrics.status), echoes: @echoed,
-        size_muted: size_muted, loose: @loose)
+        contents: contents(locations, refused, gates, refs, probes, base.metrics.status), echoes: @echoed,
+        size_muted: size_muted, loose: @loose, gates: gates, listings: listings(locations, width, refs, probes),
+        lone: gates.to_h { |loc| {loc, lone(loc, refs[loc])} })
     end
 
     # The probes that show the page the target serves when it works, however often it does: any
@@ -378,14 +409,46 @@ module Gori::Miner
     # What the pages say at each location that was not refused, from the untouched request's
     # answers and the location's own controls. Only those with the baseline's own status: with a
     # 503 among them, all the pages agree on is what the error page says too.
-    private def contents(locations : Array(Location), refused : Array(Location), probes : Array(Probe),
-                         status : Int32?) : Hash(Location, Content)
+    # A location that refuses unknown names is read against its refusals.
+    private def contents(locations : Array(Location), refused : Array(Location), gates : Set(Location),
+                         refs : Hash(Location, Reference), probes : Array(Probe), status : Int32?) : Hash(Location, Content)
       found = Hash(Location, Content).new
       samples = probes.select { |probe| probe.metrics.status == status }.compact_map(&.page.try(&.body))
       locations.each do |loc|
         next if refused.includes?(loc)
-        controls = @pages[loc].compact_map { |(answered, body)| body if answered == status }
+        if gates.includes?(loc)
+          said(loc, refs[loc].width, refs[loc]).try { |content| found[loc] = content }
+          next
+        end
+        controls = @pages[loc].compact_map { |page| page.body if page.status == status }
         Content.of(samples, controls).try { |content| found[loc] = content }
+      end
+      found
+    end
+
+    # What the refusals of ordinary names at one width all say. A long one may be turned down for
+    # that, and so may the names like it, which `Engine#confirm_known` sees.
+    private def said(loc : Location, width : Int32, refusal : Reference) : Content?
+      Content.of(gate_pages(loc, width, refusal.probe.metrics.status).reject(&.long).map(&.body), [] of Bytes)
+    end
+
+    private def lone(loc : Location, refusal : Reference) : Lone
+      pages = gate_pages(loc, 1, refusal.probe.metrics.status)
+      Lone.new(said(loc, 1, refusal), Listing.of(pages.map { |page| {page.body, page.names} }))
+    end
+
+    # The locations whose every control printed the names it was sent.
+    private def listings(locations : Array(Location), width : Hash(Location, Int32),
+                         refs : Hash(Location, Reference), probes : Array(Probe)) : Hash(Location, Listing)
+      found = Hash(Location, Listing).new
+      locations.each do |loc|
+        next if (width[loc]? || 1) < 2
+        status = (refs[loc]?.try(&.probe) || probes.first).metrics.status
+        pages = @pages[loc].select { |page| page.status == status && page.width == width[loc]? }
+        next unless listing = Listing.of(pages.map { |page| {page.body, page.names} })
+        found[loc] = listing
+        next unless status == probes.first.metrics.status
+        probes.each { |probe| probe.page.try { |page| listing.unlisted(page.body, [] of {String, String}) } }
       end
       found
     end
@@ -403,7 +466,10 @@ module Gori::Miner
       # the width that was ASKED for, not the one the walk climbed down to. Metric findings are
       # off either way, so the narrow width buys nothing and costs everything: at width 1 a
       # 441-name wordlist is 441 refused requests instead of 4.
-      return Settled.new(want, p, nil, true) if refused
+      if refused
+        return Settled.new(want, p, nil, true) unless p && (gate = gate_at(loc, want, p, base))
+        return gate
+      end
       return Settled.new(w, p, nil, false) unless p
       return Settled.new(w, p, nil, false) unless reacts?(p, base, ltol, wtol, lntol)
       return Settled.new(w, p, nil, false) if @stopped.call
@@ -433,6 +499,66 @@ module Gori::Miner
       return Settled.new(w, p, nil, false, mute: true) unless long
       Settled.new(w, p, Reference.new(p.copy_with(page: nil), w, CONTROL_NAME_LEN,
         echo_factor(p, long, w, bands[0]), *bands, apart: apart_factor(p, long, w, bands[1])), false)
+    end
+
+    # Refusals that are about the name, not about who sends it or how often.
+    private def refusal?(status : Int32?) : Bool
+      return false unless status
+      status == 500 || (400 <= status < 500 && !{401, 403, 407, 408, 429}.includes?(status))
+    end
+
+    # Controls a location that refuses unknown names is measured with: two alike, of which one has
+    # no digit in its names, and a long one. What is refused for the way it is written is no schema.
+    GATE_CONTROLS = 3
+
+    # The refusals at one width.
+    private def gate_pages(loc : Location, width : Int32, status : Int32?) : Array(ControlPage)
+      @pages[loc].select { |page| page.width == width && page.status == status }
+    end
+
+    # A location that refuses one made-up name by itself, while the untouched request is fine: a
+    # schema that knows its fields. What it does NOT refuse is then what the run is looking for,
+    # so the refusal becomes the reference. Refusals that name every field they turn down are
+    # mined as wide as they do that; any other says no more than that one of the names was
+    # unknown, and each name has to be asked by itself. nil when it is not that.
+    private def gate_at(loc : Location, want : Int32, first : Probe, base : Probe) : Settled?
+      status = first.metrics.status
+      return nil unless refusal?(status) && still_works?(base)
+      wide = gate_pages(loc, want, status).min_of?(&.printed) || 0
+      [wide, 1].uniq!.each do |w|
+        next if w < 1
+        answers = Array(Probe?).new(GATE_CONTROLS, nil)
+        in_parallel(GATE_CONTROLS) do |i|
+          answers[i] = answer_with(status, loc, w, i < 2 ? CONTROL_NAME_LEN : CONTROL_NAME_LEN_LONG, lettered: i == 1)
+        end
+        return nil unless (refusal = answers[0]) && answers.none?(Nil)
+        next if w > 1 && !gate_pages(loc, w, status).all?(&.names_all?)
+        # Its size says nothing: the text about an unknown name may be of any length.
+        reference = Reference.new(refusal.copy_with(page: nil), w, CONTROL_NAME_LEN, 0.0, 0_i64, 0, 0)
+        return Settled.new(w, refusal, reference, false, mute: true, gate: true)
+      end
+      nil
+    end
+
+    # Whether the untouched request is answered as before, in one of a few tries.
+    private def still_works?(base : Probe) : Bool
+      TWIN_TRIES.times do
+        return false if @stopped.call
+        raw = send_with_retries(@base)
+        return false if raw.error
+        return true if raw.response.try(&.status) == base.metrics.status
+      end
+      false
+    end
+
+    # A control that is answered with `status`, nil when none was in a few tries.
+    private def answer_with(status : Int32?, loc : Location, width : Int32, name_len : Int32, lettered : Bool) : Probe?
+      TWIN_TRIES.times do
+        return nil if @stopped.call
+        return nil unless answer = control(loc, width, name_len, lettered)
+        return answer if answer.metrics.status == status
+      end
+      nil
     end
 
     # A control with the status the page has when it works, nil when there was none to be had. The
@@ -482,12 +608,33 @@ module Gori::Miner
         p = confirm
         break unless loose?(loc, p) && !@stopped.call # the untouched request gets it too
       end
+      # A location that refuses one name refuses every width: asked first, that saves the walk.
+      if w > MIN_CONTROL_WIDTH && (alone = refuses_one(loc, base))
+        return {MIN_CONTROL_WIDTH, alone, true}
+      end
+      halve(loc, w, p, base)
+    end
+
+    # The walk down from a width that was refused.
+    private def halve(loc : Location, w : Int32, p : Probe?, base : Probe) : {Int32, Probe?, Bool}
       while p && p.metrics.status != base.metrics.status && w > MIN_CONTROL_WIDTH
         break if @stopped.call
         w = {w // 2, MIN_CONTROL_WIDTH}.max
         p = control(loc, w, CONTROL_NAME_LEN)
       end
       {w, p, !p.nil? && p.metrics.status != base.metrics.status}
+    end
+
+    # The answer to one made-up name when it is refused, twice in a row (a target that fails now
+    # and then may have done it once) and without a digit in it as well.
+    private def refuses_one(loc : Location, base : Probe) : Probe?
+      alone = nil
+      2.times do |i|
+        return nil if @stopped.call
+        alone = control(loc, MIN_CONTROL_WIDTH, CONTROL_NAME_LEN, lettered: i == 1)
+        return nil if alone.nil? || alone.metrics.status == base.metrics.status
+      end
+      alone
     end
 
     # The bands to judge a probe against when the location's control is the anchor: the
@@ -535,8 +682,9 @@ module Gori::Miner
 
     # One control probe: `width` names no application has ever heard of, each `name_len` bytes,
     # each with its own canary value. nil when the send failed.
-    private def control(loc : Location, width : Int32, name_len : Int32) : Probe?
+    private def control(loc : Location, width : Int32, name_len : Int32, lettered : Bool = false) : Probe?
       bogus = bogus_bucket(width, name_len)
+      bogus = bogus.map { |(name, value)| {Canary.lettered(name), value} } if lettered
       bogus = bogus.map { |(name, value)| {seamed(name, loc), value} } if name_len == CONTROL_NAME_LEN_LONG
       @on_control.try(&.call(bogus))
       raw = send_with_retries(Inject.apply_with_spans(@seed, loc, bogus)[0])
@@ -547,7 +695,9 @@ module Gori::Miner
       # bucket whose values it is actually about.
       times = bogus.max_of { |(_, value)| probe.times(value) }
       @echoed[loc] = {@echoed[loc]? || 0, times}.max if times > 0
-      probe.page.try { |page| @pages[loc] << {probe.metrics.status, page.body} }
+      probe.page.try do |page|
+        @pages[loc] << ControlPage.new(probe.metrics.status, page.body, bogus.map(&.[0]), name_len == CONTROL_NAME_LEN_LONG)
+      end
       @header_muted << loc if bogus.any? { |(name, _)| probe.headers.includes?(name.downcase) }
       probe
     end
@@ -666,12 +816,20 @@ module Gori::Miner
     end
 
     # The purely informational half: the comparison changed shape, nothing is downgraded.
-    private def calibration_note(refs : Hash(Location, Reference), size_muted : Set(Location)) : String?
+    private def calibration_note(refs : Hash(Location, Reference), size_muted : Set(Location),
+                                 gates : Set(Location)) : String?
       notes = [] of String
-      unless refs.empty?
-        notes << "unknown parameters change the response at #{refs.keys.map(&.label).join("/")} — " \
+      gates.each do |loc|
+        status = refs[loc].probe.metrics.status
+        notes << "#{loc.label} refuses a name it does not know with HTTP #{status}, so one it does not refuse is reported" \
+                 "#{" — each name is asked by itself" if refs[loc].width == 1}"
+      end
+      reacting = refs.keys.reject { |loc| gates.includes?(loc) }
+      unless reacting.empty?
+        notes << "unknown parameters change the response at #{reacting.map(&.label).join("/")} — " \
                  "mined against a same-width control"
       end
+      size_muted -= gates
       unless size_muted.empty?
         notes << "no two answers to unknown parameters could be compared by size at " \
                  "#{size_muted.map(&.label).join("/")} — length, word and line findings disabled there"
@@ -745,9 +903,9 @@ module Gori::Miner
       m = probe.metrics
       ref = reference.try(&.probe.metrics)
       expected = ref ? ref.status : report.status
-      kind = if m.status != expected && !m.status.try { |s| report.statuses.includes?(s) }
+      kind = if m.status != expected && (report.gates.includes?(location) || !m.status.try { |s| report.statuses.includes?(s) })
                DiffKind::Status
-             elsif report.size_muted.includes?(location)
+             elsif report.size_muted.includes?(location) # a gate as well
                DiffKind::None
              else
                bands = bands_for(reference, report)
@@ -762,7 +920,9 @@ module Gori::Miner
 
   # Whether `probe` says something no calibration page did, or leaves out something they all said.
   def self.content_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
-    report.contents[location]?.try(&.moved?(probe.moved)) || false
+    return false unless content = report.contents[location]?
+    # Of the refusal of a whole bucket only what is gone counts: "did you mean `sort`?" is still one.
+    report.gates.includes?(location) && report.width_for(location) != 1 ? content.lacks?(probe.moved) : content.moved?(probe.moved)
   end
 
   # A difference no count shows.
@@ -801,7 +961,7 @@ module Gori::Miner
 
   def self.headers_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
     return false unless seen = report.header_seen
-    return false if report.header_muted.includes?(location)
+    return false if report.header_muted.includes?(location) || report.gates.includes?(location)
     control = report.header_controls[location]?
     # New: in neither the baseline's responses nor this location's control. Missing: constant
     # in the baseline, kept by this location's control, gone from the probe. A value is only
