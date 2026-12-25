@@ -129,6 +129,55 @@ module Gori
       list
     end
 
+    # A byte-limited listing. Stop when the consumer refuses a row, but report
+    # the count and size of the whole selection at the same SQLite snapshot.
+    # A missing issue is different from an existing issue with no copies.
+    def each_evidence_from(issue_id : Int64?, offset : Int32, &accept : IssueEvidenceMeta -> Bool) : {Int32, Int64}?
+      @db.transaction do |tx|
+        conn = tx.connection
+        if issue_id && !conn.query_one?("SELECT 1 FROM issues WHERE id = ?", issue_id, as: Int64)
+          next nil
+        end
+
+        # Match try_read_evidence_meta's skip of unknown kinds before counting
+        # or applying the offset, including in projects written by a newer build.
+        args = LinkRefKind.values.map { |kind| kind.label.as(DB::Any) }
+        where = "source_kind IN (#{Array.new(args.size, "?").join(',')})"
+        if issue_id
+          where += " AND id IN (SELECT evidence_id FROM evidence_issue_links WHERE issue_id = ?)"
+          args << issue_id
+        end
+        total, bytes = conn.query_one("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM issue_evidence WHERE #{where}",
+          args: args, as: {Int64, Int64})
+        order = issue_id ? "created_at, id" : "created_at DESC, id DESC"
+        read_evidence_window(conn, where, args, order, offset, total, &accept) if offset < total
+        {total.to_i, bytes}
+      end
+    end
+
+    # Sort IDs first so only a bounded window needs the linked issue IDs
+    # and other metadata. IN does not preserve order, so order the result too.
+    private def read_evidence_window(conn : DB::Connection, where : String, args : Array(DB::Any),
+                                     order : String, offset : Int32, total : Int64, &) : Nil
+      window = 128
+      sql = <<-SQL
+        SELECT #{EVIDENCE_META_COLS} FROM issue_evidence WHERE id IN (
+          SELECT id FROM issue_evidence WHERE #{where} ORDER BY #{order} LIMIT #{window} OFFSET ?
+        ) ORDER BY #{order}
+        SQL
+      pos = offset.to_i64
+      while pos < total
+        conn.query(sql, args: args + [pos] of DB::Any) do |rs|
+          rs.each do
+            if meta = try_read_evidence_meta(rs)
+              return unless yield meta
+            end
+          end
+        end
+        pos += window
+      end
+    end
+
     def get_evidence_meta(id : Int64) : IssueEvidenceMeta?
       @db.query("SELECT #{EVIDENCE_META_COLS} FROM issue_evidence WHERE id = ?", id) do |rs|
         return try_read_evidence_meta(rs) if rs.move_next
