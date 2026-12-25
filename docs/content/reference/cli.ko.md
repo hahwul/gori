@@ -792,6 +792,7 @@ gori run mine <flow-id> --locations query,headers --wordlist params.txt
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스와 명시적 제외 규칙은 그대로 적용) |
 | `--locations=LIST` | `query`, `form`, `multipart`, `json`, `headers`, `cookies`. 기본값은 `query`이고, 요청 본문이 폼이나 JSON이면 `form`이나 `json`이 더해집니다. `multipart`, `headers`, `cookies`는 명시해야만 실행됩니다 |
 | `--wordlist`, `--bucket=N` | 후보 이름(파일, 또는 저장한 [wordlist](#run-wordlist)의 이름)과 버킷 크기 |
+| `--values=LIST` | 무작위 값으로 찾지 **못한** 이름을 다시 보낼 값. 값마다 목록 전체를 한 번씩 더 돕니다. 기본값은 `1,true`이고 쓰기 메서드에서는 없습니다. `none`으로 끕니다. JSON에서 숫자, `true`, `false`, `null`은 그대로, 나머지는 문자열로 나갑니다 |
 | `--name=NAME` | 워드리스트보다 먼저 시험할 이름(여러 번 지정하거나 쉼표로 구분). 예: `sitemap params`가 다른 엔드포인트에서 찾은 이름 |
 | `--payload-from='<QL> param-names'` / `'<QL> response-names'` | 프로젝트의 캡처 데이터에서 읽은 후보 이름. `--name` 다음, 내장 목록과 `--wordlist`보다 **앞서** 시험합니다(반복 가능, `--flow`/`--project`/`--db`나 `GORI_PROJECT` 필요). `--payload-from-sensitive`, `--payload-from-locations`, `--payload-from-max-flows`, `--payload-from-max-values`는 `fuzz`와 같이 적용됩니다 |
 | `--concurrency` (10), `--rate`, `--throttle`, `--timeout`, `--retries` (1), `--max-requests=N` | 속도 제어 |

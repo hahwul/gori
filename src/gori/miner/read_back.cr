@@ -17,9 +17,10 @@ module Gori::Miner
   # What a mine of a state-changing request does to the target, said before it starts. A note
   # and not a gate: the operator picked this request, and mass assignment can only be mined by
   # writing.
-  def self.write_note(request : Bytes) : String?
+  def self.write_note(request : Bytes, values : Array(String) = [] of String) : String?
     return nil unless method = write_method(request)
-    "every probe is a #{method}, so a field the target accepts keeps a random gori value"
+    kept = values.empty? ? "a random gori value" : "a random gori value, or #{values.join(" or ")}"
+    "every probe is a #{method}, so a field the target accepts keeps #{kept}"
   end
 
   # What a mine of a state-changing request left in the target.

@@ -293,7 +293,7 @@ describe "MCP mine_status{skipped}" do
         start = call_json(tools, "mine_start",
           {"template" => "GET /m HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n",
            "url" => "http://127.0.0.1:#{port}", "locations" => "headers",
-           "wordlist" => wl, "max_requests" => 1,
+           "wordlist" => wl, "values" => [] of String, "max_requests" => 1,
            "concurrency" => 1, "allow_unscoped" => true}.to_json)
         st = call_json(tools, "mine_status", %({"job_id":#{start["job_id"].as_s.to_json}}))
         st["candidate_names"].as_i.should be > st["names_total"].as_i
@@ -336,7 +336,7 @@ describe "MCP mine_status{skipped}" do
       tools = tools_for(store)
       start = call_json(tools, "mine_start",
         {"template" => "GET /m HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n",
-         "url" => "http://127.0.0.1:#{port}", "locations" => "query,json", "max_requests" => 1,
+         "url" => "http://127.0.0.1:#{port}", "locations" => "query,json", "values" => [] of String, "max_requests" => 1,
          "concurrency" => 1, "allow_unscoped" => true}.to_json)
       st = call_json(tools, "mine_status", %({"job_id":#{start["job_id"].as_s.to_json}}))
       row = st["skipped"].as_a.find! { |r| r["location"].as_s == "json" }

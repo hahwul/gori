@@ -36,6 +36,11 @@ module Gori::Tui
     CONC_CHOICES   = [5, 10, 20, 40]
     NOTIFY_CHOICES = Miner::NotifyMode.values
 
+    # What each name is sent with beside a random value (`Miner::Config#values`), each choice with
+    # those before it. Any other value is free text: `gori run mine --values` / MCP `values`.
+    VALUE_CHOICES = [([] of String), Miner::SWITCH_VALUES, Miner::SWITCH_VALUES + ["0", "false"]]
+    VALUE_LABELS  = ["random", "+1, true", "+0, false"]
+
     # Hard ceiling on REQUESTS the run may put on the target (retries and redirect hops
     # each charge it — `Fuzz::CappedBackend`, the same counter `--max-requests` and MCP's
     # `max_requests` are enforced against). nil = uncapped, which is what every TUI run
@@ -73,6 +78,10 @@ module Gori::Tui
     @prefilled : {Int32, Int32, Int32, {Int32, Int32, Int32}}? = nil
     @prefilled_rate : Int32? = nil
     @kept_rate : Float64? = nil
+    # False until the values row is moved: the config then keeps what it has, and one that has
+    # none leaves it to each request's method (`Miner::Config#values_for`).
+    @values_moved = false
+    @values_kept : Array(String)? = nil
 
     # `macro_sessions` are the project's saved Repeater sessions, `{id, label}` — the choices of
     # the macro step cycler (#1350). The overlay has no text field, so a macro is picked FROM the
@@ -89,6 +98,7 @@ module Gori::Tui
       @notify_idx = NOTIFY_CHOICES.index(Miner::NotifyMode::WhenFound) || 0
       @maxreq_idx = 0
       @rate_idx = 0
+      @values_idx = VALUE_CHOICES.index(Miner::Config.new.values_for(@seed.request)) || 0
       @keep_alive = true
       @cachebuster = true
       @selected = 0
@@ -154,6 +164,8 @@ module Gori::Tui
       prefill_macro(c.request_macro)
       @rate_idx = RATE_CHOICES.index { |r| r.try(&.to_f) == c.rps } || @rate_idx
       @prefilled_rate = @rate_idx
+      @values_kept = c.values
+      c.values.try { |values| @values_idx = VALUE_CHOICES.index(values) || @values_idx }
       # A rate the cycler has no choice for (a CLI/MCP-authored session): shown as it is until
       # the row is moved, never as the "off" the cycler happens to rest on.
       @kept_rate = RATE_CHOICES[@rate_idx].try(&.to_f) == c.rps ? nil : c.rps
@@ -174,11 +186,11 @@ module Gori::Tui
       @macro_fail_idx = MACRO_FAIL_CHOICES.index(m.on_failure) || 0
     end
 
-    # Rows: one per applicable location, then max-requests + concurrency + notification
+    # Rows: one per applicable location, then max-requests + concurrency + values + notification
     # cyclers, then the keep-alive and cache-buster checkboxes, then the three macro cyclers
     # (#1350), then the rate cycler, then Start.
     private def row_count : Int32
-      @seed.applicable.size + 10
+      @seed.applicable.size + 11
     end
 
     private def maxreq_row : Int32
@@ -189,43 +201,47 @@ module Gori::Tui
       @seed.applicable.size + 1
     end
 
-    private def notify_row : Int32
+    private def values_row : Int32
       @seed.applicable.size + 2
+    end
+
+    private def notify_row : Int32
+      @seed.applicable.size + 3
     end
 
     # Reuse one connection across the run's probes — a checkbox rather than a cycler
     # because it is a plain on/off, matching the Discover overlay's own keep-alive row.
     private def keepalive_row : Int32
-      @seed.applicable.size + 3
+      @seed.applicable.size + 4
     end
 
     # Append a unique cache-busting query param to every probe — a checkbox like keep-alive, a
     # plain on/off. Default ON: a mine must not poison the shared cache the target's users hit.
     private def cachebuster_row : Int32
-      @seed.applicable.size + 4
+      @seed.applicable.size + 5
     end
 
     # The request-time macro's three rows (#1350): which saved Repeater session to replay before
     # each request, how often, and what a failure does. The second and third are inert while no
     # step is picked, and draw as such rather than as knobs that would do nothing.
     private def macro_row : Int32
-      @seed.applicable.size + 5
-    end
-
-    private def macro_every_row : Int32
       @seed.applicable.size + 6
     end
 
-    private def macro_fail_row : Int32
+    private def macro_every_row : Int32
       @seed.applicable.size + 7
     end
 
-    private def rate_row : Int32
+    private def macro_fail_row : Int32
       @seed.applicable.size + 8
     end
 
-    private def start_row : Int32
+    private def rate_row : Int32
       @seed.applicable.size + 9
+    end
+
+    private def start_row : Int32
+      @seed.applicable.size + 10
     end
 
     # Is a macro step picked? The other two macro rows mean nothing without one.
@@ -301,6 +317,7 @@ module Gori::Tui
       case @selected
       when maxreq_row                                 then @maxreq_idx = (@maxreq_idx + d) % MAX_REQ_CHOICES.size
       when conc_row                                   then @conc_idx = (@conc_idx + d) % CONC_CHOICES.size
+      when values_row                                 then adjust_values(d)
       when notify_row                                 then @notify_idx = (@notify_idx + d) % NOTIFY_CHOICES.size
       when keepalive_row                              then @keep_alive = !@keep_alive
       when cachebuster_row                            then @cachebuster = !@cachebuster
@@ -312,6 +329,23 @@ module Gori::Tui
         @prefilled_rate = nil
         @rate_idx = (@rate_idx + d) % RATE_CHOICES.size
       end
+    end
+
+    private def adjust_values(d : Int32) : Nil
+      # Out of a value set the row has no choice for, onto the first one there is.
+      @values_idx = values_unlisted ? 0 : (@values_idx + d) % VALUE_CHOICES.size
+      @values_moved = true
+    end
+
+    # What the row says while it rests on something that is not one of its choices: the session's
+    # own values, or a marked set in which only some of the requests get any.
+    private def values_unlisted : String?
+      return nil if @values_moved
+      if kept = @values_kept
+        return VALUE_CHOICES.includes?(kept) ? nil : "#{kept.join(", ")} (session)"
+      end
+      writes = ([@seed] + @extra_seeds).map { |seed| !Miner.write_method(seed.request).nil? }.uniq!
+      writes.size > 1 ? "+1, true (not on requests that write)" : nil
     end
 
     private def adjust_macro(d : Int32) : Nil
@@ -332,9 +366,7 @@ module Gori::Tui
         @keep_alive = !@keep_alive
       elsif @selected == cachebuster_row
         @cachebuster = !@cachebuster
-      elsif @selected == maxreq_row || @selected == conc_row || @selected == notify_row ||
-            @selected == macro_row || @selected == macro_every_row || @selected == macro_fail_row ||
-            @selected == rate_row
+      elsif @selected != start_row
         adjust(1)
       end
     end
@@ -352,6 +384,7 @@ module Gori::Tui
       now = cycler_state
       c.concurrency = CONC_CHOICES[@conc_idx] unless was && was[0] == now[0]
       c.notify = NOTIFY_CHOICES[@notify_idx] unless was && was[1] == now[1]
+      c.values = VALUE_CHOICES[@values_idx].dup if @values_moved
       c.max_requests = MAX_REQ_CHOICES[@maxreq_idx].try(&.to_i64) unless was && was[2] == now[2]
       c.keep_alive = @keep_alive
       c.cachebuster = @cachebuster
@@ -514,10 +547,23 @@ module Gori::Tui
           {"macro on failure:", MACRO_FAIL_CHOICES.map(&.token), @macro_fail_idx}
         elsif i == rate_row
           rate_cycler
+        elsif i == values_row
+          values_cycler
         else
           {"notification:", NOTIFY_CHOICES.map(&.label), @notify_idx}
         end
       Frame.option_cycle(screen, x, py, right, bg, label, options, idx, sel)
+    end
+
+    # `(auto)` until the row is moved: the run then leaves out a location where each name takes a
+    # request of its own (`Miner::Engine#values_skipped`), and does not once the values were chosen.
+    private def values_cycler : {String, Array(String), Int32}
+      if rest = values_unlisted
+        return {"values:", [rest], 0}
+      end
+      auto = !@values_moved && @values_kept.nil? && !VALUE_CHOICES[@values_idx].empty?
+      labels = VALUE_LABELS.map_with_index { |label, i| auto && i == @values_idx ? "#{label} (auto)" : label }
+      {"values:", labels, @values_idx}
     end
 
     private def rate_cycler : {String, Array(String), Int32}

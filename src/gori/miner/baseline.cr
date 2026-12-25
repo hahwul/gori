@@ -203,7 +203,9 @@ module Gori::Miner
       gates : Set(Location) = Set(Location).new,
       # Locations whose page names every parameter it does not know.
       listings : Hash(Location, Listing) = Hash(Location, Listing).new,
-      lone : Hash(Location, Lone) = Hash(Location, Lone).new do
+      lone : Hash(Location, Lone) = Hash(Location, Lone).new,
+      # The untouched request's answers, for a second calibration of the same page (`calibrate`).
+      samples : Array(Probe) = [] of Probe do
       def reachable? : Bool
         reachable
       end
@@ -273,7 +275,8 @@ module Gori::Miner
                    seed : Inject::Seed? = nil,
                    @limiter : LimitBackend? = nil,
                    @reader : Reader = Reader.new,
-                   @side_by_side : Bool = true)
+                   @side_by_side : Bool = true,
+                   @keep_samples : Bool = false)
       @seed = seed || Inject::Seed.new(@base)
       @echoed = Hash(Location, Int32).new
       @header_muted = Set(Location).new
@@ -288,52 +291,21 @@ module Gori::Miner
     # counter all read as calm at 8 and react at the width the run then mines with — so the
     # control answered a question nobody had asked, and every bucket of the run went on to
     # bisect a reaction the calibration had been shaped to miss.
+    #
+    # `samples` are the untouched request's answers from an earlier calibration of the same page:
+    # what it does by itself is known, and only the controls go out.
     def calibrate(locations : Array(Location),
-                  widths : Hash(Location, Int32) = Hash(Location, Int32).new) : Report
-      rounds = @config.effective_stability_rounds
-      # Calibration is pure round-trip time and it runs BEFORE a single candidate is tested,
-      # so on a real target its cost is RTTs of dead air at the head of every mine — on a
-      # 100ms origin that is most of a second before the run does anything. The probes do not
-      # depend on each other (the stability rounds are N copies of the same request; the
-      # controls are one independent bucket per location), so they all go out in ONE wave.
-      #
-      # They used to go in TWO, stability then controls, because the controls are JUDGED
-      # against the tolerance the stability rounds establish. But judging is not sending: a
-      # control's bytes do not depend on the bands, only its verdict does. One RTT, not two.
-      #
-      # Indexed writes, not appends: the first ordinary probe is the round the whole report is
-      # built from, so the answer must not depend on which fiber finished first.
-      slots = Array(Probe?).new(rounds, nil)
-      controls = Array(Probe?).new(locations.size, nil)
+                  widths : Hash(Location, Int32) = Hash(Location, Int32).new,
+                  samples : Array(Probe) = [] of Probe) : Report
       wide = locations.map { |loc| (widths[loc]? || 8).clamp(1, 1024) }
-      # The first STABILITY round's failure reason, kept for the `unreachable` report: when NO
-      # round answered, "baseline unreachable" alone sends the operator looking for a target
-      # problem gori already has the name of (`connection refused`, a scope refusal, a
-      # timeout). A control's failure is not that fact — it only costs the location its
-      # reference, and the location is then mined against the plain baseline as before.
-      first_error = nil.as(String?)
-      in_parallel(rounds + locations.size) do |i|
-        next if @stopped.call
-        if i < rounds
-          raw = send_with_retries(@base)
-          if err = raw.error
-            first_error ||= err
-          else
-            slots[i] = @reader.probe(raw)
-          end
-        else
-          j = i - rounds
-          controls[j] = control(locations[j], wide[j], CONTROL_NAME_LEN)
-        end
-      end
-      probes = slots.compact
-      return unreachable(first_error) if probes.empty?
+      samples, controls, first_error = ask(locations, wide, samples)
+      return unreachable(first_error) if samples.empty?
 
-      statuses = probes.compact_map(&.metrics.status).uniq!
+      statuses = samples.compact_map(&.metrics.status).uniq!
       stable = statuses.size <= 1
       # A target that fails now and then: its error page is neither the page to compare with nor
       # a measure of how much that one moves. An answer like it is asked again (`Report#loose`).
-      probes = ordinary(probes)
+      probes = ordinary(samples)
       base = probes.first
       (statuses - [base.metrics.status]).each do |status|
         locations.each { |loc| (@loose[loc] ||= Set(Int32).new) << status }
@@ -394,7 +366,49 @@ module Gori::Miner
         header_controls: header_controls, header_muted: @header_muted,
         contents: contents(locations, refused, gates, refs, probes, base.metrics.status), echoes: @echoed,
         size_muted: size_muted, loose: @loose, gates: gates, listings: listings(locations, width, refs, probes),
-        lone: gates.to_h { |loc| {loc, lone(loc, refs[loc])} })
+        lone: gates.to_h { |loc| {loc, lone(loc, refs[loc])} }, samples: @keep_samples ? samples : [] of Probe)
+    end
+
+    # The untouched request's answers — `samples` when there are some already — each location's
+    # control, and why the first round that got no answer got none.
+    private def ask(locations : Array(Location), wide : Array(Int32),
+                    samples : Array(Probe)) : {Array(Probe), Array(Probe?), String?}
+      rounds = samples.empty? ? @config.effective_stability_rounds : 0
+      # Calibration is pure round-trip time and it runs BEFORE a single candidate is tested,
+      # so on a real target its cost is RTTs of dead air at the head of every mine — on a
+      # 100ms origin that is most of a second before the run does anything. The probes do not
+      # depend on each other (the stability rounds are N copies of the same request; the
+      # controls are one independent bucket per location), so they all go out in ONE wave.
+      #
+      # They used to go in TWO, stability then controls, because the controls are JUDGED
+      # against the tolerance the stability rounds establish. But judging is not sending: a
+      # control's bytes do not depend on the bands, only its verdict does. One RTT, not two.
+      #
+      # Indexed writes, not appends: the first ordinary probe is the round the whole report is
+      # built from, so the answer must not depend on which fiber finished first.
+      slots = Array(Probe?).new(rounds, nil)
+      controls = Array(Probe?).new(locations.size, nil)
+      # The first STABILITY round's failure reason, kept for the `unreachable` report: when NO
+      # round answered, "baseline unreachable" alone sends the operator looking for a target
+      # problem gori already has the name of (`connection refused`, a scope refusal, a
+      # timeout). A control's failure is not that fact — it only costs the location its
+      # reference, and the location is then mined against the plain baseline as before.
+      first_error = nil.as(String?)
+      in_parallel(rounds + locations.size) do |i|
+        next if @stopped.call
+        if i < rounds
+          raw = send_with_retries(@base)
+          if err = raw.error
+            first_error ||= err
+          else
+            slots[i] = @reader.probe(raw)
+          end
+        else
+          j = i - rounds
+          controls[j] = control(locations[j], wide[j], CONTROL_NAME_LEN)
+        end
+      end
+      {samples.empty? ? slots.compact : samples, controls, first_error}
     end
 
     # The probes that show the page the target serves when it works, however often it does: any

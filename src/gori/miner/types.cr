@@ -122,10 +122,18 @@ module Gori
       # without this a mine against a target that denies every candidate looked identical to
       # one that allowed them all. nil for any non-gRPC target (see `Fuzz::GrpcVerdict`).
       grpc_status : Int32? = nil,
-      grpc_message : String? = nil
+      grpc_message : String? = nil,
+      # The value it was found with, unless that was a random one (`Config#values`).
+      value : String? = nil do
+      # The name as a list shows it, with the value it takes: `debug=1`.
+      def label : String
+        value ? "#{name}=#{value}" : name
+      end
+    end
 
     # Live counters. `names_done/names_total` is the stable progress bar; `sent` is the
-    # real request count (always larger — bucketing + bisection + confirmation).
+    # real request count (always larger — bucketing + bisection + confirmation). A name counts once
+    # for the random value and once more for each of `Config#values`.
     record Progress,
       names_total : Int64,
       names_done : Int64,
@@ -140,7 +148,21 @@ module Gori
       # failed (a timeout, a rate limit that outlasted its retries) or nothing could be injected.
       # `names_done` includes them so the bar stays monotonic; this is what keeps a run that
       # lost a bucket from reading as one that tested every name.
-      names_untested : Int64 = 0_i64
+      names_untested : Int64 = 0_i64,
+      # How many values each name is sent with (the random one included), and the one of
+      # `Config#values` that is out now.
+      passes : Int32 = 1,
+      value : String? = nil do
+      # What `names_total` counts, in a word.
+      def unit : String
+        passes > 1 ? "checks" : "names"
+      end
+
+      # …and what one that is left was not.
+      def asked : String
+        passes > 1 ? "made" : "tested"
+      end
+    end
 
     # Engine → consumer events. A union of records (matches Fuzz's pattern so a
     # Channel(Event) carries them without boxing). Progress is droppable (latest wins);
@@ -157,16 +179,31 @@ module Gori
 
     alias Event = BaselineEvent | FindingEvent | ProgressEvent | DoneEvent | ErrorEvent
 
-    # What a run that FINISHED with nothing found cannot see, said once by every surface. Every
-    # value the miner sends is a fresh `Canary`, so a switch that only acts on its own value
-    # (`debug=1`) answers like the baseline and reads as absent — and was concluded absent.
-    #
-    # The way to check is to fuzz the NAME with the value held. A fuzz of a likely name's value
-    # is refused, because the request has no such parameter.
-    NOTHING_FOUND_NOTE = "each name was sent with a random value, so a parameter that only " \
-                         "reacts to a specific one (debug=1, admin=true) does not show. To check, " \
-                         "send the request once with ?NAME=1 added, then fuzz the word NAME with " \
-                         "likely names"
+    # The values a name is sent with after its random one, unless the operator says otherwise: what
+    # a switch is most often turned on with. `debug=1` answers a random value like the untouched
+    # page.
+    SWITCH_VALUES = ["1", "true"]
+
+    # `Config#values` from a surface's list, of which `none` by itself is the empty one. A `String`
+    # is a comma list; the entries of an array are taken as they are.
+    def self.parse_values(given : Array(String) | String) : Array(String)
+      values = given.is_a?(String) ? given.split(',').map(&.strip) : given
+      values = values.reject(&.empty?).uniq!
+      values.size == 1 && values[0].compare("none", case_insensitive: true) == 0 ? [] of String : values
+    end
+
+    # What a run that FINISHED with nothing found cannot see, said once by every surface: a
+    # parameter that only acts on a value it was not sent with reads as absent. `values` are the
+    # ones that went out and `skipped` where they did not (`Engine#values_sent`, `#values_skipped`).
+    # Where every location refuses any name (`refused`), no value would have shown more.
+    def self.nothing_found_note(values : Array(String), skipped : Array(Location) = [] of Location, *, refused : Bool = false) : String
+      return "the target refuses any name that is added, so only one whose value came back in the refusal would have shown" if refused
+      return "each name was sent with a random value, so a parameter that only reacts to a specific " \
+             "one (debug=1, admin=true) does not show. To check, mine again with such values" if values.empty?
+      where = skipped.empty? ? "" : " (not at #{skipped.map(&.label).join(", ")})"
+      "each name was sent with a random value and then with #{values.join(", ")}#{where}, so a parameter that only reacts to " \
+      "another one (role=admin) does not show. To check, mine again with that value"
+    end
 
     # Fixed-length canary so no canary can be a substring of another (which would
     # wrongly attribute a reflection). "gq" + 8 lower-hex chars — all URL/JSON/header/cookie
@@ -338,6 +375,10 @@ module Gori
       # this one). First so a `max_requests`-capped run spends its budget on the likeliest
       # guesses. Merged and de-duplicated by `Plan.build`, like the user file.
       property seed_names = [] of String
+      # Values to send every name with that a random one did not find, one full pass for each: a
+      # switch that only acts on its own (`debug=1`) shows no other way. nil leaves it to the
+      # request (`values_for`), empty is none.
+      property values : Array(String)?
       # The operator's per-request transform HOOK (#818/#846): an argv command that receives
       # the assembled request on stdin and returns the request to actually send on stdout. nil
       # = no hook, the default. This is the miner's answer to a signed API — an app that
@@ -400,7 +441,14 @@ module Gori
                      @hook = nil,
                      @notify = NotifyMode::WhenFound, @keep_alive = true,
                      @request_macro = nil, @sse = Repeater::StreamBound::SWEEP,
-                     @cachebuster = true)
+                     @cachebuster = true, @values = nil)
+      end
+
+      # The extra values a run of `request` sends. Left to the request, a method that writes gets
+      # none: `admin=true` could be taken at its word.
+      def values_for(request : Bytes) : Array(String)
+        chosen = values || (Miner.write_method(request) ? [] of String : SWITCH_VALUES)
+        chosen.reject(&.empty?).uniq!
       end
 
       def bucket_for(loc : Location) : Int32

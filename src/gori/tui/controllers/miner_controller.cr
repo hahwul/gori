@@ -277,7 +277,7 @@ module Gori::Tui
       # The FINDINGS list: the finding as one line — name, where it was found, the evidence.
       if v && v.focus == :results
         f = v.selected_finding || return
-        return copy_text("#{f.name} · #{f.location.label} · #{f.evidence.label}", "finding")
+        return copy_text("#{f.label} · #{f.location.label} · #{f.evidence.label}", "finding")
       end
       return unless v && v.focus == :detail
       sel = v.detail_selection?
@@ -508,6 +508,7 @@ module Gori::Tui
     # A header finding is tested as that header, a query finding as that parameter. Every other
     # location rides in the body or a cookie, which a cache-poisoning check does not send.
     def self.poisoning_input(f : Miner::Finding) : CachePoisoning::Input | String
+      return "#{f.name} was found with the value #{f.value}, and cache poisoning is tested with one of its own" if f.value
       parsed = case f.location
                when .headers? then CachePoisoning::Input.header(f.name)
                when .query?   then CachePoisoning::Input.param(f.name)
@@ -555,7 +556,7 @@ module Gori::Tui
       # CRLFs to bare LFs on the way in — exactly the loss the Fuzzer's seed stopped taking.
       text = String.new(view.request_with_finding(f))
       RepeaterSeed.new(view.target, text, view.http2?, view.sni_override,
-        "#{f.name} (#{f.location.label})", view.http3?,
+        "#{f.label} (#{f.location.label})", view.http3?,
         RepeaterController.captured_seed(text, view.evidence? ? String.new(view.request_bytes) : nil, f.name))
     end
 
@@ -636,7 +637,8 @@ module Gori::Tui
       # macro serialises the mine and an operator otherwise learns that from the stopwatch.
       macro_line = (info = view.macro_info) ? " · #{info.line}" : ""
       if method = engine.write_method
-        return @host.status("#{method} mine started: accepted fields keep a gori value#{macro_line}", :warn)
+        kept = ["a gori value"].concat(engine.values).join(" or ")
+        return @host.status("#{method} mine started: accepted fields keep #{kept}#{macro_line}", :warn)
       end
       @host.status("mining #{view.target_origin} in the background — watch the bottom bar / notifications#{macro_line}")
     end
@@ -718,7 +720,7 @@ module Gori::Tui
         "stopped after #{v.tested_note} — #{n > 0 ? "#{Gori.plural(n, "param")} found" : "nothing found so far"}"
       elsif (lost = ev.progress.names_untested) > 0
         # Their probes failed: neither "done" nor "nothing found" is true of them.
-        "#{n > 0 ? "#{Gori.plural(n, "param")} found" : "none found"} — #{lost} of #{ev.progress.names_total} names not tested (probes failed)"
+        "#{n > 0 ? "#{Gori.plural(n, "param")} found" : "none found"} — #{lost} of #{ev.progress.names_total} #{ev.progress.unit} not #{ev.progress.asked} (probes failed)"
       else
         n > 0 ? "#{Gori.plural(n, "param")} found" : "done — nothing found"
       end

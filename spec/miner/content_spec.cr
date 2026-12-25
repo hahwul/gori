@@ -23,6 +23,21 @@ describe Gori::Miner::Content do
     content.moved?(read(content, PAGE)).should be_false
   end
 
+  it "takes over what the calibration before it learned, and nothing else" do
+    before = of([PAGE, PAGE + " a"], [PAGE]).not_nil!
+    before.learn(read(before, PAGE.sub("newest", "oldest"))).should be_true
+
+    after = of([PAGE, PAGE + " a"], [PAGE]).not_nil!
+    after.moved?(read(after, PAGE.sub("newest", "oldest"))).should be_true
+    after.recall(before)
+    after.moved?(read(after, PAGE.sub("newest", "oldest"))).should be_false
+    after.moved?(read(after, PAGE.sub("Orders", "Invoices"))).should be_true
+
+    exact = of([PAGE, PAGE], [PAGE]).not_nil!
+    exact.recall(before)
+    exact.moved?(read(exact, PAGE + " 1")).should be_false
+  end
+
   it "sees a word swapped for another at the same size" do
     content = of([PAGE, PAGE], [PAGE]).not_nil!
     moved = read(content, PAGE.sub("newest", "oldest"))

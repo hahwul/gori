@@ -107,6 +107,9 @@ module Gori::Tui
     # its discovered location. Uses the discovery canary when present (so a reflection
     # finding still echoes on re-send); otherwise a short non-empty probe value.
     def request_with_finding(f : Miner::Finding) : Bytes
+      if value = f.value # …or the value it was found with, and no other does anything.
+        return Miner::Inject.apply_value(@request, f.location, f.name, value)
+      end
       value = f.canary.presence || "1"
       Miner::Inject.apply(@request, f.location, [{f.name, value}])
     end
@@ -186,7 +189,7 @@ module Gori::Tui
     end
 
     private def result_haystack(f : Miner::Finding) : String
-      "#{f.name} #{f.location.label} #{f.evidence.label} #{f.confidence.label} #{f.canary}"
+      "#{f.label} #{f.location.label} #{f.evidence.label} #{f.confidence.label} #{f.canary}"
     end
 
     # {bar, list} for the FINDINGS card's interior — the bar takes the first row only while
@@ -295,10 +298,10 @@ module Gori::Tui
 
     getter? stopped : Bool = false
 
-    # "817 of 1300 names", for the surfaces that report a run halted part-way.
+    # "817 of 1300 names" (or `checks`: `Miner::Progress#unit`), for the surfaces that report a run halted part-way.
     def tested_note : String
       return "no names yet" if @progress.names_total == 0 # stopped during the baseline
-      "#{@progress.names_done} of #{@progress.names_total} names"
+      "#{@progress.names_done} of #{@progress.names_total} #{@progress.unit}"
     end
 
     def apply_progress(p : Miner::Progress) : Nil
@@ -322,7 +325,7 @@ module Gori::Tui
     # that would otherwise say "0 found" over a wordlist it never opened.
     def budget_note : String
       "budget exhausted · #{@progress.names_total - @progress.names_done} of " \
-      "#{@progress.names_total} names untested — raise max requests to finish"
+      "#{@progress.names_total} #{@progress.unit} #{@progress.passes > 1 ? "not made" : "untested"} — raise max requests to finish"
     end
 
     def apply_baseline(ev : Miner::BaselineEvent) : Nil
@@ -422,6 +425,10 @@ module Gori::Tui
           if rps = @config.rps
             j.field "rps", rps
           end
+          # Absent while the request's method decides, which an older row left it to as well.
+          if values = @config.values
+            j.field "values", values
+          end
           j.field "notify", @config.notify.token
           j.field "keep_alive", @config.keep_alive?
           j.field "cachebuster", @config.cachebuster?
@@ -462,6 +469,7 @@ module Gori::Tui
       # Absent (an older row) reads as nil ⇒ uncapped, which is what those runs were.
       @config.max_requests = any["max_requests"]?.try(&.as_i64?)
       @config.rps = any["rps"]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) }.try { |r| r if r > 0 && r.finite? }
+      @config.values = any["values"]?.try(&.as_a?).try { |list| list.compact_map(&.as_s?) }
       any["notify"]?.try(&.as_s?).try { |mode| Miner::NotifyMode.parse?(mode) }.try { |m| @config.notify = m }
       # `!= false`, not `|| false`: a session persisted before this key existed has no
       # `keep_alive` field at all, and reading a missing key as "off" would silently opt an
@@ -542,7 +550,7 @@ module Gori::Tui
           # next keypress, and a partial bar beside its findings read as a mine still to finish.
           ending = stopped? ? " · stopped" : ""
           untested = @progress.names_untested > 0 ? " · #{@progress.names_untested} untested" : ""
-          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} names#{untested} · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
+          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} #{@progress.unit}#{untested} · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
           screen.text(x, y, line, Theme.muted, Theme.bg, width: rect.w - 4)
         end
       end
@@ -635,7 +643,7 @@ module Gori::Tui
               "stopped: none found in the #{tested_note} tried"
             elsif @progress.names_untested > 0
               # Their probes failed (a timeout, a rate limit): not looked at, so not absent.
-              "none found · #{@progress.names_untested} of #{@progress.names_total} names not tested (probes failed)"
+              "none found · #{@progress.names_untested} of #{@progress.names_total} #{@progress.unit} not #{@progress.asked} (probes failed)"
             else
               "no hidden parameters found"
             end
@@ -644,10 +652,17 @@ module Gori::Tui
       # baseline ends with no name tested) did not look, so it has no absence to qualify.
       return if budget_exhausted? || stopped? || @progress.names_done < @progress.names_total
       return if @progress.names_untested > 0
-      note = NoteDetailOverlay.wrap_text("Note: #{Miner::NOTHING_FOUND_NOTE}.", {inner.w - 2, 1}.max)
+      note = NoteDetailOverlay.wrap_text("Note: #{nothing_found_note}.", {inner.w - 2, 1}.max)
       note.first({inner.h - 2, 0}.max).each_with_index do |row, i|
         screen.text(inner.x + 1, inner.y + 2 + i, row, Theme.muted, Theme.bg)
       end
+    end
+
+    private def nothing_found_note : String
+      return "#{Miner.nothing_found_note([] of String)} (the values row in the options)" unless engine = @engine
+      return engine.nothing_found_note unless values = engine.values_to_try
+      # The popup's row holds the switches; any other value is typed on a command line.
+      "#{engine.nothing_found_note} (#{values == Miner::SWITCH_VALUES ? "the values row in the options" : "gori run mine --values"})"
     end
 
     private def header_row(screen : Screen, inner : Rect) : Nil
@@ -667,7 +682,7 @@ module Gori::Tui
       screen.fill(Rect.new(inner.x, py, inner.w, 1), bg)
       screen.cell(inner.x, py, sel ? '▎' : ' ', Theme.accent, bg)
       nw = name_w(inner)
-      screen.text(inner.x + 2, py, f.name, sel ? Theme.text_bright : Theme.text, bg, width: nw)
+      screen.text(inner.x + 2, py, f.label, sel ? Theme.text_bright : Theme.text, bg, width: nw)
       screen.text(inner.x + nw + 3, py, f.location.label, Theme.accent, bg, width: 9)
       screen.text(inner.x + nw + 13, py, f.evidence.label, Theme.text, bg, width: 10)
       cc = f.confidence.confirmed? ? Theme.green : Theme.yellow
@@ -734,7 +749,7 @@ module Gori::Tui
         {"location", f.location.label, Theme.accent},
         {"evidence", f.evidence.label, Theme.text},
         {"confidence", f.confidence.label, f.confidence.confirmed? ? Theme.green : Theme.yellow},
-        {"canary", f.canary || "—", Theme.muted},
+        f.value.try { |value| {"value", value, Theme.text_bright} } || {"canary", f.canary || "—", Theme.muted},
         {"status", f.status.try(&.to_s) || "—", Theme.text},
         {"len Δ", f.delta.to_s, Theme.text},
         {"target", target_origin, Theme.muted},

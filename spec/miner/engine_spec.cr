@@ -496,6 +496,7 @@ end
 
 private def cfg : M::Config
   c = M::Config.new
+  c.values = [] of String
   c.locations = [M::Location::Query]
   c.bucket_size = M::Config::DEFAULT_BUCKETS.dup
   c.bucket_size[M::Location::Query] = 4 # small → forces bisection

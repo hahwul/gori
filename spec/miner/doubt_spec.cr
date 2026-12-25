@@ -36,6 +36,7 @@ private record Mined, found : Array({String, M::Evidence, M::Confidence}), progr
 private def mine(backend : F::Backend, names : Array(String), concurrency = 4, retries = 0,
                  max_requests : Int64? = nil, retry_pause = 1.millisecond, buckets = 128) : Mined
   config = M::Config.new(concurrency: concurrency, stability_rounds: 3, retries: retries, max_requests: max_requests)
+  config.values = [] of String
   config.bucket_size[M::Location::Query] = buckets
   config.retry_pause = retry_pause
   found = [] of {String, M::Evidence, M::Confidence}

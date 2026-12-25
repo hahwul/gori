@@ -175,6 +175,35 @@ module Gori::Miner
     # for a request that writes nothing.
     @read_back : ReadBack?
 
+    # The values each name is sent with after the random one, and the one that is out now.
+    getter values : Array(String)
+    @value : String? = nil
+    # Where those are still worth sending (`try_values`): every location until then.
+    @open : Array(Location)
+    # The ones that went out, and the locations none of them went to.
+    getter values_sent = [] of String
+    getter values_skipped = [] of Location
+
+    # The values worth mining with after a run that found nothing. nil where the target refuses any
+    # name, whatever comes with it.
+    def values_to_try : Array(String)?
+      return if refuses_any_name?
+      @values_sent.empty? ? SWITCH_VALUES : ["admin"]
+    end
+
+    # What this run could not see (`Miner.nothing_found_note`).
+    def nothing_found_note : String
+      Miner.nothing_found_note(@values_sent, @values_skipped, refused: refuses_any_name?)
+    end
+
+    private def refuses_any_name? : Bool
+      return false unless known = @report
+      @config.locations.all? { |loc| known.reflection_only[loc]? }
+    end
+
+    # Names that turned the target each time they were sent. No other value is tried on them.
+    @turners = Set({Location, String}).new
+
     # The method this run writes with, or nil — see `Miner.write_method`.
     def write_method : String?
       Miner.write_method(@base)
@@ -182,7 +211,8 @@ module Gori::Miner
 
     # The read-back's outcome, once the run is over — see `ReadBack#note`.
     def read_back_note : String?
-      @read_back.try(&.note)
+      return unless note = @read_back.try(&.note)
+      @values_sent.empty? ? note : "#{note}; #{@values_sent.join(", ")} went out after that, so an accepted field may hold one of them now"
     end
 
     def initialize(@base : Bytes, @http2 : Bool, @names : Array(String),
@@ -195,6 +225,8 @@ module Gori::Miner
       @limiter = LimitBackend.new(backend, @config)
       @backend = Fuzz::CappedBackend.new(@limiter, @config.max_requests)
       @seed = Inject::Seed.new(@base)
+      @values = @config.values_for(@base)
+      @open = @config.locations
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
       @report = nil
@@ -227,10 +259,15 @@ module Gori::Miner
       @concurrency
     end
 
-    # The number of distinct (name × location) tests this run will perform — the stable
+    # The number of distinct (name × location × value) tests this run will perform — the stable
     # progress denominator. Computed up front (also surfaces an empty wordlist early).
     def total_names : Int64
-      @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 }
+      @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 } * passes
+    end
+
+    # How often a name that is not found goes out: with a random value, and with each of `values`.
+    def passes : Int32
+      values.size + 1
     end
 
     def start : Nil
@@ -316,7 +353,8 @@ module Gori::Miner
 
       @config.locations.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |t| @work << t } }
       drain
-      read_back
+      read_back # before `try_values` writes over what these probes left
+      try_values
       @events.send(DoneEvent.new(snapshot, @stopped))
     rescue ex
       @events.send(ErrorEvent.new(ex.message || "miner error"))
@@ -326,6 +364,8 @@ module Gori::Miner
       # socket: release the keep-alive pool's parked ones instead of waiting for GC to
       # finalize them (a stopped 40-worker run would otherwise sit on 40 fds). Same close
       # `Fuzz::Engine#coordinate` performs, at the miner's equivalent seam.
+      # The surfaces keep the engine for its report, which has no more use for the pages in it.
+      @report = @report.try(&.copy_with(samples: [] of Probe))
       # `rescue nil` so a raising close cannot skip the `@events.close` on the next line —
       # that close is what ends the consumer's blocking `receive?`, and without it an MCP
       # job fiber never reaches `finalize_job` and stays pinned at `:running`.
@@ -336,13 +376,155 @@ module Gori::Miner
     # The width the run will actually mine each location at is derived BEFORE calibration so
     # the control bucket can be sent at that width (see `Baseline#calibrate`) — a control
     # eight names wide answers a question about eight names, and the run then sends 128.
-    private def calibrate(side_by_side : Bool = true) : Baseline::Report
+    private def calibrate(side_by_side : Bool = true, samples : Array(Probe) = [] of Probe) : Baseline::Report
       widths = Hash(Location, Int32).new
-      @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
+      @open.each do |loc|
+        widths[loc] = {bucket_width(loc), width_taken(loc)}.min
+      end
       Baseline.new(@backend, @base, @config, -> { @stopped },
-        -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) },
-        seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side).calibrate(@config.locations, widths)
-        .tap { |found| found.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) } }
+        -> { pace(pace_interval) }, on_control: ledger.try { |sent| ->sent.record_control(Array({String, String})) },
+        seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side,
+        keep_samples: !@values.empty?).calibrate(@open, widths, samples)
+        .tap do |found|
+          found.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) }
+          widths.each do |loc, asked|
+            took = found.width_for(loc)
+            @taken[loc] = {took, value_bytes(loc)} if took && took < asked
+          end
+        end
+    end
+
+    # Where the target took fewer names than it was asked with: how many, and the size of their value.
+    @taken = Hash(Location, {Int32, Int32}).new
+
+    # The most names worth asking `location` with in a later pass: finding out again what the target
+    # takes costs a walk down. A shorter value may fit where a longer one did not.
+    private def width_taken(location : Location) : Int32
+      return Int32::MAX unless @value && (taken = @taken[location]?)
+      value_bytes(location) < taken[1] ? Int32::MAX : taken[0]
+    end
+
+    # Where the values sent are written down: only a random one tells which name it was sent under.
+    private def ledger : ReadBack?
+      @read_back unless @value
+    end
+
+    # ── the values a parameter may be waiting for ───────────────────────────────────
+
+    # Send the names that were not found once more with each of `values`: a switch that acts only on
+    # its own (`debug=1`) answers a random value like the untouched page. The made-up names of the
+    # controls carry the value too, so a page that reacts to a `1` wherever it stands does it in
+    # both.
+    private def try_values : Nil
+      return if @values.empty? || @stopped || @backend.cap_reached?
+      @open = @config.locations.reject { |loc| report.reflection_only[loc]? || left_to_the_operator?(loc) }
+      @values_skipped = @config.locations - @open
+      given_up = [] of Location
+      @values.each do |value|
+        break if @stopped || @backend.cap_reached?
+        given_up.concat(@open.select { |loc| @turned_down[loc] >= TURNED_DOWN_MAX || @uninjectable.includes?(loc) })
+        @open -= given_up
+        @config.locations.each do |loc|
+          next if @open.includes?(loc)
+          names = names_left(loc).size
+          given_up.includes?(loc) ? mark_untested(names) : mark_done(names)
+        end
+        try_value(value)
+      end
+    end
+
+    # Whether each name takes a request of its own at `location`, and nobody chose the values: that
+    # many requests more for each value are the operator's to ask for. A refusal that lists the names
+    # it refuses is read a bucket at a time, like any page.
+    private def left_to_the_operator?(location : Location) : Bool
+      return false unless @config.values.nil? && report.gates.includes?(location)
+      return false if report.listings.has_key?(location)
+      announce("#{@values.join(" and ")} were not tried at #{location.label}, where each name takes a request of its own — " \
+               "choose the values yourself to try them there")
+      true
+    end
+
+    private def try_value(value : String) : Nil
+      left = @open.to_h { |loc| {loc, names_left(loc)} }
+      return if left.all? { |(_, names)| names.empty? }
+      @value = value
+      @seed = @seed.carrying(value)
+      if err = calibrate_for_value
+        return if uncounted?(err)
+        return lost(left.values.sum(&.size), err)
+      end
+      @values_sent << value
+      left.each do |loc, names|
+        next if names.empty?
+        next lost(names.size, "#{loc.label} refuses any name sent with #{value}") if report.reflection_only[loc]?
+        initial_buckets(loc, names).each { |task| @work << task }
+      end
+      drain
+    end
+
+    # The names one more value is tried on; the others are accounted for.
+    private def names_left(location : Location) : Array(String)
+      names = valid_names_for(location)
+      left = names.reject { |name| @seen.includes?({location, name}) || @turners.includes?({location, name}) }
+      turners = @turners.count { |(loc, _)| loc == location }
+      mark_done(names.size - left.size - turners)
+      mark_untested(turners) if turners > 0
+      left
+    end
+
+    # Calibrate for the value the seed carries now, or say why that failed. The page was sampled
+    # when the run began: when the untouched request is still answered with it, only the controls
+    # go out.
+    private def calibrate_for_value : String?
+      location = @open[0]
+      failed = "the target did not answer as it did when the run began"
+      TURN_TRIES.times do
+        asked = moment
+        answer = ask_untouched(location)
+        if answer.is_a?(String)
+          return answer unless network_failure?(answer)
+          failed = answer
+          gone?(answer, location, asked) # waits when it is; otherwise one request was dropped
+        elsif answered_as_usual?(answer) || recovered?(answer.metrics.status)
+          return calibrate_again_for_value(same: answered_as_usual?(answer) && !strayed?(answer, location))
+        else
+          wait_for_target(location, "began to answer its own request with HTTP #{answer.metrics.status}")
+        end
+        return LimitBackend::STOPPED_ERROR if @stopped
+      end
+      failed
+    end
+
+    private def calibrate_again_for_value(same : Bool) : String?
+      fresh = calibrate(samples: same ? report.samples : [] of Probe)
+      return LimitBackend::STOPPED_ERROR if @stopped
+      return fresh.error || "the target could not be calibrated again" unless fresh.reachable?
+      jitter = @jitter
+      same_page(fresh) if same
+      # The surfaces keep the latest of these, and the findings so far were made under the first.
+      adopt(fresh.copy_with(stable: report.stable && fresh.stable, warning: report.warning, note: report.note))
+      @jitter = jitter if same
+      nil
+    end
+
+    # What the run has learned of the page's own movement holds for the next value as well.
+    private def same_page(fresh : Baseline::Report) : Nil
+      report.loose.each { |loc, statuses| (fresh.loose[loc] ||= Set(Int32).new).concat(statuses) }
+      report.header_seen.try { |seen| fresh.header_seen.try(&.concat(seen)) }
+      fresh.header_always.select! { |name| report.header_always.includes?(name) }
+      fresh.header_muted.concat(report.header_muted)
+      fresh.contents.each { |loc, content| report.contents[loc]?.try { |before| content.recall(before) } }
+    end
+
+    # Judge what is asked from here on against `fresh`.
+    private def adopt(fresh : Baseline::Report) : Nil
+      @report = fresh
+      @jitter = {0_i64, 0, 0}
+      @header_churn.clear
+      @controls.clear
+      @control_count.clear
+      @turned_down.clear
+      @epoch += 1
     end
 
     # Run every bucket of the whole mine through ONE bounded worker pool, feeding each
@@ -817,6 +999,7 @@ module Gori::Miner
       return slices_of(task.location, task.names, 1) if task.turns == 0
       if task.names.size == 1 && task.turns >= TURNS_ALONE
         name = task.names[0]
+        @turners << {task.location, name}
         lost(1, "the target turned each time #{name} was sent")
         announce("#{name} at #{task.location.label} was left out: the target stopped answering as usual each time it was sent")
         # Accounted for. With so many of them it is the target, and no name.
@@ -1816,14 +1999,8 @@ module Gori::Miner
       now = ask_untouched(location)
       return now if now.is_a?(String)
       return it_passed if answered_as_usual?(now) && !strayed?(now, location) && !recovered?(now.metrics.status)
-      @report = fresh
-      @jitter = {0_i64, 0, 0}
-      @header_churn.clear
-      @controls.clear
-      @control_count.clear
-      @turned_down.clear
+      adopt(fresh)
       @swaps += 1
-      @epoch += 1
       announce_once("the target serves another page than when the run began, so the run was calibrated again")
       true
     end
@@ -1860,11 +2037,12 @@ module Gori::Miner
     @run_notes = [] of String
 
     # Tell the surfaces something about how the run is being judged changed mid-run. Every note
-    # so far goes out each time, because they keep only the latest baseline note.
+    # so far goes out each time, because they keep only the latest baseline note. The newest goes
+    # first: the TUI has one row for it.
     private def announce(sentence : String) : Nil
       r = report
       @run_notes << sentence
-      @events.send(BaselineEvent.new(r.stable, r.warning, ([r.note] + @run_notes).compact.join("; ")))
+      @events.send(BaselineEvent.new(r.stable, r.warning, (@run_notes.reverse + [r.note]).compact.join("; ")))
     end
 
     # Say once that the target is limiting the run: from here on it is as slow as the target
@@ -2335,7 +2513,11 @@ module Gori::Miner
     # bucket could overflow MAX_URL_BYTES → 414), its canary, the separators — times the JSON
     # node count, since a JSON candidate is injected into EVERY object node.
     private def name_cost(n : String, loc : Location) : Int32
-      (encoded_name_bytes(n, loc) + Canary::LEN + 2) * (loc.json? ? json_nodes : 1)
+      (encoded_name_bytes(n, loc) + value_bytes(loc) + 2) * (loc.json? ? json_nodes : 1)
+    end
+
+    private def value_bytes(loc : Location) : Int32
+      @value.try { |value| {encoded_name_bytes(value, loc), Canary::LEN}.max } || Canary::LEN
     end
 
     # Object nodes in the BASE body — fixed for the run (the node set never varies with bucket
@@ -2375,9 +2557,9 @@ module Gori::Miner
     private def inject(location : Location, pairs : Array({String, String}), ref : Baseline::Reference?,
                        control : Bool = false, beside : Array({String, String}) = [] of {String, String}) : {Bytes, Array({Int32, Int32})}
       padded = pad_pairs(pairs + beside, ref)
-      if ledger = @read_back
-        control ? ledger.record_control(pairs) : ledger.record(location, pairs)
-        ledger.record_control(padded[pairs.size..])
+      if sent = ledger
+        control ? sent.record_control(pairs) : sent.record(location, pairs)
+        sent.record_control(padded[pairs.size..])
       end
       Inject.apply_with_spans(@seed, location, padded)
     end
@@ -2582,7 +2764,8 @@ module Gori::Miner
       return if @seen.includes?(key)
       @seen << key
       @found += 1
-      @events.send(FindingEvent.new(finding)) # blocking — never drop a finding
+      finding = finding.copy_with(value: @value, canary: nil) if @value # no canary went out with it
+      @events.send(FindingEvent.new(finding))                           # blocking — never drop a finding
     end
 
     private def mark_done(n : Int32) : Nil
@@ -2604,7 +2787,7 @@ module Gori::Miner
       # `+ extra_requests`, as Fuzz and the Sequencer report it: a pool's stale re-send left the
       # machine inside one `sent` call (`Fuzz::Backend#extra_requests`).
       Progress.new(@names_total, @names_done, @backend.sent + @backend.extra_requests, @found, @errors,
-        @request_macro.try(&.tally), @names_untested)
+        @request_macro.try(&.tally), @names_untested, passes, @value)
     end
 
     # ── sending / pacing ────────────────────────────────────────────────────────────

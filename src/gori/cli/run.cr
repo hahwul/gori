@@ -283,7 +283,7 @@ module Gori
         --set-header --severity --shell --side --since --skip --slot --sni --sort --sse-events --sse-time
         --status --step --stop-after-matches --stop-on --strip-prefix --style --suffix --tag --tags
         --target --text --throttle --timeout --timestamp --title --tls-preset --to --to-db
-        --token --token-cookie --token-header --tokens --type --unpack --url --urls --value
+        --token --token-cookie --token-header --tokens --type --unpack --url --urls --value --values
         --variant --variants --verdict --view --warmup --when --wordlist --ws-match --wsdl
       ])
 

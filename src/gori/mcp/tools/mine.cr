@@ -39,10 +39,11 @@ module Gori
         Result.new(JSON.build do |j|
           j.object do
             j.field "job_id", id
-            j.field "names", total
+            j.field "names", total // engine.passes
+            j.field "values", engine.values unless engine.values.empty?
             j.field "status", "running"
             emit_scope(j, sc)
-            Miner.write_note(plan.request).try { |n| j.field "write_note", n }
+            Miner.write_note(plan.request, engine.values).try { |n| j.field "write_note", n }
             emit_request_macro_plan(j, engine.request_macro.try(&.info(engine.concurrency)), plan.config.request_macro)
             # What each `payload_from` name source read (#1352): flows and names counted, the
             # sensitive-value policy, what cut it short. Only when the run had one.
@@ -119,6 +120,7 @@ module Gori
             j.field "job_id", mjob.id
             j.field "status", mjob.status.to_s
             j.field "names_total", mjob.total
+            j.field "values", mjob.engine.values unless mjob.engine.values.empty?
             j.field "names_done", mjob.names_done
             j.field "names_remaining", {0_i64, mjob.total - mjob.names_done}.max
             # Counted in names_done, never tested: the bucket's probe failed (see `error`s).
@@ -221,12 +223,12 @@ module Gori
       end
 
       # `note` only on a run that finished every name, got answers, and found nothing — the one
-      # reply an agent reads as "no hidden parameters" (see `Miner::NOTHING_FOUND_NOTE`).
+      # reply an agent reads as "no hidden parameters" (see `Miner.nothing_found_note`).
       private def emit_nothing_found_note(j : JSON::Builder, mjob : MineJob) : Nil
         return unless mjob.status == :done && mjob.results.empty? && mjob.engine.successful_sends > 0
         return if mjob.names_untested > 0
-        j.field "note", "#{Miner::NOTHING_FOUND_NOTE}: send_request{flow_id, path}, then " \
-                        "fuzz_start{flow_id: its recorded_flow_id, marks: [\"NAME\"], payloads, auto_calibrate: true}"
+        hint = mjob.engine.values_to_try.try { |values| ": mine_start with values: #{values.to_json}" }
+        j.field "note", "#{mjob.engine.nothing_found_note}#{hint}"
       end
 
       @[Tool("mine_stop", gated: true, agent_action: true, permission: "send", feature: "miner")]
@@ -258,6 +260,7 @@ module Gori
         rescue ex : Gori::Error
           raise FuzzArgError.new(ex.message || "invalid 'names'")
         end
+        config.values = mine_values(h)
         config.hook = str(h, "hook").presence
         # The request-time macro (#1350), parsed here and wired by `Plan.build`.
         config.request_macro = request_macro_spec(h)
@@ -385,6 +388,17 @@ module Gori
         end
       end
 
+      # `values`: an array of them, a comma list, or `none` / `[]` for no extra pass. nil when it is
+      # absent: the request's method decides then (`Miner::Config#values_for`).
+      private def mine_values(h) : Array(String)?
+        raw = h["values"]?
+        return nil if raw.nil? || raw.raw.nil? || raw.as_s?.try(&.strip.empty?)
+        list = str_list(h, "values")
+        Miner.parse_values(raw.as_s? && list.size == 1 ? list[0] : list)
+      rescue ex : Gori::Error
+        raise FuzzArgError.new(ex.message || "invalid 'values'")
+      end
+
       private def mine_bucket(h) : Int32?
         optional_int_arg(h, "bucket").try(&.clamp(Int32::MIN.to_i64, Int32::MAX.to_i64).to_i) # avoid Int64->Int32 overflow
       end
@@ -413,6 +427,7 @@ module Gori
           s.field "payload_from_locations", strprop("locations payload_from reads, comma list of query,form,multipart,json,headers,cookies (default query,form,multipart,json)")
           s.field "payload_from_max_flows", intprop("newest flows each payload_from source reads (default #{PayloadFrom::DEFAULT_MAX_FLOWS}, max #{PayloadFrom::MAX_FLOWS})")
           s.field "payload_from_max_values", intprop("distinct names each payload_from source keeps (default #{PayloadFrom::DEFAULT_MAX_VALUES}, max #{PayloadFrom::MAX_VALUES})")
+          s.field "values", strarrprop("values each name NOT found with a random one is sent with again, a full pass each (default 1,true, but none for a method that writes; [] = none), e.g. ['1','true','admin']")
           s.field "bucket", intprop("names stuffed per request before bisection (per location)")
           s.field "concurrency", intprop("parallel requests (default 10, max #{MINE_MAX_CONCURRENCY})")
           s.field "rate", numprop("requests/sec cap, fractional ok (0 = unlimited)")
@@ -435,7 +450,7 @@ module Gori
         tool j, "mine_status", "Counts + state of a mine job (running|done|budget_exhausted|stopped|error). " \
                                "budget_exhausted: max_requests hit early (see incomplete_reason). `names_untested` > 0: " \
                                "that many names lost their probe (rate limit, timeout) and were NOT tested. `skipped` lists " \
-                               "names NOT tested per location, with a reason; names_total omits them, so read `skipped` " \
+                               "names NOT tested per location, with a reason; names_total omits them (and counts each name once more per extra value), so read `skipped` " \
                                "before calling a sweep clean. `baseline_warning` makes findings tentative: READ IT even " \
                                "when baseline_stable is true (null until the baseline was sampled)." do |s|
           s.field "job_id", strprop("id from mine_start"), required: true
@@ -443,7 +458,8 @@ module Gori
         end
 
         tool j, "mine_results",
-          "Paged discovered parameters for a mine job (name, location, evidence, confidence, canary, status, delta)." do |s|
+          "Paged discovered parameters for a mine job (name, location, evidence, confidence, canary, status, delta; " \
+          "`value`: the one it was found with, unless that was random)." do |s|
           s.field "job_id", strprop("id from mine_start"), required: true
           s.field "wait_ms", job_wait_prop
           s.field "offset", intprop("start row (default 0)")

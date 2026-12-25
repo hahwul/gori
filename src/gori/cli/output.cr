@@ -642,7 +642,7 @@ module Gori
       def self.mine_row_text(f : Miner::Finding) : String
         String.build do |io|
           io << (f.confidence.confirmed? ? "[+] " : "[?] ")
-          io << pad(term_safe(f.name), 24)
+          io << pad(term_safe(f.label), 24)
           io << "  " << f.location.label.ljust(9)
           io << "· " << f.evidence.label
           if gs = f.grpc_status

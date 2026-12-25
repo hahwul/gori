@@ -82,10 +82,38 @@ describe "MCP mine_status" do
       st = JSON.parse(tools.call("mine_status", JSON.parse({job_id: job_id, wait_ms: 20_000}.to_json)).text)
       st["status"].as_s.should eq("done")
       st["found"].as_i.should eq(0)
-      st["note"].as_s.should start_with(Gori::Miner::NOTHING_FOUND_NOTE)
-      st["note"].as_s.should contain("recorded_flow_id")
+      st["note"].as_s.should start_with(Gori::Miner.nothing_found_note(["1", "true"]))
+      st["note"].as_s.should contain(%(values: ["admin"]))
       res = JSON.parse(tools.call("mine_results", JSON.parse({job_id: job_id}.to_json)).text)
       res["note"].should eq(st["note"])
+    end
+  end
+
+  it "takes values as a list or a comma list, and [] or none for no extra pass" do
+    with_store do |store|
+      port = holding_origin(0.seconds)
+      tools = tools_for(store)
+      start = ->(values : JSON::Any?) do
+        args = {
+          "template" => JSON::Any.new("GET /t HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"),
+          "url" => JSON::Any.new("http://127.0.0.1:#{port}"), "allow_unscoped" => JSON::Any.new(true),
+        }
+        args["values"] = values if values
+        started = tools.call("mine_start", JSON::Any.new(args))
+        started.is_error ? started.text : JSON.parse(started.text).tap do |reply|
+          tools.call("mine_stop", JSON.parse({job_id: reply["job_id"]}.to_json))
+        end
+      end
+      values = ->(given : String?) do
+        start.call(given.try { |text| JSON.parse(text) }).as(JSON::Any)["values"]?.try(&.as_a.map(&.as_s))
+      end
+      values.call(nil).should eq(["1", "true"])
+      values.call(%(["1","admin"])).should eq(["1", "admin"])
+      values.call(%([1, true])).should eq(["1", "true"])
+      values.call(%("on, off")).should eq(["on", "off"])
+      values.call(%([])).should be_nil
+      values.call(%("none")).should be_nil
+      start.call(JSON.parse(%({"a":1}))).as(String).should contain("values")
     end
   end
 

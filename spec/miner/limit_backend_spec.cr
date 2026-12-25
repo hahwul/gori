@@ -72,6 +72,7 @@ end
 
 private def mine(backend : F::Backend, names : Array(String)) : {Array(M::Finding), M::Progress?, M::Engine}
   c = M::Config.new
+  c.values = [] of String
   c.concurrency = 2
   c.stability_rounds = 2
   c.retry_pause = 1.millisecond
@@ -99,6 +100,7 @@ describe Gori::Miner::LimitBackend do
     # No Retry-After, so the wait is `retry_pause`: long enough that only the stop can end it.
     inner = LimiterBackend.new(origin, 1..1, retry_after: "")
     c = M::Config.new
+    c.values = [] of String
     c.retry_pause = 30.seconds
     limiter = M::LimitBackend.new(inner, c)
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should eq("rate limited (HTTP 429)")
@@ -133,6 +135,7 @@ describe Gori::Miner::LimitBackend do
   # tested as long as something gets through.
   it "loses no name to a limiter that keeps letting some requests through" do
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 5
     c.stability_rounds = 2
     c.retries = 0
@@ -156,6 +159,7 @@ describe Gori::Miner::LimitBackend do
   it "settles near the rate the target takes instead of spending most requests on refusals" do
     inner = WindowBackend.new(origin, 2, 5.milliseconds)
     c = M::Config.new
+    c.values = [] of String
     c.retry_pause = 5.milliseconds
     limiter = M::LimitBackend.new(inner, c)
     wg = WaitGroup.new(10)
@@ -191,6 +195,7 @@ describe Gori::Miner::LimitBackend do
   it "gives up on a probe that is turned away every time while others are answered" do
     inner = NameLimiterBackend.new(origin, "p7")
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     c.retries = 0
@@ -240,6 +245,7 @@ describe Gori::Miner::LimitBackend do
   # the name is neither tested nor a failure — the bar is left short, as for any budget end.
   it "leaves a candidate the cap kept from being confirmed unmarked" do
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     c.max_requests = 4_i64

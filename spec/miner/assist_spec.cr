@@ -45,6 +45,7 @@ end
 private def mine(backend : F::Backend, names : Array(String), concurrency : Int32,
                  cap : Int64? = nil) : {Array(M::Finding), M::Progress, Time::Span}
   c = M::Config.new(concurrency: concurrency, stability_rounds: 2, max_requests: cap)
+  c.values = [] of String
   engine = M::Engine.new("GET /s?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false,
     names: names, backend: backend, config: c)
   findings = [] of M::Finding
