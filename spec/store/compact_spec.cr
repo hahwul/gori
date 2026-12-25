@@ -472,10 +472,7 @@ describe "Gori::Store.compact" do
     path = File.tempname("gori-compact-v23", ".db")
     begin
       DB.open("sqlite3:#{path}") do |db|
-        Gori::Store::Schema::MIGRATIONS[0...23].each do |statements|
-          statements.each { |sql| db.exec(sql) }
-        end
-        db.exec("PRAGMA user_version = 23")
+        install_legacy_schema(db, 23)
         db.exec("INSERT INTO fuzz_runs (created_at, target, mode, status) " \
                 "VALUES (1, 'http://old', 'sniper', 'done')")
         run = db.scalar("SELECT last_insert_rowid()").as(Int64)
@@ -494,15 +491,14 @@ describe "Gori::Store.compact" do
     path = File.tempname("gori-compact-nows", ".db")
     begin
       DB.open("sqlite3:#{path}") do |db|
-        Gori::Store::Schema::MIGRATIONS[0...23].each do |statements|
-          statements.each { |sql| db.exec(sql) }
-        end
-        db.exec("PRAGMA user_version = 23")
+        install_legacy_schema(db, 23)
         db.exec("DROP TABLE ws_messages")
-        1_005.times do |i|
-          db.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
-                  "request_head, response_body, state) VALUES (1, 'http', 'h', 80, 'GET', '/', 'HTTP/1.1', X'00', ?, 2)",
-            i < 5 ? big_body(1_000) : Bytes.empty)
+        db.transaction do |tx|
+          1_005.times do |i|
+            tx.connection.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
+                               "request_head, response_body, state) VALUES (1, 'http', 'h', 80, 'GET', '/', 'HTTP/1.1', X'00', ?, 2)",
+              i < 5 ? big_body(1_000) : Bytes.empty)
+          end
         end
       end
       stats = Gori::Store.measure(path)

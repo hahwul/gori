@@ -11,8 +11,7 @@ describe "Store::Schema V33" do
     begin
       DB.open("sqlite3:#{path}") do |db|
         db.using_connection do |c|
-          Gori::Store::Schema::MIGRATIONS[0...32].each { |stmts| stmts.each { |sql| c.exec(sql) } }
-          c.exec("PRAGMA user_version = 32")
+          install_legacy_schema(c, 32)
           {
             {"short_circuit", "/tmp/logo.png"}, # 1: a file stub
             {"short_circuit", ""},              # 2: an inline stub

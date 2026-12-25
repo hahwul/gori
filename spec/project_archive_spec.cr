@@ -116,8 +116,7 @@ private def with_v9_archive(row : String?, &)
     old_db = File.join(root, "v9.db")
     DB.open("sqlite3:#{old_db}") do |db|
       db.using_connection do |c|
-        Gori::Store::Schema::MIGRATIONS[0...9].each { |statements| statements.each { |sql| c.exec(sql) } }
-        c.exec("PRAGMA user_version = 9")
+        install_legacy_schema(c, 9)
         c.exec("INSERT INTO issues (created_at, updated_at, title, severity) VALUES (0, 0, 'i', 1)")
         c.exec(row) if row
       end

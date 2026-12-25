@@ -42,8 +42,7 @@ private def project_with(dir : String, name : String, flows : Array({String, Str
   project = Gori::Project.new(name, File.join(dir, name, Gori::Project::DB_FILE))
   ids = [] of Int64
   DB.connect("sqlite3:#{project.db_path}?journal_mode=wal") do |conn|
-    Gori::Store::Schema::MIGRATIONS.each { |stmts| stmts.each { |sql| conn.exec(sql) } }
-    conn.exec("PRAGMA user_version = #{Gori::Store::Schema::VERSION}")
+    install_legacy_schema(conn, Gori::Store::Schema::VERSION)
     flows.each do |(host, target, body)|
       CLOCK[0] += 1000
       conn.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
