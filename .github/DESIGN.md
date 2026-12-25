@@ -8215,9 +8215,59 @@ The same round made three terms agree with the screen. `dur:12` and `size:3.4k` 
 shows, rounded. `status:<400` leaves out a flow that failed with no response, whose stored 0 was never
 a status. An address (`localhost:3000`, a pasted URL) is looked for across the columns it spans.
 
+### 2026-12-25 — The Miner reads a refusal, and waits out an outage (#2413)
+
+Refines: 2026-12-25 "The Miner reads the page, and doubts the target before the name (#2407)". A
+location that refused every width was left with reflections only, and an API with a strict schema
+refuses every name it does not know: on such targets the Miner found nothing.
+
+- **A refusal is a baseline** (`Report#gates`). Where one made-up name by itself is refused with a
+  4xx or a 500 while the untouched request is fine, an answer that is not that refusal is the
+  signal. 401, 403, 407, 408 and 429 are about who asks or how often, so they stay as they were.
+- **A name is known when it is not answered as a made-up one of the same shape is**
+  (`confirm_known`). Three times in a row each is sent by itself, one after the other, and the two
+  answers are compared with each other, never with calibration: the clock in the refusal, a server
+  error now and then and what is said to any name with a dot in it are in both. It takes another
+  status, a name that only one of them mentions, or a phrase of the refusal that is missing. A
+  phrase more does not count (`did you mean [sort]?`), and neither does the size.
+- **The width follows what the refusal says.** One that prints every unknown name is mined in
+  buckets, and the name it does not print is the find. One that prints the first name, or none,
+  says only that some name was unknown, so each name takes a request. No bisection can do better.
+- **A page that prints every name it does not know is read for the one it leaves out**
+  (`Miner::Listing`), also at a 200. The find needs a made-up name of the same shape beside it to be
+  printed, since a page may drop long names or write `page_size` in its own way. A word the page
+  also says by itself has to be missing from a control's page as well.
+- **A page that leaves out most of a bucket is another page**, not a list of finds: a permalink is
+  gone with the page it stood on. It is judged and bisected like any other difference.
+- **A location that stops naming names is given up**, and its names are untested.
+- **No answer is doubted like a wrong one** (`gone?`). Before a failed request is held against its
+  names, the untouched request is asked. If that gets no answer either, the run waits and asks
+  again, up to six times with doubled pauses, and then stops. It also stops at the ninth outage with
+  no name tested in between. Before, the first one switched the search for a hanging parameter off
+  and wrote off every bucket that failed after it.
+- **A name that showed a signal is asked once more when its confirmation is cut off.** It is the
+  last one to write off for a broken connection.
+- **A target seen to drop requests has to do it four times for a name**, and a 5xx has to come three
+  times in a row. A control that is dropped there is asked again, and its round does not count.
+- **A page served for a moment is not the page's own movement.** When a control gets another page,
+  a second one is asked before it is learned, and a second calibration is dropped when the first
+  page is back.
+- **A word every page said equally often counts when it comes more often** (`Content::Moved#more`).
+  It finds a repeated block on a long page, which the size cannot show.
+- **A `content` find needs a made-up name of the same shape to leave the page alone.** A page that
+  cuts names at 12 characters says a new word for each long one, and 45 of the built-in names were
+  reported there.
+
+On generated targets, both versions given the same names, recall rises from about 24% to 99.7% on
+APIs that refuse or list unknown names, from 37% to 99% where the target is down for a moment, from
+85% to 94% where it drops one request in five, and from 97.3% to 98.9% elsewhere, with no more false
+findings. A run takes about 5% more requests, and one per name at a refusal that does not list them.
+Not covered: a small effect on a page whose every response has new words, which would take each
+bucket twice, and a parameter that only reacts to a value such as `1` or `true`.
+
 ### 2026-12-25 — text is searched as it reads, and `header:` is the header lines (#2411)
 
-Refines the entry above, whose index undid escapes only for `/` and for characters outside ASCII.
+Refines the body index (#2402), which undid escapes only for `/` and for characters outside ASCII.
 `body:user@example.com` missed every login form that posted it (`user%40example.com`), `path:검색`
 missed every browser request for it, and `header:https://evil.test` missed the `Location` that
 carried it encoded.

@@ -16,13 +16,15 @@ module Gori::Miner
   # is what lets a probe be judged again from what `read` recorded about it.
   class Content
     # How `read` found a response to differ: agreed tokens it holds too few of, words nobody had
-    # used, whether its bytes differ at all on a page that had not varied by one, and by how many
-    # words and values it is longer on a page that always had as many.
-    record Moved, missing : Array(UInt64), fresh : Array(UInt64), bytes : Bool, longer : Int32 do
+    # used, whether its bytes differ at all on a page that had not varied by one, by how many
+    # words and values it is longer on a page that always had as many, and words it says more
+    # often than every page did.
+    record Moved, missing : Array(UInt64), fresh : Array(UInt64), bytes : Bool, longer : Int32,
+      more : Array(UInt64) = [] of UInt64 do
       # Whether `other` is the same difference, as a parameter's is each time it is sent.
       def like?(other : Moved) : Bool
         (bytes && other.bytes) || (longer != 0 && longer == other.longer) ||
-          share?(missing, other.missing) || share?(fresh, other.fresh)
+          share?(missing, other.missing) || share?(fresh, other.fresh) || share?(more, other.more)
       end
 
       private def share?(some : Array(UInt64), others : Array(UInt64)) : Bool
@@ -107,6 +109,8 @@ module Gori::Miner
     @keys = Slice(UInt64).new(1024, 0_u64)
     @wanted = Slice(Int32).new(1024, 0)
     @left = Slice(Int32).new(1024, 0)
+    # The words every page said equally often: saying one more often is a change as well.
+    @steady = Slice(Bool).new(1024, false)
     @mask = 1023
     @used = 0
     # Tokens a page has to hold, and their occurrences.
@@ -118,6 +122,7 @@ module Gori::Miner
     @least : Int32
     @lost_lessons = 0
     @word_lessons = 0
+    @count_lessons = 0
     @reads_words = true
     getter? oversized = false
 
@@ -149,11 +154,10 @@ module Gori::Miner
       @runs = nil unless steady
       @reads_words = false if restless
       @exact = first.dup if static && first.size <= EXACT_MAX
-      @wanted.each do |count|
-        next if count == 0
-        @agreed += 1
-        @total += count
-      end
+      @agreed = @wanted.count { |count| count > 0 }
+      @total = @wanted.sum
+      # Past the margin a sample is not counted as `read` counts a probe.
+      @steady.fill(false) if {samples, controls}.any?(&.any? { |page| page.size > WINDOW - MARGIN })
       @oversized = @used > TOKENS_MAX
     end
 
@@ -168,8 +172,10 @@ module Gori::Miner
         key = Content.token(run, value)
         at = slot(key)
         unless @keys.unsafe_fetch(at) == key
-          next if (only_words && (value || size < @least || Content.random?(body, from, size))) || @used > TOKENS_MAX
+          long = !value && size >= @least
+          next if (only_words && !(long && !Content.random?(body, from, size))) || @used > TOKENS_MAX
           at = add(key)
+          @steady[at] = long && !only_words
         end
         @left[at] += 1 if from + size <= WINDOW - MARGIN
       end
@@ -182,7 +188,9 @@ module Gori::Miner
       @wanted.each_with_index do |count, at|
         next if count == 0
         held = @left.unsafe_fetch(at)
-        @wanted[at] = 0 unless control ? held >= count : held == count
+        next if held == count
+        @steady[at] = false
+        @wanted[at] = 0 unless control && held > count
       end
     end
 
@@ -193,45 +201,62 @@ module Gori::Miner
       @left.copy_from(@wanted)
       short = @total
       runs = 0
+      over = false
       fresh = nil.as(Set(UInt64)?)
       Fuzz::AnswerFacts.each_run(body, WINDOW) do |run, from, size, value|
         key = Content.token(run, value)
         at = slot(key)
         if @keys.unsafe_fetch(at) == key
           if (left = @left.unsafe_fetch(at)) > 0
-            @left[at] = left - 1
+            @left.unsafe_put(at, left - 1)
             short -= 1
+          elsif @steady.unsafe_fetch(at)
+            @left.unsafe_put(at, -1)
+            over = true
           end
         elsif Content.ours?(body[from, size])
           next
-        elsif @reads_words && !value && word?(body, run, from, size)
+        elsif !value && word?(body, run, from, size)
           fresh ||= Set(UInt64).new
           fresh << key if fresh.size < FRESH_MAX
         end
         runs += 1
       end
-      Moved.new(short > 0 ? missing : [] of UInt64, unasked(fresh, names), !@exact.nil?, runs - (@runs || runs))
+      fresh, more = unasked(names, fresh, over ? repeated : nil)
+      Moved.new(short > 0 ? missing : [] of UInt64, fresh, !@exact.nil?, runs - (@runs || runs), more)
     end
 
     # Whether a run nobody has said before is a word at all, and not a token or a part of a date.
     private def word?(body : Bytes, run : UInt64, from : Int32, size : Int32) : Bool
-      size >= @least && !Fuzz::AnswerFacts.clock_word?(run) && !Content.random?(body, from, size)
+      @reads_words && size >= @least && !Fuzz::AnswerFacts.clock_word?(run) && !Content.random?(body, from, size)
     end
 
-    # The words in `fresh` that the candidates' own names do not account for, however the page
-    # joins their parts or takes them apart ("user_id" as `userId`, "userId" as `User Id`).
-    private def unasked(fresh : Set(UInt64)?, names : Array({String, String})) : Array(UInt64)
-      return [] of UInt64 unless fresh
+    # The words the page at hand says more often than every page did, nil when there are none.
+    private def repeated : Set(UInt64)?
+      list = nil
+      @left.each_with_index { |left, at| (list ||= Set(UInt64).new) << @keys[at] if left < 0 && @steady[at] }
+      list
+    end
+
+    # The words of both that the candidates' own names do not account for, however the page joins
+    # their parts or takes them apart ("user_id" as `userId`, "userId" as `User Id`).
+    private def unasked(names : Array({String, String}), fresh : Set(UInt64)?,
+                        more : Set(UInt64)?) : {Array(UInt64), Array(UInt64)}
+      return {[] of UInt64, [] of UInt64} unless fresh || more
       names.each do |(name, _)|
-        forget_words(fresh, name.to_slice)
-        forget_words(fresh, name.delete("-_.[]").to_slice)
-        each_hump(name.to_slice) { |part| forget_words(fresh, part) }
+        forget_words(fresh, more, name.to_slice)
+        forget_words(fresh, more, name.delete("-_.[]").to_slice)
+        each_hump(name.to_slice) { |part| forget_words(fresh, more, part) }
       end
-      fresh.to_a
+      {fresh.try(&.to_a) || [] of UInt64, more.try(&.to_a) || [] of UInt64}
     end
 
-    private def forget_words(fresh : Set(UInt64), text : Bytes) : Nil
-      Fuzz::AnswerFacts.each_run(text, text.size) { |run, _, _, value| fresh.delete(Content.token(run, value)) }
+    private def forget_words(fresh : Set(UInt64)?, more : Set(UInt64)?, text : Bytes) : Nil
+      Fuzz::AnswerFacts.each_run(text, text.size) do |run, _, _, value|
+        key = Content.token(run, value)
+        fresh.try(&.delete(key))
+        more.try(&.delete(key))
+      end
     end
 
     # The parts of a camelCase name.
@@ -251,10 +276,17 @@ module Gori::Miner
       list
     end
 
+    # Whether `moved` lacks something every page said.
+    def lacks?(moved : Moved) : Bool
+      moved.missing.any? { |key| (at = find(key)) && @wanted[at] > 0 }
+    end
+
     # Whether `moved` still says anything, with what the run has learned since it was read.
     def moved?(moved : Moved) : Bool
       return true if (moved.bytes && @exact) || (moved.longer != 0 && @runs)
-      moved.missing.any? { |key| (at = find(key)) && @wanted[at] > 0 } || (@reads_words && moved.fresh.any? { |key| find(key).nil? })
+      lacks?(moved) ||
+        moved.more.any? { |key| (at = find(key)) && @steady[at] } ||
+        (@reads_words && moved.fresh.any? { |key| find(key).nil? })
     end
 
     # How much of what the page always says `moved` was missing, 0 to 1.
@@ -270,8 +302,14 @@ module Gori::Miner
         @lost_lessons += 1
         if @lost_lessons >= LESSONS_MAX
           @wanted.fill(0)
+          @steady.fill(false)
           @agreed = @total = 0
         end
+      end
+      if moved.more.count { |key| unsteady(key) } > 0
+        news = true
+        @count_lessons += 1
+        @steady.fill(false) if @count_lessons >= LESSONS_MAX
       end
       if moved.fresh.count { |key| find(key).nil? && add(key) } > 0
         news = true
@@ -301,8 +339,16 @@ module Gori::Miner
         @agreed -= 1
         @total -= @wanted[at]
         @wanted[at] = 0
+        @steady[at] = false
         true
       end
+    end
+
+    # The page says `key` more often now and then. False when that is known.
+    private def unsteady(key : UInt64) : Bool
+      return false unless (at = find(key)) && @steady[at]
+      @steady[at] = false
+      true
     end
 
     private def find(key : UInt64) : Int32?
@@ -330,11 +376,12 @@ module Gori::Miner
     end
 
     private def grow : Nil
-      keys, wanted, left = @keys, @wanted, @left
+      keys, wanted, left, steady = @keys, @wanted, @left, @steady
       size = keys.size * 2
       @keys = Slice(UInt64).new(size, 0_u64)
       @wanted = Slice(Int32).new(size, 0)
       @left = Slice(Int32).new(size, 0)
+      @steady = Slice(Bool).new(size, false)
       @mask = size - 1
       keys.each_with_index do |key, i|
         next if key == 0
@@ -342,6 +389,7 @@ module Gori::Miner
         @keys[at] = key
         @wanted[at] = wanted[i]
         @left[at] = left[i]
+        @steady[at] = steady[i]
       end
     end
   end

@@ -233,9 +233,28 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   end
 
   # Send 10 is the control after the confirm rounds (2 stability, 1 control, the bucket probe,
-  # its 2 controls, 3 rounds). No control, no verdict: untested, never clean.
-  it "counts a header candidate untested when the control after its rounds fails" do
+  # its 2 controls, 3 rounds). No control, no verdict, so the candidate is asked once more.
+  it "asks a header candidate again when the control after its rounds fails" do
     backend = HeaderBackend.new(origin, "secret", fail_at: 10)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.map(&.name).should eq(["secret"])
+    done.not_nil!.names_untested.should eq(0)
+    done.not_nil!.errors.should eq(1)
+  end
+
+  # Every control fails from the bucket's first one on: untested, never clean.
+  it "counts a header candidate untested when no control is answered" do
+    backend = HeaderBackend.new(origin, "secret", fail_controls_from: 4)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -249,12 +268,12 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     end
     findings.should be_empty
     done.not_nil!.names_untested.should eq(1)
-    done.not_nil!.errors.should eq(1)
+    backend.sent.should be < 20
   end
 
   # Send 10 is the control after the confirm rounds, and it comes back a 502. An error page is
-  # no control: the candidate is untested, and the baseline's constant header is not struck
-  # from the run's expectations.
+  # no control: the candidate is asked once more, and the baseline's constant header is not
+  # struck from the run's expectations.
   it "does not learn from a control that answered with an error page" do
     backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 10, server: true)
     c = M::Config.new
@@ -268,8 +287,8 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
       findings << ev.finding if ev.is_a?(M::FindingEvent)
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    findings.should be_empty
-    done.not_nil!.names_untested.should eq(1)
+    findings.map(&.name).should eq(["secret"])
+    done.not_nil!.names_untested.should eq(0)
     engine.@report.not_nil!.header_always.includes?("server").should be_true
     engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_false
   end

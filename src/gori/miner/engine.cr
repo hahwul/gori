@@ -77,11 +77,13 @@ module Gori::Miner
     # One name whose bucket differed, to be confirmed on its own: on what evidence, the canary
     # that came back or the status that did, and the turns its task had seen.
     record Nominee, name : String, location : Location, evidence : Evidence,
-      canary : String? = nil, status : Int32? = nil, turns : Int32 = 0
+      canary : String? = nil, status : Int32? = nil, turns : Int32 = 0, requeued : Bool = false
 
     # What `confirm` learned: the finding if there is one, and how its rounds went. `again`: the
-    # target turned meanwhile, so nothing was learned and the name goes back on the queue.
-    record Confirmation, finding : Finding?, answered : Int32, failed : Int32, again : Bool = false
+    # target turned meanwhile, so nothing was learned and the name goes back on the queue. `error`:
+    # why its rounds failed.
+    record Confirmation, finding : Finding?, answered : Int32, failed : Int32, again : Bool = false,
+      error : String? = nil
 
     getter events : Channel(Event)
 
@@ -340,6 +342,7 @@ module Gori::Miner
       Baseline.new(@backend, @base, @config, -> { @stopped },
         -> { pace(pace_interval) }, on_control: @read_back.try { |ledger| ->ledger.record_control(Array({String, String})) },
         seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side).calibrate(@config.locations, widths)
+        .tap { |found| found.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) } }
     end
 
     # Run every bucket of the whole mine through ONE bounded worker pool, feeding each
@@ -568,15 +571,18 @@ module Gori::Miner
       # were already accounted for with the bucket.
       return [] of Task if task.bet.try { |bet| !bet.stands? }
       return ask_again(task) if turned_since?(asked)
-      return failed_bucket(task, raw) if raw.error
+      return failed_bucket(task, raw, asked) if raw.error
       return ask_again(task) unless probe = read(raw, task.location, pairs, asked)
 
       decision = redecide(probe, pairs, task.location, ref)
       return reflected_bucket(task, probe, pairs, ref, asked) unless decision.reflected.empty?
+      if instead = unlisted_bucket(task, probe, decision.kind, asked)
+        return instead
+      end
       bet = bet_on(task, decision, task.names)
       decision = judge(probe, decision, pairs, task.location, ref, asked)
       bet.try(&.settle(decision.unjudged.nil? && !decision.kind.none?))
-      resolve_rest(task, decision, probe.metrics.status, bet)
+      resolve_judged(task, decision, probe, bet)
     ensure
       bet.try(&.settle(false)) # a raise on the way here: the bucket is written off, pieces and all
     end
@@ -584,7 +590,7 @@ module Gori::Miner
     # What to do with a task that cannot be asked as it was queued, nil for one that can.
     private def not_as_it_is(task : Task) : Array(Task)?
       given_up = @turned_down[task.location] >= TURNED_DOWN_MAX
-      return nil unless given_up || too_wide?(task)
+      return by_itself(task) unless given_up || too_wide?(task)
       # A piece of a lost bet has been accounted for, or asked again, with its bucket already.
       return [] of Task if task.bet.try { |bet| !bet.stands? }
       return slices_of(task.location, task.names, task.turns) unless given_up
@@ -628,16 +634,129 @@ module Gori::Miner
         # did not finish these names, and saying it did would be a lie.
         next if @stopped
         canary, name = reflected[i]
-        nominee = Nominee.new(name, location, Evidence::Reflection, canary, turns: task.turns)
+        nominee = Nominee.new(name, location, Evidence::Reflection, canary, turns: task.turns, requeued: task.requeued)
         outcome = confirm(nominee)
         next silent << name if outcome.answered > 0 && outcome.finding.nil?
         account(nominee, outcome)
       end
-      after_reflections(task, remaining, silent, reflected.size, decision.kind)
+      kind = (probe.unlisted - decision.reflected.values).empty? ? decision.kind : DiffKind::Content
+      after_reflections(task, remaining, silent, reflected.size, kind)
     end
 
     # Names that all come back and are still taken for parameters of their own.
     SIDE_BY_SIDE = 4
+
+    # A bucket some of whose names the page does not mention, where it mentions every one it does
+    # not know. Like a reflection that names its parameter: nothing to bisect. nil when the list
+    # says nothing about them.
+    private def unlisted_bucket(task : Task, probe : Probe, kind : DiffKind, asked : Moment) : Array(Task)?
+      location, names = task.location, probe.unlisted
+      return nil if names.empty? || !(listing = report.listings[location]?)
+      # It names next to none of them: one of them may have replaced the page, list and all, by one
+      # that has a word or two in common with them.
+      return none_listed(task, names[0]) if names.size * 2 > task.names.count { |name| listing.readable?(name) }
+      if names.size > SIDE_BY_SIDE
+        names = vouched(names, location, listing)
+        return unjudged_rest(task, task.names, names) if names.is_a?(String)
+        return [task] unless report.listings.has_key?(location)
+      end
+      silent = probe.unlisted - names + unsettled(task, names, listing)
+      settled = probe.unlisted.size - silent.size
+      unless report.gates.includes?(location)
+        return after_reflections(task, task.names - probe.unlisted, silent, probe.unlisted.size, kind)
+      end
+      # Those it writes in its own way go out one by one from here on (`by_itself`).
+      rest = kind.none? ? silent : task.names - (probe.unlisted - silent)
+      mark_done(task.names.size - settled - rest.size)
+      rest.empty? || @stopped ? [] of Task : [task.copy_with(names: rest)]
+    end
+
+    # Confirm `names`, which the page does not mention: those it turns out to write in its own way.
+    private def unsettled(task : Task, names : Array(String), listing : Listing) : Array(String)
+      gate = report.gates.includes?(task.location)
+      odd = [] of String
+      together(names.size) do |i|
+        next if @stopped
+        nominee = Nominee.new(names[i], task.location, Evidence::Content, turns: task.turns, requeued: task.requeued)
+        outcome = gate ? confirm_known(nominee) : confirm_unlisted(nominee)
+        next account(nominee, outcome) if gate || outcome.answered == 0 || outcome.finding
+        listing.ignore(names[i])
+        odd << names[i]
+      end
+      odd
+    end
+
+    # A bucket of which the page names next to nothing. nil when that has to be judged as any difference is.
+    private def none_listed(task : Task, name : String) : Array(Task)?
+      return nil if task.names.size > 1
+      nominee = Nominee.new(name, task.location, Evidence::Content, turns: task.turns, requeued: task.requeued)
+      gate = report.gates.includes?(task.location)
+      outcome = gate ? confirm_known(nominee) : confirm_unlisted(nominee)
+      return nil if !gate && outcome.answered > 0 && outcome.finding.nil?
+      account(nominee, outcome)
+      [] of Task
+    end
+
+    private def resolve_judged(task : Task, decision : Decision, probe : Probe, bet : Bet?) : Array(Task)
+      # It names next to none of them, and differs in no other way.
+      if decision.unjudged.nil? && decision.kind.none? && task.names.size > 1 && !probe.unlisted.empty?
+        return unnamed(task, probe.unlisted)
+      end
+      resolve_rest(task, decision, probe.metrics.status, bet)
+    end
+
+    # A bucket of which the page names next to nothing and which changes nothing else. The page may write
+    # names like these in its own way, all of them; if it does not, one of them did away with the
+    # list.
+    private def unnamed(task : Task, names : Array(String)) : Array(Task)
+      return [task.copy_with(bet: nil)] unless listing = report.listings[task.location]?
+      vouched = vouched(names, task.location, listing)
+      return unjudged_rest(task, task.names, vouched) if vouched.is_a?(String)
+      return split(task.names).map { |slice| task.copy_with(names: slice, bet: nil) } unless vouched.empty?
+      # Where unknown names are refused they are asked one by one now (`by_itself`).
+      return [task.copy_with(bet: nil)] if report.gates.includes?(task.location)
+      mark_done(task.names.size)
+      [] of Task
+    end
+
+    # Those of `names` whose like the page does mention: it may leave out long names, or write
+    # `page_size` in its own way. One request for all of them, where confirming each took two.
+    private def vouched(names : Array(String), location : Location, listing : Listing) : Array(String) | String
+      asked = moment
+      likes = names.map { |name| {Canary.like(name), Canary.fresh} }
+      answer = send_control(location, likes)
+      return answer if answer.is_a?(String)
+      unless report.ordinary?(answer.metrics.status, location)
+        return turned_away(location, asked) || "the control answered HTTP #{answer.metrics.status}"
+      end
+      left_out = answer.unlisted.to_set
+      names, odd = names.zip(likes).partition { |(_, like)| !left_out.includes?(like[0]) }
+      # None of them: it may have stopped naming names at all.
+      if names.empty?
+        control = control_after(location, asked)
+        return control if control.is_a?(String)
+      end
+      odd.each { |(name, _)| listing.ignore(name) }
+      names.map(&.[0])
+    end
+
+    # Where refusals are read for the names in them, one they cannot be read for (`user.role`) is
+    # asked by itself. nil when there is none.
+    private def by_itself(task : Task) : Array(Task)?
+      location = task.location
+      return nil unless report.gates.includes?(location) && (listing = report.listings[location]?)
+      rest, odd = task.names.partition { |name| listing.readable?(name) }
+      return nil if odd.empty?
+      return [] of Task if task.bet.try { |bet| !bet.stands? }
+      if task.names.size == 1
+        nominee = Nominee.new(odd[0], location, Evidence::Content, turns: task.turns, requeued: task.requeued)
+        account(nominee, confirm_known(nominee))
+        return [] of Task
+      end
+      children = odd.map { |name| task.copy_with(names: [name], bet: nil) }
+      children << task.copy_with(names: rest, bet: nil) unless rest.empty?
+      children
+    end
 
     # What is left of a bucket once its `reflected` names are confirmed: those that never came
     # back, and those that did only in company. If the response differed in any other way too,
@@ -666,12 +785,17 @@ module Gori::Miner
       if decision.kind.none?
         mark_done(task.names.size)
       elsif task.names.size == 1
-        nominee = Nominee.new(task.names[0], location, evidence_of(decision.kind), status: status, turns: task.turns)
-        account(nominee, decision.kind.quiet? ? confirm_quiet(nominee) : confirm_apart(nominee))
+        nominee = Nominee.new(task.names[0], location, evidence_of(decision.kind), status: status, turns: task.turns, requeued: task.requeued)
+        account(nominee, confirmed(nominee, decision.kind))
       elsif bet.nil? # the pieces of a bet are already out
         split(task.names).each { |slice| children << Task.new(location, slice, turns: task.turns) }
       end
       children
+    end
+
+    private def confirmed(nominee : Nominee, kind : DiffKind) : Confirmation
+      return confirm_known(nominee) if report.gates.includes?(nominee.location)
+      kind.quiet? ? confirm_quiet(nominee) : confirm_apart(nominee)
     end
 
     # Queued before a second calibration settled on a smaller width.
@@ -695,7 +819,8 @@ module Gori::Miner
         name = task.names[0]
         lost(1, "the target turned each time #{name} was sent")
         announce("#{name} at #{task.location.label} was left out: the target stopped answering as usual each time it was sent")
-        @turns = 0 # accounted for
+        # Accounted for. With so many of them it is the target, and no name.
+        @turns = @swaps = 0 if (@left_out += 1) <= TURNS_MAX
         return [] of Task
       end
       split(task.names, TURNED_WAYS).flat_map { |slice| slices_of(task.location, slice, task.turns + 1) }
@@ -715,8 +840,8 @@ module Gori::Miner
     # The bucket's probe was answered but its control was not, so its names go back on the queue:
     # one bad request is no reason to write a whole bucket off. Once — the second time it is.
     private def unjudged_rest(task : Task, names : Array(String), err : String) : Array(Task)
-      if err == TURNED_ERROR
-        return ask_again(task.copy_with(names: names))
+      if err == TURNED_ERROR || gone?(err, task.location, moment)
+        return ask_again(task.copy_with(names: names, bet: nil))
       elsif !task.requeued && !@stopped && network_failure?(err)
         return [task.copy_with(names: names, requeued: true, bet: nil)]
       elsif !uncounted?(err)
@@ -736,16 +861,18 @@ module Gori::Miner
     # (`@isolation_off`). ONE isolation runs at a time (`@isolation`), so a target that dies
     # under N workers costs one split and one control, not N of them: the others wait, find the
     # flag set, and write their bucket off.
-    private def isolate_error(task : Task, err : String) : Array(Task)
+    private def isolate_error(task : Task, err : String, asked : Moment) : Array(Task)
       answered = [] of Task
       @isolation.synchronize do
-        if @isolation_off || @stopped
+        if turned_since?(asked)
+          answered.concat(ask_again(task))
+        elsif @isolation_off || @stopped
           lost(task.names.size, err) unless @stopped
         elsif (again = second_failure(task)).nil?
           answered << task.copy_with(requeued: true) # a blip: judged as an ordinary bucket
         elsif network_failure?(again)
           named = @isolation_named
-          isolate_names(task.location, task.names, err, answered)
+          isolate_names(task.location, task.names, err, answered, asked)
           note_isolation(named)
         else
           lost(task.names.size, again) unless uncounted?(again)
@@ -776,26 +903,43 @@ module Gori::Miner
     # One level of the search over `names`, all of which failed together. False once the
     # isolation has to end: a stop, the cap, a refusal, or a target that no longer answers.
     private def isolate_names(loc : Location, names : Array(String), err : String,
-                              answered : Array(Task)) : Bool
-      return isolate_one(loc, names[0], answered) if names.size == 1
+                              answered : Array(Task), asked : Moment) : Bool
+      return isolate_one(loc, names[0], answered, asked) if names.size == 1
       slices = split(names)
       return false unless failing = failing_pieces(loc, slices, answered)
       # Every piece fails. Two names that each do it, or a target that stopped answering: a
       # bogus name tells them apart for one request.
       if failing.size == slices.size && (e = control_error(loc))
-        return false if uncounted?(e) # the cap or a stop: the bar is left short
-        dead = network_failure?(e)
-        @isolation_off = true if dead
-        lost(names.size, dead ? err : e)
+        not_the_names(loc, names, err, e, answered, asked)
         return false
       end
       failing.each_with_index do |piece, i|
-        next if isolate_names(loc, piece, err, answered)
-        rest = failing[(i + 1)..].sum(&.size)
-        lost(rest, err) if rest > 0 && !@stopped && !@backend.cap_reached?
+        next if isolate_names(loc, piece, err, answered, asked)
+        not_reached(loc, failing[(i + 1)..].flatten, err, answered, asked)
         return false
       end
       true
+    end
+
+    # Every piece of `names` failed, and a made-up name did as well, with `refused`.
+    private def not_the_names(loc : Location, names : Array(String), err : String, refused : String,
+                              answered : Array(Task), asked : Moment) : Nil
+      return if uncounted?(refused) # the cap or a stop: the bar is left short
+      return answered.concat(ask_again(Task.new(loc, names, turns: 1))) if gone?(refused, loc, asked)
+      dead = network_failure?(refused)
+      @isolation_off = true if dead
+      lost(names.size, dead ? err : refused)
+    end
+
+    # The names an isolation that had to end did not get to.
+    private def not_reached(loc : Location, names : Array(String), err : String,
+                            answered : Array(Task), asked : Moment) : Nil
+      return if names.empty?
+      if turned_since?(asked)
+        answered.concat(ask_again(Task.new(loc, names, turns: 1)))
+      elsif !@stopped && !@backend.cap_reached?
+        lost(names.size, err)
+      end
     end
 
     # Probe each piece: the ones that answer go to `answered`, the ones that fail come back.
@@ -826,7 +970,7 @@ module Gori::Miner
     # The last step: one name. A finding when it reproduces; back on the queue as an ordinary
     # one-name bucket when the name alone is answered (it was a blip, and it still has to be
     # judged); untested when the confirmation itself could not be carried out.
-    private def isolate_one(loc : Location, name : String, answered : Array(Task)) : Bool
+    private def isolate_one(loc : Location, name : String, answered : Array(Task), asked : Moment) : Bool
       case outcome = confirm_error(name, loc)
       in Finding
         @isolation_named += 1
@@ -839,7 +983,11 @@ module Gori::Miner
       in String
         # The cap or a stop leaves the bar short; anything else (the control failed too, a
         # rate limit) means this is no longer a moment to tell a name from the target.
-        lost(1, outcome) unless uncounted?(outcome)
+        if gone?(outcome, loc, asked)
+          answered.concat(ask_again(Task.new(loc, [name], turns: 1)))
+        else
+          lost(1, outcome) unless uncounted?(outcome)
+        end
         false
       end
     end
@@ -855,9 +1003,10 @@ module Gori::Miner
 
     # A bucket whose probe errored: isolate the failure when that can name a parameter, else
     # account for the names as `bucket_untested?` does.
-    private def failed_bucket(task : Task, raw : Repeater::Result) : Array(Task)
+    private def failed_bucket(task : Task, raw : Repeater::Result, asked : Moment) : Array(Task)
       err = raw.error
-      return isolate_error(task, err) if err && isolable?(err, task)
+      return ask_again(task) if err && gone?(err, task.location, asked)
+      return isolate_error(task, err, asked) if err && isolable?(err, task)
       bucket_untested?(raw, task)
       [] of Task
     end
@@ -891,16 +1040,24 @@ module Gori::Miner
     private def failure_of(loc : Location, names : Array(String)) : String?
       e = probe_names(loc, names).error
       return e unless e && network_failure?(e) && @config.retries <= 0
-      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
-      probe_names(loc, names).error
+      second_try(loc, names)
     end
 
     # The bucket has failed once already; with retries off, that is all it has done.
     private def second_failure(task : Task) : String?
       return "failed twice" if @config.retries > 0 # `send_with_retries` saw to it
-      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
-      probe_names(task.location, task.names).error
+      second_try(task.location, task.names)
     end
+
+    private def second_try(location : Location, names : Array(String)) : String?
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      error = probe_names(location, names).error
+      @drops ||= error.nil?
+      error
+    end
+
+    # Whether a request that got no answer got one when it was sent again: this target drops some.
+    @drops = false
 
     # One padded probe carrying `names`, as `process_bucket` sends it.
     private def probe_names(location : Location, names : Array(String), control : Bool = false) : Repeater::Result
@@ -911,22 +1068,29 @@ module Gori::Miner
 
     # Every round, the name alone gets no answer and a bogus name sent right after it does —
     # interleaved, so a target that is merely flaking has to fail and recover in step with the
-    # name `rounds` times over. A Finding when that holds; nil when the name alone was
-    # answered; otherwise the error that ended the confirmation (a control that failed too, the
-    # cap, a stop, a rate limit).
+    # name `rounds` times over, and `MORE_ROUNDS` more once it has been seen to flake. A Finding
+    # when that holds; nil when the name alone was answered; otherwise the error that ended the
+    # confirmation (a control that failed too, the cap, a stop, a rate limit).
     private def confirm_error(name : String, location : Location) : Finding | String?
       interval = pace_interval
       rounds = {@config.effective_confirm_rounds, 1}.max
-      rounds.times do
+      held = 0
+      error = nil
+      ((rounds + MORE_ROUNDS) * 2).times do
         return LimitBackend::STOPPED_ERROR unless pace(interval)
-        return nil unless e = probe_names(location, [name]).error
-        return e unless network_failure?(e)
+        return nil unless error = probe_names(location, [name]).error
+        return error unless network_failure?(error)
         if control = control_error(location)
-          return control
+          # Dropped as well, on a target that does that: a round that says nothing, and no reason
+          # to give up a name that failed.
+          return control unless @drops && network_failure?(control)
+          control_error(location).try { |again| return again }
+        elsif (held += 1) >= rounds + (@drops ? MORE_ROUNDS : 0)
+          confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
+          return Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
         end
       end
-      confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
-      Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
+      error
     end
 
     # Partition a positive bucket into `bisect_ways` roughly-equal contiguous sub-buckets to
@@ -972,14 +1136,7 @@ module Gori::Miner
     # that showed signal and was never judged. That last one is NOT tested: counting it done
     # let the run print "nothing found" over the one candidate it had.
     private def account(nominee : Nominee, outcome : Confirmation) : Nil
-      if outcome.again
-        # It was answered as usual when it was nominated: a turn since then is not held against it
-        # as one of its own would be.
-        turns = {nominee.turns, SUSPECT_TURNS}.min
-        ask_again(Task.new(nominee.location, [nominee.name], turns: turns)).each { |task| enqueue(task) }
-        offer(@idle, nil)
-        return
-      end
+      return if put_back?(nominee, outcome)
       if finding = outcome.finding
         record_finding(finding)
       end
@@ -988,6 +1145,25 @@ module Gori::Miner
       elsif outcome.failed > 0
         mark_untested(1)
       end # else no round was sent (the cap, a stop): the bar is left short
+    end
+
+    # Whether a nominee goes back on the queue: the target turned while it was being confirmed, or
+    # the connection failed. It showed a signal, so it is the last name to write off for that.
+    private def put_back?(nominee : Nominee, outcome : Confirmation) : Bool
+      location, names = nominee.location, [nominee.name]
+      failed = outcome.answered == 0 ? outcome.error : nil
+      failed = nil unless failed && network_failure?(failed)
+      if outcome.again || (failed && gone?(failed, location, moment))
+        # It was answered as usual when it was nominated: a turn since then is not held against it
+        # as one of its own would be.
+        ask_again(Task.new(location, names, turns: {nominee.turns, SUSPECT_TURNS}.min)).each { |task| enqueue(task) }
+      elsif failed && !nominee.requeued && !@stopped
+        enqueue(Task.new(location, names, requeued: true, turns: nominee.turns))
+      else
+        return false
+      end
+      offer(@idle, nil)
+      true
     end
 
     # Re-test an isolated name alone with fresh canaries; Confirmed only if it
@@ -1014,7 +1190,7 @@ module Gori::Miner
       # would confirm any name a jittery bucket had nominated, relabelled as Status with the
       # rate limiter's own code as its evidence. Two rounds have to agree now, at a cost of one
       # request per finding.
-      trial = Trial.new(rounds, evidence)
+      trial = Trial.of(rounds, nominee)
       ref = r.reference_for(location)
       early = first_rounds(trial.majority) { confirm_round(name, location, ref, evidence) }
       i = 0
@@ -1032,8 +1208,10 @@ module Gori::Miner
         # The rounds before were held against a page the target no longer serves.
         return Confirmation.new(nil, 0, 0, again: true) if round == TURNED_ERROR || @epoch != epoch
         case round
-        in Nil    then break
-        in String then trial.failed += count_confirm_error(round)
+        in Nil then break
+        in String
+          trial.error = round
+          trial.failed += count_confirm_error(round)
         in Round
           # Alone, and with the bands as they now stand, the name differs only in its headers or
           # its text. That evidence has its own confirmation, but only while no metric round has
@@ -1048,8 +1226,8 @@ module Gori::Miner
     end
 
     private def outcome_of(trial : Trial, nominee : Nominee) : Confirmation
-      return Confirmation.new(nil, 0, trial.failed) if trial.undecided?
-      Confirmation.new(finding_of(trial, nominee), trial.answered, trial.failed)
+      return Confirmation.new(nil, 0, trial.failed, error: trial.error) if trial.undecided?
+      Confirmation.new(finding_of(trial, nominee), trial.answered, trial.failed, error: trial.error)
     end
 
     # The length a finding's delta is measured from: whatever it was compared against. Off a
@@ -1089,9 +1267,16 @@ module Gori::Miner
       getter? extended = false
       property answered = 0
       property failed = 0
+      property error : String? = nil
 
-      def initialize(@rounds : Int32, @evidence : Evidence)
-        @majority = @rounds // 2 + 1
+      # A server that fails now and then does it twice in a row as well.
+      def self.of(rounds : Int32, nominee : Nominee) : Trial
+        return new(rounds, nominee.evidence) unless (nominee.status || 0) >= 500
+        new({rounds, SERVER_ERROR_ROUNDS}.max, nominee.evidence, all: true)
+      end
+
+      def initialize(@rounds : Int32, @evidence : Evidence, all : Bool = false)
+        @majority = all ? @rounds : @rounds // 2 + 1
       end
 
       # The isolated round is the better measurement of WHAT this parameter does: the bucket's
@@ -1139,6 +1324,8 @@ module Gori::Miner
 
     # More rounds for a difference that was not the same in each of the first ones.
     MORE_ROUNDS = 2
+    # Rounds a name has to be answered with a 5xx in.
+    SERVER_ERROR_ROUNDS = 3
 
     # Whether every round moved the size by about as much: within the page's own band, or a
     # quarter of the move.
@@ -1230,15 +1417,17 @@ module Gori::Miner
       return nil if turned_since?(asked)
       probe = @reader.probe(raw)
       moved = Content::NONE
+      unlisted = nil
       status = probe.metrics.status
       if report.expects?(status, location)
         @usual_at = asked.at if asked.at > @usual_at
         # A target that answers 503 now and then is expected to, but that page is another one.
-        if status == report.status && (page = probe.page) && (content = report.contents[location]?)
-          moved = content.read(page.body, pairs)
+        if report.ordinary?(status, location) && (page = probe.page)
+          moved = report.contents[location]?.try(&.read(page.body, pairs)) || moved
+          unlisted = report.listings[location]?.try(&.unlisted(page.body, pairs))
         end
       end
-      probe.copy_with(page: nil, moved: moved)
+      probe.copy_with(page: nil, moved: moved, unlisted: unlisted || [] of String)
     end
 
     @reader = Reader.new
@@ -1270,18 +1459,11 @@ module Gori::Miner
     QUIET_CONTROLS = 2
 
     private def ask_control(location : Location) : Probe | String
-      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       asked = moment
       ref = report.reference_for(location)
-      # Letters only, unlike the padding: a page that writes a part of each name it is sent, or
-      # its own form of it, says a new WORD for each, and the control has to show that.
-      bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).map(&.tr("0-9", "g-p")).zip(Canary.fresh_batch(1))
-      bytes, spans = inject(location, bogus, ref, control: true)
-      raw = send_probe(bytes, spans, location)
-      if err = raw.error
-        return err
-      end
-      return TURNED_ERROR unless control = read(raw, location, bogus, asked)
+      bogus = made_up
+      control = send_control(location, bogus)
+      return control if control.is_a?(String)
       if err = no_control(control, location, asked)
         return err
       end
@@ -1291,6 +1473,21 @@ module Gori::Miner
       @controls[location] = {asked, control}
       @control_count[location] += 1
       control
+    end
+
+    # Letters only, unlike the padding: a page that writes a part of each name it is sent, or its
+    # own form of it, says a new WORD for each, and the control has to show that.
+    private def made_up : Array({String, String})
+      Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).map { |name| Canary.lettered(name) }.zip(Canary.fresh_batch(1))
+    end
+
+    # The answer to a made-up name, or why there was none.
+    private def send_control(location : Location, bogus : Array({String, String})) : Probe | String
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      asked = moment
+      bytes, spans = inject(location, bogus, report.reference_for(location), control: true)
+      raw = send_probe(bytes, spans, location)
+      raw.error || read(raw, location, bogus, asked) || TURNED_ERROR
     end
 
     # Why an answer to a made-up name is no control, nil when it is one. An error page is not:
@@ -1330,6 +1527,7 @@ module Gori::Miner
                       ref : Baseline::Reference?, asked : Moment) : Nil
       learn_echo(location, control.times(bogus[1]))
       return if turned_since?(asked) || report.reflection_only[location]?
+      learn_listing(location) unless control.unlisted.empty?
       # The control's own made-up name came back as a header NAME: every candidate would too.
       if control.headers.includes?(bogus[0].downcase)
         mute_headers(location, "parameter names come back as response header names")
@@ -1353,6 +1551,14 @@ module Gori::Miner
       return if r.reflects_all[location]?
       r.reflects_all[location] = true
       announce("#{location.label} started to print back whatever it is sent — only a value that comes back more often counts there")
+    end
+
+    # The page did not mention a made-up name, so what it leaves out says nothing any more. At a
+    # location that refuses unknown names that was all there was to go by.
+    private def learn_listing(location : Location) : Nil
+      return unless report.listings.delete(location) && report.gates.includes?(location)
+      @turned_down[location] = TURNED_DOWN_MAX
+      announce("#{location.label} no longer says which names it refuses — the rest of its names were not tested")
     end
 
     # `status` came and went for one and the same request, or answered a made-up name while the
@@ -1431,8 +1637,9 @@ module Gori::Miner
     # A question that has to be asked again: the target was not itself when it was answered.
     TURNED_ERROR = "the target was not answering as it did when the run began"
 
-    # How often a run puts up with the target turning, for no name it could find, before it ends
-    # (status) or takes it for the page's own movement (text).
+    # How often a run puts up with the target turning, for no name it could find: into another page
+    # (`@swaps`), before that is taken for the page's own movement, or away, with no name accounted
+    # for in between (`@turns`), before the run ends.
     TURNS_MAX = 8
     # How often a target that turned is asked again, with twice the pause each time.
     TURN_TRIES = 6
@@ -1441,6 +1648,11 @@ module Gori::Miner
 
     @epoch = 0
     @turns = 0
+    @swaps = 0
+    # Names that were left out for turning the target.
+    @left_out = 0
+    # The names accounted for when the target last went away.
+    @accounted = 0
     @turning = Mutex.new
     # When the latest request that was answered as usual was made.
     @usual_at : Time::Instant = Time.instant
@@ -1487,14 +1699,30 @@ module Gori::Miner
         return answer if answer.is_a?(String)
         status = answer.metrics.status
         if answered_as_usual?(answer)
-          # The control's own doing, or the location's, when the untouched page is as it was.
-          usual && strayed?(answer, location) && replaced_page?(location)
-        elsif recovered?(status) && @turns < TURNS_MAX
+          usual && (strayed?(answer, location) ? replaced_page?(location) : passed?(location))
+        elsif recovered?(status) && @swaps < TURNS_MAX
           calibrate_again(location)
         else
-          wait_for_target(location, status)
+          wait_for_target(location, "began to answer its own request with HTTP #{status}")
           true
         end
+      end
+    end
+
+    # A request got no answer. Whether nothing else gets one either: the connection is refused, a
+    # deploy, a crash. That is waited out like a target that answers with an error, and what was
+    # asked meanwhile is asked again.
+    private def gone?(err : String, location : Location, asked : Moment) : Bool
+      return false if @stopped || !network_failure?(err)
+      @turning.synchronize do
+        return true if turned_since?(asked)
+        return false if @usual_at > asked.at # somebody has been answered since
+        # Twice, as `failure_of` does: one dropped connection is not an outage.
+        answer = ask_untouched(location)
+        answer = ask_untouched(location) if @config.retries <= 0 && answer.is_a?(String) && network_failure?(answer)
+        return false unless answer.is_a?(String) && network_failure?(answer)
+        wait_for_target(location, "stopped answering (#{answer})")
+        true
       end
     end
 
@@ -1516,11 +1744,14 @@ module Gori::Miner
       raw.error || read(raw, location, [] of {String, String}, asked) || TURNED_ERROR
     end
 
-    # Give a target that answers its own request with `status` time to come back, and end the
+    # Give a target that does not serve its own request any more time to come back, and end the
     # run when it does not: from here on every answer would be about that, not about a name.
-    private def wait_for_target(location : Location, status : Int32?) : Nil
-      announce_once("the target began to answer its own request with HTTP #{status} during the run — what it was asked then is asked again")
+    private def wait_for_target(location : Location, what : String) : Nil
+      announce_once("the target #{what} during the run — what it was asked then is asked again")
       pause = {@config.retry_pause, 1.millisecond}.max
+      # It drops its requests now and then, and the run gets on between.
+      @turns = 0 if @names_done > @accounted
+      @accounted = @names_done
       if @turns < TURNS_MAX
         TURN_TRIES.times do
           break if @backend.cap_reached?
@@ -1537,18 +1768,37 @@ module Gori::Miner
       @epoch += 1
       return if @stopped || @backend.cap_reached? # the budget ends the run, not the target
       stop
-      @events.send(ErrorEvent.new("the target answers the untouched request with HTTP #{status} now, and answered " \
-                                  "#{report.status} when the run began — the rest of the names were not tested"))
+      @events.send(ErrorEvent.new("the target #{what}, and answered with HTTP #{report.status} when the run began — " \
+                                  "the rest of the names were not tested"))
     end
 
-    # The same status with another page behind it, twice in a row. False when it was only a
-    # moment, or happens too often to follow. The error when it could not be found out: the page
-    # must not be learned as this one's own movement then.
+    # The same status with another page behind it, twice in a row or only for a moment. False when
+    # that happens too often to follow. The error when it could not be found out: the page must
+    # not be learned as this one's own movement then.
     private def replaced_page?(location : Location) : Bool | String
-      return false if @turns >= TURNS_MAX
+      return false if @swaps >= TURNS_MAX
       again = ask_untouched(location)
       return again if again.is_a?(String)
-      strayed?(again, location) && calibrate_again(location)
+      return calibrate_again(location) if strayed?(again, location)
+      answered_as_usual?(again) && it_passed
+    end
+
+    # A made-up name was answered with another page and the untouched request was not. The
+    # location does that when a second one is too; otherwise it was only for a moment (the login
+    # page, until the session was there again), and what was asked in it is asked again.
+    private def passed?(location : Location) : Bool | String
+      return false if @swaps >= TURNS_MAX
+      second = send_control(location, made_up)
+      return second if second.is_a?(String)
+      return false if !answered_as_usual?(second) || strayed?(second, location)
+      it_passed
+    end
+
+    private def it_passed : Bool
+      announce_once("the target served another page for a moment — what it was asked then is asked again")
+      @swaps += 1
+      @epoch += 1
+      true
     end
 
     # Go on against what the target serves now. One request at a time, since the other workers
@@ -1558,16 +1808,21 @@ module Gori::Miner
       return LimitBackend::STOPPED_ERROR if @stopped
       return fresh.error || "the target could not be calibrated again" unless fresh.reachable?
       unless report.statuses.includes?(fresh.status) || recovered?(fresh.status)
-        wait_for_target(location, fresh.status) # it went on to answer with an error
+        wait_for_target(location, "began to answer its own request with HTTP #{fresh.status}")
         return true
       end
+      # The page the run began with is back: some of the samples were of one page and some of the
+      # other.
+      now = ask_untouched(location)
+      return now if now.is_a?(String)
+      return it_passed if answered_as_usual?(now) && !strayed?(now, location) && !recovered?(now.metrics.status)
       @report = fresh
       @jitter = {0_i64, 0, 0}
       @header_churn.clear
       @controls.clear
       @control_count.clear
       @turned_down.clear
-      @turns += 1
+      @swaps += 1
       @epoch += 1
       announce_once("the target serves another page than when the run began, so the run was calibrated again")
       true
@@ -1677,11 +1932,190 @@ module Gori::Miner
       return unconfirmed(TURNED_ERROR) if @epoch != epoch
       return unconfirmed(control) if control.is_a?(String)
       return Confirmation.new(nil, 1, 0) unless same_each_time?(seen, control, location)
-      probe = seen.last.probe
-      headers = Miner.headers_moved?(report, probe, location)
-      anchor = anchor_at(location)
-      Confirmation.new(Finding.new(name, location, headers ? Evidence::ResponseHeaders : Evidence::Content,
-        confidence_for(true, location), nil, probe.metrics.status, headers ? 0_i64 : probe.metrics.length - anchor), 1, 0)
+      quiet_finding(name, seen.last.probe, location, epoch)
+    end
+
+    # What a quiet difference that was there each time, and in no control, comes to.
+    private def quiet_finding(name : String, probe : Probe, location : Location, epoch : Int32) : Confirmation
+      finding = Finding.new(name, location, Evidence::ResponseHeaders, confidence_for(true, location), nil,
+        probe.metrics.status, 0_i64)
+      return Confirmation.new(finding, 1, 0) if Miner.headers_moved?(report, probe, location)
+      alike = moved_by_any?(name, location)
+      return unconfirmed(alike) if alike.is_a?(String)
+      return unconfirmed(TURNED_ERROR) if @epoch != epoch
+      return Confirmation.new(nil, 1, 0) if alike || !Miner.quietly_moved?(report, probe, location)
+      Confirmation.new(finding.copy_with(evidence: Evidence::Content, delta: probe.metrics.length - anchor_at(location)), 1, 0)
+    end
+
+    # Whether made-up names of the shape of `name` move the page as well, two in a row: one that
+    # cuts long names, or writes them in its own way, says something new for each. What moved with
+    # the first only is the page's own doing, and learned.
+    private def moved_by_any?(name : String, location : Location) : Bool | String
+      2.times do
+        like = send_control(location, [{Canary.like(name), Canary.fresh}])
+        return like if like.is_a?(String)
+        return false unless Miner.content_moved?(report, like, location)
+        report.contents[location]?.try(&.learn(like.moved))
+      end
+      true
+    end
+
+    # Fewest rounds in which the page has to leave a name out.
+    UNLISTED_ROUNDS = 2
+
+    # Confirm a name the page does not mention. Each round carries a made-up one of the same shape
+    # beside it, which the page has to mention: one that drops long names, or writes `page_size`
+    # in its own way, treats both alike.
+    private def confirm_unlisted(nominee : Nominee) : Confirmation
+      name, location = nominee.name, nominee.location
+      epoch = @epoch
+      rounds = @config.effective_confirm_rounds
+      status = report.reference_for(location).try(&.probe.metrics.status) || report.status
+      finding = Finding.new(name, location, Evidence::Content, confidence_for(true, location), nil, status, 0_i64)
+      return Confirmation.new(finding, 1, 0) if rounds <= 0 # switched off, as in `confirm`
+      rounds = {rounds, UNLISTED_ROUNDS}.max
+      early = first_rounds(rounds) { unlisted_round(name, location) }
+      rounds.times do |i|
+        left_out = i < early.size ? early[i] : unlisted_round(name, location)
+        return unconfirmed(left_out || LimitBackend::STOPPED_ERROR) unless left_out.is_a?(Bool)
+        return Confirmation.new(nil, 1, 0) unless left_out
+      end
+      # A word the page also uses itself: whether it did in these answers, one without the name shows.
+      if (usual = report.listings[location]?.try(&.usual(name))) && usual > 0
+        control = control_after(location, moment)
+        return unconfirmed(control) if control.is_a?(String)
+        return Confirmation.new(nil, 1, 0) if report.listings[location]?.try(&.usual(name)) != usual
+      end
+      @epoch == epoch ? Confirmation.new(finding, 1, 0) : unconfirmed(TURNED_ERROR)
+    end
+
+    # Rounds a name has to get past a location that refuses unknown ones in.
+    KNOWN_ROUNDS = 3
+
+    # Rounds more for those in which the made-up name was not refused.
+    KNOWN_SPARE = 2
+
+    # Confirm a name at a location that refuses the ones it does not know. Each round sends it by
+    # itself and then a made-up one of the same shape, and compares the two answers with each
+    # other: what the refusal has changed since it was calibrated (its clock), and what it says to
+    # any name like this one, is in both.
+    private def confirm_known(nominee : Nominee) : Confirmation
+      name, location = nominee.name, nominee.location
+      epoch = @epoch
+      rounds = @config.effective_confirm_rounds <= 0 ? 1 : {@config.effective_confirm_rounds, KNOWN_ROUNDS}.max
+      answers = [] of Probe
+      strays = [] of Int32?
+      while answers.size < rounds
+        apart = known_round(name, location, answers, strays)
+        return unconfirmed(apart) if apart.is_a?(String)
+        return unconfirmed(TURNED_ERROR) if @epoch != epoch
+        unless apart
+          learn_loose(location, nominee.status)
+          return Confirmation.new(nil, 1, 0)
+        end
+        return let_in(location, strays.last) if strays.size >= KNOWN_SPARE
+      end
+      answer = answers.find { |probe| !failing?(probe, location) } || answers.last
+      status = answer.metrics.status
+      evidence = report.ordinary?(status, location) ? Evidence::Content : Evidence::Status
+      Confirmation.new(Finding.new(name, location, evidence, confidence_for(true, location), nil, status, 0_i64), 1, 0)
+    end
+
+    # False when `name` was refused as the made-up one was. Otherwise its answer joins `answers`,
+    # or `strays` the status of a made-up one that was not refused.
+    private def known_round(name : String, location : Location, answers : Array(Probe), strays : Array(Int32?)) : Bool | String
+      answer = alone(name, location)
+      return answer if answer.is_a?(String)
+      return false if refused_as_calibrated?(answer, name, location)
+      twin = Canary.like(name)
+      like = alone(twin, location, control: true)
+      return like if like.is_a?(String)
+      if !report.ordinary?(like.metrics.status, location)
+        strays << like.metrics.status
+      elsif apart?(name, answer, twin, like, location)
+        answers << answer
+      else
+        return false
+      end
+      true
+    end
+
+    # Made-up names of the same shape are let in as well, or the location no longer refuses any (or
+    # answers with an error now), which a control shows.
+    private def let_in(location : Location, status : Int32?) : Confirmation
+      control = control_after(location, moment)
+      return unconfirmed(control) if control.is_a?(String)
+      return Confirmation.new(nil, 1, 0) if status && status < 500
+      unconfirmed("a made-up name was answered with HTTP #{status}")
+    end
+
+    private def failing?(answer : Probe, location : Location) : Bool
+      status = answer.metrics.status
+      !report.ordinary?(status, location) && (status.nil? || status >= 500)
+    end
+
+    # Whether an answer to one name by itself is, for all calibration knows, the refusal of an
+    # unknown one: then no made-up name has to be asked.
+    private def refused_as_calibrated?(answer : Probe, name : String, location : Location) : Bool
+      return false unless report.ordinary?(answer.metrics.status, location) && answer.unlisted.empty?
+      lone = report.lone[location]?
+      return false if lone.try(&.content.try(&.lacks?(answer.moved)))
+      # Refusals that print names print this one too.
+      lone.try(&.listing) ? true : printed(answer, name) == 0
+    end
+
+    # Whether the answers to two names, each by itself, tell them apart, `like` being a refusal: by
+    # the status, by a name that is missing where the other one is printed or printed where the
+    # other one is missing, or by something the refusal says and this answer does not.
+    private def apart?(name : String, answer : Probe, twin : String, like : Probe, location : Location) : Bool
+      return true if answer.metrics.status != like.metrics.status
+      return true if !answer.unlisted.empty? && like.unlisted.empty?
+      return true if printed(answer, name) > printed(like, name) && printed(like, twin) == 0
+      return false unless content = report.lone[location]?.try(&.content)
+      content.lacks?(answer.moved.copy_with(missing: answer.moved.missing - like.moved.missing))
+    end
+
+    private def printed(answer : Probe, name : String) : Int32
+      answer.page.try { |page| Listing.counts(page.body, [name])[0] } || 0
+    end
+
+    # What a location that refuses unknown names says to `name` with nothing beside it.
+    private def alone(name : String, location : Location, control : Bool = false) : Probe | String
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      asked = moment
+      pair = [{name, Canary.fresh}]
+      bytes, spans = inject(location, pair, nil, control: control)
+      raw = send_probe(bytes, spans, location)
+      if err = raw.error
+        return err
+      end
+      return TURNED_ERROR if turned_since?(asked)
+      probe = @reader.probe(raw)
+      return probe unless (page = probe.page) && report.ordinary?(probe.metrics.status, location)
+      @usual_at = asked.at if asked.at > @usual_at
+      return probe unless lone = report.lone[location]?
+      probe.copy_with(moved: lone.content.try(&.read(page.body, pair)) || Content::NONE,
+        unlisted: lone.listing.try(&.unlisted(page.body, pair)) || [] of String)
+    end
+
+    # Whether the page leaves `name` out and mentions the made-up one, or the error when it has no
+    # answer to that.
+    private def unlisted_round(name : String, location : Location) : Bool | String
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      asked = moment
+      twin = Canary.like(name)
+      pair, beside = [{name, Canary.fresh}], [{twin, Canary.fresh}]
+      bytes, spans = inject(location, pair, report.reference_for(location), beside: beside)
+      raw = send_probe(bytes, spans, location)
+      if err = raw.error
+        return err
+      end
+      return TURNED_ERROR unless probe = read(raw, location, pair + beside, asked)
+      status = probe.metrics.status
+      unless report.ordinary?(status, location)
+        return turned_away(location, asked) || "the response changed during confirmation (HTTP #{status})"
+      end
+      probe.unlisted.includes?(name) && !probe.unlisted.includes?(twin)
     end
 
     # Whether every round differs in the same way, with what the control taught the run.
@@ -1744,7 +2178,7 @@ module Gori::Miner
     # when it was the cap or a stop. Never "tested and clean", and nothing is learned from it.
     private def unconfirmed(err : String) : Confirmation
       return Confirmation.new(nil, 0, 0, again: true) if err == TURNED_ERROR
-      Confirmation.new(nil, 0, count_confirm_error(err))
+      Confirmation.new(nil, 0, count_confirm_error(err), error: err)
     end
 
     # The header names `probe` carries that neither the baseline nor this location's control did.
@@ -2207,6 +2641,7 @@ module Gori::Miner
         return failed if failed && uncounted?(raw.error)
         if raw.error.nil?
           @successful_sends += 1
+          @drops ||= attempts > 0
           return raw
         end
         note_macro_abort if Gori::RequestMacro.failed?(raw.error)
