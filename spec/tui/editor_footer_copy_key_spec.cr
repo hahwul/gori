@@ -70,7 +70,11 @@ describe "editor key-hint strips" do
   # and every one of them has at least two segments.
   hint = ->(text : String) { text.includes?(" · ") }
 
-  hint_sources = glob_files(__DIR__, "..", "..", "src", "gori", "tui", "**", "*.cr").sort
+  hint_sources = [] of String
+  before_all do
+    hint_sources = glob_files(__DIR__, "..", "..", "src", "gori", "tui", "**", "*.cr").sort
+    hint_sources.should_not be_empty
+  end
 
   it "name a copy key whenever they advertise a selection" do
     offenders = [] of String
