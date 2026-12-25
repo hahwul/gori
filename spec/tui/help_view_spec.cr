@@ -317,7 +317,7 @@ describe Gori::Tui::HelpView do
       # ...the spellings QL accepts but does not offer...
       backend.contains?("res.body:").should be_true
       # ...and the ways a query can look clean without having looked.
-      backend.contains?("compressed bodies").should be_true
+      backend.contains?("binary bodies").should be_true
     end
 
     it "fits every syntax example in the left column without ellipsis" do
@@ -558,11 +558,11 @@ describe Gori::Tui::HelpView do
       view.search_query.should be_empty
 
       view.handle_search_key(help_view_key('/'), :query).should be_true
-      "compressed bodies".each_char { |char| view.handle_search_key(help_view_key(char), :query) }
+      "binary bodies".each_char { |char| view.handle_search_key(help_view_key(char), :query) }
       matched = MemoryBackend.new(100, 12)
       view.render_query(Screen.new(matched), Rect.new(0, 0, 100, 12))
       matched.contains?("WORTH KNOWING").should be_true
-      matched.contains?("compressed bodies").should be_true
+      matched.contains?("binary bodies").should be_true
 
       " zzzz".each_char { |char| view.handle_search_key(help_view_key(char), :query) }
       empty = MemoryBackend.new(100, 12)
