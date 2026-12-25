@@ -211,9 +211,19 @@ describe Gori::Miner::Fingerprint do
     end
   end
 
-  it "collects the response's header names, minus the connection-level ones" do
+  it "takes a cookie whose name is another one each time for the same cookie" do
+    names = %w[csrf_5f3a91c2 csrf_0b77de1f].map do |cookie|
+      head = "HTTP/1.1 200 OK\r\nSet-Cookie: #{cookie}=1; Path=/\r\n\r\n".to_slice
+      raw = Gori::Repeater::Result.new(head, nil, Gori::Proxy::Codec::Http1.parse_response_head(head), 0_i64)
+      Gori::Miner::Fingerprint.probe(raw).headers.select(&.starts_with?("set-cookie:"))
+    end
+    names.should eq([["set-cookie:csrf_#"], ["set-cookie:csrf_#"]])
+  end
+
+  it "collects the response's header names, values and cookies, minus the connection-level ones" do
     head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\nX-Debug: 1\r\nSet-Cookie: a=b\r\n\r\n".to_slice
     raw = Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 0_i64)
-    Gori::Miner::Fingerprint.probe(raw).headers.should eq(Set{"x-debug", "set-cookie"})
+    Gori::Miner::Fingerprint.probe(raw).headers.should eq(
+      Set{"x-debug", "=x-debug: 1", "set-cookie", "=set-cookie: a=b", "set-cookie:a"})
   end
 end

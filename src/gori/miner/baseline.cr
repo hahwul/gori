@@ -15,8 +15,17 @@ module Gori::Miner
     Length
     Words
     Lines
-    # A response header appeared or went missing; status and body are within their bands.
+    # A response header appeared, went missing or changed its value; status and body are within
+    # their bands.
     Headers
+    # The page says something else (`Content`); its size, its status and its headers do not show it.
+    Content
+
+    # A difference no count shows, which takes a control of its own to believe
+    # (`Engine#judge`).
+    def quiet? : Bool
+      headers? || content?
+    end
   end
 
   # The result of comparing one response to the calibrated baseline.
@@ -50,6 +59,9 @@ module Gori::Miner
     # is the only honest way to compare a byte COUNT against a control whose names gori chose:
     # the difference in name bytes is a difference the miner created, so the length band is
     # widened by `echo × those bytes` and only a move bigger than that counts as signal.
+    # `apart` is the same for the seams in those names (`Miner.seams`), in words: ~1 for a page
+    # that writes "Page Size" for `pageSize`. Measured, because most pages print a name as it is,
+    # and an allowance they do not need hides a parameter that adds a few words.
     # `length_tol`/`words_tol`/`lines_tol` are the bands to judge a probe against WHEN THIS IS
     # THE ANCHOR, and they are not the report's: the report's come from `stability_rounds`
     # copies of the untouched request, which is not the jitter of a page that is reacting to
@@ -62,7 +74,8 @@ module Gori::Miner
       echo : Float64,
       length_tol : Int64,
       words_tol : Int32,
-      lines_tol : Int32 do
+      lines_tol : Int32,
+      apart : Float64 = 0.0 do
       # The control's total injected name bytes — the reference point `byte_delta` is measured
       # from (see `Engine#byte_delta`).
       def name_bytes : Int32
@@ -96,19 +109,13 @@ module Gori::Miner
     # What `settle` learned about one location: the width to mine it at, the control probe it
     # ended on, the reference to diff against (nil = the plain baseline), and whether the
     # location must have its metric findings disabled — either because the target refuses every
-    # width, or because its reaction to unknown parameters does not reproduce.
+    # width, or because the size of its reaction to unknown parameters does not reproduce.
     record Settled,
       width : Int32,
       probe : Probe?,
       reference : Reference?,
       refused : Bool,
-      mute : Bool = false do
-      # Metric findings are meaningless here: there is no anchor this location can be compared
-      # against. `refused` is the harder case of the same fact.
-      def mute? : Bool
-        mute || refused
-      end
-    end
+      mute : Bool = false
 
     record Report,
       status : Int32?,
@@ -170,9 +177,33 @@ module Gori::Miner
       # names into response header names (an httpbin `/response-headers`), or mints a new
       # header name on every response. There every candidate "adds a header", and each one
       # confirmed. Filled at calibration and widened by the engine when it sees the same.
-      header_muted : Set(Location) = Set(Location).new do
+      header_muted : Set(Location) = Set(Location).new,
+      # What the pages at each location say, learned from as the run goes on like the header sets
+      # above. None for a location whose control was refused, or for a report built by hand.
+      contents : Hash(Location, Content) = Hash(Location, Content).new,
+      # At a location that `reflects_all`, how often it gave a control's value back. A page that
+      # prints its whole URL returns every value once, and a parameter it also shows twice.
+      echoes : Hash(Location, Int32) = Hash(Location, Int32).new,
+      # Locations whose response to unknown parameters is never the same size twice. Only the
+      # SIZE says nothing there: a status, a header or a word that comes with one name and with
+      # no other is as good a sign as anywhere.
+      size_muted : Set(Location) = Set(Location).new,
+      # Statuses a location gives by itself now and then, whatever it is sent
+      # (`Engine#send_probe`).
+      loose : Hash(Location, Set(Int32)) = Hash(Location, Set(Int32)).new do
       def reachable? : Bool
         reachable
+      end
+
+      # Whether a probe answering `status` at `loc` answered as calibration was.
+      def expects?(status : Int32?, loc : Location) : Bool
+        ordinary?(status, loc) || !!status.try { |s| statuses.includes?(s) }
+      end
+
+      # …and with the page the run is judged against, not the error of a target that fails now
+      # and then.
+      def ordinary?(status : Int32?, loc : Location) : Bool
+        status == (reference_for(loc).try(&.probe.metrics.status) || self.status)
       end
 
       # How many candidate names one probe carries at `loc`. nil for a report that predates
@@ -195,20 +226,27 @@ module Gori::Miner
     # kept touching it. Defaults to "never stopped" so a caller that has no engine (specs, the
     # one-shot calibrate paths) is unchanged.
     # Locations whose control VALUES came back in the response — an echo API, where reflection
-    # carries no discovery signal. Written by `control` at whatever width it ran at.
-    @echoed : Hash(Location, Bool)
+    # carries no discovery signal, and how often one did. Written by `control` at whatever width
+    # it ran at.
+    @echoed : Hash(Location, Int32)
     # Locations whose control NAMES came back as response header names — see `Report#header_muted`.
     @header_muted : Set(Location)
+    # See `Report#loose`.
+    @loose = Hash(Location, Set(Int32)).new
     @seed : Inject::Seed
+    # The pages each location's controls came back with, by status, for `Content.of`.
+    @pages = Hash(Location, Array({Int32?, Bytes})).new { |all, loc| all[loc] = [] of {Int32?, Bytes} }
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
                    @pace : Proc(Bool) = -> { true },
                    @on_control : Proc(Array({String, String}), Nil)? = nil,
                    seed : Inject::Seed? = nil,
-                   @limiter : LimitBackend? = nil)
+                   @limiter : LimitBackend? = nil,
+                   @reader : Reader = Reader.new,
+                   @side_by_side : Bool = true)
       @seed = seed || Inject::Seed.new(@base)
-      @echoed = Hash(Location, Bool).new
+      @echoed = Hash(Location, Int32).new
       @header_muted = Set(Location).new
     end
 
@@ -234,8 +272,8 @@ module Gori::Miner
       # against the tolerance the stability rounds establish. But judging is not sending: a
       # control's bytes do not depend on the bands, only its verdict does. One RTT, not two.
       #
-      # Indexed writes, not appends: `probes.first` is the round the whole report is built
-      # from, so the answer must not depend on which fiber finished first.
+      # Indexed writes, not appends: the first ordinary probe is the round the whole report is
+      # built from, so the answer must not depend on which fiber finished first.
       slots = Array(Probe?).new(rounds, nil)
       controls = Array(Probe?).new(locations.size, nil)
       wide = locations.map { |loc| (widths[loc]? || 8).clamp(1, 1024) }
@@ -252,7 +290,7 @@ module Gori::Miner
           if err = raw.error
             first_error ||= err
           else
-            slots[i] = Fingerprint.probe(raw)
+            slots[i] = @reader.probe(raw)
           end
         else
           j = i - rounds
@@ -262,7 +300,15 @@ module Gori::Miner
       probes = slots.compact
       return unreachable(first_error) if probes.empty?
 
+      statuses = probes.compact_map(&.metrics.status).uniq!
+      stable = statuses.size <= 1
+      # A target that fails now and then: its error page is neither the page to compare with nor
+      # a measure of how much that one moves. An answer like it is asked again (`Report#loose`).
+      probes = ordinary(probes)
       base = probes.first
+      (statuses - [base.metrics.status]).each do |status|
+        locations.each { |loc| (@loose[loc] ||= Set(Int32).new) << status }
+      end
       lengths = probes.map(&.metrics.length)
       words = probes.map(&.metrics.words)
       lines = probes.map(&.metrics.lines)
@@ -274,9 +320,6 @@ module Gori::Miner
       length_tol = Tolerance.band(lengths.min, lengths.max, base.metrics.length, Tolerance::LENGTH_FLOOR)
       words_tol = Tolerance.band(words.min, words.max, base.metrics.words, Tolerance::WORDS_FLOOR)
       lines_tol = Tolerance.band(lines.min, lines.max, base.metrics.lines, Tolerance::LINES_FLOOR)
-
-      statuses = probes.compact_map(&.metrics.status).uniq!
-      stable = statuses.size <= 1
 
       reflection_only = Hash(Location, Bool).new
       reflects_all = Hash(Location, Bool).new
@@ -293,6 +336,7 @@ module Gori::Miner
       header_sets = probes.map(&.headers)
       header_controls = Hash(Location, Set(String)).new
       refused = [] of Location
+      size_muted = Set(Location).new
       locations.each_with_index do |loc, j|
         outcome = settled[j] || Settled.new(wide[j], controls[j], nil, false)
         if (control = outcome.probe) && !outcome.refused
@@ -302,21 +346,48 @@ module Gori::Miner
         if reference = outcome.reference
           refs[loc] = reference
         end
-        reflection_only[loc] = outcome.mute?
+        reflection_only[loc] = outcome.refused
+        size_muted << loc if outcome.mute
         refused << loc if outcome.refused
-        reflects_all[loc] = @echoed[loc]? || false
+        reflects_all[loc] = @echoed.has_key?(loc)
       end
 
-      note = calibration_note(refs)
+      note = calibration_note(refs, size_muted)
       Report.new(base.metrics.status, length_tol, words_tol, lines_tol,
         base.metrics.length, base.metrics.words, base.metrics.lines,
         stable, reflection_only, reflects_all,
-        baseline_warning(stable, statuses, reflects_all, reflection_only, refused),
+        baseline_warning(stable, statuses, reflects_all, refused),
         reachable: true, refs: refs, width: width, note: note, statuses: statuses,
         # `dup`: with one sample `reduce` hands back that probe's own Set, and the engine widens
         # these in place (`Engine#widen_headers`).
         header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup,
-        header_controls: header_controls, header_muted: @header_muted)
+        header_controls: header_controls, header_muted: @header_muted,
+        contents: contents(locations, refused, probes, base.metrics.status), echoes: @echoed,
+        size_muted: size_muted, loose: @loose)
+    end
+
+    # The probes that show the page the target serves when it works, however often it does: any
+    # answer before a client error, and that before a server error. Then the status most have.
+    private def ordinary(probes : Array(Probe)) : Array(Probe)
+      probes.group_by(&.metrics.status).values.max_by do |group|
+        status = group.first.metrics.status || 999
+        {status < 400 ? 2 : status < 500 ? 1 : 0, group.size, -status}
+      end
+    end
+
+    # What the pages say at each location that was not refused, from the untouched request's
+    # answers and the location's own controls. Only those with the baseline's own status: with a
+    # 503 among them, all the pages agree on is what the error page says too.
+    private def contents(locations : Array(Location), refused : Array(Location), probes : Array(Probe),
+                         status : Int32?) : Hash(Location, Content)
+      found = Hash(Location, Content).new
+      samples = probes.select { |probe| probe.metrics.status == status }.compact_map(&.page.try(&.body))
+      locations.each do |loc|
+        next if refused.includes?(loc)
+        controls = @pages[loc].compact_map { |(answered, body)| body if answered == status }
+        Content.of(samples, controls).try { |content| found[loc] = content }
+      end
+      found
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -343,11 +414,11 @@ module Gori::Miner
       #     stability rounds measured, and it is the band every later probe is judged against.
       #   long — the same width with LONGER names, so the bytes it moves are what the page
       #     returns per byte of name it was handed (`echo`).
-      twin = control(loc, w, CONTROL_NAME_LEN)
-      return Settled.new(w, p, nil, false) unless twin
-      # Counts that do not reproduce mean a metric diff here means nothing — the fallback this
-      # flag has always been, now reached only when the reaction is genuinely unrepeatable.
-      return Settled.new(w, p, nil, false, mute: true) unless consistent?(p, twin, wtol, lntol)
+      #     Its names have seams, so it also shows whether the page takes them apart (`apart`).
+      twin = working_control(loc, w, CONTROL_NAME_LEN, base)
+      # Counts that do not reproduce mean a size here means nothing (`Report#size_muted`), and so
+      # do counts nobody could compare: the plain baseline is known not to fit.
+      return Settled.new(w, p, nil, false, mute: true) unless twin && consistent?(p, twin, wtol, lntol)
 
       bands = injected_bands(p, twin, ltol, wtol, lntol)
       # Re-ask the reaction question against the bands measured UNDER INJECTION. A page whose
@@ -358,9 +429,34 @@ module Gori::Miner
       return Settled.new(w, p, nil, false) unless reacts?(p, base, *bands)
       return Settled.new(w, p, nil, false) if @stopped.call
 
-      long = control(loc, w, CONTROL_NAME_LEN_LONG)
-      echo = long ? echo_factor(p, long, w, bands[0]) : 0.0
-      Settled.new(w, p, Reference.new(p, w, CONTROL_NAME_LEN, echo, *bands), false)
+      long = working_control(loc, w, CONTROL_NAME_LEN_LONG, base)
+      return Settled.new(w, p, nil, false, mute: true) unless long
+      Settled.new(w, p, Reference.new(p.copy_with(page: nil), w, CONTROL_NAME_LEN,
+        echo_factor(p, long, w, bands[0]), *bands, apart: apart_factor(p, long, w, bands[1])), false)
+    end
+
+    # A control with the status the page has when it works, nil when there was none to be had. The
+    # location answering with another one now and then is no answer to how its page reacts.
+    private def working_control(loc : Location, width : Int32, name_len : Int32, base : Probe) : Probe?
+      dead = 0
+      TWIN_TRIES.times do
+        return nil if @stopped.call || dead > 1
+        next dead += 1 unless answer = control(loc, width, name_len)
+        return answer if answer.metrics.status == base.metrics.status
+        mark_loose(loc, answer)
+      end
+      nil
+    end
+
+    TWIN_TRIES = 3
+
+    private def loose?(loc : Location, answer : Probe) : Bool
+      return false unless status = answer.metrics.status
+      @loose[loc]?.try(&.includes?(status)) || false
+    end
+
+    private def mark_loose(loc : Location, answer : Probe) : Nil
+      answer.metrics.status.try { |status| (@loose[loc] ||= Set(Int32).new) << status }
     end
 
     # {width, its control probe, still refused?}. Halve the width until the target stops
@@ -377,9 +473,15 @@ module Gori::Miner
       w = want
       p = first
       return {w, p, false} unless p && p.metrics.status != base.metrics.status
-      confirm = control(loc, w, CONTROL_NAME_LEN)
-      return {w, confirm || p, false} unless confirm && confirm.metrics.status != base.metrics.status
-      p = confirm
+      TWIN_TRIES.times do
+        return {w, p, false} unless confirm = control(loc, w, CONTROL_NAME_LEN)
+        if confirm.metrics.status == base.metrics.status
+          mark_loose(loc, p)
+          return {w, confirm, false}
+        end
+        p = confirm
+        break unless loose?(loc, p) && !@stopped.call # the untouched request gets it too
+      end
       while p && p.metrics.status != base.metrics.status && w > MIN_CONTROL_WIDTH
         break if @stopped.call
         w = {w // 2, MIN_CONTROL_WIDTH}.max
@@ -415,18 +517,37 @@ module Gori::Miner
       (moved / span).clamp(0.0, 8.0)
     end
 
+    # How many words more this page returns per seam in the names it was handed (`Miner.seams`):
+    # 0 for one that prints them as they are, or not at all.
+    private def apart_factor(a : Probe, b : Probe, width : Int32, wtol : Int32) : Float64
+      moved = (b.metrics.words - a.metrics.words).abs
+      moved > wtol ? (moved / (width * SEAMS)).clamp(0.0, 8.0) : 0.0
+    end
+
+    # Seams in each name of the long control (`seamed`).
+    SEAMS = 2
+
+    # `name`, as long as it was, with a separator and a hump in it. Not `_` in a header name: a
+    # proxy in front may drop the field.
+    private def seamed(name : String, loc : Location) : String
+      "#{name[0, 8]}#{loc.headers? ? '-' : '_'}#{name[9, 7]}K#{name[17..]}"
+    end
+
     # One control probe: `width` names no application has ever heard of, each `name_len` bytes,
     # each with its own canary value. nil when the send failed.
     private def control(loc : Location, width : Int32, name_len : Int32) : Probe?
       bogus = bogus_bucket(width, name_len)
+      bogus = bogus.map { |(name, value)| {seamed(name, loc), value} } if name_len == CONTROL_NAME_LEN_LONG
       @on_control.try(&.call(bogus))
       raw = send_with_retries(Inject.apply_with_spans(@seed, loc, bogus)[0])
       return nil unless raw.error.nil?
-      probe = Fingerprint.probe(raw)
+      probe = @reader.probe(raw)
       # An endpoint that echoes its input does it at every width, so recording this as each
       # control lands (rather than re-deriving it from one of them) keeps the answer with the
       # bucket whose values it is actually about.
-      @echoed[loc] = true if bogus.any? { |(_, value)| probe.reflects?(value) }
+      times = bogus.max_of { |(_, value)| probe.times(value) }
+      @echoed[loc] = {@echoed[loc]? || 0, times}.max if times > 0
+      probe.page.try { |page| @pages[loc] << {probe.metrics.status, page.body} }
       @header_muted << loc if bogus.any? { |(name, _)| probe.headers.includes?(name.downcase) }
       probe
     end
@@ -514,7 +635,7 @@ module Gori::Miner
     private def in_parallel(count : Int32, &block : Int32 ->) : Nil
       return if count <= 0
       workers = {count, {@config.concurrency, 1}.max}.min
-      workers = 1 if @config.rps || @config.throttle_ms
+      workers = 1 if @config.rps || @config.throttle_ms || !@side_by_side
       if workers <= 1
         count.times { |i| block.call(i) }
         return
@@ -545,11 +666,18 @@ module Gori::Miner
     end
 
     # The purely informational half: the comparison changed shape, nothing is downgraded.
-    private def calibration_note(refs : Hash(Location, Reference)) : String?
+    private def calibration_note(refs : Hash(Location, Reference), size_muted : Set(Location)) : String?
       notes = [] of String
       unless refs.empty?
         notes << "unknown parameters change the response at #{refs.keys.map(&.label).join("/")} — " \
                  "mined against a same-width control"
+      end
+      unless size_muted.empty?
+        notes << "no two answers to unknown parameters could be compared by size at " \
+                 "#{size_muted.map(&.label).join("/")} — length, word and line findings disabled there"
+      end
+      @loose.each do |loc, statuses|
+        notes << "HTTP #{statuses.join("/")} comes and goes at #{loc.label} — such an answer is asked again before it counts"
       end
       unless @header_muted.empty?
         notes << "parameter names come back as response header names at " \
@@ -560,7 +688,6 @@ module Gori::Miner
 
     private def baseline_warning(stable : Bool, statuses : Array(Int32),
                                  reflects_all : Hash(Location, Bool),
-                                 reflection_only : Hash(Location, Bool),
                                  refused : Array(Location)) : String?
       # Only conditions that DOWNGRADE findings belong here (`confidence_for` reads the same
       # facts, and every surface renders this string as a warning). The comparison having
@@ -570,10 +697,8 @@ module Gori::Miner
       notes << "endpoint echoes input at some locations — reflection findings disabled there" if reflects_all.any? { |_, v| v }
       # A refusal is the harder half of `reflection_only` and deserves its own sentence: the
       # operator can act on "it rejects every width I tried" (raise --bucket's ceiling? mine a
-      # different location?) and cannot act on "unpredictable".
+      # different location?).
       notes << "#{refused.map(&.label).join("/")} refuses every bucket width gori tried — metric findings disabled there" unless refused.empty?
-      mute = (reflection_only.select { |_, v| v }.keys - refused)
-      notes << "unknown parameters change the response unpredictably at #{mute.map(&.label).join("/")} — metric findings disabled there" unless mute.empty?
       return nil if notes.empty?
       "#{notes.join("; ")} — findings tentative"
     end
@@ -600,17 +725,19 @@ module Gori::Miner
   # wholesale (`reflection_only`) and found nothing at all.
   #
   # `byte_delta` is how many more bytes of parameter NAME the probe carries than that control
-  # (`Engine#byte_delta`), and it only matters for the length metric — see `strongest`.
+  # (`Engine#byte_delta`), and `seams` how many places its names can be taken apart at
+  # (`Miner.seams`) — see `strongest`.
   def self.decide(report : Baseline::Report, probe : Probe,
                   candidates : Array({String, String}), location : Location,
                   reference : Baseline::Reference? = nil, byte_delta : Int32 = 0,
-                  slack : {Int64, Int32, Int32} = {0_i64, 0, 0}) : Decision
+                  slack : {Int64, Int32, Int32} = {0_i64, 0, 0}, seams : Int32 = 0) : Decision
     reflected = Hash(String, String).new
-    # Skip reflection detection on an echo endpoint (reflects ANY input): there every
-    # candidate would "reflect", so it carries no discovery signal — only noise.
-    unless report.reflects_all[location]?
+    # On an echo endpoint (reflects ANY input) every candidate comes back, so being there is no
+    # signal. Coming back MORE OFTEN than a made-up name's value did is: the page prints its
+    # own URL, and the parameter as well.
+    if usual = report.reflects_all[location]? ? report.echoes[location]? : 0
       candidates.each do |(name, canary)|
-        reflected[canary] = name if probe.reflects?(canary)
+        reflected[canary] = name if probe.times(canary) > usual
       end
     end
     kind = DiffKind::None
@@ -620,15 +747,40 @@ module Gori::Miner
       expected = ref ? ref.status : report.status
       kind = if m.status != expected && !m.status.try { |s| report.statuses.includes?(s) }
                DiffKind::Status
+             elsif report.size_muted.includes?(location)
+               DiffKind::None
              else
                bands = bands_for(reference, report)
                strongest(m, anchor_for(ref, report),
                  {bands[0] + slack[0], bands[1] + slack[1], bands[2] + slack[2]},
-                 reference.try(&.echo), byte_delta)
+                 reference.try(&.echo), byte_delta, reference ? reference.apart * seams : 0.0)
              end
-      kind = DiffKind::Headers if kind.none? && headers_moved?(report, probe, location)
+      kind = quiet_kind(report, probe, location) if kind.none?
     end
     Decision.new(reflected, kind)
+  end
+
+  # Whether `probe` says something no calibration page did, or leaves out something they all said.
+  def self.content_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
+    report.contents[location]?.try(&.moved?(probe.moved)) || false
+  end
+
+  # A difference no count shows.
+  def self.quiet_kind(report : Baseline::Report, probe : Probe, location : Location) : DiffKind
+    return DiffKind::Headers if headers_moved?(report, probe, location)
+    content_moved?(report, probe, location) ? DiffKind::Content : DiffKind::None
+  end
+
+  def self.quietly_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
+    !quiet_kind(report, probe, location).none?
+  end
+
+  # Whether two responses are further apart in size than the page's own churn.
+  def self.sizes_apart?(report : Baseline::Report, probe : Probe, other : Probe,
+                        reference : Baseline::Reference?, byte_delta : Int32, seams : Int32) : Bool
+    m = other.metrics
+    !strongest(probe.metrics, {m.length, m.words, m.lines}, bands_for(reference, report),
+      reference.try(&.echo), byte_delta, reference ? reference.apart * seams : 0.0).none?
   end
 
   # What a control that moved by itself teaches the run about the page's jitter
@@ -652,9 +804,22 @@ module Gori::Miner
     return false if report.header_muted.includes?(location)
     control = report.header_controls[location]?
     # New: in neither the baseline's responses nor this location's control. Missing: constant
-    # in the baseline, kept by this location's control, gone from the probe.
-    probe.headers.any? { |n| !seen.includes?(n) && !control.try(&.includes?(n)) } ||
+    # in the baseline, kept by this location's control, gone from the probe. A value is only
+    # ever missing: most of them are new on every response.
+    probe.headers.any? { |n| !Fingerprint.value_fact?(n) && !seen.includes?(n) && !control.try(&.includes?(n)) } ||
       report.header_always.any? { |n| !probe.headers.includes?(n) && control.try(&.includes?(n)) != false }
+  end
+
+  # Where a page that spells names out would split `name`: `page_size`, `page-size`, `pageSize`.
+  def self.seams(name : String) : Int32
+    bytes = name.to_slice
+    (1...bytes.size).count do |i|
+      case bytes[i]
+      when '-'.ord, '_'.ord then true
+      when 0x41..0x5a       then 0x61 <= bytes[i - 1] <= 0x7a || 0x30 <= bytes[i - 1] <= 0x39
+      else                       false
+      end
+    end
   end
 
   # The {length, words, lines} a probe is measured FROM: the location's control when there is
@@ -696,7 +861,7 @@ module Gori::Miner
   # so a page whose metrics all move together reports exactly what it always did.
   private def self.strongest(m : Fuzz::Metrics, anchor : {Int64, Int32, Int32},
                              bands : {Int64, Int32, Int32}, echo : Float64?,
-                             byte_delta : Int32) : DiffKind
+                             byte_delta : Int32, extra_words : Float64) : DiffKind
     kind = DiffKind::None
     best_excess = 0_i64
     best_band = 1_i64
@@ -709,15 +874,19 @@ module Gori::Miner
     # width and different name lengths: 0 for a page that prints nothing back, ~1 for one that
     # does), so the band absorbs exactly that much and no more. Off a plain baseline the
     # correction is zero and this is the comparison it always was.
+    #
+    # A page that writes a name its own way ("Page Size" for `pageSize`) also returns a word, and
+    # a space, more for each seam; the control's names have none (`Baseline::Reference#apart`).
     d = (m.length - anchor[0]).abs
-    band = bands[0] + (echo ? (echo * byte_delta.abs).ceil.to_i64 : 0_i64)
+    apart = extra_words.ceil.to_i64
+    band = bands[0] + apart + (echo ? (echo * byte_delta.abs).ceil.to_i64 : 0_i64)
     if d > band
       kind, best_excess, best_band = DiffKind::Length, d, {band, 1_i64}.max
     end
 
     wd = (m.words - anchor[1]).abs.to_i64
-    if wd > bands[1]
-      wband = {bands[1].to_i64, 1_i64}.max
+    if wd > bands[1] + apart
+      wband = {bands[1] + apart, 1_i64}.max
       if wd * best_band > best_excess * wband
         kind, best_excess, best_band = DiffKind::Words, wd, wband
       end
