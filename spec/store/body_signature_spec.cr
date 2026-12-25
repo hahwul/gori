@@ -167,12 +167,13 @@ describe Gori::Store::BodySignature do
              end
       head = heads[kind].to_slice
       {true, false}.each do |text_only|
-        pattern = text_only ? Gori::Spelling.body(needle, form: rng.next_bool) : Regex.escape(needle)
+        pattern = text_only ? (Gori::Spelling.body(needle, form: rng.next_bool) || Gori::Spelling.literal(needle)) : Regex.escape(needle)
         runs = text_only ? [needle] : Gori::SafeRegexp.required(pattern)
         slot = Gori::SafeRegexp.slot(pattern.to_unsafe, pattern.bytesize)
         found = Gori::Store::BodyMatchFn.match?(slot, head, body, nil, text_only ? 1_i64 : 0_i64)
         # Trying the needle as typed first answers what the pattern of its spellings does.
-        if text_only && (typed = Gori::Spelling.typed(needle))
+        if text_only
+          typed = Gori::Spelling.literal(needle)
           quick = Gori::Store::BodyMatchFn.match?(slot, head, body, nil, 1_i64, Gori::SafeRegexp.slot(typed.to_unsafe, typed.bytesize))
           quick.should eq(found), "#{needle.inspect} in #{text.inspect}"
         end

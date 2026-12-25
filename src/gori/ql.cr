@@ -212,7 +212,8 @@ module Gori
 
       Encoded text: type it as it READS. path: url: header: and free text also find it percent-encoded
       (path:<b> finds %3Cb%3E, "red shoes" finds red+shoes); body: and ws: also as JSON and HTML escape
-      it (\\" \\/ \\u003c &lt; &#39;). An encoded letter or digit (%61) and every ~ match only as sent.
+      it (\\" \\/ \\u003c &lt; &#39;). Only as sent: an encoded letter, digit or - . _ (%61 %2e), all of ~,
+      and a value of many hundred characters.
 
       body: reads each side's text as its reader sees it: decompressed, chunks joined, whole (up to
       8 MiB decoded). A BINARY body (image, archive, protobuf) is left out: body~ reads those bytes
@@ -1433,9 +1434,20 @@ module Gori
       spelled_body_match(needle, indexed ? [needle] : [] of String, nil, nil)
     end
 
-    # In any `Spelling`, which `Store::BodySignature` indexes too. Only a request posts a form.
+    # In any `Spelling`, which `Store::BodySignature` indexes too.
     private def self.spelled_body_match(value : String, runs : Array(String), body_max : Int32?, side : Symbol?) : SqlTerm
-      body_match(runs, body_max, side, text_only: true, typed: Spelling.typed(value)) { |col| Spelling.body(value, form: col == "request_body") }
+      literal = Spelling.literal(value)
+      return body_match(runs, body_max, side, text_only: true) { one_pattern(literal) } unless spelled = Spelling.body(value)
+      body_match(runs, body_max, side, text_only: true, typed: literal) do |col|
+        next one_pattern(spelled) unless col == "request_body" && value.includes?(' ')
+        # `+` is a space in a posted form, and a plus sign in anything else.
+        {"CASE WHEN request_head REGEXP '(?i)form-urlencoded' THEN ? ELSE ? END",
+         [Spelling.body(value, form: true) || literal, spelled] of DB::Any}
+      end
+    end
+
+    private def self.one_pattern(pattern : String) : SqlTerm
+      {"?", [pattern] of DB::Any}
     end
 
     # Whether a pattern matches a body column, NULL-guarded (a bodyless flow contributes no match,
@@ -1444,14 +1456,15 @@ module Gori
     # CASE rather than two ANDed terms, because SQLite evaluates a term with a correlated subquery
     # last, and here it has to come first. The block says which pattern a column is held to.
     private def self.body_match(runs : Array(String), body_max : Int32?, side : Symbol?,
-                                *, text_only : Bool, typed : String? = nil, & : String -> String) : SqlTerm
+                                *, text_only : Bool, typed : String? = nil, & : String -> SqlTerm) : SqlTerm
       mode = (body_max.try(&.to_i64) || 0_i64) << 1 | (text_only ? Store::BodyMatchFn::MODE_TEXT : 0_i64)
       params = [] of DB::Any
       match = body_columns(side).join(" OR ") do |col|
-        params << yield(col)
+        pattern, pattern_args = yield col
+        params.concat(pattern_args)
         params << typed if typed
         head, type = col == "request_body" ? {"request_head", "NULL"} : {"response_head", "content_type"}
-        "(#{col} IS NOT NULL AND gori_body_match(?, #{head}, #{body_col(col, body_max)}, #{type}, #{mode}, #{typed ? "?" : "NULL"}))"
+        "(#{col} IS NOT NULL AND gori_body_match(#{pattern}, #{head}, #{body_col(col, body_max)}, #{type}, #{mode}, #{typed ? "?" : "NULL"}))"
       end
       lookup = Store::BodySignature.lookup(runs, binary: !text_only, spelled: !typed.nil?)
       return {"(#{match})", params} unless lookup
@@ -1539,13 +1552,16 @@ module Gori
       return nil if value.empty?
       if regex
         return nil unless valid_regex?(value)
+        matches = [value] of DB::Any
       else
         return nil if value.each_char.any?(&.control?)
-        value = Spelling.body(value)
+        matches = [Spelling.literal(value)] of DB::Any
+        Spelling.body(value).try { |pattern| matches << pattern }
       end
       {"(opcode IN (#{Proxy::WS::OP_TEXT}, #{Proxy::WS::OP_BIN}) " \
-       "AND substr(payload, 1, #{Proxy::WS::NOTICE_PREFIX.bytesize}) <> ? AND CAST(payload AS TEXT) REGEXP ?)",
-       [Proxy::WS::NOTICE_PREFIX.to_slice, value] of DB::Any}
+       "AND substr(payload, 1, #{Proxy::WS::NOTICE_PREFIX.bytesize}) <> ? " \
+       "AND (#{matches.map { "CAST(payload AS TEXT) REGEXP ?" }.join(" OR ")}))",
+       [Proxy::WS::NOTICE_PREFIX.to_slice.as(DB::Any)] + matches}
     end
 
     # Why `ws_match` refused a value — the one sentence both surfaces that take one print.
@@ -1705,8 +1721,10 @@ module Gori
     # REGEXP, which SafeRegexp makes both NUL-transparent and (for a literal) allocation-free.
     private def self.header_cond(value : String, side : Symbol? = nil) : {String, Array(DB::Any)}?
       return nil if value.each_char.any?(&.control?) # see `body_cond`
-      pattern = Spelling.percent(value) || "(?i)#{Regex.escape(value)}"
-      return {"0", [] of DB::Any} unless valid_regex?(pattern)
+      unless pattern = Spelling.percent(value)
+        pattern = Spelling.literal(value)
+        return {"0", [] of DB::Any} unless valid_regex?(pattern)
+      end
       header_match(pattern, side) { |col| "substr(#{col}, instr(#{col}, x'0A'))" }
     end
 
@@ -1798,11 +1816,11 @@ module Gori
     # `BodyText`'s, so a compressed body is decoded first; a chunked one is read both whole and as
     # stored, so a pattern about the chunk framing still has it.
     private def self.body_regex_cond(value : String, body_max : Int32? = nil, side : Symbol? = nil) : SqlTerm
-      body_match(SafeRegexp.required(value), body_max, side, text_only: false) { value }
+      body_match(SafeRegexp.required(value), body_max, side, text_only: false) { one_pattern(value) }
     end
 
     private def self.request_body_cond(pattern : String, body_max : Int32?) : SqlTerm
-      body_match(SafeRegexp.required(pattern), body_max, :req, text_only: true) { pattern }
+      body_match(SafeRegexp.required(pattern), body_max, :req, text_only: true) { one_pattern(pattern) }
     end
 
     # A body column as the caller wants it READ: whole, or its first `body_max` bytes. The

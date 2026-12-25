@@ -8229,7 +8229,12 @@ carried it encoded.
 - **A letter, a digit, `-`, `.` and `_` have one spelling.** No encoder touches them, so `%61` is a
   payload rather than an encoding, and `~` compares bytes as sent for whoever is looking for one.
 - **The literal is tried first.** A target with no `%` in it, or a body with nothing that starts an
-  escape, never reaches the pattern. A search that finds nothing costs what it did.
+  escape, never reaches the pattern. A target that has one costs a regex on every miss: over 20,000
+  flows, half of them escaped, `path:` went from 1 ms to 7.
+- **A pattern has a size, and a cost.** PCRE2 refuses one past 64 KiB, which a kilobyte of pasted JSON
+  reaches, so a longer needle has the one spelling it was typed in. A run of backslashes is one thing
+  to match, read from its first one: as separate characters, seven of them before a quote spent the
+  match limit on a 159-byte message, and a limit reads as "no match".
 - **The index holds a body's text twice**, as it is and with every escape undone, and `lookup` leaves
   out the runs of a needle that a match could spell half one way and half the other. V64 empties the
   signatures V63 wrote. They would answer "no" for a body that matches.

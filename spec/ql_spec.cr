@@ -308,6 +308,26 @@ describe Gori::QL do
     end
   end
 
+  # The pattern of its spellings would be more than PCRE2 compiles.
+  it "finds a very long value as typed" do
+    with_store do |store|
+      long = "가나다 \"라\", " * 700
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "acme.test", port: 80, method: "POST", target: "/x", http_version: "HTTP/1.1",
+        head: "POST /x HTTP/1.1\r\nX-Long: #{long}\r\n\r\n".to_slice, body: long.to_slice, source: Gori::FlowSource::Kind::Proxy))
+      store.flush
+      typed = long.gsub('"', "\\\"").strip
+      {"header:", "body:"}.each do |field|
+        store.search(Gori::QL.parse(%(#{field}"#{typed}")), 5, raise_on_error: true).map(&.id).should eq([id]), field
+        store.search(Gori::QL.parse(%(-#{field}"#{typed}")), 5, raise_on_error: true).should be_empty, field
+      end
+      store.search(Gori::QL.parse(%(path:"#{typed}")), 5, raise_on_error: true).should be_empty
+      filter = Gori::InterceptFilter.new(%(header:"#{typed}"))
+      filter.matches?(Gori::InterceptFilter::Subject.new(method: "POST", host: "acme.test", target: "/x", scheme: "http",
+        head: "POST /x HTTP/1.1\r\nX-Long: #{long}\r\n\r\n".to_slice, port: 80)).should be_true
+    end
+  end
+
   it "reads header lines with header:, and the start line too with header~" do
     with_store do |store|
       id = store.insert_flow(Gori::Store::CapturedRequest.new(

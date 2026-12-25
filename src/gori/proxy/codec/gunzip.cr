@@ -36,10 +36,7 @@ module Gori::Proxy::Codec
     #
     # The stream is shared: a call runs start to finish without yielding.
     def self.read(data : Bytes, max_out : Int32, size : Int32) : {Bytes, Bool}?
-      return nil if data.empty?
-      stream = fresh || return nil
-      stream.value.next_in = data.to_unsafe
-      stream.value.avail_in = data.size.to_u32
+      stream = open(data) || return nil
       reuse = @@reuse && !in_scratch?(data)
       room = {max_out.to_i64 + 1, Int32::MAX.to_i64}.min.to_i32 # one more says the stream went on past the cap
       buffer = output({size, 64}.max.clamp(..room), reuse)
@@ -53,8 +50,8 @@ module Gori::Proxy::Codec
         return nil unless status.ok? || status.stream_end? || status.buf_error?
         return {buffer[0, max_out], false} if used > max_out
         return stream.value.avail_in == 0 ? {buffer[0, used], true} : nil if status.stream_end?
-        # Room left, so it is the input that ran out.
-        return used == 0 ? nil : {buffer[0, used], false} if used < full
+        # Room left, so it is the input that ran out. Or there is no more room to give.
+        return used == 0 ? nil : {buffer[0, used], false} if used < full || full == room
         grown = output((full.to_i64 * 2).clamp(..room).to_i32, reuse)
         buffer[0, used].copy_to(grown)
         buffer = grown
@@ -72,6 +69,14 @@ module Gori::Proxy::Codec
     private def self.in_scratch?(data : Bytes) : Bool
       from = @@scratch.to_unsafe
       from <= data.to_unsafe < from + @@scratch.size
+    end
+
+    private def self.open(data : Bytes) : LibZ::ZStream*?
+      return nil if data.empty?
+      stream = fresh || return nil
+      stream.value.next_in = data.to_unsafe
+      stream.value.avail_in = data.size.to_u32
+      stream
     end
 
     private def self.fresh : LibZ::ZStream*?

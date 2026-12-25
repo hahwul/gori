@@ -108,7 +108,8 @@ describe "body search" do
 
   it "finds text as it reads, however a form, JSON or HTML wrote it" do
     quiet_store do |store|
-      form = add(store, req: "mail=user%40example.com&note=hello+there&u=https%3A%2F%2Fin.test%2Fx")
+      form = add(store, req: "mail=user%40example.com&note=hello+there&u=https%3A%2F%2Fin.test%2Fx",
+        req_head: "Content-Type: application/x-www-form-urlencoded\r\n")
       json = add(store, resp: %q({"a":"say \"hi there\"","h":"\u003cimg src=x\u003e","m":"user@example.com"}), type: "application/json")
       html = add(store, resp: "<a href='?a=1&amp;b=2'>Tom &amp; Jerry&#39;s</a>")
       code = add(store, resp: "var s = hello+there;", type: "text/javascript")
@@ -123,6 +124,14 @@ describe "body search" do
                       "resp.body:user@example.com" => [json],
                       "-body:user@example.com"     => [html, code],
                       "body~user@example"          => [json]})
+    end
+  end
+
+  it "takes + for a space in a posted form alone" do
+    quiet_store do |store|
+      form = add(store, req: "q=1+1&r=2", req_head: "Content-Type: application/x-www-form-urlencoded\r\n")
+      json = add(store, req: %({"calc":"1+1"}), req_head: "Content-Type: application/json\r\n", resp: "1+1")
+      answers(store, {"body:1+1" => [form, json], %(body:"1 1") => [form], %(-body:"1 1") => [json], %(resp.body:"1 1") => [] of Int64})
     end
   end
 

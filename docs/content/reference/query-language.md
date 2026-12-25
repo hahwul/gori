@@ -28,7 +28,7 @@ Match a field with `field:value` (substring or exact, depending on the field):
 | `dur` | Response time in milliseconds |
 | `duration` | Total response time in milliseconds, equivalent to `dur` |
 | `ttfb` | Time to first byte in milliseconds |
-| `header` | Substring over the head (request + response headers) |
+| `header` | Substring over the header lines of the request and the response |
 | `body` | Text of the request or response body, decompressed ([below](#matching-request-and-response-content)) |
 | `ws` | A WebSocket flow whose socket carried a TEXT or BINARY message containing the value, in either direction ([below](#websocket-messages)) |
 | `rpc` | A flow whose request body is a JSON-RPC call (MCP included) whose method starts with the value ([below](#json-rpc-methods)) |
@@ -57,7 +57,7 @@ reads them too.
 | Field | Meaning |
 | --- | --- |
 | `req.body` / `resp.body` | That side's body only |
-| `req.header` / `resp.header` | That side's head only |
+| `req.header` / `resp.header` | That side's header lines only |
 
 ```text
 resp.body:secrettoken                 a token only the response carries
@@ -310,14 +310,14 @@ host:"my host"                        one host value, space and all
 Inside quotes, `\"` is a literal quote: `body:"\"role\":\"admin\""` searches for `"role":"admin"`.
 A `body:` or `header:` value holding a control character (a tab inside quotes, a NUL) is dropped and reported, not searched.
 
-Type text as it reads, and `field:value` finds it however it was sent:
+Type text as it reads, and `field:value` also finds the forms an encoder gives it:
 
 | Term | Also finds |
 |------|------------|
 | `path:` `url:` `header:` and a bare word | percent-encoding: `path:"red shoes"` finds `red%20shoes` and `red+shoes`, `path:https://evil.test` finds `https%3A%2F%2Fevil.test` |
-| `body:` `ws:` | percent-encoding, JSON escapes (`\"`, `\/`, `\u003c`) and HTML entities (`&lt;`, `&#39;`). `+` counts as a space in a request body only |
+| `body:` `ws:` | percent-encoding, JSON escapes (`\"`, `\/`, `\u003c`) and HTML entities (`&lt;`, `&#39;`). `+` counts as a space in a posted form only |
 
-An ordinary letter or digit written as `%61` is found only as sent, and so is everything under `~`.
+Encoders leave letters, digits, `-`, `.` and `_` alone, so a payload that encodes them (`%61`, `%2e%2e%2f`) is found only as sent. So is everything under `~`, and so is a value of many hundred characters.
 
 A parenthesis inside a value stays literal, so `path:/a(b)` needs no escaping. A `(`
 only opens a group at the start of a term, and `)` only closes one at the end.

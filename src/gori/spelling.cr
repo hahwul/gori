@@ -8,63 +8,122 @@ module Gori
   #
   # An ASCII letter or digit, `-`, `.` and `_` have one spelling. No encoder touches them, so `%61`
   # for `a` is somebody's evasion, and a `~` term can say so.
+  #
+  # nil from `percent` and `body` is a value with nothing but itself to match: it has one spelling,
+  # or its pattern would not fit (`COMPILED_MAX`). Text that holds the value as typed is a match
+  # whatever the pattern says, and cheaper to look for, so a caller tries `literal` first.
   module Spelling
     extend self
+
+    # PCRE2 refuses a pattern that compiles to more than 64 KiB, which a kilobyte of pasted JSON or
+    # Korean reaches.
+    private COMPILED_MAX = 64_000
 
     def encoded?(char : Char) : Bool
       !(char.ascii_alphanumeric? || char.in?('-', '.', '_'))
     end
 
-    # `value` as a URL or a header carries it: percent-encoded or not, and `+` for a space. nil when
-    # it has one spelling.
-    def percent(value : String) : String?
-      return nil unless value.each_char.any? { |c| encoded?(c) }
-      "(?i)" + value.each_char.join { |c| encoded?(c) ? "(?:#{(url_forms(c)).join('|')})" : Regex.escape(c.to_s) }
+    # `value` as typed, in any case.
+    def literal(value : String) : String
+      "(?i)#{Regex.escape(value)}"
     end
 
-    # `value` as a body carries it. `form` for one that may be a posted form, where `+` is a space.
-    def body(value : String, *, form : Bool = false) : String
-      "(?i)" + value.each_char.join do |c|
-        next Regex.escape(c.to_s) unless encoded?(c)
-        forms = form || c != ' ' ? url_forms(c) : [" ", "%20"]
-        "(?:#{(forms + text_forms(c)).join('|')})"
+    # `value` as a URL or a header carries it: percent-encoded or not, and `+` for a space.
+    def percent(value : String) : String?
+      return nil unless value.each_char.any? { |c| encoded?(c) }
+      build(value) { |io, c| encoded?(c) ? any(io, url_forms(c, plus: true)) : io << Regex.escape(c.to_s) }
+    end
+
+    # `value` as a body carries it. `form` for a posted form, where `+` is a space. A long value
+    # goes without its HTML entities, the largest of the forms, before it goes without them all.
+    def body(value : String, *, form : Bool = false) : String?
+      return nil unless value.each_char.any? { |c| encoded?(c) }
+      body_pattern(value, form, html: true) || body_pattern(value, form, html: false)
+    end
+
+    private def body_pattern(value : String, form : Bool, html : Bool) : String?
+      chars = value.chars
+      at = slashes = 0
+      build(value) do |io, c|
+        at += 1
+        if c == '\\'
+          slashes += 1
+          next if chars[at]? == '\\'
+          backslashes(io, slashes)
+        elsif encoded?(c)
+          any(io, url_forms(c, form) + text_forms(c, slashes > 0, html))
+        else
+          io << Regex.escape(c.to_s)
+        end
+        slashes = 0 unless c == '\\'
       end
     end
 
-    # Could `text` spell anything another way? Every form above starts with one of these.
+    # Could `text` spell anything another way? Every form here starts with one of these.
     def escapes?(text : Bytes) : Bool
       AsciiBytes.index_any(text, 0, 0x25_u8, 0x26_u8, 0x2B_u8, 0x5C_u8) < text.size
     end
 
-    # The literal whose spellings `body` matches, as a pattern; nil when it has one spelling.
-    def typed(value : String) : String?
-      "(?i)#{Regex.escape(value)}" if value.each_char.any? { |c| encoded?(c) }
+    # The pattern of one character after another, or nil when it is too large. A character that
+    # stands for itself compiles to 3 bytes at the most (`k` and `s` have a third case), and the
+    # forms of any other to less than twice their source.
+    private def build(value : String, & : String::Builder, Char ->) : String?
+      size = 0
+      String.build do |io|
+        io << "(?i)"
+        value.each_char do |c|
+          from = io.bytesize
+          yield io, c
+          size += Math.max(3, 2 * (io.bytesize - from))
+          return nil if size > COMPILED_MAX
+        end
+      end
     end
 
-    private def url_forms(c : Char) : Array(String)
+    private def any(io : IO, forms : Array(String)) : Nil
+      io << "(?:"
+      forms.join(io, '|')
+      io << ')'
+    end
+
+    private def url_forms(c : Char, plus : Bool) : Array(String)
       forms = [Regex.escape(c.to_s)]
-      forms << "\\+" if c == ' '
+      forms << "\\+" if c == ' ' && plus
       forms.concat(cases(c).map { |k| k.to_s.bytes.join { |byte| "%%%02X" % byte } })
     end
 
-    # JSON inside a JSON string doubles its backslashes, so a few may stand before an escape.
-    # Counted, not `*`: a body made of backslashes would cost its length squared.
-    private SLASHES = "\\\\{1,8}"
+    # The backslashes before an escape: JSON inside a JSON string doubles them, so any number, and
+    # all there are. From the first one only, or a body made of backslashes would cost its length
+    # squared.
+    private SLASHES = "(?<!\\\\)\\\\++"
 
-    private def text_forms(c : Char) : Array(String)
+    # `after`: the needle has backslashes before `c`, and `backslashes` took those of its escape.
+    private def text_forms(c : Char, after : Bool, html : Bool) : Array(String)
       return [] of String if c == ' '
-      forms = cases(c).flat_map do |k|
-        [k.to_s.to_utf16.join { |unit| "#{SLASHES}u%04x" % unit }, "&#(?:0{0,3}#{k.ord}|x0{0,4}#{k.ord.to_s(16)});"]
-      end
-      forms << "#{SLASHES}#{Regex.escape(c.to_s)}" if BACKSLASHED.includes?(c)
-      forms << "\\\\{2,8}" if c == '\\'
-      ENTITIES.each { |name, char| forms << "&#{name};" if char == c }
+      units = cases(c).map(&.to_s.to_utf16.join("\\\\++") { |unit| "u%04x" % unit })
+      forms = ["#{after ? "(?<=\\\\)" : SLASHES}(?:#{units.join('|')}#{"|" + Regex.escape(c.to_s) if BACKSLASHED.includes?(c)})"]
+      forms << entity(c) if html
       forms
     end
 
-    # `(?i)` folds a character, and not what its bytes or code unit are written as.
+    # `n` backslashes in a row, which is one thing to match and not `n`: each of them could be any
+    # number, and there are more ways to share out a long run than there is time to try.
+    private def backslashes(io : IO, n : Int32) : Nil
+      io << "(?:(?<!\\\\)\\\\{" << Math.min(n, 1000) << ",}+"
+      io << "|(?:%5C|" << SLASHES << "u005c|" << entity('\\') << "){" << n << '}' if n <= 8
+      io << ')'
+    end
+
+    private def entity(c : Char) : String
+      numbers = cases(c).join('|') { |k| "0{0,3}#{k.ord}|x0{0,4}#{k.ord.to_s(16)}" }
+      name = ENTITIES.find { |_, char| char == c }.try { |known, _| "|#{known}" }
+      "&(?:#(?:#{numbers})#{name});"
+    end
+
+    # `(?i)` folds a character, and not what its bytes or code unit are written as. A letter whose
+    # other case is ASCII (`ı`) has no second form: nothing encodes that one.
     private def cases(c : Char) : Array(Char)
-      c.ascii? ? [c] : [c, c.downcase, c.upcase].uniq!
+      c.ascii? ? [c] : [c, c.downcase, c.upcase].uniq!.reject!(&.ascii?)
     end
 
     BACKSLASHED = {'"', '\'', '/'}

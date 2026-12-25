@@ -4,7 +4,7 @@ require "../src/gori/spelling"
 require "../src/gori/store/safe_regexp"
 
 private def body?(needle : String, text : String, *, form = false) : Bool
-  Regex.new(Gori::Spelling.body(needle, form: form)).matches?(text)
+  Regex.new(Gori::Spelling.body(needle, form: form) || Gori::Spelling.literal(needle)).matches?(text)
 end
 
 private def percent?(needle : String, text : String) : Bool
@@ -19,7 +19,9 @@ describe Gori::Spelling do
      "say \"hi\""       => ["say \"hi\"", "say \\\"hi\\\"", "say \\\\\\\"hi\\\\\\\"", "say &quot;hi&quot;", "say%20%22hi%22"],
      "Tom's"            => ["Tom's", "Tom\\'s", "Tom&#39;s", "Tom&#039;s", "Tom&apos;s", "Tom%27s"],
      "https://a.test/x" => ["https://a.test/x", "https:\\/\\/a.test\\/x", "https%3A%2F%2Fa.test%2fx"],
-     "C:\\tmp"          => ["C:\\tmp", "C:\\\\tmp", "C%3A%5Ctmp"],
+     "C:\\tmp"          => ["C:\\tmp", "C:\\\\tmp", "C%3A%5Ctmp", "C:&#92;tmp", "C:\\\\\\\\tmp"],
+     "\\\\srv"          => ["\\\\srv", "\\\\\\\\srv", "%5C%5Csrv", "%5c&#92;srv"],
+     "\\\"id\\\""       => ["\\\"id\\\"", "\\\\\\\"id\\\\\\\"", "\\\\\\u0022id\\\\\\u0022", "%5C%22id%5C%22"],
      "검색"               => ["검색", "\\uac80\\uc0c9", "%EA%B2%80%EC%83%89", "검%EC%83%89", "&#44160;&#xc0c9;"],
      "é"                => ["É", "%C3%89", "%c3%a9", "\\u00C9"],
      "😀"                => ["😀", "\\ud83d\\ude00", "%F0%9F%98%80", "&#x1f600;"]}.each do |needle, texts|
@@ -42,9 +44,31 @@ describe Gori::Spelling do
     percent?("<b>", "/s?q=&lt;b&gt;").should be_false
   end
 
-  it "reads a long run of backslashes in one pass" do
-    pattern = Gori::Spelling.body("\"nowhere\"")
-    text = ("\\" * 1_000_000).to_slice
-    Gori::SafeRegexp.hit?(Gori::SafeRegexp.slot(pattern.to_unsafe, pattern.bytesize), text).should be_false
+  # PCRE2 refuses a pattern that compiles to more than 64 KiB, and a hold gate must not raise.
+  it "always compiles, and gives up on a value too long to" do
+    ["\"", "<", "'", "/", " ", "&", "%", "검", "é", "Ж", "ß", "ǆ", "😀", "a\"b", "a\\", "\u{1E9E}", "{\"k\": 1, ", "sk" * 50 + "=", "검색 "].each do |unit|
+      {true, false}.each do |form|
+        longest = (1..40_000 // unit.size).bsearch { |n| Gori::Spelling.body(unit * n, form: form).nil? }.not_nil! - 1
+        (longest * unit.size).should be > 500
+        Gori::SafeRegexp.budgeted(Gori::Spelling.body(unit * longest, form: form).not_nil!)
+      end
+      longest = (1..40_000 // unit.size).bsearch { |n| Gori::Spelling.percent(unit * n).nil? }.not_nil! - 1
+      Gori::SafeRegexp.budgeted(Gori::Spelling.percent(unit * longest).not_nil!)
+    end
+  end
+
+  # One pattern in a match budget: a body made of what the escapes are made of must not spend it,
+  # or the text after it is a silent "no match".
+  it "finds what follows a long run of backslashes" do
+    {"\"foo", "\\foo", "\\\\foo", "\\\\\\\"foo", "\\" * 9 + "foo", "éfoo", "/\\/foo", "&foo", "%foo", "' \"foo"}.each do |needle|
+      pattern = Gori::Spelling.body(needle).not_nil!
+      slot = Gori::SafeRegexp.slot(pattern.to_unsafe, pattern.bytesize)
+      escaped = {needle, needle.to_json.strip('"')}
+      {"\\", "\\ ", "%5C", "&#", "\\u"}.each do |unit|
+        noise = unit * (400_000 // unit.size) + "." # not backslashes of the needle's own
+        Gori::SafeRegexp.hit?(slot, noise.to_slice).should be_false
+        escaped.each { |text| Gori::SafeRegexp.hit?(slot, "#{noise}#{text}".to_slice).should be_true, "#{text} after #{unit}" }
+      end
+    end
   end
 end
