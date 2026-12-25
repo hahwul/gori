@@ -129,8 +129,11 @@ module Gori
         # decision. A parse failure means "not JSON" — never an error for the caller.
         private def json_body?(body : String, at : Int32) : Bool
           return false unless body.byte_at(at).unsafe_chr.in?('{', '[')
+          text = body.byte_slice(at).rstrip
+          # An empty answer holds nothing that could be read as markup.
+          return false if text == "{}" || text == "[]"
           # Syntax only: `JSON.parse` called a body with a uint64 id "not JSON" (#1200).
-          RawJson.valid?(body.byte_slice(at))
+          RawJson.valid?(text)
         end
 
         # The byte offset of the first character that is neither whitespace nor a BOM, so a body

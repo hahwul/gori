@@ -34,6 +34,12 @@ module Gori
       #     HATEOAS omits it when false), listing at least two known endpoint ids, Spring Cloud's
       #     included, at `self.href + "/" + id`, one of them beyond the `health` and `info` a
       #     default install exposes;
+      #   * Spring Boot Actuator request history, mappings, beans, conditions, threads and loggers:
+      #     the opening members of each, under the media type only an actuator sends
+      #     (`application/vnd.spring-boot.actuator…`). `env` and `configprops` are `exposed_config`'s;
+      #   * HAProxy statistics: its `<title>` in the first KiB of an HTML page and its "Statistics
+      #     Report for pid" line, or the header line of the `;csv` form;
+      #   * Apache `server-info`: its `<title>` and `<h1>` in the first KiB;
       #   * JVM heap dump: the HPROF magic at byte 0 (`JAVA PROFILE 1.0.x`, NUL, an identifier
       #     size of 4 or 8).
       #
@@ -83,6 +89,28 @@ module Gori
         # An index whose endpoints beyond `health`/`info` are all in ACTUATOR_METRICS_IDS.
         ACTUATOR_METRICS = Kind.new("Spring Boot Actuator index", Store::Severity::Low)
         HEAP_DUMP        = Kind.new("JVM heap dump", Store::Severity::High)
+        # Every backend with its address and state; the module list with the paths of the configuration.
+        HAPROXY     = Kind.new("HAProxy statistics", Store::Severity::Medium)
+        APACHE_INFO = Kind.new("Apache server-info", Store::Severity::Medium)
+
+        # The history leaves the `Cookie` and `Authorization` headers out unless it was told to keep them.
+        REQUESTS             = Kind.new("Spring Boot Actuator request history", Store::Severity::Medium)
+        REQUESTS_CREDENTIALS = Kind.new("Spring Boot Actuator request history with credentials", Store::Severity::High)
+        class_getter kept_credentials : Regex { Utf8.tolerant(/"(?:cookie|authorization)"\s*:\s*\[\s*"[^"*]/i) }
+
+        # What an actuator endpoint opens on.
+        class_getter actuator_answers : Array({Regex, Kind}) do
+          name = %q("(?:[^"\\]|\\.){1,255}"\s*:\s*)
+          [
+            {/\A\s*\{\s*"(?:exchanges|traces)"\s*:\s*\[/, REQUESTS},
+            {/\A\s*\{\s*"contexts"\s*:\s*\{\s*#{name}\{\s*"mappings"\s*:/, Kind.new("Spring Boot Actuator mappings", Store::Severity::Medium)},
+            {/\A\s*\{\s*"contexts"\s*:\s*\{\s*#{name}\{\s*"beans"\s*:\s*\{\s*#{name}\{\s*"(?:aliases|scope|type)"/,
+             Kind.new("Spring Boot Actuator beans", Store::Severity::Medium)},
+            {/\A\s*\{\s*"contexts"\s*:\s*\{\s*#{name}\{\s*"positiveMatches"\s*:/, Kind.new("Spring Boot Actuator conditions", Store::Severity::Medium)},
+            {/\A\s*\{\s*"threads"\s*:\s*\[\s*\{\s*"threadName"/, Kind.new("Spring Boot Actuator thread dump", Store::Severity::Medium)},
+            {/\A\s*\{\s*"levels"\s*:\s*\[[^\]]{0,255}\]\s*,\s*"loggers"\s*:/, Kind.new("Spring Boot Actuator loggers", Store::Severity::Medium)},
+          ].map { |(opening, kind)| {Utf8.tolerant(opening), kind} }
+        end
 
         TITLE = "Operations or diagnostics endpoint exposed"
 
@@ -90,7 +118,8 @@ module Gori
           RuleInfo.new("ops_endpoint_exposed", "Operations endpoint exposed",
             "Detects operations and diagnostics output served to clients by its machine format: " \
             "Prometheus metrics, Go pprof and expvar, nginx stub_status, PHP-FPM status, Apache " \
-            "server-status, a Spring Boot Actuator index, and JVM heap dumps.",
+            "server-status and server-info, HAProxy statistics, Spring Boot Actuator endpoints, and " \
+            "JVM heap dumps.",
             Category::INFOLEAK)
         end
 
@@ -106,10 +135,15 @@ module Gori
         # Which endpoint `text` is the output of, judged by its format and `ct_low` (the
         # Content-Type, downcased). Shared with the active `exposed_files_active` and `ops_endpoints_active`.
         def self.kind(text : String, ct_low : String?) : Kind?
+          if ct_low.try(&.starts_with?(ACTUATOR_TYPE)) && (answer = actuator_answers.find(&.[0].matches?(text)))
+            return answer[1] == REQUESTS && kept_credentials.matches?(text) ? REQUESTS_CREDENTIALS : answer[1]
+          end
           kind = format_of(text)
           return kind if kind && sent_as?(kind, ct_low)
           APACHE if plain?(ct_low) && apache_auto?(text)
         end
+
+        ACTUATOR_TYPE = "application/vnd.spring-boot.actuator"
 
         def self.prometheus?(text : String) : Bool
           b = text.to_slice
@@ -121,13 +155,18 @@ module Gori
           b = text.to_slice
           i = lead(b)
           case b[i]?
-          when '#'.ord then PROMETHEUS if prometheus?(b, i)
+          when '#'.ord then hash_kind(b, i)
           when '{'.ord then json_kind(text, b, i)
           when 'A'.ord then NGINX if OpsEndpoint.nginx_status.matches?(text)
           when 'p'.ord then PHP_FPM if OpsEndpoint.fpm_text.matches?(text)
           when 'J'.ord then HEAP_DUMP if i == 0 && hprof?(b)
           when '<'.ord then html_kind(text, b, i)
           end
+        end
+
+        private def self.hash_kind(b : Bytes, i : Int32) : Kind?
+          return PROMETHEUS if prometheus?(b, i)
+          HAPROXY if starts_at?(b, i, HAPROXY_CSV)
         end
 
         # The Content-Type that endpoint's software sends.
@@ -138,7 +177,8 @@ module Gori
           when EXPVAR, ACTUATOR, ACTUATOR_METRICS then json
           when PHP_FPM                            then json || plain?(ct_low)
           when NGINX                              then plain?(ct_low)
-          when PPROF, APACHE                      then Gori::MediaType.html_document?(ct_low)
+          when HAPROXY                            then plain?(ct_low) || Gori::MediaType.html_document?(ct_low)
+          when PPROF, APACHE, APACHE_INFO         then Gori::MediaType.html_document?(ct_low)
           else                                         true
           end
         end
@@ -167,7 +207,12 @@ module Gori
         PPROF_HEAD  = "<html>\n<head>\n<title>/debug/pprof/</title>".to_slice
         PPROF_DUMP  = %(<a href="goroutine?debug=2">full goroutine stack dump</a>)
         APACHE_HEAD = {"<title>Apache Status</title>".to_slice, "<h1>Apache Server Status for ".to_slice}
+        INFO_HEAD   = {"<title>Server Information</title>".to_slice, "Apache Server Information</h1>".to_slice}
         HTML_WINDOW = 1024
+
+        HAPROXY_CSV  = "# pxname,svname,".to_slice
+        HAPROXY_HEAD = "<title>Statistics Report for HAProxy".to_slice
+        class_getter haproxy_report : Regex { Utf8.tolerant(/<h2>Statistics Report for pid \d/) }
 
         PROMETHEUS_TYPES = {"counter", "gauge", "histogram", "summary", "untyped",
                             "unknown", "info", "stateset", "gaugehistogram"}
@@ -350,7 +395,9 @@ module Gori
         private def self.html_kind(text : String, b : Bytes, i : Int32) : Kind?
           return PPROF if starts_at?(b, i, PPROF_HEAD) && text.includes?(PPROF_DUMP)
           window = b[0, {b.size, HTML_WINDOW}.min]
-          APACHE if APACHE_HEAD.all? { |needle| find?(window, needle) }
+          return APACHE if APACHE_HEAD.all? { |needle| find?(window, needle) }
+          return APACHE_INFO if INFO_HEAD.all? { |needle| find?(window, needle) }
+          HAPROXY if find?(window, HAPROXY_HEAD) && OpsEndpoint.haproxy_report.matches?(text)
         end
 
         private def self.hprof?(b : Bytes) : Bool

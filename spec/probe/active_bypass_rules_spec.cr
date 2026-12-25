@@ -349,6 +349,19 @@ describe "Gori::Probe::Active::NextjsActionNoAuth" do
     end
   end
 
+  # A sign-out or a toggle answers this to everyone.
+  it "does not take an action that returned nothing for one that gave something away" do
+    with_store do |store|
+      build = %(0:{"a":"$@1","f":"","b":"k3Jx"}\n)
+      { { %(1:"$undefined"\n), 0 }, {"1:null\n", 0}, { %(1:{"items":[1,2]}\n), 1 }, {"1:true\n", 1} }.each do |row, found|
+        flow = action_flow.call(store, action_headers, 200, build + row)
+        plan = probe.plan(flow, unsafe).not_nil!
+        same = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, (build + row).to_slice, nil, 1_i64)
+        probe.detections(plan, same, flow).size.should eq(found), row
+      end
+    end
+  end
+
   it "strips Cookie / Authorization but keeps Next-Action and the body" do
     with_store do |store|
       headers = "Next-Action: #{aid}\r\nCookie: session=secret\r\nAuthorization: Bearer tok\r\nContent-Type: text/x-component\r\n"

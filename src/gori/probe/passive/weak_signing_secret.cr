@@ -75,7 +75,29 @@ module Gori
           "thisISaSECRET_1234", "YOUR_OWN_RANDOM_GENERATED_SECRET_KEY", "TEST_NON_DEV_SECRET",
           "temporary_key", "super-secret-jwt-token-with-at-least-32-characters-long",
           "your-super-secret-jwt-token-with-at-least-32-characters-long",
+          # The keys the Flask documentation has shown over the years.
+          "_5#y2L\"F4Q8z\n\xec]/", "A0Zr98j/3yX R~XHH!jmN]LWX/,?RT",
+          "192b9bdd22ab9ed4d12e236c78afcb9a393ec15f71bbf5dc987d54727823bcbf",
+          # LibreChat's and Open WebUI's, and the ones of BezKoder's Spring and Node tutorials.
+          "16f8c0ef4a5d391b26034086c628469d3f9f497f08163ab9b40137092f2909ef", "t0p-s3cr3t",
+          "bezKoderSecretKey", "bezkoder-secret-key",
         ]).uniq
+
+        # Java libraries take the configured string for Base64 and sign with what it decodes to. The
+        # last two are Nacos's shipped key and that of the usual Spring Security 6 tutorial.
+        BASE64_KEYS = {"secret", "secretkey", "secretKey", "mySecretKey", "mysecret", "jwtsecret", "jwtSecret", "bezKoderSecretKey",
+                       "SecretKey012345678901234567890123456789012345678901234567890123456789",
+                       "404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970"}
+
+        # What a JWT is tried with; no other format decodes its key. Old jjwt drops the characters
+        # behind the last full group of four, `java.util.Base64` decodes two or three of them.
+        class_getter jwt_secrets : Array(String) do
+          decoded = BASE64_KEYS.flat_map do |key|
+            whole = key[0, key.size - key.size % 4]
+            (key.size % 4 == 1 ? {whole} : {whole, key}).map { |text| String.new(Base64.decode(text)) }.to_a
+          end
+          (SECRETS + decoded).uniq
+        end
 
         MAX_TOKEN      = 2048
         MAX_CANDIDATES =    8
@@ -272,7 +294,7 @@ module Gori
         private def jwt(token : String, alg : String) : Verdict?
           return nil unless Gori::Jwt::HMAC_DIGEST.has_key?(alg)
           return nil if token.ends_with?('.')
-          return nil unless Gori::Jwt.crack(token, SECRETS).secret
+          return nil unless Gori::Jwt.crack(token, WeakSigningSecret.jwt_secrets).secret
           Verdict.new("jwt_weak_secret", alg)
         rescue Gori::Jwt::ForgeError
           nil

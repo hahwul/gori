@@ -168,4 +168,16 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       codes(dets).should contain("jwt_alg_none")
     end
   end
+
+  # Keycloak keeps the login in progress in a session cookie whose token carries no `exp`.
+  it "does not ask KC_RESTART for an expiry" do
+    with_store do |store|
+      tok = token(%({"alg":"HS256"}), %({"cid":"app","ptc":"openid-connect"}))
+      codes(jwt(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: KC_RESTART=#{tok}; Path=/realms/acme/; HttpOnly\r\n\r\n")).should be_empty
+      codes(jwt(store, req_headers: "Cookie: KC_RESTART=#{tok}\r\n")).should be_empty
+      codes(jwt(store, req_headers: "Cookie: MY_KC_RESTART=#{tok}\r\n")).should eq(["jwt_no_expiry"])
+      none = token(%({"alg":"none"}), %({"cid":"app"}), "")
+      codes(jwt(store, req_headers: "Cookie: KC_RESTART=#{none}\r\n")).should eq(["jwt_alg_none"])
+    end
+  end
 end

@@ -83,7 +83,8 @@ module Gori
         end
 
         # A redirect that already points at its own Host (the reset-link shape — any content type) OR
-        # an HTML page that is cacheable / already reflects its own Host as an absolute-URL authority.
+        # an HTML page that is cacheable / already reflects its own Host as an absolute-URL authority,
+        # or a JSON or XML answer that already does.
         # The cacheable + body-scan checks are HTML-gated so the automatic scan does not fire an
         # X-Forwarded-Host probe at every cacheable static asset (JS/CSS/image/JSON), and the heavier
         # per-flow dedup body scan only runs for HTML.
@@ -93,9 +94,16 @@ module Gori
           host = detail.row.host.downcase
           loc = resp.headers.get?("Location")
           return true if loc && (a = Active.url_authority(loc)) && a[0] == host
+          return authority_reflection?(decoded_text(rhead, detail.response_body), host) if data?(detail.row.content_type)
           return false unless html?(detail.row.content_type)
           return true if cacheable?(resp.headers.get?("Cache-Control").try(&.downcase))
           authority_reflection?(decoded_text(rhead, detail.response_body), host)
+        end
+
+        # JSON and XML, which carry links as well (HAL, a feed, a WSDL).
+        private def data?(ct : String?) : Bool
+          return false if ct.nil? || html?(ct)
+          Gori::MediaType.json_document?(ct) || Gori::MediaType.markup?(ct)
         end
 
         private def html?(ct : String?) : Bool

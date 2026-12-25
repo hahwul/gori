@@ -30,6 +30,9 @@ module Gori
       #
       # An unlike leg always goes before its like leg: a rate limiter or WAF that trips mid-sequence
       # can then only spoil the LATER leg, which declines, instead of forging the difference.
+      #
+      # A rule can put GATES before the pairs, requests that trip the interpreter behind some of them.
+      # A pair whose gate got the captured page is not asked, nor is a gate with no pair behind it.
       abstract class PairedRule < Rule
         CONTROLS = 3
         REPEATS  = 2
@@ -41,6 +44,15 @@ module Gori
         # An answer as a page, without the probe's own echo.
         private abstract def page(plan : Plan, result : Repeater::Result) : Differential::Page
 
+        # How many gates `plan` has, and which of them stands before pair `index`.
+        private def gates(plan : Plan) : Int32
+          0
+        end
+
+        private def gate(plan : Plan, index : Int32) : Int32?
+          nil
+        end
+
         # Whether an unlike leg's status says that nothing was evaluated.
         private def no_answer?(status : Int32) : Bool
           TRANSIENT_STATUSES.includes?(status)
@@ -49,24 +61,25 @@ module Gori
         # `pairs` are the (unlike, like) requests of every pair; `repeats` the same questions, spelled
         # so that no cache answers them, REPEATS pairs in a row for each.
         protected def paired_followups(detail : Store::FlowDetail, pairs : Array({Bytes, Bytes}),
-                                       repeats : Array({Bytes, Bytes})) : Array(Bytes)
+                                       repeats : Array({Bytes, Bytes}), gates = [] of Bytes) : Array(Bytes)
           captured = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
-          pairs.map(&.[0]) + [captured] + pairs.map(&.[1]) + Array.new(CONTROLS) { uncached(captured) } +
+          gates + pairs.map(&.[0]) + [captured] + pairs.map(&.[1]) + Array.new(CONTROLS) { uncached(captured) } +
             repeats.flat_map(&.to_a)
         end
 
         # The most requests `pairs` pairs cost, for `requests_per_flow`.
-        protected def self.most(pairs : Int32) : Int32
-          2 + CONTROLS + (2 + 2 * REPEATS) * pairs
+        protected def self.most(pairs : Int32, gates : Int32 = 0) : Int32
+          2 + gates + CONTROLS + (2 + 2 * REPEATS) * pairs
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           pairs = pair_count(plan) || return true
+          gates = gates(plan)
           # Asked after every request, and a page costs milliseconds to read, so first whether this
           # is a point to decide at.
-          case results.size
-          when 1             then !Evidence.complete?(results[0])
-          when 1 + pairs     then (0...pairs).none? { |i| moved?(plan, results, 1 + i) }
+          case results.size - gates
+          when 1 - gates     then !Evidence.complete?(results[0])
+          when 1 + pairs     then (0...pairs).none? { |i| moved?(plan, results, unlike_leg(plan, i)) }
           when 2 + pairs     then baseline(plan, results).nil?
           when 2 + 2 * pairs then (0...pairs).none? { |i| difference(plan, results, i) }
           when 2 + 2 * pairs + CONTROLS
@@ -78,10 +91,13 @@ module Gori
 
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           pairs = pair_count(plan) || return true
-          like = results.size - 2 - pairs
+          at = results.size - gates(plan)
+          return (0...pairs).none? { |i| gate(plan, i) == results.size - 1 } if at < 1
+          return barred?(plan, results, at - 1) if at <= pairs
+          like = at - 2 - pairs
           return false if like < 0
-          return !moved?(plan, results, 1 + like) if like < pairs
-          repeat = results.size - 2 - 2 * pairs - CONTROLS
+          return !moved?(plan, results, unlike_leg(plan, like)) if like < pairs
+          repeat = at - 2 - 2 * pairs - CONTROLS
           return false if repeat < 0
           pair, leg = repeat.divmod(2 * REPEATS)
           # The like leg of a repeat follows its unlike leg.
@@ -105,12 +121,12 @@ module Gori
         end
 
         # Where the unlike leg of pair `index` sits.
-        protected def unlike_leg(index : Int32) : Int32
-          1 + index
+        protected def unlike_leg(plan : Plan, index : Int32) : Int32
+          1 + gates(plan) + index
         end
 
         private def pair_count(plan : Plan) : Int32?
-          legs = plan.followups.size - 1 - CONTROLS
+          legs = plan.followups.size - gates(plan) - 1 - CONTROLS
           each = 2 + 2 * REPEATS
           legs > 0 && legs.divisible_by?(each) ? legs // each : nil
         end
@@ -118,9 +134,21 @@ module Gori
         # {unlike, like} of pair `index`: the first time in round 0, then its repeats.
         private def legs(plan : Plan, index : Int32, round : Int32) : {Int32, Int32}
           pairs = pair_count(plan) || 0
-          return {1 + index, 2 + pairs + index} if round == 0
-          at = 2 + 2 * pairs + CONTROLS + 2 * REPEATS * index + 2 * (round - 1)
+          gates = gates(plan)
+          return {unlike_leg(plan, index), 2 + gates + pairs + index} if round == 0
+          at = 2 + gates + 2 * pairs + CONTROLS + 2 * REPEATS * index + 2 * (round - 1)
           {at, at + 1}
+        end
+
+        # Whether the gate of pair `index` says that no interpreter saw it, that a limiter is counting,
+        # or nothing at all until the timeout, which is what the pair would then wait for too.
+        private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
+          gate = gate(plan, index) || return false
+          result = results[1 + gate]? || return false
+          return true if result.timed_out?
+          return false unless Evidence.complete?(result)
+          return true if probe_status(result) == 429
+          !Differential::Baseline.moved?(page(plan, results[0]), page(plan, result))
         end
 
         # Did the unlike leg at `at` get another page?
@@ -148,14 +176,14 @@ module Gori
         private def held?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           pairs = pair_count(plan) || return false
           unlike = difference(plan, results, index) || return false
-          controls = results[2 + 2 * pairs, CONTROLS]? || return false
+          controls = results[2 + gates(plan) + 2 * pairs, CONTROLS]? || return false
           return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
           base = baseline(plan, results) || return false
           base.held?(controls.map { |r| page(plan, r) }, unlike)
         end
 
         private def baseline(plan : Plan, results : Array(Repeater::Result)) : Differential::Baseline?
-          a, b = results[0]?, results[1 + (pair_count(plan) || return nil)]?
+          a, b = results[0]?, results[1 + gates(plan) + (pair_count(plan) || return nil)]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
           Differential.baseline(page(plan, a), page(plan, b))
         end

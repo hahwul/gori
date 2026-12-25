@@ -669,7 +669,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # sqli_boolean_based and nosql_operator_injection ask their pairs twice more after three
       # controls (the time-based rules repeat theirs),
       # path_normalization_bypass and forbidden_method_bypass add their controls.
-      cap = {"request_smuggling" => 19, "backslash_powered" => 23, "sqli_boolean_based" => 41,
+      cap = {"request_smuggling" => 19, "backslash_powered" => 23, "sqli_boolean_based" => 44,
              "nosql_operator_injection" => 23, "path_normalization_bypass" => 20, "forbidden_method_bypass" => 10,
              "sqli_error_based" => 20, "ssti" => 12, "cmd_injection" => 12, "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
@@ -683,9 +683,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["backslash_powered"].should eq(2..23)
     # TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2 params, and those
     # again to confirm → 6..18.
-    by_id["sqli_boolean_based"].should eq(2..41)
+    by_id["sqli_boolean_based"].should eq(2..44)
     by_id["nosql_operator_injection"].should eq(2..23)
-    by_id["sqli_time_based"].should eq(6..18)
+    by_id["sqli_time_based"].should eq(4..18)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, both again and the probe on an unknown path, url_rewrite_bypass probe+control+control2 and two more
     # rounds (each goes out only while the ones before it show another page),
@@ -702,8 +702,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + the differential's 2 controls and 4 members = 19).
     by_id["request_smuggling"].should eq(6..19)
-    by_id["reflected_param"].should eq(1..6)
-    by_id["crlf_injection"].should eq(1..6)
+    by_id["reflected_param"].should eq(1..7)
+    by_id["crlf_injection"].should eq(1..7)
     # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
     # `null` once per host, in cors_null_active.
     by_id["cors_reflection"].should eq(1..2)
@@ -729,8 +729,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (6) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (6) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤41) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) = 170
-      est.sum(&.requests.end).should eq(170)
+      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤44) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) = 175
+      est.sum(&.requests.end).should eq(175)
     end
   end
 

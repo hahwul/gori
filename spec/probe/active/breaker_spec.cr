@@ -241,7 +241,8 @@ describe "Gori::Probe::Scan and an origin that stops answering" do
         steady = ScriptedBreaker.new(0)
         Gori::Probe::Scan.scan_flows(store, ids, active: true, allow_unscoped: true, breaker: steady)
         questions = Breaker::SILENT_FLOWS + 1
-        breaker.asked.should eq(steady.asked + questions)
+        again = 1 # the captured page, which the first flow's checks share and its second turn asks for anew
+        breaker.asked.should eq(steady.asked + questions + again)
       end
     end
   end

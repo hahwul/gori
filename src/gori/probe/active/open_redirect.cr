@@ -1,5 +1,7 @@
 require "uri"
 require "./types"
+require "./look_alike"
+require "./ssrf_oast"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
@@ -24,8 +26,8 @@ module Gori
       # resolves `Location: //host` off-site. More follow two negatives, for the guard the
       # captured value suggests: `/\host` where a path was allowed and `//` was not (a browser reads
       # the backslash as a slash), `@host` where the application wrote its own origin in front of the
-      # value, and `https://<allowed host>.gori-redir-probe.example` where a host was compared by its
-      # first characters. A parameter that holds a bare host name (`to=example.com`) gets the probe
+      # value, and `LookAlike`'s host where one was compared by how it starts, ends or what it
+      # contains. A parameter that holds a bare host name (`to=example.com`) gets the probe
       # host bare, behind the allowed one, and after its `@`. 1..4 requests per flow.
       #
       # Low-FP by construction:
@@ -53,6 +55,7 @@ module Gori
         # And as what follows the application's own origin (`https://acme.test` + value).
         USERINFO_LITERAL = "@gori-redir-probe.example"
         USERINFO_VALUE   = "%40gori-redir-probe.example"
+        TAG              = "gori-redir" # of `LookAlike.host`
         # How the evidence names each leg, and the same for a parameter that holds a bare host.
         LEGS      = {"", " (scheme-relative)", " (look-alike)", " (userinfo)"}
         HOST_LEGS = {"", " (look-alike)", " (userinfo)"}
@@ -82,16 +85,17 @@ module Gori
           raw = pairs[idx].partition('=')[2]
           # `url=home.php` is spelled like a host as well: only where the redirect went tells.
           bare = bare_host(decode(raw).scrub).try { |host| host if host == to }
-          values = bare ? [PROBE_HOST, "#{bare}.#{PROBE_HOST}", "#{bare}%40#{PROBE_HOST}"] : url_values(raw, own_origin: to == detail.row.host.downcase)
+          alike = LookAlike.host(bare || url_host(raw) || PROBE_HOST, TAG) || PROBE_HOST
+          values = bare ? [PROBE_HOST, alike, "#{bare}%40#{PROBE_HOST}"] : url_values(raw, alike, own_origin: to == detail.row.host.downcase)
           requests = values.map { |value| rebuild_query(detail.request_head, detail.request_body, path, with_replaced(pairs, idx, value)) }
-          Plan.new(requests[0], [Param.new(bare ? BARE_HOST : "query", name, "")], key_string(detail, method_up, path, name), requests[1..])
+          Plan.new(requests[0], [Param.new(bare ? BARE_HOST : "query", name, alike)], key_string(detail, method_up, path, name), requests[1..])
         end
 
         # An absolute `Location` on the own host is the origin with the path glued to it, where only `@`
         # leaves the host, or what resolved the path against it (`new URL(next, origin)`).
-        private def url_values(raw : String, own_origin : Bool) : Array(String)
+        private def url_values(raw : String, alike : String, own_origin : Bool) : Array(String)
           literal = literal?(raw)
-          values = [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, literal)]
+          values = [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, alike, literal)]
           values << (literal ? USERINFO_LITERAL : USERINFO_VALUE) if own_origin && decode(raw).starts_with?('/')
           values
         end
@@ -103,14 +107,16 @@ module Gori
 
         BARE_HOST_NAME = /\A(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\z/i
 
-        # The third leg's value: the captured absolute URL's own host with ours behind it, else ours
-        # behind `/\`.
-        private def lookalike(raw : String, literal : Bool) : String
-          value = decode(raw).scrub
-          host = Active.url_authority(value).try(&.[0])
-          return literal ? BACKSLASH_LITERAL : BACKSLASH_VALUE unless host && LOOKALIKE_HOST.matches?(host)
-          scheme = value.lstrip.downcase.starts_with?("http://") ? "http" : "https"
-          literal ? "#{scheme}://#{host}.#{PROBE_HOST}" : "#{scheme}%3A%2F%2F#{host}.#{PROBE_HOST}"
+        # The third leg's value: a host that looks like the captured absolute URL's (`alike`), else
+        # ours behind `/\`.
+        private def lookalike(raw : String, alike : String, literal : Bool) : String
+          return literal ? BACKSLASH_LITERAL : BACKSLASH_VALUE unless url_host(raw)
+          scheme = decode(raw).lstrip.downcase.starts_with?("http://") ? "http" : "https"
+          literal ? "#{scheme}://#{alike}" : "#{scheme}%3A%2F%2F#{alike}"
+        end
+
+        private def url_host(raw : String) : String?
+          Active.url_authority(decode(raw).scrub).try(&.[0]).try { |host| host if LOOKALIKE_HOST.matches?(host) }
         end
 
         # A plain host name, safe to repeat in a query as it is.
@@ -119,7 +125,7 @@ module Gori
         # The page's scheme is not in reach here and decides how `https:/host` reads, so this stops
         # only on a hit under both readings. A hit under one costs the next leg, never a finding.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.any? { |r| {"http", "https"}.all? { |scheme| redirects_to_probe?(r, scheme) } }
+          results.any? { |r| {"http", "https"}.all? { |scheme| redirects_to(plan, r, scheme) } }
         end
 
         # Mirror the captured value's encoding: an unencoded delimiter in the driving value means
@@ -140,29 +146,30 @@ module Gori
         # results = [absolute probe, scheme-relative probe?, look-alike probe?]; a leg is absent when
         # one before it already redirected to the probe host (`stop_after?`).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          leg = results.first(LEGS.size).index { |r| redirects_to_probe?(r, detail.row.scheme) } || return [] of Detection
+          leg = results.first(LEGS.size).index { |r| redirects_to(plan, r, detail.row.scheme) } || return [] of Detection
           param = plan.params.first? || return [] of Detection
           name = param.name
           label = (param.location == BARE_HOST ? HOST_LEGS : LEGS)[leg]
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
             "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{PROBE_HOST}#{label}"[0, 120], detail.row.id, leg: leg)]
+            "param `#{name}` redirected to #{redirects_to(plan, results[leg], detail.row.scheme)}#{label}"[0, 120], detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
         end
 
-        # A 3xx whose `Location` has OUR probe host as its own authority, as a browser resolves it.
-        private def redirects_to_probe?(result : Repeater::Result, page_scheme : String) : Bool
-          return false unless result.ok?
+        # The host of OURS that a 3xx has as its `Location`'s own authority, as a browser resolves it.
+        private def redirects_to(plan : Plan, result : Repeater::Result, page_scheme : String) : String?
+          return nil unless result.ok?
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
-          return false unless REDIRECT_STATUSES.includes?(resp.status)
-          loc = resp.headers.get?("Location") || return false
-          to = Url.redirect_target(loc, page_scheme) || return false
-          to[0].in?("http", "https") && (to[1] == PROBE_HOST || to[1].ends_with?(".#{PROBE_HOST}"))
+          return nil unless REDIRECT_STATUSES.includes?(resp.status)
+          loc = resp.headers.get?("Location") || return nil
+          to = Url.redirect_target(loc, page_scheme) || return nil
+          return nil unless to[0].in?("http", "https")
+          to[1] if to[1] == PROBE_HOST || to[1] == plan.params.first?.try(&.canary) || to[1].ends_with?(".#{PROBE_HOST}")
         rescue
-          false
+          nil
         end
 
         # Shared gate for plan + dedup_key. Returns {METHOD, path, query pairs, index of the param
@@ -204,21 +211,42 @@ module Gori
         # fires solely when the probe response's `Location` parses to PROBE_HOST as its own
         # authority. So a wrong guess here costs one request, not a false finding.
         private def first_driving_param(pairs : Array(String), loc : String, own_host : String) : {Int32, String}?
-          loc_auth = Active.url_authority(loc)
-          local = loc_auth.nil? ? loc.strip : own_path(loc.strip, loc_auth[0], own_host)
-          weak = nil
+          loc = loc.strip
+          host = Active.url_authority(loc).try(&.[0])
+          local = host ? own_path(loc, host, own_host) : loc
+          best = nil
+          said = Claim::None
           pairs.each_with_index do |pair, i|
             raw_name, _, raw_value = pair.partition('=')
             next if raw_name.empty? || raw_value.empty?
-            value = decode(raw_value)
-            # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
-            path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
-            if (loc_auth && Active.url_authority(value).try(&.[0]) == loc_auth[0]) || (path && PATH_LIKE.matches?(value))
-              return {i, decode(raw_name)}
-            end
-            weak ||= {i, decode(raw_name)} if path || (loc_auth && bare_host(value) == loc_auth[0])
+            claim = claim(raw_name, raw_value, loc, host, local)
+            best, said = {i, decode(raw_name)}, claim if claim > said
+            break if claim.target?
           end
-          weak
+          best
+        end
+
+        # How sure a parameter is to have driven the redirect.
+        private enum Claim
+          None
+          Home   # `/`, where the name says it is one (`navigation?`)
+          Word   # a word or a bare host
+          Target # a URL or a path
+        end
+
+        private def claim(raw_name : String, raw_value : String, loc : String, host : String?, local : String?) : Claim
+          value = decode(raw_value)
+          # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
+          path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
+          return Claim::Target if (host && Active.url_authority(value).try(&.[0]) == host) || (path && PATH_LIKE.matches?(value))
+          return Claim::Word if path || (host && bare_host(value) == host)
+          value == "/" && loc == "/" && navigation?(decode(raw_name)) ? Claim::Home : Claim::None
+        end
+
+        # `next=/`, what a login page is given for the home page. It says nothing by itself, since `/`
+        # is also where a handler goes that reads no parameter, so the name has to.
+        private def navigation?(name : String) : Bool
+          SsrfOast::NAVIGATION.includes?(name.scrub.downcase.delete("-_"))
         end
 
         # What tells a path from a word that happens to name one: `tab=home&next=/home` is driven by
@@ -239,7 +267,8 @@ module Gori
         #   `next=/dashboard` → `Location: /dashboard`        (equal)
         #   `next=/dashboard` → `Location: /dashboard?ok=1`   (app appended its own query)
         # The `size >= 2` floor keeps a bare `/` — which prefixes every relative Location there is
-        # — from nominating whichever parameter happens to come first.
+        # — from nominating whichever parameter happens to come first (`navigation?` has the case
+        # that counts).
         #
         #   `next=/a?b=1`     → `Location: /a?b=1&ok=1`       (the same, behind a query of its own)
         #

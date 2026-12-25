@@ -248,7 +248,7 @@ module Gori
           parity = slots.flat_map do |slot|
             PARITY.map { |(quotes, _)| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: quotes)}]) }
           end
-          Plan.new(baseline, params, key, first + [baseline] + again + parity)
+          Plan.new(baseline, params, key, first + [baseline] + again + parity, shared: 1 + first.size)
         end
 
         # results = [baseline, probe per param, baseline, second probe per param, PARITY per param]. What

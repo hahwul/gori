@@ -72,7 +72,7 @@ module Gori
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots),
             paired_followups(detail, slots.map { |slot| pair.call(slot, BRACKETS[0]) },
-              slots.flat_map { |slot| BRACKETS[1..].map { |brackets| pair.call(slot, brackets) } }))
+              slots.flat_map { |slot| BRACKETS[1..].map { |brackets| pair.call(slot, brackets) } }), shared: 1)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -81,7 +81,7 @@ module Gori
           names = hits.map { |i| "#{plan.params[i].location} param `#{plan.params[i].name}`" }
           [Detection.new("nosql_operator_injection", Category::ACTIVE, detail.row.host, detail.row.url,
             "NoSQL operator injection (operator differential)", Store::Severity::Medium,
-            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(hits.first))]
+            names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(plan, hits.first))]
         rescue
           [] of Detection
         end

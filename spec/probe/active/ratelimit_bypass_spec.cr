@@ -69,4 +69,27 @@ describe Gori::Probe::Active::RateLimitBypass do
       run.call(store, ->(_c : String?, n : Int32) { n == 2 }).should eq({[] of Gori::Probe::Detection, 5})
     end
   end
+
+  # Behind a login or an OTP check, what an attacker gains is one more wrong guess.
+  it "takes the application's own verdict for served, and a proxy's refusal for none" do
+    with_store do |store|
+      limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
+      json = "Content-Type: application/json\r\n"
+      {
+        {"401 Unauthorized", json, 1}, {"422 Unprocessable Entity", json, 1}, {"400 Bad Request", json, 1},
+        {"400 Bad Request", "Content-Type: text/html\r\n", 0}, {"403 Forbidden", json, 0}, {"503 Service Unavailable", json, 0},
+      }.each do |status, headers, found|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.includes?("X-Forwarded-For") ? {status, headers, "no"} : {"429 Too Many Requests", "", "slow down"}
+        })
+        probe_run_only("ratelimit_bypass", limited, origin).size.should eq(found), "#{status} #{headers}"
+      end
+      # AGGRESSIVE names another host as well, which may have no such page.
+      origin = ProbeSimOrigin.new(->(req : String) {
+        req.includes?("X-Forwarded-For") ? {"404 Not Found", json, "no"} : {"429 Too Many Requests", "", "slow down"}
+      })
+      probe_run_only("ratelimit_bypass", limited, origin).size.should eq(1)
+      probe_run_only("ratelimit_bypass", limited, origin, Gori::Probe::Active::Options.new(aggressive: true)).should be_empty
+    end
+  end
 end

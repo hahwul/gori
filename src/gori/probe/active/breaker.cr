@@ -116,8 +116,10 @@ module Gori
                          @sender : Fuzz::Backend)
           end
 
-          # The result of a check's first probe.
-          def note(result : Repeater::Result) : Nil
+          # The result of a check's first probe. One `replayed` from an earlier check says nothing
+          # about the origin now.
+          def note(result : Repeater::Result, replayed : Bool = false) : Nil
+            return if replayed
             if !@breaker.silent?(result)
               @silent = 0
               @breaker.answered(@origin)

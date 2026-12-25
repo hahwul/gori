@@ -1,5 +1,6 @@
 require "./active/types"
 require "./active/evidence"
+require "./active/answers"
 require "./active/insertion_points"
 require "./active/reflected_param"
 require "./active/error_based_sqli"
@@ -129,8 +130,8 @@ module Gori
       # `Scan.scan_repeaters` too, whose blob is mixed. Marking at the call site keeps the
       # decision next to the reasoning for it.
       #
-      # (This block documents the four `Fuzz::Backend.all_verbatim` call sites below and in
-      # `Probe::Analyzer#execute_active`. It used to document a `Probe::Active.all_verbatim`
+      # (This block documents the `Fuzz::Backend.all_verbatim` calls in `ask` below, which
+      # `Probe::Analyzer#execute_active` uses too. It used to document a `Probe::Active.all_verbatim`
       # twin of the same one-liner; the two were collapsed onto `Fuzz::Backend`'s, which is the
       # type every call site already holds.)
 
@@ -225,16 +226,25 @@ module Gori
       # keeps its place in `results`. One home for both send loops: `analyze` below and
       # `Analyzer#execute_active`.
       def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result),
-                              detail : Store::FlowDetail) : Nil
+                              detail : Store::FlowDetail, answers : Answers) : Nil
         plan.followups.each_with_index do |req, i|
           break if rule.stop_after?(plan, results)
           waits_for = plan.standby[i]?
           if (waits_for && !Evidence.refused?(results[waits_for], detail.row.status)) || rule.needless?(plan, results, detail)
             results << Evidence::UNSENT
           else
-            results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+            results << ask(plan, i + 1, req, sender, answers)
           end
         end
+      end
+
+      # The answer to request `index` of `plan` (0 is the primary), from an earlier check of the same
+      # flow where the plan allows that. Both send loops go through here. The captured request is
+      # asked anew unless it is a GET: a login that succeeds is what clears the count of those that
+      # did not.
+      def self.ask(plan : Plan, index : Int32, request : Bytes, sender : Fuzz::Backend, answers : Answers) : Repeater::Result
+        shared = index < plan.shared && (index > 0 || request[0, 4]? == "GET ".to_slice)
+        answers.fetch(request, shared) { sender.send(request, Fuzz::Backend.all_verbatim(request)) }
       end
 
       # The `{http2, http3}` pair an active probe of `detail` rides. A rule picks its craft
@@ -359,6 +369,7 @@ module Gori
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
         refusals = Set(String).new
         turn = breaker.turn(Breaker.origin(detail.row, overrides), detail, sender)
+        answers = Answers.new
         RULES.each do |rule|
           break if turn.over?
           # `rule_disabled?` (not a bare `disabled.includes?`) so a DEFAULT-OFF rule is skipped
@@ -378,7 +389,7 @@ module Gori
             # retried by every later capture of it. nil ⇒ nothing to send for this rule.
             plan = planned(rule, detail, opts, seen)
             next unless plan
-            result = sender.send(plan.request, Fuzz::Backend.all_verbatim(plan.request))
+            result = ask(plan, 0, plan.request, sender, answers)
             # The primary carried whatever payloads this plan planted, and it went out — so the
             # probes are now OUTSTANDING and must be recorded before anything else can fail.
             # Recorded here rather than at plan time because a payload that never reached the
@@ -389,7 +400,7 @@ module Gori
               plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
               on_plant.try &.call(rule.info.id, plan.params)
             end
-            turn.note(result)
+            turn.note(result, answers.replayed?)
             unless result.ok?
               coverage.try &.judged(rule, detail, [result], found: false)
               report_refusal(result, detail, refusals, on_error)
@@ -399,7 +410,7 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            send_followups(rule, plan, sender, results, detail)
+            send_followups(rule, plan, sender, results, detail, answers)
             answered = results.dup
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
