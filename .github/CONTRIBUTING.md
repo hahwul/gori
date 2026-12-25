@@ -141,7 +141,14 @@ collections because LLVM IR shares memory with the typed program. An explicit
 All compiler processes exit before the test starts. Batches run
 sequentially on each machine. Full CI uses six shards per platform. Windows
 prepares native dependencies once per runner and builds one static executable
-per batch.
+per batch. The Windows workflow reuses installed vcpkg libraries on an exact
+cache hit for the runner image, architecture, manifest and build script. A
+partial hit seeds a normal install. Every build checks the OpenSSL version.
+
+After compilation, Windows uses Python 3 to start up to four file processes
+at a time. The longest recorded files start first, with ties in source order.
+This changes only the execution queue. Failed files run once more, one at a
+time, after the initial queue finishes.
 
 When separating isolated TUI specs saves a full application compile, the
 planner gives them their own batches. They can span several builds under the

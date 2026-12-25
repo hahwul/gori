@@ -1,0 +1,27 @@
+name: Set up the Windows build
+description: Install Crystal and restore static libraries for the hosted Windows toolchain.
+outputs:
+  vcpkg-hit:
+    description: The manifest, build script and hosted toolchain all match.
+    value: ${{ steps.image.outputs.id != '' && steps.cache.outputs.cache-hit == 'true' }}
+runs:
+  using: composite
+  steps:
+    - uses: crystal-lang/install-crystal@v1
+      with:
+        crystal: 1.22.3
+    - id: image
+      shell: bash
+      run: |
+        if [[ -n ${ImageOS:-} && -n ${ImageVersion:-} ]]; then
+          echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Cache vcpkg libraries
+      uses: actions/cache@v4
+      id: cache
+      with:
+        path: C:/vcpkg/installed
+        key: vcpkg-${{ hashFiles('scripts/build-windows.sh', 'packaging/windows/vcpkg.json') }}-${{ runner.arch }}-${{ steps.image.outputs.id }}
+        # Older installations only seed a full vcpkg install. The installer
+        # still resolves the pinned baseline and checks compiler compatibility.
+        restore-keys: vcpkg-
