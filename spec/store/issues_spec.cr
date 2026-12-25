@@ -22,6 +22,29 @@ private def issue_links(store, id : Int64) : Array(Gori::Store::EntityLink)
   store.list_links(Gori::Store::LinkOwnerKind::Issue, id)
 end
 
+describe "Store#each_issue_with_relations" do
+  it "reads a chunk before yielding and sees edits on the next read" do
+    with_store do |store|
+      first = store.insert_issue("first", Gori::Store::Severity::Low, nil, nil)
+      second = store.insert_issue("second", Gori::Store::Severity::Low, nil, nil)
+      rows = [first, second].map { |id| store.get_issue(id).not_nil! }
+      seen = [] of Int64
+      store.each_issue_with_relations(rows) do |issue, related|
+        if issue.id == first
+          store.add_link(Gori::Store::LinkOwnerKind::Issue, second, Gori::Store::LinkRefKind::Flow, 12_i64).should_not be_nil
+        end
+        related.links.should be_empty
+        seen << issue.id
+      end
+      seen.should eq([first, second])
+      store.each_issue_with_relations(rows) do |issue, related|
+        related.links.should eq(issue_links(store, issue.id))
+      end
+      issue_links(store, second).size.should eq(1)
+    end
+  end
+end
+
 describe "Store#insert_issue" do
   it "round-trips embedded NUL bytes in an issue notes body" do
     with_store do |store|
