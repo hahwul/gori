@@ -67,6 +67,20 @@ describe Gori::Issues::Export do
       out = Gori::Issues::Export.scrub_controls(String.new(Bytes[0x61, 0x80, 0x62])) # invalid byte
       out.valid_encoding?.should be_true
     end
+
+    it "drops C1, format and private-use characters alongside malformed bytes" do
+      raw = "\0한\u007f\u009b🙂\u200d\ue000\n\t" + String.new(Bytes[0x80, 0x1b, 0xe2, 0x82])
+      Gori::Issues::Export.scrub_controls(raw).should eq("한🙂\n\t���")
+    end
+
+    it "matches scrubbing then filtering characters across arbitrary byte runs" do
+      rng = Random.new(712)
+      128.times do |n|
+        raw = String.new(Bytes.new(n) { rng.rand(256).to_u8 })
+        expected = raw.scrub.delete { |ch| ch.control? && ch != '\n' && ch != '\t' }
+        Gori::Issues::Export.scrub_controls(raw).should eq(expected)
+      end
+    end
   end
 
   describe ".json" do

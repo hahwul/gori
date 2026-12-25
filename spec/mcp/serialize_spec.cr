@@ -2,6 +2,25 @@ require "../spec_helper"
 require "../support/mcp_harness"
 
 describe Gori::MCP::Serialize do
+  it "clips issue notes by scrubbed characters and marks only a missing suffix" do
+    issue = Gori::Store::Issue.new(1_i64, 0_i64, 0_i64, "title", Gori::Store::Severity::Info, nil, nil, "")
+    bad = String.new(Bytes[0xe2, 0x82])
+    ["", "한🙂", "a\0b", "한#{bad}\n🙂", "🙂🙂#{bad}", "🙂" * 200 + "tail"].each do |raw|
+      notes = raw.scrub
+      [nil, 0, 1, 2, 3, 200].each do |cap|
+        json = JSON.build { |j| Gori::MCP::Serialize.issue(j, issue.with_notes(raw), notes_preview: cap) }
+        row = JSON.parse(json)
+        if cap && notes.size > cap
+          row["notes"].as_s.should eq(notes[0, cap])
+          row["notes_truncated"].as_bool.should be_true
+        else
+          row["notes"].as_s.should eq(notes)
+          row["notes_truncated"]?.should be_nil
+        end
+      end
+    end
+  end
+
   it "counts the whole SSE body while returning only a bounded prefix" do
     count = Gori::Sse::MAX_EVENTS + 1
     row = Gori::Store::FlowRow.new(id: 1_i64, created_at: 0_i64, scheme: "https", method: "GET",
