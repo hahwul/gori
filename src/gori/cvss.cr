@@ -9,12 +9,7 @@ module Gori
     # {score, severity, canonical form, was it a vector?}. Returns nil if the input is blank
     # or scores as nothing.
     #
-    # One entry point because `::CVSS.parse?` is `rescue`-based — a bare score like `"9.8"`
-    # runs the parser to a raise and unwinds it, TWICE (the plain string and the `upcase`
-    # retry) — and the callers ask several questions about the same value. `Store::Issue`
-    # asks at construction and keeps the answers; a per-question helper meant the Issues
-    # list re-ran that pair for every visible row on every repaint and `cvss:` re-ran it for
-    # every issue on every keystroke in the filter bar.
+    # Store::IssueBase keeps these answers for display, filtering and export.
     #
     # The fourth member is what separates `"8.8"` from a vector, which Markdown export needs
     # and which no amount of squinting at the canonical string answers (`"8.8"` canonicalises
@@ -59,9 +54,12 @@ module Gori
     # `upcase` retry is what lets an operator paste the lowercase form some scanners emit.
     def self.parse(input : String) : ::CVSS::Vector?
       trimmed = input.strip
+      # Every supported version requires key:value metrics, including prefixless
+      # v1 and v2. Skip both exception-based parse attempts for bare numbers.
+      return nil unless trimmed.includes?(':')
       # `CVSS.parse?` matches with PCRE, which RAISES on invalid UTF-8 rather than missing,
       # and a stored `cvss` column comes back through here on every Issues list.
-      return nil if trimmed.empty? || !trimmed.valid_encoding?
+      return nil unless trimmed.valid_encoding?
       ::CVSS.parse?(trimmed) || ::CVSS.parse?(trimmed.upcase)
     end
 

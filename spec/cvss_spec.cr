@@ -50,6 +50,14 @@ describe Gori::Cvss do
     Gori::Cvss.severity_for("10.0").should eq(Gori::Store::Severity::Critical)
   end
 
+  it "preserves a bare score's spelling and still recognizes prefixless vectors" do
+    Gori::Cvss.read(" 7.50 ").should eq({7.5, Gori::Store::Severity::High, "7.50", false})
+    Gori::Cvss.parse(" 7.50 ").should be_nil
+    Gori::Cvss.read("7.5x").should be_nil
+    Gori::Cvss.read("7.5:").should be_nil
+    Gori::Cvss.parse("(AV:R/AC:L/Au:NR/C:C/I:C/A:C/B:N)").try(&.version).should eq("1.0")
+  end
+
   it "resolves lowercase CVSS vector string into canonical uppercase vector" do
     res = Gori::Cvss.resolve("cvss:3.1/av:n/ac:l/pr:n/ui:n/s:u/c:h/i:h/a:h")
     res.should_not be_nil

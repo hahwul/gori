@@ -476,6 +476,22 @@ describe "gori run issues --repeater" do
 end
 
 describe "gori run issues — query, count and several ids" do
+  it "keeps only the matching writeups in JSON, Markdown and SARIF reports" do
+    with_store do |store|
+      store.insert_issue("meeting", Gori::Store::Severity::Low, "keep.test", nil, notes: "주간 일정")
+      store.insert_issue("planning", Gori::Store::Severity::High, "skip.test", nil, notes: "keep.test " * 4096)
+      filter = Gori::Issues::Filter.parse("host:keep.test")
+      {:json, :markdown, :sarif}.each do |format|
+        count, report = Gori::CLI::Run.issues_list_for_spec(store, filter, format)
+        document, size = report
+        {count, size}.should eq({1, 1})
+        document.should contain("주간 일정")
+        document.should_not contain("planning")
+        document.should_not contain("keep.test keep.test")
+      end
+    end
+  end
+
   it "counts and lists the same rows as the full report, without searching the body" do
     with_store do |store|
       store.insert_issue("weekly 회의", Gori::Store::Severity::High, "a.test", nil, "7.5", notes: "body only\0tail")
@@ -534,6 +550,14 @@ end
 # `--export -` wrote a file literally named `-`. It is STDOUT, with the count on STDERR so
 # STDOUT is only the document.
 describe "gori run issues --export -" do
+  it "only adds a missing final newline and leaves piped bytes intact" do
+    {"", "abc", "a\0b\n", "a\r\n", "a\n\n"}.each do |doc|
+      stdout = IO::Memory.new
+      Gori::CLI::Run.write_issues_report_for_spec(doc, "-", stdout, IO::Memory.new)
+      stdout.to_s.should eq(doc.ends_with?('\n') ? doc : "#{doc}\n")
+    end
+  end
+
   it "writes the document to STDOUT and creates no file" do
     dir = File.tempname("issues-export")
     Dir.mkdir(dir)

@@ -1138,12 +1138,7 @@ module Gori
       getter status : Status
       getter cvss : String?
 
-      # Resolved ONCE, here, rather than on each read. `::CVSS.parse?` is `rescue`-based, so
-      # a bare score costs two raised-and-unwound exceptions per question asked — and the
-      # questions are asked in loops: the Issues list draws a score per visible row per
-      # repaint, `cvss:` filters every issue on every keystroke, and Markdown export asks
-      # twice per issue. An issue with no cvss pays nothing (the `try` short-circuits), so
-      # the cost is bounded by how many issues actually carry one.
+      # Resolve once per row. The Issues list, filters and exports all use the same score.
       getter cvss_score : Float64?
       @cvss_vector : Bool = false
 
@@ -1160,6 +1155,18 @@ module Gori
       # whether there is a vector worth printing beside the number.
       def cvss_vector? : Bool
         @cvss_vector
+      end
+
+      # Attaching the notes cannot change the score or vector spelling.
+      protected def initialize(row : IssueBase)
+        @id, @created_at, @updated_at = row.id, row.created_at, row.updated_at
+        @title, @severity, @host = row.title, row.severity, row.host
+        @flow_id, @status = row.flow_id, row.status
+        @cvss, @cvss_score, @cvss_vector = row.cvss, row.cvss_score, row.cvss_vector?
+      end
+
+      def with_notes(notes : String) : Issue
+        Issue.new(self, notes)
       end
     end
 
@@ -1178,8 +1185,8 @@ module Gori
         super(id, created_at, updated_at, title, severity, host, flow_id, status, cvss)
       end
 
-      def with_notes(notes : String) : Issue
-        Issue.new(id, created_at, updated_at, title, severity, host, flow_id, notes, status, cvss)
+      def initialize(row : IssueBase, @notes : String)
+        super(row)
       end
     end
 

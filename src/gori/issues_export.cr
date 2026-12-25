@@ -145,9 +145,14 @@ module Gori
       end
 
       def self.json(issues : Array(Store::Issue), store : Store? = nil) : String
-        JSON.build do |j|
-          j.array do
-            each_issue(issues, store) { |f, related| issue_object(j, f, store, related) }
+        # Most bytes are notes. Allow for the fixed fields and cap the initial
+        # allocation as in CLI::Output.notes_array_json. Escapes and links can grow it.
+        size = issues.sum(0_i64) { |f| f.notes.bytesize.to_i64 + 256 }
+        String.build(size.clamp(64, 32 * 1024 * 1024).to_i) do |io|
+          JSON.build(io) do |j|
+            j.array do
+              each_issue(issues, store) { |f, related| issue_object(j, f, store, related) }
+            end
           end
         end
       end
@@ -182,7 +187,7 @@ module Gori
           # notes is multi-line BY DESIGN (free-text) — only the encoding-safety half of
           # one_line applies; collapsing its newlines would mangle a legitimate multi-line note.
           # Unscrubbed, a raw invalid byte breaks the JSON's UTF-8 contract.
-          j.field "notes", f.notes.scrub
+          j.field "notes", Utf8.subject(f.notes)
           j.field "links" do
             j.array { append_links_json(j, f, store, related: related) }
           end

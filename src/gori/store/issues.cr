@@ -7,9 +7,10 @@ module Gori
     # Issue notes can arrive as arbitrary bytes through `--notes-file` or `--notes-stdin`.
     # SQLite stores the whole TEXT value, but crystal-sqlite3's String reader stops at NUL;
     # CAST keeps the read length-aware without changing existing rows or their storage class.
-    private ISSUE_NOTES_COL = "CAST(notes AS BLOB) AS notes"
-    private ISSUE_COLUMNS   = "id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss"
-    private ISSUE_ORDER     = "ORDER BY severity DESC, created_at DESC"
+    private ISSUE_NOTES_COL   = "CAST(notes AS BLOB) AS notes"
+    private ISSUE_ROW_COLUMNS = "id, created_at, updated_at, title, severity, host, flow_id, status, cvss"
+    private ISSUE_COLUMNS     = "id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss"
+    private ISSUE_ORDER       = "ORDER BY severity DESC, created_at DESC"
 
     # 0 == not persisted. Three callers guard on that, so the id must come from the
     # COMMITTED signal, not from the local the closure captured: the closure runs inside
@@ -273,6 +274,20 @@ module Gori
       list
     end
 
+    # Unlike a bounded page, an export can match the entire project. Read it
+    # in one pass, placing notes last so rejected rows need no Bytes or String
+    # copy of the writeup. The next SQLite row resets the column cursor.
+    def issues(&) : Array(Issue)
+      list = [] of Issue
+      @db.query("SELECT #{ISSUE_ROW_COLUMNS}, #{ISSUE_NOTES_COL} FROM issues #{ISSUE_ORDER}") do |rs|
+        rs.each do
+          row = read_issue_row(rs)
+          list << row.with_notes(String.new(rs.read(Bytes))) if yield row
+        end
+      end
+      list
+    end
+
     # Count and page share one snapshot even if another process edits the project.
     # The triage index supplies the order, so only this page needs the notes column.
     def issues_page(offset : Int32, limit : Int32) : {Array(Issue), Int32}
@@ -364,22 +379,25 @@ module Gori
 
     # `issues`, in the same order, without reading any notes out of the database.
     def issue_rows : Array(IssueRow)
+      issue_rows { true }
+    end
+
+    def issue_rows(&) : Array(IssueRow)
       list = [] of IssueRow
-      each_issue_row(@db) { |row| list << row }
+      each_issue_row(@db) { |row| list << row if yield row }
       list
     end
 
     private def each_issue_row(db : DB::Database | DB::Connection, &) : Nil
-      db.query(<<-SQL) do |rs|
-        SELECT id, created_at, updated_at, title, severity, host, flow_id, status, cvss
-        FROM issues #{ISSUE_ORDER}
-        SQL
-        rs.each do
-          yield IssueRow.new(rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
-            Severity.stored(rs.read(Int32)), rs.read(String?), rs.read(Int64?),
-            Status.stored(rs.read(Int32)), rs.read(String?))
-        end
+      db.query("SELECT #{ISSUE_ROW_COLUMNS} FROM issues #{ISSUE_ORDER}") do |rs|
+        rs.each { yield read_issue_row(rs) }
       end
+    end
+
+    private def read_issue_row(rs : DB::ResultSet) : IssueRow
+      IssueRow.new(rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
+        Severity.stored(rs.read(Int32)), rs.read(String?), rs.read(Int64?),
+        Status.stored(rs.read(Int32)), rs.read(String?))
     end
 
     def get_issue(id : Int64) : Issue?
@@ -391,6 +409,12 @@ module Gori
 
     def count_issues : Int32
       @db.scalar("SELECT COUNT(*) FROM issues").as(Int64).to_i
+    end
+
+    def count_issues(&) : Int32
+      total = 0
+      each_issue_row(@db) { |row| total += 1 if yield row }
+      total
     end
 
     # Issue count per Severity value (index 0=Info … 4=Critical) for the Project tab's
