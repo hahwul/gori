@@ -29,18 +29,30 @@ module Gori
         class_getter url_open : Regex { Utf8.tolerant(/([\s\S]*)(?<![\w$.])new\s+URL\s*\(\s*\z/) }
         class_getter url_host : Regex { Utf8.tolerant(/\A\s*\)\s*\.\s*(?:origin|host|hostname)\b([\s\S]*)/) }
         # The other side when it is no page's name: one the sender or whoever built the address chooses,
-        # and `"null"`, the origin of every sandboxed frame.
-        class_getter chosen : Regex { Utf8.tolerant(/\bnull\b|\bundefined\b|\bvoid\b|\btypeof\b|["'`]{2}|["'`]\*["'`]|\breferrer\b|[sS]earch(?:Params)?\b|\bhash\b|\.\s*get\s*\(|\.data\b|(?:\A|[^\w$.])data\b/) }
+        # and `"null"`, the origin of every sandboxed frame. Asked through `chosen?`.
+        class_getter chosen : Regex { Utf8.tolerant(/\bnull\b|\bundefined\b|\bvoid\b|\btypeof\b|["'`]{2}|["'`]\*["'`]|\breferrer\b|\bancestorOrigins\b|[sS]earch(?:Params)?\b|\bhash\b|\bquery\b|\w*(?:[pP]aram|[qQ]uery)\w*\s*\(|\.\s*get\s*\(|\.data\b|(?:\A|[^\w$.])data\b/) }
         # A window that whoever framed or opened the page holds.
-        class_getter any_window : Regex { Utf8.tolerant(/\A[(\s]*(?:(?:window|self|globalThis)\s*\.\s*)?(?:parent|top|opener|null|undefined)\b[)\s]*\z/) }
-        # A list or a map asked for the origin, `A.includes(`, `A[`; no string is one. And a pattern that
-        # says all of it, `/^https:\/\/acme\.com$/.test(`.
-        class_getter listed : Regex { Utf8.tolerant(/[\w$\])]\s*\??\.\s*(?:includes|indexOf|has)\s*\(\s*\z|[\w$\])]\s*\[\s*\z|\/\^(?:[^\/\\\n]|\\.)*\$\/i?\s*\.\s*test\s*\(\s*\z/) }
-        class_getter matched : Regex { Utf8.tolerant(/\A(?:\s*\??\.\s*(?:endsWith\s*\(\s*["'`]\.[\w\-]|match\s*\(\s*\/\^(?:[^\/\\\n]|\\.)*\$\/i?\s*\))|\s+in\s+[\w$])/) }
+        class_getter any_window : Regex { Utf8.tolerant(/\A[(\s]*(?:(?:window|self|globalThis)\s*\.\s*)?(?:parent|top|opener|null|undefined)\b(?:\s*\.\s*window\b)?[)\s]*\z/) }
+        # A list or a map asked for the origin, `A.includes(`, `A[`, `_.includes(A,`; no string is one.
+        class_getter listed : Regex { Utf8.tolerant(/[\w$\])]\s*\??\.\s*(?:includes|indexOf|has)\s*\(\s*\z|[\w$\])]\s*\[\s*\z|(?<![\w$.])(?:_|lodash|R)\s*\.\s*(?:includes|contains)\s*\(\s*[\w$.]+\s*,\s*\z/) }
+        class_getter matched : Regex { Utf8.tolerant(/\A(?:\s*\)?\s*\??\.\s*endsWith\s*\(\s*["'`]\.[\w\-]+\.\w|\s+in\s+[\w$])/) }
+        # A pattern that says all of the origin, `/^https:\/\/acme\.com$/.test(`, `.match(/^…$/)`.
+        class_getter tested : Regex { Utf8.tolerant(/\/\^((?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*)\$\/i?\s*\.\s*test\s*\(\s*\z/) }
+        class_getter match_call : Regex { Utf8.tolerant(/\A\s*\??\.\s*match\s*\(\s*\/\^((?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*)\$\/i?\s*\)/) }
+        # `.*acme\.com`: what stands in front of the name is anybody's.
+        class_getter wildcard : Regex { /(?:(?<!\\)\.|\[\^(?:[^\]\\]|\\.)*\])[*+]\??(?!\\\.)/ }
+        # What finds a name anywhere in what a function made of the origin.
+        class_getter partly : Regex { Utf8.tolerant(/\A[^()]*\)\s*\??\.\s*(?:indexOf|includes|startsWith|match|search|endsWith\s*\(\s*(?!["'`]\.))/) }
+        class_getter quoted : Regex { Utf8.tolerant(/(["'])(?!(?:null|undefined|\*)?\1)(?:\\.|(?!\1)[^\\\n])*\1/) }
+
         # A function of the script's own that is given the origin, unless its name says that it looks at
         # something else.
         class_getter called : Regex { Utf8.tolerant(/([\w$.]+)\s*\((?:[^()]*,)?\s*\z/) }
-        class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
+        class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|is(?:Valid|Absolute|WellFormed|Secure)?(?:Ur[il]|Https?)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
+
+        # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
+        # `A.filter(o=>o===e.origin).length===0`.
+        class_getter turned : Regex { Utf8.tolerant(/\.\s*length\b|[!=]==?\s*(?:undefined|null|false|void)\b|(?<![\w$.])(?:undefined|null|false)\s*[!=]==?/) }
 
         class_getter returned : Regex { Utf8.tolerant(/\A\s*return\b[^;]*\z/) }
         class_getter function_open : Regex { Utf8.tolerant(/(?:\bfunction\s*\([\w$,\s]*\)|=>)\s*\z/) }
@@ -77,7 +89,11 @@ module Gori
           loop do
             edge = open_before(start)
             unless edge >= @from && (@code[edge].unsafe_chr.in?('(', '[') || callback?(edge, at))
-              return behind_operator(edge, at)
+              span = behind_operator(edge, at)
+              return span if span || !(edge >= @from && @code[edge] === ',')
+              # `_.includes(ORIGINS,e.origin)`: a later argument.
+              start = edge
+              next
             end
             return by_condition(edge, at) if if_before?(edge)
             start = edge
@@ -180,8 +196,8 @@ module Gori
         # True when the term holds for a known sender alone, false when for any other, nil when it asks
         # something else.
         private def known?(term : {Int32, Int32}) : Bool?
-          return unless tests_sender?(*term)
           code = text(*term)
+          return if MessageGuard.turned.matches?(code) || !tests_sender?(*term)
           negations = code.lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
           differs = !MessageGuard.found.matches?(code) && (MessageGuard.not_found.matches?(code) || code.includes?("!="))
           differs == negations.odd?
@@ -190,9 +206,14 @@ module Gori
         # Does every operand in the term, `(e.origin===A||e.origin===B)`, ask for a sender the page names?
         private def tests_sender?(from : Int32, to : Int32) : Bool
           at = from
+          compares = false
           text(from, to).split(/&&|\|\|/).all? do |part|
             stop = at + part.bytesize
-            asks_sender?(at, stop).tap { at = stop + 2 }
+            # `e.origin===(cfg.origin||location.origin)`: the rest of what the sender is compared with.
+            known = asks_sender?(at, stop) || (compares && !chosen?(Utf8.text(@raw[at, stop - at])))
+            compares = known && (part.matches?(/[!=]==?\s*\([^()]*\z/) || (compares && !part.matches?(/[()]/)))
+            at = stop + 2
+            known
           end
         end
 
@@ -207,20 +228,48 @@ module Gori
 
         private def known_window?(before : String, after : String) : Bool
           other = other_side(before, after)
-          !other.nil? && !MessageGuard.any_window.matches?(other) && !MessageGuard.chosen.matches?(other)
+          !other.nil? && !MessageGuard.any_window.matches?(other) && !chosen?(other)
+        end
+
+        # Is the other side one that anybody can name? A string says nothing but itself:
+        # `"https://search.acme.com"`.
+        private def chosen?(other : String) : Bool
+          MessageGuard.chosen.matches?(other.gsub(MessageGuard.quoted, "0"))
+        end
+
+        # Does the pattern between `^` and `$` leave no part of the origin open?
+        private def exact?(pattern : String) : Bool
+          return false if MessageGuard.wildcard.matches?(pattern)
+          depth = 0
+          i = 0
+          bytes = pattern.to_slice
+          while i < bytes.size
+            case bytes[i]
+            when '\\'.ord then i += 1
+            when '['.ord  then i = bytes.index(']'.ord.to_u8, i + 1) || i
+            when '('.ord  then depth += 1
+            when ')'.ord  then depth -= 1
+            when '|'.ord  then return false if depth == 0
+            end
+            i += 1
+          end
+          true
         end
 
         private def known_origin?(before : String, after : String) : Bool
-          return !MessageGuard.chosen.matches?(before) if MessageGuard.listed.matches?(before)
-          return true if MessageGuard.matched.matches?(after)
           if (host = MessageGuard.url_host.match(after)) && (url = MessageGuard.url_open.match(before))
             before, after = url[1], host[1]
           end
+          return !chosen?(before) if MessageGuard.listed.matches?(before)
+          return true if MessageGuard.matched.matches?(after)
+          if m = MessageGuard.tested.match(before) || MessageGuard.match_call.match(after)
+            return exact?(m[1])
+          end
           if other = other_side(before, after)
-            return !MessageGuard.chosen.matches?(other) && !before.matches?(/\btypeof\s*\z/)
+            return !chosen?(other) && !before.matches?(/\btypeof\s*\z/)
           end
           m = MessageGuard.called.match(before)
-          !m.nil? && !MessageGuard.no_judge.matches?(m[1]) && after.matches?(/\A\s*[,)]/)
+          !m.nil? && !MessageGuard.no_judge.matches?(m[1]) && after.matches?(/\A\s*[,)]/) && !MessageGuard.partly.matches?(after)
         end
 
         # What the sender between `before` and `after` is compared with.
@@ -266,10 +315,17 @@ module Gori
         # The closing `/` of the pattern that opens at `i`, or `i` for a division.
         private def regex_end(i : Int32, to : Int32) : Int32
           before = skip_space_back(i)
-          return i unless before == @from || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
+          return i unless before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
           k = i + 1
-          while k < to && @code[k] != '/'.ord
-            k += @code[k] === '\\' ? 2 : 1
+          in_class = false
+          while k < to && (in_class || @code[k] != '/'.ord)
+            case @code[k]
+            when '\\'.ord then k += 1
+            when '['.ord  then in_class = true
+            when ']'.ord  then in_class = false
+            when '\n'.ord then return i
+            end
+            k += 1
           end
           k < to ? k : i
         end

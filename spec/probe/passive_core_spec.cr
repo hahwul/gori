@@ -939,7 +939,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         severity.call("max-age=60", bearer).should eq(low)
         severity.call("max-age=60, must-revalidate", bearer).should eq(medium)
         # `Expires` is a lifetime too, once it is later than the answer.
-        {"" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
+        {"" => medium, "Date: Tue, 31 Feb 2099 00:00:00 GMT\r\n" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
           probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{date}Expires: Fri, 25 Dec 2099 00:00:00 GMT\r\n\r\n",
             content_type: "application/json", body: %({"id":1}), req_headers: authed).find!(&.code.==("cacheable_json")).severity.should eq(wanted)
         end

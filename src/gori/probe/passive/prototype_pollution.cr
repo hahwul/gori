@@ -89,14 +89,41 @@ module Gori
           marks = [] of {Int32, Bool?} # where, and whether the assignment is the script's own; nil for a call
           stripped.scan(underscore_assigned) { |m| marks << {m.byte_begin(0), !m[1]?.nil?} }
           return false if marks.none?(&.[1])
-          stripped.scan(underscore_default) { |m| marks.reject! { |(at, _)| m.byte_begin(0) <= at < m.byte_end(0) } }
-          stripped.scan(underscore_param) { |m| marks << {m.byte_end(0), false} }
+          marks = without_defaults(marks, stripped)
+          stripped.scan(underscore_param) { |m| marks << {m.byte_end(0), false} if parameters?(live, m) }
           kept.scan(re) do |m|
             at = m.byte_begin(0)
             marks << {at, nil} unless live[at] == ' '.ord
           end
           marks.sort_by!(&.[0])
           calls_own_only?(live, marks)
+        end
+
+        # `marks` without those in a parameter list. Both are in the order of the script.
+        private def self.without_defaults(marks : Array({Int32, Bool?}), code : String) : Array({Int32, Bool?})
+          lists = [] of {Int32, Int32}
+          code.scan(underscore_default) { |m| lists << {m.byte_begin(0), m.byte_end(0)} }
+          i = 0
+          marks.reject do |(at, _)|
+            while i < lists.size && lists[i][1] <= at
+              i += 1
+            end
+            i < lists.size && lists[i][0] <= at
+          end
+        end
+
+        # Is what `underscore_param` found the parameters of a function, and not the head of an
+        # `if(_){`? Its `(` is looked for as far back as a long list goes.
+        private def self.parameters?(code : Bytes, m : Regex::MatchData) : Bool
+          return true if m[0].includes?("=>")
+          open = m.byte_begin(0)
+          stop = {open - 200, 0}.max
+          while code[open] != '('.ord
+            return true if open <= stop || code[open].unsafe_chr.in?(')', ';', '{', '}')
+            open -= 1
+          end
+          word = Utf8.text(code[{open - 12, 0}.max, {open, 12}.min])
+          !word.matches?(/(?<![\w$.])(?:if|while|for|switch|with|catch)\s*\z/)
         end
 
         # A block of the script: whether the last assignment that holds in it is the script's own (nil:

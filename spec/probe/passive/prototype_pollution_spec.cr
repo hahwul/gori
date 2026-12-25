@@ -599,6 +599,9 @@ describe Gori::Probe::Passive::PrototypePollution do
       proto_sink_count(js_dets(store, own + %(define(["lodash"],function(_){_.merge({},JSON.parse(q))});))).should eq(1)
       proto_sink_count(js_dets(store, "const f=(e,_=!1)=>e;_.merge(cfg,q);")).should eq(1)
       proto_sink_count(js_dets(store, own + "_.merge(cfg,q);")).should eq(0)
+      proto_sink_count(js_dets(store, "var _=new Box;if(_){_.merge(cfg,q)}")).should eq(0)
+      code = ",_=1)=>" * 36_000 + ";_.merge(a,b);"
+      Time.measure { js_dets(store, code) }.should be < 1.second
     end
   end
 

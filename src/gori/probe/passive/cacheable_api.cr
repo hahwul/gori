@@ -75,9 +75,16 @@ module Gori
 
         # `Expires` later than the answer itself.
         private def lasts?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          expires = resp.headers.get?("Expires").try { |value| HTTP.parse_time(value) } || return false
-          sent = resp.headers.get?("Date").try { |value| HTTP.parse_time(value) } || Time.unix_ms(ctx.row.created_at // 1000)
+          expires = http_date(resp.headers.get?("Expires")) || return false
+          sent = http_date(resp.headers.get?("Date")) || Time.unix_ms(ctx.row.created_at // 1000)
           expires > sent
+        end
+
+        # nil too for a day that is not in the calendar, on which `HTTP.parse_time` raises.
+        private def http_date(value : String?) : Time?
+          value.try { |date| HTTP.parse_time(date) }
+        rescue ArgumentError
+          nil
         end
 
         # application/json, application/*+json (problem+json, ld+json, …), text/json.
