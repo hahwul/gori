@@ -49,9 +49,10 @@ module Gori
           1..PATHS.size + 1
         end
 
-        # A control that never came, or that is a spec itself, drops every hit.
+        # A control that never came, or that is a spec itself, drops every hit. So does one that is
+        # redirected with its path (`sent_along?`).
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 1 && (!Evidence.complete?(results[0]) || spec?(results[0]))
+          results.size == 1 && (!Evidence.complete?(results[0]) || spec?(results[0]) || sent_along?(results[0], plan.params[0].name))
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?

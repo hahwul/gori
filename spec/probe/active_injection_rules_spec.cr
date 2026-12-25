@@ -386,7 +386,7 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql?x=1", method: "GET")
       req = String.new(probe.plan(detail).not_nil!.request)
       req.should contain("GET /graphql?query=%7B__schema")
-      req.should contain("\r\nApollo-Require-Preflight: true\r\n\r\n")
+      req.should contain("\r\nApollo-Require-Preflight: true\r\nAccept: application/graphql-response+json, application/json;q=0.9\r\n\r\n")
       req.should_not contain("x=1") # the original query is replaced, not appended
     end
   end

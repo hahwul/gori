@@ -813,15 +813,17 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       plan.params.size.should eq(7)
-      plan.followups.size.should eq(13) # 6 remaining variants + the seven controls
+      plan.followups.size.should eq(22) # 6 remaining variants, the seven controls, each variant again, two controls
       # The canonical control follows the variants and asks for the path verbatim; the soft-404
       # control asks for a sibling no trick folds back to it, plain and then behind each trick that
       # changes how the path begins.
-      plan.followups[6..].map { |r| String.new(r).each_line.first }.should eq([
+      plan.followups[6..12].map { |r| String.new(r).each_line.first }.should eq([
         "GET /admin HTTP/1.1", "GET /admin-gori-nx HTTP/1.1", "GET /x/..;/admin-gori-nx HTTP/1.1",
         "GET /./admin-gori-nx HTTP/1.1", "GET /%2e/admin-gori-nx HTTP/1.1", "GET //admin-gori-nx HTTP/1.1",
         "GET /%61dmin-gori-nx HTTP/1.1",
       ])
+      plan.followups[13..19].should eq([plan.request] + plan.followups[0..5])
+      plan.followups[20..].map { |r| String.new(r).each_line.first }.should eq(["GET /admin-gori-nx HTTP/1.1"] * 2)
       String.new(plan.request).should contain("GET /x/..;/admin ")
       String.new(plan.followups[2]).should contain("GET //admin ")
       String.new(plan.followups[5]).should contain("GET /%61dmin ")
@@ -937,7 +939,7 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         path.call(req).starts_with?("/api/") ? {"401 Unauthorized", "", "denied"} : {"200 OK", "", shell}
       })
       probe_run_only("path_normalization_bypass", detail, spa).should be_empty
-      spa.wire.size.should eq(14)
+      spa.wire.size.should eq(10)
 
       # The same layout with a backend that folds the path before routing: a real bypass.
       real = ProbeSimOrigin.new(->(req : String) {
@@ -955,6 +957,36 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       hit = probe_run_only("path_normalization_bypass", detail, real)
       hit.size.should eq(1)
       hit.first.evidence.not_nil!.should contain("leading-dot-slash, leading-encoded-dot")
+    end
+  end
+
+  # `Welcome` holds the last segment of `/api/me`, and only one of the two pages lost it.
+  it "takes the same words out of both pages" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/api/me", status: 401)
+      shell = "<html><head><title>Acme</title></head><body><div id=\"root\">Welcome home, some time</div></body></html>"
+      spa = ProbeSimOrigin.new(->(req : String) { req.split(' ')[1] == "/api/me" ? {"401 Unauthorized", "", "no"} : {"200 OK", "", shell} })
+      probe_run_only("path_normalization_bypass", detail, spa).should be_empty
+    end
+  end
+
+  # Which of its pages the origin shows is chance, so one round may tell the two paths apart.
+  it "asks again where an unknown path is served too" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", target: "/admin", status: 401)
+      n = 0
+      faces = ProbeSimOrigin.new(->(req : String) {
+        gated = req.split(' ')[1] == "/admin"
+        n += 1 unless gated
+        gated ? {"401 Unauthorized", "", "no"} : {"200 OK", "", n <= 7 ? "<h1>Spring sale</h1><p>All shoes at half price</p>" : (n < 15 ? "<h1>New arrivals</h1><p>Coats and hats</p>" : "<h1>Spring sale</h1><p>All shoes at half price</p>")}
+      })
+      probe_run_only("path_normalization_bypass", detail, faces).should be_empty
+      # The gated page itself comes back again.
+      real = ProbeSimOrigin.new(->(req : String) {
+        path = req.split(' ')[1]
+        path == "/admin" ? {"401 Unauthorized", "", "no"} : {"200 OK", "", path == "/admin%20" ? "<h1>Users</h1><td>alice</td><td>bob</td>" : "<h1>Nothing here</h1><p>Try the search</p>"}
+      })
+      probe_run_only("path_normalization_bypass", detail, real).size.should eq(1)
     end
   end
 
@@ -1096,7 +1128,8 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       aggr = Gori::Probe::Active::Options.new(aggressive: true)
       wide = probe.plan(detail, aggr).not_nil!
       wide.params.size.should eq(9)
-      wide.followups.size.should be < probe.requests_per_flow.end
+      # All but one of the repeats stay unsent.
+      (wide.followups.size + 1 - (wide.params.size - 1)).should be <= probe.requests_per_flow.end
       # The aggressive key must differ so an ACTIVE->AGGRESSIVE re-arm actually sends the extra variant.
       probe.dedup_key(detail, aggr).should_not eq(probe.dedup_key(detail))
     end
@@ -1140,10 +1173,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       req.should contain("X-Original-URL: /admin")
       req.should contain("X-Rewrite-URL: /admin")
       # A control, a second one (root-stability check), then the probe and the control again.
-      control, control2, again, control3 = plan.followups.map { |f| String.new(f) }.to_a
+      control, control2, again, *others = plan.followups.map { |f| String.new(f) }
       again.should eq(req)
+      others.should eq([control, control, req, control])
       control.should_not contain("X-Original-URL")
-      {control2, control3}.each(&.should(eq(control)))
+      control2.should eq(control)
     end
   end
 
@@ -1152,11 +1186,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       dets = probe.detections_all(plan,
-        [resp.call(200, "ADMINPAGE"), resp.call(404, "nf"), resp.call(404, "nf"), resp.call(200, "ADMINPAGE"), resp.call(404, "nf")], detail)
+        (0..7).map { |i| i.divisible_by?(3) ? resp.call(200, "ADMINPAGE") : resp.call(404, "nf") }, detail)
       dets.size.should eq(1)
-      # A root with two faces showed one of them twice, then the other.
+      # A root with two faces showed one of them four times, then the other.
       probe.detections_all(plan,
-        [resp.call(200, "ADMINPAGE"), resp.call(200, "HOME"), resp.call(200, "HOME"), resp.call(200, "ADMINPAGE"), resp.call(200, "ADMINPAGE")], detail).should be_empty
+        (0..7).map { |i| resp.call(200, i.divisible_by?(3) || i == 7 ? "ADMINPAGE" : "HOME") }, detail).should be_empty
       dets.first.code.should eq("url_rewrite_bypass")
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
     end
@@ -1247,7 +1281,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       layout = "<nav>#{(1..400).map { |i| "<a href=/c/#{i}>#{text.split(' ')[i % 40]}</a>" }.join}</nav>"
       steady = root.call(-> { "#{layout}<h1>Welcome</h1>" }, "#{layout}<h1>Users</h1><td>alice</td><td>admin</td>")
       probe_run_only("url_rewrite_bypass", flow, steady).size.should eq(1)
-      steady.wire.size.should eq(5)
+      steady.wire.size.should eq(8)
     end
   end
 end

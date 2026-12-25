@@ -63,32 +63,52 @@ module Gori
             Category::ACTIVE)
         end
 
-        # Two baselines, the token-less control, then the two tampered tokens, and the control again
+        # Where each request's answer is in `results`. The tampered tokens go first: a server that
+        # checks them refuses both, and nothing more is asked of it.
+        CORRUPTED     = 0
+        UNSIGNED      = 1
+        CONTROL       = 2
+        ORIGINAL      = 3 # twice
+        CONTROL_AGAIN = 5
+        NO_TOKEN      = 6
+
+        # The two tampered tokens, the token-less control, two baselines, and the control again
         # when its page alone told it apart; after a control the server crashed on, a non-token too.
         def requests_per_flow : Range(Int32, Int32)
-          1..7
+          2..7
         end
 
-        # Stops at the first leg that rules a finding out: a baseline that is not a complete 2xx or
-        # not reproducible, then a control the server answers like the original.
+        # Stops at the first leg that rules a finding out: two refused tokens, a page that is the same
+        # with no token, then a baseline that is not a complete 2xx or not reproducible.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           case results.size
-          when 1
-            !(Evidence.complete?(results[0]) && (200..299).includes?(probe_status(results[0])))
           when 2
-            stable_baseline(results).nil?
+            results.none? { |r| served?(r) }
           when 3
-            base = stable_baseline(results)
-            base.nil? || !turned_away?(results[2], base)
+            public?(results)
+          when 4
+            !served?(results[ORIGINAL])
           when 5
             base = stable_baseline(results)
-            return true if base.nil? || accepted(plan, results, base).empty?
-            probe_status(results[2]) != base.page.status && !crashed?(results[2])
+            return true if base.nil? || !turned_away?(results[CONTROL], base) || accepted(plan, results, base).empty?
+            probe_status(results[CONTROL]) != base.page.status && !crashed?(results[CONTROL])
           when 6
-            !crashed?(results[2]) || !crashed?(results[5])
+            !crashed?(results[CONTROL]) || !crashed?(results[CONTROL_AGAIN])
           else
             false
           end
+        end
+
+        private def served?(result : Repeater::Result) : Bool
+          Evidence.complete?(result) && (200..299).includes?(probe_status(result))
+        end
+
+        # Whether each tampered token that was served got what the control got, to the shape. A
+        # baseline cannot be like the one and not like the other then.
+        private def public?(results : Array(Repeater::Result)) : Bool
+          return false unless served?(results[CONTROL])
+          control = fingerprint(results[CONTROL])
+          TAMPERED.each_key.all? { |i| !served?(results[i]) || fingerprint(results[i]).same_shape?(control) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -101,20 +121,20 @@ module Gori
           none = Jwt.attacks(slot.token).find { |a| a.name == "alg=none" } || return nil
           head, body = detail.request_head, detail.request_body
           followups = [
-            with_token(head, body, slot, slot.token),
-            with_token(head, body, slot, nil),
-            with_token(head, body, slot, corrupted(slot.token)),
             with_token(head, body, slot, none.token),
+            with_token(head, body, slot, nil),
+            with_token(head, body, slot, slot.token),
+            with_token(head, body, slot, slot.token),
             with_token(head, body, slot, nil),
             with_token(head, body, slot, "gori"),
           ]
-          Plan.new(with_token(head, body, slot, slot.token), [Param.new(location(slot), "jwt", "")],
+          Plan.new(with_token(head, body, slot, corrupted(slot.token)), [Param.new(location(slot), "jwt", "")],
             key_string(detail, method_up, path, slot), followups)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base = stable_baseline(results) || return [] of Detection
-          control = results[2]? || return [] of Detection
+          control = results[CONTROL]? || return [] of Detection
           return [] of Detection unless turned_away?(control, base)
           hits = accepted(plan, results, base)
           return [] of Detection if hits.empty? || !refusal_holds?(results, control, base)
@@ -132,18 +152,18 @@ module Gori
         end
 
         # The tampered legs by their index in `results`.
-        TAMPERED = {3 => "corrupted signature", 4 => "alg=none"}
+        TAMPERED = {CORRUPTED => "corrupted signature", UNSIGNED => "alg=none"}
 
         # Those of them that got the original's page.
         private def accepted(plan : Plan, results : Array(Repeater::Result), base : Differential::Baseline) : Array(Int32)
-          control = fingerprint(results[2])
+          control = fingerprint(results[CONTROL])
           TAMPERED.keys.select do |i|
             r = results[i]?
             next false unless r && Evidence.complete?(r)
             page = fingerprint(r)
             # A control told apart by its page alone: the leg is held to the measure that did it.
             like = control.status == base.page.status && base.exact ? page.same_shape?(base.page) : same?(page, base)
-            like && !token_reissued?(plan, r, results[0])
+            like && !token_reissued?(plan, r, results[ORIGINAL])
           end
         end
 
@@ -292,7 +312,7 @@ module Gori
 
         # The baseline when [0] and [1] are complete, 2xx and the same page; else nil.
         private def stable_baseline(results : Array(Repeater::Result)) : Differential::Baseline?
-          a, b = results[0]?, results[1]?
+          a, b = results[ORIGINAL]?, results[ORIGINAL + 1]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
           first, second = fingerprint(a), fingerprint(b)
           return nil unless (200..299).includes?(first.status) && first.same?(second)
@@ -313,9 +333,9 @@ module Gori
         # turned away too; one told apart by its page alone, the same page again.
         private def refusal_holds?(results : Array(Repeater::Result), control : Repeater::Result,
                                    base : Differential::Baseline) : Bool
-          again = results[5]?
+          again = results[CONTROL_AGAIN]?
           if crashed?(control)
-            no_token = results[6]?
+            no_token = results[NO_TOKEN]?
             return !!(again && no_token && crashed?(again) && turned_away?(no_token, base))
           end
           return true unless probe_status(control) == base.page.status

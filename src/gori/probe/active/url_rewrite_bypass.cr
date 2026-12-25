@@ -20,7 +20,7 @@ module Gori
       #   probe    = `GET /` + X-Original-URL/X-Rewrite-URL naming the original (gated) path
       #   control  = plain `GET /` (no rewrite headers)
       #   control2 = plain `GET /` again
-      #   probe and control once more, when the probe got another page
+      #   probe and controls two times more, when the probe got another page
       # and flags Medium "possible bypass" when the probe is 2xx AND another page than the
       # control's (`Differential::Page`). `GET /` usually 200s regardless, so a bare "probe
       # 200" is meaningless — only a probe response that DIFFERS from the plain-root control shows
@@ -31,8 +31,8 @@ module Gori
       # and fired a bypass finding on EVERY 401/403/404 path on the site. Sending the plain root
       # twice measures that jitter directly: if the two controls disagree, the root is not stable
       # enough for a comparison to mean anything and the rule declines to report rather than
-      # guess. A difference is then asked for once more, the probe and the root: a root with two
-      # faces can show one twice and hand the probe the other, and rarely does it again.
+      # guess. A difference is then asked for twice more, the probe and the root: a root with two
+      # faces can show one twice and hand the probe the other, and rarely goes on with it.
       #
       # The gated page often shares the site's layout with the root, so a root that repeats itself
       # exactly is compared by its shape, and only one that does not by the coarser SimHash.
@@ -47,7 +47,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..5 # probe, a control once it was served, a second one (root-stability check), then both again
+          1..8 # probe, a control once it was served, a second one (root-stability check), then two rounds more
         end
 
         # Stops at a probe that was not served, or one that matches the plain root: `detections_all`
@@ -72,12 +72,12 @@ module Gori
           probe = rebuild_root(detail.request_head, detail.request_body, orig_full)
           control = rebuild_root(detail.request_head, detail.request_body, nil)
           Plan.new(probe, [Param.new("header", "X-Original-URL", orig_full)], endpoint_key(detail, method_up, path),
-            [control, control, probe, control])
+            [control, control, probe, control, control, probe, control])
         end
 
-        # results = [probe, control, control, probe, control].
+        # results = [probe, control, control, probe, control, control, probe, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless results.size == 5 && rewritten?(plan, results)
+          return [] of Detection unless results.size == 8 && rewritten?(plan, results)
           ps = probe_status(results.first)
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via URL-rewrite header", Store::Severity::Medium,
