@@ -206,9 +206,11 @@ module Gori
         # (`"/login"===location.pathname?next:"/"`).
         # The page's own path does it too, with a query behind it.
         # So does its own origin, with a path or a query behind it (`location.origin+"/a?q="+x`), and the
-        # scheme put back in front of the rest of its own URL (`"https://"+location.href.split("//")[1]`).
+        # scheme put back in front of the rest of its own URL (`"https://"+location.href.split("//")[1]`),
+        # and one segment of its own path (`"/"+location.pathname.split("/")[1]+"/login"`), which holds no
+        # slash.
         class_getter own_host : Regex do
-          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()|\A\s*(?:["'`]{2}\s*\.concat\(\s*|["'`]\$\{\s*)?#{JsScan.site_origin}\s*(?:\}|[+,])\s*(?:["'`]?[/?#]|(?:[\w$]+\??\.)*location\??\.pathname)|\A\s*["'`]https?://["'`]\s*\+\s*(?:[\w$]+\.)*location\.href\s*\.split\(\s*["'`]//["'`]\s*\)\s*\[\s*1\s*\]})
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()|\A\s*(?:["'`]{2}\s*\.concat\(\s*|["'`]\$\{\s*)?#{JsScan.site_origin}\s*(?:\}|[+,])\s*(?:["'`]?[/?#]|(?:[\w$]+\??\.)*location\??\.pathname)|\A\s*["'`]https?:(?://)?(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.href\s*\.split\(\s*["'`](?:(?:https?)?:(?://)?|//)["'`]\s*\)\s*\[\s*1\s*\]|\A\s*["'`]/(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.pathname\s*\.split\(\s*["'`]/["'`]\s*\)\s*\[\s*\d\s*\]\s*(?:\}|\+\s*["'`])/})
         end
 
         class_getter site_origin : Regex { %r{(?:["'`]//["'`]\s*\+\s*)?(?:[\w$]+\??\.)*location\??\.(?:origin|protocol\s*\+\s*["'`]//["'`]\s*\+\s*(?:[\w$]+\??\.)*location\??\.host(?:name)?|host)\b} }

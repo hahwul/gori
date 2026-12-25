@@ -25,9 +25,20 @@ module Gori
         # it: `e=>{`, `e=>run(e.data)`, Terser's `(e=>{`). The groups are a function's first
         # parameter and an arrow's sole plain one. A handler
         # passed by NAME is `named_listener`'s.
-        # The last three ways to register: old IE's, the `eventer(messageEvent, …)` of a snippet that a great
-        # many embeds copied, and jQuery's on its window.
-        class_getter listener : Regex { Utf8.tolerant(/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=)|attachEvent\s*\(\s*["'`]onmessage["'`]\s*,|\bmessageEvent\s*,|\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message(?:\.[\w.\-]+)?["'`]\s*,)\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/) }
+        #
+        # Behind the two usual ways to register stand old IE's, the `eventer(messageEvent, …)` of a snippet
+        # that a great many embeds copied, and jQuery's on its window. One pattern each, so that PCRE keeps
+        # a literal to skip ahead on: all in one cost 5x the first.
+        class_getter listeners : Array(Regex) do
+          [/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/,
+           /\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, /\bmessageEvent\s*,/,
+           /\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message(?:\.[\w.\-]+)?["'`]\s*,/].map { |re| listener_for(re) }
+        end
+
+        private def self.listener_for(registration : Regex) : Regex
+          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/)
+        end
+
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
         # around the call can tell whether that function checks the origin.
@@ -197,16 +208,18 @@ module Gori
           bytes = code.to_slice
           live = live_bytes(code, stripped)
           judged = 0
-          code.scan(listener) do |m|
-            next if live[m.byte_begin(0)] == ' '.ord
-            receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-            next unless JsScan.window?(receiver)
-            return if (judged += 1) > MAX_HANDLERS
-            # A function's match ends past its `{`, an arrow's before its body.
-            open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
-            stop = JsScan.handler_end(live, open)
-            yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, m[1]? || m[2]? || m[3]?, receiver,
-              false, destructured.matches?(m[0]))
+          listeners.each do |re|
+            code.scan(re) do |m|
+              next if live[m.byte_begin(0)] == ' '.ord
+              receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
+              next unless JsScan.window?(receiver)
+              return if (judged += 1) > MAX_HANDLERS
+              # A function's match ends past its `{`, an arrow's before its body.
+              open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
+              stop = JsScan.handler_end(live, open)
+              yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, m[1]? || m[2]? || m[3]?, receiver,
+                false, destructured.matches?(m[0]))
+            end
           end
           judged = 0
           code.scan(named_listener) do |m|

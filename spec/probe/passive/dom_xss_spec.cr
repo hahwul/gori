@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow/analyze) ---
 
@@ -842,6 +843,10 @@ describe Gori::Probe::Passive::DomXss do
         %q(location.href="https"+location.href.slice(4);),
         %q(location.href="https://"+window.location.href.substring(7);),
         %q(location.href="https://"+location.href.split("//")[1];),
+        %q(location.href="https:"+location.href.split(":")[1];),
+        %q(location.replace(`https:${location.href.split("http:")[1]}`);),
+        %q(location.href="/"+location.pathname.split("/")[1]+"/login";),
+        %q(location.href=`/${location.pathname.split("/")[1]}/login`;),
         %q(location.href="/"+lang+location.pathname.substring(3)+location.search;),
         %q(location.href=location.pathname.split("/").slice(0,-1).join("/");),
       }.each { |code| js.call(code).should be_empty, code }
@@ -851,6 +856,8 @@ describe Gori::Probe::Passive::DomXss do
         %q(location.href=location.pathname.split("/out/")[1];),
         %q(location.href=location.pathname.slice(4);),
         %q(location.href="/"+location.href.split("#/")[1];),
+        %q(location.href="/"+location.pathname.split("/go")[1]+"/x";),
+        %q(location.href="https://"+location.href.split("#")[1];),
       }.each { |code| js.call(code).should eq([{"location.href → location assignment", medium}]), code }
     end
 

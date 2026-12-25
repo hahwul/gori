@@ -109,11 +109,11 @@ module Gori
         # The names a message handler's event goes by.
         MESSAGE_VARS = %w[e ev evt event msg message originalEvent]
 
-        # Whether the `MESSAGE_DATA` source matches at all. Its short names leave PCRE no literal to
+        # Where the `MESSAGE_DATA` source matches. Its short names leave PCRE no literal to
         # skip to, so it was two thirds of the source index (7µs of 10µs over an 11 KB script);
-        # opening on `.data` and looking back for a name costs 0.4µs, and few scripts have one. One
+        # opening on `.data` and looking back for a name costs 0.4µs. One
         # lookbehind branch per name: PCRE2 before 10.43 wants each of a fixed length.
-        class_getter message_data_gate : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
+        class_getter message_data_scan : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
 
         # A message handler written in place, up to its body, over STRIPPED code: `"message"` is seven
         # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
@@ -1031,7 +1031,7 @@ module Gori
           buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
-            next if label == MESSAGE_DATA && !JsScan.message_data_gate.matches?(code)
+            next add_named_data(code, buckets[slot]) if label == MESSAGE_DATA
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
           JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
@@ -1040,6 +1040,18 @@ module Gori
             index << {spans, JsScan.sources[slot][1]} unless spans.empty?
           end
           index
+        end
+
+        # Each `e.data` by the names of MESSAGE_VARS, as the SOURCES pattern would span it.
+        private def self.add_named_data(code : String, spans : Array({Int32, Int32})) : Nil
+          bytes = code.to_slice
+          code.scan(JsScan.message_data_scan) do |m|
+            start = m.byte_begin(0)
+            while start > 0 && (bytes[start - 1].unsafe_chr.ascii_alphanumeric? || bytes[start - 1] == '_'.ord)
+              start -= 1
+            end
+            spans << {start, m.byte_end(0)}
+          end
         end
 
         # `t.data` in `addEventListener("message",t=>{…})`: whatever a minifier named the event, inside
