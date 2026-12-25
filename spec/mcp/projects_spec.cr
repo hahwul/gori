@@ -851,6 +851,25 @@ end
 # narrowing that replaced it, and — just as important — the two places where a shortened
 # listing must not read as a finding about the host.
 describe "Gori::MCP::Tools list_projects narrowing" do
+  it "keeps host totals past the last page and searches hidden workspace paths in brief mode" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      registry.create("Other")
+      project = registry.create_for_workspace("Calendar Display", File.join(Gori::Paths.projects_dir, "folder-only"))
+      File.touch(project.db_path)
+      page = mcp_ok_json(tools, "list_projects", %({"brief":true,"query":"folder-only"}))
+      page["total_projects"].should eq(2)
+      page["total"].should eq(1)
+      page["projects"][0]["name"].should eq(project.name)
+      page["projects"][0]["workspace"]?.should be_nil
+      past = mcp_ok_json(tools, "list_projects", {brief: true, offset: Int32::MAX}.to_json)
+      past["total_projects"].should eq(2)
+      past["total"].should eq(2)
+      past["projects"].as_a.should be_empty
+      past["has_more"].as_bool.should be_false
+    end
+  end
+
   it "keeps matches, tags and paging in brief listings without paths or counts" do
     with_isolated_projects do |tools|
       %w[Alpha Beta].each do |name|

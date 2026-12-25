@@ -140,7 +140,7 @@ module Gori
       # under one identity.
       private def self.find_project_for_db(registry : ProjectRegistry, expanded : String) : Project?
         wanted = Paths.canonical_file(expanded)
-        registry.list.find { |candidate| Paths.canonical_file(candidate.db_path) == wanted }
+        registry.most_recent { |path| Paths.canonical_file(path) == wanted }
       end
 
       private def self.active_fallback(registry : ProjectRegistry) : Selection
@@ -154,7 +154,7 @@ module Gori
             return Selection.new(path, nil, nil, "active-tui")
           end
         end
-        if mru = ProjectRegistry.default_of(registry.list)
+        if mru = registry.most_recent
           return from_project(mru, registry, "mru")
         end
         Selection.new(Paths.default_db, nil, nil, "default-db")

@@ -278,7 +278,7 @@ module Gori
         # see `project_list_rows` — and by the same rule every command uses (`default_project`),
         # so a `GORI_PROJECT` or `project switch` pin moves the `◆` with it. A pin that names
         # nothing marks no row and says so, rather than marking the project it would NOT read.
-        default_db = case chosen = default_project(registry, ENV[DEFAULT_PROJECT_ENV]?, read_default_pin)
+        default_db = case chosen = default_project(registry, ENV[DEFAULT_PROJECT_ENV]?, read_default_pin, listing: entries)
                      in Tuple then chosen[0].db_path
                      in String
                        listing_notice "gori run project: #{chosen}"

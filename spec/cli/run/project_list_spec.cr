@@ -265,6 +265,20 @@ describe Gori::Store do
 end
 
 describe "gori run project list" do
+  it "marks the head of the original listing unless a pin overrides it" do
+    with_project_root do |registry|
+      first = registry.create("First")
+      other = registry.create("Other")
+      timestamp = Time.utc(2025, 1, 1)
+      File.touch(first.db_path, timestamp)
+      File.touch(other.db_path, timestamp + 1.second)
+      listing = registry.entries
+      File.touch(first.db_path, timestamp + 2.seconds)
+      Gori::CLI::Run.default_project(registry, nil, nil, listing: listing).should eq({other, Gori::CLI::Run::DefaultSource::Recent})
+      Gori::CLI::Run.default_project(registry, nil, "first", listing: listing).should eq({first, Gori::CLI::Run::DefaultSource::Pinned})
+    end
+  end
+
   it "neutralizes legacy terminal controls in human project names" do
     safe_name = Gori::CLI::Output.term_safe("bad\e]0;owned\a")
     safe_name.should contain("bad")
