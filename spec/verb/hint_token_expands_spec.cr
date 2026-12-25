@@ -78,12 +78,17 @@ end
 private HAND_SPELLED_PENDING = [] of {String, String}
 
 describe "hint templates — space-menu letters come from the registry" do
-  root = File.expand_path("../../src/gori", __DIR__)
   lines = [] of {String, Int32, String}
-  glob_files(root, "**", "*.cr").each do |file|
-    File.read_lines(file).each_with_index(1) do |line, n|
-      next if line.lstrip.starts_with?('#')
-      lines << {file.sub(root + "/", ""), n, line}
+  # Windows starts this binary once per spec file. Wait for the location
+  # filter before reading the source tree, then share it across this group.
+  before_all do
+    root = File.expand_path("../../src/gori", __DIR__)
+    glob_files(root, "**", "*.cr").each do |file|
+      relative = file.sub(root + "/", "")
+      File.read_lines(file).each_with_index(1) do |line, n|
+        next if line.lstrip.starts_with?('#')
+        lines << {relative, n, line}
+      end
     end
   end
 
@@ -137,8 +142,8 @@ describe "hint templates — space-menu letters come from the registry" do
     # `Hotkeys.route` spells a palette-only verb's route (#1282): its chord when it has one,
     # else `^P → <title>`. A hand-typed `^P → Minimize request` or `space → M` for one would
     # say whatever it said the day it was typed; the token follows the verb.
-    titles = Gori::Verbs.registry.select(&.palette_only?).map(&.title)
-    hits = lines.select { |(_, _, line)| titles.any? { |t| line.includes?("→ #{t}") } }
+    routes = Gori::Verbs.registry.select(&.palette_only?).map { |verb| "→ #{verb.title}" }
+    hits = lines.select { |(_, _, line)| line.includes?("→ ") && routes.any? { |route| line.includes?(route) } }
       .map { |(file, n, line)| "#{file}:#{n}: #{line.strip}" }
     hits.should be_empty
   end

@@ -205,8 +205,7 @@ private def build_pre_v16 : String
   path = File.tempname("gori-v16", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...15].each { |stmts| stmts.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = 15")
+      install_legacy_schema(c, 15)
       # 1: a WebSocket over HTTP/2, captured before the column existed.
       c.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
              "request_head, request_size, state, status) " \

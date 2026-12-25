@@ -107,8 +107,9 @@ jobs:
         id: build
         env:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}
-        # Static, as the released .exe is built (release-binary.yml calls the same script).
-        run: scripts/build-windows.sh src/main.cr bin/gori.exe
+          GC_FREE_SPACE_DIVISOR: "8"
+        # Keep static linking and use the spec builds' low-memory flags for smoke.
+        run: scripts/build-windows.sh src/main.cr bin/gori.exe --no-debug --single-module --threads 1
       - name: Smoke test
         # Proxy one http and one MITM'd https request, then read them back from the store:
         # sockets, TLS, the CA, SQLite and the writer fiber, end to end.
@@ -247,6 +248,8 @@ jobs:
           CRYSTAL_LIBRARY_PATH: ${{ steps.build.outputs.library-path }}
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
           GORI_SPEC_TIMINGS_DIR: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           test -n "$CRYSTAL_LIBRARY_PATH"
           scripts/run_specs.sh windows shard "$GORI_WINDOWS_SMOKE_SHARD" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
@@ -284,6 +287,9 @@ jobs:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}
           MODE: ${{ needs.scope.outputs.mode }}
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
+          # Keep temporary SQLite databases and their journals on the runner's work drive.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           if [ "$MODE" = "full" ]; then
             test "${{ strategy.job-total }}" = "$GORI_WINDOWS_SMOKE_SHARD"

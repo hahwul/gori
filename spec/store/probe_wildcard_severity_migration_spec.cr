@@ -3,10 +3,7 @@ require "../spec_helper"
 private def build_v52_probe_db(path : String) : Nil
   db = DB.open("sqlite3:#{path}?journal_mode=wal&busy_timeout=5000")
   begin
-    Gori::Store::Schema::MIGRATIONS[0...52].each do |statements|
-      statements.each { |sql| db.exec(sql) }
-    end
-    db.exec("PRAGMA user_version = 52")
+    install_legacy_schema(db, 52)
     db.exec("INSERT INTO probe_issues (code, category, host, title, severity, first_seen, last_seen) " \
             "VALUES (?, 'headers', ?, 'CORS', ?, 1, 1)", "cors_wildcard", "medium.test", Gori::Store::Severity::Medium.value)
     db.exec("INSERT INTO probe_issues (code, category, host, title, severity, first_seen, last_seen) " \

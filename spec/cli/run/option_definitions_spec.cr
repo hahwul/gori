@@ -4,8 +4,12 @@ require "../../support/unit"
 # Asserted over the SOURCE, like the missing_option guard beside this file, because a new
 # subcommand reintroduces them by copying a neighbour.
 describe "gori run — option definitions" do
-  lines = glob_files(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli"), "**", "*.cr").sort.flat_map do |path|
-    File.read_lines(path).map_with_index { |l, i| {"#{path}:#{i + 1}", l} }
+  lines = [] of {String, String}
+  before_all do
+    glob_files(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli"), "**", "*.cr").sort.each do |path|
+      File.read_lines(path).each_with_index(1) { |line, n| lines << {"#{path}:#{n}", line} }
+    end
+    lines.should_not be_empty
   end
 
   # `OptionParser` splits a definition at its LAST `=` (a greedy `\S+`), so

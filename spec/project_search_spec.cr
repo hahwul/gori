@@ -30,10 +30,9 @@ end
 # keep writing into its WAL (autocheckpoint off, the way a crash or a live session leaves it).
 private def build_db(path : String, version : Int32 = Gori::Store::Schema::VERSION) : DB::Connection
   conn = DB.connect("sqlite3:#{path}?journal_mode=wal&wal_autocheckpoint=0")
-  Gori::Store::Schema::MIGRATIONS[0, {version, Gori::Store::Schema::VERSION}.min].each do |stmts|
-    stmts.each { |sql| conn.exec(sql) }
-  end
-  conn.exec("PRAGMA user_version = #{version}")
+  known = {version, Gori::Store::Schema::VERSION}.min
+  install_legacy_schema(conn, known)
+  conn.exec("PRAGMA user_version = #{version}") if version > known
   conn
 end
 
@@ -161,6 +160,7 @@ describe Gori::ProjectSearch do
       conn = build_db(newer.db_path, version: Gori::Store::Schema::VERSION + 3)
       add_flow(conn, "api.newer.test", "/v9/users")
       conn.close
+      user_version_on_disk(newer.db_path).should eq(Gori::Store::Schema::VERSION + 3)
       results = search_all([newer], "api.newer")
       results.first.skipped.should be_nil
       results.first.hits.map(&.target).should eq(["/v9/users"])

@@ -154,8 +154,7 @@ private def build_pre_v17 : String
   path = File.tempname("gori-v17", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...16].each { |stmts| stmts.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = 16")
+      install_legacy_schema(c, 16)
       # One the proxy captured and one a `--record-history` repeater send wrote — indistinguishable
       # on disk, which is the defect V17 exists to fix and the reason neither may be backfilled.
       c.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \

@@ -7,10 +7,7 @@ private TABLES = Gori::Store::Schema::V56_TABLES
 
 private def build_v55_db(path : String) : DB::Database
   db = DB.open("sqlite3:#{path}?journal_mode=wal&busy_timeout=5000")
-  Gori::Store::Schema::MIGRATIONS[0...55].each do |statements|
-    statements.each { |sql| db.exec(sql) }
-  end
-  db.exec("PRAGMA user_version = 55")
+  install_legacy_schema(db, 55)
   db
 end
 

@@ -10,8 +10,7 @@ private def build_pre_v31 : String
   path = File.tempname("gori-v31", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...30].each { |stmts| stmts.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = 30")
+      install_legacy_schema(c, 30)
       rows = [] of {String, Gori::Store::FlowState, Int32?, String?}
       rows << {"/logo.png", Gori::Store::FlowState::Complete, 200, "image/png"}      # 1: static by MIME
       rows << {"/f/inter.woff2", Gori::Store::FlowState::Complete, 304, nil}         # 2: static by extension
@@ -70,8 +69,7 @@ private def build_v31_static_rows : String
   path = File.tempname("gori-v31-static", ".db")
   DB.open("sqlite3:#{path}") do |db|
     db.using_connection do |c|
-      Gori::Store::Schema::MIGRATIONS[0...31].each { |stmts| stmts.each { |sql| c.exec(sql) } }
-      c.exec("PRAGMA user_version = 31")
+      install_legacy_schema(c, 31)
       rows = [] of {String, Gori::Store::FlowState, Int32?, String?}
       rows << {"/logo.png", Gori::Store::FlowState::Complete, 200, "image/png"}
       rows << {"/unsafe/300x200/https://internal.example/a.jpg", Gori::Store::FlowState::Complete, 200, "image/jpeg"}

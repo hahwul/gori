@@ -5,10 +5,7 @@ require "../spec_helper"
 
 private def build_v47_fuzz_db(path : String) : DB::Database
   db = DB.open("sqlite3:#{path}?journal_mode=wal&busy_timeout=5000")
-  Gori::Store::Schema::MIGRATIONS[0...47].each do |statements|
-    statements.each { |sql| db.exec(sql) }
-  end
-  db.exec("PRAGMA user_version = 47")
+  install_legacy_schema(db, 47)
   db
 end
 

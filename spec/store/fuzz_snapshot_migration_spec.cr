@@ -2,10 +2,7 @@ require "../spec_helper"
 
 private def build_v23_fuzz_db(path : String) : {DB::Database, Int64}
   db = DB.open("sqlite3:#{path}?journal_mode=wal&busy_timeout=5000")
-  Gori::Store::Schema::MIGRATIONS[0...23].each do |statements|
-    statements.each { |sql| db.exec(sql) }
-  end
-  db.exec("PRAGMA user_version = 23")
+  install_legacy_schema(db, 23)
   db.exec("INSERT INTO fuzz_sessions (created_at, updated_at, target, template, config, position) " \
           "VALUES (1, 1, 'http://migration', 'GET / HTTP/1.1', '{}', 0)")
   session = db.scalar("SELECT last_insert_rowid()").as(Int64)

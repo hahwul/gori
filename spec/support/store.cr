@@ -27,11 +27,12 @@ def plant_crafted_create(c : DB::Connection, table : String) : Nil
   c.exec("PRAGMA writable_schema = OFF")
 end
 
-# Only the historical schema is fixture setup. Commit it as one transaction
-# instead of syncing every DDL statement separately. Callers still plant
-# their own rows and exercise the real upgrade through Store.open.
-def install_legacy_schema(conn : DB::Connection, version : Int32) : Nil
-  conn.transaction do
+# Commit the fixture schema once instead of syncing every DDL statement.
+# Use the transaction's connection even when the caller passes a pool.
+# Callers still plant their own rows and run any real upgrades separately.
+def install_legacy_schema(db : DB::Database | DB::Connection, version : Int32) : Nil
+  db.transaction do |tx|
+    conn = tx.connection
     Gori::Store::Schema::MIGRATIONS[0...version].each do |statements|
       statements.each { |sql| conn.exec(sql) }
     end
