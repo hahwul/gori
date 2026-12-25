@@ -69,7 +69,7 @@ describe Gori::Tui::QuerySuggest do
       gate.should contain("payload in hand")
       gate.should_not contain("8 KiB")
 
-      QuerySuggest.line(["body:"]).should contain("8 KiB") # QL's own surfaces still say so
+      QuerySuggest.line(["body:"]).should contain("decompressed") # QL's own surfaces still say so
     end
 
     it "is empty with nothing to complete, so a caller can fall back to a hint" do
