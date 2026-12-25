@@ -5,6 +5,7 @@ require "../local_time"
 require "../store"
 require "../display_columns"
 require "../issues_export"
+require "../utf8"
 require "../repeater/engine"
 require "../fuzz"
 require "../discover"
@@ -1796,6 +1797,25 @@ module Gori
       end
 
       # --- issues -----------------------------------------------------------
+      # Count characters the same way String#scrub does, including one replacement per
+      # malformed byte. Stop at the preview boundary even on a very long single line.
+      # String#size and String#byte_slice can both count the whole original string.
+      private def self.emit_issue_notes(j : JSON::Builder, notes : String, cap : Int32?) : Nil
+        if cap && notes.bytesize > cap
+          reader = Char::Reader.new(notes)
+          cap.times do
+            break unless reader.has_next?
+            reader.next_char
+          end
+          if reader.has_next?
+            j.field "notes", Utf8.text(notes.to_slice[0, reader.pos])
+            j.field "notes_truncated", true
+            return
+          end
+        end
+        j.field "notes", Utf8.subject(notes)
+      end
+
       # `retest` is OPT-IN and off by default, because it costs two more per-row store reads
       # and `list_issues` serializes a page of up to 500 issues through here. `get_issue` —
       # the "read one finding" call the field's own argument is about — passes true; the
@@ -1829,16 +1849,8 @@ module Gori
           # compatibility (`create_issue(flow_id:)` writes it, SARIF's webRequest reads it);
           # it never names a flow `links` does not also carry.
           j.field "flow_id", f.flow_id
-          # notes is multi-line by design — scrub only, don't collapse (mirrors Export.json).
-          # A list cuts it to `notes_preview` characters: a write-up is often the largest field
-          # of the row, and get_issue serves it whole.
-          notes = f.notes.scrub
-          if (cap = notes_preview) && notes.size > cap
-            j.field "notes", notes[0, cap]
-            j.field "notes_truncated", true
-          else
-            j.field "notes", notes
-          end
+          # Multi-line by design. Lists preview the write-up and get_issue serves it whole.
+          emit_issue_notes(j, f.notes, notes_preview)
           links = 0
           j.field("links") { j.array { links = Issues::Export.append_links_json(j, f, store, items_cap) } }
           emit_items_cut(j, "links", links, items_cap)

@@ -199,14 +199,27 @@ module Gori
       # BYTES defangs OSC/CSI sequences without modelling the full grammar: an OSC "set window
       # title" or OSC 52 clipboard-write can no longer reach the terminal. Use this for text
       # printed to STDOUT/a TTY — unlike one_line it does NOT collapse to a single line, and
-      # unlike a bare `scrub` it does NOT leave ESC/BEL intact. (scrub first: a captured value can
-      # be invalid UTF-8, which would make the following per-char walk operate on U+FFFD safely.)
+      # unlike a bare `scrub` it does NOT leave ESC/BEL intact.
       def self.scrub_controls(s : String) : String
-        clean = s.scrub
-        clean.each_char do |ch|
-          return clean.gsub { |c| c.control? && c != '\n' && c != '\t' ? "" : c } if ch.control? && ch != '\n' && ch != '\t'
+        # The same reader as String#scrub. Copy unchanged runs only when there is a
+        # control to drop or a malformed byte to replace. Keep Unicode's control?
+        # verdict for format characters and private-use code points too.
+        reader = Char::Reader.new(s)
+        result = nil
+        from = 0
+        while reader.has_next?
+          ch = reader.current_char
+          if reader.error || (ch.control? && ch != '\n' && ch != '\t')
+            io = result ||= String::Builder.new(s.bytesize)
+            io.write s.to_slice[from, reader.pos - from]
+            io << Char::REPLACEMENT if reader.error
+            from = reader.pos + reader.current_char_width
+          end
+          reader.next_char
         end
-        clean
+        return s unless result
+        result.write s.to_slice[from..]
+        result.to_s
       end
 
       NOTE_HEADING = /\A( {0,3})(\#{1,6})(?=[ \t\r\n]|\z)/
