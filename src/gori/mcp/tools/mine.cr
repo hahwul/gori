@@ -31,7 +31,7 @@ module Gori
         audit = JobAudit.new("#{origin.scheme}://#{origin.host}:#{origin.port}",
           optional_float_arg(h, "rate"), plan.config.concurrency,
           plan.config.max_requests, Time.utc.to_unix_ms)
-        mjob = MineJob.new(id, total, engine, audit, @db_path)
+        mjob = MineJob.new(id, engine, audit, @db_path)
         evict_finished_jobs(@mine_jobs)
         @mine_jobs[id] = mjob
         Log.info { "mine_start #{id} #{origin.scheme}://#{origin.host}:#{origin.port} scope=#{sc.decision} names=#{total}" }

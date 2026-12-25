@@ -156,6 +156,8 @@ MCP는 같은 행을 `list_dom_events`로 읽습니다. 훅을 켜는 MCP 도구
 
 **Miner**는 서버가 받아들이지만 드러내지 않는 파라미터를 발견합니다. 플로우를 지정하면 쿼리 문자열, 폼 본문, multipart/form-data, JSON(중첩 객체와 배열 루트 포함), 헤더, 쿠키 등 여러 위치에서 후보 이름을 프로브하고, 후보를 버킷으로 묶어 시험하고 응답을 바꾸는 이름을 보고합니다. multipart도 대상이지만, 캡처된 파일 파트가 요청마다 다시 전송되므로 기본은 꺼져 있습니다. `--locations multipart` 또는 해당 체크박스로 켜세요. `--wordlist`(MCP `wordlist`)는 파일이거나 [wordlist 카탈로그](/ko/guide/repeater-and-fuzzer/#wordlist-catalog)에 있는 목록의 이름입니다. 이미 아는 이름은 먼저 시험합니다. `--name`(반복 가능, MCP `mine_start`의 `names`)은 워드리스트보다 앞서 그 이름을 시험하고, Target → Params 서브탭의 `m`(**Mine parameters**)은 같은 오리진의 다른 엔드포인트에서 본 이름부터 시험하며 선택한 엔드포인트를 마이닝합니다.
 
+애플리케이션만의 이름은 어떤 목록에도 없으므로, Miner는 마이닝할 페이지에서도 이름을 읽습니다. 폼 필드(숨은 필드와 주석 처리된 필드 포함), 링크의 쿼리, 인라인 스크립트나 JSON의 키가 대상입니다. 직접 준 이름 바로 다음에 최대 200개까지 시험하고, 몇 개를 더했는지 실행 중에 알려 줍니다. `delete`, `remove`, `logout`, `cancel`처럼 무언가를 없앤다는 이름은 페이지에서 가져오지 않습니다. 필요하면 `--name`으로 직접 시험하세요. 페이지가 불러오는 스크립트 파일은 따로 받아 오지 않습니다.
+
 ```bash
 gori run mine <flow-id> \
   --locations query,headers \

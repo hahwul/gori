@@ -274,24 +274,9 @@ module Gori
         total = engine.total_names
         again = engine.values.empty? ? "" : ", then again with #{CLI::Output.term_line(engine.values.join(", "))}"
         STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{total // engine.passes} names#{again}"
-        # Names the wordlist supplied that this location cannot carry. Dropping them is
-        # correct; dropping them silently made the headline count differ between two runs of
-        # the same wordlist with no explanation anywhere. See `Miner::Engine#skipped_names`.
-        engine.skipped_names.each do |(loc, n)|
-          STDERR.puts "gori run mine: #{n} of #{engine.candidate_names} names are not valid at " \
-                      "#{loc.label} and were skipped (a name there must be an RFC 7230 token, " \
-                      "framing headers are never injected, and header names that differ only by case are one)"
-        end
-        # The other half of the same count: a name the request ALREADY carries there is not a
-        # hidden parameter, and injecting it would overwrite (json) or duplicate (query/cookie)
-        # the operator's own value. Named separately because the operator can see these in
-        # their own request, where the line above is about what gori refused to encode.
-        engine.present_names.each do |(loc, n)|
-          STDERR.puts "gori run mine: #{n} of #{engine.candidate_names} names are already in the " \
-                      "request at #{loc.label} and were skipped (a visible parameter is not a hidden one)"
-        end
         findings = [] of Miner::Finding
         had_error = false
+        listed = false
         # `--format json` buffers every finding and prints once after the drain, so a bare
         # SIGINT threw the whole mine away. Stopping the engine makes `engine.run` return
         # normally and the emit below covers the interrupted path too.
@@ -300,9 +285,9 @@ module Gori
         say_request_line_rewrite # the run is about to send it — see `warn_request_line_rewrite`
         engine.run do |ev|
           case ev
-          when Miner::BaselineEvent then mine_baseline(ev)
+          when Miner::BaselineEvent then mine_baseline(ev); listed ||= mine_left_out(engine)
           when Miner::FindingEvent  then findings << ev.finding; emit_mine_finding(ev.finding, format)
-          when Miner::ProgressEvent then mine_progress(ev, total)
+          when Miner::ProgressEvent then mine_progress(ev)
           when Miner::DoneEvent     then mine_done(ev, findings.size, config, engine); note_request_macro_result("gori run mine", ev.progress.request_macro); print_pool_connections(pool)
           when Miner::ErrorEvent    then had_error = true; STDERR.puts "mine error: #{CLI::Output.term_line(ev.message)}"
           end
@@ -357,10 +342,31 @@ module Gori
         end
       end
 
-      private def self.mine_progress(ev : Miner::ProgressEvent, total : Int64) : Nil
+      # What of the list is not tested where, once: when the page was read, and its own names are in it.
+      private def self.mine_left_out(engine : Miner::Engine) : Bool
+        # Names the wordlist supplied that this location cannot carry. Dropping them is
+        # correct; dropping them silently made the headline count differ between two runs of
+        # the same wordlist with no explanation anywhere. See `Miner::Engine#skipped_names`.
+        engine.skipped_names.each do |(loc, n)|
+          STDERR.puts "gori run mine: #{n} of #{engine.candidate_names} names are not valid at " \
+                      "#{loc.label} and were skipped (a name there must be an RFC 7230 token, " \
+                      "framing headers are never injected, and header names that differ only by case are one)"
+        end
+        # The other half of the same count: a name the request ALREADY carries there is not a
+        # hidden parameter, and injecting it would overwrite (json) or duplicate (query/cookie)
+        # the operator's own value. Named separately because the operator can see these in
+        # their own request, where the line above is about what gori refused to encode.
+        engine.present_names.each do |(loc, n)|
+          STDERR.puts "gori run mine: #{n} of #{engine.candidate_names} names are already in the " \
+                      "request at #{loc.label} and were skipped (a visible parameter is not a hidden one)"
+        end
+        true
+      end
+
+      private def self.mine_progress(ev : Miner::ProgressEvent) : Nil
         return unless STDERR.tty? # the \r-redrawn meter only makes sense on a terminal
         p = ev.progress
-        STDERR.print "\r[mine] #{p.names_done}/#{total} #{p.unit} · #{p.found} found · #{p.sent} sent"
+        STDERR.print "\r[mine] #{p.names_done}/#{p.names_total} #{p.unit} · #{p.found} found · #{p.sent} sent"
         STDERR.flush
       end
 

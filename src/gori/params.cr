@@ -132,9 +132,14 @@ module Gori
     # (`{"8f14e45f…":{}}`, `{"42":{}}`) would otherwise fill a list with ids. A body that is not
     # JSON, or was cut short, yields nothing.
     def response_names(head : Bytes?, body : Bytes?) : Array(String)
+      return [] of String unless head && MediaType.json?(MediaType.of(head))
+      return [] of String unless entity = Entity.bytes(head, body, DECODE_MAX)
+      json_names(entity)
+    end
+
+    # The same of a body that was decoded.
+    def json_names(entity : Bytes) : Array(String)
       names = [] of String
-      return names unless head && MediaType.json?(MediaType.of(head))
-      return names unless entity = Entity.bytes(head, body, DECODE_MAX)
       seen = Set(String).new
       each_json_leaf(entity) do |path, _value, _literal|
         next unless (name = json_segments(path).compact.last?) && field_name?(name)
@@ -143,7 +148,8 @@ module Gori
       names
     end
 
-    private def field_name?(name : String) : Bool
+    # Whether an origin's string is shaped like a field's name, and not like data.
+    def field_name?(name : String) : Bool
       return false if name.empty? || name.bytesize > RESPONSE_NAME_MAX
       first = name.byte_at(0).unsafe_chr
       return false unless first.ascii_letter? || first == '_'

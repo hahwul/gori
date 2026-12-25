@@ -1382,10 +1382,9 @@ module Gori
       end
 
       # A background param-mining run, polled by mine_status / mine_results. Like FuzzJob,
-      # only the runner fiber mutates these (single-threaded → no lock). `total` is the
-      # name count (the stable denominator); issues are capped at MINE_MAX_STORED.
+      # only the runner fiber mutates these (single-threaded → no lock). Issues are capped at
+      # MINE_MAX_STORED.
       class MineJob < Job
-        getter total : Int64
         # `status`: :running | :done | :budget_exhausted | :stopped | :error (see FuzzJob).
 
         property names_done = 0_i64
@@ -1409,9 +1408,15 @@ module Gori
         # fiber while the run is live.
         getter engine
 
-        def initialize(id : String, @total : Int64, @engine : Miner::Engine, audit : JobAudit,
+        def initialize(id : String, @engine : Miner::Engine, audit : JobAudit,
                        db_path : String? = nil)
           super(id, audit, db_path)
+        end
+
+        # The name count, the denominator. The engine's own, which grows once, by the names the page
+        # uses itself: a copy would not agree with `skipped_names` beside it.
+        def total : Int64
+          @engine.total_names
         end
 
         private def halt : Nil

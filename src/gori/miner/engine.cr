@@ -5,6 +5,7 @@ require "./inject"
 require "./fingerprint"
 require "./baseline"
 require "./limit_backend"
+require "./page_names"
 require "./read_back"
 require "../proxy/h2/grpc"
 require "../fuzz/engine"
@@ -259,8 +260,9 @@ module Gori::Miner
       @concurrency
     end
 
-    # The number of distinct (name × location × value) tests this run will perform — the stable
-    # progress denominator. Computed up front (also surfaces an empty wordlist early).
+    # The number of distinct (name × location × value) tests this run will perform — the
+    # progress denominator. Computed up front (also surfaces an empty wordlist early), and once more
+    # when the page has added its own names (`take_page_names`).
     def total_names : Int64
       @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 } * passes
     end
@@ -321,7 +323,8 @@ module Gori::Miner
         @events.send(DoneEvent.new(snapshot, true))
         return
       end
-      @report = report
+      report = take_page_names(report)
+      judge_by(report)
       @events.send(BaselineEvent.new(report.stable, report.warning, report.note))
       # A baseline that never answered is not a baseline. Its `Report` carries placeholders —
       # `status: nil`, every tolerance 0 — and `decide` reads them literally, so mining on one
@@ -383,15 +386,76 @@ module Gori::Miner
       end
       Baseline.new(@backend, @base, @config, -> { @stopped },
         -> { pace(pace_interval) }, on_control: ledger.try { |sent| ->sent.record_control(Array({String, String})) },
-        seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side,
-        keep_samples: !@values.empty?).calibrate(@open, widths, samples)
+        seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side).calibrate(@open, widths, samples)
         .tap do |found|
-          found.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) }
           widths.each do |loc, asked|
             took = found.width_for(loc)
             @taken[loc] = {took, value_bytes(loc)} if took && took < asked
           end
         end
+    end
+
+    # Judge by `report` from here on. A listing keeps only the words that are candidates' names, so it
+    # is told of them now that the list is complete (`take_page_names`).
+    private def judge_by(report : Baseline::Report) : Nil
+      report.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) }
+      # The pages in it are for the calibrations of the values.
+      @report = @values.empty? ? report.copy_with(samples: [] of Probe) : report
+    end
+
+    # How many of the names, from the first, somebody asked for: with `Config#seed_names`, or out of
+    # the project (`PlanOptions#project_names`).
+    property asked : Int32 { (@config.seed_names & @names).size }
+
+    # Put the names the untouched page uses itself behind the ones that were asked for and in front of
+    # the rest, and note which are new. They cost no request to learn, and no list has them.
+    private def take_page_names(report : Baseline::Report) : Baseline::Report
+      page = report.samples.find { |sample| sample.metrics.status == report.status }.try(&.page)
+      return report unless page
+      known = @names.to_set
+      spelled = @names.map(&.downcase).to_set # a header's name is the same in any case
+      given = PageNames.of(page.body, own_hosts).select do |name|
+        fits?(name, report) && (known.includes?(name) || @config.locations.any? do |loc|
+          untried?(name, loc) && !(loc.headers? && spelled.includes?(name.downcase))
+        end)
+      end
+      return report if given.empty?
+      @names = (@names.first(asked) + given + @names).uniq!
+      @valid.clear
+      @carriable.clear
+      @names_total = total_names
+      fresh = given.reject { |name| known.includes?(name) }
+      return report if fresh.empty?
+      some = fresh.first(3).join(", ") + (fresh.size > 3 ? ", …" : "")
+      @page_names_note = "#{Gori.plural(fresh.size, "name")} the page uses added to the list (#{some})"
+      noting_page_names(report)
+    end
+
+    @page_names_note : String? = nil
+
+    private def noting_page_names(report : Baseline::Report) : Baseline::Report
+      return report unless added = @page_names_note
+      report.copy_with(note: [report.note, added].compact.join("; "))
+    end
+
+    # Whose links are the target's own: the address that is dialled, and the name it is asked for.
+    private def own_hosts : Array(String)
+      # Scrubbed, because the operator may send any byte there and a pattern refuses some.
+      named = Inject.header_value(@base, "host").try(&.scrub.sub(/:\d+\z/, ""))
+      [@backend.origin.host, named].compact.map(&.delete("[]").downcase).reject(&.empty?).uniq!
+    end
+
+    # Whether `loc` can carry `name` and the request does not already.
+    private def untried?(name : String, loc : Location) : Bool
+      carriable?(name, loc) && !present_at(loc).includes?(loc.headers? ? name.downcase : name)
+    end
+
+    # Whether every location can carry as many names of this length as its probes are wide. The width
+    # was settled with the list alone, and a short bucket is padded up to it, whatever that weighs.
+    private def fits?(name : String, report : Baseline::Report) : Bool
+      @open.all? do |loc|
+        name_cost(name, loc).to_i64 * (report.width_for(loc) || bucket_width(loc)) <= byte_budget(loc)
+      end
     end
 
     # Where the target took fewer names than it was asked with: how many, and the size of their value.
@@ -518,7 +582,7 @@ module Gori::Miner
 
     # Judge what is asked from here on against `fresh`.
     private def adopt(fresh : Baseline::Report) : Nil
-      @report = fresh
+      judge_by(fresh)
       @jitter = {0_i64, 0, 0}
       @header_churn.clear
       @controls.clear
@@ -1999,7 +2063,7 @@ module Gori::Miner
       now = ask_untouched(location)
       return now if now.is_a?(String)
       return it_passed if answered_as_usual?(now) && !strayed?(now, location) && !recovered?(now.metrics.status)
-      adopt(fresh)
+      adopt(noting_page_names(fresh))
       @swaps += 1
       announce_once("the target serves another page than when the run began, so the run was calibrated again")
       true
@@ -2678,11 +2742,12 @@ module Gori::Miner
       @valid[loc] ||= compute_valid_names(loc)
     end
 
-    # Memoized: `@names` and `@base` are both fixed for the run, so this answer cannot change
-    # — and it was recomputed over the WHOLE wordlist on every call, including the two
-    # coverage accessors (`skipped_names`, `present_names`) that a live surface polls while
-    # the run is going (MCP `mine_status`, the TUI tab). A 100k-name user wordlist made each
-    # poll a full re-filter of the list, per location, for a number that never moves.
+    # Memoized: `@base` is fixed for the run and `@names` once the page was read
+    # (`take_page_names`), so this answer cannot change — and it was recomputed over the WHOLE
+    # wordlist on every call, including the two coverage accessors (`skipped_names`,
+    # `present_names`) that a live surface polls while the run is going (MCP `mine_status`, the
+    # TUI tab). A 100k-name user wordlist made each poll a full re-filter of the list, per
+    # location, for a number that never moves.
     private def compute_valid_names(loc : Location) : Array(String)
       present = present_at(loc)
       return carriable_names_for(loc) if present.empty?
@@ -2702,10 +2767,18 @@ module Gori::Miner
       case loc
       # Field names are case-insensitive: `Dir` and `dir` are ONE header, and sending both
       # reported the same parameter once per spelling.
-      when Location::Headers   then @names.select { |n| Inject.valid_header_name?(n) }.uniq!(&.downcase)
-      when Location::Cookies   then @names.select { |n| Inject.valid_cookie_name?(n) }
-      when Location::Multipart then @names.select { |n| Inject.valid_multipart_name?(n) }
-      else                          @names
+      when Location::Headers                      then @names.select { |n| carriable?(n, loc) }.uniq!(&.downcase)
+      when Location::Cookies, Location::Multipart then @names.select { |n| carriable?(n, loc) }
+      else                                             @names
+      end
+    end
+
+    private def carriable?(name : String, loc : Location) : Bool
+      case loc
+      when Location::Headers   then Inject.valid_header_name?(name)
+      when Location::Cookies   then Inject.valid_cookie_name?(name)
+      when Location::Multipart then Inject.valid_multipart_name?(name)
+      else                          true
       end
     end
 

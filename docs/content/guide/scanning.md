@@ -156,6 +156,8 @@ Not hooked: XHTML and UTF-16 pages, a page the server compresses anyway, a respo
 
 The **Miner** discovers parameters a server accepts but doesn't advertise. Point it at a flow and it probes candidate names across locations: query string, form body, multipart/form-data, JSON (including nested objects and array roots), headers, and cookies. It tests guesses in buckets and reports the ones that change the response. Multipart is applicable but off by default, because a captured file part would be re-sent on every request. Enable it with `--locations multipart` or its checkbox. A `--wordlist` (MCP `wordlist`) is a file, or the name of a list in the [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog). Names you already have go first: `--name` (repeatable; MCP `mine_start` `names`) tests them ahead of the wordlists, and `m` (**Mine parameters**) on the Target → Params sub-tab mines the selected endpoint with the names seen on its origin's other endpoints first.
 
+No list has an application's own names, so the Miner also reads them from the page it is about to mine: the fields of its forms, hidden and commented-out ones too, the queries of its links, and the keys in its inline scripts or its JSON. They are tested right after the names you gave, 200 at most, and the run says how many it added. A name that says it takes something away (`delete`, `remove`, `logout`, `cancel`) is not taken from a page. Test one with `--name` if you mean to. Script files that the page loads are not fetched.
+
 ```bash
 gori run mine <flow-id> \
   --locations query,headers \

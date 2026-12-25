@@ -306,7 +306,8 @@ module Gori::Miner
       end
 
       project_reports = [] of PayloadFrom::Report
-      names = load_names(config.user_wordlist, config.seed_names, resolve_project_names(options, project_reports))
+      project_names = resolve_project_names(options, project_reports)
+      names = load_names(config.user_wordlist, config.seed_names, project_names)
       # `evidence:` carries the branch above to the SEND seam, where session bindings resolve
       # (`Fuzz::Sender#evidence?`). Round 6 marked the miner's INJECTED candidates verbatim
       # and cleared the carrier as safe because gori's canaries cannot contain a `$` — true
@@ -353,6 +354,7 @@ module Gori::Miner
       # against `--max-requests`). Default ON; the per-surface opt-out writes `config.cachebuster`.
       backend = CachebusterBackend.new(backend) if config.cachebuster?
       engine = Engine.new(request, field_framed?(options), names, backend, config, inapplicable, request_macro)
+      engine.asked = (names & (config.seed_names + project_names)).size
       outbound.halt = ->engine.stopped?
       new(engine: engine,
         sender: sender,
@@ -476,6 +478,8 @@ module Gori::Miner
     #      target has already used, ahead of any generic list;
     #   3. the built-in list;
     #   4. the user wordlist (`--wordlist`).
+    #
+    # The engine puts the names the page itself uses between 2 and 3 (`Engine#take_page_names`).
     #
     # De-duplicated with the first sighting keeping its place, so a name the project offers is
     # tested at ITS position and not again where the built-in list has it. The user file is read
