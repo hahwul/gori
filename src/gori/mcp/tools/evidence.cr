@@ -84,23 +84,23 @@ module Gori
       private def list_evidence(h) : Result
         issue_id = int(h, "issue_id")
         return Result.new(id_error(h, "issue_id"), is_error: true) if issue_id.nil? && present?(h, "issue_id")
-        if issue_id
-          return not_found("no issue with id #{issue_id}") unless store.get_issue(issue_id)
-        end
-        metas = issue_id ? store.issue_evidence(issue_id) : store.evidence
         # Under REPLY_ROWS_BUDGET (#1649): a row carries two digests and a URL, so an archive
         # of a hundred copies outgrew it. `offset` pages the rest.
         pg = offset_args(h)
-        page = offset_slice(metas, pg.offset)
-        parts = fit_rows(page) { |rj, m, _| rj.object { Serialize.evidence_meta(rj, m) } }
+        budget = RowBudget.new
+        totals = store.each_evidence_from(issue_id, pg.offset) do |meta|
+          budget.add(JSON.build { |rj| rj.object { Serialize.evidence_meta(rj, meta) } })
+        end
+        return not_found("no issue with id #{issue_id}") unless totals
+        total, bytes = totals
         Result.new(JSON.build do |j|
           j.object do
             j.field "issue_id", issue_id
             j.field "scope", issue_id ? "issue" : "project"
-            j.field("evidence") { raw_rows(j, parts) }
-            emit_offset_page(j, pg, parts.size, page.size, metas.size)
-            j.field "total", metas.size
-            j.field "bytes", metas.sum(&.bytes)
+            j.field("evidence") { raw_rows(j, budget.parts) }
+            emit_offset_page(j, pg, budget.parts.size, Math.max(total - pg.offset, 0), total)
+            j.field "total", total
+            j.field "bytes", bytes
           end
         end)
       end

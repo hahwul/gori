@@ -39,6 +39,39 @@ private def prune_store(retention, prune_interval, &)
   end
 end
 
+describe "Store#each_evidence_from" do
+  it "skips unknown kinds before counting or paging and keeps both orderings across windows" do
+    with_store do |store|
+      issue = store.insert_issue("Calendar", Gori::Store::Severity::Low, nil, nil)
+      store.@db.exec(<<-SQL)
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 160)
+        INSERT INTO issue_evidence(id,created_at,source_kind,source_id,method,url,request_head,request_sha256,bytes)
+        SELECT x, x/7, CASE WHEN x%13=0 THEN 'future' ELSE 'flow' END, 0,
+               'GET', 'https://day.test/', X'', 'digest', x FROM n
+        SQL
+      store.@db.exec("INSERT INTO evidence_issue_links SELECT id, ?, created_at FROM issue_evidence WHERE id%19 != 0", issue)
+      [nil, issue].each do |scope|
+        expected = scope ? store.issue_evidence(scope) : store.evidence
+        expected.size.should be > 129
+        seen = [] of Gori::Store::IssueEvidenceMeta
+        totals = store.each_evidence_from(scope, 1) do |meta|
+          seen << meta
+          true
+        end
+        totals.should eq({expected.size, expected.sum(&.bytes)})
+        seen.should eq(expected[1..])
+        calls = 0
+        store.each_evidence_from(scope, 3) do |meta|
+          calls += 1
+          meta.should eq(expected[3])
+          false
+        end.should eq(totals)
+        calls.should eq(1)
+      end
+    end
+  end
+end
+
 describe "Store#freeze_evidence (V26)" do
   # Freezing the same exchange again made identical rows that each spent quota (L#7).
   it "answers the existing copy for the same source and bytes, and writes a changed source" do

@@ -23,6 +23,31 @@ private def seed_ranked_flow(store : Gori::Store, host : String, dur_us : Int64?
 end
 
 describe Gori::Store do
+  it "keeps requested History order, late fields and a deleted row across batches" do
+    with_store do |store|
+      first = seed_ranked_flow(store, "first.test", 20_i64, 10, 7_i64)
+      gone = seed_count_flow(store, "gone.test", 200)
+      last = seed_count_flow(store, "last.test", 204)
+      store.@db.exec("UPDATE flows SET state = ?, error = ? WHERE id = ?",
+        Gori::Store::FlowState::Aborted.value, "cancelled", last)
+      rows = store.recent_flows(3).index_by(&.id)
+      store.delete_flow(gone).should be_true
+      input = [rows[last], rows[gone]] + Array.new(63, rows[first]) + [rows[last]]
+      expected = store.with_late_columns(input)
+      heads = {first => store.request_head(first), last => store.request_head(last)}
+      seen = 0
+      store.each_history_row(input) do |row, head, index|
+        index.should eq(seen)
+        row.should eq(expected[index])
+        head.should eq(heads[row.id]?)
+        seen += 1
+      end
+      seen.should eq(input.size)
+      expected.first.error.should eq("cancelled")
+      expected[2].ttfb_us.should eq(7)
+    end
+  end
+
   # #1680: a row feed says why a flow failed without a `show` per errored flow — filled by
   # `with_late_columns`, never by `SELECT_ROW` (the list index does not carry `error`).
   it "fills an errored flow's stored error on its row, and nil on any other" do

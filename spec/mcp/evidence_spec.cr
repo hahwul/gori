@@ -257,6 +257,20 @@ describe "MCP frozen evidence" do
       all["evidence"][1]["issue_ids"].as_a.map(&.as_i64).should eq([iid])
       all["total"].as_i.should eq(2)
 
+      last = mcp_ok_json(tools, "list_evidence", %({"offset":1}))
+      last["evidence"].as_a.should eq([all["evidence"][1]])
+      last["bytes"].should eq(all["bytes"])
+      last["total"].should eq(all["total"])
+      last["has_more"].as_bool.should be_false
+      last["next_offset"].raw.should be_nil
+      last.as_h.has_key?("cut_by").should be_false
+      past = mcp_ok_json(tools, "list_evidence", {issue_id: iid, offset: Int32::MAX}.to_json)
+      past["evidence"].as_a.should be_empty
+      past["bytes"].should eq(scoped["bytes"])
+      past["total"].should eq(scoped["total"])
+      past["has_more"].as_bool.should be_false
+      past.as_h.has_key?("cut_by").should be_false
+
       # A typo'd issue_id is still refused — optional is not "ignored when unreadable".
       tools.call("list_evidence", JSON.parse(%({"issue_id":"nope"}))).is_error.should be_true
       tools.call("list_evidence", JSON.parse(%({"issue_id":4242}))).error_code.should eq("NOT_FOUND")
