@@ -7,24 +7,29 @@ inputs:
   compiler-key:
     description: Cache key from the compiler job
     required: true
+  packages-key:
+    description: Runner image and checksum from the compiler job
+    required: true
   libraries-key:
     description: Cache key from the native library job
     required: true
 runs:
   using: composite
   steps:
-    - name: Refresh apt index
-      # install-crystal uses apt without refreshing the runner image index.
+    - name: Restore build packages
+      if: inputs.packages-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/gori-debs
+        key: ${{ inputs.packages-key }}
+    - name: Install native dependencies
       shell: bash
-      run: sudo apt-get update
+      env:
+        PACKAGES_KEY: ${{ inputs.packages-key }}
+      run: bash "$GITHUB_ACTION_PATH/packages.sh" install
     - uses: crystal-lang/install-crystal@v1
       with:
         crystal: ${{ inputs.crystal-version }}
-    - name: Install native dependencies
-      shell: bash
-      run: |
-        sudo apt-get install -y --no-install-recommends \
-          pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 libjemalloc2 time
     - uses: actions/cache/restore@v4
       with:
         path: bin/spec-compiler
