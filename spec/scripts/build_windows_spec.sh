@@ -6,6 +6,16 @@ script="$PWD/scripts/build-windows.sh"
 unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The CI memory probe must preserve argument boundaries and build failures.
+if command -v pwsh >/dev/null; then
+  status=0
+  pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$BASH" \
+    -c 'printf "%s\n" "$@"; exit 37' bash --specs changed 'HEAD^1' 'with spaces' \
+    > "$tmp/arguments" || status=$?
+  [[ $status == 37 ]]
+  diff -u <(printf '%s\n' --specs changed 'HEAD^1' 'with spaces') "$tmp/arguments"
+fi
+
 cd "$tmp"
 export VCPKG_ROOT="$tmp/vcpkg root"
 mkdir -p packaging/windows bin

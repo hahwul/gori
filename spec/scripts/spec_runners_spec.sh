@@ -587,7 +587,7 @@ grep -q 'Spec compiler changed' lookup-error
 [[ ! -s steps ]]
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
-for count in 31 32 33 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
+for count in 31 32 33 88 89 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
 printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
 printf '%s\n' "${many[@]:0:32}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 32 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -606,7 +606,11 @@ driver 32 20 30
 run
 driver 33 12 16
 run
-driver 128 12 16
+driver 88 12 16
+run
+driver 89 14 22
+run
+driver 128 14 22
 run
 driver 125 13 unchanged
 driver 32 8 unchanged
@@ -709,12 +713,12 @@ for i in 0 1 2; do
 done > measured-groups
 diff -u <(groups < measured-plan | sort) <(sort measured-groups)
 
-# A full compilation outweighs a two-minute isolated suite. A longer
-# suite can take priority without changing the local compiler inputs.
+# A full compilation outweighs a two-minute isolated suite. On Windows
+# one eight-minute file still takes eight minutes with four workers.
 printf 'spec/tui/z light_spec.cr\t1\t120\t480\n' > scripts/spec_weights.tsv
 printf 'spec/tui/y_spec.cr\t1\t0\nspec/missing_spec.cr\t0\t999\n' >> scripts/spec_weights.tsv
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 2 3)
-diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 2 3)
+diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 0 3)
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
@@ -745,8 +749,8 @@ diff -u <(printf '4\t%s\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr') <(tail
 for i in 001 151; do dd if=/dev/zero of="spec/regular/${i}_spec.cr" bs=1048576 count=0 seek=3 2>/dev/null; done
 diff -u separate <(scripts/spec_shard.sh --batches spec)
 
-# Crossing the light batch limit must not force the isolated specs back
-# into application builds. The two spare regular files also fit here.
+# Isolated files can share one build past the integration cap. Leave a
+# fourth build when all four runners need work.
 (
   mkdir -p overflow/{scripts,spec/tui}
   cp scripts/spec_shard.sh overflow/scripts/
@@ -759,14 +763,19 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     { if ($2 < previous[$1]) exit 1; previous[$1] = $2; n[$1]++ }
     $1 == 0 && $2 !~ /^spec\/[01][0-9][0-9]_/ { exit 1 }
     $1 == 1 && $2 !~ /\/app-/ { exit 1 }
-    END { if (n[0] != 176 || n[1] != 88 || n[2] != 45 || n[3] != 45) exit 1 }
+    END { if (n[0] != 176 || n[1] != 88 || n[2] != 90) exit 1 }
   ' plan
-  for i in 0 1 2 3; do
-    scripts/spec_shard.sh --plan "$i" 4 | groups
+  for i in 0 1 2; do
+    scripts/spec_shard.sh --plan "$i" 3 | groups
   done > assigned
   diff -u <(groups < plan | sort) <(sort assigned)
+  for i in 0 1 2 3; do
+    scripts/spec_shard.sh "$i" 4 > "worker-$i"
+    [[ -s worker-$i ]]
+  done
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # A second full batch of isolated files still observes the byte cap.
+  # A larger isolated build still observes the byte cap.
   touch spec/tui/light-88_spec.cr
   printf 'spec/tui/light-88_spec.cr\t1\t0\n' >> scripts/spec_weights.tsv
   for i in 00 01; do
@@ -775,7 +784,7 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk -F '\t' '
-    /\/light-/ { if ($1 < 2 || ++sizes[$1] > 88) exit 1 }
+    /\/light-/ { if ($1 < 2 || ++sizes[$1] > 176) exit 1 }
     /\/light-0[01]_/ { if (++big[$1] > 1) exit 1 }
     /\/app-/ { if ($1 != 1) exit 1 }
   ' plan
@@ -794,11 +803,42 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   diff -u <(printf '%s\n' spec/tui/controllers/* spec/tui/{a..l}_spec.cr | sort) \
-    <(awk -F '\t' '$1 == 2 { print $2 }' plan)
-  for i in 0 1 2 3; do
-    scripts/spec_shard.sh --plan "$i" 4 | groups
+    <(awk -F '\t' '$1 == 1 { print $2 }' plan)
+  diff -u <(printf '0\t%s\n' spec/tui/[0-9]*) <(head -96 plan)
+  for i in 0 1 2; do
+    scripts/spec_shard.sh --plan "$i" 3 | groups
   done > assigned
   diff -u <(groups < plan | sort) <(sort assigned)
+  for i in 0 1 2 3; do
+    scripts/spec_shard.sh "$i" 4 > "worker-$i"
+    [[ -s worker-$i ]]
+  done
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
+
+  # A 107th integration or 177th isolated spec needs another build.
+  for i in {096..106}; do echo larger > "spec/tui/${i}_spec.cr"; done
+  touch spec/tui/light-extra-{000..088}_spec.cr
+  printf '%s\t1\t0\n' spec/tui/light-extra-* >> scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk -F '\t' '
+    { n[$1]++ }
+    END { if (n[0] != 54 || n[1] != 53 || n[2] != 32 || n[3] != 89 || n[4] != 88) exit 1 }
+  ' plan
+  mkdir extra
+  mv spec/tui/{096..106}_spec.cr spec/tui/light-extra-* extra/
+
+  # Keep the old cuts when the denser build exceeds the byte budget.
+  for i in 000 048; do
+    dd if=/dev/zero of="spec/tui/${i}_spec.cr" bs=1048576 count=0 seek=1 2>/dev/null
+  done
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk -F '\t' '
+    /\/(000|048)_spec/ { if (++big[$1] > 1) exit 1 }
+    { n[$1]++ }
+    END { if (n[0] != 48 || n[1] != 48 || n[2] != 32 || n[3] != 88) exit 1 }
+  ' plan
 )
 
 # Integration controllers split at 44 files. Isolated controllers can

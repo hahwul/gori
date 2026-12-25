@@ -1,0 +1,52 @@
+# A hosted runner builds one batch at a time. Limit resident compiler pages
+# only on disposable Windows runners. The OS can page out private memory
+# above this budget, so report that separately from the peak working set.
+param([string] $Bash)
+
+$ErrorActionPreference = 'Stop'
+$hosted = $IsWindows -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+if ($hosted) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CompilerMemory {
+    public const uint HardMaxEnable = 0x4;
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessWorkingSetSizeEx(
+        IntPtr process, UIntPtr minimum, UIntPtr maximum, uint flags);
+}
+'@
+}
+
+$start = [System.Diagnostics.ProcessStartInfo]::new($Bash)
+$start.UseShellExecute = $false
+foreach ($arg in $args) {
+    $start.ArgumentList.Add($arg)
+}
+
+$build = [System.Diagnostics.Process]::Start($start)
+$peak = 0L
+$privatePeak = 0L
+$seen = @{}
+while (!$build.WaitForExit(500)) {
+    foreach ($compiler in Get-Process -Name crystal -ErrorAction SilentlyContinue) {
+        if ($compiler.StartTime -lt $build.StartTime) { continue }
+        $bytes = $compiler.PeakWorkingSet64
+        if ($bytes -gt $peak) { $peak = $bytes }
+        $allocated = $compiler.PrivateMemorySize64
+        if ($allocated -gt $privatePeak) { $privatePeak = $allocated }
+        # Exclude short toolchain probes and leave room below 4.5 GiB.
+        if ($hosted -and $bytes -ge 512MB -and !$seen[$compiler.Id]) {
+            $seen[$compiler.Id] = $true
+            if (![CompilerMemory]::SetProcessWorkingSetSizeEx(
+                $compiler.Handle, 1MB, 4352MB, [CompilerMemory]::HardMaxEnable)) {
+                Write-Warning "Could not limit compiler working set (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+            }
+        }
+    }
+}
+if ($peak) {
+    [Console]::Error.WriteLine("Windows compiler: peak working set $([math]::Ceiling($peak / 1KB)) KiB")
+    [Console]::Error.WriteLine("Windows compiler: sampled private bytes $([math]::Ceiling($privatePeak / 1KB)) KiB")
+}
+exit $build.ExitCode
