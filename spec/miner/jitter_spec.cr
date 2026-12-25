@@ -42,6 +42,7 @@ end
 
 private def mine(backend : F::Backend, names : Array(String)) : Array(M::Finding)
   c = M::Config.new
+  c.values = [] of String
   c.concurrency = 2
   c.stability_rounds = 2
   base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -59,6 +60,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "reports nothing when calibration underestimated the page's own jitter" do
     backend = WanderingBackend.new(origin, calm: 3)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -95,6 +97,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "asks a candidate again when its confirm controls fail" do
     backend = WanderingBackend.new(origin, calm: 1000, secret: "secret", fail: Set{7, 9})
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -116,6 +119,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "confirms a reflection without a control" do
     backend = WanderingBackend.new(origin, calm: 1000, echo: "cb")
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -136,6 +140,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "treats a calm header miss as tested when the page's own size already widened the band" do
     backend = WanderingBackend.new(origin, calm: 3, header_secret: "hdr", header_limit: 1, wander: 80)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -155,6 +160,7 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "drops a size that one confirm round reproduced and the next did not" do
     backend = LengthThenHeaderBackend.new(origin)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice

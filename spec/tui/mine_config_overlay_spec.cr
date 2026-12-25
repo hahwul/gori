@@ -88,8 +88,8 @@ describe Gori::Tui::MineConfigOverlay do
 
   it "cycles max-requests, concurrency and notification on their rows and reports the Start row" do
     ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
-    # rows: [0]=query, [1]=max requests, [2]=concurrency, [3]=notification, [4]=keep-alive,
-    #       [5]=cache-buster, [6]=macro step, [7]=macro cadence, [8]=macro on failure, [9]=rate, [10]=start
+    # rows: [0]=query, [1]=max requests, [2]=concurrency, [3]=values, [4]=notification, [5]=keep-alive,
+    #       [6]=cache-buster, [7]=macro step, [8]=macro cadence, [9]=macro on failure, [10]=rate, [11]=start
     ov.build_config.max_requests.should be_nil # uncapped is the first choice, and the default
     ov.move(1)                                 # max requests row
     ov.adjust(1)
@@ -97,7 +97,7 @@ describe Gori::Tui::MineConfigOverlay do
     ov.move(1) # concurrency row
     ov.adjust(1)
     ov.build_config.concurrency.should eq(20) # default 10 → next choice
-    ov.move(1)                                # notification row
+    2.times { ov.move(1) }                    # past the values row to notification
     ov.adjust(1)
     ov.build_config.notify.should eq(Gori::Miner::NotifyMode::Off)
     ov.move(1) # keep-alive row
@@ -113,6 +113,57 @@ describe Gori::Tui::MineConfigOverlay do
     ov.on_start_row?.should be_true
   end
 
+  describe "the values row" do
+    query = [Gori::Miner::Location::Query]
+    post = MineSeed.new(target: "http://h.test", request: "POST /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+      http2: false, sni: nil, flow_id: nil, summary: "POST /a", applicable: query, default: query)
+    shown = ->(ov : MineConfigOverlay) do
+      backend = MemoryBackend.new(100, 40)
+      ov.render(Screen.new(backend), Rect.new(0, 0, 100, 40))
+      (0...40).map { |y| backend.row(y) }.find!(&.includes?("values:"))
+    end
+
+    it "starts from what the request's method allows, and leaves it at that" do
+      get = MineConfigOverlay.new(seed(query, query))
+      shown.call(get).should contain("random  +1, true (auto)  +0, false")
+      get.build_config.values.should be_nil
+      get.set_selected(3)
+      get.adjust(1) # on from `1, true`
+      get.build_config.values.should eq(["1", "true", "0", "false"])
+      get.adjust(-1) # and back: chosen now
+      shown.call(get).should contain("random  +1, true  +0, false")
+      get.build_config.values.should eq(["1", "true"])
+
+      mixed = MineConfigOverlay.new(seed(query, query), [post])
+      shown.call(mixed).should contain("not on requests that write")
+      mixed.build_config.values.should be_nil
+    end
+
+    it "sends what it is moved to, for a request that writes as well" do
+      ov = MineConfigOverlay.new(post)
+      ov.build_config.values.should be_nil
+      ov.set_selected(3)
+      ov.adjust(1) # on from `random`
+      ov.build_config.values.should eq(["1", "true"])
+      ov.toggle
+      ov.build_config.values.should eq(["1", "true", "0", "false"])
+      ov.adjust(1)
+      ov.build_config.values.should eq([] of String)
+    end
+
+    it "keeps a session's own values until it is moved" do
+      ov = MineConfigOverlay.new(seed(query, query))
+      config = Gori::Miner::Config.new
+      config.values = ["admin", "1"]
+      ov.prefill(config)
+      shown.call(ov).should contain("admin, 1 (session)")
+      ov.apply_to(config).values.should eq(["admin", "1"])
+      ov.set_selected(3)
+      ov.adjust(1)
+      ov.apply_to(config).values.should eq([] of String)
+    end
+  end
+
   it "leaves a session's rate alone on reconfigure unless the row is moved" do
     ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
     c = Gori::Miner::Config.new
@@ -123,7 +174,7 @@ describe Gori::Tui::MineConfigOverlay do
     backend = MemoryBackend.new(100, 40)
     ov.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 40))
     backend.contains?("3/s (session)").should be_true
-    ov.set_selected(9) # the rate row for a one-location seed
+    ov.set_selected(10) # the rate row for a one-location seed
     ov.adjust(1)
     ov.apply_to(c).rps.should eq(1.0)
   end
@@ -133,7 +184,7 @@ describe Gori::Tui::MineConfigOverlay do
     c = Gori::Miner::Config.new
     c.rps = 3.0
     ov.prefill(c)
-    ov.set_selected(9)
+    ov.set_selected(10)
     # One step per choice, back to index 0. That choice is "off", not the session rate again.
     Gori::Tui::MineConfigOverlay::RATE_CHOICES.size.times { ov.adjust(1) }
     ov.apply_to(c).rps.should be_nil
@@ -154,17 +205,17 @@ describe Gori::Tui::MineConfigOverlay do
 
     it "picks one saved session by id, with the cadence and failure policy beside it" do
       ov = MineConfigOverlay.new(seed(q, q), macro_sessions: sessions)
-      ov.set_selected(6) # macro step
+      ov.set_selected(7) # macro step
       ov.adjust(1)
-      ov.set_selected(7) # cadence: request → 2
+      ov.set_selected(8) # cadence: request → 2
       ov.adjust(1)
-      ov.set_selected(8) # on failure: skip → stop
+      ov.set_selected(9) # on failure: skip → stop
       ov.adjust(1)
       spec = ov.build_config.request_macro.not_nil!
       spec.steps.should eq(["3"])
       spec.cadence.every.should eq(2)
       spec.on_failure.should eq(Gori::RequestMacro::OnFailure::Stop)
-      ov.set_selected(6)
+      ov.set_selected(7)
       ov.adjust(1) # the second session
       ov.build_config.request_macro.not_nil!.steps.should eq(["7"])
       ov.adjust(1) # …and back to off
@@ -173,11 +224,11 @@ describe Gori::Tui::MineConfigOverlay do
 
     it "leaves the cadence and failure rows inert while no step is picked" do
       ov = MineConfigOverlay.new(seed(q, q), macro_sessions: sessions)
-      ov.set_selected(7)
-      ov.adjust(1)
       ov.set_selected(8)
       ov.adjust(1)
-      ov.set_selected(6)
+      ov.set_selected(9)
+      ov.adjust(1)
+      ov.set_selected(7)
       ov.adjust(1) # now a step is picked
       spec = ov.build_config.request_macro.not_nil!
       spec.cadence.every.should eq(1) # the earlier presses changed nothing
@@ -186,7 +237,7 @@ describe Gori::Tui::MineConfigOverlay do
 
     it "has nothing to pick in a project with no saved session, and says so" do
       ov = MineConfigOverlay.new(seed(q, q))
-      ov.set_selected(6)
+      ov.set_selected(7)
       ov.adjust(1)
       ov.toggle
       ov.build_config.request_macro.should be_nil
@@ -197,7 +248,7 @@ describe Gori::Tui::MineConfigOverlay do
 
     it "draws the picked step's name" do
       ov = MineConfigOverlay.new(seed(q, q), macro_sessions: sessions)
-      ov.set_selected(6)
+      ov.set_selected(7)
       ov.adjust(1)
       backend = MemoryBackend.new(100, 30)
       ov.render(Screen.new(backend), Rect.new(0, 0, 100, 30))
@@ -209,7 +260,7 @@ describe Gori::Tui::MineConfigOverlay do
   it "reuses connections by default and turns pooling off from its own row" do
     ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
     ov.build_config.keep_alive?.should be_true
-    ov.set_selected(4) # the keep-alive row for a one-location seed
+    ov.set_selected(5) # the keep-alive row for a one-location seed
     ov.toggle
     ov.build_config.keep_alive?.should be_false
     # ←/→ flips it too, so the row behaves like the cyclers it sits under.
@@ -220,7 +271,7 @@ describe Gori::Tui::MineConfigOverlay do
   it "cache-busts by default and turns it off from its own row (#1930)" do
     ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
     ov.build_config.cachebuster?.should be_true
-    ov.set_selected(5) # the cache-buster row, just under keep-alive, for a one-location seed
+    ov.set_selected(6) # the cache-buster row, just under keep-alive, for a one-location seed
     ov.toggle
     ov.build_config.cachebuster?.should be_false
     ov.adjust(1)

@@ -30,6 +30,7 @@ end
 
 private def mine(backend : F::Backend, names : Array(String)) : {Array(M::Finding), M::Progress}
   c = M::Config.new
+  c.values = [] of String
   c.concurrency = 2
   c.stability_rounds = 2
   c.retries = 0
@@ -83,6 +84,7 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     # 3 calibration + the bucket's probe spend the cap; the pieces are refused, not failed.
     backend = NoAnswerBackend.new(origin, ["boom"])
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     c.retries = 0
@@ -128,6 +130,7 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
   it "does not requeue the same bucket twice" do
     backend = NoAnswerBackend.new(origin, fail_at: Set{4, 7})
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -148,6 +151,7 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
   it "stops isolating after isolations that name nothing" do
     backend = NoAnswerBackend.new(origin, max_params: 2)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0

@@ -22,6 +22,7 @@ module Gori
         payload_from = PayloadFromFlags.new
         macro_flags = RequestMacroFlags.new
         name_specs = [] of PayloadFrom::Spec
+        values = [] of String # empty = flag absent: the request's method decides
         bucket : Int32? = nil
         concurrency = 10
         rate : Float64? = nil
@@ -59,6 +60,11 @@ module Gori
           # Candidate names the project already used (#1352): tested after `--name` and BEFORE the
           # built-in list and `--wordlist`. Only param-names and response-names are lists of names.
           payload_from_flags(p, "gori run mine", payload_from, "Candidate names") { |spec| name_specs << spec }
+          p.on("--values=LIST", "Values each name NOT found with a random one is sent with again, one full pass per value (default: 1,true — none for a method that writes, like POST; `none` turns them off)") do |v|
+            tokens = v.split(',').map(&.strip).reject(&.empty?)
+            abort "gori run mine: --values was empty — name at least one value, or `none`" if tokens.empty?
+            values.concat(tokens)
+          end
           p.on("--bucket=N", "Names stuffed per request before bisection (per location)") { |v| bucket = parse_count(v, "--bucket") }
           p.on("--concurrency=N", "Parallel requests (default 10)") { |v| concurrency = parse_count(v, "--concurrency") }
           p.on("--rate=RPS", "Cap requests/sec (0 = unlimited)") { |v| rate = parse_rate(v) }
@@ -122,6 +128,7 @@ module Gori
         config.max_requests = max_requests
         config.user_wordlist = wordlist
         config.seed_names = seed_names
+        config.values = Miner.parse_values(values) unless values.empty?
         config.hook = hook
         config.keep_alive = keep_alive
         config.cachebuster = cachebuster
@@ -178,7 +185,7 @@ module Gori
         note_payload_from("gori run mine", plan.project_reports)
         note_request_macro("gori run mine", plan.request_macro_info, plan.config.request_macro)
         warn_mine_locations(plan)
-        Miner.write_note(plan.request).try { |n| STDERR.puts "gori run mine: note: #{CLI::Output.term_line(n)}" }
+        Miner.write_note(plan.request, plan.engine.values).try { |n| STDERR.puts "gori run mine: note: #{CLI::Output.term_line(n)}" }
         origin = plan.origin
         guard_outbound(outbound, origin.scheme, origin.host, plan.request_target, origin.port, "gori run mine")
         # A writable handle for the run when it has a macro: the steps are recorded in History
@@ -265,7 +272,8 @@ module Gori
                                        port : Int32, config : Miner::Config, format : Symbol,
                                        pool : Fuzz::Pool? = nil) : Nil
         total = engine.total_names
-        STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{total} names"
+        again = engine.values.empty? ? "" : ", then again with #{CLI::Output.term_line(engine.values.join(", "))}"
+        STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{total // engine.passes} names#{again}"
         # Names the wordlist supplied that this location cannot carry. Dropping them is
         # correct; dropping them silently made the headline count differ between two runs of
         # the same wordlist with no explanation anywhere. See `Miner::Engine#skipped_names`.
@@ -352,14 +360,14 @@ module Gori
       private def self.mine_progress(ev : Miner::ProgressEvent, total : Int64) : Nil
         return unless STDERR.tty? # the \r-redrawn meter only makes sense on a terminal
         p = ev.progress
-        STDERR.print "\r[mine] #{p.names_done}/#{total} names · #{p.found} found · #{p.sent} sent"
+        STDERR.print "\r[mine] #{p.names_done}/#{total} #{p.unit} · #{p.found} found · #{p.sent} sent"
         STDERR.flush
       end
 
       private def self.mine_done(ev : Miner::DoneEvent, found : Int32, config : Miner::Config, engine : Miner::Engine) : Nil
         STDERR.print "\r" if STDERR.tty? # clear the in-place meter (none was drawn when piped)
         p = ev.progress
-        STDERR.puts "done · #{p.names_done}/#{p.names_total} names · #{found} found · " \
+        STDERR.puts "done · #{p.names_done}/#{p.names_total} #{p.unit} · #{found} found · " \
                     "#{p.sent} sent · #{p.errors} errors#{ev.stopped ? " (stopped)" : ""}"
         engine.read_back_note.try { |n| STDERR.puts "read-back: #{CLI::Output.term_line(n)}" }
         # A run that stopped on its budget must never read like one that finished. The engine
@@ -372,14 +380,13 @@ module Gori
         # "nothing found" note, which is about a run that looked.
         if p.names_untested > 0
           why = engine.first_error.try { |e| " — #{CLI::Output.term_line(e)}" }
-          STDERR.puts "incomplete · #{p.names_untested} of #{p.names_total} names were not tested: their probes failed#{why}"
+          STDERR.puts "incomplete · #{p.names_untested} of #{p.names_total} #{p.unit} were not #{p.asked}: their probes failed#{why}"
         end
         if ev.stopped || p.names_done >= p.names_total
           # A finished, answered run that found nothing — every format, since `--format json`
           # stdout is the bare findings array and the `done ·` line above is stderr too.
           clean = !ev.stopped && found.zero? && p.names_untested.zero? && engine.successful_sends > 0
-          STDERR.puts "note: #{Miner::NOTHING_FOUND_NOTE} (gori run repeater ID --path '/x?NAME=1' --record-history, " \
-                      "then gori run fuzz NEW_ID --mark NAME -w names.txt --ac)" if clean
+          mine_nothing_found(engine) if clean
           return
         end
         left = p.names_total - p.names_done
@@ -387,7 +394,12 @@ module Gori
         # means the run ended some other way (a dead target), and pointing at a flag the
         # operator never passed would send them after the wrong thing.
         why = config.max_requests && engine.budget_exhausted? ? "budget exhausted — raise or drop --max-requests" : "incomplete"
-        STDERR.puts "#{why} · #{left} of #{p.names_total} names never tested"
+        STDERR.puts "#{why} · #{left} of #{p.names_total} #{p.unit} never #{p.asked}"
+      end
+
+      private def self.mine_nothing_found(engine : Miner::Engine) : Nil
+        hint = engine.values_to_try.try { |values| " (--values #{values.join(",")})" }
+        STDERR.puts "note: #{CLI::Output.term_line(engine.nothing_found_note)}#{hint}"
       end
 
       # Handshakes actually paid for, for `gori run fuzz` and `gori run mine`. Worth a line: it

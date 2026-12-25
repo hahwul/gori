@@ -8296,3 +8296,39 @@ carried it encoded.
 - **`ttfb` stays out of the list index.** In it, `ttfb:>390` over 860 MB took 2 ms and not 60. But
   building that index reads past every body: 1.3 s from disk under the write lock, on a project a peer
   waits 5 s for, and one damaged body would keep the project from opening.
+
+### 2026-12-25 — The Miner sends a name again with the values a switch waits for (#2417)
+
+Refines: 2026-12-25 "The Miner reads a refusal, and waits out an outage (#2413)". Every name went out
+with a random value, so `debug=1` and `admin=true` answered like the untouched page and the run said
+only that it could not see them.
+
+- **The random value goes first, and alone.** It is the only one a reflection can be told by, it finds
+  most parameters, and its findings do not wait. Then each of `Config#values` is one pass over the
+  names that were not found. Several values cannot share a request: they would need the name twice.
+- **`1` and then `true`.** On generated targets the two find 98% of the switches that take any truthy
+  value, 92% that take only `1` and 98% that take only `true`. `0` and `false` are a choice in the
+  popup, since they find what is switched off. A word (`role=admin`) has to be named.
+- **The controls carry the value too** (`Inject::Seed#carrying`). A page that reacts to a `1` wherever
+  it stands does so for the made-up names, so it is not a find.
+- **In JSON a literal goes as itself.** `"1"` is another type than `1`, and strict schemas refuse it.
+  Every other value goes out with the bytes it was given, a line break in a header included (P7).
+- **A method that writes gets none unless they are asked for.** A random value is not a valid flag,
+  and `true` is: `PUT {"admin": true}` would switch it on. `values` is therefore nil until somebody
+  chooses, the request decides, and the popup's choice is not remembered for the next mine.
+- **One calibration does for all.** When the untouched request is still answered as at the start,
+  only the controls are sent again, and what the run learned of the page's own movement is taken
+  over (`Content#recall`). With nothing hidden, taking it over brought the two passes from 34
+  requests to 27, and their false finds over 4,800 runs from 11 to 1.
+- **Where each name takes a request of its own, the values are the operator's to choose.** A refusal
+  that says only "invalid request" may be about the value, but there every pass costs as much as the
+  first, 800 requests and more. By default the run leaves such a location out and says so, and no
+  surface claims that it was asked (`Engine#values_sent`). The popup's row says `(auto)` until it is
+  moved. A refusal that lists the names is read a bucket at a time and gets the passes.
+- **`names_total` counts a name once per pass,** so a run cut short cannot look finished. The surfaces
+  call them checks when there is more than one.
+- **The read-back comes before the second pass.** It recognises a stored field by its random value,
+  which the next pass writes over. A field that is stored only when it is `true`, and never shown,
+  is still missed, so the note about what was left says that the values went out after it.
+
+With nothing hidden, 816 names cost 22 requests with a random value alone and 49 with both passes.

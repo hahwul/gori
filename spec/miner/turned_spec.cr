@@ -37,6 +37,7 @@ private record Mined, findings : Array(M::Finding), done : M::Progress, stopped 
 
 private def mine(backend : F::Backend, names : Array(String)) : Mined
   config = M::Config.new(concurrency: 4, stability_rounds: 3)
+  config.values = [] of String
   config.retry_pause = 1.millisecond
   engine = M::Engine.new("GET /orders?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false,
     names: names, backend: backend, config: config)

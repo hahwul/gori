@@ -199,6 +199,47 @@ describe Gori::Tui::MinerView do
       Gori::Miner::Evidence::Status, Gori::Miner::Confidence::Confirmed, nil, 200, 12_i64)
     out2 = String.new(view.request_with_finding(no_canary))
     out2.should contain("admin=1")
+
+    # A name that reacts to one value goes out with that one, and in JSON as it was sent.
+    by_value = no_canary.copy_with(value: "true")
+    String.new(view.request_with_finding(by_value)).should contain("admin=true")
+    body = %({"q":"hi"})
+    view.load("https://h.test", "POST /s HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}".to_slice,
+      false, nil, Gori::Miner::Config.new)
+    String.new(view.request_with_finding(by_value.copy_with(location: Gori::Miner::Location::Json)))
+      .should end_with(%({"q":"hi","admin":true}))
+  end
+
+  it "shows the value a finding reacted to, in its row and its detail, and finds it by it" do
+    view = Gori::Tui::MinerView.new
+    view.load("http://h.test", "GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice, false, nil,
+      Gori::Miner::Config.new(locations: [Gori::Miner::Location::Query]))
+    view.begin_run
+    view.append_finding(Gori::Miner::Finding.new("debug", Gori::Miner::Location::Query,
+      Gori::Miner::Evidence::Content, Gori::Miner::Confidence::Confirmed, nil, 200, 40_i64, value: "1"))
+    view.apply_progress(Gori::Miner::Progress.new(30_i64, 30_i64, 12_i64, 1, 0_i64, passes: 3, value: "true"))
+    view.finish_run
+    backend = MemoryBackend.new(100, 30)
+    view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 30), true)
+    backend.contains?("debug=1").should be_true
+    backend.contains?("30/30 checks").should be_true
+  end
+
+  it "keeps the values of a session, and leaves an older one to its request" do
+    keep = ->(values : Array(String)?) do
+      view = Gori::Tui::MinerView.new
+      config = Gori::Miner::Config.new
+      config.values = values
+      view.load("http://h.test", "GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice, false, nil, config)
+      restored = Gori::Tui::MinerView.new
+      restored.restore(Gori::Store::MinerSessionRecord.new(
+        id: 1, target: "http://h.test", request: Bytes.empty, http2: false, sni: nil,
+        config: view.config_json, flow_id: nil, position: 0, name: nil))
+      restored.config.values
+    end
+    keep.call(["1", "admin"]).should eq(["1", "admin"])
+    keep.call([] of String).should eq([] of String)
+    keep.call(nil).should be_nil
   end
 
   describe "#build_engine" do

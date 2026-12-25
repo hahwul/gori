@@ -645,7 +645,7 @@ describe "Gori::Miner::Plan project names (#1352)" do
       seed.call(store, "/a?zzproj1=1&zzproj2=2", "api.test")
       base = project_plan(nil, [] of String, config, request)
       plan = project_plan(store, ["host:api.test param-names"], config, request)
-      plan.total_names.should eq(base.total_names + 2)
+      plan.total_names.should eq(base.total_names + 2 * 3) # each once per value it is sent with
       plan.project_reports.size.should eq(1)
       rep = plan.project_reports.first
       rep.values.should eq(2)

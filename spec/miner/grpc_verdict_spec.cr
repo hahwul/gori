@@ -140,4 +140,12 @@ describe "mine over gRPC" do
     Gori::CLI::Output.mine_row_json(plain).should_not contain("grpc")
     Gori::CLI::Output.mine_row_text(plain).should_not contain("grpc")
   end
+
+  it "emits the value a parameter reacted to, only when it took a certain one" do
+    plain = M::Finding.new("debug", M::Location::Query, M::Evidence::Length, M::Confidence::Confirmed, nil, 200, 40_i64)
+    JSON.parse(Gori::CLI::Output.mine_row_json(plain)).as_h.has_key?("value").should be_false
+    found = plain.copy_with(value: "1")
+    JSON.parse(Gori::CLI::Output.mine_row_json(found))["value"].as_s.should eq("1")
+    Gori::CLI::Output.mine_row_text(found).should contain("debug=1 ")
+  end
 end

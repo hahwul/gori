@@ -60,6 +60,12 @@ module Gori::Miner
       end
     end
 
+    # `request` carrying the parameter `name` with exactly `value`, as a pass over one value sends
+    # it (`Seed#carrying`): a finding of such a pass has to be sent again the way it was found.
+    def self.apply_value(request : Bytes, location : Location, name : String, value : String) : Bytes
+      apply_with_spans(Seed.new(request).carrying(value), location, [{name, value}])[0]
+    end
+
     # Add `params` ({name, value}) to `request` at `location`, byte-exact otherwise.
     def self.apply(request : Bytes, location : Location,
                    params : Array({String, String}),
@@ -91,6 +97,9 @@ module Gori::Miner
                               params : Array({String, String}),
                               add_cl_when_missing : Bool = false) : {Bytes, Array({Int32, Int32})}
       return {seed.request, [] of {Int32, Int32}} if params.empty?
+      if value = seed.value
+        params = params.map { |(name, _)| {name, value} }
+      end
       case location
       in Location::Query     then inject_query(seed.request, params)
       in Location::Form      then inject_form(seed, params, add_cl_when_missing)
@@ -117,10 +126,20 @@ module Gori::Miner
       getter body : Bytes
       getter eol : String
       getter sep : Bytes
+      # What every parameter added to it is sent with, whatever its pair says: a run that tries one
+      # value on all names (`Config#values`). nil: each its own.
+      getter value : String?
 
       def initialize(@request : Bytes)
         @head, @body, @eol, @sep = Inject.split_sep(@request)
       end
+
+      # The same request, whose added parameters all carry `value`.
+      def carrying(value : String) : Seed
+        dup.tap(&.value=(value))
+      end
+
+      protected setter value
 
       # The Content-Type as written: a multipart boundary is case-sensitive.
       getter content_type : String { Inject.header_value(@request, "content-type") || "" }
@@ -374,19 +393,19 @@ module Gori::Miner
     private def self.inject_multipart(seed : Seed, params : Array({String, String}), add_cl : Bool) : {Bytes, Array({Int32, Int32})}
       slot = seed.multipart_slot
       return {seed.request, [] of {Int32, Int32}} unless slot && (boundary = seed.boundary)
-      additions = build_multipart_parts(boundary, params) # each part already ends with CRLF
+      additions = build_multipart_parts(seed, boundary, params) # each part already ends with CRLF
       return {seed.request, [] of {Int32, Int32}} if additions.empty?
       insert(seed, [slot], additions, [{0, additions.bytesize}], add_cl)
     end
 
-    private def self.build_multipart_parts(boundary : String, params : Array({String, String})) : String
+    private def self.build_multipart_parts(seed : Seed, boundary : String, params : Array({String, String})) : String
       String.build do |sb|
         params.each do |(n, v)|
           next unless valid_multipart_name?(n)
           sb << "--" << boundary << "\r\n"
           sb << "Content-Disposition: form-data; name=\"" << n << "\"\r\n"
           sb << "\r\n"
-          sb << sanitize_value(v) << "\r\n"
+          sb << line_value(seed, v) << "\r\n"
         end
       end
     end
@@ -407,18 +426,23 @@ module Gori::Miner
       return {seed.request, [] of {Int32, Int32}} if seed.json_slots.empty?
       # One mark per `"n":"v"` fragment; the commas between them are framing.
       marks = Array({Int32, Int32}).new(params.size)
+      # A schema that takes a boolean turns the string "true" down.
+      literal = seed.value.try { |value| value.valid_encoding? && JSON_LITERAL.matches?(value) }
       members = String.build do |io|
         params.each_with_index do |(n, v), i|
           io << ',' if i > 0
           start = io.bytesize
           n.to_json(io)
           io << ':'
-          v.to_json(io)
+          literal ? (io << v) : v.to_json(io)
           marks << {start, io.bytesize}
         end
       end
       insert(seed, seed.json_slots, members, marks, add_cl)
     end
+
+    # A value that is itself JSON and no string.
+    private JSON_LITERAL = /\A(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\z/
 
     # Where members go in `body`: after the last member of each object node. Empty when it
     # carries none (array-of-scalars / scalar / bool / null root), which leaves the request
@@ -486,7 +510,7 @@ module Gori::Miner
         next unless valid_header_name?(n)
         io << eol
         start = io.pos.to_i32
-        io << n << ": " << sanitize_value(v)
+        io << n << ": " << line_value(seed, v)
         spans << {start, io.pos.to_i32}
       end
       io.write(sep)
@@ -499,7 +523,7 @@ module Gori::Miner
     private def self.inject_cookies(seed : Seed, params : Array({String, String})) : {Bytes, Array({Int32, Int32})}
       head, body, eol, sep = seed.head, seed.body, seed.eol, seed.sep
       lines = String.new(head).split(eol)
-      additions = params.compact_map { |(n, v)| valid_cookie_name?(n) ? "#{n}=#{sanitize_value(v)}" : nil }
+      additions = params.compact_map { |(n, v)| valid_cookie_name?(n) ? "#{n}=#{line_value(seed, v)}" : nil }
       return {seed.request, [] of {Int32, Int32}} if additions.empty?
       joined = additions.join("; ")
       idx = lines.index { |l| (c = l.index(':')) && c > 0 && l[0...c].strip.downcase == "cookie" }
@@ -751,6 +775,11 @@ module Gori::Miner
 
     private def self.token_char?(c : Char) : Bool
       c.ascii_letter? || c.ascii_number? || "!#$%&'*+-.^_`|~".includes?(c)
+    end
+
+    # A value that goes on a line as it is: the operator's own (`Seed#value`) with every byte of it.
+    private def self.line_value(seed : Seed, v : String) : String
+      seed.value ? v : sanitize_value(v)
     end
 
     # Strip CR/LF from an injected header/cookie value (header smuggling guard). Public so

@@ -813,6 +813,7 @@ gori run mine <flow-id> --locations query,headers --wordlist params.txt
 | `--allow-unscoped` | Send even if the target is outside the project scope (Sandbox and explicit excludes still apply) |
 | `--locations=LIST` | `query`, `form`, `multipart`, `json`, `headers`, `cookies`. Default: `query`, plus `form` or `json` when the request body is one; `multipart`, `headers` and `cookies` run only when named |
 | `--wordlist`, `--bucket=N` | Candidate names (a file, or the name of a saved [wordlist](#run-wordlist)) and bucket size |
+| `--values=LIST` | Values each name **not** found with a random one is sent with again, one full pass per value. Default: `1,true`, but none for a method that writes. `none` turns them off. In JSON, a number, `true`, `false` or `null` goes as itself and anything else as a string |
 | `--name=NAME` | Test this name first, ahead of the wordlists (repeatable or comma-separated), for example a name `sitemap params` found on another endpoint |
 | `--payload-from='<QL> param-names'` / `'<QL> response-names'` | Candidate names read from the project's captured data, tested after `--name` and **before** the built-in list and `--wordlist` (repeatable; needs `--flow`/`--project`/`--db` or `GORI_PROJECT`). `--payload-from-sensitive`, `--payload-from-locations`, `--payload-from-max-flows` and `--payload-from-max-values` apply as on `fuzz` |
 | `--concurrency` (10), `--rate`, `--throttle`, `--timeout`, `--retries` (1), `--max-requests=N` | Rate control |

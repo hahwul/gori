@@ -767,6 +767,8 @@ module Gori
           j.field "evidence", f.evidence.label
           j.field "confidence", f.confidence.label
           j.field "canary", text(f.canary)
+          # Only when it was found with this value and not with a random one.
+          j.field "value", text(f.value) if f.value
           j.field "status", f.status
           j.field "delta", f.delta
           # The gRPC CALL's outcome, from the confirming round's `grpc-status`/`grpc-message`

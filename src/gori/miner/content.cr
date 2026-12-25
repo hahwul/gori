@@ -319,6 +319,24 @@ module Gori::Miner
       news
     end
 
+    # Take over what `before`, of the same page, has learned: each token it does not count on, and
+    # each word it has seen.
+    def recall(before : Content) : Nil
+      @exact = nil if before.@exact.nil?
+      @runs = nil if before.@runs.nil?
+      @reads_words = false unless before.@reads_words
+      @lost_lessons, @word_lessons, @count_lessons = before.@lost_lessons, before.@word_lessons, before.@count_lessons
+      before.@keys.each_with_index do |key, at|
+        next if key == 0
+        if find(key)
+          forget([key]) if before.@wanted[at] == 0
+          unsteady(key) unless before.@steady[at]
+        elsif @used <= TOKENS_MAX
+          add(key)
+        end
+      end
+    end
+
     # The page is not one of a kind, or not always as many words long.
     private def learn_shape(moved : Moved) : Bool
       varies = moved.bytes && !@exact.nil?

@@ -274,6 +274,10 @@ describe "MinerController.poisoning_input" do
     end
   end
 
+  it "refuses a parameter that only reacts to a value of its own" do
+    MinerController.poisoning_input(finding.call("debug", Gori::Miner::Location::Query).copy_with(value: "1")).should be_a(String)
+  end
+
   it "refuses a name the input parser would split" do
     MinerController.poisoning_input(finding.call("a=b", Gori::Miner::Location::Query)).should be_a(String)
     {"a&b", "a#b", "a%26b", "a b"}.each do |name|

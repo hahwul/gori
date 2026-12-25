@@ -64,6 +64,7 @@ end
 
 private def mine(backend : F::Backend, names : Array(String)) : Array(M::Finding)
   c = M::Config.new
+  c.values = [] of String
   c.concurrency = 2
   c.stability_rounds = 2
   base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -101,6 +102,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     # Every control for the one header-only bucket fails: no verdict, so no finding from it.
     backend = HeaderBackend.new(origin, "secret", fail_controls_from: 4)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     c.retries = 0
@@ -121,6 +123,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "holds what a location's control provokes against that location, from calibration on" do
     backend = HeaderBackend.new(origin, "secret", count_params: true)
     c = M::Config.new
+    c.values = [] of String
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
     report = M::Baseline.new(backend, base, c).calibrate([M::Location::Query], {M::Location::Query => 8})
@@ -158,6 +161,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "drops a header-only candidate that misses one confirm round" do
     backend = HeaderBackend.new(origin, "secret", mode_limit: 3)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -181,6 +185,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "does not learn a real header as noise from one unrelated error page" do
     backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 8, server: true)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -196,6 +201,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "judges a bucket again when its control failed once" do
     backend = HeaderBackend.new(origin, "secret", fail_at: 5)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     c.retries = 0
@@ -217,6 +223,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "keeps a reflection when the header control of its bucket fails" do
     backend = HeaderBackend.new(origin, "secret", echo: true, fail_controls_from: 4)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -237,6 +244,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "asks a header candidate again when the control after its rounds fails" do
     backend = HeaderBackend.new(origin, "secret", fail_at: 10)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -256,6 +264,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "counts a header candidate untested when no control is answered" do
     backend = HeaderBackend.new(origin, "secret", fail_controls_from: 4)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -277,6 +286,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "does not learn from a control that answered with an error page" do
     backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 10, server: true)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -299,6 +309,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "asks a reflection round again without its made-up name when it failed" do
     backend = HeaderBackend.new(origin, "secret", echo: true, fail_at: 5)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.retries = 0
@@ -320,6 +331,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "reports nothing where parameter names become response header names" do
     backend = HeaderBackend.new(origin, name_headers: true)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 2
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -343,6 +355,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "stops reading header names that change by themselves, and says so" do
     backend = HeaderBackend.new(origin, unique_header: true)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
@@ -364,6 +377,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   it "names every muted location in the latest note" do
     backend = HeaderBackend.new(origin, unique_header: true)
     c = M::Config.new
+    c.values = [] of String
     c.concurrency = 1
     c.stability_rounds = 2
     c.locations = [M::Location::Query, M::Location::Headers]

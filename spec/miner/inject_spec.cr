@@ -661,6 +661,32 @@ describe "Gori::Miner::Inject.encoded_size" do
   end
 end
 
+describe "Gori::Miner::Inject.apply_value" do
+  # The operator's bytes: what they do to the line is what is being tried.
+  it "leaves a line break in the value alone" do
+    get = req("GET /p HTTP/1.1\r\nHost: h\r\n\r\n")
+    text(M::Inject.apply_value(get, M::Location::Headers, "X-Debug", "1\r\nX-Two: 2")).should contain("\r\nX-Debug: 1\r\nX-Two: 2\r\n")
+    text(M::Inject.apply_value(get, M::Location::Cookies, "debug", "1\r\nX-Two: 2")).should contain("\r\nCookie: debug=1\r\nX-Two: 2\r\n")
+  end
+
+  it "writes a value that is not UTF-8 into a JSON body" do
+    json = req("POST /p HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+    text(M::Inject.apply_value(json, M::Location::Json, "q", "\xff")).should contain(%("q":"))
+  end
+
+  it "writes the value as each location carries it" do
+    get = req("GET /p?a=1 HTTP/1.1\r\nHost: h\r\n\r\n")
+    text(M::Inject.apply_value(get, M::Location::Query, "q", "a b")).should start_with("GET /p?a=1&q=a+b HTTP")
+    text(M::Inject.apply_value(get, M::Location::Headers, "X-Debug", "1")).should contain("\r\nX-Debug: 1\r\n")
+
+    json = req("POST /p HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}")
+    {"1" => "1", "true" => "true", "null" => "null", "-1.5e3" => "-1.5e3",
+     "a\r\nb" => %("a\\r\\nb"), "01" => %("01"), "True" => %("True"), "a\"b" => %("a\\"b"), "" => %("")}.each do |value, written|
+      text(M::Inject.apply_value(json, M::Location::Json, "q", value)).should end_with(%({"a":1,"q":#{written}}))
+    end
+  end
+end
+
 # The cache-buster appends a gori-authored query param to the request line (P7: gori's OWN probe,
 # not operator bytes being replayed) and reports the {at, delta} a span-carrying caller needs.
 describe "Gori::Miner::Inject.cachebuster" do
