@@ -24,12 +24,14 @@ export PATH="$PWD/$tmp:$PATH"
 
 # ECR runs a nested Crystal compiler. A successful build must finish both
 # the macro executable and the enclosing test binary.
-printf '%s' '<%= @value %>' > "$tmp/value.ecr"
+printf '%s' '<%= value %>' > "$tmp/value.ecr"
 cat > "$tmp/widget.cr" <<EOF
 require "spec"
 require "ecr"
 
 struct Widget(T)
+  private getter value : T
+
   def initialize(@value : T)
   end
 
@@ -38,7 +40,8 @@ struct Widget(T)
   end
 end
 EOF
-for n in {1..21}; do
+# Cross the threshold for a separate code generation GC budget.
+for n in {1..33}; do
   cat > "$tmp/${n}_spec.cr" <<EOF
 require "./widget"
 it("renders $n") { Widget.new($n).render.should eq("$n") }
@@ -49,12 +52,17 @@ if [[ ! -s $tmp/llc-19.log ]] || (( $(wc -l < "$tmp/llc-19.log") > 4 )); then
   echo "Expected one to four LLVM workers from the spec compiler" >&2
   exit 1
 fi
-echo 'Widget.new(0).undefined_method' >> "$tmp/1_spec.cr"
-if scripts/run_specs.sh ci "$tmp" 2>"$tmp/error"; then
-  echo 'The compiler accepted an invalid method call' >&2
-  exit 1
-fi
-grep -q 'undefined_method' "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+
+expect_error() {
+  printf '%s\n' 'require "./widget"' "$1" > "$tmp/1_spec.cr"
+  if scripts/run_specs.sh ci "$tmp" 2>"$tmp/error"; then
+    echo "The compiler accepted $1" >&2
+    exit 1
+  fi
+  grep -Fq "$2" "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+}
+expect_error 'Widget.new(0).undefined_method' 'undefined_method'
+expect_error 'Widget.new(0).value' "private method 'value'"
 
 # The app compiles from a file. Exercise relative imports, an external C
 # variable and a captured nilable across the cleanup and codegen passes.
@@ -83,15 +91,19 @@ def label(value : Bool)
   value ? "yes" : "no"
 end
 
-# Read the same captured variable after each type change.
+# Track more reads than fit in the two inline slots before the first
+# reassignment. Each closure must see the later type changes.
 def labels
   # The first read selects the integer overload.
   value = 1
   read = ->{ value }
+  second = ->{ value }
+  third = ->{ value }
   result = [label(read.call)]
   value = "two"
-  result << label(read.call)
+  result << label(second.call)
   value = true
+  result << label(third.call)
   result << label(read.call)
   result
 end
@@ -100,7 +112,7 @@ cat > "$tmp/main.cr" <<'EOF'
 require "./helper"
 abort unless pointerof(FixtureLib.optind).value == FixtureLib.optind
 abort unless last_even([1, 3]).call.nil?
-abort unless labels == ["1", "TWO", "yes"]
+abort unless labels == ["1", "TWO", "yes", "yes"]
 puts last_even([2, 4, 5]).call
 EOF
 export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"

@@ -43,7 +43,17 @@
 
      def initialize(@name : String)
      end
-@@ -1109,7 +1108,6 @@
+@@ -883,8 +882,7 @@
+     property named_args : Array(NamedArgument)?
+     property name_location : Location?
+     @name_size = -1
+-    property doc : String?
+-    property visibility = Visibility::Public
++    property visibility : Visibility = Visibility::Public
+     property? global : Bool
+     property? expansion = false
+     property? args_in_brackets = false
+@@ -1109,7 +1107,6 @@
    class Assign < ASTNode
      property target : ASTNode
      property value : ASTNode
@@ -51,7 +61,7 @@
 
      def initialize(@target, @value)
      end
-@@ -1369,7 +1367,6 @@
+@@ -1369,7 +1366,6 @@
      property external_name : String
      property default_value : ASTNode?
      property restriction : ASTNode?
@@ -59,3 +69,49 @@
      property parsed_annotations : Array(Annotation)?
 
      def initialize(@name : String, @default_value : ASTNode? = nil, @restriction : ASTNode? = nil, external_name : String? = nil, @parsed_annotations : Array(Annotation)? = nil)
+@@ -1909,7 +1905,7 @@
+   class Path < ASTNode
+     property names : Array(String)
+     property? global : Bool
+-    property visibility = Visibility::Public
++    property visibility : Visibility = Visibility::Public
+
+     def initialize(@names : Array, @global = false)
+     end
+--- a/compiler/crystal/semantic/ast.cr
++++ b/compiler/crystal/semantic/ast.cr
+@@ -474,5 +474,9 @@
+     # Local variables associated with this meta variable.
+     # Can be Var or MetaVar.
+-    property(local_vars) { [] of ASTNode }
++    @local_vars = NodeLinks.new
++
++    def add_local_var(var)
++      @local_vars.push(var)
++    end
+
+     def initialize(@name : String, @type : Type? = nil)
+@@ -485,6 +489,5 @@
+       return unless mutably_closured?
+
+-      local_vars = @local_vars
+-      return unless local_vars
++      local_vars = local_vars? || return
+
+       # If a meta var is not readonly and it became a closure we must
+@@ -507,5 +510,5 @@
+     # Is this metavar associated with any local vars?
+     def local_vars?
+-      @local_vars
++      @local_vars unless @local_vars.empty?
+     end
+
+--- a/compiler/crystal/semantic/main_visitor.cr
++++ b/compiler/crystal/semantic/main_visitor.cr
+@@ -3659,5 +3659,5 @@
+         var.bind_to(meta_var)
+       else
+-        meta_var.local_vars << var
++        meta_var.add_local_var(var)
+       end
+     end

@@ -33,7 +33,7 @@ exec_compiler() {
 # Set GC and allocator options only on the compiler process.
 compile_specs() (
   local count=$1 output=$2 divisor=8 driver
-  local flags=(--single-module --threads 1)
+  local flags=(--single-module --threads 1) driver_flags=()
   driver=$(spec_compiler "$count")
   # A concurrent tool installation must not populate a cache entry for
   # a different compiler. The empty string identifies stock Crystal.
@@ -42,13 +42,20 @@ compile_specs() (
     exit 1
   fi
   if [[ -n $driver ]]; then
-    # The planner reserves 32 files for controller-heavy builds.
-    if (( count > 128 )); then
-      divisor=22
-    elif (( count == 32 )); then
-      divisor=26
-    elif (( count > 32 )); then
-      divisor=16
+    # Save the tightest GC budget for when LLVM starts growing its IR.
+    # An explicit user setting applies to the whole build.
+    if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
+      if (( count > 128 )); then
+        driver_flags=(--codegen-gc 22)
+      elif (( count == 32 )); then
+        # The reserved controller batch also needs headroom during inference.
+        divisor=16
+        driver_flags=(--codegen-gc 26)
+      elif (( count > 32 )); then
+        # UI integration batches retain more of the inference heap.
+        divisor=12
+        driver_flags=(--codegen-gc 16)
+      fi
     fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
     export GC_MARKERS=${GC_MARKERS:-4}
@@ -56,7 +63,7 @@ compile_specs() (
     CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
     CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
     export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
-    exec_compiler "$driver" "$output"
+    exec_compiler "$driver" "${driver_flags[@]}" "$output"
   fi
   if (( count > 128 )); then divisor=16; fi
   export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
