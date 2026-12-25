@@ -1,4 +1,6 @@
 require "../support/store"
+require "../../src/gori/cvss"
+require "../../src/gori/notes"
 
 private def em_flow(store : Gori::Store, path : String = "/a") : Int64
   store.insert_flow(Gori::Store::CapturedRequest.new(

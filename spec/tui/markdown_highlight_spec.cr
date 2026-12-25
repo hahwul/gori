@@ -1,4 +1,5 @@
 require "../support/settings"
+require "../../src/gori/tui/wrap"
 require "../../src/gori/tui/highlight"
 
 include Gori::Tui

@@ -1,4 +1,5 @@
 require "./support/unit"
+require "json"
 require "../src/gori/error"
 require "../src/gori/spelling"
 require "../src/gori/store/safe_regexp"

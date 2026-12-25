@@ -1,4 +1,5 @@
 require "../support/store"
+require "../../src/gori/cvss"
 
 # #752: a TUI and a `gori mcp` on one project are two SQLite writers, and a collision between
 # them used to be TERMINAL rather than momentary. The losing write left its statement un-reset,
