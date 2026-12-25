@@ -91,10 +91,13 @@ module Gori
 
         # What a JWT is tried with; no other format decodes its key. Old jjwt drops the characters
         # behind the last full group of four, `java.util.Base64` decodes two or three of them.
-        JWT_SECRETS = (SECRETS + BASE64_KEYS.flat_map do |key|
-          whole = key[0, key.size // 4 * 4]
-          (key.size % 4 == 1 ? {whole} : {whole, key}).map { |text| String.new(Base64.decode(text)) }.to_a
-        end).uniq
+        class_getter jwt_secrets : Array(String) do
+          decoded = BASE64_KEYS.flat_map do |key|
+            whole = key[0, key.size - key.size % 4]
+            (key.size % 4 == 1 ? {whole} : {whole, key}).map { |text| String.new(Base64.decode(text)) }.to_a
+          end
+          (SECRETS + decoded).uniq
+        end
 
         MAX_TOKEN      = 2048
         MAX_CANDIDATES =    8
@@ -291,7 +294,7 @@ module Gori
         private def jwt(token : String, alg : String) : Verdict?
           return nil unless Gori::Jwt::HMAC_DIGEST.has_key?(alg)
           return nil if token.ends_with?('.')
-          return nil unless Gori::Jwt.crack(token, JWT_SECRETS).secret
+          return nil unless Gori::Jwt.crack(token, WeakSigningSecret.jwt_secrets).secret
           Verdict.new("jwt_weak_secret", alg)
         rescue Gori::Jwt::ForgeError
           nil
