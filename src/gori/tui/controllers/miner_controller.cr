@@ -637,7 +637,7 @@ module Gori::Tui
       # macro serialises the mine and an operator otherwise learns that from the stopwatch.
       macro_line = (info = view.macro_info) ? " · #{info.line}" : ""
       if method = engine.write_method
-        kept = ["a gori value"].concat(engine.values).join(" or ")
+        kept = ["a gori value"].concat(engine.values).join(" or ").sub(Miner::LikelyValues::TOKEN, "a likely one")
         return @host.status("#{method} mine started: accepted fields keep #{kept}#{macro_line}", :warn)
       end
       @host.status("mining #{view.target_origin} in the background — watch the bottom bar / notifications#{macro_line}")

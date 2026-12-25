@@ -38,8 +38,8 @@ module Gori::Tui
 
     # What each name is sent with beside a random value (`Miner::Config#values`), each choice with
     # those before it. Any other value is free text: `gori run mine --values` / MCP `values`.
-    VALUE_CHOICES = [([] of String), Miner::SWITCH_VALUES, Miner::SWITCH_VALUES + ["0", "false"]]
-    VALUE_LABELS  = ["random", "+1, true", "+0, false"]
+    VALUE_CHOICES = [([] of String), Miner::SWITCH_VALUES, Miner::DEFAULT_VALUES, Miner::DEFAULT_VALUES + ["0", "false"]]
+    VALUE_LABELS  = ["random", "+1, true", "+likely", "+0, false"]
 
     # Hard ceiling on REQUESTS the run may put on the target (retries and redirect hops
     # each charge it — `Fuzz::CappedBackend`, the same counter `--max-requests` and MCP's
@@ -342,10 +342,10 @@ module Gori::Tui
     private def values_unlisted : String?
       return nil if @values_moved
       if kept = @values_kept
-        return VALUE_CHOICES.includes?(kept) ? nil : "#{kept.join(", ")} (session)"
+        return VALUE_CHOICES.includes?(kept) ? nil : "#{kept.join(", ").sub(Miner::LikelyValues::TOKEN, "likely")} (session)"
       end
       writes = ([@seed] + @extra_seeds).map { |seed| !Miner.write_method(seed.request).nil? }.uniq!
-      writes.size > 1 ? "+1, true (not on requests that write)" : nil
+      writes.size > 1 ? "+1, true, likely (not on requests that write)" : nil
     end
 
     private def adjust_macro(d : Int32) : Nil
@@ -448,7 +448,7 @@ module Gori::Tui
     end
 
     def overlay_box(area : Rect) : Rect?
-      area.card?(54, row_count + 5, 30, 6) # h: title + summary + gap + rows + border
+      area.card?(62, row_count + 5, 30, 6) # h: title + summary + gap + rows + border
     end
 
     def render(screen : Screen, area : Rect) : Nil

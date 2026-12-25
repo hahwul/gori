@@ -60,7 +60,7 @@ module Gori
           # Candidate names the project already used (#1352): tested after `--name` and BEFORE the
           # built-in list and `--wordlist`. Only param-names and response-names are lists of names.
           payload_from_flags(p, "gori run mine", payload_from, "Candidate names") { |spec| name_specs << spec }
-          p.on("--values=LIST", "Values each name NOT found with a random one is sent with again, one full pass per value (default: 1,true — none for a method that writes, like POST; `none` turns them off)") do |v|
+          p.on("--values=LIST", "Values each name NOT found with a random one is sent with again, one full pass per value; @likely is the value a name suggests, such as format=json, and only names that suggest one are sent (default: 1,true,@likely — none for a method that writes, like POST; `none` turns them off)") do |v|
             tokens = v.split(',').map(&.strip).reject(&.empty?)
             abort "gori run mine: --values was empty — name at least one value, or `none`" if tokens.empty?
             values.concat(tokens)
@@ -271,9 +271,8 @@ module Gori
       private def self.run_mine_stream(engine : Miner::Engine, scheme : String, host : String,
                                        port : Int32, config : Miner::Config, format : Symbol,
                                        pool : Fuzz::Pool? = nil) : Nil
-        total = engine.total_names
-        again = engine.values.empty? ? "" : ", then again with #{CLI::Output.term_line(engine.values.join(", "))}"
-        STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{total // engine.passes} names#{again}"
+        again = engine.values.empty? ? "" : ", then again with #{CLI::Output.term_line(Miner.spell_values(engine.values))}"
+        STDERR.puts "mining #{CLI::Output.term_line("#{scheme}://#{host}:#{port}")} · #{config.locations.map(&.label).join("/")} · #{engine.random_tests} names#{again}"
         findings = [] of Miner::Finding
         had_error = false
         listed = false

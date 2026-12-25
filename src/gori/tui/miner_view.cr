@@ -661,8 +661,9 @@ module Gori::Tui
     private def nothing_found_note : String
       return "#{Miner.nothing_found_note([] of String)} (the values row in the options)" unless engine = @engine
       return engine.nothing_found_note unless values = engine.values_to_try
-      # The popup's row holds the switches; any other value is typed on a command line.
-      "#{engine.nothing_found_note} (#{values == Miner::SWITCH_VALUES ? "the values row in the options" : "gori run mine --values"})"
+      # Any value that the popup's row does not offer is typed on a command line.
+      offered = (values - MineConfigOverlay::VALUE_CHOICES.last).empty?
+      "#{engine.nothing_found_note} (#{offered ? "the values row in the options" : "gori run mine --values"})"
     end
 
     private def header_row(screen : Screen, inner : Rect) : Nil

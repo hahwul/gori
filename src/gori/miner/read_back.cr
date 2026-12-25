@@ -19,7 +19,7 @@ module Gori::Miner
   # writing.
   def self.write_note(request : Bytes, values : Array(String) = [] of String) : String?
     return nil unless method = write_method(request)
-    kept = values.empty? ? "a random gori value" : "a random gori value, or #{values.join(" or ")}"
+    kept = values.empty? ? "a random gori value" : "a random gori value, or #{spell_values(values, "or")}"
     "every probe is a #{method}, so a field the target accepts keeps #{kept}"
   end
 
