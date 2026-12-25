@@ -1098,6 +1098,24 @@ end
 # on the CLI only `gori run intercept list/get` did, and this is the listing brought level
 # with it, `--include-sensitive` spelled the same way.
 describe "gori run history --format json — sensitive header values" do
+  it "preserves and redacts headers beyond the History prefetch limit" do
+    with_store do |store|
+      wire = "GET / HTTP/1.1\r\nHost: day.test\r\nX-Pad: #{"x" * 20_000}\r\nCookie: private\r\nX-End: last\r\n\r\n"
+      store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "day.test", port: 443,
+        method: "GET", target: "/", http_version: "HTTP/1.1",
+        head: wire.to_slice, source: Gori::FlowSource::Kind::Proxy))
+      lines = [] of String
+      store.each_history_row(store.recent_flows(1)) do |r, request_head, _|
+        request_head.should eq(wire.to_slice)
+        lines << Gori::CLI::Output.flow_row_json(r, request_head)
+      end
+      headers = JSON.parse(lines.first)["headers"]
+      headers["Cookie"].should eq("[REDACTED]")
+      headers["X-End"].should eq("last")
+    end
+  end
+
   private_head = ("POST /login HTTP/1.1\r\nHost: accounts.test\r\n" \
                   "Authorization: Bearer supersecret\r\nCookie: sid=AAAA\r\nCOOKIE: csrf=BBBB\r\n" \
                   "X-Api-Key: key-9999\r\nSet-Cookie: echoed=1\r\nProxy-Authorization: Basic Zm9v\r\n" \

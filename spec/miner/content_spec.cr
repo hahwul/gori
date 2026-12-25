@@ -112,4 +112,35 @@ describe Gori::Miner::Content do
     huge = String.build { |io| 70_000.times { |i| io << "tok" << i << ' ' } }
     of([huge, huge + "a"]).nil?.should be_true
   end
+
+  describe "a word the page says more often" do
+    page = "status open, status paid, total due. order #{"row " * 5}"
+    rows = ->(n : Int32) { "#{page} visits #{n}" }
+    calibrated = -> { C.of([rows.call(1), rows.call(2)].map(&.to_slice), [rows.call(3).to_slice]).not_nil! }
+
+    it "is seen, when every page said it equally often" do
+      content = calibrated.call
+      moved = content.read("#{rows.call(4)} paid paid".to_slice, [] of {String, String})
+      moved.more.size.should eq(1)
+      content.moved?(moved).should be_true
+      content.read(rows.call(5).to_slice, [] of {String, String}).more.should be_empty
+    end
+
+    it "is not, when the number of times varies" do
+      content = C.of([page, "#{page} paid"].map(&.to_slice), ["#{page} paid paid".to_slice]).not_nil!
+      content.read("#{page} paid paid paid".to_slice, [] of {String, String}).more.should be_empty
+    end
+
+    it "is not, when a candidate's name accounts for it" do
+      calibrated.call.read("#{rows.call(4)} status".to_slice, [{"order_status", "gq00000000"}]).more.should be_empty
+    end
+
+    it "is learned from a control" do
+      content = calibrated.call
+      moved = content.read("#{rows.call(4)} paid".to_slice, [] of {String, String})
+      content.learn(moved).should be_true
+      content.moved?(moved.copy_with(longer: 0)).should be_false
+      content.read("#{rows.call(4)} paid".to_slice, [] of {String, String}).more.should be_empty
+    end
+  end
 end

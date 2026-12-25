@@ -7,6 +7,28 @@ private def seed_note_texts(store, texts : Array(String)) : Nil
 end
 
 describe "MCP list_notes paging" do
+  it "searches, sorts and counts the same UTF-8 text as get_note after a peer edit" do
+    with_store do |store|
+      reader = tools_for(store, allow_actions: false)
+      seed_note_texts(store, ["Title\nshort", "Title\n회의"])
+      args = {sort: "text_bytes_desc", query: "회의", body_only: true}.to_json
+      first = mcp_ok_json(reader, "list_notes", args)
+      first["notes"].as_a.map(&.["id"].as_i).should eq([2])
+
+      # The invalid byte beyond a NUL expands to a three-byte replacement.
+      raw = "Title\n회의\0" + String.new(Bytes[0x80])
+      seed_note_texts(store, [raw, "Title\n회의123", "# 회의\nbody"])
+      page = mcp_ok_json(reader, "list_notes", args)
+      page["revision"].should_not eq(first["revision"])
+      page["notes"].as_a.map(&.["id"].as_i).should eq([1, 2])
+      page["notes"][0]["text_bytes"].should eq(raw.scrub.bytesize)
+      note = mcp_ok_json(reader, "get_note", %({"id":1}))
+      note["text"].as_s.should eq(raw.scrub)
+      note["text_bytes"].should eq(page["notes"][0]["text_bytes"])
+      mcp_ok_json(reader, "list_notes", {query: "\u{FFFD}"}.to_json)["total"].should eq(1)
+    end
+  end
+
   it "pages by offset/limit with has_more and clips a long first line" do
     with_store do |store|
       seed_note_texts(store, ["x" * 20_000] + (2..5).map { |i| "note #{i}" })

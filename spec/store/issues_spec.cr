@@ -45,6 +45,30 @@ describe "Store#each_issue_with_relations" do
   end
 end
 
+describe "Store#issues_page" do
+  it "keeps the list order, exact notes and matched total across an ID chunk" do
+    with_store do |store|
+      store.issues_page(0, 10).should eq({[] of Gori::Store::Issue, 0})
+      size = Gori::Store::ID_CHUNK + 3
+      store.@db.exec(<<-SQL, size * 2)
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < ?)
+        INSERT INTO issues(created_at,updated_at,title,severity,host,notes)
+        SELECT x/10, x, 'Meeting ' || x, x%5, CASE WHEN x%2=0 THEN 'day.test' END,
+               'notes' || char(0) || x FROM n
+        SQL
+      all = store.issues
+      store.issues_page(3, 11).should eq({all[3, 11], all.size})
+      expected = all.select { |issue| issue.host == "day.test" }
+      page, total = store.issues_page(1, size - 2) { |row| row.host == "day.test" }
+      page.should eq(expected[1, size - 2])
+      total.should eq(size)
+      page.last.notes.should eq("notes\0#{page.last.id}")
+      store.issues_page(Int32::MAX, 10) { |row| !row.host.nil? }.should eq({[] of Gori::Store::Issue, size})
+      store.issues_page(Int32::MAX, 10).should eq({[] of Gori::Store::Issue, all.size})
+    end
+  end
+end
+
 describe "Store#insert_issue" do
   it "round-trips embedded NUL bytes in an issue notes body" do
     with_store do |store|

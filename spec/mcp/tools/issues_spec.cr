@@ -2,6 +2,31 @@ require "../../spec_helper"
 require "../../support/mcp_harness"
 require "yaml"
 
+describe "MCP list_issues paging" do
+  it "pages over matching rows and keeps full notes for report formats" do
+    with_store do |store|
+      %w[meeting skip meeting skip meeting].each_with_index do |title, i|
+        store.insert_issue("#{title} #{i}", Gori::Store::Severity::Info, nil, nil, notes: "한" * 201 + " tail #{i}")
+      end
+      store.@db.exec("UPDATE issues SET created_at = id")
+      tools = tools_for(store, allow_actions: false)
+      args = {query: "title:meeting", offset: 1, limit: 1}
+      page = mcp_ok_json(tools, "list_issues", args.to_json)
+      {page["total"], page["returned"], page["next_offset"]}.should eq({3, 1, 2})
+      page["issues"][0]["title"].should eq("meeting 2")
+      page["issues"][0]["notes"].should eq("한" * 200)
+      page["issues"][0]["notes_truncated"].as_bool.should be_true
+      report = mcp_ok_json(tools, "list_issues", args.merge({format: "markdown"}).to_json)
+      report["document"].as_s.should contain("tail 2")
+      report["document"].as_s.should_not contain("tail 4")
+      empty = mcp_ok_json(tools, "list_issues", %({"offset":5}))
+      empty["total"].should eq(5)
+      empty["issues"].as_a.should be_empty
+      empty["next_offset"].raw.should be_nil
+    end
+  end
+end
+
 describe "MCP list_issues query guidance" do
   it "shows how to combine a title and status without matching the host" do
     with_store do |store|

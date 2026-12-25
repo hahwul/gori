@@ -10,7 +10,7 @@ private class NoAnswerBackend < F::Backend
   getter sent : Int32 = 0
 
   def initialize(@origin : F::Origin, @fatal : Array(String) = [] of String,
-                 @dead_after : Int32 = Int32::MAX, @once_at : Int32 = 0,
+                 @dead_after : Int32 = Int32::MAX, @fail_at : Set(Int32) = Set(Int32).new,
                  @every_other_after : Int32 = Int32::MAX, @max_params : Int32 = Int32::MAX)
   end
 
@@ -19,7 +19,7 @@ private class NoAnswerBackend < F::Backend
     raise "runaway: #{@sent} sends" if @sent > 500 # a loop fails the spec instead of hanging it
     Fiber.yield                                    # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
-    if line.count('=') - 1 > @max_params || @sent == @once_at || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
+    if line.count('=') - 1 > @max_params || @fail_at.includes?(@sent) || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
     end
     body = "BASELINE BODY CONTENT"
@@ -33,6 +33,7 @@ private def mine(backend : F::Backend, names : Array(String)) : {Array(M::Findin
   c.concurrency = 2
   c.stability_rounds = 2
   c.retries = 0
+  c.retry_pause = 1.millisecond
   base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
   engine = M::Engine.new(base, http2: false, names: names, backend: backend, config: c)
   findings = [] of M::Finding
@@ -58,18 +59,16 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     done.errors.should eq(0)
   end
 
-  it "calls the names untested when every piece fails, and stops isolating" do
+  it "waits for a target that is gone, and ends the run without splitting a bucket" do
     # 2 stability rounds + 1 control answer, then the target is gone.
     backend = NoAnswerBackend.new(origin, dead_after: 3)
     c_names = (1..300).map { |i| "p#{i}" } # three buckets of 128/128/44
     findings, done = mine(backend, c_names)
     findings.should be_empty
-    done.names_untested.should eq(300)
-    # One bucket was split (its probe + 2 pieces at concurrency 2); the rest were not.
-    # 3 calibration, each bucket's own probe, and ONE isolation — the bucket again, 2 pieces
-    # twice each (retries are off, so a failure has to repeat), and its control. The second
-    # worker waits its turn and finds isolation switched off.
-    backend.sent.should eq(3 + 3 + 1 + 4 + 1)
+    done.names_done.should eq(0) # the bar is left short: they were not tested
+    # 3 calibration, a bucket per worker, the untouched request twice (retries are off, so a
+    # failure has to repeat), and that again after each of six pauses.
+    backend.sent.should eq(3 + 2 + 2 + 6)
   end
 
   it "isolates each of several names that fail, in different pieces or the same one" do
@@ -104,13 +103,14 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
 
   it "does not chase a failure that does not repeat" do
     # One request in the whole run gets no answer: the first bucket probe.
-    backend = NoAnswerBackend.new(origin, once_at: 4)
+    backend = NoAnswerBackend.new(origin, fail_at: Set{4})
     findings, done = mine(backend, names)
     findings.should be_empty
     done.names_untested.should eq(0)
     done.errors.should eq(0)
-    # calibration, the failed probe, its repeat (answered), and the bucket judged once more.
-    backend.sent.should eq(3 + 1 + 1 + 1)
+    # calibration, the failed probe, the untouched request (answered: the target is there), the
+    # probe's repeat, and the bucket judged once more.
+    backend.sent.should eq(3 + 1 + 1 + 1 + 1)
   end
 
   it "ends against a target that fails every other request" do
@@ -123,10 +123,10 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     (done.names_done).should eq(300)
   end
 
-  # ONE bucket, one worker: its probe lands on a failing send and its repeat on an answering
-  # one, every time. Requeued once and failing again, it is written off — not isolated again.
+  # ONE bucket, one worker: its probe fails and its repeat is answered, and it fails again once
+  # it is requeued. It is written off then, not isolated again.
   it "does not requeue the same bucket twice" do
-    backend = NoAnswerBackend.new(origin, every_other_after: 3)
+    backend = NoAnswerBackend.new(origin, fail_at: Set{4, 7})
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -136,7 +136,9 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     M::Engine.new(base, http2: false, names: names, backend: backend, config: c).run do |ev|
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    backend.sent.should eq(3 + 1 + 1 + 1) # calibration, the probe, its repeat, the requeued probe
+    # calibration, the probe, the untouched request (answered both times: the target is there),
+    # the probe's repeat, the requeued probe
+    backend.sent.should eq(3 + 1 + 1 + 1 + 1 + 1)
     done.not_nil!.names_untested.should eq(40)
   end
 

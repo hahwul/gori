@@ -90,9 +90,9 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   end
 
   # Sends 7 and 9 are the controls of the two confirm rounds (2 stability, 1 control, the
-  # bucket probe, its control, then probe/control twice). With no control there is no verdict:
-  # the candidate that showed signal is untested, not clean.
-  it "counts a candidate untested when its confirm controls fail" do
+  # bucket probe, its control, then probe/control twice). With no control there is no verdict,
+  # so the candidate that showed signal is asked once more.
+  it "asks a candidate again when its confirm controls fail" do
     backend = WanderingBackend.new(origin, calm: 1000, secret: "secret", fail: Set{7, 9})
     c = M::Config.new
     c.concurrency = 1
@@ -105,8 +105,8 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
       findings << ev.finding if ev.is_a?(M::FindingEvent)
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    findings.should be_empty
-    done.not_nil!.names_untested.should eq(1)
+    findings.map(&.name).should eq(["secret"])
+    done.not_nil!.names_untested.should eq(0)
     done.not_nil!.errors.should eq(2)
   end
 
