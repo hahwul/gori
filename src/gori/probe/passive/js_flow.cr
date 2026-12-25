@@ -45,11 +45,12 @@ module Gori
           return nil if use.navigation? && twin && JsScan.own_host.matches?(twin.text_at(to, OWN_HOST_WINDOW))
           return nil if sink == TIMER && function?(bytes, sources, to, hi)
           before = calls_in(bytes, lo, from)
+          fixed = constant?(bytes, to, hi)
           given = [{to, hi}, handed_in(bytes, lo, from, hi, stop)].compact.map { |(a, z)| {a, z, calls_in(bytes, a, z)} }
           encoded = nil
           sources.each do |(spans, label)|
             each_span_in(spans, lo, from) do |b, e|
-              next unless hands_on?(bytes, before, label, lo, b, e, from, hi)
+              next unless hands_on?(bytes, before, label, lo, b, e, from, hi, fixed)
               reach = reach(bytes, before, use, label, lo, b, e, from)
               return label if reach.yes?
               encoded ||= label if reach.encoded?
@@ -119,12 +120,13 @@ module Gori
         # `e.data` read back to its callback, per script. The rest stay sources.
         MAX_CALLBACKS = 256
 
-        # A script's source index while its sinks are judged. An `e.data` that a request answers with is
+        # A script's source index while its sinks are judged. An `e.data` that a request answers with, or
+        # that a message handler reads from a sender it has checked (`trusted`), is
         # taken out only once some `e.data` has reached a sink, which few scripts come to.
         class LiveSources
           getter index : SourceIndex
 
-          def initialize(@code : String, @index : SourceIndex)
+          def initialize(@code : String, @index : SourceIndex, @trusted : TrustedBodies? = nil)
             @settled = false
           end
 
@@ -135,19 +137,25 @@ module Gori
               found = yield @index
               break if @settled || found != MESSAGE_DATA
               @settled = true
-              @index = JsScan.without_responses(@code, @index)
+              @index = JsScan.without_known(@code, @index, @trusted.try(&.call) || [] of {Int32, Int32})
             end
             found
           end
         end
 
-        # `index` without the `e.data` that a request answers with.
-        def self.without_responses(code : String, index : SourceIndex) : SourceIndex
+        # Finds the bodies of the message handlers that act only on a sender they know.
+        alias TrustedBodies = -> Array({Int32, Int32})
+
+        # `index` without the `e.data` that a request answers with or that lies in one of `trusted`.
+        def self.without_known(code : String, index : SourceIndex, trusted : Array({Int32, Int32})) : SourceIndex
           at = index.index { |(_, label)| label == MESSAGE_DATA } || return index
           left = index.dup
           spans = index[at][0]
           read = 0
-          spans = spans.select { |(b, _)| (read += 1) > MAX_CALLBACKS || !response?(code.to_slice, b) }
+          spans = spans.reject do |(b, _)|
+            next true if trusted.any? { |(from, to)| from <= b < to }
+            (read += 1) <= MAX_CALLBACKS && response?(code.to_slice, b)
+          end
           spans.empty? ? left.delete_at(at) : (left[at] = {spans, MESSAGE_DATA})
           left
         end
@@ -197,16 +205,20 @@ module Gori
         # lone `"/"`, which `/evil.test` turns into another host, nor a literal that is only compared
         # (`"/login"===location.pathname?next:"/"`).
         # The page's own path does it too, with a query behind it.
+        # So does its own origin, with a path or a query behind it (`location.origin+"/a?q="+x`), and the
+        # scheme put back in front of the rest of its own URL (`"https://"+location.href.split("//")[1]`).
         class_getter own_host : Regex do
-          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()})
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()|\A\s*(?:["'`]{2}\s*\.concat\(\s*|["'`]\$\{\s*)?#{JsScan.site_origin}\s*(?:\}|[+,])\s*(?:["'`]?[/?#]|(?:[\w$]+\??\.)*location\??\.pathname)|\A\s*["'`]https?://["'`]\s*\+\s*(?:[\w$]+\.)*location\.href\s*\.split\(\s*["'`]//["'`]\s*\)\s*\[\s*1\s*\]})
         end
+
+        class_getter site_origin : Regex { %r{(?:["'`]//["'`]\s*\+\s*)?(?:[\w$]+\??\.)*location\??\.(?:origin|protocol\s*\+\s*["'`]//["'`]\s*\+\s*(?:[\w$]+\??\.)*location\??\.host(?:name)?|host)\b} }
 
         class_getter own_path : Regex { /(?:\$\{)?(?:[\w$]+\??\.)*location\??\.pathname/ }
         OWN_HOST_WINDOW = 120
 
-        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]`, nor the
-        # `.substring(location.protocol.length)` of an http→https redirect.
-        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|slice|at)\b)|match\s*\(|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|[\w.$]*\bprotocol\.length))/) }
+        # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]` or `.slice(0,-1)`, nor
+        # the `.substring(location.protocol.length)` and `.slice(4)` of an http→https redirect.
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|at)\b|\.slice\s*\(\s*(?!0\s*,))|match\s*\(|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|\d\s*\)|[\w.$]*\bprotocol\.length))/) }
 
         URL_PART_WINDOW = 120
 
@@ -226,7 +238,21 @@ module Gori
                          end
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
-          !whole_url || part_taken?(bytes, k, hi)
+          !whole_url || part_taken?(bytes, k, hi) || path_cut?(bytes, lo, b, e, k, hi)
+        end
+
+        # `location.pathname.slice(3)` with nothing in front of it: what is left of `/en//evil.test` is
+        # another host. A whole URL cut there has only lost its scheme.
+        class_getter short_cut : Regex { Utf8.tolerant(/\A\s*\.(?:slice|substr|substring)\s*\(\s*[1-9]\s*\)/) }
+        PATHNAME = "pathname".to_slice
+
+        private def self.path_cut?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, k : Int32, hi : Int32) : Bool
+          return false unless word_before?(bytes, b, e, PATHNAME)
+          i = b
+          while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
+            i -= 1
+          end
+          skip_space_back(bytes, i, lo) == lo && JsScan.short_cut.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
         end
 
         # What is read off a parsed URL: `new URL(location.href).searchParams.get("next")`,
@@ -464,16 +490,22 @@ module Gori
         # A source in front of the sink. Joined to it (`$(location.hash).html(x)`,
         # `fetch(location.hash.slice(1)).then(t=>el.innerHTML=t)`) it counts. In a condition, or
         # behind a `,` or a `?`, it is another expression, whose value goes on only through a name:
-        # `e=location.hash.slice(1),el.innerHTML=e`.
+        # `e=location.hash.slice(1),el.innerHTML=e`. Never into a sink whose value is a constant (`fixed`).
         private def self.hands_on?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32,
-                                   b : Int32, e : Int32, from : Int32, hi : Int32) : Bool
-          return carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
+                                   b : Int32, e : Int32, from : Int32, hi : Int32, fixed : Bool) : Bool
+          return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
           if request = calls.find { |call| call.kind.request? && call.holds?(b) }
             # The page's own URL brings back the page (a PJAX refresh).
             return false if WHOLE_URL.includes?(label) && !part_taken?(bytes, e, from)
             return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
-          joined?(bytes, e, from) || carried?(bytes, lo, b, e, hi)
+          joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
+        end
+
+        # Does the value a sink takes at [to, hi) name nothing (`el.innerHTML="Step 2"`)? No variable that a
+        # source was given to is in it then.
+        private def self.constant?(bytes : Bytes, to : Int32, hi : Int32) : Bool
+          (to...hi).none? { |i| ident_char?(bytes[i].unsafe_chr) }
         end
 
         # Does the expression with a source that ends at `e` go on into the sink at `from`: as the
@@ -677,11 +709,14 @@ module Gori
         private def self.function?(bytes : Bytes, sources : SourceIndex, to : Int32, hi : Int32) : Bool
           i = skip_space(bytes, to, hi)
           return true if bytes[i, word_end(bytes, i, hi) - i] == FUNCTION
+          return true if JsScan.bound_function.matches?(Utf8.text(bytes[i, {hi - i, URL_PART_WINDOW}.min]))
           arrow = arrow_at(bytes, i, hi) || return false
           sources.none? { |(spans, _)| span_within?(spans, to, arrow) }
         end
 
         FUNCTION = "function".to_slice
+        # `this.go.bind(this,location.hash)`, `$.proxy(this.go,this,…)`, `_.partial(go,…)`.
+        class_getter bound_function : Regex { Utf8.tolerant(/\A(?:[\w$]+(?:\.[\w$#]+)*\.bind|(?:\$|jQuery)\.proxy|(?:_|lodash)\.partial(?:Right)?)\s*\(/) }
 
         private def self.skip_space(bytes : Bytes, i : Int32, hi : Int32) : Int32
           while i < hi && bytes[i].unsafe_chr.ascii_whitespace?

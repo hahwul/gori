@@ -15,7 +15,8 @@ module Gori
       # `e.data` counts only in a script that listens for messages (Cspt's gate): without a
       # listener it is an AJAX response or an event payload. A source wrapped in
       # `encodeURIComponent(…)` is Low in an HTML sink: only `'` survives the encoding, which breaks
-      # out of a JS string in an inline handler and of nothing else.
+      # out of a JS string in an inline handler and of nothing else. So is one the attacker cannot set
+      # from outside (a cookie, web storage, `history.state`): it takes a second bug to fill it.
       class DomXss < Rule
         def info : RuleInfo
           RuleInfo.new("dom_xss", "DOM-based XSS (suspected)",
@@ -23,18 +24,23 @@ module Gori
             Category::CLIENT)
         end
 
+        # What only the page itself, or somebody already on its site, has written. A link sets none of it.
+        OWN_STORES = {"document.cookie", "web storage", "history.state"}
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           scripts = ctx.client_code
           return if scripts.empty?
           seen = Set(String).new
           scripts.each_with_index do |code, i|
-            JsScan.source_sink_pairs(code, ctx.client_taint_index[i], ctx.client_scripts_nocomment[i]).each do |(src, sink)|
+            kept = ctx.client_scripts_nocomment[i]
+            trusted = -> { PostMessage.trusted_bodies(kept, code) }
+            JsScan.source_sink_pairs(code, ctx.client_taint_index[i], kept, trusted).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).
               next unless seen.add?("#{src} #{sink}")
               acc << Detection.new("dom_xss", Category::CLIENT, ctx.host, ctx.url,
                 "Possible DOM-based XSS (#{sink} sink)",
-                src.ends_with?(JsScan::ENCODED) ? Store::Severity::Low : Store::Severity::Medium,
+                src.ends_with?(JsScan::ENCODED) || OWN_STORES.includes?(src) ? Store::Severity::Low : Store::Severity::Medium,
                 "#{src} → #{sink}", ctx.fid)
             end
           end

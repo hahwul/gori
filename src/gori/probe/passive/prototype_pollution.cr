@@ -36,13 +36,17 @@ module Gori
         MAX_ASSIGNMENTS = 64
 
         # What else only links one object to a prototype the code names: a class's own (`e.__proto__ =
-        # Buffer.prototype`), a literal (`t.__proto__ = null`), the fallback of `Object.setPrototypeOf`
+        # Buffer.prototype`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
+        # `t.__proto__={__proto__:u}`), the fallback of `Object.setPrototypeOf`
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\})\s*(?:[;,)}\n]|\z))/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*__proto__\s*:)/) }
         class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
+        # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
+        # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).
+        class_getter guarded_link : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*&&\s*\(?\s*[\w$]+\s*\.__proto__\s*=\s*\1\z|\bif\s*\(\s*[\w$]+\s*\)\s*\{?\s*[\w$]+\s*\.__proto__\s*=\s*[\w$]+\z/) }
 
         # Is every `x.__proto__ =` in `code` one of these?
         def self.only_links?(code : String) : Bool
@@ -60,6 +64,7 @@ module Gori
           near = {at - FALLBACK_WINDOW, 0}.max
           return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
           return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
+          return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near]))
           from = {at - HELPER_WINDOW, 0}.max
           inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
         end
@@ -69,39 +74,63 @@ module Gori
         # An assignment to `_`. Group 1 when the value is something of the script's own, which a
         # minifier called that (`_=new Map`, `_={}`, `_=0`, `_=e=>`).
         class_getter underscore_assigned : Regex { Utf8.tolerant(/(?<![\w$.#])_\s*=(?!=)\s*(new\b|[\d"'`\[{!]|-\d|(?:async|function|null|void|true|false|document|class)\b|[\w$]+\s*=>|\([\w$,\s]*\)\s*=>)?/) }
-        MAX_UNDERSCORES = 256
 
         # Is the `_` of every lodash call in `code` the script's own? The assignment that counts is the
-        # last one in scope before the call, or else the first behind it.
+        # last one in scope before the call, or else the first behind it (`function` and `var` are
+        # hoisted), in the call's block or one around it.
         def self.own_underscore?(re : Regex, kept : String, stripped : String) : Bool
           return false unless kept.bytesize == stripped.bytesize
           live = stripped.to_slice
-          assigned = [] of {Int32, Bool}
-          stripped.scan(underscore_assigned) do |m|
-            break if assigned.size == MAX_UNDERSCORES
-            assigned << {m.byte_begin(0), !m[1]?.nil?}
-          end
-          return false if assigned.none?(&.[1])
-          tried = 0
+          marks = [] of {Int32, Bool?} # where, and whether the assignment is the script's own; nil for a call
+          stripped.scan(underscore_assigned) { |m| marks << {m.byte_begin(0), !m[1]?.nil?} }
+          return false if marks.none?(&.[1])
           kept.scan(re) do |m|
             at = m.byte_begin(0)
-            next if live[at] == ' '.ord
-            return false if (tried += 1) > MAX_CALLS
-            return false unless assignment_for(assigned, live, at).try(&.[1])
+            marks << {at, nil} unless live[at] == ' '.ord
           end
-          true
+          marks.sort_by!(&.[0])
+          calls_own_only?(live, marks)
         end
 
-        private def self.assignment_for(assigned : Array({Int32, Bool}), live : Bytes, at : Int32) : {Int32, Bool}?
-          behind = assigned.index { |(start, _)| start > at } || assigned.size
-          reaches = ->(entry : {Int32, Bool}) { (entry[0] - at).abs <= SCOPE_WINDOW && JsScan.in_scope?(live, entry[0], at) }
-          assigned[{behind - NEAR_ASSIGNMENTS, 0}.max...behind].reverse_each.find(&reaches) ||
-            assigned[behind, NEAR_ASSIGNMENTS].find(&reaches)
+        # A block of the script: whether the last assignment that holds in it is the script's own (nil:
+        # none yet), and whether a call in it still waits for one.
+        private alias Block = {Bool?, Bool}
+
+        # One walk over `live`, whatever the number of marks: jQuery alone has fourteen calls, and the
+        # assignment they all read stands 40 KB in front of the last.
+        private def self.calls_own_only?(live : Bytes, marks : Array({Int32, Bool?})) : Bool
+          blocks = [{nil, false}] of Block
+          pos = 0
+          marks.each do |(at, own)|
+            pos = walk_blocks(live, pos, at, blocks)
+            assigned, waiting = blocks[-1]
+            if own.nil?
+              return false if assigned == false
+              blocks[-1] = {nil, true} if assigned.nil?
+            else
+              return false if waiting && !own
+              blocks[-1] = {own, false}
+            end
+          end
+          blocks.none?(&.[1])
         end
 
-        MAX_CALLS        =    8
-        NEAR_ASSIGNMENTS =   16
-        SCOPE_WINDOW     = 4000
+        # Opens and closes the blocks of [pos, to). What a block has assigned is gone behind it, and a
+        # call still waiting in it waits in the one around it.
+        private def self.walk_blocks(live : Bytes, pos : Int32, to : Int32, blocks : Array(Block)) : Int32
+          while pos < to
+            case live[pos]
+            when '\\'.ord then pos += 1 # escaped, in a regex literal
+            when '{'.ord  then blocks << {blocks[-1][0], false}
+            when '}'.ord
+              if blocks.size > 1 && blocks.pop[1]
+                blocks[-1] = {blocks[-1][0], true}
+              end
+            end
+            pos += 1
+          end
+          pos
+        end
 
         # Assignment into a prototype key, dot or (possibly quoted) bracket form, plus the
         # deep-merge/assign APIs most commonly behind real CVEs.

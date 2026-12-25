@@ -783,4 +783,97 @@ describe Gori::Probe::Passive::DomXss do
       }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
     end
   end
+
+  describe "what the app or a checked sender decides" do
+    js = ->(code : String) {
+      found = [] of {String?, Gori::Store::Severity}
+      with_store do |store|
+        dom(store, content_type: "application/javascript", body: code).each { |d| found << {d.evidence, d.severity} }
+      end
+      found
+    }
+    medium = Gori::Store::Severity::Medium
+    low = Gori::Store::Severity::Low
+
+    it "does not report a message from a sender the handler checks" do
+      {
+        %q(window.addEventListener("message",e=>{if(e.origin!==T)return;el.innerHTML=e.data});),
+        %q(window.addEventListener("message",function(t){if(t.source===frame.contentWindow){el.innerHTML=t.data}});),
+        %q(function onMsg(e){if(!A.includes(e.origin))return;el.innerHTML=e.data}window.addEventListener("message",onMsg);),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(window.addEventListener("message",e=>{el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(e.origin.indexOf("trusted.com")<0)return;el.innerHTML=e.data});),
+        # Another handler's check says nothing about this one.
+        %q(window.addEventListener("message",e=>{if(e.origin!==T)return;run(e.data)});window.addEventListener("message",e=>{el.innerHTML=e.data});),
+        # Any frame may send a consent call.
+        %q(window.addEventListener("message",e=>{if(e.data.__tcfapiReturn&&e.origin!==T){}el.innerHTML=e.data});),
+        %q($(window).on("message",function(e){$("#x").html(e.originalEvent.data)});),
+        %q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);),
+      }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
+    end
+
+    it "lowers a source that only the page itself writes" do
+      js.call("el.innerHTML=document.cookie").should eq([{"document.cookie → innerHTML", low}])
+      js.call(%q(location.href=sessionStorage.getItem("returnTo")||"/")).should eq([{"web storage → location assignment", low}])
+      js.call("el.innerHTML=history.state.html").should eq([{"history.state → innerHTML", low}])
+      js.call("el.innerHTML=window.name").should eq([{"window.name → innerHTML", medium}])
+    end
+
+    it "does not report a navigation to the page's own origin" do
+      {
+        %q(window.location.href=window.location.origin+"/search?q="+new URLSearchParams(location.search).get("q");),
+        %q(location.replace(location.origin+"/#/"+location.hash.slice(1));),
+        %q(location.href=location.protocol+"//"+location.host+"/a?q="+location.hash.slice(1);),
+        %q(location.href="//"+location.host+"/a?q="+location.hash.slice(1);),
+        %q(location.href=`${location.origin}/a?q=${location.hash.slice(1)}`;),
+        %q(location.href="".concat(location.origin,"/a?q=").concat(location.hash.slice(1));),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(location.href=location.origin+location.hash.slice(1);),
+        %q(location.href="/"+location.hash.slice(1);),
+        %q(location.href="//"+location.hash.slice(1);),
+        %q(location.href="https://"+location.hash.slice(1);),
+      }.each { |code| js.call(code).should eq([{"location.hash → location assignment", medium}]), code }
+    end
+
+    it "does not take a page that rewrites its own URL for a redirect" do
+      {
+        %q(location.href="https"+location.href.slice(4);),
+        %q(location.href="https://"+window.location.href.substring(7);),
+        %q(location.href="https://"+location.href.split("//")[1];),
+        %q(location.href="/"+lang+location.pathname.substring(3)+location.search;),
+        %q(location.href=location.pathname.split("/").slice(0,-1).join("/");),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(location.href=location.href.split("next=")[1];),
+        %q(location.href=location.href.substring(location.href.indexOf("u=")+2);),
+        %q(location.href=location.pathname.split("/out/")[1];),
+        %q(location.href=location.pathname.slice(4);),
+        %q(location.href="/"+location.href.split("#/")[1];),
+      }.each { |code| js.call(code).should eq([{"location.href → location assignment", medium}]), code }
+    end
+
+    it "does not take a function bound to a value for a string of code" do
+      {
+        "setTimeout(this.go.bind(this,location.hash),100);",
+        "setTimeout($.proxy(this.go,this,location.hash),100);",
+        "setTimeout(_.partial(go,location.hash),100);",
+      }.each { |code| js.call(code).should be_empty, code }
+      js.call(%q(setTimeout("go('"+location.hash.slice(1)+"')",0);)).size.should eq(1)
+      js.call("setTimeout(location.hash.slice(1),0);").size.should eq(1)
+    end
+
+    it "does not carry a source into a sink that takes a constant" do
+      {
+        %q(h=location.hash,h&&go(h),el.innerHTML="Step 2";),
+        %q(s.page=location.href,ga("send",s),el.innerHTML="";),
+      }.each { |code| js.call(code).should be_empty, code }
+      {
+        %q(h=location.hash,el.innerHTML="<b>"+h+"</b>";),
+        %q(h=location.hash,el.innerHTML=`<b>${h}</b>`;),
+        %q((e=>el.innerHTML=e)(location.hash);),
+      }.each { |code| js.call(code).size.should eq(1), code }
+    end
+  end
 end

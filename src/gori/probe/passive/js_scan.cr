@@ -107,7 +107,7 @@ module Gori
         LOCATION_SLOT = 8
 
         # The names a message handler's event goes by.
-        MESSAGE_VARS = %w[e ev evt event msg message]
+        MESSAGE_VARS = %w[e ev evt event msg message originalEvent]
 
         # Whether the `MESSAGE_DATA` source matches at all. Its short names leave PCRE no literal to
         # skip to, so it was two thirds of the source index (7µs of 10µs over an 11 KB script);
@@ -120,7 +120,8 @@ module Gori
         # Two patterns, each with a literal PCRE skips ahead on.
         class_getter message_handlers : Array(Regex) do
           function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*(?:\)\s*)?=>)/
-          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/)]
+          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/),
+           Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), Utf8.tolerant(/\bmessageEvent\s*,#{function}/)]
         end
 
         class_getter data_member : Regex { Utf8.tolerant(/\.data\b/) }
@@ -656,8 +657,10 @@ module Gori
         # occurrence that has a taint source in the same statement (bounded by ;{} / newline
         # within WINDOW chars each side). Empty when no sink co-occurs with a source.
         # `kept` is the same script with string contents intact, read for the literal a navigation's
-        # URL opens with.
-        def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil) : Array({String, String})
+        # URL opens with. `trusted` finds the message handlers that check their sender: what they read is
+        # not the attacker's.
+        def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil,
+                                   trusted : TrustedBodies? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -675,7 +678,7 @@ module Gori
           return pairs if sources.empty?
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           judged = 0
-          live = LiveSources.new(code, sources)
+          live = LiveSources.new(code, sources, trusted)
           JsScan.sinks.each do |(sink_re, sink_label)|
             found = Set(String).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
@@ -777,7 +780,7 @@ module Gori
         # `kept` is the same script with string contents intact (`strip_comments`): a source after
         # a literal `?` lands in the query, where `../` re-points nothing.
         def self.request_source_pairs(code : String, sources = source_spans(code), messages = false,
-                                      kept : String? = nil) : Array({String, String})
+                                      kept : String? = nil, trusted : TrustedBodies? = nil) : Array({String, String})
           pairs = [] of {String, String}
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
@@ -793,7 +796,7 @@ module Gori
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
               all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
-                                            router_spans(code))
+                                            router_spans(code), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, lo, hi)

@@ -65,7 +65,9 @@ module Gori
         end
 
         # A fourth numeric part refuses (`1.12.4.1`); a content hash after the version does not.
-        VER         = "(\\d{1,4}\\.\\d{1,4}(?:\\.\\d{1,4})?)(?![\\w+-]|\\.\\d{1,4}(?![0-9a-f]))"
+        VER = "(\\d{1,4}\\.\\d{1,4}(?:\\.\\d{1,4})?)(?![\\w+-]|\\.\\d{1,4}(?![0-9a-f]))"
+        # `bootstrap-3.3.7-dist/`, the folder the release archive unpacks to.
+        DIST        = "(\\d{1,4}\\.\\d{1,4}(?:\\.\\d{1,4})?)-dist(?=/)"
         BANNER_LEAD = "(?m)^[\\s*!/]*(?:@license\\s+)?"
         # What follows the version in each library's real banner, so a requirement such as
         # `jQuery v1.7.0 (or newer)` in a plugin's header is not read as the library itself.
@@ -90,7 +92,7 @@ module Gori
               banner("jQuery(?: JavaScript Library)? v", JQUERY_END),
               [Advisory.new(ANY, {3, 5, 0}, "XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0")]),
             # `/ui/1.12.1/jquery-ui.min.js` is where code.jquery.com keeps it.
-            Library.new("jQuery UI", ["jqueryui", "jquery-ui", "ui"], file("jquery-ui"),
+            Library.new("jQuery UI", ["jqueryui", "jquery-ui", "jquery.ui", "ui"], file("jquery-ui", "custom"),
               banner("jQuery UI (?:- )?v?", "(?: - \\d{4}-|#{LINE_END})"),
               [Advisory.new(ANY, {1, 13, 2}, "XSS in widget options and labels (CVE-2021-41184/CVE-2022-31160) fixed by 1.13.2")]),
             Library.new("AngularJS", ["angular.js", "angularjs", "angular"], file("angular"),
@@ -117,14 +119,18 @@ module Gori
         class_getter path_versions : Array(Regex) do
           libraries.map do |library|
             names = library.aliases.map { |a| Regex.escape(a) }.join('|')
-            Utf8.tolerant(Regex.new("(?:\\A|/)(?:#{names})(?:@|/|-v?|\\.)#{VER}"))
+            Utf8.tolerant(Regex.new("(?:\\A|/)(?:#{names})(?:@|/|-v?|\\.)(?|#{VER}|#{DIST})"))
           end
         end
 
+        # `code.angularjs.org/1.6.9/angular.min.js`: that host serves nothing else.
+        class_getter angular_host : Regex { Utf8.tolerant(Regex.new("\\A\\s*(?:https?:)?//code\\.angularjs\\.org/#{VER}/", Regex::Options::IGNORE_CASE)) }
         class_getter query_version : Regex { Utf8.tolerant(Regex.new("(?:\\A|&)ver=#{VER}(?:&|\\z)")) }
         class_getter script_src : Regex { Utf8.tolerant(/\s(?:data-rocket-)?src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i) }
 
         BANNER_WINDOW = 1024
+        # Vulnerable builds named per page.
+        MAX_LIBRARIES = 32
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
@@ -156,13 +162,16 @@ module Gori
 
         private def from_page(ctx : Context, acc : Array(Detection)) : Nil
           comments = nil.as(Array({Int32, Int32})?)
+          seen = Set({String, String}).new
           ctx.subresource_tags.each do |(at, tag)|
             next unless tag.size > 7 && tag[1, 6].compare("script", case_insensitive: true) == 0
             next unless m = VulnerableJsLibrary.script_src.match(tag)
             next unless hit = url_hit(m[1]? || m[2]? || m[3])
             spans = comments ||= comment_spans(ctx.client_body_text || "")
             next if spans.any? { |(s, e)| s <= at && at < e }
+            next unless seen.add?({hit[0].name, hit[1]})
             report(ctx, acc, *hit)
+            break if seen.size == MAX_LIBRARIES
           end
         end
 
@@ -207,6 +216,7 @@ module Gori
           VulnerableJsLibrary.libraries.each_with_index do |library, i|
             next unless library.file.matches?(name) || package?(library, name)
             m = VulnerableJsLibrary.path_versions[i].match(path)
+            m ||= VulnerableJsLibrary.angular_host.match(url.scrub) if library.name == "AngularJS"
             if m.nil? && query && path.includes?("/wp-includes/")
               m = VulnerableJsLibrary.query_version.match(query)
             end
