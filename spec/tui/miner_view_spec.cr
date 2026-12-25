@@ -217,7 +217,7 @@ describe Gori::Tui::MinerView do
     view.begin_run
     view.append_finding(Gori::Miner::Finding.new("debug", Gori::Miner::Location::Query,
       Gori::Miner::Evidence::Content, Gori::Miner::Confidence::Confirmed, nil, 200, 40_i64, value: "1"))
-    view.apply_progress(Gori::Miner::Progress.new(30_i64, 30_i64, 12_i64, 1, 0_i64, passes: 3, value: "true"))
+    view.apply_progress(Gori::Miner::Progress.new(30_i64, 30_i64, 12_i64, 1, 0_i64, passes: 3))
     view.finish_run
     backend = MemoryBackend.new(100, 30)
     view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 30), true)

@@ -97,8 +97,10 @@ module Gori::Miner
                               params : Array({String, String}),
                               add_cl_when_missing : Bool = false) : {Bytes, Array({Int32, Int32})}
       return {seed.request, [] of {Int32, Int32}} if params.empty?
-      if value = seed.value
-        params = params.map { |(name, _)| {name, value} }
+      case value = seed.value
+      in String       then params = params.map { |(name, _)| {name, value} }
+      in LikelyValues then params = params.map_with_index { |(name, _), i| {name, value.for(name, i)} }
+      in Nil
       end
       case location
       in Location::Query     then inject_query(seed.request, params)
@@ -126,16 +128,16 @@ module Gori::Miner
       getter body : Bytes
       getter eol : String
       getter sep : Bytes
-      # What every parameter added to it is sent with, whatever its pair says: a run that tries one
-      # value on all names (`Config#values`). nil: each its own.
-      getter value : String?
+      # What the parameters added to it are sent with, whatever their pairs say: the one value a run
+      # tries on all names (`Config#values`), or what each name suggests. nil: each its own.
+      getter value : (String | LikelyValues)?
 
       def initialize(@request : Bytes)
         @head, @body, @eol, @sep = Inject.split_sep(@request)
       end
 
-      # The same request, whose added parameters all carry `value`.
-      def carrying(value : String) : Seed
+      # The same request, whose added parameters carry `value`.
+      def carrying(value : String | LikelyValues) : Seed
         dup.tap(&.value=(value))
       end
 
@@ -427,18 +429,21 @@ module Gori::Miner
       # One mark per `"n":"v"` fragment; the commas between them are framing.
       marks = Array({Int32, Int32}).new(params.size)
       # A schema that takes a boolean turns the string "true" down.
-      literal = seed.value.try { |value| value.valid_encoding? && JSON_LITERAL.matches?(value) }
       members = String.build do |io|
         params.each_with_index do |(n, v), i|
           io << ',' if i > 0
           start = io.bytesize
           n.to_json(io)
           io << ':'
-          literal ? (io << v) : v.to_json(io)
+          seed.value && json_literal?(v) ? (io << v) : v.to_json(io)
           marks << {start, io.bytesize}
         end
       end
       insert(seed, seed.json_slots, members, marks, add_cl)
+    end
+
+    private def self.json_literal?(value : String) : Bool
+      value.valid_encoding? && JSON_LITERAL.matches?(value)
     end
 
     # A value that is itself JSON and no string.

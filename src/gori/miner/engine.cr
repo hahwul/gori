@@ -178,7 +178,7 @@ module Gori::Miner
 
     # The values each name is sent with after the random one, and the one that is out now.
     getter values : Array(String)
-    @value : String? = nil
+    @value : (String | LikelyValues)? = nil
     # Where those are still worth sending (`try_values`): every location until then.
     @open : Array(Location)
     # The ones that went out, and the locations none of them went to.
@@ -188,8 +188,7 @@ module Gori::Miner
     # The values worth mining with after a run that found nothing. nil where the target refuses any
     # name, whatever comes with it.
     def values_to_try : Array(String)?
-      return if refuses_any_name?
-      @values_sent.empty? ? SWITCH_VALUES : ["admin"]
+      Miner.values_after(@values_sent) unless refuses_any_name?
     end
 
     # What this run could not see (`Miner.nothing_found_note`).
@@ -213,7 +212,7 @@ module Gori::Miner
     # The read-back's outcome, once the run is over — see `ReadBack#note`.
     def read_back_note : String?
       return unless note = @read_back.try(&.note)
-      @values_sent.empty? ? note : "#{note}; #{@values_sent.join(", ")} went out after that, so an accepted field may hold one of them now"
+      @values_sent.empty? ? note : "#{note}; #{Miner.spell_values(@values_sent)} went out after that, so an accepted field may hold one of them now"
     end
 
     def initialize(@base : Bytes, @http2 : Bool, @names : Array(String),
@@ -264,10 +263,16 @@ module Gori::Miner
     # progress denominator. Computed up front (also surfaces an empty wordlist early), and once more
     # when the page has added its own names (`take_page_names`).
     def total_names : Int64
-      @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 } * passes
+      @config.locations.sum(random_tests) { |loc| values.sum(0_i64) { |value| names_for(loc, value).size.to_i64 } }
     end
 
-    # How often a name that is not found goes out: with a random value, and with each of `values`.
+    # Those of them with a random value, which every name goes out with.
+    def random_tests : Int64
+      @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 }
+    end
+
+    # How often a name that is not found goes out, at most: with a random value, and with each of
+    # `values`.
     def passes : Int32
       values.size + 1
     end
@@ -388,6 +393,7 @@ module Gori::Miner
         -> { pace(pace_interval) }, on_control: ledger.try { |sent| ->sent.record_control(Array({String, String})) },
         seed: @seed, limiter: @limiter, reader: @reader, side_by_side: side_by_side).calibrate(@open, widths, samples)
         .tap do |found|
+          next if @value.is_a?(LikelyValues) # one of those may be what the target did not take
           widths.each do |loc, asked|
             took = found.width_for(loc)
             @taken[loc] = {took, value_bytes(loc)} if took && took < asked
@@ -410,8 +416,7 @@ module Gori::Miner
     # Put the names the untouched page uses itself behind the ones that were asked for and in front of
     # the rest, and note which are new. They cost no request to learn, and no list has them.
     private def take_page_names(report : Baseline::Report) : Baseline::Report
-      page = report.samples.find { |sample| sample.metrics.status == report.status }.try(&.page)
-      return report unless page
+      return report unless page = usual_page(report)
       known = @names.to_set
       spelled = @names.map(&.downcase).to_set # a header's name is the same in any case
       given = PageNames.of(page.body, own_hosts).select do |name|
@@ -421,14 +426,18 @@ module Gori::Miner
       end
       return report if given.empty?
       @names = (@names.first(asked) + given + @names).uniq!
-      @valid.clear
-      @carriable.clear
+      [@valid, @carriable, @suggesting].each(&.clear)
       @names_total = total_names
       fresh = given.reject { |name| known.includes?(name) }
       return report if fresh.empty?
       some = fresh.first(3).join(", ") + (fresh.size > 3 ? ", …" : "")
       @page_names_note = "#{Gori.plural(fresh.size, "name")} the page uses added to the list (#{some})"
       noting_page_names(report)
+    end
+
+    # The untouched request's answer, as it most often came.
+    private def usual_page(report : Baseline::Report) : Fuzz::ResponsePage?
+      report.samples.find { |sample| sample.metrics.status == report.status }.try(&.page)
     end
 
     @page_names_note : String? = nil
@@ -490,7 +499,7 @@ module Gori::Miner
         @open -= given_up
         @config.locations.each do |loc|
           next if @open.includes?(loc)
-          names = names_left(loc).size
+          names = names_left(loc, value).size
           given_up.includes?(loc) ? mark_untested(names) : mark_done(names)
         end
         try_value(value)
@@ -503,16 +512,17 @@ module Gori::Miner
     private def left_to_the_operator?(location : Location) : Bool
       return false unless @config.values.nil? && report.gates.includes?(location)
       return false if report.listings.has_key?(location)
-      announce("#{@values.join(" and ")} were not tried at #{location.label}, where each name takes a request of its own — " \
+      announce("#{Miner.spell_values(@values)} were not tried at #{location.label}, where each name takes a request of its own — " \
                "choose the values yourself to try them there")
       true
     end
 
     private def try_value(value : String) : Nil
-      left = @open.to_h { |loc| {loc, names_left(loc)} }
+      left = @open.to_h { |loc| {loc, names_left(loc, value)} }
       return if left.all? { |(_, names)| names.empty? }
-      @value = value
-      @seed = @seed.carrying(value)
+      likely = LikelyValues.new(left.values.flatten, usual_page(report).try(&.body)) if value == LikelyValues::TOKEN
+      @value = now = likely || value
+      @seed = @seed.carrying(now)
       if err = calibrate_for_value
         return if uncounted?(err)
         return lost(left.values.sum(&.size), err)
@@ -520,20 +530,35 @@ module Gori::Miner
       @values_sent << value
       left.each do |loc, names|
         next if names.empty?
-        next lost(names.size, "#{loc.label} refuses any name sent with #{value}") if report.reflection_only[loc]?
+        next lost(names.size, "#{loc.label} refuses any name sent with #{Miner.spell_values([value])}") if report.reflection_only[loc]?
         initial_buckets(loc, names).each { |task| @work << task }
       end
       drain
     end
 
-    # The names one more value is tried on; the others are accounted for.
-    private def names_left(location : Location) : Array(String)
-      names = valid_names_for(location)
+    # The names `value` is tried on; the others are accounted for.
+    private def names_left(location : Location, value : String) : Array(String)
+      names = names_for(location, value)
       left = names.reject { |name| @seen.includes?({location, name}) || @turners.includes?({location, name}) }
-      turners = @turners.count { |(loc, _)| loc == location }
+      turners = names.count { |name| @turners.includes?({location, name}) }
       mark_done(names.size - left.size - turners)
       mark_untested(turners) if turners > 0
       left
+    end
+
+    # The names `value` is for: all of them, but only some suggest one of their own.
+    private def names_for(location : Location, value : String) : Array(String)
+      return valid_names_for(location) unless value == LikelyValues::TOKEN
+      @suggesting[location] ||= valid_names_for(location).select { |name| LikelyValues.of(name) }
+    end
+
+    @suggesting = Hash(Location, Array(String)).new
+
+    # A made-up name in the place of `name`, sent with the value that `name` is sent with.
+    private def like(name : String) : String
+      made_up = Canary.like(name)
+      @value.as?(LikelyValues).try(&.lend(made_up, name))
+      made_up
     end
 
     # Calibrate for the value the seed carries now, or say why that failed. The page was sampled
@@ -969,7 +994,7 @@ module Gori::Miner
     # `page_size` in its own way. One request for all of them, where confirming each took two.
     private def vouched(names : Array(String), location : Location, listing : Listing) : Array(String) | String
       asked = moment
-      likes = names.map { |name| {Canary.like(name), Canary.fresh} }
+      likes = names.map { |name| {like(name), Canary.fresh} }
       answer = send_control(location, likes)
       return answer if answer.is_a?(String)
       unless report.ordinary?(answer.metrics.status, location)
@@ -1041,7 +1066,26 @@ module Gori::Miner
 
     private def confirmed(nominee : Nominee, kind : DiffKind) : Confirmation
       return confirm_known(nominee) if report.gates.includes?(nominee.location)
-      kind.quiet? ? confirm_quiet(nominee) : confirm_apart(nominee)
+      named(nominee, kind.quiet? ? confirm_quiet(nominee) : confirm_apart(nominee))
+    end
+
+    # `outcome`, unless two made-up names do the same with the value this one was sent with: then the
+    # page reacts to the value wherever it stands. The passes that send one value throughout have it
+    # in their controls.
+    private def named(nominee : Nominee, outcome : Confirmation) : Confirmation
+      return outcome unless (finding = outcome.finding) && @value.is_a?(LikelyValues)
+      location = nominee.location
+      2.times do
+        twin = confirm_round(like(nominee.name), location, report.reference_for(location), Evidence::Content)
+        case twin
+        in Round
+          return outcome if twin.decision.kind.none?
+        in String, Nil
+          return Confirmation.new(nil, 0, 0, again: true) if twin == TURNED_ERROR
+          return outcome.copy_with(finding: finding.copy_with(confidence: Confidence::Tentative))
+        end
+      end
+      outcome.copy_with(finding: nil)
     end
 
     # Queued before a second calibration settled on a smaller width.
@@ -1151,6 +1195,8 @@ module Gori::Miner
     # isolation has to end: a stop, the cap, a refusal, or a target that no longer answers.
     private def isolate_names(loc : Location, names : Array(String), err : String,
                               answered : Array(Task), asked : Moment) : Bool
+      names = answerable(loc, names)
+      return true if names.empty?
       return isolate_one(loc, names[0], answered, asked) if names.size == 1
       slices = split(names)
       return false unless failing = failing_pieces(loc, slices, answered)
@@ -1218,7 +1264,9 @@ module Gori::Miner
     # one-name bucket when the name alone is answered (it was a blip, and it still has to be
     # judged); untested when the confirmation itself could not be carried out.
     private def isolate_one(loc : Location, name : String, answered : Array(Task), asked : Moment) : Bool
-      case outcome = confirm_error(name, loc)
+      outcome = confirm_error(name, loc)
+      return answerable(loc, [name]).empty? if outcome == UNANSWERED_VALUE
+      case outcome
       in Finding
         @isolation_named += 1
         record_finding(outcome)
@@ -1239,11 +1287,38 @@ module Gori::Miner
       end
     end
 
+    UNANSWERED_VALUE = "the target gives no answer to the value this name suggests, whatever name it comes with"
+    # Those values, once one of their names has shown it.
+    @unanswered = Set({Location, String?}).new
+
+    # `names` without those whose value is one of them, which are accounted for.
+    private def answerable(loc : Location, names : Array(String)) : Array(String)
+      return names unless likely = @value.as?(LikelyValues)
+      silent, rest = names.partition { |name| @unanswered.includes?({loc, likely.of(name)}) }
+      return names if silent.empty?
+      @isolation_named += 1 # it is known what failed
+      lost(silent.size, UNANSWERED_VALUE)
+      rest
+    end
+
+    # Whether made-up names get no answer either with the value `name` suggests, two in a row, and one
+    # with another value still does.
+    private def unanswered_value?(name : String, location : Location) : Bool
+      return false unless value = @value.as?(LikelyValues).try(&.of(name))
+      2.times do
+        err = control_error(location, like(name))
+        return false unless err && network_failure?(err)
+      end
+      return false if control_error(location)
+      @unanswered << {location, value}
+      true
+    end
+
     # The error a probe carrying only a name nobody has heard of comes back with, or nil when
     # the target answers it. A stop during the wait for its rate slot reads as a stop.
-    private def control_error(loc : Location) : String?
+    private def control_error(loc : Location, twin : String? = nil) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
-      probe_names(loc, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN), control: true).error
+      probe_names(loc, twin ? [twin] : Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN), control: true).error
     end
 
     @isolation_off = false
@@ -1333,11 +1408,19 @@ module Gori::Miner
           return control unless @drops && network_failure?(control)
           control_error(location).try { |again| return again }
         elsif (held += 1) >= rounds + (@drops ? MORE_ROUNDS : 0)
-          confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
-          return Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
+          return unanswered_name(name, location)
         end
       end
       error
+    end
+
+    # `name` gets no answer each time, and other names do: a finding, unless its value is why.
+    private def unanswered_name(name : String, location : Location) : Finding | String
+      return UNANSWERED_VALUE if unanswered_value?(name, location)
+      # Cut short, a run may not have got to asking that.
+      cut = @value.is_a?(LikelyValues) && (@stopped || @backend.cap_reached?)
+      confidence = report.stable && !cut ? Confidence::Confirmed : Confidence::Tentative
+      Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
     end
 
     # Partition a positive bucket into `bisect_ways` roughly-equal contiguous sub-buckets to
@@ -2194,10 +2277,10 @@ module Gori::Miner
     # the first only is the page's own doing, and learned.
     private def moved_by_any?(name : String, location : Location) : Bool | String
       2.times do
-        like = send_control(location, [{Canary.like(name), Canary.fresh}])
-        return like if like.is_a?(String)
-        return false unless Miner.content_moved?(report, like, location)
-        report.contents[location]?.try(&.learn(like.moved))
+        answer = send_control(location, [{like(name), Canary.fresh}])
+        return answer if answer.is_a?(String)
+        return false unless Miner.content_moved?(report, answer, location)
+        report.contents[location]?.try(&.learn(answer.moved))
       end
       true
     end
@@ -2269,12 +2352,12 @@ module Gori::Miner
       answer = alone(name, location)
       return answer if answer.is_a?(String)
       return false if refused_as_calibrated?(answer, name, location)
-      twin = Canary.like(name)
-      like = alone(twin, location, control: true)
-      return like if like.is_a?(String)
-      if !report.ordinary?(like.metrics.status, location)
-        strays << like.metrics.status
-      elsif apart?(name, answer, twin, like, location)
+      twin = like(name)
+      other = alone(twin, location, control: true)
+      return other if other.is_a?(String)
+      if !report.ordinary?(other.metrics.status, location)
+        strays << other.metrics.status
+      elsif apart?(name, answer, twin, other, location)
         answers << answer
       else
         return false
@@ -2345,7 +2428,7 @@ module Gori::Miner
     private def unlisted_round(name : String, location : Location) : Bool | String
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       asked = moment
-      twin = Canary.like(name)
+      twin = like(name)
       pair, beside = [{name, Canary.fresh}], [{twin, Canary.fresh}]
       bytes, spans = inject(location, pair, report.reference_for(location), beside: beside)
       raw = send_probe(bytes, spans, location)
@@ -2581,7 +2664,8 @@ module Gori::Miner
     end
 
     private def value_bytes(loc : Location) : Int32
-      @value.try { |value| {encoded_name_bytes(value, loc), Canary::LEN}.max } || Canary::LEN
+      value = @value
+      value.is_a?(String) ? {encoded_name_bytes(value, loc), Canary::LEN}.max : Canary::LEN
     end
 
     # Object nodes in the BASE body — fixed for the run (the node set never varies with bucket
@@ -2693,7 +2777,18 @@ module Gori::Miner
       return 0 unless ref
       mine = pairs.sum(0) { |(n, _)| encoded_name_bytes(n, loc) }
       pad = {ref.width - pairs.size, 0}.max * ref.name_len
-      (mine + pad - ref.name_bytes) * (loc.json? ? json_nodes : 1)
+      (mine + pad - ref.name_bytes + value_delta(pairs, loc)) * (loc.json? ? json_nodes : 1)
+    end
+
+    # The same of the values, where each name has its own. The control has the pool's in turn, and so
+    # does the padding behind the pairs.
+    private def value_delta(pairs : Array({String, String}), loc : Location) : Int32
+      return 0 unless likely = @value.as?(LikelyValues)
+      delta = 0
+      pairs.each_with_index do |(name, _), i|
+        delta += encoded_name_bytes(likely.for(name, i), loc) - encoded_name_bytes(likely.pool[i % likely.pool.size], loc)
+      end
+      delta
     end
 
     private def seams_of(pairs : Array({String, String})) : Int32
@@ -2837,8 +2932,12 @@ module Gori::Miner
       return if @seen.includes?(key)
       @seen << key
       @found += 1
-      finding = finding.copy_with(value: @value, canary: nil) if @value # no canary went out with it
-      @events.send(FindingEvent.new(finding))                           # blocking — never drop a finding
+      case value = @value # no canary went out with it
+      in String       then finding = finding.copy_with(value: value, canary: nil)
+      in LikelyValues then finding = finding.copy_with(value: value.of(finding.name), canary: nil)
+      in Nil
+      end
+      @events.send(FindingEvent.new(finding)) # blocking — never drop a finding
     end
 
     private def mark_done(n : Int32) : Nil
@@ -2860,7 +2959,7 @@ module Gori::Miner
       # `+ extra_requests`, as Fuzz and the Sequencer report it: a pool's stale re-send left the
       # machine inside one `sent` call (`Fuzz::Backend#extra_requests`).
       Progress.new(@names_total, @names_done, @backend.sent + @backend.extra_requests, @found, @errors,
-        @request_macro.try(&.tally), @names_untested, passes, @value)
+        @request_macro.try(&.tally), @names_untested, passes)
     end
 
     # ── sending / pacing ────────────────────────────────────────────────────────────

@@ -125,17 +125,17 @@ describe Gori::Tui::MineConfigOverlay do
 
     it "starts from what the request's method allows, and leaves it at that" do
       get = MineConfigOverlay.new(seed(query, query))
-      shown.call(get).should contain("random  +1, true (auto)  +0, false")
+      shown.call(get).should contain("random  +1, true  +likely (auto)  +0, false")
       get.build_config.values.should be_nil
       get.set_selected(3)
-      get.adjust(1) # on from `1, true`
-      get.build_config.values.should eq(["1", "true", "0", "false"])
+      get.adjust(1) # on from `likely`
+      get.build_config.values.should eq(["1", "true", "@likely", "0", "false"])
       get.adjust(-1) # and back: chosen now
-      shown.call(get).should contain("random  +1, true  +0, false")
-      get.build_config.values.should eq(["1", "true"])
+      shown.call(get).should contain("random  +1, true  +likely  +0, false")
+      get.build_config.values.should eq(["1", "true", "@likely"])
 
       mixed = MineConfigOverlay.new(seed(query, query), [post])
-      shown.call(mixed).should contain("not on requests that write")
+      shown.call(mixed).should contain("+1, true, likely (not on requests that write)")
       mixed.build_config.values.should be_nil
     end
 
@@ -146,7 +146,9 @@ describe Gori::Tui::MineConfigOverlay do
       ov.adjust(1) # on from `random`
       ov.build_config.values.should eq(["1", "true"])
       ov.toggle
-      ov.build_config.values.should eq(["1", "true", "0", "false"])
+      ov.build_config.values.should eq(["1", "true", "@likely"])
+      ov.adjust(1)
+      ov.build_config.values.should eq(["1", "true", "@likely", "0", "false"])
       ov.adjust(1)
       ov.build_config.values.should eq([] of String)
     end
@@ -154,10 +156,10 @@ describe Gori::Tui::MineConfigOverlay do
     it "keeps a session's own values until it is moved" do
       ov = MineConfigOverlay.new(seed(query, query))
       config = Gori::Miner::Config.new
-      config.values = ["admin", "1"]
+      config.values = ["admin", "@likely"]
       ov.prefill(config)
-      shown.call(ov).should contain("admin, 1 (session)")
-      ov.apply_to(config).values.should eq(["admin", "1"])
+      shown.call(ov).should contain("admin, likely (session)")
+      ov.apply_to(config).values.should eq(["admin", "@likely"])
       ov.set_selected(3)
       ov.adjust(1)
       ov.apply_to(config).values.should eq([] of String)

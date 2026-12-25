@@ -1,3 +1,4 @@
+require "./likely_values"
 require "../request_macro/lane" # RequestMacro::Spec / Tally — a run's macro and what it reports
 
 module Gori
@@ -133,7 +134,7 @@ module Gori
 
     # Live counters. `names_done/names_total` is the stable progress bar; `sent` is the
     # real request count (always larger — bucketing + bisection + confirmation). A name counts once
-    # for the random value and once more for each of `Config#values`.
+    # for the random value and once more for each of `Config#values` it is sent with.
     record Progress,
       names_total : Int64,
       names_done : Int64,
@@ -149,10 +150,8 @@ module Gori
       # `names_done` includes them so the bar stays monotonic; this is what keeps a run that
       # lost a bucket from reading as one that tested every name.
       names_untested : Int64 = 0_i64,
-      # How many values each name is sent with (the random one included), and the one of
-      # `Config#values` that is out now.
-      passes : Int32 = 1,
-      value : String? = nil do
+      # How many values the names are sent with, the random one included.
+      passes : Int32 = 1 do
       # What `names_total` counts, in a word.
       def unit : String
         passes > 1 ? "checks" : "names"
@@ -179,10 +178,11 @@ module Gori
 
     alias Event = BaselineEvent | FindingEvent | ProgressEvent | DoneEvent | ErrorEvent
 
-    # The values a name is sent with after its random one, unless the operator says otherwise: what
-    # a switch is most often turned on with. `debug=1` answers a random value like the untouched
+    # What a switch is most often turned on with: `debug=1` answers a random value like the untouched
     # page.
     SWITCH_VALUES = ["1", "true"]
+    # The values a name is sent with after its random one, unless the operator says otherwise.
+    DEFAULT_VALUES = SWITCH_VALUES + [LikelyValues::TOKEN]
 
     # `Config#values` from a surface's list, of which `none` by itself is the empty one. A `String`
     # is a comma list; the entries of an array are taken as they are.
@@ -201,8 +201,21 @@ module Gori
       return "each name was sent with a random value, so a parameter that only reacts to a specific " \
              "one (debug=1, admin=true) does not show. To check, mine again with such values" if values.empty?
       where = skipped.empty? ? "" : " (not at #{skipped.map(&.label).join(", ")})"
-      "each name was sent with a random value and then with #{values.join(", ")}#{where}, so a parameter that only reacts to " \
-      "another one (role=admin) does not show. To check, mine again with that value"
+      other = case values_after(values).first
+              when "1", "true"         then "debug=1"
+              when LikelyValues::TOKEN then "role=admin"
+              when "0"                 then "ads=0"
+              else                          "tab=billing"
+              end
+      "each name was sent with a random value and then with #{spell_values(values)}#{where}, so a parameter that only reacts to " \
+      "another one (#{other}) does not show. To check, mine again with such a value"
+    end
+
+    # …and the values to do it with.
+    def self.values_after(sent : Array(String)) : Array(String)
+      left = DEFAULT_VALUES - sent
+      return left unless left.empty?
+      sent.includes?("0") ? ["admin"] : ["0", "false"]
     end
 
     # Fixed-length canary so no canary can be a substring of another (which would
@@ -447,7 +460,7 @@ module Gori
       # The extra values a run of `request` sends. Left to the request, a method that writes gets
       # none: `admin=true` could be taken at its word.
       def values_for(request : Bytes) : Array(String)
-        chosen = values || (Miner.write_method(request) ? [] of String : SWITCH_VALUES)
+        chosen = values || (Miner.write_method(request) ? [] of String : DEFAULT_VALUES)
         chosen.reject(&.empty?).uniq!
       end
 

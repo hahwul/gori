@@ -8390,3 +8390,36 @@ in the queries of its links, and in the keys of its scripts and its JSON.
   JavaScript server stays done.
 - **The width is settled before the names are known.** A name so long that a full probe of its like would
   not fit is left out (`Engine#fits?`), because a short probe is padded up to that width.
+
+### 2026-12-26: The Miner sends a name with the value it suggests (#2423)
+
+`format` waits for `json` and `role` for `admin`. A random value, `1` and `true` do nothing for either, and
+a pass over every name for each such value would cost more than the run. The name itself says which one to
+send.
+
+- **One more pass, with a value per name** (`LikelyValues`, spelled `@likely` on every surface). The last
+  word of a name decides, or all of its words. About 200 of the 816 built-in names suggest something, and the
+  others are not sent again. `Engine#total_names` counts what each value is for.
+- **A value has to differ from what the application takes by itself:** page 2 and not 1, `false` for what is
+  on already, `xml` where the page is JSON, English where the page says that it is in another language.
+- **A finding says what was sent,** `format=json`, so the Repeater and the CLI repeat just that.
+- **The controls carry the same values, but not beside the same names.** A made-up name gets the values of
+  the table in turn, so a page that reacts to `admin` wherever it stands does so in the control too, where the
+  target takes that many parameters. Where it does not, a finding has to survive one more request:
+  a made-up name with the value the finding was made with (`Engine#named`). It falls when two of those do
+  the same: one stray answer had cost 3 finds in 100 on a target that fails now and then.
+- **What a page says about the values is not its constant text.** A strict API quotes each value it refuses,
+  so all of its refusals said `json` seven times, and each bucket with a real name in it seemed to lack one:
+  800 requests instead of 50 (`Content#disregard`).
+- **One value may be what a filter refuses.** Where it drops the connection, the names of that value are
+  reported as not tested, once one of them has shown it, and the others go on
+  (`Engine#unanswered_value?`). The width that such a value forces is not kept for the values after it.
+- **Left out on purpose:** `method`, `action` and `impersonate`, whose likely values do something, names such
+  as `delete_user`, and names that take their last word back (`no_cache`, `skip_validation`).
+- **Known limits.** A server that keeps the value in its session (`lang=fr`) answers the control with the new
+  page too, so that name is missed and the session stays that way. A page that prints values without their
+  names costs up to a few hundred requests more, since `echo` is measured on names.
+
+Against made-up servers of which each waits for the value in the table, such names went from 0% found to
+86%, for 6 requests more when nothing is hidden (52 to 57 on average) and no more false finds in 4,800
+runs. How often a real service waits for just that value was not measured.

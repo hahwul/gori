@@ -289,6 +289,14 @@ module Gori::Miner
         (@reads_words && moved.fresh.any? { |key| find(key).nil? })
     end
 
+    # Count on none of `values`: a page that prints the ones it was sent says each as often as it was
+    # sent.
+    def disregard(values : Array(String)) : Nil
+      values.each do |text|
+        Fuzz::AnswerFacts.each_run(text.to_slice, text.bytesize) { |run, _, _, value| forget([Content.token(run, value)]) }
+      end
+    end
+
     # How much of what the page always says `moved` was missing, 0 to 1.
     def loss(moved : Moved) : Float64
       @agreed == 0 ? 0.0 : moved.missing.count { |key| (at = find(key)) && @wanted[at] > 0 } / @agreed

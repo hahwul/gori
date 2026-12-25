@@ -82,8 +82,8 @@ describe "MCP mine_status" do
       st = JSON.parse(tools.call("mine_status", JSON.parse({job_id: job_id, wait_ms: 20_000}.to_json)).text)
       st["status"].as_s.should eq("done")
       st["found"].as_i.should eq(0)
-      st["note"].as_s.should start_with(Gori::Miner.nothing_found_note(["1", "true"]))
-      st["note"].as_s.should contain(%(values: ["admin"]))
+      st["note"].as_s.should start_with(Gori::Miner.nothing_found_note(["1", "true", "@likely"]))
+      st["note"].as_s.should contain(%(values: ["0","false"]))
       res = JSON.parse(tools.call("mine_results", JSON.parse({job_id: job_id}.to_json)).text)
       res["note"].should eq(st["note"])
     end
@@ -107,8 +107,8 @@ describe "MCP mine_status" do
       values = ->(given : String?) do
         start.call(given.try { |text| JSON.parse(text) }).as(JSON::Any)["values"]?.try(&.as_a.map(&.as_s))
       end
-      values.call(nil).should eq(["1", "true"])
-      values.call(%(["1","admin"])).should eq(["1", "admin"])
+      values.call(nil).should eq(["1", "true", "@likely"])
+      values.call(%(["@likely","admin"])).should eq(["@likely", "admin"])
       values.call(%([1, true])).should eq(["1", "true"])
       values.call(%("on, off")).should eq(["on", "off"])
       values.call(%([])).should be_nil

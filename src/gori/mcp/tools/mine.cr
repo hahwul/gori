@@ -39,7 +39,7 @@ module Gori
         Result.new(JSON.build do |j|
           j.object do
             j.field "job_id", id
-            j.field "names", total // engine.passes
+            j.field "names", engine.random_tests
             j.field "values", engine.values unless engine.values.empty?
             j.field "status", "running"
             emit_scope(j, sc)
@@ -427,7 +427,7 @@ module Gori
           s.field "payload_from_locations", strprop("locations payload_from reads, comma list of query,form,multipart,json,headers,cookies (default query,form,multipart,json)")
           s.field "payload_from_max_flows", intprop("newest flows each payload_from source reads (default #{PayloadFrom::DEFAULT_MAX_FLOWS}, max #{PayloadFrom::MAX_FLOWS})")
           s.field "payload_from_max_values", intprop("distinct names each payload_from source keeps (default #{PayloadFrom::DEFAULT_MAX_VALUES}, max #{PayloadFrom::MAX_VALUES})")
-          s.field "values", strarrprop("values each name NOT found with a random one is sent with again, a full pass each (default 1,true, but none for a method that writes; [] = none), e.g. ['1','true','admin']")
+          s.field "values", strarrprop("values each name NOT found with a random one is sent with again, a full pass each; '@likely' sends each name the value it suggests, e.g. format=json, role=admin (default 1,true,@likely, but none for a method that writes; [] = none), e.g. ['1','@likely','beta']")
           s.field "bucket", intprop("names stuffed per request before bisection (per location)")
           s.field "concurrency", intprop("parallel requests (default 10, max #{MINE_MAX_CONCURRENCY})")
           s.field "rate", numprop("requests/sec cap, fractional ok (0 = unlimited)")

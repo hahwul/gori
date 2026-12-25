@@ -442,7 +442,9 @@ module Gori::Miner
     # What the refusals of ordinary names at one width all say. A long one may be turned down for
     # that, and so may the names like it, which `Engine#confirm_known` sees.
     private def said(loc : Location, width : Int32, refusal : Reference) : Content?
-      Content.of(gate_pages(loc, width, refusal.probe.metrics.status).reject(&.long).map(&.body), [] of Bytes)
+      content = Content.of(gate_pages(loc, width, refusal.probe.metrics.status).reject(&.long).map(&.body), [] of Bytes)
+      @seed.value.as?(LikelyValues).try { |likely| content.try(&.disregard(likely.pool.first(width))) }
+      content
     end
 
     private def lone(loc : Location, refusal : Reference) : Lone
