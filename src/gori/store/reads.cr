@@ -20,25 +20,31 @@ module Gori
 
     SELECT_ROW = <<-SQL
       SELECT id, created_at, scheme, method, host, port, target, status,
-             request_size, response_size, state, duration_us, ttfb_us, content_type,
+             request_size, response_size, state, duration_us, content_type,
              short_circuited, advisory, request_content_type, connect_protocol,
              source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG}
       FROM flows
       SQL
 
-    # `rows` with `FlowRow#error` on the Error/Aborted ones (#1680), which a list read leaves out:
-    # it sits after the body BLOBs and outside `idx_flows_list`, so reading it walks the row's
-    # overflow chain. So only the failed flows are asked, one keyed read per 500, and only for what
-    # prints it: the machine row feeds (`gori run history`/`capture`, MCP).
-    def with_errors(rows : Array(FlowRow)) : Array(FlowRow)
-      errors = {} of Int64 => String?
-      rows.select { |r| r.state.error? || r.state.aborted? }.each_slice(500) do |slice|
-        @db.query("SELECT id, error FROM flows WHERE id IN (#{Array.new(slice.size, "?").join(',')})",
-          args: slice.map(&.id.as(DB::Any))) do |rs|
-          rs.each { errors[rs.read(Int64)] = rs.read(String?) }
+    # `rows` with the two columns a list read leaves out: `FlowRow#ttfb_us`, and `FlowRow#error`
+    # on the Error/Aborted ones (#1680). One keyed read per 500 ids. Not in `SELECT_ROW`: both sit
+    # after the body BLOBs and outside `idx_flows_list`, so reading them walks each row's overflow
+    # chain. A probe per listed row made a 1000-row page holding 500 MB of bodies 91 ms instead of
+    # 1.2. So only what prints them asks: the machine row feeds (`gori run history`/`capture`,
+    # MCP), a TTFB ranking, and the History rows on screen while the TTFB column is. `control` as
+    # on `search`: a full page of them is worth yielding in.
+    def with_late_columns(rows : Array(FlowRow), control : QueryControl? = nil) : Array(FlowRow)
+      late = {} of Int64 => {Int64?, String?}
+      rows.each_slice(500) do |slice|
+        controlled_query("SELECT id, ttfb_us, error FROM flows WHERE id IN (#{Array.new(slice.size, "?").join(',')})",
+          slice.map(&.id.as(DB::Any)), control) do |rs|
+          rs.each { late[rs.read(Int64)] = {rs.read(Int64?), rs.read(String?)} }
         end
       end
-      errors.empty? ? rows : rows.map { |r| errors.has_key?(r.id) ? r.with_error(errors[r.id]) : r }
+      rows.map do |r|
+        next r unless found = late[r.id]?
+        r.with_late_columns(found[0], r.state.error? || r.state.aborted? ? found[1] : nil)
+      end
     end
 
     # Newest-first page of the History list. `before_id` is a cursor for paging
@@ -96,7 +102,8 @@ module Gori
     # The flows matching `filter` (every flow when nil) ranked by `by`, highest first and ties
     # newest first: "the slowest request", "the largest response". An agent without it hunted
     # the slowest flow with `dur:>N` guesses, five calls for one row. A top-N, not a pager: a
-    # rank is not stable while capture appends, so it takes no cursor.
+    # rank is not stable while capture appends, so it takes no cursor. Duration and size sit in
+    # `idx_flows_list` (V37); sorting by TTFB reads the flow table.
     # A flow with no response yet ranks last by duration,
     # and by its request bytes by size, as `size:` counts it. Raises on a failed query.
     def ranked(filter : QL::Filter?, by : Rank, limit : Int32, control : QueryControl? = nil) : Array(FlowRow)
@@ -106,6 +113,7 @@ module Gori
       controlled_query(Store.ranked_sql(filter, by), args, control) do |rs|
         rs.each { rows << read_row(rs) }
       end
+      rows = with_late_columns(rows, control) if by.ttfb?
       rows.sort! { |a, b| by.compare(a, b) }
     end
 
@@ -751,11 +759,12 @@ module Gori
       args << id
       @db.query(<<-SQL, args: args) do |rs|
         SELECT id, created_at, scheme, method, host, port, target, status,
-               request_size, response_size, state, duration_us, ttfb_us, content_type,
+               request_size, response_size, state, duration_us, content_type,
                short_circuited, advisory, request_content_type, connect_protocol,
                source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG},
                http_version, request_head, #{request_body}, response_head, #{response_body},
-               h2_conn_id, h2_stream_id, request_body_truncated, response_body_truncated, error, sni
+               h2_conn_id, h2_stream_id, request_body_truncated, response_body_truncated, error,
+               ttfb_us, sni
         FROM flows WHERE id = ?
         SQL
         return read_flow_detail(rs)
@@ -838,8 +847,9 @@ module Gori
       req_trunc = rs.read(Int64) != 0
       resp_trunc = rs.read(Int64) != 0
       err = rs.read(String?)
+      ttfb_us = rs.read(Int64?)
       sni = rs.read(String?)
-      row = row.with_error(err) if row.state.error? || row.state.aborted?
+      row = row.with_late_columns(ttfb_us, row.state.error? || row.state.aborted? ? err : nil)
       FlowDetail.new(row, http_version, req_head, req_body, resp_head, resp_body,
         h2_conn, h2_stream, req_trunc, resp_trunc, err, sni)
     end

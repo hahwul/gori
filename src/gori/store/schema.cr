@@ -2515,16 +2515,8 @@ module Gori
 
       # V64 — signatures also hold what a form, JSON and HTML escape in ASCII, and two-character
       # Hangul, Han and kana words. Those built before answer "no" for either, so all are queued again.
-      #
-      # `idx_flows_list` gains `ttfb_us`, the one plain column a QL term read past the bodies: over
-      # 860 MB, `ttfb:>390` took 910 ms cold and 51 ms warm, against 4. The rebuild took 260.
       V64 = [
         "UPDATE body_signatures SET sig = NULL WHERE sig IS NOT NULL",
-        "DROP INDEX IF EXISTS idx_flows_list",
-        "CREATE INDEX idx_flows_list ON flows (id, created_at, scheme, method, host, port, target, " \
-        "status, request_size, response_size, state, duration_us, ttfb_us, content_type, short_circuited, " \
-        "advisory, request_content_type, connect_protocol, source, source_surface, source_ref, " \
-        "static_asset)",
       ]
 
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,

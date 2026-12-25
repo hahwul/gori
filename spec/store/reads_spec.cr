@@ -24,7 +24,7 @@ end
 
 describe Gori::Store do
   # #1680: a row feed says why a flow failed without a `show` per errored flow — filled by
-  # `with_errors`, never by `SELECT_ROW` (the list index does not carry `error`).
+  # `with_late_columns`, never by `SELECT_ROW` (the list index does not carry `error`).
   it "fills an errored flow's stored error on its row, and nil on any other" do
     with_store do |store|
       ok = seed_count_flow(store, "a.test", 200)
@@ -36,7 +36,7 @@ describe Gori::Store do
         flow_id: failed, status: 0, head: Bytes.empty, state: Gori::Store::FlowState::Error, error: "upstream connect failed: b.test:443"))
       rows = store.recent_flows(10)
       rows.find! { |r| r.id == failed }.error.should be_nil # the list read leaves it alone
-      filled = store.with_errors(rows)
+      filled = store.with_late_columns(rows)
       filled.map(&.id).should eq(rows.map(&.id))
       filled.find! { |r| r.id == failed }.error.should eq("upstream connect failed: b.test:443")
       filled.find! { |r| r.id == ok }.error.should be_nil

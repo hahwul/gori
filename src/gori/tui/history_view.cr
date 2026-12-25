@@ -258,6 +258,9 @@ module Gori::Tui
       # `FlowRow` projection does not carry, so an on-screen row's head is fetched once and the
       # result kept. Only visible rows reach it (P8), and a `head_only` fetch never pulls a body.
       @cache_memo = {} of {Int64, Int64, Store::FlowState} => Gori::CacheStatus::Signal
+      # TTFB per row, on the same terms: `ttfb_us` sits behind the body BLOBs. Keyed by the status
+      # as well, since an open stream has its first byte while still Pending.
+      @ttfb_memo = {} of {Int64, Int64, Store::FlowState, Int32?} => Int64?
       # The store the row bytes are read from. Set by HistoryController on the render path,
       # beside `refresh_preview` — the list itself never opens one.
       @col_store = nil.as(Store?)
@@ -863,6 +866,16 @@ module Gori::Tui
       signal
     end
 
+    # The TTFB column's value for one row on screen, read once. A TTFB ranking already has it.
+    private def ttfb_for(row : Store::FlowRow) : Int64?
+      return row.ttfb_us if row.ttfb_us || row.status.nil?
+      return nil unless store = @col_store
+      @ttfb_memo.clear if @ttfb_memo.size >= COL_CACHE_MAX
+      @ttfb_memo.put_if_absent({row.id, row.created_at, row.state, row.status}) do
+        store.with_late_columns([row]).first.ttfb_us
+      end
+    end
+
     # The CACHE cell's text and colour for a signal. `none` draws BLANK — most responses carry
     # no cache headers, and a column full of "NONE" is noise; the interesting signals are the
     # ones that show. `HIT` is accented (the deception candidate an operator scans for); `MISS`
@@ -1371,7 +1384,8 @@ module Gori::Tui
         still = (moved + fresh).map(&.id).to_set
         return nil if @rows.any? { |r| @inc_updated.includes?(r.id) && !still.includes?(r.id) }
       end
-      {fresh, moved}
+      return {fresh, moved} unless request.rank.try(&.ttfb?)
+      {store.with_late_columns(fresh), store.with_late_columns(moved)} # what the merge ranks by
     end
 
     private def too_many_bodies?(volume : {Int64, Int64}) : Bool
@@ -3768,7 +3782,7 @@ module Gori::Tui
             screen.text(dur_x, y, fmt_dur(row.duration_us), Theme.muted, bg, width: 6)
           end
         end
-        screen.text(ttfb_x, y, fmt_dur(row.ttfb_us), Theme.muted, bg, width: 6) if show_ttfb
+        screen.text(ttfb_x, y, fmt_dur(ttfb_for(row)), Theme.muted, bg, width: 6) if show_ttfb
         # User columns FIRST, so a row they read for their own values also settles the CACHE
         # memo below (one SQLite read feeds both — see `column_values`). Position is unaffected:
         # each cell draws at its own absolute x.

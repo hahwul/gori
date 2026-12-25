@@ -8243,4 +8243,6 @@ carried it encoded.
 - **`header:` starts below the start line.** With it, `header:ok` was every 200 and `header:login`
   every request to `/login`. `path:`, `method:` and `status:` read that line, and `header~` reads the
   whole head.
-- **`ttfb` moved into the list index** (V64), so `ttfb:` and its column are read without a flow's row.
+- **`ttfb` stays out of the list index.** In it, `ttfb:>390` over 860 MB took 2 ms and not 60. But
+  building that index reads past every body: 1.3 s from disk under the write lock, on a project a peer
+  waits 5 s for, and one damaged body would keep the project from opening.
