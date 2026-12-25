@@ -40,12 +40,7 @@ module Gori
             end
             return
           end
-          # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
-          # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
-          return unless ctx.req.method.in?("GET", "HEAD")
-          return unless authenticated?(ctx, resp)
-          return if public_document?(ctx, resp)
-
+          return unless private_answer?(ctx, resp)
           parts = ctx.cache_control
           return if CacheControl.directive?(parts, "no-store")
 
@@ -53,6 +48,12 @@ module Gori
             emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
               shared_cache?(ctx, parts) ? Store::Severity::Medium : Store::Severity::Low)
           end
+        end
+
+        # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
+        # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
+        private def private_answer?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          ctx.req.method.in?("GET", "HEAD") && authenticated?(ctx, resp) && !public_document?(ctx, resp)
         end
 
         private def emit(ctx : Context, acc : Array(Detection), code : String, title : String, evidence : String,

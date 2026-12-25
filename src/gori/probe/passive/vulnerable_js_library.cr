@@ -215,17 +215,21 @@ module Gori
           name = slash ? path[(slash + 1)..] : path
           VulnerableJsLibrary.libraries.each_with_index do |library, i|
             next unless library.file.matches?(name) || package?(library, name)
-            m = VulnerableJsLibrary.path_versions[i].match(path)
-            m ||= VulnerableJsLibrary.angular_host.match(url.scrub) if library.name == "AngularJS"
-            if m.nil? && query && path.includes?("/wp-includes/")
-              m = VulnerableJsLibrary.query_version.match(query)
-            end
+            m = VulnerableJsLibrary.path_versions[i].match(path) || version_elsewhere(library, url, path, query)
             # `/ui/1.0.3/` anywhere else is that site's own version.
             return if m && m[0].starts_with?("/ui/") && !url.downcase.includes?("//code.jquery.com/")
             return unless m && (advisory = advisory_for(library, m[1]))
             return {library, m[1], advisory}
           end
           nil
+        end
+
+        # The version where only the host or WordPress says that it is the library's.
+        private def version_elsewhere(library : Library, url : String, path : String, query : String?) : Regex::MatchData?
+          if library.name == "AngularJS" && (m = VulnerableJsLibrary.angular_host.match(url.scrub))
+            return m
+          end
+          VulnerableJsLibrary.query_version.match(query) if query && path.includes?("/wp-includes/")
         end
 
         # `https://cdn.jsdelivr.net/npm/jquery@3.4.1`: a package CDN serves the library's own build

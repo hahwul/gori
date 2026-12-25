@@ -260,17 +260,21 @@ module Gori
           # Tomcat and Python's `http.cookies` put quotes around a value with a `=` or a `/` in it.
           v = value.lstrip.lchop('"').lstrip
           case v[0]?
-          when 'r'      then "Java serialized object" if v.starts_with?(JAVA_B64)
-          when 'A', 'a' then java_net_or_php_array(v)
-          when '/'      then "ASP.NET ViewState (unencrypted)" if SerializedObject.viewstate.matches?(v)
-          when 'O'      then "PHP serialized object" if SerializedObject.php_object.matches?(v)
-          when 'T', 'Y' then php_in_base64(v) if v.starts_with?("Tzo") || v.starts_with?("YTo")
-          when 'B'      then "Ruby Marshal object" if SerializedObject.ruby_marshal.matches?(v)
-          when 'g'      then "Python pickle" if pickle?(v)
+          when 'r', 'A', 'a' then java_net_or_php_array(v)
+          when 'O', 'T', 'Y' then php_object(v)
+          when '/'           then "ASP.NET ViewState (unencrypted)" if SerializedObject.viewstate.matches?(v)
+          when 'B'           then "Ruby Marshal object" if SerializedObject.ruby_marshal.matches?(v)
+          when 'g'           then "Python pickle" if pickle?(v)
           end
         end
 
+        private def php_object(v : String) : String?
+          return php_in_base64(v) if v.starts_with?("Tzo") || v.starts_with?("YTo")
+          "PHP serialized object" if SerializedObject.php_object.matches?(v)
+        end
+
         private def java_net_or_php_array(v : String) : String?
+          return "Java serialized object" if v.starts_with?(JAVA_B64)
           return ".NET BinaryFormatter object" if v.starts_with?(NET_BINFMT)
           return "PHP serialized array" if SerializedObject.php_array.matches?(v)
           "Java serialized object" if SerializedObject.java_hex.matches?(v)

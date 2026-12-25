@@ -130,17 +130,7 @@ module Gori
           return if scripts.empty?
           emitted = Set(String).new
           scripts.each_with_index do |code, i|
-            unless emitted.includes?("no_origin") && emitted.includes?("weak_origin")
-              unchecked, weak = judge_handlers(code, ctx, ctx.client_code[i])
-              if unchecked && emitted.add?("no_origin")
-                acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
-                  Store::Severity::Medium, "message listener, no .origin or .source check")
-              end
-              if weak && emitted.add?("weak_origin")
-                acc << pm(ctx, "postmessage_weak_origin", "postMessage origin check that a look-alike host passes",
-                  Store::Severity::Medium, "message listener, .origin checked by a part of it")
-              end
-            end
+            check_handlers(ctx, code, ctx.client_code[i], emitted, acc)
             if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
@@ -149,6 +139,20 @@ module Gori
               acc << pm(ctx, "document_domain_set", "document.domain assignment relaxes same-origin",
                 Store::Severity::Low, "document.domain =")
             end
+          end
+        end
+
+        private def check_handlers(ctx : Context, code : String, stripped : String, emitted : Set(String),
+                                   acc : Array(Detection)) : Nil
+          return if emitted.includes?("no_origin") && emitted.includes?("weak_origin")
+          unchecked, weak = judge_handlers(code, ctx, stripped)
+          if unchecked && emitted.add?("no_origin")
+            acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
+              Store::Severity::Medium, "message listener, no .origin or .source check")
+          end
+          if weak && emitted.add?("weak_origin")
+            acc << pm(ctx, "postmessage_weak_origin", "postMessage origin check that a look-alike host passes",
+              Store::Severity::Medium, "message listener, .origin checked by a part of it")
           end
         end
 

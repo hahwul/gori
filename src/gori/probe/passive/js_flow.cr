@@ -240,7 +240,11 @@ module Gori
                          end
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
-          !whole_url || part_taken?(bytes, k, hi) || path_cut?(bytes, lo, b, e, k, hi)
+          !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
+        end
+
+        private def self.own_part_taken?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, k : Int32, hi : Int32) : Bool
+          part_taken?(bytes, k, hi) || path_cut?(bytes, lo, b, e, k, hi)
         end
 
         # `location.pathname.slice(3)` with nothing in front of it: what is left of `/en//evil.test` is

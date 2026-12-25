@@ -96,7 +96,10 @@ module Gori
           return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(ctx, name, value)
           return if other_word?(query, name, value) || names_another_thing?(ctx, query, idx)
           return Store::Severity::Low if meant_for_a_page?(value) || firebase_download?(ctx, query)
-          return tier unless name.in?("sid", "session", "sessionid")
+          name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+        end
+
+        private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
           return if SecretInUrl.plain_word.matches?(value)
           return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"

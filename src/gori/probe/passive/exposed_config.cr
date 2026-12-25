@@ -135,9 +135,7 @@ module Gori
         # Every line is an assignment, a comment or an ini section, there are two of the first, and
         # the block accepts one of them. A quoted value may run over lines (a PEM key).
         private def self.secret_line?(text : String, & : String, String -> Bool) : Bool
-          lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') || l.starts_with?(';') || l.starts_with?("//") || ini_section.matches?(l) }
-          # The scan prefix may have cut the last line.
-          lines.pop if lines.size > 2 && text.bytesize >= SCAN_PREFIX
+          lines = assignment_lines(text)
           return false if lines.size < 2
           secret = false
           quote = nil
@@ -151,6 +149,13 @@ module Gori
             secret ||= yield m[1], m[2].strip(%q('" ))
           end
           secret
+        end
+
+        private def self.assignment_lines(text : String) : Array(String)
+          lines = text.lines.map(&.strip).reject { |l| l.empty? || l.starts_with?('#') || l.starts_with?(';') || l.starts_with?("//") || ini_section.matches?(l) }
+          # The scan prefix may have cut the last line.
+          lines.pop if lines.size > 2 && text.bytesize >= SCAN_PREFIX
+          lines
         end
 
         class_getter ini_section : Regex { /\A\[[\w .\-]+\]\z/ }

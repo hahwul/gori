@@ -556,6 +556,11 @@ module Gori
 
     # One (code, host) row while the detections of a batch are applied to it.
     private class ProbeRow
+      # What only the detection that opens the row settles. No `Probe::Detection` held here: a build
+      # with the Store alone (`bench/`) has no such type, and resolves the types of a class's variables
+      # even when nothing makes one.
+      private record Opening, code : String, category : String, host : String, flow_id : Int64?, repeater_id : Int64?
+
       getter id : Int64?
       getter hits : Int64
       getter severity : Int32
@@ -566,7 +571,7 @@ module Gori
       @added = 0_i64
       @longer = false  # `urls` grew
       @changed = false # so did, or changed, anything besides the count and the time
-      @first : Probe::Detection? = nil
+      @opening : Opening? = nil
 
       # A stored row.
       def initialize(@id : Int64, @hits, @severity, @evidence, @title, @proof, @urls)
@@ -574,7 +579,7 @@ module Gori
 
       # A row that `d` opens.
       def initialize(d : Probe::Detection)
-        @first = d
+        @opening = Opening.new(d.code, d.category, d.host, d.flow_id, d.repeater_id)
         @hits = 1_i64
         @severity = d.severity.value
         @evidence = d.evidence
@@ -608,8 +613,8 @@ module Gori
       end
 
       def write(c : DB::Connection, ts : Int64) : Nil
-        if d = @first
-          insert(c, d, ts)
+        if opening = @opening
+          insert(c, opening, ts)
         elsif @changed
           c.exec("UPDATE probe_issues SET hit_count = hit_count + ?, affected = COALESCE(?, affected), severity = ?, " \
                  "title = ?, evidence = ?, last_seen = ?, proof_flow_id = ? WHERE id = ?",
@@ -619,7 +624,7 @@ module Gori
         end
       end
 
-      private def insert(c : DB::Connection, d : Probe::Detection, ts : Int64) : Nil
+      private def insert(c : DB::Connection, opening : Opening, ts : Int64) : Nil
         # OR IGNORE: this is a SELECT-then-INSERT across a transaction, so a peer process that
         # inserted the same (code, host) in between would land on the table's UNIQUE — and a
         # RAISE here does not merely lose this detection, it rolls back the whole writer batch
@@ -628,8 +633,8 @@ module Gori
         done = c.exec("INSERT OR IGNORE INTO probe_issues (code, category, host, title, severity, status, hit_count, " \
                       "affected, sample_flow_id, evidence, first_seen, last_seen, sample_repeater_id, proof_flow_id) " \
                       "VALUES (?,?,?,?,?,0,?,?,?,?,?,?,?,?)",
-          d.code, d.category, d.host, @title, @severity, @hits,
-          @urls.json, d.flow_id, @evidence, ts, ts, d.repeater_id, @proof)
+          opening.code, opening.category, opening.host, @title, @severity, @hits,
+          @urls.json, opening.flow_id, @evidence, ts, ts, opening.repeater_id, @proof)
         @id = done.last_insert_id if done.rows_affected > 0
       end
     end

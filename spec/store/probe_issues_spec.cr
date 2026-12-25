@@ -162,7 +162,10 @@ private class RowModel
       @evidence = d.evidence if @evidence.nil?
       return
     end
-    return unless label = d.evidence
+    d.evidence.try { |label| add(label) }
+  end
+
+  private def add(label : String) : Nil
     labels = @evidence.try(&.split(", ")) || [] of String
     labels << label if !labels.includes?(label) && labels.size < Gori::Store::PROBE_EVIDENCE_CAP
     @evidence = labels.join(", ")
