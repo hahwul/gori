@@ -31,24 +31,24 @@ module Gori
           return err("'include_sensitive' only applies to report formats", "INVALID_ARGUMENT", field: "include_sensitive")
         end
         pg = page_args(h, ISSUES_LIMIT)
-        all = store.issues
         # The TUI `/` bar's own filter, refused where the bar only notes it: an agent reading
         # an empty page cannot tell a typo'd `stauts:open` from "no open issues".
-        if q = str(h, "query").presence
-          if why = Issues::Filter.refusal(q, lenient: bool_arg(h, "lenient", false))
-            return err(why, "INVALID_ARGUMENT", field: "query")
-          end
-          all = Issues::Filter.parse(q).apply(all)
-        end
-        page = all[pg.offset, pg.limit]? || [] of Store::Issue
-        return issues_report_export(h, page, all.size, pg, format) unless format == "json"
+        page, total = if q = str(h, "query").presence
+                        if why = Issues::Filter.refusal(q, lenient: bool_arg(h, "lenient", false))
+                          return err(why, "INVALID_ARGUMENT", field: "query")
+                        end
+                        filter = Issues::Filter.parse(q)
+                        store.issues_page(pg.offset, pg.limit) { |row| filter.matches?(row) }
+                      else
+                        store.issues_page(pg.offset, pg.limit)
+                      end
+        return issues_report_export(h, page, total, pg, format) unless format == "json"
         parts = fit_rows(page) { |rj, f, _| Serialize.issue(rj, f, store, notes_preview: ISSUE_NOTES_PREVIEW, items_cap: ISSUE_ITEMS_PREVIEW) }
         cut = parts.size < page.size
-        page = page.first(parts.size)
         Result.new(JSON.build do |j|
           j.object do
             j.field("issues") { raw_rows(j, parts) }
-            emit_page(j, pg, page.size, all.size, cut: cut)
+            emit_page(j, pg, parts.size, total, cut: cut)
           end
         end)
       end

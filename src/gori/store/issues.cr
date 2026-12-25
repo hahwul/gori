@@ -8,6 +8,8 @@ module Gori
     # SQLite stores the whole TEXT value, but crystal-sqlite3's String reader stops at NUL;
     # CAST keeps the read length-aware without changing existing rows or their storage class.
     private ISSUE_NOTES_COL = "CAST(notes AS BLOB) AS notes"
+    private ISSUE_COLUMNS   = "id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss"
+    private ISSUE_ORDER     = "ORDER BY severity DESC, created_at DESC"
 
     # 0 == not persisted. Three callers guard on that, so the id must come from the
     # COMMITTED signal, not from the local the closure captured: the closure runs inside
@@ -265,13 +267,54 @@ module Gori
 
     def issues : Array(Issue)
       list = [] of Issue
-      @db.query(<<-SQL) do |rs|
-        SELECT id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss
-        FROM issues ORDER BY severity DESC, created_at DESC
-        SQL
+      @db.query("SELECT #{ISSUE_COLUMNS} FROM issues #{ISSUE_ORDER}") do |rs|
         rs.each { list << read_issue(rs) }
       end
       list
+    end
+
+    # Count and page share one snapshot even if another process edits the project.
+    # The triage index supplies the order, so only this page needs the notes column.
+    def issues_page(offset : Int32, limit : Int32) : {Array(Issue), Int32}
+      @db.transaction do |tx|
+        conn = tx.connection
+        total = conn.scalar("SELECT COUNT(*) FROM issues").as(Int64).to_i
+        page = [] of Issue
+        conn.query("SELECT #{ISSUE_COLUMNS} FROM issues #{ISSUE_ORDER} LIMIT ? OFFSET ?", limit, offset) do |rs|
+          rs.each { page << read_issue(rs) }
+        end
+        {page, total}
+      end || raise DB::Error.new("Issue page read was rolled back")
+    end
+
+    # A filter can inspect every field except notes. Count all matches, but keep
+    # and hydrate only IDs in the requested window, in their original order.
+    def issues_page(offset : Int32, limit : Int32, &) : {Array(Issue), Int32}
+      @db.transaction do |tx|
+        conn = tx.connection
+        total = 0
+        ids = [] of Int64
+        each_issue_row(conn) do |row|
+          next unless yield row
+          ids << row.id if total >= offset && ids.size < limit
+          total += 1
+        end
+        {issues_by_id(conn, ids), total}
+      end || raise DB::Error.new("Issue page read was rolled back")
+    end
+
+    private def issues_by_id(conn : DB::Connection, ids : Array(Int64)) : Array(Issue)
+      by_id = {} of Int64 => Issue
+      ids.each_slice(ID_CHUNK) do |slice|
+        marks = Array.new(slice.size, "?").join(',')
+        conn.query("SELECT #{ISSUE_COLUMNS} FROM issues WHERE id IN (#{marks})", args: slice) do |rs|
+          rs.each do
+            issue = read_issue(rs)
+            by_id[issue.id] = issue
+          end
+        end
+      end
+      ids.map { |id| by_id[id] }
     end
 
     record IssueRelations, links : Array(EntityLink) = [] of EntityLink,
@@ -322,21 +365,25 @@ module Gori
     # `issues`, in the same order, without reading any notes out of the database.
     def issue_rows : Array(IssueRow)
       list = [] of IssueRow
-      @db.query(<<-SQL) do |rs|
+      each_issue_row(@db) { |row| list << row }
+      list
+    end
+
+    private def each_issue_row(db : DB::Database | DB::Connection, &) : Nil
+      db.query(<<-SQL) do |rs|
         SELECT id, created_at, updated_at, title, severity, host, flow_id, status, cvss
-        FROM issues ORDER BY severity DESC, created_at DESC
+        FROM issues #{ISSUE_ORDER}
         SQL
         rs.each do
-          list << IssueRow.new(rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
+          yield IssueRow.new(rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
             Severity.stored(rs.read(Int32)), rs.read(String?), rs.read(Int64?),
             Status.stored(rs.read(Int32)), rs.read(String?))
         end
       end
-      list
     end
 
     def get_issue(id : Int64) : Issue?
-      @db.query("SELECT id, created_at, updated_at, title, severity, host, flow_id, #{ISSUE_NOTES_COL}, status, cvss FROM issues WHERE id = ?", id) do |rs|
+      @db.query("SELECT #{ISSUE_COLUMNS} FROM issues WHERE id = ?", id) do |rs|
         return read_issue(rs) if rs.move_next
       end
       nil
