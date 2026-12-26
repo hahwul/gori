@@ -50,14 +50,16 @@ compile_specs() (
     if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
       if (( count > 128 )); then
         driver_flags=(--codegen-gc 22)
-      elif (( count > 88 )); then
-        # Denser UI builds after separating the controllers.
-        divisor=14
-        driver_flags=(--codegen-gc 22)
-      elif (( count >= 24 && count <= 28 )); then
-        # The reserved controller batch also needs headroom during inference.
-        divisor=20
-        driver_flags=(--codegen-gc 30)
+      elif (( count > 88 || (count >= 24 && count <= 28) )); then
+        # Dense UI builds can retain as much memory as the controllers.
+        # Hosted Windows caps the working set separately, so it can use
+        # the regular large-batch policy for both.
+        if [[ $mode == windows && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+          driver_flags=(--codegen-gc 22)
+        else
+          divisor=20
+          driver_flags=(--codegen-gc 30)
+        fi
       elif (( count > 28 )); then
         # UI integration batches retain more of the inference heap.
         divisor=12

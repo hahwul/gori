@@ -646,9 +646,9 @@ driver 29 12 16
 run
 driver 88 12 16
 run
-driver 89 14 22
+driver 89 20 30
 run
-driver 128 14 22
+driver 128 20 30
 run
 driver 125 13 unchanged
 driver 24 8 unchanged
@@ -853,8 +853,8 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # Identical example times on both platforms. Linux should schedule
-  # controllers, dense UI, then regular. Windows has the reverse order.
+  # Both platforms schedule the controllers first. The regular batch
+  # overtakes the dense UI batch only on Windows.
   (
     mkdir -p costs/scripts
     cp -R spec plan costs/
@@ -864,12 +864,14 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     printf 'spec/app_spec.cr\t0\t36\t36\nspec/tui/000_spec.cr\t0\t14\t14\n' >> scripts/spec_weights.tsv
     for i in 0 1 2; do
       scripts/spec_shard.sh "$i" 4 > "linux-$i"
-      scripts/spec_shard.sh --windows "$((2 - i))" 4 > "windows-$i"
-      diff -u "linux-$i" "windows-$i"
+      scripts/spec_shard.sh --windows "$i" 4 > "windows-$i"
     done
     diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-0
     diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
     diff -u <(echo spec/app_spec.cr) linux-2
+    diff -u linux-0 windows-0
+    diff -u linux-1 windows-2
+    diff -u linux-2 windows-1
   )
 
   # Use at most four extra controller slots to avoid another UI build.

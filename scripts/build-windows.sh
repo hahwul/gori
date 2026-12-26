@@ -115,7 +115,7 @@ if [[ $src == --smoke ]]; then
     trap 'rm -rf "$tmp"' EXIT
     CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
     export CRYSTAL_PATH
-    GC_MARKERS=4 GC_FREE_SPACE_DIVISOR=12 "$GORI_WINDOWS_COMPILER" "$tmp/gori.exe" "$src"
+    GC_MARKERS=4 GC_FREE_SPACE_DIVISOR=8 "$GORI_WINDOWS_COMPILER" --codegen-gc 12 "$tmp/gori.exe" "$src"
     mv "$tmp/gori.exe" "$out"
     exit 0
   fi
