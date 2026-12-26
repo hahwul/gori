@@ -40,6 +40,7 @@ spec/fuzz/project_budget_spec.cr	0	0	3
 spec/fuzz/time_calibration_spec.cr	0	4	4
 spec/fuzz_spec.cr	0	6	8
 spec/fuzzy_spec.cr	1	0	0
+spec/hangup_spec.cr	1	0	0
 spec/http_transport_spec.cr	0	4	14
 spec/import/insomnia_spec.cr	0	3	3
 spec/import/oas_spec.cr	0	3	4
@@ -50,6 +51,7 @@ spec/json_path_spec.cr	1	0	0
 spec/json_spans_spec.cr	1	0	0
 spec/json_unicode_spec.cr	1	0	0
 spec/layering_spec.cr	1	0	0
+spec/limit_gate_spec.cr	1	3	3
 spec/local_time_spec.cr	1	0	0
 spec/markdown_spec.cr	1	0	0
 spec/mcp/agent_surface_spec.cr	0	7	6
@@ -95,13 +97,17 @@ spec/mcp/ws_session_spec.cr	0	3	3
 spec/media_type_spec.cr	1	0	0
 spec/miner/doubt_spec.cr	0	3	4
 spec/miner/gate_spec.cr	0	4	3
+spec/miner/likely_values_spec.cr	1	0	0
 spec/miner/listing_spec.cr	1	0	0
+spec/miner/page_names_spec.cr	1	0	0
 spec/msgpack_spec.cr	1	0	0
 spec/multipart_spec.cr	1	0	0
 spec/oast/http_spec.cr	0	3	11
+spec/open_files_spec.cr	1	0	0
 spec/open_lock_spec.cr	0	9	7
 spec/outbound/budget_spec.cr	0	4	4
 spec/outbound_spec.cr	0	5	11
+spec/page_routes_spec.cr	1	0	0
 spec/plural_spec.cr	1	0	0
 spec/probe/active/cors_reflection_spec.cr	0	0	3
 spec/probe/active/jwt_signature_not_verified_spec.cr	0	0	2
@@ -239,6 +245,7 @@ spec/store/js_refs_origin_key_spec.cr	1	0	0
 spec/store/link_ref_id_reuse_migration_spec.cr	1	0	0
 spec/store/list_index_spec.cr	1	0	0
 spec/store/models_spec.cr	1	0	0
+spec/store/page_routes_spec.cr	1	0	0
 spec/store/pending_index_spec.cr	1	0	0
 spec/store/query_control_spec.cr	1	0	0
 spec/store/reads_spec.cr	1	0	0
@@ -264,6 +271,7 @@ spec/store/steps_spec.cr	1	0	0
 spec/store/store_open_failure_spec.cr	1	0	0
 spec/store/store_spec.cr	1	0	4
 spec/store/table_id_autoincrement_migration_spec.cr	1	4	0
+spec/store/unseen_screens_spec.cr	1	0	0
 spec/store/writer_wal_pragmas_spec.cr	1	0	0
 spec/store/ws_message_search_spec.cr	1	0	0
 spec/tty_path_spec.cr	1	0	0
@@ -345,9 +353,11 @@ spec/tui/paste_end_marker_spec.cr	1	0	0
 spec/tui/paste_gate_spec.cr	1	0	0
 spec/tui/paste_newline_spec.cr	1	0	0
 spec/tui/paste_stall_spec.cr	1	0	0
+spec/tui/path_complete_spec.cr	1	0	0
 spec/tui/peer_edit_sync_spec.cr	0	0	5
 spec/tui/picker_page_keys_spec.cr	1	0	0
 spec/tui/picker_wallpaper_spec.cr	1	0	0
+spec/tui/preferences_search_spec.cr	1	0	0
 spec/tui/preferences_view_spec.cr	1	0	0
 spec/tui/probe_desc_pane_spec.cr	0	0	2
 spec/tui/probe_group_spec.cr	0	0	2
