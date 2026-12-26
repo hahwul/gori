@@ -20,10 +20,16 @@ fi
 shards check "$@" || shards install "$@"
 tmp=$(mktemp -d bin/build.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-12}
+# Type inference can grow the heap more freely before LLVM starts
+# allocating IR. An explicit divisor applies to both phases.
+driver_flags=()
+if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
+  export GC_FREE_SPACE_DIVISOR=4
+  driver_flags=(--codegen-gc 12)
+fi
 export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}
 CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
 CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
 export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
-"$driver" "$tmp/gori" src/main.cr
+"$driver" "${driver_flags[@]}" "$tmp/gori" src/main.cr
 mv "$tmp/gori" bin/gori

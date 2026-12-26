@@ -7,11 +7,45 @@ mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
 cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
 cp scripts/windows_specs.py "$tmp/scripts/"
+mkdir -p "$tmp"/typecheck/{bench,eval,scripts}
+cp scripts/{bench,script}_check.sh "$tmp/typecheck/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
 unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
+
+# CI checks every program once, even after a failure in either worker.
+# Record the calling shell so worker placement needs no sleeps or timing.
+(
+  cd typecheck
+  touch "bench/plain file.cr" scripts/program.cr eval/example.cr
+  for file in bench/{one,two}.cr; do echo 'Gori::Session.open' > "$file"; done
+  cat > "$tmp/bin/crystal" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == build && $3 == -o && $4 == /dev/null && $5 == --no-codegen ]]
+printf '%s\t%s\n' "$PPID" "$2" >> checks
+[[ $2 != "$FAIL_FILE" ]]
+EOF
+  chmod +x "$tmp/bin/crystal"
+  for file in '' "bench/plain file.cr" bench/one.cr scripts/program.cr eval/example.cr; do
+    : > checks
+    status=0
+    FAIL_FILE="$file" scripts/bench_check.sh --ci > output 2>&1 || status=$?
+    if [[ -n $file ]]; then
+      [[ $status == 1 ]]
+      grep -Fq "$file" output
+    else
+      [[ $status == 0 ]]
+    fi
+    diff -u <(printf '%s\n' bench/*.cr scripts/*.cr eval/*.cr | sort) <(cut -f2 checks | sort)
+    awk -F '\t' '{ pid[$2] = $1 } END {
+      if (pid["bench/one.cr"] != pid["bench/two.cr"] ||
+          pid["bench/one.cr"] == pid["bench/plain file.cr"]) exit 1
+    }' checks
+  done
+)
 
 cat > bin/crystal <<'EOF'
 #!/usr/bin/env bash
@@ -814,6 +848,25 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     [[ -s worker-$i ]]
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
+
+  # Identical example times on both platforms. Linux should schedule
+  # controllers, dense UI, then regular. Windows has the reverse order.
+  (
+    mkdir -p costs/scripts
+    cp -R spec plan costs/
+    cp scripts/spec_{shard.sh,weights.tsv} costs/scripts/
+    cd costs
+    touch spec/app_spec.cr
+    printf 'spec/app_spec.cr\t0\t36\t36\nspec/tui/000_spec.cr\t0\t14\t14\n' >> scripts/spec_weights.tsv
+    for i in 0 1 2; do
+      scripts/spec_shard.sh "$i" 4 > "linux-$i"
+      scripts/spec_shard.sh --windows "$((2 - i))" 4 > "windows-$i"
+      diff -u "linux-$i" "windows-$i"
+    done
+    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-0
+    diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
+    diff -u <(echo spec/app_spec.cr) linux-2
+  )
 
   # A 107th integration or 177th isolated spec needs another build.
   for i in {096..106}; do echo larger > "spec/tui/${i}_spec.cr"; done

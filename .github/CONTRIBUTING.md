@@ -78,9 +78,10 @@ linking. Linux CI shares this compiler and the native libraries across jobs.
 
 With other toolchains, custom `CRYSTAL_OPTS`, or `GORI_SPEC_COMPILER=0`,
 a light build falls back to `shards build --no-debug --single-module`.
-Its peak memory can be higher. Light builds use four GC markers and a
-`GC_FREE_SPACE_DIVISOR` of 12 with the prepared compiler or 8 with stock
-Crystal. Existing environment settings take precedence.
+Its peak memory can be higher. Light builds use four GC markers.
+The prepared compiler uses `GC_FREE_SPACE_DIVISOR=4` for type inference
+and raises it to 12 when LLVM starts generating code. Stock Crystal uses 8.
+An explicit divisor applies to the whole build.
 
 Use the default `just build` for line numbers in backtraces or to reuse
 unchanged object files between source edits. Both modes write `bin/gori`.
@@ -190,10 +191,12 @@ into the isolated batches. It checks the combined batches against the stricter T
 limits, the remaining regular batches against their byte limit, and keeps
 enough batches for all requested runners.
 
-The planner assigns whole batches to runners. It estimates 100 seconds to
-compile the shared application, 115 seconds for TUI integrations above
-88 files and 125 seconds for a 32-file controller batch. Isolated batches
-skip this charge. The planner adds one second per 64 KiB of weighted
+The planner assigns whole batches to runners. Its fixed estimate for a
+shared application build is 90 seconds on Linux and 100 on Windows.
+For TUI integration batches above 88 files it uses 120 seconds on Linux
+and 115 on Windows. A reserved 32-file controller batch costs 140 seconds
+on Linux and 125 on Windows. Isolated batches skip this charge.
+The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
 bytes twice. Linux and Windows use separate timings to assign the same batches
 to runners. For Windows the estimate is the greater of the longest file
