@@ -116,10 +116,18 @@ module Gori::Tui
     # "page": every HTML document in the tree is one.
     ROUTE_ASIDE = "route"
 
+    # Before the count of a host whose pages nothing names (`Store#unseen_screens`).
+    UNSEEN_ASIDE = "screens need DOM hooks"
+    UNSEEN_GAP   = 3 # columns between the two, or they read as one sentence
+
     # The node a document's hash routes hang from (`PageRoutes.reported`).
     HASH_ROOTS = {"#", "#!"}
 
     getter? loaded : Bool
+
+    # Whether gori's script goes into the pages of a host: what its `UNSEEN_ASIDE` asks for is done then.
+    property hooked : Proc(String, Bool)? = nil
+    @unseen : Set({String, String, Int32})? = nil
 
     def initialize
       @ql_help = SitemapView.ql_help(nil)
@@ -334,6 +342,7 @@ module Gori::Tui
       # the entries came through never saw it, because a reference is not a flow. A page route is
       # not one either, and `PageRoutes.pick` did it.
       PageRoutes.attach!(@hosts, routes) if routes
+      @unseen = routes.try(&.unseen)
       unless js.empty? # `fetch_reload` reads none with the toggle off
         JsRefs.attach!(@hosts, js, @scope, lens: @scope.try(&.active?) == true)
       end
@@ -1472,7 +1481,7 @@ module Gori::Tui
       elsif !host && !node.methods.empty?
         return rect.right - methods_width(node.methods) - 1
       else
-        txt = text_aside(node, host) || return nil
+        txt = text_aside(rect, node, host) || return nil
       end
       rect.right - txt.size - 1
     end
@@ -1481,10 +1490,21 @@ module Gori::Tui
     # else a path only JavaScript names. A host counts its paths, and says `0 paths` when a query
     # matched only pages there; one nothing was captured from is JavaScript's too. `cluster_start`
     # and `draw_cluster` both ask, so the label is clipped for exactly the aside that is drawn.
-    private def text_aside(node : Node, host : Bool) : String?
-      return node.unrequested? ? JS_ASIDE : Gori.plural(node.endpoints, "path") if host
+    private def text_aside(rect : Rect, node : Node, host : Bool) : String?
+      return node.unrequested? ? JS_ASIDE : host_aside(rect, node) if host
       return ROUTE_ASIDE if node.route
       node.js_only? ? JS_ASIDE : nil
+    end
+
+    # The count, behind `UNSEEN_ASIDE` where the host's name leaves room for it. The tag of a host has
+    # its own column, and the aside would be on top of it.
+    private def host_aside(rect : Rect, node : Node) : String
+      count = Gori.plural(node.endpoints, "path")
+      return count if node.tag || !(origin = node.origin) || !@unseen.try(&.includes?(origin.key))
+      return count if @hooked.try(&.call(origin.host))
+      full = "#{UNSEEN_ASIDE} · #{count}"
+      name = 3 + Screen.draw_width(node.label) # behind the cursor bar, the marker and its gap
+      name + UNSEEN_GAP + full.size < rect.w ? full : count
     end
 
     # A fold row's right-hand count. A QUERY fold counts the query strings it stands for
@@ -1551,7 +1571,7 @@ module Gori::Tui
         draw_aside(screen, rect, y, bg, fold_aside(node), label_end, shift)
       elsif !host && !node.methods.empty?
         draw_methods(screen, rect, y, bg, node.methods, label_end)
-      elsif aside = text_aside(node, host)
+      elsif aside = text_aside(rect, node, host)
         draw_aside(screen, rect, y, bg, aside, label_end)
       end
     end

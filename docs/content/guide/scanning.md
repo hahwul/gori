@@ -148,7 +148,7 @@ The hooks change the pages your browser receives, so turn them off when you test
 
 - gori adds one inline script to the HTML page, and allows it and its reports in the page's Content-Security-Policy.
 - The page is requested uncompressed and without `If-None-Match` or `If-Modified-Since`, and the browser is told not to cache it.
-- The script listens for navigation inside the page. It replaces no history function, and reports the path and the hash route but no query.
+- The script listens for navigation inside the page. It replaces no history function, and reports the path and the hash route but no query. A browser older than Chrome 102, Firefox 147 or Safari 26.2 does not tell it of a `pushState`, so those screens are missed.
 - The script reports to a path under `/__gori_dom/` on the same origin. gori answers it. Nothing is sent to the server or kept in History.
 - History keeps the response the server sent. A note on the flow says that the browser got a hooked page, or why it did not.
 

@@ -29,6 +29,11 @@ module Gori
       def label : String
         "#{scheme}://#{Url.authority(scheme, host, port)}"
       end
+
+      # What tells it from another whatever case the client wrote the host in.
+      def key : {String, String, Int32}
+        {scheme, host.downcase, port}
+      end
     end
 
     # Pure-numeric siblings beyond this count under one parent fold into a single
@@ -340,7 +345,7 @@ module Gori
       hosts.each do |h|
         known << h.host.downcase
         if o = h.origin
-          by_origin[{o.scheme, o.host.downcase, o.port}] ||= h
+          by_origin[o.key] ||= h
         else
           by_host[h.label.downcase] ||= h
         end
@@ -438,8 +443,8 @@ module Gori
     def self.attach_page_routes!(hosts : Array(Node), routes : Enumerable(PageRoutes::Route),
                                  left_out : Array(Origin) = [] of Origin, reached = Set(PageRoutes::Key).new) : Nil
       roots = {} of {String, String, Int32} => Node
-      hosts.each { |h| h.origin.try { |o| roots[{o.scheme, o.host.downcase, o.port}] ||= h } }
-      added = left_out.to_h { |o| { {o.scheme, o.host.downcase, o.port}, o } }
+      hosts.each { |h| h.origin.try { |o| roots[o.key] ||= h } }
+      added = left_out.to_h { |o| {o.key, o} }
       drawn = hosts.size
       variants = {} of UInt64 => Hash(String, Node)
       routes.each do |r|

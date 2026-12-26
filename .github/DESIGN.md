@@ -8532,3 +8532,28 @@ terms drew a route, so `path:/orders` hid the one row that was called that. MCP 
   nothing below it would say that of a host the filter had excluded.
 - **JavaScript references stay hidden under a query.** A reference is a guess at an address, often with a
   hole in it (`/users/{expr}`), and a filter that is right about those is another question.
+
+### 2026-12-26: An application that needs the DOM hooks is told so (#2422)
+
+Refines: 2026-12-25 "A page nobody fetched is a route, and never a flow". A request to another origin
+carries only the origin in its `Referer`, so an application with its API there has no route without the
+hooks, and an empty tree looked like an application without screens.
+
+- **The host row says it, in front of its count** (`screens need DOM hooks`). It takes no row and no key, and
+  it goes when the hooks are on for the host or one page is known. The CLI and MCP write a sentence. gori does
+  not turn them on by itself: they change what the browser is served, so they stay the operator's switch.
+- **What the application is told by is a guess, so it is a narrow one** (`PageRoutes.unseen?`): no route, at least
+  five JSON answers to a `GET` on another origin for each page the origin answered, and pages at fewer than four
+  addresses. A `POST` is most often telemetry. A site that answers its screens itself has nothing unseen, however
+  much it reads: StackBlitz loads its editor as JSON from a CDN. Of 38 public sites, 14 of them not used to
+  choose the rule, it named one, and that one was right. **Known limit:** an application is missed when it reads
+  by `POST` (GraphQL), or when a chunk of it that was loaded late has named one screen.
+- **It is not judged under a query that hides the routes.** Nobody expects them there.
+- **`#users/5` is a route as well.** Backbone and Ext JS write one so. Without the slash in front it has to start
+  with a name and hold no `=`, which leaves out a token, a URL and the coordinates of a map. Headings are left
+  out by the page, the only one that can: an element called `Input/output` makes it a place. One word stays a
+  place, because most are. **Known limit:** the page is asked once it is parsed, so a heading a script adds later
+  is taken for a route. Asking later would lose the screen a guard turned away in the meantime.
+- **`pushState` is still not wrapped,** for a browser without `navigation` either. The page could see it, and
+  Chrome 102, Firefox 147 and Safari 26.2 all have `navigation`. **A service worker** that answers the page keeps
+  the script out of it, and nothing gori does can change that. Both are in the guide.

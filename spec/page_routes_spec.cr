@@ -101,6 +101,19 @@ describe Gori::PageRoutes do
       end
     end
 
+    it "takes a fragment without the slash in front for a route when a path follows a name" do
+      {"users/5", "!users/5", "search/kiwi/p7", "src/main.cr", "my_team-1/a:b@c"}.each do |route|
+        PR.reported("/app##{route}").should eq({"/app/##{route}", "/app##{route}"})
+      end
+      PR.reported("/#users/5/?tab=a").should eq({"/#users/5", "/#users/5"})
+      PR.reported("/app#cb/done&access_token=a/b").should eq({"/app/#cb/done", "/app#cb/done"})
+      # One word is a heading. The others are an answer to a sign-in, a URL and where a map is.
+      {"users", "users/", "access_token=ab/cd", "cb;token=ab/cd", "users/token=s3cret", "users/a%3Db", "https://evil.test/x",
+       "12.5/37.56/126.97", "@37.5/127", "_x/y", "-/y", "%EA%B0%80/x"}.each do |fragment|
+        PR.reported("/app##{fragment}").should eq({"/app", "/app"}), fragment
+      end
+    end
+
     it "refuses what no address bar holds" do
       {"", "app", "/", "/#", "/#/", "/?a=1", "https://evil.test/x", "/a b", "/a\r\nX: y", "#/orders",
        String.new(Bytes[0x2f, 0xff])}.each { |address| PR.reported(address).should be_nil }
@@ -112,6 +125,8 @@ describe Gori::PageRoutes do
     PR.request_path("/#!/orders").should eq("")
     PR.request_path("/app/users").should eq("/app/users")
     {PR.address("/app/#/u"), PR.address("/#/u"), PR.address("/app/u")}.should eq({"/app#/u", "/#/u", "/app/u"})
+    {PR.request_path("/app/#users/5"), PR.address("/app/#users/5"), PR.address("/#users/5")}
+      .should eq({"/app", "/app#users/5", "/#users/5"})
     hash = PR::Route.new("https", "spa.test", 8443, "/app/#/orders", nil, "/app", "/app#/orders")
     {hash.url, hash.hash?}.should eq({"https://spa.test:8443/app#/orders", true})
     route("/app").hash?.should be_false
@@ -126,6 +141,16 @@ describe Gori::PageRoutes do
 
   it "reads only the flows a client sent" do
     PR::CLIENT_SOURCES.map(&.token).sort!.should eq(["import", "proxy"])
+  end
+end
+
+describe "PageRoutes.unseen_note" do
+  it "names three applications at most" do
+    app = ->(host : String) { Gori::Sitemap::Origin.new("https", host, host == "a.test" ? 8443 : 443) }
+    PR.unseen_note([] of Gori::Sitemap::Origin).should be_nil
+    PR.unseen_note([app.call("a.test")]).not_nil!.should start_with("no screens are listed for https://a.test:8443: ")
+    PR.unseen_note(%w[a.test b.test c.test d.test e.test].map(&app)).not_nil!
+      .should contain("https://a.test:8443, https://b.test, https://c.test and 2 more: ")
   end
 end
 

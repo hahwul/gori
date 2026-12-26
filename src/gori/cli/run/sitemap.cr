@@ -300,7 +300,7 @@ module Gori
         # under a query (one is not a flow the query can judge — `JsRefs.attach!`). --in-scope
         # below then drops a host's references with the host.
         scope = Scope.load(store) if js_refs || in_scope
-        attach_sitemap_routes(store, hosts, query, entries, lens, truncated, untested ? coverage : nil) if routes
+        picked = attach_sitemap_routes(store, hosts, query, entries, lens, truncated, untested ? coverage : nil) if routes
         attach_sitemap_js_refs(store, hosts, scope, !query.blank?, tested) if js_refs
         Sitemap.stamp_tags!(hosts, store.sitemap_tags)
         Sitemap.filter_by_tags!(hosts, tags.positives, tags.negatives) if tags
@@ -310,6 +310,8 @@ module Gori
           # carries no scheme or port (#1371).
           hosts.select! { |h| scope.host_in_scope?(h.host) }
         end
+        # Of the hosts the tags and the scope left.
+        sitemap_unseen_notice(hosts, picked).try { |note| STDERR.puts "gori run sitemap: #{note}" }
         fold_sitemap!(hosts, group, fold_query)
         # After every fold, so a query fold carries its path's coverage.
         coverage.stamp!(hosts)
@@ -329,17 +331,25 @@ module Gori
       end
 
       # `--routes`: the pages no request fetched and `query` matches onto the tree built from
-      # `entries`, or a note saying why none are. The rest is `PageRoutes.pick`'s.
+      # `entries`, or a note saying why none are. The rest is `PageRoutes.pick`'s, returned.
       private def self.attach_sitemap_routes(store : Store, hosts : Array(Sitemap::Node), query : String,
                                              entries : Array(Store::SitemapOriginEntry), lens : QL::Filter,
-                                             cut : Bool, untested : Sitemap::Coverage?) : Nil
+                                             cut : Bool, untested : Sitemap::Coverage?) : PageRoutes::Picked?
         unless filter = PageRoutes.filter(query, Scope.load(store))
           STDERR.puts "gori run sitemap: --routes draws nothing under this query: #{PageRoutes.unanswered_note(query)}"
-          return
+          return nil
         end
         picked = PageRoutes.pick(store, filter, entries, lens, cut: cut, untested: untested, raise_on_error: true)
         STDERR.puts "gori run sitemap: --routes kept the newest #{Store::PAGE_ROUTES_MAX} pages read from Referer only" if picked.capped
         PageRoutes.attach!(hosts, picked)
+        picked
+      end
+
+      # The applications in the tree that only the DOM hooks can list the screens of, or nil.
+      private def self.sitemap_unseen_notice(hosts : Array(Sitemap::Node), picked : PageRoutes::Picked?) : String?
+        return nil unless picked
+        unseen = hosts.compact_map(&.origin).select { |o| picked.unseen.includes?(o.key) }
+        PageRoutes.unseen_note(unseen).try { |note| "#{note}. Capture with --dom-hooks to list them" }
       end
 
       # `--js-refs`: the stored references onto the built tree, or a note saying why none are —

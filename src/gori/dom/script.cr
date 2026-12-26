@@ -59,6 +59,10 @@ module Gori
       # call, so it uses no regular expression: a match would change the `RegExp.$1` the page may
       # be about to read.
       #
+      # A fragment such as `users/5` (`bare`) can also be the name of a heading (`Input/output`), so
+      # `place` looks for an element called that. There is none to find before the page has loaded,
+      # and that is why `route` runs again then.
+      #
       # `eval` and `Function` are left alone: a wrapped `eval` is an indirect one, which runs in
       # another scope. `location` cannot be redefined at all.
       SOURCE = <<-'JS'
@@ -72,7 +76,7 @@ module Gori
         var T=w.setTimeout,E=w.Error,S=String,FT=Function.prototype.toString,V=w.ArrayBuffer;
         var me0=S(new E().stack||"").split("\n").filter(function(x){return/:\d+:\d+\)?\s*$/.test(x);})[0]||"";
         var q=O.create(null),qn=0,quiet=0,ls=[],ms=[],timer=0,busy=0,ck="",cs=[];
-        var NV=w.navigation,rq=[],rs=O.create(null),rn=0,rd=L.pathname;
+        var NV=w.navigation,rq=[],rs=O.create(null),rn=0,rd=L.pathname,GI=d.getElementById,GN=d.getElementsByName;
         function cut(s,at){
           if(s.length<=2048)return s;
           var b=at>200?at-200:0;
@@ -153,14 +157,27 @@ module Gori
           for(i=0;i<ls.length;i++){ls[i].n++;ls[i].o=S(e.origin).slice(0,512);ls[i].m=cut(m,0);ls[i].x=1;}
           if(ls.length)arm();
         }
+        function bare(h){
+          var n=h.toLowerCase(),i=n.charAt(0)==="!"?1:0,s=n.indexOf("/"),k;
+          if(!(n.charCodeAt(i)>96&&n.charCodeAt(i)<123)||n.indexOf("=")>=0||n.indexOf("%3d")>=0)return"";
+          for(k=i;k<s;k++)if("abcdefghijklmnopqrstuvwxyz0123456789_.~-".indexOf(n.charAt(k))<0)return"";
+          while(h.charAt(h.length-1)==="/")h=h.slice(0,-1);
+          return h.length>s+1?h:"";
+        }
+        function place(f){
+          var n=f;
+          try{n=decodeURIComponent(f);}catch(e){}
+          return GI.call(d,f)||GI.call(d,n)||GN.call(d,n).length;
+        }
         function route(){
           try{
             var p=L.pathname,h=L.hash.slice(1),g,i,k;
             g=["?","#","%3f","%23"];
             for(k=0;k<g.length;k++){i=h.toLowerCase().indexOf(g[k]);if(i>=0)h=h.slice(0,i);}
             i=h.indexOf("&");if(i>=0&&h.lastIndexOf("=")>i)h=h.slice(0,i);
-            g=h.split("/");h=g[0];
-            if(g.length>1&&(h===""||h==="!")){
+            g=h.split("/");
+            if(g.length>1&&(g[0]===""||g[0]==="!")){
+              h=g[0];
               for(k=1;k<g.length;k++){
                 i=g[k].indexOf(";");
                 h+="/"+(i>=0&&g[k].indexOf("=",i)>=0?g[k].slice(0,i):g[k]);
@@ -168,7 +185,7 @@ module Gori
               g=h.toLowerCase().split("%3d").join("=").split("=");
               for(k=1;k<g.length;k++)if(g[k]&&g[k].charAt(0)!=="/"||g[0].split("/").length<3)h="";
               if(h.length>1&&h!=="!/")p+="#"+h;
-            }
+            }else if(g.length>1&&bare(h)&&d.readyState!=="loading"&&!place(L.hash.slice(1)))p+="#"+bare(h);
             if(p===rd||rs[p]||rn>=200||p.length>2048)return;
             rs[p]=1;rn++;rq.push(p);arm();
           }catch(e){}
@@ -229,6 +246,7 @@ module Gori
         try{
           if(NV&&"oncurrententrychange" in NV)NV.addEventListener("currententrychange",route);
           else ["popstate","hashchange"].forEach(function(n){w.addEventListener(n,route,true);});
+          d.addEventListener("DOMContentLoaded",route);
         }catch(e){}
         route();
         sink("Element","innerHTML","innerHTML");
