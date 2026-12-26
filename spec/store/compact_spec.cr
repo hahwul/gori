@@ -441,6 +441,11 @@ describe "Gori::Store.compact" do
             false, nil, Bytes.empty, Bytes.empty, Bytes.empty, wire: Bytes.empty),
         ]).should be_true
         store.finish_fuzz_run(run, 3_i64, 0_i64, 0_i64, "done").should be_true
+        # What a crash left of a run that was deleted.
+        gone = store.insert_fuzz_run(nil, "http://fuzz", "sniper", 1_i64)
+        store.insert_fuzz_results(gone, [Gori::Store::FuzzResultWrite.new(
+          0_i64, %(["x"]), nil, 200, 1_i64, 1, 1, 1_i64, nil, false, false, nil)])
+        store.@db.exec("DELETE FROM fuzz_runs WHERE id = ?", gone)
       ensure
         store.close
       end
@@ -453,6 +458,7 @@ describe "Gori::Store.compact" do
       begin
         rows = fuzz_result_page(store, run, limit: 10)
         rows.size.should eq(3)
+        store.fuzz_result_count(run + 1).should eq(0)
         rows.each do |row|
           {row.request, row.response_head, row.response_body, row.wire}
             .should eq({nil, nil, nil, nil})

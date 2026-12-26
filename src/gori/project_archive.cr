@@ -526,6 +526,7 @@ module Gori
         DB.open(Store.sqlite_url(project.db_path, "busy_timeout=5000")) do |db|
           db.using_connection { |conn| conn.exec("VACUUM INTO ?", snapshot) }
         end
+        drop_deleted_fuzz_results(snapshot)
         File.chmod(snapshot, File::Permissions.new(0o600))
         raise Gori::Error.new(DATABASE_SIZE_ERROR) if File.info(snapshot).size > MAX_DATABASE_BYTES
         version, inventory = inspect_database(snapshot)
@@ -547,6 +548,20 @@ module Gori
       ensure
         guard.try(&.close)
         FileUtils.rm_rf(workdir) unless success
+      end
+    end
+
+    # Results whose run was deleted, by a process that had not come to them yet or that was killed
+    # first (`Store#reap_fuzz_results`). An archive is handed to other people, so they leave the
+    # copy, its free pages included. The project itself is only read.
+    private def self.drop_deleted_fuzz_results(snapshot : String) : Nil
+      DB.open(Store.sqlite_url(snapshot, "journal_mode=delete")) do |db|
+        db.using_connection do |conn|
+          tables = conn.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('fuzz_runs', 'fuzz_results')")
+          next unless tables == 2
+          gone = conn.exec("DELETE FROM fuzz_results WHERE run_id NOT IN (SELECT id FROM fuzz_runs)").rows_affected
+          conn.exec("VACUUM") if gone > 0
+        end
       end
     end
 

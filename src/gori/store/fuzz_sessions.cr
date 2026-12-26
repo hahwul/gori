@@ -112,8 +112,9 @@ module Gori
     # invisible in the UI as well as unbounded. Measured on three tiny results — 16.5 kB kept for a
     # session that no longer existed; a real sweep is thousands of results with real bodies.
     #
-    # The second pair of statements reaps rows ALREADY stranded by an older build, so a project
-    # heals the next time a tab is closed rather than needing a compact. `fuzz_sessions.id` is
+    # The results follow the runs in batches of their own (`reap_fuzz_results`; `later` in a
+    # fiber), and so do rows ALREADY stranded by an older build, so a project heals the next time
+    # a tab is closed rather than needing a compact. `fuzz_sessions.id` is
     # AUTOINCREMENT (V10), so a dangling `session_id` can never be re-pointed at a new session —
     # this is a space leak, not the evidence-contamination class.
     #
@@ -121,31 +122,30 @@ module Gori
     # active child run refuses the whole operation: closing a tab must not remove the parent
     # underneath a writer that is still appending result batches. The check and deletes share
     # the writer transaction, so a second Store cannot insert a run into the gap.
-    def delete_fuzz_session(id : Int64) : Bool
-      deleted = false
+    def delete_fuzz_session(id : Int64, *, later : Bool = false) : Bool
+      deleted = orphans = false
       committed = exec_task_ok ->(c : DB::Connection) {
         exists = !c.query_one?("SELECT 1 FROM fuzz_sessions WHERE id = ?", id, as: Int64).nil?
         active = exists && c.query_one(
           "SELECT EXISTS(SELECT 1 FROM fuzz_runs WHERE session_id = ? " \
           "AND status IN ('running', 'saving'))", id, as: Int64) != 0
         if exists && !active
-          c.exec("DELETE FROM fuzz_results WHERE run_id IN (SELECT id FROM fuzz_runs WHERE session_id = ?)", id)
           c.exec("DELETE FROM fuzz_runs WHERE session_id = ?", id)
           c.exec("DELETE FROM entity_links WHERE ref_kind = 'fuzz' AND ref_id = ?", id)
           c.exec("DELETE FROM fuzz_sessions WHERE id = ?", id)
           deleted = c.scalar("SELECT changes()").as(Int64) == 1
           if deleted
-            # Already-stranded rows from before the cascade existed. RUNS FIRST, then results:
-            # a stranded run still exists in `fuzz_runs` (only its session is gone), so reaping
-            # results first would find none orphaned by `run_id` and then the run's removal would
-            # strand them with nothing left to sweep. The spec caught exactly that ordering.
+            # Already-stranded runs from before the cascade existed. Their results are found by
+            # the run that is missing, so the runs go first.
             c.exec("DELETE FROM fuzz_runs WHERE session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM fuzz_sessions)")
-            c.exec("DELETE FROM fuzz_results WHERE run_id NOT IN (SELECT id FROM fuzz_runs)")
+            orphans = !Store.orphaned_fuzz_run(c).nil?
           end
         end
         nil
       }
-      committed && deleted
+      return false unless committed && deleted
+      later ? reap_fuzz_results_later : reap_fuzz_results if orphans
+      true
     end
   end
 end

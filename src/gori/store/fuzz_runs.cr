@@ -194,6 +194,25 @@ module Gori
         matched_only, &block)
     end
 
+    # How many of the run's last rows, `rows` at most, hold `bytes` between them: what a window of
+    # that size keeps, so its loader need not read the rest. Sizes only, off the row headers. A
+    # row past `bytes` alone counts for nothing, as the window keeps its metrics.
+    def fuzz_result_tail(run_id : Int64, rows : Int32, bytes : Int64) : Int64
+      held = 0_i64
+      count = 0_i64
+      @db.query("SELECT COALESCE(OCTET_LENGTH(request), 0) + COALESCE(OCTET_LENGTH(response_head), 0) + " \
+                "COALESCE(OCTET_LENGTH(response_body), 0) + COALESCE(OCTET_LENGTH(wire), 0) " \
+                "FROM fuzz_results WHERE run_id = ? ORDER BY idx DESC, id DESC LIMIT ?", run_id, rows) do |rs|
+        rs.each do
+          size = rs.read(Int64)
+          held += size if size <= bytes
+          break if held > bytes
+          count += 1
+        end
+      end
+      count
+    end
+
     # Keyset-paged iterators keep each SQLite read and Crystal allocation bounded even when a
     # saved run has millions of rows. Ordering is the full API's idx order with id as a stable
     # tie-breaker; unlike OFFSET, later pages do not rescan the growing prefix.
@@ -269,10 +288,16 @@ module Gori
       counts
     end
 
-    # Atomic deletion with a typed refusal/failure status and the count that actually committed.
-    # Status lookup, active-run guard, run delete and result delete all use the writer transaction;
-    # a surface no longer has to race a separate count/status read against another Store.
-    def delete_fuzz_run_result(id : Int64, *, allow_active : Bool = false) : FuzzRunDeleteResult
+    # Deletion with a typed refusal/failure status and the count of the results that went with it.
+    # Status lookup, active-run guard, count and run delete share the writer transaction, so a
+    # surface no longer has to race a separate count/status read against another Store.
+    #
+    # The run is gone with that transaction and nothing lists its rows any more; the rows
+    # themselves follow in batches (`reap_fuzz_results`). In one statement 500,000 of them held
+    # the writer, and with it capture, for half a second. `later` leaves them to a fiber, for a
+    # caller that must not wait.
+    def delete_fuzz_run_result(id : Int64, *, allow_active : Bool = false,
+                               later : Bool = false) : FuzzRunDeleteResult
       outcome = FuzzRunDeleteStatus::WriteFailed
       deleted_results = 0_i64
       committed = exec_task_ok ->(c : DB::Connection) {
@@ -282,25 +307,78 @@ module Gori
         elsif !allow_active && current.in?("running", "saving")
           outcome = FuzzRunDeleteStatus::Active
         else
+          deleted_results = c.scalar("SELECT COUNT(*) FROM fuzz_results WHERE run_id = ?", id).as(Int64)
           c.exec("DELETE FROM fuzz_runs WHERE id = ?", id)
-          changed = c.scalar("SELECT changes()").as(Int64)
-          if changed == 1
-            c.exec("DELETE FROM fuzz_results WHERE run_id = ?", id)
-            deleted_results = c.scalar("SELECT changes()").as(Int64)
-            outcome = FuzzRunDeleteStatus::Deleted
-          else
-            outcome = FuzzRunDeleteStatus::NotFound
-          end
+          outcome = FuzzRunDeleteStatus::Deleted
         end
         nil
       }
       return FuzzRunDeleteResult.new(FuzzRunDeleteStatus::WriteFailed) unless committed
-      FuzzRunDeleteResult.new(outcome, outcome == FuzzRunDeleteStatus::Deleted ? deleted_results : 0_i64)
+      return FuzzRunDeleteResult.new(outcome) unless outcome.deleted?
+      later ? reap_fuzz_results_later : reap_fuzz_results
+      FuzzRunDeleteResult.new(outcome, deleted_results)
     end
 
-    # Bounded child cleanup for the private temporary spool. Permanent project deletion above
-    # remains atomic; this path deliberately yields one small transaction at a time so deleting
-    # one completed spool run cannot starve another tab's live persistence queue.
+    # What one transaction of `reap_fuzz_results` deletes at most.
+    private REAP_ROWS  = 1024
+    private REAP_BYTES = 8_i64 * 1024 * 1024
+
+    # Delete the results whose run is gone, one bounded transaction at a time. That is any run's,
+    # so what a crash left of an earlier delete goes with the next one, or when the project opens.
+    def reap_fuzz_results : Nil
+      gone = nil.as(Int64?)
+      loop do
+        committed = exec_task_ok(->(c : DB::Connection) {
+          if run = gone || Store.orphaned_fuzz_run(c)
+            gone = run
+            _, remaining = delete_fuzz_result_batch(c, run, REAP_ROWS, REAP_BYTES)
+            gone = Store.orphaned_fuzz_run(c) unless remaining
+          end
+          nil
+        }, background: true)
+        return unless committed && gone
+      end
+    end
+
+    @reaping_fuzz_results = false
+    @fuzz_results_to_reap = false
+    @reaps_before_close = false
+
+    # The same in a fiber of its own, one at a time. A store that closes finishes it first: what
+    # the operator deleted must not be in the file they archive or hand on.
+    def reap_fuzz_results_later : Nil
+      @fuzz_results_to_reap = true
+      return if @reaping_fuzz_results
+      @reaping_fuzz_results = true
+      unless @reaps_before_close
+        @reaps_before_close = true
+        before_close { reap_fuzz_results if @reaping_fuzz_results }
+      end
+      spawn(name: "gori-store-fuzz-reaper") do
+        while @fuzz_results_to_reap && !closed?
+          @fuzz_results_to_reap = false
+          reap_fuzz_results
+        end
+      rescue ex
+        ::Log.warn { "store: results of deleted fuzz runs were left for the next delete: #{ex.message}" }
+      ensure
+        @reaping_fuzz_results = false
+      end
+    end
+
+    # A run id that results name and `fuzz_runs` does not hold, nil when there is none. Steps
+    # through `idx_fuzz_results_run` one run at a time: reading the ids off every row held the
+    # thread for 2 s beside a 1.8 GB saved run.
+    protected def self.orphaned_fuzz_run(c : DB::Connection) : Int64?
+      c.query_one?("WITH RECURSIVE held(id) AS (SELECT MIN(run_id) FROM fuzz_results UNION ALL " \
+                   "SELECT (SELECT MIN(run_id) FROM fuzz_results WHERE run_id > held.id) FROM held WHERE held.id IS NOT NULL) " \
+                   "SELECT id FROM held WHERE id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fuzz_runs WHERE fuzz_runs.id = held.id) " \
+                   "LIMIT 1", as: Int64)
+    end
+
+    # Bounded child cleanup for the private temporary spool: like `reap_fuzz_results`, one small
+    # transaction at a time so deleting one completed spool run cannot starve another tab's live
+    # persistence queue. The run's row goes last here, with its final batch.
     def cleanup_fuzz_run_batch(id : Int64, row_limit : Int32 = 128,
                                byte_limit : Int64 = 8_i64 * 1024 * 1024, *,
                                allow_active : Bool = false) : FuzzRunCleanupBatch
@@ -314,46 +392,45 @@ module Gori
         elsif !allow_active && current.in?("running", "saving")
           outcome = FuzzRunCleanupBatch.new(false, false)
         else
-          ids = [] of Int64
-          bytes = 0_i64
-          # The (run_id, idx) index ends with the rowid, so SQLite can stop at LIMIT
-          # without sorting the remaining results of the run for every batch.
-          # SQLite LENGTH counts characters in TEXT, while this budget counts bytes.
-          c.query("SELECT id, 128 + OCTET_LENGTH(payloads) + " \
-                  "COALESCE(OCTET_LENGTH(error), 0) + COALESCE(OCTET_LENGTH(extracted), 0) + " \
-                  "COALESCE(OCTET_LENGTH(request), 0) + COALESCE(OCTET_LENGTH(response_head), 0) + " \
-                  "COALESCE(OCTET_LENGTH(response_body), 0) + COALESCE(OCTET_LENGTH(chain_error), 0) + " \
-                  "COALESCE(OCTET_LENGTH(grpc_message), 0) + COALESCE(OCTET_LENGTH(wire), 0) + " \
-                  "COALESCE(OCTET_LENGTH(extracts), 0) " \
-                  "FROM fuzz_results WHERE run_id = ? ORDER BY idx, id LIMIT ?", id, row_limit) do |rs|
-            rs.each do
-              row_id = rs.read(Int64)
-              row_bytes = rs.read(Int64)
-              break if !ids.empty? && bytes + row_bytes > byte_limit
-              ids << row_id
-              bytes += row_bytes
-            end
-          end
-
-          deleted = 0_i64
-          unless ids.empty?
-            placeholders = Array.new(ids.size, "?").join(',')
-            # Look up the selected rowids directly. SQLite may otherwise choose the
-            # run index and scan the rest of the run to delete these few rows.
-            c.exec("DELETE FROM fuzz_results NOT INDEXED WHERE run_id = ? AND id IN (#{placeholders})",
-              args: [id.as(DB::Any)] + ids.map(&.as(DB::Any)))
-            deleted = c.scalar("SELECT changes()").as(Int64)
-          end
-          remaining = c.query_one("SELECT EXISTS(SELECT 1 FROM fuzz_results WHERE run_id = ?)",
-            id, as: Int64) != 0
-          unless remaining
-            c.exec("DELETE FROM fuzz_runs WHERE id = ?", id)
-          end
+          deleted, remaining = delete_fuzz_result_batch(c, id, row_limit, byte_limit)
+          c.exec("DELETE FROM fuzz_runs WHERE id = ?", id) unless remaining
           outcome = FuzzRunCleanupBatch.new(true, !remaining, deleted)
         end
         nil
       }
       committed ? outcome : FuzzRunCleanupBatch.new(false, false)
+    end
+
+    # Delete the run's first rows, as many as fit both limits and at least one. Returns how many
+    # went, and whether the run has more.
+    private def delete_fuzz_result_batch(c : DB::Connection, run_id : Int64, row_limit : Int32,
+                                         byte_limit : Int64) : {Int64, Bool}
+      count = 0
+      bytes = 0_i64
+      # The (run_id, idx) index ends with the rowid, so SQLite can stop at LIMIT
+      # without sorting the remaining results of the run for every batch.
+      # SQLite LENGTH counts characters in TEXT, while this budget counts bytes.
+      c.query("SELECT 128 + OCTET_LENGTH(payloads) + " \
+              "COALESCE(OCTET_LENGTH(error), 0) + COALESCE(OCTET_LENGTH(extracted), 0) + " \
+              "COALESCE(OCTET_LENGTH(request), 0) + COALESCE(OCTET_LENGTH(response_head), 0) + " \
+              "COALESCE(OCTET_LENGTH(response_body), 0) + COALESCE(OCTET_LENGTH(chain_error), 0) + " \
+              "COALESCE(OCTET_LENGTH(grpc_message), 0) + COALESCE(OCTET_LENGTH(wire), 0) + " \
+              "COALESCE(OCTET_LENGTH(extracts), 0) " \
+              "FROM fuzz_results WHERE run_id = ? ORDER BY idx, id LIMIT ?", run_id, row_limit) do |rs|
+        rs.each do
+          bytes += rs.read(Int64)
+          break if count > 0 && bytes > byte_limit
+          count += 1
+        end
+      end
+      return {0_i64, false} if count == 0
+      # Look up the selected rowids directly. SQLite may otherwise choose the
+      # run index and scan the rest of the run to delete these few rows.
+      c.exec("DELETE FROM fuzz_results NOT INDEXED WHERE id IN " \
+             "(SELECT id FROM fuzz_results WHERE run_id = ? ORDER BY idx, id LIMIT ?)", run_id, count)
+      deleted = c.scalar("SELECT changes()").as(Int64)
+      remaining = c.query_one("SELECT EXISTS(SELECT 1 FROM fuzz_results WHERE run_id = ?)", run_id, as: Int64) != 0
+      {deleted, remaining}
     end
 
     private def active_fuzz_run?(c : DB::Connection, run_id : Int64) : Bool

@@ -334,6 +334,30 @@ describe Gori::ProjectArchive do
     end
   end
 
+  # The rows of a deleted run go in batches after it, and an archive taken meanwhile, or after a
+  # crash, handed the deleted responses on.
+  it "leaves out the results of a deleted fuzz run, and reads the project only" do
+    with_archive_project do |_registry, project, store, _root|
+      row = ->(i : Int32, body : String) {
+        Gori::Store::FuzzResultWrite.new(i.to_i64, %(["x"]), nil, 200, 1_i64, 1, 1, 1_i64, nil, false, false, nil,
+          response_body: (body * 200).to_slice)
+      }
+      kept, gone = Array.new(2) { store.insert_fuzz_run(nil, "http://h", "sniper", 50_i64) }
+      store.insert_fuzz_results(kept, Array.new(50) { |i| row.call(i, "KEPT-ANSWER") })
+      store.insert_fuzz_results(gone, Array.new(50) { |i| row.call(i, "GONE-ANSWER") })
+      store.@db.exec("DELETE FROM fuzz_runs WHERE id = ?", gone)
+      exported = Gori::ProjectArchive.prepare_export(project)
+      begin
+        copy = File.read(exported.@database_path)
+        copy.includes?("KEPT-ANSWER").should be_true
+        copy.includes?("GONE-ANSWER").should be_false
+        store.fuzz_result_count(gone).should eq(50)
+      ensure
+        exported.close
+      end
+    end
+  end
+
   it "carries the project's tags in the manifest and salvages bad ones on import" do
     with_archive_project do |registry, project, _store, root|
       registry.set_tags(project, ["web", "모바일"])
