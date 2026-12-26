@@ -2982,6 +2982,7 @@ module Gori
         when "time"      then return :time
         when "cancelled" then return :cancelled
         when "budget"    then return :budget
+        when Fuzz::Result::CAPPED then return :cap # a fuzz row says so without its body
         end
         if (b = result.body) && b.size >= Proxy::Codec::Body::CAPTURE_READ_MAX
           :cap

@@ -14,6 +14,18 @@ private def starts?(hay : String, needle : String) : Bool
 end
 
 describe Gori::AsciiBytes do
+  describe ".at?" do
+    it "compares the whole needle, whichever end differs" do
+      needle = "[" * 40
+      hay = "x#{needle}y"
+      Gori::AsciiBytes.at?(hay.to_slice, 1, needle.to_slice).should be_true
+      Gori::AsciiBytes.at?(hay.to_slice, 0, needle.to_slice).should be_false # the first byte
+      Gori::AsciiBytes.at?(hay.to_slice, 2, needle.to_slice).should be_false # the last one
+      Gori::AsciiBytes.at?("#{"[" * 20}!#{"[" * 19}".to_slice, 0, needle.to_slice).should be_false
+      Gori::AsciiBytes.at?("abc".to_slice, 1, "bc".to_slice).should be_true
+    end
+  end
+
   describe ".index_any" do
     it "finds the first of the four bytes, whichever word it falls in" do
       stops = "/\"'`".to_slice

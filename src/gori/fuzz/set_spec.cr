@@ -126,12 +126,21 @@ module Gori::Fuzz
     end
 
     # ONE line, for a set row and a signature. The stored form of a list carries newlines.
-    def display : String
+    # `max` is how much of it is read, for a row that cuts it there: a list can hold 100,000
+    # values, and the row is drawn on every frame.
+    def display(max : Int32 = Int32::MAX) : String
       case kind
-      when :list    then SetSpec.list_values(value).join(',')
+      when :list    then list_display(max)
       when :project then project_display
       else               value
       end
+    end
+
+    private def list_display(max : Int32) : String
+      # Four bytes hold any character. A cut may split one; what is past `max` is not drawn.
+      head = value.bytesize // 4 > max ? String.new(value.to_slice[0, max * 4 + 4]) : value
+      return head unless value.includes?(LIST_SEP)
+      head.chomp(LIST_SEP).tr("\n", ",")
     end
 
     private def project_display : String

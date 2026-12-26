@@ -474,7 +474,20 @@ module Gori::Fuzz
     end
 
     def apply(s : String) : String
-      @kind == :upper ? s.upcase : s.downcase
+      return @kind == :upper ? s.upcase : s.downcase if s.valid_encoding?
+      # `String#upcase` writes U+FFFD for each byte that is not UTF-8, and those are the payload.
+      String.build(s.bytesize) do |io|
+        reader = Char::Reader.new(s)
+        while reader.has_next?
+          c = reader.current_char
+          if reader.error
+            io.write(s.to_slice[reader.pos, reader.current_char_width])
+          else
+            @kind == :upper ? c.upcase(io) : c.downcase(io)
+          end
+          reader.next_char
+        end
+      end
     end
   end
 

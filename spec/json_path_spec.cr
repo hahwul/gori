@@ -25,6 +25,22 @@ describe Gori::JsonPath do
     at(doc, %(data.items["0"])).should be_nil
   end
 
+  # `raw_at` skips what a step does not name, and must still pick what `resolve` picks.
+  it "copies out the same value the tree holds, wherever it sits" do
+    json = %({"a":[{"id":1,"id":2},[],"x",null,[1,[2,3]]],"b":{"a":{"c":[true]}},"":{"":0},"a b":[9],) +
+           %("r":[["alice",1],["bob",2],"x","y"],"i":[{"type":"text","id":1},{"id":2,"type":"image"},{"id":3}]})
+    paths = ["[0]", "[-1]", "a", "a[0]", "a[0].id", "a[1]", "a[1][0]", "a[2]", "a[3]", "a[-1]", "a[4][1][0]",
+             "a[-1][-1][-1]", "a[5]", "a[-6]", "b", "b.a", "b.a.c", "b.a.c[0]", "b.x", "b.a.c.d", "nope",
+             "r[0]", "r[1]", "r[1][0]", "r[2]", "r[3]", "r[-3]", "i[0]", "i[1]", "i[1].type", "i[1].id", "i[2]", "i[-1].id",
+             %([""][""]), %(["a b"][0])]
+    paths.each do |path|
+      steps = JP.parse(path).as(Array)
+      tree = JP.resolve(JSON.parse(json), steps)
+      raw = JP.raw_at(json, steps)
+      raw.try { |text| JSON.parse(text) }.should eq(tree), path
+    end
+  end
+
   it "reads names a dotted step cannot spell through quotes, and a `$` that starts a name" do
     at(doc, %($["a.b"])).try(&.as_i).should eq(1)
     at(doc, "$oid").try(&.as_s?).should eq("o")

@@ -135,10 +135,26 @@ module Gori
       return hay.index(first, offset) if n == 1
       ptr = hay.to_unsafe
       each_start(hay, needle, offset, 0_u8, 0_u8) do |at|
-        return at if ptr[at] == first && (ptr + at).memcmp(needle.to_unsafe, n) == 0
+        return at if ptr[at] == first && at?(hay, at, needle)
       end
       nil
     end
+
+    # Does `hay` hold `needle` at offset `at`, which must leave room for it?
+    #
+    # A long needle's last bytes are compared first. In a run of one symbol that a page echoed
+    # cut short (half of `[` × 100,000), every offset agrees with the needle up to the cut, and
+    # comparing from the front read the rest of the run at each one.
+    @[AlwaysInline]
+    def self.at?(hay : Bytes, at : Int32, needle : Bytes) : Bool
+      n = needle.size
+      ptr = hay.to_unsafe + at
+      from = needle.to_unsafe
+      return false if n > TAIL && (ptr + (n - TAIL)).memcmp(from + (n - TAIL), TAIL) != 0
+      ptr.memcmp(from, n) == 0
+    end
+
+    private TAIL = 16
 
     # Does `hay` START WITH `needle` (ASCII case-insensitive)? `needle` MUST already be
     # lowercase. Exists so a prefix test over bytes that MIGHT NOT BE VALID UTF-8 — a wire

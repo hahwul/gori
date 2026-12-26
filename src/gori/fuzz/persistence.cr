@@ -72,6 +72,9 @@ module Gori
       # overloads (the spool→permanent copy) are NOT re-filtered: the spool already applied it.
       getter keep : Keep
 
+      # For a process on its way out: see `Store#hurry`.
+      delegate hurry, to: @store
+
       def initialize(@store : Store, meta : SavedRunMeta, initial_status : String = "running",
                      @batch_size : Int32 = BATCH_SIZE,
                      @batch_bytes : Int64 = BATCH_BYTES)
@@ -304,12 +307,12 @@ module Gori
 
       # A saved run's response-shape clusters (#1351), from the keyset-paged scalar stream so
       # no retained byte crosses SQLite and one entry per shape is all that is held. The block
-      # runs once per row — a surface's cancellation check and fiber yield. The one saved-run
-      # aggregation MCP, the CLI and the TUI restore share.
+      # runs once per row — a surface's cancellation check. The one saved-run aggregation MCP,
+      # the CLI and the TUI restore share.
       def self.clusters(store : Store, run_id : Int64, extractors : Array(Extractor)? = nil,
                         group_size : Int32? = nil, &each : -> Nil) : Clusters
         clusters = Clusters.new
-        store.each_fuzz_result_summary(run_id) do |record|
+        each_summary(store, run_id) do |record|
           each.call
           clusters.add(result(record, extractors, group_size))
         end
@@ -319,6 +322,17 @@ module Gori
       def self.clusters(store : Store, run_id : Int64, extractors : Array(Extractor)? = nil,
                         group_size : Int32? = nil) : Clusters
         clusters(store, run_id, extractors, group_size) { }
+      end
+
+      # Letting the other fibers in as it goes: a pass over 100,000 rows took 1.9 s, and a fuzz
+      # run beside it read every bit of that as the target's own delay (a false `time` match).
+      private def self.each_summary(store : Store, run_id : Int64, &row : Store::FuzzResultRecord ->) : Nil
+        seen = 0
+        store.each_fuzz_result_summary(run_id) do |record|
+          row.call(record)
+          seen += 1
+          Fiber.yield if seen % 256 == 0
+        end
       end
 
       # One page of one cluster's member rows, in index order, with the run's clusters (for the
@@ -331,7 +345,7 @@ module Gori
         clusters = Clusters.new
         page = [] of Store::FuzzResultRecord
         seen = 0
-        store.each_fuzz_result_summary(run_id) do |record|
+        each_summary(store, run_id) do |record|
           row = result(record, extractors, group_size)
           clusters.add(row)
           next unless Clusters.key(row)[0] == id

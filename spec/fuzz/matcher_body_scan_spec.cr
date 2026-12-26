@@ -14,8 +14,8 @@ private alias F = Gori::Fuzz
 #   * `Regex#matches?` / `#match` take a CHARACTER index and convert it, and the conversion
 #     computes `String#size`: a full UTF-8 character count of the body, to turn the constant 0
 #     into byte 0. `matches_at_byte_index?` / `match_at_byte_index` skip it.
-#   * `count_metrics` classified each byte with a four-way `==` chain; it is now a 256-entry
-#     table plus a branchless word-transition. 147µs -> 80µs.
+#   * `count_metrics` classified each byte with a four-way `==` chain, one at a time; it now
+#     counts in blocks the compiler vectorizes. 29.5µs -> 3.8µs on a 60 KB page.
 #
 # All three are pure speed, so what has to be pinned is that the ANSWERS did not move — most
 # of all on the bodies the slow spellings existed for. A body that is not valid UTF-8 is the
@@ -59,6 +59,30 @@ describe "Fuzz::Matcher body scan" do
       # 0xA0 is NBSP's continuation byte and 0x20-ish nowhere: a scan that folded high bytes
       # into "whitespace" would report 2 words here.
       metrics_for("caf\u{00e9}\u{00a0}x".to_slice).words.should eq(1)
+    end
+
+    it "agrees with a byte-at-a-time count at every size around a counting block" do
+      naive = ->(body : Bytes) do
+        words = lines = 0
+        gap = true
+        body.each do |b|
+          lines += 1 if b === '\n'
+          ws = b.in?(0x20_u8, 0x09_u8, 0x0a_u8, 0x0d_u8)
+          words += 1 if gap && !ws
+          gap = ws
+        end
+        {words, lines}
+      end
+      rng = Random.new(2400)
+      # Half the bytes are near the four separators, so a neighbour of one is never taken for it.
+      near = Bytes[0x20, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0x08, 0x21, 0x1f, 0x00, 0x85, 0xa0]
+      (0..1000).each do |size|
+        body = Bytes.new(size) { rng.next_bool ? near[rng.rand(near.size)] : rng.rand(256).to_u8 }
+        F::Matcher.count_metrics(body).should eq(naive.call(body))
+      end
+      # A full block of either answer: 240 line feeds, and a word at every other byte.
+      F::Matcher.count_metrics(Bytes.new(5000, 0x0a_u8)).should eq({0, 5000})
+      F::Matcher.count_metrics(Bytes.new(5000) { |i| i.even? ? 0x61_u8 : 0x20_u8 }).should eq({2500, 0})
     end
 
     it "counts a body that is not valid UTF-8 without raising" do

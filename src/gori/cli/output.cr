@@ -913,8 +913,7 @@ module Gori
           end
           # A trailing clause when the captured response was cut short, with the SAME three-way
           # sentence the Repeater appends (`Run.incomplete_reason`) so `length`/`words` above are
-          # not read as the whole response. Body-keyed ceiling detection is exact only when the
-          # body was kept (keep_bodies); a body-dropped row still names closed vs. timeout.
+          # not read as the whole response.
           if r.incomplete?
             io << "  " << Run.incomplete_reason(Repeater::Result.new(Bytes.new(0), r.body, nil, r.duration_us,
               bounded: r.bounded), r.timed_out?)

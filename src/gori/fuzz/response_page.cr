@@ -18,6 +18,7 @@ module Gori::Fuzz
     @reading : UInt64? = nil
     @unmasked : Shape::BodyKey? = nil
     @answers = [] of {Regex | SampleAgreement, Bool}
+    @extracted = {} of Int32 => String?
     @repeated = false
 
     def initialize(raw : Repeater::Result)
@@ -58,7 +59,7 @@ module Gori::Fuzz
     def reply : String?
       unless @reply_read
         @reply_read = true
-        @reply = Gori::LlmCall.stream_reply(@head, @body)
+        @reply = Gori::LlmCall.stream_reply(@head, @body).try { |text| Gori::Utf8.subject(text) }
       end
       @reply
     end
@@ -70,6 +71,12 @@ module Gori::Fuzz
       hit = yield
       @answers << {asker, hit} unless hit.nil?
       hit
+    end
+
+    # What the run's extractor `i` reads in this body, asked once per page. A block that raises
+    # (a pattern out of its budget) is asked again by the next response to hold these bytes.
+    def extracted(i : Int32, & : -> String?) : String?
+      @extracted.fetch(i) { @extracted[i] = yield }
     end
 
     # `Shape.body_keys` over this page. Of a page seen before, only whether a needle can be

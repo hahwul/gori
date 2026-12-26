@@ -1350,6 +1350,42 @@ describe Gori::Proxy::Upstream do
       _, err = Gori::Proxy::Upstream.dial_result("127.0.0.1", port)
       err.try(&.kind).should eq(Gori::Proxy::Upstream::DialErrorKind::Connect)
     end
+
+    # It read as "host unreachable" against a target that was up.
+    {% unless flag?(:win32) %}
+      it "blames this machine, not the target, when no more sockets may be opened" do
+        srv = TCPServer.new("127.0.0.1", 0)
+        LibC.getrlimit(LibC::RLIMIT_NOFILE, out before)
+        none = before
+        none.rlim_cur = 0
+        begin
+          LibC.setrlimit(LibC::RLIMIT_NOFILE, pointerof(none)).should eq(0)
+          _, err = Gori::Proxy::Upstream.dial_result("127.0.0.1", srv.local_address.port)
+        ensure
+          LibC.setrlimit(LibC::RLIMIT_NOFILE, pointerof(before))
+          srv.close
+        end
+        err.should eq(Gori::Proxy::Upstream::DialError::OUT_OF_FILES)
+      end
+
+      it "says the same behind an upstream proxy" do
+        srv = TCPServer.new("127.0.0.1", 0)
+        LibC.getrlimit(LibC::RLIMIT_NOFILE, out before)
+        none = before
+        none.rlim_cur = 0
+        saved = Gori::Settings.upstream_proxy
+        Gori::Settings.upstream_proxy = "127.0.0.1:#{srv.local_address.port}"
+        begin
+          LibC.setrlimit(LibC::RLIMIT_NOFILE, pointerof(none)).should eq(0)
+          _, err = Gori::Proxy::Upstream.dial_result("h.test", 80)
+        ensure
+          LibC.setrlimit(LibC::RLIMIT_NOFILE, pointerof(before))
+          Gori::Settings.upstream_proxy = saved
+          srv.close
+        end
+        err.should eq(Gori::Proxy::Upstream::DialError::OUT_OF_FILES)
+      end
+    {% end %}
   end
 
   describe "DialError#because" do

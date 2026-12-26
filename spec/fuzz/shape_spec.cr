@@ -71,6 +71,35 @@ describe Gori::Fuzz::Shape do
     shape("<!-- req 5397ae9c4b977308 -->").should eq(shape("<!-- req 1201083555725435 -->"))
   end
 
+  # A base64 value holds `+ / - _`, and each piece between them was judged alone: a login page
+  # with a fresh nonce was a new answer in every second row.
+  it "folds a base64, base64url or JWT value as one, whatever pieces it falls into" do
+    [
+      ["9zYdf2GNFTLnDiDipmaN5/R+", "pX0Rnm+2XQCrwyrzjmZ/Ai6H", "wIqtH/+OuEBuL4p/xMzk3Z8L"],
+      ["nonce-BZrrjqF883h-DtKdHAtj_9cp", "nonce-NvPuxYDc_EP-XQSbTXino-u5"],
+      ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOjF9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOjJ9.voKFZeB-X314TpBgpyHKgH12M-0SNALzduW_FJZ3PRk"],
+      ["1a2b3c4d-dead-beef-cafe-0123456789ab", "9f8e7d6c-1234-4abc-9def-fedcba987654"],
+    ].each do |values|
+      values.map { |v| shape(%(<input name="t" value="#{v}">)) }.uniq!.size.should eq(1), values.first
+    end
+  end
+
+  it "keeps the words beside such a value, and the names of a path that holds none" do
+    token = "hGTyuPLm-QwErTyUiOpA_sdFgH4"
+    different = [
+      {"/reset/#{token}", "/login/#{token}"}, {"/u/#{token}/edit", "/u/#{token}/delete"},
+      {"session-#{token}", "account-#{token}"}, {"/assets/app/main/index", "/assets/app/admin/index"},
+      {"Content-Security-Policy-Report-Only", "Content-Security-Policy-Report-Many"},
+      {"user_profile_settings_form_edit", "user_profile_settings_form_view"},
+    ]
+    different.each { |(a, b)| shape(a).should_not eq(shape(b)) }
+    shape("/reset/#{token}").should eq(shape("/reset/#{token.reverse}"))
+    # Past the longest a token gets it is content.
+    long = "aB3-" * 600
+    shape(long).should_not eq(shape(long.sub("aB3-aB3", "aB3-aC3")))
+  end
+
   it "ignores volatile headers and their values, but not a cookie being set" do
     plain = "HTTP/1.1 200 OK\r\nDate: Mon, 01 Jan 2024 00:00:00 GMT\r\nX-Request-Id: abc\r\n\r\n"
     later = "HTTP/1.1 200 OK\r\nDate: Tue, 02 Jan 2024 09:09:09 GMT\r\nContent-Length: 2\r\n\r\n"
@@ -203,12 +232,12 @@ describe Gori::Fuzz::Shape do
   end
 
   # `compute` grew an optional `unit_cap` for callers that compare a whole capped body (the probe
-  # traversal rule). These ids were taken before it existed, so every fuzz caller is unchanged.
+  # traversal rule). A fuzz caller passes none and must keep the id.
   it "keeps a long body's id when the unit cap is left at its default" do
     body = ("<h1>Welcome</h1>" + "<p>row 7</p>\n" * 10_000).to_slice
     head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice
-    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body)).should eq("d8d5274e1d74713a")
-    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body, ["row 7".to_slice])).should eq("5bb712f62ee06a65")
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body)).should eq("3ad0be876d34f933")
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body, ["row 7".to_slice])).should eq("8f455debb09e3b80")
   end
 
   it "keeps a long page that echoes the payload near its top in one shape" do
@@ -241,11 +270,48 @@ describe Gori::Fuzz::Shape do
     shape("<p>Item 42 not found</p>", "42").should eq(shape("<p>Item 420 not found</p>", "420"))
   end
 
+  # The id changes as often as chance on some draws, and the label beside it then made it random
+  # text as a whole on one page and a word and a value on the next.
+  it "keeps a page in one shape whatever its labelled id" do
+    r = Random.new(7)
+    {"requestId-%s", "csrfToken_%s", "userFiles_20261226_%s"}.each do |label|
+      Array.new(400) { shape("<footer>#{label % r.random_bytes(8).hexstring}</footer>") }.uniq!.size.should eq(1), label
+    end
+  end
+
+  it "tells codes made of names apart" do
+    [{"Auth2-Errors-UserNotFound", "Auth2-Errors-BadPassword1"}, {"Role_L9_SuperAdmin_v2", "Role_L9_PowerGuest_v2"},
+     {"AccessLevel5-ReadWrite", "AccessLevel1-ReadOnly2"}].each do |(one, other)|
+      shape(%({"message":"#{one}"})).should_not eq(shape(%({"message":"#{other}"})))
+    end
+  end
+
+  it "tells names apart that change case as often as a token, or stand beside a long one" do
+    [{"AuthenticationServiceException_UserNotFound", "AuthenticationServiceException_WrongPassword"},
+     {"ctl00_ContentPlaceHolderMainContent_lblInvalidUser", "ctl00_ContentPlaceHolderMainContent_lblWelcomeAdmin"},
+     {"/Error/Err_No_Usr_Id_For_Key", "/Error/Err_Bad_Pwd_For_Usr1"}, {"IdP_SSO_No_Such_User_v2", "IdP_SSO_Bad_Pwd_For_Usr"},
+     {"/Error/NotFound-404-Page-En", "/Error/BadLogin-401-Page-En"},
+     {"/blog/The-Top-10-Dog-Toys-Of-2024", "/blog/The-Top-10-Cat-Toys-Of-2023"}].each do |(one, other)|
+      shape("<p>#{one}</p>").should_not eq(shape("<p>#{other}</p>")), one
+    end
+  end
+
+  it "folds a long token whatever label it has" do
+    r = Random.new(7)
+    letters = [('a'..'z'), ('A'..'Z'), ('0'..'9')].flat_map(&.to_a)
+    {"csrf_%s", "csrfToken_%s", "/reset/%s/edit"}.each do |label|
+      {24, 32, 40}.each do |size|
+        ids = Array.new(400) { shape("<p>#{label % Array.new(size) { letters.sample(r) }.join}</p>") }
+        ids.tally.values.max.should be >= 392 # a random text may read as names now and then
+      end
+    end
+  end
+
   it "is stable across processes: a fixed input has a fixed id" do
     # FNV-1a over a versioned normalization, never the per-process seeded `#hash`. A change
     # here is a change to every persisted id — bump `Shape::VERSION` with it.
     F::Shape.hex(shape("<p>hello</p>")).should eq(F::Shape.hex(shape("<p>hello</p>")))
-    F::Shape.hex(shape("<p>hello</p>")).should eq("29c7a9bebbb25c1a")
+    F::Shape.hex(shape("<p>hello</p>")).should eq("33321ff17f3a336b")
   end
 
   it "round-trips its printed id" do

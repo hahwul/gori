@@ -281,10 +281,14 @@ module Gori
       getter ws_close_code : Int32?
       getter ws_frames_in : Int32?
 
-      # The event-stream bound that stopped this row's read (`Repeater::Result#bounded`, #1631),
-      # so `incomplete_reason` names gori's stop instead of blaming the origin. Not persisted:
+      # What stopped this row's read when it was gori: an event-stream bound
+      # (`Repeater::Result#bounded`, #1631), or `CAPPED`. `incomplete_reason` then names gori's
+      # stop instead of blaming the origin, also on a row whose body was not kept. Not persisted:
       # a reopened run's rows read nil.
       getter bounded : String?
+
+      # The body reached the capture ceiling (`Proxy::Codec::Body::CAPTURE_READ_MAX`).
+      CAPPED = "cap"
 
       # The group a grouped sweep sent this row in, from 1 (`Fuzz.group_of`); nil for every
       # other run. Not stored: a saved run's label names the size it is derived from.
@@ -337,24 +341,52 @@ module Gori
       # `interesting?`.
       getter? stop_hit : Bool
 
-      # The row carries something the run OBSERVED beyond its metrics: a match, a failed send, a
-      # payload that did not go out as declared, a re-send (pool or `--retries`), a truncated
-      # capture, or the stop condition. The one predicate every surface keeps rows by — the
-      # CLI's printed rows, MCP's live cache and the archive's `keep: interesting` — so the
-      # three cannot come to disagree about which unmatched row was worth keeping.
       # The row did not get an answer to judge: a send error, or a chain that could not build
       # its payload. One row counts once however many times it was retried.
       def failed? : Bool
         !error.nil? || !chain_error.nil?
       end
 
+      # The row carries something the run OBSERVED beyond its metrics: a match, a failed send, a
+      # payload that did not go out as declared, a re-send (pool or `--retries`), a truncated
+      # capture, or the stop condition. The one predicate every surface keeps rows by — the
+      # CLI's printed rows, MCP's live cache and the archive's `keep: interesting` — so the
+      # three cannot come to disagree about which unmatched row was worth keeping.
       def interesting? : Bool
         matched? || !error.nil? || !chain_error.nil? || retried? || resent? || incomplete? || stop_hit?
       end
 
-      # The message bytes this row retains: what a queue of rows is bounded by (`ByteGate`).
+      # The bytes this row retains: what a queue of rows is bounded by (`ByteGate`). Its text
+      # counts beside its messages: `--extract '(?s)(<div.*)'` holds a page per row.
       def held_bytes : Int64
-        {head, body, request, wire}.sum(0_i64) { |part| part.try(&.size) || 0 }
+        held = {head, body, request, wire}.sum(0_i64) { |part| part.try(&.size) || 0 }
+        held += payloads.sum(0_i64, &.bytesize)
+        held += error.try(&.bytesize) || 0
+        values = extracts || {extracted}
+        held + values.sum(0_i64) { |value| value.try(&.bytesize) || 0 }
+      end
+
+      # This row without the message bytes it retains: every metric and flag stays. A copy of the
+      # struct rather than a `new` naming its fields, so a field added later is carried too.
+      def without_bytes : Result
+        row = self
+        row.drop_bytes
+        row
+      end
+
+      # This row with its text replaced by a surface's shortened copies.
+      def with_text(*, payloads : Array(String), error : String?, extracted : String?,
+                    chain_error : String?, grpc_message : String?, extracts : Array(String?)?) : Result
+        row = self
+        row.replace_text(payloads, error, extracted, chain_error, grpc_message, extracts)
+        row
+      end
+
+      protected def drop_bytes : Nil
+        @head = @body = @request = @wire = nil
+      end
+
+      protected def replace_text(@payloads, @error, @extracted, @chain_error, @grpc_message, @extracts) : Nil
       end
 
       # The same row carrying its session's WebSocket facts. A copy-returning method rather
@@ -711,10 +743,12 @@ module Gori
       # against a modern target was the one paying a handshake per payload.
       property? keep_alive : Bool
       # A 429, or a 503 naming `Retry-After`, holds every worker for the wait it asks and is
-      # re-sent, up to `Engine::LIMIT_RESENDS` times, so the payload is tested instead of
-      # counted as `limited`. On by default. Off for the run where the limiter is the subject:
-      # each rate-limited answer is then the row, as it was before this existed.
+      # re-sent for as long as the target lets some of the run through (`LimitGate`), so the
+      # payload is tested instead of counted as `limited`. On by default. Off for the run where
+      # the limiter is the subject: each rate-limited answer is then the row.
       property? limit_backoff : Bool = true
+      # The least such a wait lasts, doubling while the target answers nothing at all.
+      property limit_pause : Time::Span = 500.milliseconds
       # Race condition (last-byte-sync) mode: nil = off (the ordinary Mode-driven sweep runs).
       # N = dial N dedicated connections to the origin, hold back the request's final byte on
       # each, then release every held-back byte in one tight write loop so the target receives

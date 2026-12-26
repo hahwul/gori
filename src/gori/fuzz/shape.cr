@@ -1,6 +1,7 @@
 require "html"
 require "json"
 require "uri"
+require "../ascii_bytes"
 
 module Gori
   module Fuzz
@@ -33,7 +34,7 @@ module Gori
     # against ids of the same run, never another's. `VERSION` is folded into every key, so a
     # bump changes every id rather than silently merging old rows with new ones.
     module Shape
-      VERSION = 1_u8
+      VERSION = 2_u8
 
       # How much of the decoded body the signature reads: its first `BODY_UNITS` NORMALIZED
       # units — a masked payload, a folded value, a word, a whitespace run or one punctuation
@@ -65,6 +66,12 @@ module Gori
       TOKEN_MIN = 8
       # A letter-only token this long is not a word anyone wrote: a base64 or random blob.
       LONG_TOKEN = 24
+      # The random text of a base64 or base64url value (a nonce, a JWT, a csrf token) runs on
+      # across the `+ / - _` in it, so those are judged as one run: at least this long, and no
+      # longer than a token gets. Past that it is content, and compared as such.
+      BLOB_MIN  =   20
+      BLOB_MAX  = 2048
+      private UUID_SIZE =   36
 
       private FNV_OFFSET = 0xcbf29ce484222325_u64
       private FNV_PRIME  =      0x100000001b3_u64
@@ -533,16 +540,23 @@ module Gori
         first, any_needle = needle_first_bytes(needles)
         sink = Sink.new
         cls = CLASS.to_unsafe
+        blobs = Blobs.new(bytes, limit, needles)
         i = 0
         while i < limit
           break if units >= unit_cap
           units += 1 # every branch below folds exactly one unit
           b = bytes.unsafe_fetch(i)
           c = cls[b]
+          # Before the needle, which may stand inside the run.
+          blob_stop = c >= C_JOIN ? blobs.stop_at(i) : 0
           if any_needle && first.unsafe_fetch(b) && (len = needle_at(bytes, i, limit, needles))
             sink.mark(MARK_VALUE)
             hit = true
             i += len
+          elsif blob_stop > i
+            sink.mark(MARK_VALUE)
+            yield i, blob_stop - i
+            i = blob_stop
           elsif c >= C_DIGIT
             j, kind, word = scan_token(bytes, i, limit, cls)
             if kind == 0_u8
@@ -554,15 +568,20 @@ module Gori
             i = j
           elsif c == C_SPACE
             sink.mark(MARK_SPACE)
-            while i < limit && cls[bytes.unsafe_fetch(i)] == C_SPACE
-              i += 1
-            end
+            i = space_end(bytes, i, limit, cls)
           else
             b == 0xff_u8 ? sink.mark(0x00_u8) : sink.put(b)
             i += 1
           end
         end
         BodyKey.new(sink.finish, i >= limit, hit)
+      end
+
+      private def self.space_end(bytes : Bytes, i : Int32, limit : Int32, cls : Pointer(UInt8)) : Int32
+        while i < limit && cls[bytes.unsafe_fetch(i)] == C_SPACE
+          i += 1
+        end
+        i
       end
 
       private def self.needle_first_bytes(needles : Array(Bytes)) : {StaticArray(Bool, 256), Bool}
@@ -580,15 +599,17 @@ module Gori
       # token".
       private C_OTHER  = 0_u8
       private C_SPACE  = 1_u8
-      private C_DIGIT  = 2_u8
-      private C_HEX    = 3_u8 # a-f / A-F
-      private C_LETTER = 4_u8 # every other ASCII letter
+      private C_JOIN   = 2_u8 # what base64 and base64url hold beside letters and digits
+      private C_DIGIT  = 3_u8
+      private C_HEX    = 4_u8 # a-f / A-F
+      private C_LETTER = 5_u8 # every other ASCII letter
 
       # A heap `Bytes`, not a StaticArray: `fold` holds its pointer, and a StaticArray
       # constant is a value — its `to_unsafe` would point into a temporary copy.
       private CLASS = begin
         t = Bytes.new(256, C_OTHER)
         {0x20, 0x09, 0x0a, 0x0d}.each { |b| t[b] = C_SPACE }
+        "+/-_".each_byte { |b| t[b] = C_JOIN }
         ('0'.ord..'9'.ord).each { |b| t[b] = C_DIGIT }
         ('a'.ord..'z'.ord).each { |b| t[b] = C_LETTER }
         ('A'.ord..'Z'.ord).each { |b| t[b] = C_LETTER }
@@ -684,6 +705,262 @@ module Gori
         {j, 0_u8, t ^ size.to_u64}
       end
 
+      # The base64-like values of one body, asked for in its order.
+      private struct Blobs
+        @cls : Pointer(UInt8)
+        @at = 0
+        @stop = 0
+        @judged = 0
+
+        def initialize(@bytes : Bytes, @limit : Int32, @needles : Array(Bytes))
+          @cls = CLASS.to_unsafe
+        end
+
+        # Where the value that starts at `i` ends, or 0. Only a run that is still going `BLOB_MIN`
+        # bytes on can hold one, and it is judged once, so the words of a page pay one more load each.
+        @[AlwaysInline]
+        def stop_at(i : Int32) : Int32
+          if i >= @judged && i + BLOB_MIN <= @limit && @cls[@bytes.unsafe_fetch(i + BLOB_MIN - 1)] >= C_JOIN
+            @at, @stop, @judged = find(i)
+          end
+          i == @at ? @stop : 0
+        end
+
+        # {where it starts, where it ends, where its run ends} of the value in the run of letters,
+        # digits and `+ / - _` at `i`; {0, 0, run end} when there is none. The words around it are
+        # not part of it: `/reset/<token>` and `/login/<token>` are two answers.
+        private def find(i : Int32) : {Int32, Int32, Int32}
+          run_end, likely = scan_run(i)
+          none = {0, 0, run_end}
+          return none unless likely
+          run = @bytes[i, run_end - i]
+          padded = padding?(run_end)
+          found = !padded && Shape.path?(run) ? Shape.each_segment(run) { |at, stop| Shape.blob_in(run, at, stop) } : Shape.blob_in(run, 0, run.size)
+          return none unless found
+          at, stop = found
+          # An echoed payload is masked by itself, whatever stands beside it in the run.
+          return none if @needles.any? { |needle| AsciiBytes.index(run[at, stop - at], needle) }
+          stop += i
+          2.times { stop += 1 if padding?(stop) } if padded && stop == run_end
+          {i + at, stop, {stop, run_end}.max}
+        end
+
+        # Where the run at `i` ends, and whether it is worth a look: the names of a page are in
+        # lower case, and neither a random text nor a uuid.
+        private def scan_run(i : Int32) : {Int32, Bool}
+          run_end = i
+          upper = false
+          dashes = 0
+          while run_end < @limit && (c = @cls[b = @bytes.unsafe_fetch(run_end)]) >= C_JOIN
+            upper ||= c >= C_HEX && b & 0x20 == 0
+            dashes += 1 if b == '-'.ord
+            run_end += 1
+          end
+          size = run_end - i
+          {run_end, size <= BLOB_MAX && (upper || (dashes >= 4 && size >= UUID_SIZE))}
+        end
+
+        private def padding?(at : Int32) : Bool
+          at < @limit && @bytes.unsafe_fetch(at) == '='.ord
+        end
+      end
+
+      # Yields {start, end} of each stretch of `run` between slashes until the block answers one.
+      protected def self.each_segment(run : Bytes, & : Int32, Int32 -> T?) : T? forall T
+        at = 0
+        while at <= run.size
+          stop = run.index('/'.ord.to_u8, at) || run.size
+          if found = yield at, stop
+            return found
+          end
+          at = stop + 1
+        end
+      end
+
+      # Whether the slashes of `run` divide the names of a path and are not base64's own: one of
+      # those holds a word only by chance. Behind a leading slash a name may be short (`/u/`).
+      protected def self.path?(run : Bytes) : Bool
+        return false if run.includes?('+'.ord.to_u8) || !run.includes?('/'.ord.to_u8)
+        rooted = run.unsafe_fetch(0) == '/'.ord
+        !each_segment(run) do |at, stop|
+          size = stop - at
+          true if size < 3 ? rooted && size > 0 : word?(run[at, size])
+        end.nil?
+      end
+
+      # {start, end} of the value in `run[at...stop]` without the words beside it.
+      protected def self.blob_in(run : Bytes, at : Int32, stop : Int32) : {Int32, Int32}?
+        at = past_words(run, at, stop)
+        stop = before_words(run, at, stop)
+        return nil if stop - at < BLOB_MIN
+        text = run[at, stop - at]
+        {at, stop} if random?(text) || uuid?(text)
+      end
+
+      # Five letters of one case are a word: fewer turn up at the end of a random run too often.
+      private WORD_MIN = 5
+
+      private def self.past_words(run : Bytes, at : Int32, stop : Int32) : Int32
+        cls = CLASS.to_unsafe
+        while stop - at >= BLOB_MIN
+          from = cls[run.unsafe_fetch(at)] == C_JOIN ? at + 1 : at
+          to = from
+          while to < stop && cls[run.unsafe_fetch(to)] >= C_DIGIT
+            to += 1
+          end
+          break unless to < stop && (to == from || (to - from >= WORD_MIN && word?(run[from, to - from])))
+          at = to
+        end
+        at
+      end
+
+      private def self.before_words(run : Bytes, at : Int32, stop : Int32) : Int32
+        cls = CLASS.to_unsafe
+        while stop - at >= BLOB_MIN
+          from = stop
+          while from > at && cls[run.unsafe_fetch(from - 1)] >= C_DIGIT
+            from -= 1
+          end
+          break unless from > at && stop - from >= WORD_MIN && word?(run[from, stop - from])
+          stop = from - 1
+        end
+        stop
+      end
+
+      # Whether one piece of a run is a word rather than a stretch of random text: letters in one
+      # case, a capital first or not.
+      private def self.word?(piece : Bytes) : Bool
+        lower = piece.unsafe_fetch(piece.size - 1).unsafe_chr.ascii_lowercase?
+        piece.each_with_index do |b, k|
+          c = b.unsafe_chr
+          return false unless c.ascii_letter? && (c.ascii_lowercase? == lower || (k == 0 && lower))
+        end
+        true
+      end
+
+      # One uuid in seventeen has a group of four without a digit, which piece by piece is a word.
+      private def self.uuid?(text : Bytes) : Bool
+        text = text[1..] if text.unsafe_fetch(0) == '/'.ord
+        text.size == UUID_SIZE && text.each_with_index.all? do |b, k|
+          k.in?(8, 13, 18, 23) ? b == '-'.ord : b.unsafe_chr.hex?
+        end
+      end
+
+      # Whether `text` reads as random: both cases, and changing between upper case, lower case
+      # and digits as often as chance has it (0.62 of the time in base64). `LoginFormButton2`
+      # changes at a third of its letters. Without a digit, which one nonce in forty has not, it
+      # takes more. A hex id has one case and is `scan_token`'s, piece by piece.
+      private def self.random?(text : Bytes) : Bool
+        mix = Mix.new
+        text.each { |b| mix.add(b) }
+        mix.random?
+      end
+
+      # How letters and digits alternate in a text, and in each piece of it between joiners.
+      private struct Mix
+        LOWER = 1
+        UPPER = 2
+        DIGIT = 4
+        # A piece this long holds both cases, or it is no part of a random text: `requestId-<hex>`
+        # changes as often as chance on some draws, and would then fold whole on one page and
+        # piece by piece on the next.
+        ONE_CASED = 8
+        # A piece this long is judged by itself: beside `csrfToken_`, the letters of the label
+        # made a name of one token in four.
+        ALONE = 12
+        # Of base64 every 32nd character joins two pieces. A text with more than one piece for this
+        # many letters is a path or a code of short words, which change case as often as chance:
+        # `/Error/Err_No_Usr_Id_For_Key`.
+        PIECE = 5
+
+        # The counts of one piece, or of all of them.
+        private struct Count
+          property kinds = 0
+          property size = 0
+          property pairs = 0
+          property changes = 0
+          property worded = 0 # letters in a row of three and more lower-case ones, as in a name
+
+          # Names say so by their letters: near half of them stand in a row, in a random text
+          # one in seven.
+          def worded? : Bool
+            worded * 20 >= size * 9
+          end
+
+          def changing?(share : Int32) : Bool
+            changes * 20 >= pairs * share
+          end
+
+          def mixed? : Bool
+            kinds & 3 == 3
+          end
+
+          def add(piece : Count) : Nil
+            @kinds |= piece.kinds
+            @size += piece.size
+            @pairs += piece.pairs
+            @changes += piece.changes
+            @worded += piece.worded
+          end
+        end
+
+        @all = Count.new
+        @piece = Count.new
+        @pieces = 0
+        @last = 0
+        @run = 0 # the lower-case letters just read in a row
+        @one_cased = false
+        @alone = false
+
+        def add(b : UInt8) : Nil
+          c = b.unsafe_chr
+          kind = c.ascii_lowercase? ? LOWER : c.ascii_uppercase? ? UPPER : c.ascii_number? ? DIGIT : 0
+          kind == LOWER ? (@run += 1) : end_run
+          if kind == 0
+            end_piece
+          else
+            @piece.size += 1
+            @piece.kinds |= kind
+            count_pair(kind) if @last != 0
+          end
+          @last = kind
+        end
+
+        # `Auth2-Errors-UserNotFound` changes at two of five, as a short random text may.
+        def random? : Bool
+          end_run
+          end_piece
+          return false if @one_cased || !@all.mixed?
+          return true if @alone
+          return false if @pieces * PIECE > @all.size
+          @all.changing?(@all.kinds & DIGIT == 0 || @all.worded? ? 10 : 7)
+        end
+
+        private def count_pair(kind : Int32) : Nil
+          @piece.pairs += 1
+          @piece.changes += 1 if kind != @last
+        end
+
+        private def end_run : Nil
+          @piece.worded += @run if @run >= 3
+          @run = 0
+        end
+
+        private def end_piece : Nil
+          @one_cased ||= @piece.size >= ONE_CASED && !@piece.mixed?
+          @alone ||= alone?
+          @all.add(@piece)
+          @pieces += 1 if @piece.size > 0
+          @piece = Count.new
+        end
+
+        private def alone? : Bool
+          return false if @piece.size < ALONE || !@piece.mixed?
+          return !@piece.worded? || @piece.changing?(7) if @piece.size >= LONG_TOKEN
+          @piece.kinds & DIGIT != 0 && !@piece.worded? && @piece.changing?(7)
+        end
+      end
+
       # Whether `token` (one run of letters and digits) folds to a value: a number, an id, a hash.
       def self.value?(token : Bytes) : Bool
         stop, kind, _ = scan_token(token, 0, token.size, CLASS.to_unsafe)
@@ -698,7 +975,7 @@ module Gori
         needles.each do |nd|
           stop = i + nd.size
           next if nd.empty? || stop > limit
-          next unless bytes[i, nd.size] == nd
+          next unless AsciiBytes.at?(bytes, i, nd)
           next if i > 0 && cls[nd[0]] >= C_DIGIT && cls[bytes[i - 1]] >= C_DIGIT
           next if stop < bytes.size && cls[nd[-1]] >= C_DIGIT && cls[bytes[stop]] >= C_DIGIT
           return nd.size

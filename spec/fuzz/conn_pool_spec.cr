@@ -78,6 +78,12 @@ private class KeepAliveOrigin
   end
 end
 
+abstract class Gori::Repeater::Pool
+  def __hold_still : Nil
+    @last_parked -= PAUSE
+  end
+end
+
 private class SilentResponseOrigin
   getter port : Int32
   @requests = Atomic(Int32).new(0)
@@ -527,6 +533,59 @@ describe F::ConnPool do
       results.count(&.retried?).should eq(pool.stale_retries)
       # …and it stops paying for the wasted probe-and-redial rather than doing it 6 times.
       pool.pooling?.should be_false
+      origin.close
+    end
+
+    # A rate limit held the run for 8, 16 and 30 s. That is three times the idle timeout of the
+    # origin and not three times it refused reuse.
+    it "does not give up on reuse for what closed while the whole run held still" do
+      origin = KeepAliveOrigin.new(close_after: 1)
+      pool = F::ConnPool.new("http", "127.0.0.1", origin.port, false, nil, nil, nil, 8)
+      get = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      pool.send(get)
+      sleep 20.milliseconds
+      (Gori::Repeater::Pool::STALE_GIVE_UP + 1).times do
+        pool.__hold_still
+        pool.send(get).error.should be_nil
+        sleep 20.milliseconds
+      end
+      pool.pooling?.should be_true
+      pool.close_all
+      origin.close
+    end
+
+    # At a slow rate each send comes after such a pause. An origin that hangs up on every reuse
+    # then got all of them twice, for as long as the run went on.
+    it "gives up on reuse after a pause too when each request had to go out twice" do
+      origin = KeepAliveOrigin.new(drop_every: 2)
+      pool = F::ConnPool.new("http", "127.0.0.1", origin.port, false, nil, nil, nil, 8)
+      get = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      10.times do
+        pool.send(get)
+        pool.__hold_still
+      end
+      pool.pooling?.should be_false
+      pool.stale_retries.should eq(Gori::Repeater::Pool::STALE_GIVE_UP)
+      pool.close_all
+      origin.close
+    end
+
+    # One pause longer than the origin's idle timeout leaves every parked socket dead at once.
+    # Counted one each, three of them ended reuse for the rest of the run.
+    it "counts the connections that died together once, and goes on reusing" do
+      origin = KeepAliveOrigin.new(close_after: 1)
+      pool = F::ConnPool.new("http", "127.0.0.1", origin.port, false, nil, nil, nil, 8)
+      get = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      done = Channel(Nil).new
+      6.times { spawn { pool.send(get); done.send(nil) } }
+      6.times { done.receive }
+      sleep 20.milliseconds # the origin's FINs arrive
+      pool.dialed.should eq(6)
+      pool.send(get).error.should be_nil
+      pool.pooling?.should be_true
+      pool.stale_checkouts.should eq(1)
+      pool.dialed.should eq(7)
+      pool.close_all
       origin.close
     end
 

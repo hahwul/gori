@@ -1,3 +1,4 @@
+require "../ascii_bytes"
 require "../decoder"
 require "../repeater/legacy_group"
 require "../proxy/ws/frame" # OP_TEXT — `auto_mark_payload` marks text frames only
@@ -630,8 +631,8 @@ module Gori::Fuzz
     # `{"op":"§sub§"}` is what a WebSocket app's parameters actually look like.
     #
     # TEXT frames ONLY, and that guard is load-bearing rather than tidiness. `mark_body`'s
-    # urlencoded sniff (`looks_urlencoded?`) asks only for an `=` and no newline, which a
-    # BINARY frame satisfies by accident all the time — a protobuf or msgpack payload carrying
+    # urlencoded sniff (`looks_urlencoded?`) asks for little more than an `=` and no newline,
+    # which a BINARY frame satisfies by accident all the time — a protobuf or msgpack payload carrying
     # byte 0x3D and no 0x0A was split on `&`/`=` and marked, so `08 3d ff fe 01 02 26 77 3d 32`
     # came out as two bogus positions in the middle of a length-prefixed field. The bytes
     # survived (this layer is byte-oriented), but the sweep then replaced structural bytes the
@@ -998,48 +999,136 @@ module Gori::Fuzz
     # `mark_body` (which marks its values) and `form_body_range` (which decides they are
     # percent-encoded), so "auto-marked as a form value" and "encoded as a form value" can
     # never answer differently about the same body.
-    private def self.urlencoded_body?(head : String, body : String) : Bool
-      ct = (header_value(head, "content-type") || "").downcase
-      ct.includes?("urlencoded") || (looks_urlencoded?(body) && !ct.includes?("json"))
-    end
-
-    private def self.looks_urlencoded?(body : String) : Bool
-      body.includes?('=') && !body.includes?('\n') && !body.lstrip.starts_with?('{')
-    end
-
-    # Wrap JSON string and number values (best-effort; keys are left alone). An
-    # EMPTY string value (`"k":""`) is skipped — `§§` would parse as a literal § and
-    # inject a stray byte (also producing invalid JSON), so empty values stay inert.
     #
-    # `[^"\\]++` takes a run of plain bytes as ONE group iteration: one iteration per byte ran
-    # PCRE2 out of JIT stack on a string literal of ~44 KB (a base64 avatar), and the
-    # `Regex::Error` crashed `--auto`.
-    private def self.mark_json(body : String, only : Set(String)? = nil) : String
-      out = body.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*")((?:[^"\\]++|\\.)*)(")/) do |m|
-        $2.empty? || !wanted?(only, json_key($1)) ? m : "#{$1}#{wrap($2)}#{$3}"
-      end
-      # The WHOLE RFC 8259 §6 number token is the position — sign, fraction and exponent. A
-      # mantissa-only match turned `1e5` into `§1§e5`, so every payload went out with a
-      # trailing `e5` (#1205). The lookahead refuses a token that runs on into something
-      # that is not a number (`0x1F`, `1.2.3`): leaving it unmarked beats a partial position.
-      out = out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.+\-])/) do |m|
-        wanted?(only, json_key($1)) ? "#{$1}#{wrap($2)}" : m
-      end
-      # Also mark boolean/null scalar values so `--auto` exercises flag-style fields
-      # (e.g. "admin":true) as documented. (Array-element values are still unmarked.)
-      out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(true|false|null)\b/) do |m|
-        wanted?(only, json_key($1)) ? "#{$1}#{wrap($2)}" : m
-      end
-    rescue ArgumentError | Regex::Error
-      # An invalid-UTF-8 body (e.g. a repeater seeded from a captured non-UTF-8 JSON request), or
-      # one still past the JIT stack limit, makes the PCRE gsub raise; leave it unmarked rather than crash the TUI auto-mark — and do NOT
-      # scrub, because this template is re-sent and its bytes must stay exact (P7).
-      body
+    # A declared type decides. Only a body with none (or the `text/plain` a beacon sends) is
+    # judged by its shape: every one-line XML document has an `=`, and reading one as a form
+    # percent-encoded an XXE payload into text and marked half the document as one value.
+    private def self.urlencoded_body?(head : String, body : String) : Bool
+      type = (header_value(head, "content-type") || "").downcase
+      return true if type.includes?("urlencoded")
+      (type.empty? || type.starts_with?("text/plain")) && looks_urlencoded?(body)
     end
 
-    # The key of a `"key" :` prefix matched above, without its quotes.
-    private def self.json_key(prefix : String) : String
-      prefix.match(/\A"((?:[^"\\]++|\\.)*)"/).try(&.[1]) || ""
+    # One line of `name=…` that does not open as a JSON or XML document.
+    private def self.looks_urlencoded?(body : String) : Bool
+      return false if body.includes?('\n') || !(eq = body.byte_index('='.ord))
+      name = body.to_slice[0, eq]
+      opener = name.find { |b| !AsciiBytes.whitespace?(b) }
+      !opener.in?('{'.ord, '['.ord) && !name.includes?(LT) && !name.includes?(QUOTE)
+    end
+
+    private LT    = '<'.ord.to_u8
+    private QUOTE = '"'.ord.to_u8
+
+    # Wrap the scalar values of a JSON document's members: a string, a number, true/false/null.
+    # Keys and array elements are left alone, and so is an EMPTY string value (`"k":""`), since
+    # `§§` would parse as a literal § and inject a stray byte.
+    #
+    # One pass over the BYTES. A regex per kind of value, each starting again at every quote,
+    # was quadratic in the escaped quotes of a string holding JSON or HTML (94 KB of it took
+    # 1.8 s on the shared thread) and past PCRE2's stack it marked nothing without saying so.
+    # This one also reads a body that is not valid UTF-8, whose other bytes stay as they are (P7).
+    private def self.mark_json(body : String, only : Set(String)? = nil) : String
+      bytes = body.to_slice
+      marked = nil.as(String::Builder?)
+      copied = 0
+      at = 0
+      while quote = bytes.index(QUOTE, at)
+        key_end = json_string_end(bytes, quote) || break
+        from, stop, at = json_member(bytes, key_end)
+        next if from == stop || !wanted?(only, String.new(bytes[quote + 1, key_end - quote - 2]))
+        io = marked ||= String::Builder.new(bytes.size + 64)
+        io.write(bytes[copied, from - copied])
+        io << wrap(String.new(bytes[from, stop - from]))
+        copied = stop
+      end
+      return body unless marked
+      marked.write(bytes[copied..])
+      marked.to_s
+    end
+
+    # `json_scalar` for the value of the key that ends at `key_end`; empty when it has none.
+    private def self.json_member(bytes : Bytes, key_end : Int32) : {Int32, Int32, Int32}
+      none = {key_end, key_end, key_end}
+      colon = skip_space(bytes, key_end)
+      return none unless bytes[colon]? == ':'.ord
+      json_scalar(bytes, skip_space(bytes, colon + 1)) || none
+    end
+
+    # {start, end, where to read on} of the scalar at `from`, a string without its quotes; nil for
+    # a container and for a token that runs on into something else (`0x1F`, `1.2.3`, `nullable`):
+    # leaving one unmarked beats a partial position. A number is the WHOLE RFC 8259 §6 token,
+    # sign, fraction and exponent, since `§1§e5` sent every payload with a trailing `e5` (#1205).
+    private def self.json_scalar(bytes : Bytes, from : Int32) : {Int32, Int32, Int32}?
+      if bytes[from]? == QUOTE
+        stop = json_string_end(bytes, from) || return nil
+        return {from + 1, stop - 1, stop}
+      end
+      stop = json_number_end(bytes, from) || json_word_end(bytes, from) || return nil
+      {from, stop, stop}
+    end
+
+    private def self.json_number_end(bytes : Bytes, from : Int32) : Int32?
+      i = bytes[from]? == '-'.ord ? from + 1 : from
+      i = digits_end(bytes, i) || return nil
+      if bytes[i]? == '.'.ord
+        i = digits_end(bytes, i + 1) || return nil
+      end
+      i = exponent_end(bytes, i) || return nil
+      after = bytes[i]?
+      after && (word_byte?(after) || after.in?('.'.ord, '+'.ord, '-'.ord)) ? nil : i
+    end
+
+    # The end of the exponent at `from`: `from` itself when there is none, nil for a broken one.
+    private def self.exponent_end(bytes : Bytes, from : Int32) : Int32?
+      return from unless bytes[from]?.in?('e'.ord, 'E'.ord)
+      digits_end(bytes, bytes[from + 1]?.in?('+'.ord, '-'.ord) ? from + 2 : from + 1)
+    end
+
+    private def self.json_word_end(bytes : Bytes, from : Int32) : Int32?
+      JSON_WORDS.each do |word|
+        stop = from + word.size
+        next unless stop <= bytes.size && AsciiBytes.at?(bytes, from, word)
+        return stop unless (after = bytes[stop]?) && word_byte?(after)
+      end
+      nil
+    end
+
+    private JSON_WORDS = {"true".to_slice, "false".to_slice, "null".to_slice}
+
+    # The end of the run of digits at `from`, or nil when there is none.
+    private def self.digits_end(bytes : Bytes, from : Int32) : Int32?
+      i = from
+      while (b = bytes[i]?) && b.unsafe_chr.ascii_number?
+        i += 1
+      end
+      i if i > from
+    end
+
+    # The offset past the closing quote of the string literal opening at `quote`.
+    private def self.json_string_end(bytes : Bytes, quote : Int32) : Int32?
+      i = quote + 1
+      while i < bytes.size
+        case bytes.unsafe_fetch(i)
+        when QUOTE    then return i + 1
+        when '\\'.ord then i += 2
+        else               i += 1
+        end
+      end
+      nil
+    end
+
+    private def self.skip_space(bytes : Bytes, from : Int32) : Int32
+      i = from
+      while (b = bytes[i]?) && AsciiBytes.whitespace?(b)
+        i += 1
+      end
+      i
+    end
+
+    # A letter, a digit, `_` or a byte of a non-ASCII character.
+    private def self.word_byte?(b : UInt8) : Bool
+      b >= 0x80 || b == '_'.ord || b.unsafe_chr.ascii_alphanumeric?
     end
 
     # Where a literal `--mark` token also lands on the request's framing: the request line's

@@ -154,7 +154,7 @@ module Gori::Repeater
           # Still charged against STALE_GIVE_UP. An origin that closes every parked socket
           # makes parking pointless, and that is the case the bound exists for whether the
           # deadness is caught here or one exchange later.
-          note_stale
+          note_stale(unsent: true)
           return dial_and_send(bytes, keepable, method)
         when Checkout::Residue
           close(io)
@@ -279,6 +279,7 @@ module Gori::Repeater
     private def recycle(io : IO, result : Repeater::Result, keepable : Bool, method : String) : Nil
       if @pooling && keepable && @idle.size < @max_idle && ConnPool.reusable_response?(result, method)
         @idle.push(io)
+        @last_parked = Time.instant
       else
         close(io)
       end
@@ -309,6 +310,11 @@ module Gori::Repeater
       while io = @idle.pop?
         close(io)
       end
+    end
+
+    private def drop_dead : Nil
+      parked, @idle = @idle, [] of IO
+      @idle = keep_living(parked) { |io| Proxy::SocketResidue.state(io) == Checkout::Clean }.concat(@idle)
     end
 
     private def close(io : IO) : Nil

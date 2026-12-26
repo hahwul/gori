@@ -88,6 +88,9 @@ module Gori
     # a duplicated key as `resolve`. Raises JSON::ParseException when `json` is not JSON.
     # `RawJson.tolerant` first, as `RawJson.parse` does: a body whose tree `resolve` just read
     # must not then raise here on an unpaired surrogate escape (`"\ud83d"`).
+    #
+    # What the step does not name is skipped, not written out: `items[0].id` of a 200 KB list
+    # copied the whole list once per step.
     def raw_at(json : String, steps : Array(Step)) : String?
       json = RawJson.tolerant(json)
       return RawJson.reformat(json) if steps.empty?
@@ -98,20 +101,42 @@ module Gori
         when .begin_object?
           key = st.key || return nil
           found = nil.as(String?)
-          pull.read_object { |k| (raw = pull.read_raw; found = raw if k == key) }
+          pull.read_object { |k| k == key ? (found = pull.read_raw) : pull.skip }
           text = found || return nil
         when .begin_array?
           idx = st.index || return nil
-          elems = [] of String
-          pull.read_array { elems << pull.read_raw }
-          idx += elems.size if idx < 0
-          return nil unless 0 <= idx < elems.size
-          text = elems[idx]
+          text = raw_element(text, idx) || return nil
         else
           return nil
         end
       end
       text
+    end
+
+    private def raw_element(array : String, idx : Int32) : String?
+      idx += element_count(array) if idx < 0
+      at = 0
+      found = nil.as(String?)
+      pull = JSON::PullParser.new(array)
+      pull.read_array do
+        # The element before it is read as well. A lexer that is skipping has already looked at
+        # what follows, so the first string of the element after came out as an older one.
+        if at == idx || at == idx - 1
+          raw = pull.read_raw
+          found = raw if at == idx
+        else
+          pull.skip
+        end
+        at += 1
+      end
+      found
+    end
+
+    private def element_count(array : String) : Int32
+      n = 0
+      pull = JSON::PullParser.new(array)
+      pull.read_array { pull.skip; n += 1 }
+      n
     end
 
     # nil for a missing field AND for a path `parse` refuses — for a reader that has no one to

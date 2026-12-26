@@ -18,7 +18,10 @@ module Gori::Fuzz
     property processors : Array(SavedProcessor) = [] of SavedProcessor
     property messages : Array(SavedMessage)? = nil
     property max_redirects : Int32 = 5
+    # nil is "no limit", so it is written out: a key left out loads as the default bound.
+    @[JSON::Field(emit_null: true)]
     property sse_events : Int32? = 50
+    @[JSON::Field(emit_null: true)]
     property sse_ms : Int64? = 5000_i64
     property ws_idle_ms : Int64 = 3000_i64
     property? ws_keep_key : Bool = false
