@@ -1,6 +1,7 @@
 require "uri"
 require "../ascii_bytes"
 require "../env"
+require "../session_slot"
 require "../store"
 require "../url"
 require "../proxy/codec/content_decode"
@@ -584,6 +585,17 @@ module Gori
         io << method
         io.write(wire[(at + span[1])..])
         io.to_slice
+      end
+
+      # The headers that make an answer depend on what the sender already holds (RFC 9110 §13).
+      CONDITIONAL_HEADERS = ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"]
+
+      # `wire` without its conditional headers, for a tool that compares answers: a browser's capture
+      # asks whether its copy is still good, and `304 Not Modified` has nothing to compare. `wire`
+      # itself for a method that writes, where they guard what is written.
+      def self.unconditional(wire : Bytes) : Bytes
+        return wire unless method_and_target(wire).try(&.first.upcase).in?("GET", "HEAD")
+        SessionSlot.overlay_wire(wire, SessionSlot.new("unconditional", remove_headers: CONDITIONAL_HEADERS))
       end
 
       # {method, target} of the request line, read exactly as `replace_method` and
