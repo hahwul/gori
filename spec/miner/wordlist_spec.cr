@@ -24,6 +24,7 @@ describe Gori::Miner::Wordlist do
     M::Wordlist.builtin.should_not be_empty
     M::Wordlist.builtin.none?(&.empty?).should be_true
     M::Wordlist.builtin.none? { |n| n.starts_with?('#') }.should be_true
+    M::Wordlist.builtin.uniq.size.should eq(M::Wordlist.builtin.size)
   end
 
   describe "user merge file (operator material)" do

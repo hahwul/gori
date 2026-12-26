@@ -10,6 +10,7 @@ describe Gori::Miner::LikelyValues do
     {
       "format" => "json", "exportFormat" => "json", "output_type" => nil, "content_type" => "json",
       "role" => "admin", "user_type" => "admin", "X-User-Role" => "admin", "user_id" => nil,
+      "user_level" => "admin", "log_level" => "debug",
       "lang" => "fr", "APIVersion" => "2", "page_size" => nil, "csrf" => "false", "csrf_token" => nil,
       "redirect_url" => "/gq", "x-forwarded-for" => "127.0.0.1", "x-forwarded-host" => nil,
       "field1" => nil, "_method" => nil, "__proto__" => nil, "action" => nil, "1" => nil, "" => nil,
