@@ -216,7 +216,7 @@ module Gori
             STDERR.puts "gori run probe: #{Gori.plural(n, "item")} skipped after an error " \
                         "(results are INCOMPLETE) — first: #{scan_errors.first}"
           end
-          coverage.try &.lines(unsafe: "--unsafe", enable: "`gori run probe rules enable ID`",
+          coverage.try &.lines(unsafe: "--unsafe", aggressive: "--aggressive", enable: "`gori run probe rules enable ID`",
             unscoped: no_scope ? nil : "--allow-unscoped").each do |line|
             STDERR.puts "gori run probe: #{CLI::Output.term_line(line)}"
           end

@@ -321,7 +321,7 @@ describe "Gori::Probe::Scan and an origin that stops answering" do
           coverage: coverage, breaker: ScriptedBreaker.new(Int32::MAX))
         coverage.given_up.should eq(9)
         budget.exhausted?.should be_false
-        lines = coverage.lines(unsafe: "U", enable: "E", unscoped: nil).join("\n")
+        lines = coverage.lines(unsafe: "U", aggressive: "A", enable: "E", unscoped: nil).join("\n")
         lines.should contain("9 endpoints cut short or skipped, the origin stopped answering")
         lines.should contain("/p1?q=mug") # the first of the scan, not the first to give up
         JSON.parse(JSON.build { |j| coverage.to_json(j) })["stopped_answering"]["endpoints"].as_i.should eq(9)

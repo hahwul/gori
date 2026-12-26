@@ -212,6 +212,35 @@ describe A::NosqlOperatorInjection do
     end
   end
 
+  # `$ne` in the filter of a write names every other document.
+  it "asks a write only under aggressive, whichever way the request says it is one" do
+    with_store do |store|
+      unsafe = A::Options.new(allow_unsafe: true)
+      aggressive = A::Options.new(allow_unsafe: true, aggressive: true)
+      form = ->(method : String, body : String, header : String) do
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: method, target: "/users/find", req_body: body,
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n#{header}")
+      end
+      writes = %w[PUT PATCH DELETE].map { |method| form.call(method, "name=alice", "") }
+      writes << form.call("POST", "_method=delete&name=alice", "")
+      writes << form.call("POST", "name=alice", "X-HTTP-Method-Override: PATCH\r\n")
+      writes.each do |flow|
+        origin = mongo_origin
+        probe_run_only(ID, flow, origin, unsafe).should be_empty
+        origin.wire.should be_empty
+        rule.dedup_key(flow, unsafe).should be_nil
+        rule.aggressive_only?(flow).should be_true
+        rule.plan(flow, aggressive).not_nil!.dedup_key.should eq(rule.dedup_key(flow, aggressive))
+      end
+
+      {form.call("POST", "name=alice", ""), form.call("POST", "_method=post&name=alice", "")}.each do |flow|
+        rule.plan(flow, unsafe).should_not be_nil
+        rule.aggressive_only?(flow).should be_false
+      end
+      rule.aggressive_only?(lookup_flow(store)).should be_false
+    end
+  end
+
   it "keys by endpoint and parameter set, and dedups repeats" do
     with_store do |store|
       flow = lookup_flow(store)

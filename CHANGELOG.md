@@ -112,6 +112,7 @@
 - An active Probe scan works on several hosts at once, four by default, and still sends each host one request at a time. Set the number in Settings › Network, with `gori run probe --concurrency` or with MCP `concurrency` (#2373). A host that stops answering no longer holds up the rest: Probe checks it with the captured request, tries it again later, and names the endpoints it had to skip (#2359).
 - A page or script written to be slow to scan can no longer freeze the proxy. Several Probe patterns took 1 to 35 seconds on 250 KB of repeated text, and so did redacting a token in an export (#2439).
 - The time-based SQL injection check no longer comments out the rest of the statement. In an `UPDATE` that was the `WHERE`, so the probe could overwrite every row of a table. On MySQL it now waits once for a statement instead of once for each row (#2439).
+- Probe's NoSQL injection check asks a `PUT`, `PATCH` or `DELETE` only in aggressive mode. Its not-equal operator could change or delete every other record, and unsafe methods alone used to allow it (#2440).
 - `Ctrl-C` during `gori run probe` prints what was found so far and exits 130 (#2439).
 - Probe reports a Google API key as its own Low finding, since these keys are meant to ship in a page, and recognizes the Rails web-console by the markup it really renders (#2319).
 - Settings → Appearance adds two themes. `cheongja` pairs pale jade with deep teal outlines, and `najeon` brings mint and lilac accents to a midnight blue background (#2317).

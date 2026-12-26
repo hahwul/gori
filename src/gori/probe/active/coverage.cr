@@ -11,7 +11,7 @@ module Gori
       # five quite different things used to look exactly like it:
       #
       #   * a check that applied to a captured endpoint and never ran, because it ships switched
-      #     off, the operator switched it off, or its method needs the unsafe opt-in;
+      #     off, the operator switched it off, or its method needs the unsafe opt-in or AGGRESSIVE;
       #   * a check that ran and got no usable answer (a timeout, a dropped connection), so its
       #     comparison was never made;
       #   * a check that ran a narrower test than its name says (`Rule#limits`);
@@ -25,12 +25,14 @@ module Gori
           OffByDefault
           SwitchedOff
           NeedsUnsafe
+          NeedsAggressive
 
           def text : String
             case self
-            in OffByDefault then "off by default"
-            in SwitchedOff  then "switched off in this project"
-            in NeedsUnsafe  then "needs the unsafe-methods option"
+            in OffByDefault    then "off by default"
+            in SwitchedOff     then "switched off in this project"
+            in NeedsUnsafe     then "needs the unsafe-methods option"
+            in NeedsAggressive then "needs an aggressive scan"
             end
           end
         end
@@ -121,21 +123,28 @@ module Gori
           key = endpoint(row)
           return if @endpoints.has_key?(key)
           @endpoints[key] = @endpoints.size
-          unsafe = opts.allow_unsafe ? nil : Options.new(allow_unsafe: true, aggressive: opts.aggressive, oob: opts.oob)
           RULES.each do |rule|
             id = rule.info.id
-            only_unsafe = rule.dedup_key(detail, opts).nil?
-            next if only_unsafe && (unsafe.nil? || rule.dedup_key(detail, unsafe).nil?)
+            waits = nil
+            waits = waits_for(rule, detail, opts) || next if rule.dedup_key(detail, opts).nil?
             if Probe.rule_disabled?(id, disabled)
               count(@not_run, {DEFAULT_DISABLED_RULES.includes?(id) ? Gap::OffByDefault : Gap::SwitchedOff, id})
-            elsif only_unsafe
-              count(@not_run, {Gap::NeedsUnsafe, id})
+            elsif waits
+              count(@not_run, {waits, id})
             elsif limit = rule.limits(detail, opts)
               count(@limits, {id, limit})
             end
           rescue
             next # a rule that raises is `Active.analyze`'s to isolate and report
           end
+        end
+
+        # What `rule` waits for before it sends anything on `detail`, or nil when it has nothing to ask.
+        private def waits_for(rule : Rule, detail : Store::FlowDetail, opts : Options) : Gap?
+          return Gap::NeedsAggressive if !opts.aggressive && rule.aggressive_only?(detail)
+          return nil if opts.allow_unsafe
+          unsafe = Options.new(allow_unsafe: true, aggressive: opts.aggressive, oob: opts.oob)
+          rule.dedup_key(detail, unsafe) ? Gap::NeedsUnsafe : nil
         end
 
         # One rule's results. A rule that reported something was judged; so was one whose every
@@ -160,10 +169,10 @@ module Gori
           (result.error || "the response was cut short").scrub[0, 160]
         end
 
-        # One sentence per gap, for a text surface. `unsafe` is how that surface spells the
-        # opt-in, `enable` how it turns a rule on, `unscoped` how it waives the scope (nil when
-        # it already said that the project has no scope).
-        def lines(*, unsafe : String, enable : String, unscoped : String?) : Array(String)
+        # One sentence per gap, for a text surface. `unsafe` and `aggressive` are how that surface
+        # spells those options, `enable` how it turns a rule on, `unscoped` how it waives the scope
+        # (nil when it already said that the project has no scope).
+        def lines(*, unsafe : String, aggressive : String, enable : String, unscoped : String?) : Array(String)
           out = [] of String
           if unscoped && (url = @out_of_scope_url)
             out << "not probed, outside the project scope — add a scope include rule or #{unscoped}: " \
@@ -177,8 +186,12 @@ module Gori
             rules = @not_run.select { |(g, _), _| g == gap }
             next if rules.empty?
             ids = rules.map { |(_, id), n| "#{id} (#{Gori.plural(n, "endpoint")})" }.join(", ")
-            how = gap.needs_unsafe? ? "add #{unsafe} to include" : "turn on with #{enable}:"
-            out << (gap.needs_unsafe? ? "not run, unsafe method — #{how}: #{ids}" : "not run, #{gap.text} — #{how} #{ids}")
+            out << case gap
+            in .needs_unsafe?     then "not run, unsafe method — add #{unsafe} to include: #{ids}"
+            in .needs_aggressive? then "not run, could change other records — add #{aggressive} to include: #{ids}"
+            in .off_by_default?, .switched_off?
+              "not run, #{gap.text} — turn on with #{enable}: #{ids}"
+            end
           end
           @limits.each { |(id, limit), n| out << "partly tested: #{id} on #{Gori.plural(n, "endpoint")} — #{limit}" }
           unjudged.each do |u|
@@ -195,7 +208,7 @@ module Gori
         def summary : Array(String)
           parts = unjudged.map { |u| "no complete answer (#{u.reason}): #{u.rules.join(", ")}" }
           parts << "partly tested: #{@limits.keys.map(&.[0]).join(", ")}" unless @limits.empty?
-          {Gap::NeedsUnsafe, Gap::SwitchedOff, Gap::OffByDefault}.each do |gap|
+          {Gap::NeedsUnsafe, Gap::NeedsAggressive, Gap::SwitchedOff, Gap::OffByDefault}.each do |gap|
             ids = @not_run.keys.select(&.[0].==(gap)).map(&.[1])
             parts << "not run (#{gap.text}): #{ids.join(", ")}" unless ids.empty?
           end

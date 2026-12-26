@@ -745,6 +745,12 @@ module Gori
           false
         end
 
+        # Whether the rule applies to `detail` but asks its question there only in an AGGRESSIVE scan.
+        # Reported by `Coverage`, so the unsafe opt-in alone is not read as having covered it.
+        def aggressive_only?(detail : Store::FlowDetail) : Bool
+          false
+        end
+
         # What this rule will NOT test on `detail` under `opts` although it runs there, as one
         # sentence, or nil. Reported by `Coverage`, so a clean answer is not read as wider than
         # it is. Asked only for a flow the rule applies to.

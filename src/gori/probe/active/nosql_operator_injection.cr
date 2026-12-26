@@ -1,6 +1,7 @@
 require "./types"
 require "./insertion_points"
 require "./paired_rule"
+require "./forbidden_method_bypass"
 require "../../utf8"
 
 module Gori
@@ -29,6 +30,10 @@ module Gori
       # it is unintended. A REST layer that exposes query operators on a list endpoint by design
       # (Feathers, Strapi-style filters) produces the same oracle as a login that should not.
       #
+      # In a write the `$ne` leg names every document but the captured one, and so changes or deletes
+      # them all. PUT, PATCH and DELETE are asked only under AGGRESSIVE; a POST goes out under the
+      # unsafe opt-in, since that is how a login is sent.
+      #
       # The operator names are spelled encoded (`%24` on the wire, `$` in JSON), so no `$NAME`
       # token appears in this file or the probe bytes (see the verbatim note in active.cr).
       class NosqlOperatorInjection < PairedRule
@@ -40,6 +45,8 @@ module Gori
         # that leg, which reads exactly like the oracle; a query that ran answers 2xx/3xx/404.
         # 422 is a validator's 400, and 408 no answer at all.
         NOT_A_RESULT = Set{400, 403, 406, 408, 422, 429}
+
+        WRITE_METHODS = Set{"PUT", "PATCH", "DELETE"}
 
         def info : RuleInfo
           RuleInfo.new("nosql_operator_injection", "NoSQL operator injection",
@@ -55,8 +62,14 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = asked(detail, opts) || return nil
           InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots)
+        end
+
+        def aggressive_only?(detail : Store::FlowDetail) : Bool
+          opts = Options.new(allow_unsafe: true)
+          s, _ = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return false
+          write?(detail, s)
         end
 
         def limits(detail : Store::FlowDetail, opts : Options) : String?
@@ -64,7 +77,7 @@ module Gori
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = asked(detail, opts) || return nil
           pair = ->(slot : InsertionPoints::Slot, brackets : {String, String}) do
             {"ne", "eq"}.map { |op| with_operator(detail, s.path, slot, op, brackets) }
           end
@@ -88,6 +101,25 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # What `plan` and `dedup_key` both start from.
+        private def asked(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
+          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          return nil if !opts.aggressive && write?(detail, s)
+          {s, slots}
+        end
+
+        # Whether the application takes the request for a PUT, PATCH or DELETE: by its method, or by
+        # the override a form (`_method=delete`, Rails and Laravel) or a client library puts on a
+        # POST. Frameworks read an override on a POST alone.
+        private def write?(detail : Store::FlowDetail, s : InsertionPoints::Surface) : Bool
+          return WRITE_METHODS.includes?(s.method) unless s.method == "POST"
+          return true if s.slots.any? { |slot| slot.name == "_method" && WRITE_METHODS.includes?(slot.value.upcase) }
+          head = Proxy::Codec::Http1.parse_request_head(detail.request_head)
+          ForbiddenMethodBypass::OVERRIDE_HEADERS.any? do |name|
+            WRITE_METHODS.includes?(head.headers.get?(name).to_s.strip.upcase)
+          end
         end
 
         private def no_answer?(status : Int32) : Bool
