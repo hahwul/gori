@@ -80,6 +80,14 @@ SH
 cat > bin/spec-compiler/fixture <<'SH'
 #!/bin/sh
 set -eu
+if [ "$1" = --codegen-gc ]; then
+  test "$GC_FREE_SPACE_DIVISOR" = 4
+  test "$2" = 12
+  shift 2
+else
+  test "$GC_FREE_SPACE_DIVISOR" = 14
+fi
+test "$#" = 2
 test "$2" = src/main.cr
 test "$CRYSTAL_PATH" = test-CRYSTAL_PATH
 test "$CRYSTAL_LIBRARY_PATH" = test-CRYSTAL_LIBRARY_PATH
@@ -89,7 +97,7 @@ test -z "${FAIL:-}"
 SH
 chmod +x bin/crystal bin/spec-compiler/fixture scripts/spec_compiler/build.sh
 just build light
-[[ $(cat built) == 'install||4' && $(cat bin/gori) == '12|4|dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1' ]]
+[[ $(cat built) == 'install||4' && $(cat bin/gori) == '4|4|dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1' ]]
 DEPS_READY=1 just build light
 [[ $(cat built) == 'check||4' ]]
 PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" GC_FREE_SPACE_DIVISOR=14 GC_MARKERS=2 MALLOC_CONF=narenas:2 scripts/build-light.sh --production

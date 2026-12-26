@@ -175,7 +175,7 @@ jobs:
       - name: Check build modes and native dependency setup
         run: bash spec/scripts/build_quic_deps_spec.sh
   benchmarks:
-    # Type-checks every harness in `bench/`, and (second step) every program in `scripts/` and `eval/`.
+    # Type-checks every harness in `bench/` and every program in `scripts/` and `eval/`.
     # Nothing ran them before: `format` above only
     # FORMATS bench/, and the other jobs build `src` and run `spec` — so a harness could rot
     # for months and the first sign would be someone reaching for it mid-investigation.
@@ -205,25 +205,13 @@ jobs:
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
-      - name: Type-check bench harnesses
-        # Several UI harnesses each retain over 2 GiB of compiler state.
-        # Limit concurrency and give the next file to the first free worker.
+      - name: Type-check bench, scripts and eval
+        # Two workers share the runner. Run the largest checks in sequence
+        # so each compiler can spend less time collecting during inference.
         env:
-          GC_FREE_SPACE_DIVISOR: '8'
-          GC_MARKERS: '1'
-        shell: bash
-        run: |
-          printf '%s\0' bench/*.cr |
-            xargs -0 -P 2 -n 1 scripts/bench_check.sh "bench harnesses" harnesses
-      - name: Type-check scripts/ and eval/
-        # Same failure mode, one directory over, and it had already happened: nothing in CI
-        # compiled `scripts/*.cr`, so `seed_demo.cr` — the demo database every manual TUI
-        # pass starts from — sat broken on main against an argument #1047 added, with
-        # nothing red to say so. Rides this job rather than its own because the harnesses
-        # and the scripts want the identical runner (native link deps + `shards install`)
-        # and neither costs more than half a minute. `eval/` (the agent eval, run by hand)
-        # is in the same position, so the same script covers it.
-        run: scripts/script_check.sh
+          GC_FREE_SPACE_DIVISOR: '4'
+          GC_MARKERS: '2'
+        run: scripts/bench_check.sh --ci
   lint-gate:
     # ameba, as a DIFF gate: `scripts/ameba_gate.sh` counts findings per changed file at
     # the merge base and at HEAD, and fails only when a file GAINED some. The plain run is

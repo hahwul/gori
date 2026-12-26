@@ -47,8 +47,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       max_files = 176
       max_bytes = 3584 * 1024
       ui_weight = 2
-      controller_target = 32
-      integration_cap = 106
+      controller_target = 24
+      controller_cap = 28
+      integration_cap = 108
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
@@ -129,7 +130,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     # split at the 44-file cap, reserve a small build for them instead.
     # Fill the remaining slots with the smallest integration specs by
     # source size. Keep the original order in both lists.
-    function reserve_controllers(target,   chosen, i, n, sum, path, best, kept) {
+    function reserve_controllers(   chosen, i, n, sum, path, best, kept, tail) {
       for (i = 0; i < heavy_count; i++) {
         path = heavy[i]
         if (!controller(path)) continue
@@ -137,8 +138,13 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         sum += sizes[path]
         n++
       }
-      if (!n || n > target) return 0
-      while (n < target) {
+      if (!n || n > controller_cap) return 0
+      # Leave room for inference in the controller build. Use up to four
+      # more slots if that avoids an extra integration build.
+      if (n > controller_target) controller_target = n
+      tail = heavy_count % integration_cap
+      if (tail > controller_target && tail <= controller_cap) controller_target = tail
+      while (n < controller_target) {
         best = ""
         for (i = 0; i < heavy_count; i++) {
           path = heavy[i]
@@ -186,7 +192,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       if (!groups || groups >= ui_batches) return 0
 
       if (groups > 1) {
-        dedicated = reserve_controllers(controller_target)
+        dedicated = reserve_controllers()
         groups = batches(heavy_count, cap)
       }
       spare = batches(other_count, max_files) + (dedicated > 0) + batches(light_count, cap)
@@ -247,11 +253,12 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           }
           # A Windows worker must finish the longest file on its own.
           cost[last] += (elapsed > longest ? elapsed : longest)
-          # Denser UI builds retain more code and collect more often.
+          # Approximate compiler seconds from full runs on each platform.
+          # Dense UI and controller builds cost more even at smaller sizes.
           if (full) {
-            cost[last] += 100
-            if (controllers[g] && count[g] == controller_target) cost[last] += 25
-            if (dense[g]) cost[last] += 15
+            if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 125 : 145)
+            else if (dense[g]) cost[last] += (windows ? 115 : 120)
+            else cost[last] += (windows ? 100 : 90)
           }
         }
       }

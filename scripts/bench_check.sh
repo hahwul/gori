@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Type-checks every harness in bench/ and reports the ones that no longer compile.
 #
-# Usage: scripts/bench_check.sh   (just typecheck bench, and the CI `benchmarks` job)
+# Usage: scripts/bench_check.sh   (just typecheck bench)
+#        scripts/bench_check.sh --ci   (bench, scripts and eval on two workers)
 #        scripts/bench_check.sh WHAT UNIT FILE...   (how scripts/script_check.sh reuses it)
 #
 # ONE implementation with two callers on purpose. The justfile recipe is the local entry
@@ -17,6 +18,28 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
+
+if [[ ${1:-} == --ci ]]; then
+  # Opening a session pulls in enough UI code to retain over 2 GiB.
+  # Keep those checks on the same worker as the theme exporter. The
+  # string is a scheduling hint only. Every file still builds separately.
+  regular=() sessions=()
+  for file in bench/*.cr; do
+    if grep -qF 'Session.open' "$file"; then
+      sessions+=("$file")
+    else
+      regular+=("$file")
+    fi
+  done
+
+  scripts/bench_check.sh "bench harnesses" harnesses "${regular[@]}" &
+  worker=$!
+  failed=0
+  scripts/bench_check.sh "bench harnesses" harnesses "${sessions[@]}" || failed=1
+  scripts/script_check.sh || failed=1
+  wait "$worker" || failed=1
+  exit "$failed"
+fi
 
 [ $# -eq 0 ] && set -- "bench harnesses" harnesses bench/*.cr
 what=$1 unit=$2
