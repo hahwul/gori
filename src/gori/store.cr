@@ -254,8 +254,10 @@ module Gori
     # therefore use the generous default below only for ordinary short-lived contention; the CLI
     # passes its own smaller budget so a command sharing a project with a live TUI fails promptly
     # and can name the retryable condition to the operator (#1118).
-    SQLITE_BUSY_TIMEOUT_MS      = 5_000
-    DB_CHECKOUT_TIMEOUT_SECONDS =   5.0
+    SQLITE_BUSY_TIMEOUT_MS = 5_000
+    # The same for the last writes of a process that is asked to leave now (`hurry`).
+    HURRIED_BUSY_TIMEOUT_MS     = 250
+    DB_CHECKOUT_TIMEOUT_SECONDS = 5.0
     # Pass this for a store that must never delete history: a read-oriented or
     # count-only open, and the MCP server's own store. Named rather than a bare 0 so the
     # intent is legible at the call site and greppable across surfaces.
@@ -1270,6 +1272,13 @@ module Gori
       @before_close << block
     end
 
+    @hurried = false
+
+    # From here on, wait only a moment for a database another process is writing to.
+    def hurry : Nil
+      @hurried = true
+    end
+
     def close : Nil
       return if @closed
       hooks, @before_close = @before_close, [] of ->
@@ -1487,12 +1496,12 @@ module Gori
     # every later write failing the same way.
     private def write_transaction(conn : DB::Connection, *, try_lock : Bool = false, & : DB::Connection ->) : Nil
       previous = nil.as(Int64?)
-      if try_lock
+      if try_lock || @hurried
         # Idle indexing must not wait `busy_timeout` on the writer fiber — capture ops queue
         # behind it, and the proxy stalls for the full timeout (P6). `0` is fail-now;
         # capture batches keep the connection's configured wait.
         previous = conn.scalar("PRAGMA busy_timeout").as(Int64)
-        conn.exec("PRAGMA busy_timeout=0")
+        conn.exec("PRAGMA busy_timeout=#{try_lock ? 0 : HURRIED_BUSY_TIMEOUT_MS}")
       end
       begin
         conn.exec("BEGIN IMMEDIATE")

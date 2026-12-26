@@ -385,6 +385,8 @@ class Gori::Store
       conn.exec("DELETE FROM ws_messages WHERE repeater_id IS NULL")
     end
     if plan.fuzz_bodies
+      # Rows of a deleted run that a crash left behind (`Store#reap_fuzz_results`).
+      conn.exec("DELETE FROM fuzz_results WHERE run_id NOT IN (SELECT id FROM fuzz_runs)")
       # Drop every captured request representation as one unit, including the post-rule wire
       # request. NULL is the honest nullable-column spelling for "not retained"; it also keeps
       # an intentionally captured empty BLOB distinct until the operator chooses compaction.

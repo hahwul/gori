@@ -247,6 +247,7 @@ module Gori
           # #123: wipe any live-intercept snapshot / command rows a dead session left behind
           # (their per-session item ids no longer mean anything) before we start publishing.
           store.clear_intercept_state!
+          store.reap_fuzz_results_later # what a killed process had left to delete
           probe.start
         else
           # View-only: workbench writes (notes, issues, repeaters) still go through this
