@@ -391,8 +391,10 @@ module Gori::Fuzz
       def in?(body : Bytes) : Bool
         @left.copy_from(@wanted)
         missing = @total
-        # Every run, however short: the samples chose which of them are words.
-        AnswerFacts.each_word(body, Shape::BODY_RAW_MAX, 1) do |word|
+        # Every run, however short: the samples chose which of them are words. They chose no
+        # clock word either, so a row's own needs no check (a set lookup per word of the page).
+        AnswerFacts.each_run(body, Shape::BODY_RAW_MAX) do |word, _, _, value|
+          next if value
           at = slot(word)
           next unless @slots.unsafe_fetch(at) == word && @left.unsafe_fetch(at) > 0
           @left[at] -= 1

@@ -429,6 +429,7 @@ module Gori::Fuzz
       # the backstop, and `TokenExtract.regex` answers it with a nil cell.
       @extract_res = list.map { |e| e.loc.kind.regex? ? (Gori::SafeRegexp.budgeted(e.loc.selector) rescue nil) : nil }
       @extract_text = list.any?(&.loc.kind.text_only?)
+      @pages.clear # their values are the previous list's
     end
 
     # One calibration set and what is derived from it, computed when the set is assigned and
@@ -587,20 +588,6 @@ module Gori::Fuzz
 
     def line_tol : Int64
       @calibrations[nil]?.try(&.line_tol) || 0_i64
-    end
-
-    # `true` for the four bytes `count_metrics` treats as whitespace (space, tab, LF, CR),
-    # `false` for every other byte — as a 256-entry table so that test is one load instead of
-    # four comparisons. Deliberately NOT `Char#whitespace?`: the scan is over raw response
-    # bytes, where a UTF-8 continuation byte must not be read as a character at all, and this
-    # is the same four bytes the previous `==` chain named.
-    WS_TABLE = begin
-      t = StaticArray(UInt8, 256).new(0_u8)
-      t[0x20] = 1_u8 # space
-      t[0x09] = 1_u8 # tab
-      t[0x0a] = 1_u8 # LF
-      t[0x0d] = 1_u8 # CR
-      t
     end
 
     # A generous per-pair slack (bytes) for the length-tracks-payload check below — covers
@@ -814,7 +801,12 @@ module Gori::Fuzz
         chain_error: job.chain_error,
         grpc_status: grpc_status, grpc_message: grpc_message,
         timed_out: raw.timed_out?, resent_count: resent_count, stop_hit: stop_hit,
-        shape: shape, extracts: extracts, extractors: @extractors, bounded: raw.bounded)
+        shape: shape, extracts: extracts, extractors: @extractors, bounded: raw.bounded || capped(raw))
+    end
+
+    private def capped(raw : Repeater::Result) : String?
+      return nil unless raw.incomplete? && (body = raw.body)
+      Result::CAPPED if body.size >= Proxy::Codec::Body::CAPTURE_READ_MAX
     end
 
     # The bytes as sent, when the send seam changed the rendered ones (`Result#wire`).
@@ -1143,8 +1135,12 @@ module Gori::Fuzz
     # nil: a catastrophic-backtracking user regex (--mr / --fr) raises "match limit exceeded" on
     # a large response body instead of returning false. An un-evaluable pattern is a no-match,
     # so one runaway regex can't kill the fuzz worker fiber on every response.
+    #
+    # `ResponsePage` hands over valid UTF-8, so PCRE2 is told not to walk the body again.
     private def regex_hit?(re : Regex, text : String) : Bool?
-      Gori::SafeRegexp.within_budget(re.source, text.bytesize) { re.matches_at_byte_index?(text, 0) }
+      Gori::SafeRegexp.within_budget(re.source, text.bytesize) do
+        re.matches_at_byte_index?(text, 0, Regex::MatchOptions::NO_UTF_CHECK)
+      end
     rescue Regex::Error
       nil
     end
@@ -1183,17 +1179,25 @@ module Gori::Fuzz
 
     # One value per extractor, nil for a miss, over ONE subject built from the page (and, when an
     # extractor reads it, the text) `build` already paid for — N extractors never mean N decodes
-    # (P6). A runaway regex trips its budget inside `TokenExtract.regex` and yields a nil cell,
-    # not a dead worker.
+    # (P6). What reads the body is kept with the page, so a sweep answered by one page extracts
+    # from it once. A runaway regex trips its budget and yields a nil cell, not a dead worker.
     private def extract_values(raw : Repeater::Result, page : ResponsePage) : Array(String?)?
       return nil if @extractors.empty?
       subject = Gori::ExtractSubject.new(raw.head, raw.body, Gori::MessageSide::Response,
         raw.response.try(&.headers), decoded: page.body, text: @extract_text ? page.text : "")
       Array(String?).new(@extractors.size) do |i|
         e = @extractors[i]
-        v = Gori::TokenExtract.extract(subject, e.loc, @extract_res[i])
-        e.legacy? ? v : Extractor.cap(v)
+        next Extractor.cap(Gori::TokenExtract.extract(subject, e.loc)) unless e.loc.kind.body?
+        page.extracted(i) { body_value(subject, e, @extract_res[i]) }
+      rescue ArgumentError | Regex::Error
+        nil
       end
+    end
+
+    private def body_value(subject : Gori::ExtractSubject, e : Extractor, re : Regex?) : String?
+      return Extractor.cap(Gori::TokenExtract.extract(subject, e.loc)) unless e.loc.kind.regex?
+      value = Gori::TokenExtract.regex!(subject, e.loc.selector, re)
+      e.legacy? ? value : Extractor.cap(value)
     end
 
     private def keep?(matched : Bool) : Bool
@@ -1209,34 +1213,59 @@ module Gori::Fuzz
     end
 
     # Word count (whitespace transitions) AND line count (0x0a bytes) over the decoded body
-    # in ONE allocation-free pass. 0x0a is already a whitespace byte in the word scan, so
-    # counting lines in the same step is bit-identical to two separate traversals.
+    # in ONE allocation-free pass: a word OPENS where the previous byte was whitespace and this
+    # one is not, and the body begins "after whitespace".
     #
-    # Table-driven and branchless on the word half. This runs over EVERY response of every run,
-    # unconditionally — there is no spec to switch it off the way `--mr` switches the regex on —
-    # so the four-way `==` chain per byte was the run's floor. `WS_TABLE` answers "is this byte
-    # whitespace" with one load, and a word OPENS exactly where the previous byte was whitespace
-    # and this one is not, which is `prev & (ws ^ 1)` with no branch to mispredict. Measured
-    # 147µs -> 80µs on a 216 KB body; the counts are unchanged (`prev` starts at 1 because a body
-    # begins "after whitespace", which is what `in_word = false` meant).
+    # Written for the vectorizer, because this runs over EVERY response of every run,
+    # unconditionally: there is no spec to switch it off the way `--mr` switches the regex on.
+    # The state carried from byte to byte is read back from the body instead (`p[k - 1]`), the
+    # whitespace test is comparisons rather than a table, and a block's counts fit in a byte, so
+    # LLVM turns the inner loop into 16 bytes a step. 29.5µs -> 3.8µs on a 60 KB page, and
+    # 152ns -> 36ns on a 325-byte one.
+    #
+    # Deliberately NOT `Char#whitespace?`: the scan is over raw response bytes, where a UTF-8
+    # continuation byte must not be read as a character at all.
     #
     # Public because `Miner::Fingerprint` counts the same way over its own decode.
     def self.count_metrics(body : Bytes) : {Int32, Int32}
-      words = 0
-      lines = 0
-      prev_ws = 1
-      table = WS_TABLE.to_unsafe
+      size = body.size
+      return {0, 0} if size == 0
       p = body.to_unsafe
-      stop = p + body.size
-      while p < stop
-        b = p.value
-        ws = table[b].to_i32
-        words += prev_ws & (ws ^ 1)
-        lines += 1 if b == 0x0a_u8
-        prev_ws = ws
-        p += 1
+      words = (Matcher.space(p[0]) ^ 1_u8).to_i32
+      lines = p[0] == 0x0a_u8 ? 1 : 0
+      i = 1
+      while size &- i >= COUNT_BLOCK
+        w = l = 0_u8
+        q = p + i
+        k = 0
+        while k < COUNT_BLOCK
+          b = q[k]
+          w &+= Matcher.space(q[k &- 1]) & (Matcher.space(b) ^ 1_u8)
+          l &+= b == 0x0a_u8 ? 1_u8 : 0_u8
+          k &+= 1
+        end
+        words &+= w.to_i32
+        lines &+= l.to_i32
+        i &+= COUNT_BLOCK
+      end
+      while i < size
+        b = p[i]
+        words &+= (Matcher.space(p[i &- 1]) & (Matcher.space(b) ^ 1_u8)).to_i32
+        lines &+= 1 if b == 0x0a_u8
+        i &+= 1
       end
       {words, lines}
+    end
+
+    # Bytes counted before a block's `UInt8` counters could wrap.
+    private COUNT_BLOCK = 240
+
+    # :nodoc:
+    # 1 for the four bytes a word is split on (space, tab, LF, CR), 0 for every other.
+    @[AlwaysInline]
+    def self.space(b : UInt8) : UInt8
+      (b == 0x20_u8 ? 1_u8 : 0_u8) | (b == 0x09_u8 ? 1_u8 : 0_u8) |
+        (b == 0x0a_u8 ? 1_u8 : 0_u8) | (b == 0x0d_u8 ? 1_u8 : 0_u8)
     end
   end
 

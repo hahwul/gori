@@ -75,7 +75,7 @@ module Gori::Repeater
           # not the response-desync residue means on h1.
           conn.close
           @stale_checkouts += 1
-          note_stale
+          note_stale(unsent: true)
           return dial_and_send(bytes, keepable, method)
         end
         started = Time.instant
@@ -220,6 +220,7 @@ module Gori::Repeater
       clean = conn.unsent? || (result.error.nil? && !result.incomplete?)
       if @pooling && keepable && !conn.poisoned? && clean && @idle.size < @max_idle
         @idle.push(conn)
+        @last_parked = Time.instant
       else
         conn.close
       end
@@ -229,6 +230,11 @@ module Gori::Repeater
       while conn = @idle.pop?
         conn.close
       end
+    end
+
+    private def drop_dead : Nil
+      parked, @idle = @idle, [] of H2Engine::Conn
+      @idle = keep_living(parked) { |conn| !H2Pool.peer_closed?(conn.io) }.concat(@idle)
     end
   end
 end

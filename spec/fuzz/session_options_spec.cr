@@ -32,6 +32,17 @@ describe Gori::Fuzz::SessionOptions do
     expect_raises(Base64::Error) { message.build }
   end
 
+  # Left out, "no limit" came back as the default bound.
+  it "keeps an event-stream limit that was turned off" do
+    options = Gori::Fuzz::SessionOptions.new
+    options.sse_events = nil
+    options.sse_ms = nil
+    back = Gori::Fuzz::SessionOptions.from_json(options.to_json)
+    {back.sse_events, back.sse_ms}.should eq({nil, nil})
+    default = Gori::Fuzz::SessionOptions.from_json("{}")
+    {default.sse_events, default.sse_ms}.should eq({50, 5000})
+  end
+
   # The prepared tab's preview counts what the plan counts: an env value is spliced as a literal,
   # so its marker pair is no position.
   it "previews the positions Plan.build counts when an env value carries a marker pair" do

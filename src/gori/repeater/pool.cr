@@ -29,8 +29,13 @@ module Gori::Repeater
   abstract class Pool
     # An origin that refuses reuse turns every park into a wasted probe and a redial, so after
     # this many consecutive stale checkouts the pool runs in dial-per-send mode for the rest of
-    # the run. `ConnPool` documents what it bounds.
+    # the run. `ConnPool` documents what it bounds. The connections that died together count as
+    # one (`note_stale`).
     STALE_GIVE_UP = 3
+
+    # A run that parked nothing for this long was holding still, for a rate limit or a slow rate.
+    # Connections that closed meanwhile met the origin's idle timeout, and say nothing about reuse.
+    PAUSE = 1.second
 
     getter dialed : Int64 = 0_i64
     getter reused : Int64 = 0_i64
@@ -39,6 +44,7 @@ module Gori::Repeater
     getter unsafe_stale : Int64 = 0_i64
     getter? pooling : Bool = true
     @consecutive_stale = 0
+    @last_parked : Time::Instant = Time.instant
 
     # Asked right before a stale RE-SEND (the `stale_retries` case): nil lets it go, a reason
     # keeps it off the wire and the request ends with the failure its first copy got. A re-send
@@ -61,6 +67,20 @@ module Gori::Repeater
     # Close and forget every parked connection.
     private abstract def drain : Nil
 
+    # Close and forget every parked connection the peer has already closed.
+    private abstract def drop_dead : Nil
+
+    # The `parked` connections the block still vouches for; the rest are closed. The caller takes
+    # them off its idle list first: a probe or a TLS close can yield, and another worker must not
+    # check out a connection that is being asked about.
+    private def keep_living(parked : Array(T), & : T -> Bool) : Array(T) forall T
+      parked.select do |conn|
+        next true if @pooling && yield(conn)
+        conn.close rescue nil
+        false
+      end
+    end
+
     private def resend_refused? : Bool
       !@resend_gate.try(&.call).nil?
     end
@@ -68,9 +88,18 @@ module Gori::Repeater
     # One more parked connection that turned out to be dead, from EITHER discovery point. Give
     # up on pooling for the rest of the run rather than pay a wasted probe-and-redial on every
     # send; already-parked connections are dropped, because they are the same vintage.
-    private def note_stale : Nil
+    #
+    # The ones that died with it are dropped now, so that they are one strike and not one each:
+    # a single rate-limit pause longer than the origin's idle timeout left twenty dead sockets,
+    # three of them ended reuse, and the run dialed 9,820 times where it had needed 40.
+    #
+    # `unsent` is one found closed before a byte was written. After a pause of the whole run
+    # (`PAUSE`) that is the origin's idle timeout and no strike. A request that had to go out twice
+    # always is one: an origin that hangs up on every reuse would get each of them twice.
+    private def note_stale(unsent : Bool = false) : Nil
+      return drop_dead if unsent && Time.instant - @last_parked >= PAUSE
       @consecutive_stale += 1
-      return if @consecutive_stale < STALE_GIVE_UP
+      return drop_dead if @consecutive_stale < STALE_GIVE_UP
       @pooling = false
       drain
     end

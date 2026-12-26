@@ -66,6 +66,24 @@ describe Gori::ExtractSubject do
     Gori::TokenExtract.extract(texted, Gori::TokenLoc.new(Gori::ExtractKind::Regex, "token=(\\w+)")).should eq("t1")
   end
 
+  it "reads a boolean and an integer as the body spells them" do
+    body = %({"on":true,"off":false,"n":42,"neg":-7,"zero":0,"minus":-0,"exp":1e2,"big":18446744073709551616,"none":null})
+    subject = Gori::ExtractSubject.response("HTTP/1.1 200 OK\r\n\r\n".to_slice, body.to_slice)
+    want = {"on" => "true", "off" => "false", "n" => "42", "neg" => "-7", "zero" => "0", "minus" => "-0",
+            "exp" => "1e2", "big" => "18446744073709551616", "none" => nil}
+    want.each do |path, value|
+      Gori::TokenExtract.extract(subject, Gori::TokenLoc.new(Gori::ExtractKind::JsonPath, path)).should eq(value), path
+    end
+  end
+
+  # The match runs with PCRE2's own UTF-8 check off, so the text must have been made valid first.
+  it "matches in a body that is not valid UTF-8" do
+    body = Bytes[0xff, 0xfe, 0xc3] + "token=t1 \xe2\x82".to_slice + Bytes[0x80, 0xf0]
+    subject = Gori::ExtractSubject.response("HTTP/1.1 200 OK\r\n\r\n".to_slice, body)
+    Gori::TokenExtract.extract(subject, Gori::TokenLoc.new(Gori::ExtractKind::Regex, "token=(\\w+)")).should eq("t1")
+    Gori::TokenExtract.extract(subject, Gori::TokenLoc.new(Gori::ExtractKind::Regex, "(?s)t1(.*)")).not_nil!.valid_encoding?.should be_true
+  end
+
   it "extracts a container from a body holding an unpaired surrogate escape" do
     subject = Gori::ExtractSubject.response("HTTP/1.1 200 OK\r\n\r\n".to_slice, %({"user":{"name":"\\ud83d"}}).to_slice)
     Gori::TokenExtract.extract(subject, Gori::TokenLoc.new(Gori::ExtractKind::JsonPath, "user")).should_not be_nil

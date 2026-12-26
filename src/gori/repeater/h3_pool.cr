@@ -33,7 +33,7 @@ module Gori::Repeater
         unless conn.usable?
           conn.close
           @stale_checkouts += 1
-          note_stale
+          note_stale(unsent: true)
           next
         end
         started = Time.instant
@@ -97,6 +97,7 @@ module Gori::Repeater
       clean = conn.unsent? || (result.error.nil? && !result.incomplete?)
       if @pooling && keepable && conn.usable? && clean && @idle.size < @max_idle
         @idle.push(conn)
+        @last_parked = Time.instant
       else
         conn.close
       end
@@ -106,6 +107,11 @@ module Gori::Repeater
       while conn = @idle.pop?
         conn.close
       end
+    end
+
+    private def drop_dead : Nil
+      parked, @idle = @idle, [] of H3Engine::Conn
+      @idle = keep_living(parked, &.usable?).concat(@idle)
     end
   end
 end

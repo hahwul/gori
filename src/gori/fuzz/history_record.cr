@@ -134,7 +134,8 @@ module Gori
           # A body the origin cut short is an Error row, as `Repeater::HistoryRecord` files the
           # same Result; a bound gori chose to stop an event stream at is not (#1631).
           error = r.error
-          error ||= "upstream response body was incomplete" if r.incomplete? && !r.bounded
+          stream_bound = r.bounded && r.bounded != Result::CAPPED
+          error ||= "upstream response body was incomplete" if r.incomplete? && !stream_bound
           FlowMapper.response(resp, flow_id: 0_i64, body: r.body,
             duration_us: r.duration_us,
             state: error ? Store::FlowState::Error : Store::FlowState::Complete,

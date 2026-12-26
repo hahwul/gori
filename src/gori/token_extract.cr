@@ -51,6 +51,11 @@ module Gori
     def text_only? : Bool
       regex? || json_path?
     end
+
+    # Kinds that read the message's body, whatever its head says.
+    def body? : Bool
+      text_only? || position?
+    end
   end
 
   # Which half of an exchange a descriptor reads.
@@ -109,7 +114,8 @@ module Gori
     # `decoded` / `text` may be SUPPLIED by a caller that already paid for them: the fuzz
     # matcher decodes every response once for its own metrics, and N extractors over that
     # response must not mean N more decodes (#1592). Otherwise both are computed on first use
-    # and memoised, so several body-scoped descriptors over one subject share one decode.
+    # and memoised, so several body-scoped descriptors over one subject share one decode. A
+    # supplied `text` must come from `Utf8.text`: a regex reads it with PCRE2's own check off.
     def initialize(@head : Bytes, @body : Bytes?, @side : MessageSide,
                    @headers : Proxy::Codec::HeaderList? = nil,
                    @decode_max : Int32 = Proxy::Codec::ContentDecode::MAX_OUT,
@@ -371,16 +377,25 @@ module Gori
     end
 
     def self.regex(subject : ExtractSubject, pattern : String, re : Regex? = nil) : String?
+      regex!(subject, pattern, re)
+    rescue ArgumentError | Regex::Error
+      nil
+    end
+
+    # `regex`, raising where the pattern could not be asked (it ran out of its budget) rather
+    # than answering a miss, for a caller that keeps the answer.
+    def self.regex!(subject : ExtractSubject, pattern : String, re : Regex? = nil) : String?
       return nil if pattern.empty?
       re ||= Gori::SafeRegexp.budgeted(pattern)
       text = subject.text
       return nil if text.empty?
       # `match_at_byte_index`: `Regex#match` converts a char index first, a whole-body count.
-      md = Gori::SafeRegexp.within_budget(pattern, text.bytesize) { re.match_at_byte_index(text, 0) }
+      # `ExtractSubject#text` is valid UTF-8 already, and PCRE2 would check all of it again.
+      md = Gori::SafeRegexp.within_budget(pattern, text.bytesize) do
+        re.match_at_byte_index(text, 0, Regex::MatchOptions::NO_UTF_CHECK)
+      end
       return nil unless md
       md[1]? || md[0]
-    rescue ArgumentError | Regex::Error
-      nil
     end
 
     def self.position(subject : ExtractSubject, a : Int32, b : Int32) : String?
@@ -397,9 +412,16 @@ module Gori
       # `RawJson`: a number past Int64 anywhere in the body no longer hides the one asked for,
       # and one asked for comes back as its own digits (#1200). A non-string leaf is the
       # value's own text (`raw_at`), never the tree written back out, which would quote such a
-      # number inside a container.
+      # number inside a container. A boolean and an integer have one spelling (`-0` aside), so
+      # neither needs a second read of the body.
       return nil unless (tree = subject.json) && (node = JsonPath.resolve(tree, steps))
-      node.as_s? || (node.raw.nil? ? nil : JsonPath.raw_at(subject.text, steps))
+      case value = node.raw
+      when String then value
+      when Nil    then nil
+      when Bool   then value.to_s
+      else
+        value.is_a?(Int64) && value != 0 ? value.to_s : JsonPath.raw_at(subject.text, steps)
+      end
     rescue JSON::ParseException
       nil
     end

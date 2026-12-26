@@ -89,6 +89,8 @@ describe "Fuzz::Engine — payloads sent in groups" do
     ran.rows.map(&.group).should eq([1, 1, 1, 2, 2, 2, 3])
     ran.done.progress.sent.should eq(7)
     F.terminal_verdict(ran.done.progress, ran.done.stopped, nil).should eq(F::Terminal::Done)
+    # Told to the gate the steps of a macro wait at, or a limited login ended the run in a minute.
+    engine.@limits.@answered.should eq(7)
   end
 
   it "stays one group of copies when there is no payload to place" do

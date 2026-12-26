@@ -72,6 +72,16 @@ describe Gori::Fuzz::ResponsePage do
     asked.should eq(3)
   end
 
+  it "reads each extractor once per page, a miss as well, and again after one that raised" do
+    page = F::ResponsePage.new(raw("body"))
+    asked = 0
+    2.times { page.extracted(0) { asked += 1; nil }.should be_nil }
+    2.times { page.extracted(1) { asked += 1; "v" }.should eq("v") }
+    asked.should eq(2)
+    expect_raises(Regex::Error) { page.extracted(2) { raise Regex::Error.new("budget") } }
+    page.extracted(2) { "late" }.should eq("late")
+  end
+
   # The shortcut for a page seen before must give the keys a full read gives.
   it "keys a repeated page as it would a new one" do
     text = "<p>admin area, no results for 1 OR 1=1 and &lt;b&gt;</p>"

@@ -3,6 +3,7 @@ require "socket"
 require "openssl"
 require "../settings"
 require "../host_overrides"
+require "../open_files"
 require "../ip_fold"
 require "./socket_tuning"
 require "./resolver_cache"
@@ -501,15 +502,6 @@ module Gori::Proxy
       h.starts_with?('[') && h.ends_with?(']') ? h[1...-1] : h
     end
 
-    # The socket alone, for the callers that already have their own account of a failure
-    # (the upstream-proxy dials below: a proxy that does not resolve and a proxy that refuses
-    # the port are one problem — "the proxy is unreachable" — and they say so themselves).
-    private def self.direct_dial(host : String, port : Int32,
-                                 connect_timeout : Time::Span = Settings.connect_timeout,
-                                 io_timeout : Time::Span = Settings.io_timeout) : TCPSocket?
-      direct_dial_result(host, port, connect_timeout, io_timeout)[0]
-    end
-
     # One QUIC stream window. A burst the peer is allowed to have in flight should fit the
     # socket; the kernel silently caps this at its own maximum, so a host that refuses a
     # raise keeps the default and loss recovery still applies.
@@ -642,8 +634,8 @@ module Gori::Proxy
       {sock, nil}
     rescue ex : Socket::Addrinfo::Error
       {nil, DialError.new(DialErrorKind::Dns, cause: exception_cause(ex))}
-    rescue
-      {nil, DialError::ORIGIN_UNREACHABLE}
+    rescue ex
+      {nil, OpenFiles.exhausted?(ex) ? DialError::OUT_OF_FILES : DialError::ORIGIN_UNREACHABLE}
     end
 
     # `SO_ERROR`, which LibC does not bind on unix: 4 on Linux, 0x1007 on Darwin and the BSDs.
@@ -773,8 +765,12 @@ module Gori::Proxy
     # as in `dial_result` (an `HTTP_PROXY` pointed at gori is the self-loop with one more hop).
     private def self.dial_proxy_leg(route : Settings::UpstreamRoute, connect_timeout : Time::Span,
                                     io_timeout : Time::Span, refuse_self : Bool) : {TCPSocket?, DialError?}
-      tcp = direct_dial(route.host, route.port, connect_timeout, io_timeout)
-      return {nil, DialError.new(DialErrorKind::Connect, "#{proxy_label(route)} unreachable (DNS/refused/timeout) — the origin was never contacted")} unless tcp
+      tcp, err = direct_dial_result(route.host, route.port, connect_timeout, io_timeout)
+      # A proxy that does not resolve and one that refuses the port are one problem here.
+      unless tcp
+        return {nil, err} if err == DialError::OUT_OF_FILES
+        return {nil, DialError.new(DialErrorKind::Connect, "#{proxy_label(route)} unreachable (DNS/refused/timeout) — the origin was never contacted")}
+      end
       return {tcp, nil} unless refuse_self && dialed_listener?(tcp)
       tcp.close rescue nil
       {nil, DialError.new(DialErrorKind::Proxy,
@@ -1520,6 +1516,10 @@ module Gori::Proxy
       # and a second copy of the same fact would read as two failures. Detail is reserved for
       # the cases a caller CANNOT word for itself, which is every one involving a proxy.
       ORIGIN_UNREACHABLE = new(DialErrorKind::Connect)
+
+      # Nothing was wrong with the origin: this machine could not open one more socket.
+      OUT_OF_FILES = new(DialErrorKind::Connect,
+        "too many open files on this machine: use fewer connections at once, or raise `ulimit -n`")
 
       # The TLS leg, whichever way it broke. Kept broad on purpose: a caller that only needs
       # "was this the TLS handshake?" keeps working now that verification has its own kind.
