@@ -6,6 +6,7 @@ require "./fingerprint"
 require "./baseline"
 require "./limit_backend"
 require "./page_names"
+require "./cachebuster_backend"
 require "./read_back"
 require "../proxy/h2/grpc"
 require "../fuzz/engine"
@@ -420,6 +421,8 @@ module Gori::Miner
       known = @names.to_set
       spelled = @names.map(&.downcase).to_set # a header's name is the same in any case
       given = PageNames.of(page.body, own_hosts).select do |name|
+        # A page that writes its query down has the run's own parameter in it.
+        next false if name == CachebusterBackend::PARAM
         fits?(name, report) && (known.includes?(name) || @config.locations.any? do |loc|
           untried?(name, loc) && !(loc.headers? && spelled.includes?(name.downcase))
         end)

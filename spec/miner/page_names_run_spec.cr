@@ -63,6 +63,14 @@ describe "Gori::Miner::Engine: the names the page itself uses" do
     engine.candidate_names.should eq(41)
   end
 
+  it "leaves the run's own cache buster out" do
+    page = %(#{PAGE}<script>window.query = {"q": "1", "#{M::CachebusterBackend::PARAM}": "0123456789abcdef"}</script>)
+    found, done, _, engine = mine(ShopBackend.new(page) { "" }, names)
+    found.should be_empty
+    done.progress.names_total.should eq(41)
+    engine.candidate_names.should eq(41)
+  end
+
   it "sends them right behind the operator's own guesses" do
     backend = ShopBackend.new { "" }
     mine(backend, names, seeds: ["mine1", "mine2"])
