@@ -15,12 +15,27 @@ if command -v pwsh >/dev/null; then
     > "$tmp/arguments" || status=$?
   [[ $status == 37 ]]
   diff -u <(printf '%s\n' --specs changed 'HEAD^1' 'with spaces') "$tmp/arguments"
-  if [[ $OSTYPE == linux* ]]; then
-    cp "$(command -v sleep)" "$tmp/gori-crystal"
-    pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$BASH" \
-      -c '"$1" 2 & "$1" 2 & wait' bash "$tmp/gori-crystal" 2>"$tmp/metrics"
-    grep -Eq 'sampled combined working set [1-9][0-9]* KiB' "$tmp/metrics"
-  fi
+  # Check simultaneous residency separately from the per-process peaks.
+  # Process names and working sets on a Linux host vary across images.
+  cat >"$tmp/workers.ps1" <<'PS'
+function Get-Process {
+    param([string[]] $Name)
+    if ('crystal' -notin $Name -or 'gori-crystal' -notin $Name) { throw "Missing compiler" }
+    foreach ($size in 3KB, 4KB) {
+        [pscustomobject]@{
+            StartTime = [DateTime]::Now
+            WorkingSet64 = $size
+            PeakWorkingSet64 = $size + 1KB
+            PrivateMemorySize64 = $size + 2KB
+        }
+    }
+}
+& ./.github/actions/setup-windows/measure.ps1 $args[0] -c 'sleep 1'
+exit $LASTEXITCODE
+PS
+  pwsh -NoProfile -File "$tmp/workers.ps1" "$BASH" 2>"$tmp/metrics" || { cat "$tmp/metrics"; exit 1; }
+  diff -u <(printf 'Windows compiler: %s\n' 'peak working set 5 KiB' \
+    'sampled private bytes 6 KiB' 'sampled combined working set 7 KiB') "$tmp/metrics"
 fi
 
 cd "$tmp"
