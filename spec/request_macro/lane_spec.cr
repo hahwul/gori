@@ -11,11 +11,15 @@ private class FakeSource < RM::Source
   property exhaust_on = Set(Int32).new
   property delay : Time::Span = Time::Span.zero
   property on_run : Proc(Int32, Nil)? = nil
+  # 1-based run numbers whose step is answered 429.
+  property limit_on = Set(Int32).new
 
   def run(budget : RM::Budget?, pacer : Proc(Nil)?, cancelled : Proc(Bool)? = nil) : RM::Outcome
     @runs += 1
     n = @runs
     on_run.try &.call(n)
+    pacer.try(&.call)
+    return RM::Outcome.new(false, 1, 1, 1, "login", 429, "the step answered 429", limited: true) if @limit_on.includes?(n)
     sleep @delay if @delay > Time::Span.zero
     return RM::Outcome.new(false, 1, 0, 1, "login", 403, "the step answered 403") if @fail_on.includes?(n)
     return RM::Outcome.new(false, 1, 0, 1, "login", nil, RM::BUDGET_ERROR, budget_exhausted: true) if @exhaust_on.includes?(n)
@@ -277,6 +281,40 @@ describe Gori::RequestMacro::Lane do
       e.cancelled?.should be_true
       e.leave
       source.runs.should eq(1)
+    end
+  end
+
+  # One 429 to a login ended a run in three candidates: each failed macro refused one, and three
+  # in a row are a broken login.
+  describe "a rate-limited step" do
+    limited_lane = ->(source : FakeSource, limits : Gori::LimitGate) do
+      RM::Lane.new(RM::Spec.new(["1"], RM::Cadence.request), source, "fuzzer").attach(nil, limits, nil)
+    end
+
+    it "is waited out, and the steps start over before the candidate goes" do
+      source = FakeSource.new
+      source.limit_on = Set{1, 2}
+      slots = 0
+      limits = Gori::LimitGate.new(1.millisecond)
+      limits.slot = -> { slots += 1; true }
+      lane = limited_lane.call(source, limits)
+      lane.around(&.send?).should be_true
+      {source.runs, slots}.should eq({3, 3})
+      lane.tally.should eq(RM::Tally.new(runs: 3_i64, requests: 3_i64))
+      lane.aborted?.should be_false
+      source.notes.should be_empty
+    end
+
+    it "is a failure once the target lets nothing through, or when the run does not wait" do
+      {Gori::LimitGate.new(1.millisecond)               => Gori::LimitGate::PATIENCE,
+       Gori::LimitGate.new(1.millisecond, waits: false) => 1}.each do |limits, runs|
+        source = FakeSource.new
+        source.limit_on = (1..99).to_set
+        lane = limited_lane.call(source, limits)
+        lane.around(&.refused?).should be_true
+        source.runs.should eq(runs)
+        lane.tally.failed.should eq(1)
+      end
     end
   end
 

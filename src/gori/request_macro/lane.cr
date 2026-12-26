@@ -1,4 +1,5 @@
 require "./spec"
+require "../limit_gate"
 require "../plural"
 
 module Gori::RequestMacro
@@ -36,6 +37,9 @@ module Gori::RequestMacro
     # nobody's login broke — so the lane does not count it, and the candidate it was for is
     # dropped the way any candidate waiting when the stop landed is.
     stopped : Bool = false,
+    # The failed step was answered as a rate limit, and the wait that answer named.
+    limited : Bool = false,
+    asked_wait : Time::Span? = nil,
     at : Time = Time.utc do
     # `failed at step 2 (login → 403) — the step answered 403` — what happened, without saying
     # "macro" (every surface that prints it already has). No value is in it by construction.
@@ -172,6 +176,10 @@ module Gori::RequestMacro
   # the run on the first failure; `Skip` ends it after `FAILURE_LIMIT` in a row, so a login that
   # is simply broken is not hammered once per payload — the lockout the same limit in #1233
   # exists to prevent. Ending the run is the ENGINE's act (`aborted?`): the lane only says so.
+  #
+  # A step the target rate-limited is not one of those. It says the run is going too fast, not
+  # that the login is broken, so the run waits the limit out and the steps start over, for as
+  # long as `LimitGate#patient?` has it.
   class Lane
     # Consecutive failures after which the run is ended, whatever `on_failure` says.
     FAILURE_LIMIT = 3
@@ -230,7 +238,9 @@ module Gori::RequestMacro
 
     @every : Int32
     @budget : Budget? = nil
-    @pacer : Proc(Nil)? = nil
+    @limits : LimitGate? = nil
+    # The gate's window the last step left in.
+    @window = 0
     @cancelled : Proc(Bool)? = nil
     @runs = 0_i64
     @failed = 0_i64
@@ -254,11 +264,11 @@ module Gori::RequestMacro
     end
 
     # Bind the lane to the run that owns it: the budget its steps are charged against, the
-    # pacer that holds them to the run's rate, and the predicate that says the run was stopped
-    # (a stop must not be followed by one more login). Called once by the engine.
-    def attach(budget : Budget?, pacer : Proc(Nil)?, cancelled : Proc(Bool)?) : self
+    # gate that holds them to the run's rate and to the target's, and the predicate that says the
+    # run was stopped (a stop must not be followed by one more login). Called once by the engine.
+    def attach(budget : Budget?, limits : LimitGate?, cancelled : Proc(Bool)?) : self
       @budget = budget
-      @pacer = pacer
+      @limits = limits
       @cancelled = cancelled
       self
     end
@@ -374,15 +384,40 @@ module Gori::RequestMacro
     end
 
     private def execute : Outcome
+      refusals = 0
+      loop do
+        outcome = run_steps
+        return settle(outcome) unless outcome.limited && (limits = @limits)
+        limits.hold(outcome.asked_wait, @window)
+        return settle(outcome) unless limits.patient?(refusals)
+        refusals += 1 if limits.served?
+      end
+    end
+
+    # A step is a request gori chose to send, so it takes a rate slot of its own.
+    private def pace_step(limits : LimitGate) : Nil
+      turn = LimitGate::Turn.new
+      limits.enter(turn, slot: true)
+      @window = turn.window
+    end
+
+    private def run_steps : Outcome
+      pacer = @limits.try { |limits| -> { pace_step(limits) } }
       outcome =
         begin
-          @source.run(@budget, @pacer, @cancelled)
+          @source.run(@budget, pacer, @cancelled)
         rescue ex
           Outcome.new(false, @source.labels.size, reason: "the macro raised: #{ex.class.name}: #{ex.message}")
         end
       # A run the budget refused before its first step went nowhere: it is not an execution.
       @runs += 1 unless (outcome.budget_exhausted || outcome.stopped) && outcome.requests == 0
       @requests += outcome.requests
+      taken = outcome.limited ? outcome.requests - 1 : outcome.requests
+      @limits.try(&.took(taken)) if taken > 0
+      outcome
+    end
+
+    private def settle(outcome : Outcome) : Outcome
       if outcome.ok
         @consecutive = 0
         return outcome

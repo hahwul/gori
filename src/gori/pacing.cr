@@ -97,13 +97,13 @@ module Gori
     # MAX_BACKOFF: a `Retry-After` of an hour would otherwise park the whole run.
     private def limited_wait(raw, fallback : Time::Span) : Time::Span?
       return nil unless raw.rate_limited?
-      asked = raw.response.try(&.headers.get?("retry-after")).try { |v| retry_after(v) }
+      asked = Pacing.asked_wait(raw)
       asked ? {asked, MAX_BACKOFF}.min : fallback
     end
 
-    # `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
-    private def retry_after(value : String) : Time::Span?
-      v = value.strip
+    # The wait `raw` names in `Retry-After`: delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
+    def self.asked_wait(raw) : Time::Span?
+      return nil unless v = raw.response.try(&.headers.get?("retry-after")).try(&.strip)
       if n = v.to_i?
         return n >= 0 ? n.seconds : nil
       end

@@ -256,9 +256,9 @@ module Gori::Miner
       @asking = Location.values.to_h { |loc| {loc, Mutex.new} }
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
-      @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
-      @limiter.stopped = -> { @stopped }
-      @limiter.pace = -> { pace(pace_interval) }
+      @limiter.gate.stopped = -> { @stopped }
+      @limiter.gate.slot = -> { pace(pace_interval) }
+      @request_macro.try(&.attach(@backend, @limiter.gate, -> { @stopped }))
       # A gRPC method answers nothing to a GET, so there is no read-back to make there.
       @read_back = ReadBack.new if Miner.write_method(@base) &&
                                    !Proxy::H2::Grpc.grpc?(Inject.header_value(@base, "content-type"))

@@ -289,11 +289,15 @@ module Gori::RequestMacro
         end
         status = result.response.try(&.status)
         return failed(total, sent, n, step.label, "no response", nil, flows) if status.nil? || status == 0
-        if status >= 400
-          return failed(total, sent, n, step.label, "the step answered #{status}", status, flows)
-        end
+        return refused(result, failed(total, sent, n, step.label, "the step answered #{status}", status, flows)) if status >= 400
       end
       settle(bindings, before, total, sent, flows)
+    end
+
+    # The failure of a step that was turned away, which says so when the target asked for a wait.
+    private def refused(result : Repeater::Result, failure : Outcome) : Outcome
+      return failure unless result.rate_limited?
+      failure.copy_with(limited: true, asked_wait: Pacing.asked_wait(result))
     end
 
     # The step's wire bytes after its project-budget slot, or the refusal. The slot comes first,
