@@ -153,7 +153,10 @@ module Gori
         # one; nil when there is none. Parsed by hand rather than through `URI::Params` so a
         # malformed body (a stray `&&`, a pair with no `=`) is skipped rather than raising — the
         # request body is operator/target bytes, not something to be trusted into a parser.
+        # Whether the body is a login's is asked once: a page can have the browser submit thousands of
+        # `pw` pairs, and an answer for each read the whole body again.
         private def form_password(body : String) : String?
+          login = nil.as(Bool?)
           body.split('&').each do |pair|
             next if pair.empty?
             eq = pair.index('=')
@@ -162,20 +165,27 @@ module Gori
             next unless password_name?(name)
             value = decode(pair[(eq + 1)..])
             next if value.empty? || no_secret?(value) || button?(name, value)
-            next if bare_pw?(name) && !form_login?(body)
+            if bare_pw?(name)
+              login = form_login?(body) if login.nil?
+              next unless login
+            end
             return safe_name(name)
           end
           nil
         end
 
         private def json_password(body : String) : String?
+          login = nil.as(Bool?)
           body.scan(CleartextCredentials.json_credential) do |m|
             # A quoted boolean-ish value (`"showPassword":"false"`) is UI state, not a
             # transmitted secret. Keep walking: a real password can be a later member.
             next if no_secret?(m[2])
             name = m[1]
             next if button?(name, m[2])
-            next if bare_pw?(name) && !json_login?(body)
+            if bare_pw?(name)
+              login = json_login?(body) if login.nil?
+              next unless login
+            end
             return safe_name(name) if password_name?(name)
           end
           nil

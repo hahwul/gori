@@ -241,7 +241,8 @@ module Gori
 
         # A server that names itself is the one a client talks to: nginx puts its own name over that of
         # what it proxies.
-        OTHER_SERVERS = {"amazons3", "microsoft-iis", "kestrel", "github.com", "cloudflare-r2", "gse", "sffe"}
+        OTHER_SERVERS = {"amazons3", "microsoft-iis", "kestrel", "github.com", "cloudflare-r2", "gse", "sffe",
+                         "apache", "litespeed", "lighttpd"}
 
         private def other_server?(head : Bytes?) : Bool
           name = head.try { |h| Proxy::Codec::Http1.parse_response_head(h).headers.get?("Server") } || return false

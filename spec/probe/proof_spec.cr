@@ -24,8 +24,10 @@ private def scan(store) : {Gori::Store::FlowDetail, Array(Gori::Probe::Detection
 end
 
 private def persist(store, dets) : Nil
+  kept = Gori::Probe::Scan::Kept.new
+  dets.each { |d| kept.add(d) }
   persist = Gori::Probe::Scan::Persist.new
-  persist.write(store, dets)
+  persist.write(store, kept)
   persist.committed?.should be_true
 end
 

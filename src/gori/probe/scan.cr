@@ -11,6 +11,7 @@ require "./out_of_band"
 require "./planted"
 require "./from_repeater"
 require "./group"
+require "./kept"
 # For `Analyzer::WS_MSG_CAP`: the headless WS read pages in the SAME batch size as the live
 # analyzer, so the two readers cannot drift into different coverage (see `scan_ws_frames`).
 require "./analyzer"
@@ -90,14 +91,14 @@ module Gori
         # False until `write` ran — a stopped scan never writes, and says so by this.
         getter? attempted = false
 
-        def write(store : Store, dets : Array(Detection)) : Nil
+        def write(store : Store, kept : Kept) : Nil
           @attempted = true
-          @detections = dets.size
+          @detections = kept.seen
           # `with_source` normalises a synthetic flow id 0 to nil, as `Analyzer#persist` does.
           # Each active finding's proving request goes into History first, so its row can name it.
-          sourced = Proof.record(store, dets.map { |d| Probe.with_source(d) })
+          sourced = Proof.record(store, kept.detections.map { |d| Probe.with_source(d) })
           @proofs = sourced.count(&.proof_flow_id)
-          @committed = store.upsert_probe_issues(sourced)
+          @committed = store.upsert_probe_issues(sourced, kept.repeats)
         end
       end
 
@@ -381,7 +382,8 @@ module Gori
           found = Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
             overrides: @overrides, opts: @opts, disabled: @cfg.disabled, on_error: @on_error,
             on_oob: oob_sink(detail.row, job.flow_id), on_plant: plant_sink(detail.row, job.flow_id),
-            seen: job.tab ? nil : @seen, coverage: @coverage, breaker: @breaker, on_give_up: on_give_up, wire: @wire)
+            seen: job.tab ? nil : @seen, coverage: @coverage, breaker: @breaker, on_give_up: on_give_up, wire: @wire,
+            stop: @stop)
           return found unless rid = job.repeater_id
           found.map { |d| Probe.with_source(d, flow_id: job.flow_id, repeater_id: rid) }
         end
@@ -411,7 +413,7 @@ module Gori
       # Findings are folded into their (code, host) groups as each item is scanned rather than
       # collected first: a passive scan finds a few per flow, and holding every one of them until
       # the end peaked an MCP server at 340 MB on 200k flows (27 MB idle), which the GC then
-      # kept. The raw list is still kept under `persist`, whose upsert counts every observation.
+      # kept. `persist` holds those its rows need besides (`Kept`).
       # `progress.call(i, total)` is invoked per flow so a CLI can draw a meter; MCP passes nil.
       # `active_budget` caps how many flows receive an ACTIVE probe (network volume) WITHOUT
       # limiting the request-free PASSIVE scan — nil means no active cap (the CLI).
@@ -425,6 +427,8 @@ module Gori
       # the active budget out. Same spelling and same stance as `Retest.execute`'s own `stop:`
       # and `Repeater::Minimize::Stop`: cooperative, read-only here, and NEVER a surface type
       # — `Probe` does not know an MCP server exists (DESIGN.md §2.1). See `stopped?`.
+      # `settle_stopped`: a stopped scan still persists and sweeps, for a caller that stays to read
+      # what was found so far.
       def scan_all(store : Store, ids : Array(Int64), *, active : Bool,
                    verify_upstream : Bool = true, scope : Scope? = nil, allow_unscoped : Bool = false,
                    opts : Active::Options = Active::Options::DEFAULT,
@@ -435,7 +439,8 @@ module Gori
                    on_error : Proc(String, Exception, Nil)? = nil,
                    persist : Persist? = nil,
                    coverage : Active::Coverage? = nil,
-                   concurrency : Int32 = Settings.probe_concurrency) : {Array(Group), Int32}
+                   concurrency : Int32 = Settings.probe_concurrency,
+                   settle_stopped : Bool = false) : {Array(Group), Int32}
         # Read the Rules config ONCE per scan (not per flow) — same as the Analyzer, which
         # loads it at construction and only re-reads on an explicit rules reload.
         cfg = rules || RuleConfig.load(store)
@@ -453,11 +458,10 @@ module Gori
             "only passive analysis ran"))
         end
         grouper = Grouper.new
-        kept = persist ? [] of Detection : nil
-        proved = {} of {String, String} => Store::Severity
+        kept = Kept.new if persist
         sink = ->(found : Array(Detection)) {
           grouper.add(found)
-          kept.try { |all| found.each { |d| all << lean(d, proved) } }
+          kept.try { |rows| found.each { |d| rows.add(d) } }
           nil
         }
         scan_flows(store, ids, active: active, verify_upstream: verify_upstream,
@@ -472,8 +476,9 @@ module Gori
         # BEFORE the out-of-band sweep below joins the list: the sweep writes its promotions
         # itself, so persisting them here again would count every one twice. A stopped scan
         # writes nothing, for the reason the sweep is skipped — its caller has walked away.
-        if (w = persist) && (all = kept) && !stopped?(stop)
-          w.write(store, all)
+        abandoned = stopped?(stop) && !settle_stopped
+        if (w = persist) && (rows = kept) && !abandoned
+          w.write(store, rows)
         end
         # Promote any OUT-OF-BAND probe whose callback has landed since it was planted. This is
         # a headless surface, so it cannot wait for one: the probes this run plants are picked
@@ -488,7 +493,7 @@ module Gori
         # while whatever sweeps next picks up exactly the same evidence, because the sweep
         # holds no watermark. It also keeps a cancelled scan from writing `probe_issues` rows
         # behind a caller that has walked away.
-        grouper.add(sweep_out_of_band(store)) unless stopped?(stop)
+        grouper.add(sweep_out_of_band(store)) unless abandoned
         {grouper.groups, repeater_n}
       end
 
@@ -584,9 +589,8 @@ module Gori
         ids.each_with_index do |id, i|
           # Before the flow is READ, not merely before its active probes: a stop is the caller
           # saying the whole scan is over, so it must cost the store nothing further either.
-          # The granularity is one flow — a probe already on the socket owns its own timeout,
-          # exactly as `Minimize::Stop` documents — so the guarantee is "at most one more
-          # flow's probes" per host at work, not `PROBE_ACTIVE_MAX_FLOWS` of them.
+          # A probe already on the socket owns its own timeout, exactly as `Minimize::Stop`
+          # documents, so the guarantee is "at most the check at work" per host.
           break if halt.call || half.failed?
           found = [] of Detection
           queued = false

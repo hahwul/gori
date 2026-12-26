@@ -242,7 +242,9 @@ module Gori
     # would corrupt exactly the identifiers a report correlates on. Those belong in a profile
     # the operator can see.
     BUILTIN_PATTERNS = [
-      {/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/, "builtin jwt"},
+      # `{8}` and then `*`: PCRE walks to the end of an `{8,}` run again from each `eyJ` in it, four
+      # seconds for 250 KB of `-eyJ`. It does not for a `*`.
+      {/\beyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/, "builtin jwt"},
       # `(*COMMIT)`: a BEGIN with no END after it ends the search, since no later BEGIN has one
       # either. Without it each BEGIN read to the end of the body, a minute for 1 MB of them.
       {/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(*COMMIT)(*FAIL))/,

@@ -28,6 +28,14 @@ private def sri(store, body : String, host = "acme.test", port : Int32? = nil,
 end
 
 describe Gori::Probe::Passive::Sri do
+  # PCRE gave up on the quotes, and the rule with it.
+  it "reads the tags of a page that has a `<link ` and a lot of quoted text in a script" do
+    with_store do |store|
+      quoted = %("a":"b",) * 12_000
+      sri(store, %(<script src="https://cdn.test/a.js"></script><script>s="<link ";d={#{quoted}};if(a>b)c()</script>)).size.should eq(1)
+    end
+  end
+
   it "reports empty and unsupported integrity metadata" do
     with_store do |store|
       ["", "   ", "md5-abc", "SHA384-abc", "sha999-abc sha1-def"].each do |metadata|

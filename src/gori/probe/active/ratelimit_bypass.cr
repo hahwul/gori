@@ -135,7 +135,7 @@ module Gori
         private def key_string(detail : Store::FlowDetail, method_upcase : String, target : String,
                                aggressive : Bool) : String
           tag = aggressive ? "aggr" : "base"
-          endpoint_key(detail, method_upcase, path_only(Active.origin_form(target)), tag: tag)
+          endpoint_key(detail, method_upcase, fold_ids(path_only(Active.origin_form(target))), tag: tag)
         end
       end
     end

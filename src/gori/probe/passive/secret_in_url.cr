@@ -33,7 +33,10 @@ module Gori
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
         # non-JWT values like `eyJx.yy.z`. A real signed JWT's signature is far longer.
-        class_getter jwt_value : Regex { /\beyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}/ }
+        #
+        # The first is `{6}` and then `*`: PCRE walks to the end of a `{6,}` run again from each `eyJ`
+        # in it, and a URL of `-eyJ` over and over took seconds. It does not for a `*`.
+        class_getter jwt_value : Regex { /\beyJ[A-Za-z0-9_\-]{6}[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}/ }
 
         # Name tiers in priority order (High > Medium > Low); the highest present wins. Built
         # once at load — was a fresh Hash literal allocated on every flow just to iterate it.
@@ -163,10 +166,17 @@ module Gori
 
         def self.supabase_role?(value : String, role : String) : Bool
           return false unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
+          # Not for Base64 to refuse: it raises, which cost a URL of ten thousand short tokens half a
+          # second. `"iss":"supabase"` alone is 22 characters of it.
+          return false if segment.bytesize < 22 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
           claims = Base64.decode_string(segment)
           claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
         rescue Base64::Error
           false
+        end
+
+        private def self.base64url?(b : UInt8) : Bool
+          b.unsafe_chr.ascii_alphanumeric? || b === '-' || b === '_'
         end
 
         # The Maps JavaScript API signs its own calls with a number of up to six digits.
@@ -199,12 +209,26 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           pairs = ctx.query_pairs
-          return if pairs.empty?
-          query = Query.new(pairs)
-          # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
-          best = jwt_param(ctx, query)
-          best = named_param(ctx, query, best) unless best && best[1].high?
-          emit(acc, ctx, best[0], best[1]) if best
+          best = nil.as({String, Store::Severity}?)
+          unless pairs.empty?
+            query = Query.new(pairs)
+            # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
+            best = jwt_param(ctx, query)
+            best = named_param(ctx, query, best) unless best && best[1].high?
+          end
+          if !(best && best[1].high?) && (label = vendor_key(ctx.req.target))
+            emit(acc, ctx, label, Store::Severity::High)
+          elsif best
+            emit(acc, ctx, display_name(best[0]), best[1])
+          end
+        end
+
+        # A key whose own shape gives it away, whatever its parameter is called (`?k=ghp_…`), and in the
+        # path too.
+        private def vendor_key(target : String) : String?
+          return if target.bytesize < 20
+          target = Utf8.subject(target)
+          Secrets.patterns.find { |(pattern, _, gate)| Secrets.leaked?(pattern, gate, target) }.try(&.[1])
         end
 
         private def jwt_param(ctx : Context, query : Query) : {String, Store::Severity}?
@@ -265,9 +289,9 @@ module Gori
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))
         end
 
-        private def emit(acc : Array(Detection), ctx : Context, name : String, sev : Store::Severity) : Nil
+        private def emit(acc : Array(Detection), ctx : Context, evidence : String, sev : Store::Severity) : Nil
           acc << Detection.new("secret_in_url", Category::INFOLEAK, ctx.host, ctx.url,
-            "Sensitive parameter in URL", sev, display_name(name), ctx.fid)
+            "Sensitive parameter in URL", sev, evidence, ctx.fid)
         end
 
         # Lowercase + strip '-'/'_' so hyphen/underscore/case variants collapse to one form.

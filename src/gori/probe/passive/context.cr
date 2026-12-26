@@ -1,5 +1,6 @@
 require "json"
 require "uri"
+require "../../ascii_bytes"
 require "../../store"
 require "../../media_type"
 require "../../utf8"
@@ -78,6 +79,15 @@ module Gori
         # is pure and total (never raises), so lazy is behavior-identical.
         def req : Proxy::Codec::RawRequest
           @req ||= Proxy::Codec::Http1.parse_request_head(@detail.request_head)
+        end
+
+        # Does a head hold the `eyJ` that opens a JWT? Two rules read every cookie and token header
+        # for one, and on a flow without any that was half of what its passive scan cost.
+        getter? jwt_in_head : Bool { in_head?("eyJ") }
+
+        def in_head?(text : String) : Bool
+          !AsciiBytes.index(@detail.request_head, text.to_slice).nil? ||
+            @detail.response_head.try { |head| AsciiBytes.index(head, text.to_slice) } != nil
         end
 
         # Source URL, built lazily (a WS frame batch that emits no detection never touches it).
@@ -444,7 +454,7 @@ module Gori
 
         # Both tag types in ONE pattern: scanning for them separately walked the same (up to
         # 256 KiB) document twice.
-        class_getter subresource_tag : Regex { Utf8.tolerant(/<(?:script|link)(?=[\t\n\f\r \/>])(?:[^"'<>]++|"[^"]*"|'[^']*')*>/i) }
+        class_getter subresource_tag : Regex { Utf8.tolerant(/<(?:script|link)(?=[\t\n\f\r \/>])(?:[^"'<>]++|"[^"]*+"|'[^']*+')*+>/i) }
 
         # Every `<script>` and `<link>` start tag of an HTML page, with its byte offset in
         # `client_body_text`. Scanned once for Sri and VulnerableJsLibrary: the scan is most of

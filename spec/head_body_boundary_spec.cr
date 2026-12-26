@@ -17,18 +17,18 @@ private BOUNDARY_SCAN = %r{(?:\.index|\.byte_index|\.split|\.includes\?|\.partit
 private EDITOR = "TUI editor text: the LF projection of the buffer, where a blank line is exactly `\\n\\n`"
 
 private BOUNDARY_ALLOWED = {
-  {"src/gori/graphql.cr", %(sep = part.index("\\r\\n\\r\\n") || part.index("\\n\\n") || next)}              => {1, "a multipart PART's headers inside a captured body, read to find `operations`; not a message head"},
-  {"src/gori/export/csrf_poc.cr", %(sep = seg.index("\\r\\n\\r\\n") || seg.index("\\n\\n"))}                => {1, "a multipart PART's headers inside the body being exported; not a message head"},
-  {"src/gori/proxy/codec/content_decode.cr", %(elsif AsciiBytes.index(rest, "\\r\\n\\r\\n".to_slice))}      => {1, "the blank line that ends a chunked body's trailers, after the 0-chunk; not a message head"},
-  {"src/gori/repeater/flow_request.cr", %(AsciiBytes.index(bytes, "\\r\\n\\r\\n".to_slice))}                => {1, "CRLF-only on purpose: auto Content-Length rewrites or adds only in a head it can parse line by line (see `resync_content_length`)"},
-  {"src/gori/probe/active/request_smuggling.cr", %(i = s.index("\\r\\n\\r\\n"))}                            => {1, "a request the probe itself wrote, always CRLF-framed"},
-  {"src/gori/probe/active/insertion_points.cr", %(blank = text.byte_index("\\r\\n\\r\\n", open) || return)} => {1, "a multipart PART's headers inside a captured body, where only CRLF-framed parts are read; not a message head"},
-  {"src/gori/tui/repeater_view/reflect.cr", %(env_sep = @editor.text.index("\\n\\n"))}                      => {1, EDITOR},
-  {"src/gori/tui/repeater_view/send.cr", %(sep = text.index("\\n\\n") || return "no request body")}         => {1, EDITOR},
-  {"src/gori/tui/repeater_view/send.cr", %(sep = env.index("\\n\\n"))}                                      => {1, EDITOR},
-  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n"))}                                    => {1, EDITOR},
-  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n") || return env)}                      => {2, EDITOR},
-  {"src/gori/repeater/minimize.cr", %(if sep = text.index("\\n\\n"))}                                       => {1, "Minimize works on the LF editor form (`split_text`); `resolve` frames the wire"},
+  {"src/gori/graphql.cr", %(sep = part.index("\\r\\n\\r\\n") || part.index("\\n\\n") || next)}                              => {1, "a multipart PART's headers inside a captured body, read to find `operations`; not a message head"},
+  {"src/gori/export/csrf_poc.cr", %(sep = seg.index("\\r\\n\\r\\n") || seg.index("\\n\\n"))}                                => {1, "a multipart PART's headers inside the body being exported; not a message head"},
+  {"src/gori/proxy/codec/content_decode.cr", %(elsif AsciiBytes.index(rest, "\\r\\n\\r\\n".to_slice))}                      => {1, "the blank line that ends a chunked body's trailers, after the 0-chunk; not a message head"},
+  {"src/gori/repeater/flow_request.cr", %(AsciiBytes.index(bytes, "\\r\\n\\r\\n".to_slice))}                                => {1, "CRLF-only on purpose: auto Content-Length rewrites or adds only in a head it can parse line by line (see `resync_content_length`)"},
+  {"src/gori/probe/active/request_smuggling.cr", %(i = s.index("\\r\\n\\r\\n"))}                                            => {1, "a request the probe itself wrote, always CRLF-framed"},
+  {"src/gori/probe/active/insertion_points.cr", %(blank = AsciiBytes.index(body, "\\r\\n\\r\\n".to_slice, open) || return)} => {1, "a multipart PART's headers inside a captured body, where only CRLF-framed parts are read; not a message head"},
+  {"src/gori/tui/repeater_view/reflect.cr", %(env_sep = @editor.text.index("\\n\\n"))}                                      => {1, EDITOR},
+  {"src/gori/tui/repeater_view/send.cr", %(sep = text.index("\\n\\n") || return "no request body")}                         => {1, EDITOR},
+  {"src/gori/tui/repeater_view/send.cr", %(sep = env.index("\\n\\n"))}                                                      => {1, EDITOR},
+  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n"))}                                                    => {1, EDITOR},
+  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n") || return env)}                                      => {2, EDITOR},
+  {"src/gori/repeater/minimize.cr", %(if sep = text.index("\\n\\n"))}                                                       => {1, "Minimize works on the LF editor form (`split_text`); `resolve` frames the wire"},
 }
 
 describe "the head/body boundary" do

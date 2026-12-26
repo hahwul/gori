@@ -89,20 +89,21 @@ module Gori
     #
     # `affected_limit` and `rule_text: false` are the MCP list shape (`Tools#probe_codes_json`):
     # the first URLs beside the full `affected_count`, and the per-code rule text sent once per
-    # reply instead of on every row. The CLI keeps the whole row.
+    # reply instead of on every row. The CLI keeps the whole row. Captured bytes that are no UTF-8
+    # are replaced, here and in `group_json`: a strict parser refused the whole document.
     def self.issue_json(j : JSON::Builder, i : Store::ProbeIssue, *,
                         affected_limit : Int32? = nil, rule_text : Bool = true) : Nil
       j.object do
         j.field "id", i.id
         j.field "code", i.code
         j.field "category", i.category
-        j.field "host", i.host
-        j.field "title", i.title
+        j.field "host", i.host.scrub
+        j.field "title", i.title.scrub
         j.field "severity", i.severity.label
         j.field "status", i.status.label
         j.field "hit_count", i.hit_count
         affected_fields(j, i.affected, affected_limit)
-        j.field "evidence", i.evidence
+        j.field "evidence", i.evidence.try(&.scrub)
         j.field "sample_flow_id", i.sample_flow_id
         # Absent, not null, for a finding no probe proved (every passive one).
         i.proof_flow_id.try { |id| j.field "proof_flow_id", id }
@@ -119,7 +120,7 @@ module Gori
     # PROBE_AFFECTED_CAP, so `affected_count` is then a floor, and a `hit_count` of 70 beside
     # `affected_count` 50 read as "50 is all of them". The CLI row keeps its bytes.
     private def self.affected_fields(j : JSON::Builder, urls : Array(String), limit : Int32?) : Nil
-      j.field("affected") { j.array { urls.first(limit || urls.size).each { |u| j.string(u) } } }
+      j.field("affected") { j.array { urls.first(limit || urls.size).each { |u| j.string(u.scrub) } } }
       j.field "affected_count", urls.size
       j.field "affected_capped", true if limit && urls.size >= Store::PROBE_AFFECTED_CAP
     end
@@ -143,12 +144,12 @@ module Gori
       j.object do
         j.field "code", g.code
         j.field "category", g.category
-        j.field "host", g.host
-        j.field "title", g.title
+        j.field "host", g.host.scrub
+        j.field "title", g.title.scrub
         j.field "severity", g.severity.label
         j.field "hit_count", g.hit_count
         affected_fields(j, g.affected, affected_limit)
-        j.field "evidence", g.evidence
+        j.field "evidence", g.evidence.try(&.scrub)
         j.field "sample_flow_id", g.sample_flow_id
         j.field "sample_repeater_id", g.sample_repeater_id
         j.field "remediation", Probe.remediation(g.code) if rule_text

@@ -894,10 +894,12 @@ module Gori::Tui
       ok
     end
 
-    def clear(store : Store) : Nil
-      store.clear_probe_issues
-      close_detail
+    # False when the wipe did not commit (a busy store): every finding is still there.
+    def clear(store : Store) : Bool
+      ok = store.clear_probe_issues
+      close_detail if ok
       reload(store)
+      ok
     end
 
     # --- rendering ------------------------------------------------------------

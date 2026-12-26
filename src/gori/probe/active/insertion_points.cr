@@ -2,9 +2,11 @@ require "uri"
 require "json"
 require "mime/multipart"
 require "./types"
+require "./recent"
 require "../../miner/types"
 require "../../miner/inject"
 require "../../json_spans"
+require "../../ascii_bytes"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
 
@@ -392,12 +394,12 @@ module Gori
           boundary = MIME::Multipart.parse_boundary(type).presence || return
           text = String.new(body)
           delimiter = "--#{boundary}"
-          at = text.starts_with?(delimiter) ? 0 : (text.byte_index("\r\n#{delimiter}").try(&.+(2)) || return)
+          at = text.starts_with?(delimiter) ? 0 : (AsciiBytes.index(body, "\r\n#{delimiter}".to_slice).try(&.+(2)) || return)
           MAX_PARTS.times do |index|
             open = at + delimiter.bytesize
             return unless text.byte_slice?(open, 2) == "\r\n"
-            blank = text.byte_index("\r\n\r\n", open) || return
-            close = text.byte_index("\r\n#{delimiter}", blank + 2) || return
+            blank = AsciiBytes.index(body, "\r\n\r\n".to_slice, open) || return
+            close = AsciiBytes.index(body, "\r\n#{delimiter}".to_slice, blank + 2) || return
             if close >= blank + 4 && (part = part_at(body, index, open + 2, blank, blank + 4, close))
               yield part
             end
@@ -514,6 +516,14 @@ module Gori
 
         # The body's scalar values: all of them, or past NESTED_JSON_CAP the root object's own.
         private def self.json_leaves(body : Bytes) : Array(JsonSpans::Leaf)?
+          LEAVES.fetch({body.to_unsafe, body.size}) { read_leaves(body) }
+        end
+
+        # Every rule asks for the leaves of the same captured body, once per request it builds. By the
+        # identity of bytes that are never written in place.
+        private LEAVES = Recent({Pointer(UInt8), Int32}, Array(JsonSpans::Leaf)?).new(2)
+
+        private def self.read_leaves(body : Bytes) : Array(JsonSpans::Leaf)?
           return JsonSpans.leaves(body, MAX_JSON_VALUES) if body.size <= NESTED_JSON_CAP
           JsonSpans.root_object(body).try &.members.compact_map do |m|
             next if body[m.value_start] == '{'.ord || body[m.value_start] == '['.ord
@@ -640,16 +650,21 @@ module Gori
         end
 
         # The stricter gate the out-of-band rules keep for a body they plant a URL in: also
-        # within BODY_CAP, with exactly one Content-Type that is a form or JSON media type.
-        def self.body_eligible?(detail : Store::FlowDetail) : Bool
+        # within BODY_CAP, with exactly one Content-Type that is a form or JSON media type, or a text one
+        # over JSON (`fetch` sends a string as text/plain), or with `multipart` a multipart form. True
+        # without a body as well, since the query may hold a JSON document.
+        def self.body_eligible?(detail : Store::FlowDetail, multipart : Bool = false) : Bool
           body = detail.request_body
-          return false unless body && body.size <= BODY_CAP && body_rebuildable?(detail)
+          return true if body.nil? || body.empty?
+          return false unless body.size <= BODY_CAP && body_rebuildable?(detail)
           types = Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Content-Type")
-          types.size == 1 && injectable_type?(types.first)
+          return false unless types.size == 1
+          media = types.first.split(';', 2).first.strip.downcase
+          injectable_type?(media) || (media.in?("text/plain", "text/json") && json_text?(body)) ||
+            (multipart && media == "multipart/form-data")
         end
 
-        private def self.injectable_type?(value : String) : Bool
-          media = value.split(';', 2).first.strip.downcase
+        private def self.injectable_type?(media : String) : Bool
           media == "application/x-www-form-urlencoded" || media == "application/json" ||
             (media.starts_with?("application/") && media.ends_with?("+json"))
         end

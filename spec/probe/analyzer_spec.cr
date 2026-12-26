@@ -758,6 +758,16 @@ describe "Gori::Probe.cwe" do
     Gori::Probe.cwe_id("custom_p_1").should be_nil
   end
 
+  it "writes UTF-8 for a finding whose URL, evidence or host is not" do
+    raw = String.new(Bytes[0x61, 0xff, 0xfe])
+    d = Gori::Probe::Detection.new("dom_xss", "client", raw, "https://acme.test/#{raw}", raw, Gori::Store::Severity::Medium, raw)
+    JSON.build { |j| Gori::Probe.group_json(j, Gori::Probe.group([d]).first) }.valid_encoding?.should be_true
+    with_store do |store|
+      store.upsert_probe_issue(d)
+      JSON.build { |j| Gori::Probe.issue_json(j, store.probe_issues.first) }.valid_encoding?.should be_true
+    end
+  end
+
   it "emits cwe fields in the shared JSON shape, and omits them when unmapped" do
     mapped = Gori::Probe::Detection.new("dom_xss", "client", "acme.test", "https://acme.test/",
       "t", Gori::Store::Severity::Medium)
@@ -822,7 +832,8 @@ module Gori::Probe
 
     def spec_worker_task(rule : Active::Rule, plan : Active::Plan, detail : Store::FlowDetail) : Int32?
       line = @spec_line ||= Line.new
-      execute_active(rule, plan, detail, worker_sender(detail, line), Active::Answers.new)
+      sender = worker_sender(detail, line)
+      execute_active(rule, plan, detail, sender, @breaker.turn("o", detail, sender), Active::Answers.new)
     end
 
     def spec_release_worker_sender : Nil

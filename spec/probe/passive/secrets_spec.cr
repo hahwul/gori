@@ -82,6 +82,7 @@ describe Gori::Probe::Passive::Secrets do
     started = Time.instant
     high.call("-----BEGIN PRIVATE KEY-----" + " \n" * 20_000).should be_empty
     high.call("-----BEGIN PRIVATE KEY-----\n" + "Ab-Cd: x\n" * 5_000).should be_empty
+    high.call("-----BEGIN PRIVATE KEY-----\nAbc: " * 7_000).should be_empty
     (Time.instant - started).should be < 1.second
   end
 
@@ -246,5 +247,13 @@ describe Gori::Probe::Passive::Secrets do
     end
     ["x1234567890#{telegram}", "12345678901#{telegram}", "x.atlasv1.#{alnum * 8}abc", "hvs.#{"abcdefgh" * 3}"]
       .each { |text| {text, label.call(text)}.should eq({text, [] of String}) }
+  end
+
+  it "is through a script of nothing but token beginnings at once" do
+    script = "-eyJ" * 60_000 + "%."
+    Time.measure { Gori::Probe::Passive::Secrets.jwt[0].matches?(script).should be_false }.should be < 100.milliseconds
+    Gori::Probe::Passive::Secrets.jwt[0].matches?("#{script} #{PROBE_JWT}").should be_true
+    Gori::Probe::Passive::Secrets.jwt[0].matches?("eyJ#{"a" * 9}.#{"b" * 10}.#{"c" * 10}").should be_false
+    Gori::Probe::Passive::Secrets.jwt[0].matches?("eyJ#{"a" * 10}.#{"b" * 10}.#{"c" * 10}").should be_true
   end
 end

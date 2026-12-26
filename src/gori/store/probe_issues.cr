@@ -58,14 +58,16 @@ module Gori
     # Answers whether the batch COMMITTED (true for an empty one): the live Analyzer ignores it,
     # but a headless `probe_scan{persist}` reports it, since "persisted" over a rolled-back
     # batch would send an agent to triage rows that are not there.
-    def upsert_probe_issues(ds : Indexable(Probe::Detection)) : Bool
+    #
+    # `repeats` counts further detections of a (code, host) in `ds` that change nothing else.
+    def upsert_probe_issues(ds : Indexable(Probe::Detection), repeats : Hash({String, String}, Int32)? = nil) : Bool
       return true if ds.empty?
       # One timestamp for the batch: these detections are one observation of one flow, and
       # spreading now_us across them would only add microseconds of skew to first/last_seen.
       ts = now_us
       wrote = false
       run = ->(c : DB::Connection) {
-        wrote = upsert_probe_issues_in(c, ds, ts)
+        wrote = upsert_probe_issues_in(c, ds, ts, repeats)
         nil
       }
       ok = exec_task_ok(run, background: true)
@@ -100,7 +102,8 @@ module Gori
     # The group-merge of `ds`, run INSIDE a writer closure. False when every (code, host) is
     # suppressed, so nothing was written. Shared with `promote_probe_oast`, which has to claim
     # a probe and write its finding in the same transaction.
-    private def upsert_probe_issues_in(c : DB::Connection, ds : Indexable(Probe::Detection), ts : Int64) : Bool
+    private def upsert_probe_issues_in(c : DB::Connection, ds : Indexable(Probe::Detection), ts : Int64,
+                                       repeats : Hash({String, String}, Int32)? = nil) : Bool
       # Hard deletes are rare, so one question for the batch instead of one per row.
       muted = !c.query_one?("SELECT 1 FROM probe_suppressions LIMIT 1", as: Int64).nil?
       rows = {} of {String, String} => ProbeRow?
@@ -125,6 +128,7 @@ module Gori
         evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(row.evidence, d.evidence) : kept_evidence(row.evidence, d.evidence, raises)
         row.hit(d, raises, evidence)
       end
+      repeats.try &.each { |key, n| rows[key]?.try(&.repeat(n)) }
       wrote = false
       rows.each do |key, row|
         next unless row
@@ -194,6 +198,7 @@ module Gori
       "ops_endpoint_exposed", "source_code_disclosed",
       "cookie_no_secure", "cookie_no_httponly", "cookie_no_samesite",
       "cookie_samesite_none_insecure", "cookie_prefix_violation", "cookie_broad_domain",
+      "cookie_invalid_samesite", "cookie_partitioned_insecure",
       "oauth_redirect_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
       "second_order_reflection",
     }
@@ -321,6 +326,26 @@ module Gori
       }
       bump_probe_generation
       ok
+    end
+
+    # The same for several findings, in one transaction: a write that finds the project busy waits
+    # five seconds with every fiber stopped, and one for each finding stopped the proxy for as long
+    # as they had. Returns how many rows changed, nil when nothing was written. `from` leaves a
+    # finding alone that a peer has triaged meanwhile.
+    def update_probe_issue_statuses(ids : Array(Int64), status : Status, from : Status? = nil) : Int32?
+      return 0 if ids.empty?
+      changed = 0_i64
+      ok = exec_task_ok ->(c : DB::Connection) {
+        changed = 0_i64
+        ts = now_us
+        ids.each do |id|
+          changed += c.exec("UPDATE probe_issues SET status = ?, last_seen = ? WHERE id = ? AND status = COALESCE(?, status)",
+            status.value, ts, id, from.try(&.value)).rows_affected
+        end
+        nil
+      }
+      bump_probe_generation
+      changed.to_i if ok
     end
 
     # Write what the confirm check measured over one finding: its severity, up or down, its
@@ -588,9 +613,13 @@ module Gori
         @urls = AffectedList.of(d.url)
       end
 
+      def repeat(n : Int32) : Nil
+        @hits += n
+        @added += n
+      end
+
       def hit(d : Probe::Detection, raises : Bool, evidence : String?) : Nil
-        @hits += 1
-        @added += 1
+        repeat(1)
         if longer = @urls.with(d.url)
           @urls = longer
           @longer = @changed = true

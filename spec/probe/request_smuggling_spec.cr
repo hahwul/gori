@@ -166,16 +166,18 @@ private def results_for(clte : {Gori::Repeater::Result, Gori::Repeater::Result},
                         expect : {Gori::Repeater::Result, Gori::Repeater::Result} = {r_fast, r_fast},
                         expect_obf : {Gori::Repeater::Result, Gori::Repeater::Result} = {r_fast, r_fast},
                         expect_control : Gori::Repeater::Result = r_fast,
+                        twin : Gori::Repeater::Result = r_fast,
+                        tete_twin : Gori::Repeater::Result = r_fast,
                         baseline : Gori::Repeater::Result = r_fast,
                         baseline2 : Gori::Repeater::Result = r_fast,
                         diff : {Gori::Repeater::Result, Gori::Repeater::Result}? = nil,
                         home : Gori::Repeater::Result = r_ok_complete,
                         canary : Gori::Repeater::Result = r_status(404)) : Array(Gori::Repeater::Result)
-  # The no-Expect control sits at [12], right after the five variants' probe pairs. With a
-  # differential, `/` and a canary path on their own land at [13],[14], the CL.TE pair at
-  # [15],[16] and an appended CL.0 pair at [17],[18].
+  # The no-Expect control sits at [12], right after the five variants' probe pairs, and the twins at
+  # [13],[14]. With a differential, `/` and a canary path on their own land at [15],[16], the CL.TE
+  # pair at [17],[18] and an appended CL.0 pair at [19],[20].
   out = [baseline, baseline2, clte[0], clte[1], tecl[0], tecl[1], tete[0], tete[1],
-         expect[0], expect[1], expect_obf[0], expect_obf[1], expect_control]
+         expect[0], expect[1], expect_obf[0], expect_obf[1], expect_control, twin, tete_twin]
   if d = diff
     out << home << canary << d[0] << d[1]
   end
@@ -220,14 +222,22 @@ describe Gori::Probe::Active::RequestSmuggling do
   # technique requires, with the exact chunk shapes the timing signal depends on.
   # ─────────────────────────────────────────────────────────────────────────────
   describe "craft" do
-    it "builds a benign baseline, 5×2 timing probes and the Expect control" do
+    it "builds a benign baseline, 5×2 timing probes, the Expect control and the twins" do
       plan = rule.plan(frontended_detail, UNSAFE).not_nil!
       # baseline (plan.request) is a benign CL:0 POST — framing is NOT ambiguous.
       framing_raises?(plan.request).should be_false
       String.new(plan.request).should contain("Content-Length: 0")
-      # followups = [baseline2, clte×2, tecl×2, tete×2, expect×2, expect_obf×2, expect_control]
-      plan.followups.size.should eq(12)
-      # The control (last followup) is the Expect probe MINUS the Expect header: same complete POST.
+      # followups = [baseline2, clte×2, tecl×2, tete×2, expect×2, expect_obf×2, expect_control, twin×2]
+      plan.followups.size.should eq(14)
+      plan.followups[12..].each do |twin|
+        # The same headers, and complete whichever of them counts.
+        framing_raises?(twin).should be_true
+        String.new(twin).should contain("Content-Length: 5\r\n")
+        String.new(twin).should end_with("\r\n\r\n0\r\n\r\n")
+      end
+      obfuscated?(plan.followups[12]).should be_false
+      obfuscated?(plan.followups[13]).should be_true
+      # The control is the Expect probe MINUS the Expect header: same complete POST.
       ctl = String.new(plan.followups[11])
       ctl.should contain("Content-Length: 1")
       ctl.should end_with("\r\n\r\nX")
@@ -425,6 +435,38 @@ describe Gori::Probe::Active::RequestSmuggling do
     it "DECLINES a variant on jitter (only one of its two probes hung)" do
       res = results_for(clte: {r_hung, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast})
       rule.detections_all(plan, res, detail).should be_empty
+    end
+
+    # A filter that drops whatever carries both framing headers.
+    it "DECLINES a hang that a complete request with the same headers shows too" do
+      hung = {r_hung, r_hung}
+      fast = {r_fast, r_fast}
+      rule.detections_all(plan, results_for(clte: hung, tecl: hung, tete: fast, twin: r_hung), detail).should be_empty
+      rule.detections_all(plan, results_for(clte: fast, tecl: fast, tete: hung, tete_twin: r_timed_out), detail).should be_empty
+      # Each speaks for its own spelling.
+      res = results_for(clte: hung, tecl: fast, tete: hung, twin: r_hung)
+      rule.detections_all(plan, res, detail).map(&.code).should eq(["request_smuggling_tete"])
+      # One that was not answered in full shows nothing.
+      rule.detections_all(plan, results_for(clte: hung, tecl: fast, tete: fast, twin: r_error), detail).should be_empty
+    end
+
+    it "sends the second probe of a pair and the controls only after a hang" do
+      fast = {r_fast, r_fast}
+      quiet = rule.plan(detail, UNSAFE).not_nil!
+      sent = ->(of : P::Active::Plan, res : Array(Gori::Repeater::Result)) {
+        (0...res.size).select { |i| i == 0 || !rule.needless?(of, res[0, i], detail) }
+      }
+      sent.call(quiet, results_for(clte: fast, tecl: fast, tete: fast)).should eq([0, 1, 2, 4, 6, 8, 10])
+      sent.call(quiet, results_for(clte: fast, tecl: {r_hung, r_hung}, tete: {r_hung, r_fast})).should eq([0, 1, 2, 4, 5, 6, 7, 8, 10, 13])
+      sent.call(quiet, results_for(clte: fast, tecl: fast, tete: {r_hung, r_hung}, expect_obf: {r_hung, r_hung}))
+        .should eq([0, 1, 2, 4, 6, 7, 8, 10, 11, 12, 14])
+      # The differential reads both answers to CL.TE.
+      sent.call(plan, results_for(clte: fast, tecl: fast, tete: fast)).should eq([0, 1, 2, 3, 4, 6, 8, 10])
+      slow = r_fast(2_000_000_i64)
+      rule.stop_after?(quiet, [slow, slow]).should be_true
+      rule.stop_after?(plan, [slow, slow]).should be_false
+      rule.stop_after?(quiet, [r_fast, r_fast]).should be_false
+      sent.call(plan, results_for(clte: fast, tecl: fast, tete: fast, baseline: slow, baseline2: slow, diff: fast)[0, 17]).should eq([0, 1])
     end
 
     # ── 0.CL-by-Expect (timing lead; complete body, so a conformant single server is fast) ────────

@@ -413,12 +413,7 @@ module Gori
           return nil unless status && (200..299).includes?(status)
           rb = detail.response_body
           return nil if rb.nil? || rb.empty?
-          fitting = s.slots.select do |slot|
-            next false if slot.raw_value.empty?
-            v = slot.value.scrub
-            next false if v.includes?("..") # already-traversing / degenerate
-            path_like?(slot.key.scrub, v) || included?(s.path, slot.key.scrub, v)
-          end
+          fitting = probe_slots(s.slots, detail, opts).select { |slot| fits?(slot, s.path, opts) }
           found = fitting.min_by? do |slot|
             name, value = slot.key.scrub, slot.value.scrub
             path_like?(name, value) ? file_rank(name, value) : 4 # `lang=en` after `file=report`
@@ -427,22 +422,34 @@ module Gori
           {s, found.copy_with(name: found.name.scrub)}
         end
 
+        private def fits?(slot : InsertionPoints::Slot, path : String, opts : Options) : Bool
+          return false if slot.raw_value.empty?
+          name, value = slot.key.scrub, slot.value.scrub
+          return false if value.includes?("..") # already-traversing / degenerate
+          return false if !opts.aggressive && ABSOLUTE_URL.matches?(value)
+          path_like?(name, value) || included?(path, name, value)
+        end
+
         # A value that looks like a path under a name that says file, then one that ends like a file, then
         # one with a slash. A bare word goes last, whatever its name (`download=true`, `dir=asc`).
         private def file_rank(name : String, value : String) : Int32
+          return 3 if ABSOLUTE_URL.matches?(value)
           file = FILE_EXT.matches?(value)
           return 3 unless file || value.includes?('/')
           return 0 if KNOWN_FILE_PARAMS.includes?(name.downcase)
           file ? 1 : 2
         end
 
+        # Read from another host or not at all: `x/../https://…` names nothing.
+        ABSOLUTE_URL = Utf8.tolerant(/\A(?!file:)[a-z][a-z0-9+.\-]*:\/\//i)
+
         # By the subtype: `text/intro` is a page in a directory.
         private MEDIA_TYPE = "image\\/(?:png|jpe?g|gif|webp|avif|bmp|svg\\+xml|\\*)|text\\/(?:plain|html|css|csv|xml|javascript|markdown|\\*)|" \
                              "audio\\/(?:mpeg|ogg|wav|mp4|webm|aac|\\*)|video\\/(?:mp4|webm|ogg|mpeg|quicktime|\\*)|font\\/(?:woff2?|ttf|otf)|" \
                              "multipart\\/(?:form-data|mixed)|application\\/(?:(?:[\\w.-]+\\+)?(?:json|xml|zip)|pdf|javascript|octet-stream|vnd\\.[\\w.+-]+|x-[\\w.+-]+)"
 
-        # Values with a slash that name no file: a media type, a date and a time zone.
-        NO_PATH = Utf8.tolerant(/\A(?:(?:#{MEDIA_TYPE})|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
+        # Values with a slash that name no file: a media type, a date, padded base64 and a time zone.
+        NO_PATH = Utf8.tolerant(/\A(?:(?:#{MEDIA_TYPE})|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}\/\d{1,2}\/\d{1,2}|(?=[^\/]*\/)[A-Za-z0-9+\/]{14,}={1,2}|(?:Asia|Europe|America|Africa|Australia|Pacific|Atlantic|Indian|Antarctica|Etc)\/\w+(?:\/\w+)?)\z/)
 
         # `index.php?page=about` and `/?view=home`: a word that a PHP site puts between a directory and
         # `.php`. PHP takes `..` out of a path before it opens it, so the fold through a made-up

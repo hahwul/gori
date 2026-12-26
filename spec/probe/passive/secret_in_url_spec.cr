@@ -50,4 +50,29 @@ describe Gori::Probe::Passive::SecretInUrl do
       rate(store, "/done?payment_intent_client_secret=pi_1_secret_2").should be_nil
     end
   end
+
+  it "knows a vendor's key by its shape, whatever the parameter is called" do
+    with_store do |store|
+      rate(store, "/x?k=ghp_#{"a1B2" * 9}").should eq(Severity::High)
+      probe_check(Gori::Probe::Passive::SecretInUrl.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n",
+        target: "/x?k=ghp_#{"a1B2" * 9}")).first.evidence.should eq("GitHub token")
+      rate(store, "/x?sid=42&k=ghp_#{"a1B2" * 9}").should eq(Severity::High) # not hidden by a weaker name
+      rate(store, "/repos/ghp_#{"a1B2" * 9}/x").should eq(Severity::High)
+      {
+        "/maps/api/js?key=AIza#{"a1B2c" * 7}", # made to be read
+        "/x?k=ghp_#{"x" * 36}",                # a README's
+        # A presigned URL names the key that signed it.
+        "/f.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAQWERTYUIOPASDFGH%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=ab",
+      }.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+    end
+  end
+
+  it "is through a URL of nothing but token beginnings at once" do
+    with_store do |store|
+      ["/?q=#{"-eyJ" * 50_000}%.", "/?#{"token=eyJ.A&" * 16_000}"].each do |target|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
+        Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, flow) }.should be < 250.milliseconds
+      end
+    end
+  end
 end

@@ -177,7 +177,7 @@ module Gori
         # nginx tags a file `"<modified>-<size>"`, both in hex, weak once the answer is compressed.
         private def nginx_file_tag?(etag : String?, modified : String) : Bool
           stamp = etag.try(&.strip.lchop("W/").strip('"').partition('-')[0].to_i64?(16)) || return false
-          HTTP.parse_time(modified).try(&.to_unix) == stamp
+          http_date(modified).try(&.to_unix) == stamp
         end
 
         private def success?(resp : Proxy::Codec::RawResponse) : Bool
@@ -231,10 +231,7 @@ module Gori
           return false unless exp = expires.try(&.strip)
           return true if exp == "0" || exp == "-1"
           # HTTP-date in the past — best-effort parse; on failure don't suppress the issue.
-          t = Time::Format::HTTP_DATE.parse(exp)
-          t <= Time.utc
-        rescue
-          false
+          http_date(exp).try(&.<=(Time.utc)) || false
         end
 
         private def evidence_for(parts : Array(String), reason : String) : String

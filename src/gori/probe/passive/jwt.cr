@@ -85,6 +85,7 @@ module Gori
         KEY_INJECTION_PARAMS = ["jku", "x5u", "jwk"]
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless ctx.jwt_in_head?
           seen = Set(String).new
           each_token(ctx) do |location, token|
             next if seen.includes?(token)

@@ -39,6 +39,9 @@ module Gori
         # A real challenge is a few hundred bytes; this bounds the decode of a hostile header.
         MAX_TOKEN = 8 * 1024
         MAX_PAIRS = 32
+        # Challenges looked at in one answer; a server sends one. Base64 raises on what is no token,
+        # and nine thousand of those took most of a second.
+        MAX_TOKENS = 8
 
         NEGOTIATE_UNICODE     = 0x00000001_i64
         NEGOTIATE_TARGET_INFO = 0x00800000_i64
@@ -51,9 +54,11 @@ module Gori
           return unless resp = ctx.response
           headers = resp.headers
           return unless headers.has?("WWW-Authenticate")
+          tried = 0
           headers.get_all("WWW-Authenticate").each do |value|
             value.split(',') do |challenge|
               next unless token = ntlm_token(challenge)
+              return if (tried += 1) > MAX_TOKENS
               next unless names = challenge_names(token)
               acc << Detection.new("ntlm_info_leak", Category::INFOLEAK, ctx.host, ctx.url,
                 "NTLM challenge discloses internal names", Store::Severity::Low,

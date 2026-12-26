@@ -130,8 +130,8 @@ module Gori
       # `Scan.scan_repeaters` too, whose blob is mixed. Marking at the call site keeps the
       # decision next to the reasoning for it.
       #
-      # (This block documents the `Fuzz::Backend.all_verbatim` calls in `ask` below, which
-      # `Probe::Analyzer#execute_active` uses too. It used to document a `Probe::Active.all_verbatim`
+      # (This block documents the `Fuzz::Backend.all_verbatim` call in `Breaker::Turn#send`, which
+      # both send loops reach through `ask` below. It used to document a `Probe::Active.all_verbatim`
       # twin of the same one-liner; the two were collapsed onto `Fuzz::Backend`'s, which is the
       # type every call site already holds.)
 
@@ -225,7 +225,7 @@ module Gori
       # (`Rule#stop_after?`). One that cannot change the verdict is not sent, and `Evidence::UNSENT`
       # keeps its place in `results`. One home for both send loops: `analyze` below and
       # `Analyzer#execute_active`.
-      def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result),
+      def self.send_followups(rule : Rule, plan : Plan, turn : Breaker::Turn, results : Array(Repeater::Result),
                               detail : Store::FlowDetail, answers : Answers) : Nil
         plan.followups.each_with_index do |req, i|
           break if rule.stop_after?(plan, results)
@@ -233,7 +233,7 @@ module Gori
           if (waits_for && !Evidence.refused?(results[waits_for], detail.row.status)) || rule.needless?(plan, results, detail)
             results << Evidence::UNSENT
           else
-            results << ask(plan, i + 1, req, sender, answers)
+            results << ask(plan, i + 1, req, turn, answers)
           end
         end
       end
@@ -242,9 +242,9 @@ module Gori
       # flow where the plan allows that. Both send loops go through here. The captured request is
       # asked anew unless it is a GET: a login that succeeds is what clears the count of those that
       # did not.
-      def self.ask(plan : Plan, index : Int32, request : Bytes, sender : Fuzz::Backend, answers : Answers) : Repeater::Result
+      def self.ask(plan : Plan, index : Int32, request : Bytes, turn : Breaker::Turn, answers : Answers) : Repeater::Result
         shared = index < plan.shared && (index > 0 || request[0, 4]? == "GET ".to_slice)
-        answers.fetch(request, shared) { sender.send(request, Fuzz::Backend.all_verbatim(request)) }
+        answers.fetch(request, shared) { turn.send(request, plan.timed) }
       end
 
       # The `{http2, http3}` pair an active probe of `detail` rides. A rule picks its craft
@@ -334,6 +334,7 @@ module Gori
       # shared by every flow of it. The caller asks it `held?` before calling. `on_give_up`
       # (optional) says that this flow was cut short.
       # `wire` is shared by everything a scan sends at the same time, see `WireSender`.
+      # `stop` (optional) is asked between two checks: a flow can have minutes of them left.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -350,7 +351,8 @@ module Gori
                        coverage : Coverage? = nil,
                        breaker : Breaker = Breaker.new(timeout),
                        on_give_up : Proc(Nil)? = nil,
-                       wire : Wire = Wire.new) : Array(Detection)
+                       wire : Wire = Wire.new,
+                       stop : Proc(Bool)? = nil) : Array(Detection)
         # A short-circuited flow is refused before a single probe is sent (#511). Its baseline
         # response came from a Match&Replace stub, not from the origin, so every differential
         # this builds would be measuring the rule — and the probes themselves WOULD reach the
@@ -371,7 +373,7 @@ module Gori
         turn = breaker.turn(Breaker.origin(detail.row, overrides), detail, sender)
         answers = Answers.new
         RULES.each do |rule|
-          break if turn.over?
+          break if turn.over? || stop.try(&.call)
           # `rule_disabled?` (not a bare `disabled.includes?`) so a DEFAULT-OFF rule is skipped
           # on a fresh project even though its id is absent from the set — see DEFAULT_DISABLED_RULES.
           next if Probe.rule_disabled?(rule.info.id, disabled)
@@ -389,17 +391,8 @@ module Gori
             # retried by every later capture of it. nil ⇒ nothing to send for this rule.
             plan = planned(rule, detail, opts, seen)
             next unless plan
-            result = ask(plan, 0, plan.request, sender, answers)
-            # The primary carried whatever payloads this plan planted, and it went out — so the
-            # probes are now OUTSTANDING and must be recorded before anything else can fail.
-            # Recorded here rather than at plan time because a payload that never reached the
-            # target is not outstanding, and a row for it would sit unmatched forever, reading
-            # as "we asked and nothing answered" when in fact nobody was ever asked. A read
-            # timeout DID reach it (the write finished first), so it is outstanding too.
-            if result.ok? || result.timed_out?
-              plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
-              on_plant.try &.call(rule.info.id, plan.params)
-            end
+            result = ask(plan, 0, plan.request, turn, answers)
+            record_planted(rule, plan, result, on_oob, on_plant)
             turn.note(result, answers.replayed?)
             unless result.ok?
               coverage.try &.judged(rule, detail, [result], found: false)
@@ -410,7 +403,7 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            send_followups(rule, plan, sender, results, detail, answers)
+            send_followups(rule, plan, turn, results, detail, answers)
             answered = results.dup
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
@@ -433,6 +426,20 @@ module Gori
         # the per-rule rescue above still cannot leak an fd. A no-op on the injected-backend
         # path, whose `close` is empty.
         sender.try(&.close)
+      end
+
+      # The primary carried whatever payloads this plan planted, and it went out — so the
+      # probes are now OUTSTANDING and must be recorded before anything else can fail.
+      # Recorded here rather than at plan time because a payload that never reached the
+      # target is not outstanding, and a row for it would sit unmatched forever, reading
+      # as "we asked and nothing answered" when in fact nobody was ever asked. A read
+      # timeout DID reach it (the write finished first), so it is outstanding too.
+      private def self.record_planted(rule : Rule, plan : Plan, result : Repeater::Result,
+                                      on_oob : Proc(String, OutOfBand::Candidate, Nil)?,
+                                      on_plant : Proc(String, Array(Param), Nil)?) : Nil
+        return unless result.ok? || result.timed_out?
+        plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
+        on_plant.try &.call(rule.info.id, plan.params)
       end
     end
   end

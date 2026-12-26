@@ -150,4 +150,10 @@ describe Gori::Probe::Passive::InternalHostLeak do
       leaks(store, "Content-Security-Policy: default-src *.acme.corp\r\n", host: "portal.acme.corp").should be_empty
     end
   end
+
+  it "reads a header of a hundred thousand labels" do
+    long = "a." * 100_000
+    Gori::Probe::Passive::InternalHostLeak.internal_host.matches?(long).should be_false
+    Gori::Probe::Passive::InternalHostLeak.internal_host.matches?("#{long}corp").should be_true
+  end
 end

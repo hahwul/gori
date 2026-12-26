@@ -241,6 +241,16 @@ describe Gori::Redact do
       end
     end
 
+    it "is through 250 KB of token beginnings at once" do
+      with_salt do
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2ln"
+        started = Time.instant
+        r = body(Gori::Redact::Profile.new("p"), "#{"-eyJ" * 62_000} %. #{jwt}", "text/plain")
+        (Time.instant - started).should be < 1.second
+        r.count.should eq 1
+      end
+    end
+
     # The pointer is kept by every hit, and the body picks the member names in it.
     it "cuts the pointer of a hit under a very long name" do
       with_salt do

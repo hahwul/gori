@@ -40,6 +40,10 @@ private class ProbeWriteFailingStore < Gori::Store
   def delete_probe_issue(id : Int64)
     false
   end
+
+  def clear_probe_issues
+    false
+  end
 end
 
 private def with_probe_write_failing_store(&)
@@ -68,6 +72,9 @@ describe Gori::Tui::ProbeView do
       id = view.target_issue.not_nil!.id
       view.toggle_dismiss(store).should eq({Gori::Store::Status::Open, Gori::Store::Status::Open})
       view.delete_by_id(store, id).should be_false
+      view.open_detail(store)
+      view.clear(store).should be_false
+      view.detail_open?.should be_true
       store.probe_issues.map(&.id).should contain(id)
     end
   end

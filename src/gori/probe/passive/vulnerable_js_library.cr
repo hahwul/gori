@@ -168,11 +168,17 @@ module Gori
             next unless m = VulnerableJsLibrary.script_src.match(tag)
             next unless hit = url_hit(m[1]? || m[2]? || m[3])
             spans = comments ||= comment_spans(ctx.client_body_text || "")
-            next if spans.any? { |(s, e)| s <= at && at < e }
+            next if inside?(spans, at)
             next unless seen.add?({hit[0].name, hit[1]})
             report(ctx, acc, *hit)
             break if seen.size == MAX_LIBRARIES
           end
+        end
+
+        # `spans` are ordered and disjoint: the last one that starts at or before `at` decides.
+        private def inside?(spans : Array({Int32, Int32}), at : Int32) : Bool
+          after = spans.bsearch_index { |(s, _)| s > at } || spans.size
+          after > 0 && at < spans[after - 1][1]
         end
 
         # Read only once a script names a vulnerable version, which almost no page does.

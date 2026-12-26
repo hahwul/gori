@@ -381,6 +381,17 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
     end
   end
 
+  # The probe's body is not compressed, whatever the captured one was.
+  it "drops the captured Content-Encoding" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql", method: "POST",
+        req_headers: "Content-Type: application/json\r\nContent-Encoding: gzip\r\nX-Trace: 1\r\n")
+      req = String.new(probe.plan(detail).not_nil!.request)
+      req.should_not contain("Content-Encoding")
+      req.should contain("X-Trace: 1\r\n")
+    end
+  end
+
   it "sends a GET introspection query for a GET graphql endpoint" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql?x=1", method: "GET")
@@ -1295,6 +1306,24 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
       dets.first.code.should eq("host_header_injection")
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       probe.detections(plan, loc_resp.call("https://gori-host-probe.example/x"), detail).size.should eq(1)
+    end
+  end
+
+  # PHP's `json_encode` escapes every slash, and some template engines write them as code points.
+  it "reads an address in JSON whose slashes are escaped" do
+    with_store do |store|
+      [%({"url":"https:\\/\\/%s\\/a"}), %({"url":"https:\\u002F\\u002F%s\\u002Fa"}), %({"url":"\\/\\/%s"})].each do |page|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/page",
+          content_type: "application/json", body: page % "acme.test")
+        plan = probe.plan(detail).not_nil!
+        probe.detections(plan, body_resp.call(page % "gori-host-probe.example"), detail).size.should eq(1), page
+        # A longer name, a path and a bare word are no address of ours.
+        {"gori-host-probe.example.acme.test", "acme.test\\/gori-host-probe.example"}.each do |other|
+          probe.detections(plan, body_resp.call(page % other), detail).should be_empty, other
+        end
+      end
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/page")
+      probe.detections(probe.plan(detail).not_nil!, body_resp.call(%({"host":"gori-host-probe.example"})), detail).should be_empty
     end
   end
 

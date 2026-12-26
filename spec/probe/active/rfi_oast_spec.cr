@@ -115,6 +115,8 @@ describe Gori::Probe::Active::RfiOast do
         rule.dedup_key(rfi_flow(store, target), opts).should be_nil
       end
       rule.plan(rfi_flow(store, "/x?name=notes.txt"), opts).should_not be_nil
+      # Web Forms refuses the whole request over a changed one.
+      rule.plan(rfi_flow(store, "/x?__VIEWSTATE=/wEPDwUKLTU0&page=home.jsp"), opts).not_nil!.params.first.name.should eq("page")
     end
   end
 

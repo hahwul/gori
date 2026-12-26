@@ -46,7 +46,7 @@ module Gori
         class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
         # are the name (declared, then assigned) and the parameter (of a function, then of an arrow).
-        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s+([\w$]+)\s*|(?<![\w$.])([\w$]+)\s*=(?!=)\s*(?:(?:\(\s*0\s*,\s*)?[\w$.]*useCallback\s*\)?\s*\(\s*)?(?:async\b\s*)?(?:function\b\s*[\w$]*\s*)?)(?:\(\s*([\w$]+)\s*\)\s*(?:=>\s*)?(?=\{)|([\w$]+)\s*=>\s*(?=\{))/) }
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++)\s*+\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
         DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
@@ -69,7 +69,13 @@ module Gori
         # dot (`.endsWith("acme.com")`, `https://evilacme.com`).
         class_getter weak_origin : Regex do
           literal = /["'`](?!["'`])(?!\^[^"'`]*\$["'`])/
-          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.)[^"'`:\/]+["'`])|(?<!\$)(?<!\$\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+          # `/acme\.com$/`: the end of a host with nothing in front, which `https://evilacme.com` has too.
+          # And only where the answer itself is tested: `.match(/…/)[1]`, `(….match(/…/)||[])[1]` and
+          # `m=….match(/…/)` take the host out of the origin, to be compared next.
+          # Not from an escaped slash, which `/^https:\/\/acme\.com$/` has in it.
+          # `(?:$|:)` ends a host as `$` does.
+          tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.)[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
@@ -105,8 +111,10 @@ module Gori
         # object. Matched against the call's own text (`call_text`), so a payload spread over
         # several lines, as a formatter leaves it, still reads as one call.
         class_getter post_call : Regex { Utf8.tolerant(/\.postMessage\s*(?:\?\.\s*)?\(/) }
-        class_getter wildcard_target : Regex { Utf8.tolerant(/,(?:(?:[^,(){}]*(?:\|\||\?\?|:))?\s*["'`]\*["'`]|\s*\{[^{}]*\btargetOrigin["'`]?\s*:\s*["'`]\*["'`][^{}]*\})\s*(?:,\s*(?:\[[^\]]*\]|[\w$.]+)\s*)?,?\s*\)\z/) }
+        class_getter wildcard_target : Regex { Utf8.tolerant(/,(?:(?:[^,(){}]*(?:\|\||\?\?|:))?\s*["'`]\*["'`]|\s*\{[^{}]*\btargetOrigin["'`]?\s*:\s*["'`]\*["'`][^{}]*\})\s*+(?:,\s*+(?:\[[^\]]*\]|[\w$.]+)\s*+)?,?\s*+\)\z/) }
         CALL_WINDOW = 1000
+        # Calls with a `*` near them read per script.
+        MAX_CALLS = 1024
         # A payload the script spells out in full (`"ready"`, `{type:"ready"}`) tells nobody anything,
         # unless a server wrote it into the page: the popup of a sign-in posts its token that way.
         class_getter literal_payload : Regex do
@@ -197,9 +205,9 @@ module Gori
 
           # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
           # call is anybody's.
-          def guarded(live : Bytes, raw : Bytes) : Array({Int32, Int32})
-            return [] of {Int32, Int32} if weak? || PostMessage.consent_protocol.matches?(body)
-            MessageGuard.new(live, raw, from, to, destructured ? nil : param).spans
+          def guarded(live : Bytes, raw : Bytes, limit : Int32) : {Array({Int32, Int32}), Int32}
+            return {[] of {Int32, Int32}, 0} if weak? || PostMessage.consent_protocol.matches?(body)
+            MessageGuard.new(live, raw, from, to, destructured ? nil : param, {limit, MessageGuard::MAX_CHECKS}.min).spans
           end
         end
 
@@ -246,11 +254,19 @@ module Gori
         def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
           live = live_bytes(code, stripped)
           spans = [] of {Int32, Int32}
-          each_handler(code, stripped) { |handler| spans.concat(handler.guarded(live, code.to_slice)) }
+          left = MAX_SCRIPT_CHECKS
+          each_handler(code, stripped) do |handler|
+            break if left <= 0
+            found, checks = handler.guarded(live, code.to_slice, left)
+            spans.concat(found)
+            left -= checks
+          end
           spans
         end
 
         MAX_NAMED = 16
+        # Sender checks read per script, over all of its handlers.
+        MAX_SCRIPT_CHECKS = 128
 
         # Where the body of the function called `name` at `at` starts, and its parameter, or nil. A
         # minifier gives
@@ -278,7 +294,11 @@ module Gori
           checks_origin?(body) || consent_protocol.matches?(body)
         end
 
+        # An origin that is only written to the log is not checked.
+        class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
+
         def self.checks_origin?(body : String) : Bool
+          body = body.gsub(logged, "") if logged.matches?(body)
           sender_check.matches?(body) || source_named.matches?(body)
         end
 
@@ -311,9 +331,14 @@ module Gori
         private def wildcard_post?(code : String, stripped : String, html : Bool) : Bool
           bytes = code.to_slice
           live = PostMessage.live_bytes(code, stripped)
-          posts = 0
+          posts = read = 0
+          star = -1
           code.scan(PostMessage.post_call) do |m|
             next if live[m.byte_begin(0)] == ' '.ord # an example in a string
+            # No `*` near enough to be in the call, and the call is not read.
+            star = bytes.index('*'.ord.to_u8, m.byte_end(0)) || return false if star < m.byte_end(0)
+            next if star >= m.byte_end(0) + CALL_WINDOW
+            return false if (read += 1) > MAX_CALLS
             text = call_text(bytes, m.byte_end(0)) || next
             next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
             next if consent?(bytes, m.byte_begin(0))

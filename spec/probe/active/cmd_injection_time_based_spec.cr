@@ -48,8 +48,8 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
       plan.followups.size.should eq(5)
       String.new(plan.request).should contain("/diag?host=example.org ")
       String.new(plan.followups[0]).should contain("/diag?host=example.org ")
-      String.new(plan.followups[1]).should contain("host=example.org%24%28sleep%204%29%20%23%27%3Bsleep%204%3B%23 ")
-      String.new(plan.followups[2]).should contain("host=example.org%24%28sleep%202%29%20%23%27%3Bsleep%202%3B%23 ")
+      String.new(plan.followups[1]).should contain("host=example.org%24%28sleep%204%29%27%3Bsleep%204%3B%23%27 ")
+      String.new(plan.followups[2]).should contain("host=example.org%24%28sleep%202%29%27%3Bsleep%202%3B%23%27 ")
     end
   end
 
@@ -67,11 +67,30 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
     # A real /bin/sh with `sleep` replaced by a function that reports each call on stderr, which a
     # command substitution does not capture: the payload must sleep exactly once in every context.
     it "sleeps exactly once in unquoted, double-quoted and single-quoted sh contexts" do
-      {"true V", %(test -n "V"), "test -n 'V'", "echo report: V", "printf %s V | wc -c"}.each do |template|
+      {"true V", %(test -n "V"), "test -n 'V'", "echo report: V", "printf %s V | wc -c", "x=$(echo V); echo $x",
+       "( echo V )", %(echo "$(echo V)"), "{ echo V; }", "if [ -n V ]; then echo y; fi", "echo V 2>&1"}.each do |template|
         io = IO::Memory.new
         script = "sleep() { echo SLEPT$1 >&2; }; " + template.sub("V", "example.org" + Rule.payload(4))
         Process.run("/bin/sh", ["-c", script], output: io, error: io)
-        io.to_s.scan(/SLEPT4/).size.should eq(1)
+        io.to_s.scan(/SLEPT4/).size.should eq(1), template
+      end
+    end
+
+    # A newline to end the comment made the shell run what follows the value, and ` > f` empties `f`.
+    it "adds no command that the application did not write" do
+      dir = File.tempname("gori-cmd")
+      Dir.mkdir(dir)
+      begin
+        {"echo V > report", "echo 'V' > report", %(echo "V" > report), "grep V /dev/null | cat - in > report"}.each do |template|
+          File.write(File.join(dir, "in"), "row\n")
+          File.write(File.join(dir, "report"), "kept")
+          script = "sleep() { :; }; " + template.sub("V", "example.org" + Rule.payload(4))
+          Process.run("/bin/sh", ["-c", script], chdir: dir)
+          Dir.children(dir).sort.should eq(["in", "report"])
+          File.size(File.join(dir, "report")).should be > 0, template
+        end
+      ensure
+        FileUtils.rm_rf(dir)
       end
     end
   {% end %}

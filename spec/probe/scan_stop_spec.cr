@@ -140,6 +140,20 @@ describe "Gori::Probe::Scan cooperative stop" do
     end
   end
 
+  # One flow can have minutes of checks left when each of them waits its timeout out.
+  it "stops between two checks of a flow" do
+    origin = CountingOrigin.new
+    begin
+      with_store do |store|
+        scan(store, [seed_probe_flow(store, origin.port, "/a?q=hello")], -> { origin.hits >= 1 })
+        origin.hits.should be < 5
+        origin.hits.should be > 0
+      end
+    ensure
+      origin.close
+    end
+  end
+
   it "stops the repeater half on the same signal the flow half reads" do
     origin = CountingOrigin.new
     begin
@@ -176,6 +190,26 @@ describe "Gori::Probe::Scan cooperative stop" do
         dets, n = Gori::Probe::Scan.scan_all(store, ids, active: false, stop: -> { true })
         dets.should be_empty
         n.should eq(0)
+      end
+    ensure
+      origin.close
+    end
+  end
+
+  # `gori run probe` after a Ctrl-C: somebody still reads what was found.
+  it "settles what a stopped run found for a caller that stays" do
+    origin = CountingOrigin.new
+    begin
+      with_store do |store|
+        ids = [seed_probe_flow(store, origin.port, "/d?token=aaaaaaaaaaaa"), seed_probe_flow(store, origin.port, "/e?token=aaaaaaaaaaaa")]
+        done = 0
+        persist = Gori::Probe::Scan::Persist.new
+        dets, _ = Gori::Probe::Scan.scan_all(store, ids, active: false, stop: -> { done >= 1 }, settle_stopped: true,
+          progress: ->(_i : Int32, _n : Int32) { done += 1; nil }, persist: persist)
+        done.should eq(1)
+        dets.should_not be_empty
+        persist.committed?.should be_true
+        store.probe_issues.all? { |i| i.sample_flow_id == ids.first }.should be_true
       end
     ensure
       origin.close

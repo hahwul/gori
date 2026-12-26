@@ -1,6 +1,7 @@
 require "uri"
 require "./types"
 require "./insertion_points"
+require "../../ascii_bytes"
 require "../../miner/types"
 
 module Gori
@@ -164,7 +165,7 @@ module Gori
 
         # Is there anything to read for this parameter: one walk of a page, not one per form.
         private def printed?(param : Param, bodies : Array(String)) : Bool
-          bodies.any?(&.byte_index(param.canary))
+          bodies.any? { |body| AsciiBytes.index(body.to_slice, param.canary.to_slice) }
         end
 
         # The text of each usable answer, "" for another so an index still names its request.
@@ -200,10 +201,10 @@ module Gori
         # Every neighbouring pair of canaries is read, not only the first: a page that prints the
         # value (the search box above the ping output) puts the payload's own two in front.
         private def evaluated?(canary : String, text : String, product : String) : Bool
-          at = text.byte_index(canary)
+          at = AsciiBytes.index(text.to_slice, canary.to_slice)
           while at
             from = at + canary.bytesize
-            at = text.byte_index(canary, from) || return false
+            at = AsciiBytes.index(text.to_slice, canary.to_slice, from) || return false
             region = text.byte_slice(from, at - from)
             return true if region.bytesize <= REGION_MAX && region.gsub(LINE_BREAK, "") == product
           end

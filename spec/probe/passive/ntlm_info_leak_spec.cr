@@ -195,4 +195,15 @@ describe Gori::Probe::Passive::NtlmInfoLeak do
       det.not_nil!.evidence.should eq("DNS domain #{"d" * 64}")
     end
   end
+
+  it "looks at the first few challenges of an answer and no more" do
+    with_store do |store|
+      offer = ->(before : Int32) {
+        probe_check(Gori::Probe::Passive::NtlmInfoLeak.new, probe_capture_flow(store,
+          "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: #{"NTLM A," * before} NTLM #{b64(TYPE2)}\r\n\r\n", status: 401, content_type: nil)).size
+      }
+      offer.call(3).should eq(1)
+      Time.measure { offer.call(20_000).should eq(0) }.should be < 250.milliseconds
+    end
+  end
 end

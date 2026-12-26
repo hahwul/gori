@@ -507,6 +507,18 @@ describe "MCP probe rules + mode tools" do
     end
   end
 
+  it "keeps the spaces around a pattern, and refuses one of nothing else" do
+    with_store do |store|
+      tools = tools_for(store)
+      id = call_json(tools, "create_probe_rule", %({"title":"a","pattern":" v0 "}))["id"].as_s
+      store.probe_custom_rules.first.pattern.should eq(" v0 ")
+      call_json(tools, "update_probe_rule", %({"id":"#{id}","pattern":" v1 "}))
+      store.probe_custom_rules.first.pattern.should eq(" v1 ")
+      tools.call("create_probe_rule", JSON.parse(%({"title":"a","pattern":"  "}))).is_error.should be_true
+      tools.call("create_probe_rule", JSON.parse(%({"title":"a"}))).is_error.should be_true
+    end
+  end
+
   # Partial, like every other update_* tool: an omitted field keeps its stored value instead of
   # snapping back to create's defaults (string / info / "" / response / body).
   it "keeps every field an update omits" do

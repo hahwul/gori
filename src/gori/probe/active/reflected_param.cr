@@ -132,7 +132,7 @@ module Gori
             next false if page.empty?
             from = seen = 0
             found = false
-            while !found && (seen += 1) <= MAX_ECHOES && (at = body.byte_index(param.canary, from))
+            while !found && (seen += 1) <= MAX_ECHOES && (at = AsciiBytes.index(bytes, param.canary.to_slice, from))
               from = at + param.canary.bytesize
               quote = enclosing_quote(bytes, at)
               found = !quote.nil? && marker_read(bytes, from).includes?(quote)
@@ -239,7 +239,7 @@ module Gori
           from = 0
           best = nil.as(String?)
           bytes = hay.to_slice
-          while i = hay.byte_index(canary, from)
+          while i = AsciiBytes.index(bytes, canary.to_slice, from)
             tail = i + canary.bytesize
             raw = marker_read(bytes, tail)
             best = raw if best.nil? || rank(raw) > rank(best)

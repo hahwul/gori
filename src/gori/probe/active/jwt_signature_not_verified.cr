@@ -33,12 +33,14 @@ module Gori
       # spoil the tampered legs (decline), never manufacture a rejected control. A control counts as
       # rejected only on an auth-shaped answer: 400/401/403, a 3xx, or the baseline status with a
       # different page. The last one is asked for again at the end and must be the same page, or a
-      # public page with rotating content reads as a refusal. A 429 or 404 proves nothing about
-      # authentication and declines.
+      # public page with rotating content reads as a refusal. Then a value that is no token at all is
+      # sent as well ([6]): a public page that prints the token, or greets whoever has the cookie, is
+      # another page without it too, but not with that value (`told_by_page?`). A 429 or 404 proves
+      # nothing about authentication and declines.
       #
       # So does a 5xx on its own: `req.headers.authorization.split(' ')[1]` crashes without the header
-      # on a page that is public otherwise. Then a value that is no token at all is sent as well
-      # ([6]), and only when that fails too did the server read the token.
+      # on a page that is public otherwise. Only when the non-token fails too did the server read the
+      # token.
       #
       # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
       # under allow_unsafe (`diff_method_allowed?`).
@@ -72,8 +74,11 @@ module Gori
         CONTROL_AGAIN = 5
         NO_TOKEN      = 6
 
-        # The two tampered tokens, the token-less control, two baselines, and the control again
-        # when its page alone told it apart; after a control the server crashed on, a non-token too.
+        # What goes out as NO_TOKEN.
+        NOT_A_TOKEN = "gori-no-jwt"
+
+        # The two tampered tokens, the token-less control, two baselines, and the control again and a
+        # non-token when its page alone told it apart, or the server crashed on it.
         def requests_per_flow : Range(Int32, Int32)
           2..7
         end
@@ -93,7 +98,7 @@ module Gori
             return true if base.nil? || !turned_away?(results[CONTROL], base) || accepted(plan, results, base).empty?
             probe_status(results[CONTROL]) != base.page.status && !crashed?(results[CONTROL])
           when 6
-            !crashed?(results[CONTROL]) || !crashed?(results[CONTROL_AGAIN])
+            crashed?(results[CONTROL]) ? !crashed?(results[CONTROL_AGAIN]) : !told_by_page?(plan, results)
           else
             false
           end
@@ -126,7 +131,7 @@ module Gori
             with_token(head, body, slot, slot.token),
             with_token(head, body, slot, slot.token),
             with_token(head, body, slot, nil),
-            with_token(head, body, slot, "gori"),
+            with_token(head, body, slot, NOT_A_TOKEN),
           ]
           Plan.new(with_token(head, body, slot, corrupted(slot.token)), [Param.new(location(slot), "jwt", "")],
             key_string(detail, method_up, path, slot), followups)
@@ -137,7 +142,7 @@ module Gori
           control = results[CONTROL]? || return [] of Detection
           return [] of Detection unless turned_away?(control, base)
           hits = accepted(plan, results, base)
-          return [] of Detection if hits.empty? || !refusal_holds?(results, control, base)
+          return [] of Detection if hits.empty? || !refusal_holds?(plan, results, control, base)
           where = plan.params.first?.try(&.location) || "token"
           [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
             "JWT signature not verified", Store::Severity::High,
@@ -330,8 +335,8 @@ module Gori
         end
 
         # What a control needs beside it: one that crashed, a second crash and a non-token that is
-        # turned away too; one told apart by its page alone, the same page again.
-        private def refusal_holds?(results : Array(Repeater::Result), control : Repeater::Result,
+        # turned away too; one told apart by its page alone, the same page again and with a non-token.
+        private def refusal_holds?(plan : Plan, results : Array(Repeater::Result), control : Repeater::Result,
                                    base : Differential::Baseline) : Bool
           again = results[CONTROL_AGAIN]?
           if crashed?(control)
@@ -339,7 +344,68 @@ module Gori
             return !!(again && no_token && crashed?(again) && turned_away?(no_token, base))
           end
           return true unless probe_status(control) == base.page.status
-          !!again && Evidence.complete?(again) && fingerprint(control).same?(fingerprint(again))
+          results.size > NO_TOKEN && told_by_page?(plan, results)
+        end
+
+        # Whether the pages alone tell a token from none. Where every page that a token got has one
+        # shape, no page without one may have it, and those are one page too or have something to say of
+        # their own (`says_more?`). Where they vary, the two kinds have to be further apart
+        # than any two of one kind: a block drawn at random is as far off with a token as without. The
+        # non-token may be refused in its own way. A page may print what it was sent, so that goes first.
+        private def told_by_page?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          base = stable_baseline(results) || return false
+          hits = accepted(plan, results, base)
+          return false if hits.empty?
+          refused = [results[CONTROL]] + results[CONTROL_AGAIN..]
+          return false unless refused.all? { |r| Evidence.answered?(r) }
+          held = ([ORIGINAL, ORIGINAL + 1] + hits).map { |i| shown(results[i]) }
+          bare = refused.map { |r| shown(r) }
+          exact = held.all?(&.same_shape?(held[0]))
+          if exact
+            return false if bare.any?(&.same_shape?(held[0]))
+            return bare[0].same_shape?(bare[1]) || says_more?(refused, results[ORIGINAL])
+          end
+          apart = held.min_of { |a| bare.min_of { |b| Differential.distance(a, b) } }
+          apart > Differential::SIMHASH_DISTANCE && apart > spread(held) && apart > spread(bare.first(2))
+        end
+
+        # Whether both pages without a token have a word that the one with it lacks. A sign-in page changes
+        # as well (a quote, a `state=` in a link), and still says "Sign in" each time. Two blocks drawn at
+        # random for a page that is the same with and without a token seldom have such a word in common.
+        # The non-token may get a page of its own ("Session expired").
+        private def says_more?(refused : Array(Repeater::Result), held : Repeater::Result) : Bool
+          again, known = words(refused[1]), words(held)
+          words(refused[0]).any? { |word| !known.includes?(word) && again.includes?(word) }
+        end
+
+        # The words of an answer, as hashes: a page of 250 KB has tens of thousands.
+        private def words(result : Repeater::Result) : Set(UInt64)
+          found = Set(UInt64).new
+          hash = seed = 0xcbf29ce484222325_u64
+          (decoded_body(result.head, result.body) || Bytes.empty).each do |b|
+            if b >= 0x80 || b.unsafe_chr.ascii_alphanumeric?
+              hash = (hash ^ b) &* 0x100000001b3_u64
+            elsif hash != seed
+              found << hash
+              hash = seed
+            end
+          end
+          found << hash if hash != seed
+          found
+        end
+
+        # The largest distance between two of `pages`.
+        private def spread(pages : Array(Differential::Page)) : Int32
+          pages.each_combination(2).max_of { |(a, b)| Differential.distance(a, b) }
+        end
+
+        # An answer's page without the token it was asked with.
+        private def shown(result : Repeater::Result) : Differential::Page
+          page_of(result, [NOT_A_TOKEN]) do |body|
+            text = Utf8.text(body)
+            text = text.gsub(Gori::Jwt::SCAN_RE, "") if text.includes?("eyJ")
+            Differential.steady(text.gsub(NOT_A_TOKEN, "").to_slice)
+          end
         end
 
         private def crashed?(result : Repeater::Result) : Bool
@@ -347,7 +413,7 @@ module Gori
         end
 
         private def fingerprint(result : Repeater::Result) : Differential::Page
-          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+          page_of(result, [] of String) { |body| Differential.steady(body) }
         end
 
         private def same?(page : Differential::Page, base : Differential::Baseline) : Bool

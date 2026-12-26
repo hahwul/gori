@@ -112,7 +112,7 @@ module Gori
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, InsertionPoints::Slot}?
           method, _, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed || !method_allowed?(method.upcase, opts)
-          locations = InsertionPoints.body_eligible?(detail) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
+          locations = InsertionPoints.body_eligible?(detail, multipart: true) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
           slot = surface.slots.first(opts.max_params).select { |s| ssrf_shaped?(s.key.scrub, s.value.scrub) }
             .min_by? { |s| fetch_rank(s.key.scrub) }

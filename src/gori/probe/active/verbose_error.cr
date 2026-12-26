@@ -98,9 +98,11 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless Evidence.complete?(result)
           return [] of Detection if plan.params.empty?
-          sent = String.new(plan.request).scrub
           error = probe_status(result) >= 400
-          label = signature(views(decoded_text(result)), views(url_decoded(sent)) + [sent], error) || return [] of Detection
+          label = signature(views(decoded_text(result)), error) do
+            sent = String.new(plan.request).scrub
+            views(url_decoded(sent)) << sent
+          end || return [] of Detection
           [Detection.new("verbose_error", Category::INFOLEAK, detail.row.host, detail.row.url,
             "Verbose error on malformed input", Store::Severity::Low,
             "#{label}, #{sent_as_arrays(plan.params)}"[0, 120], detail.row.id)]
@@ -137,11 +139,12 @@ module Gori
 
         # The first signature present in some view of the answer and in no view of `refused`; an
         # one that is not `Inline` only when the answer is an error (`error`).
-        private def signature(answer : Array(String), refused : Array(String), error : Bool) : String?
+        private def signature(answer : Array(String), error : Bool, & : -> Array(String)) : String?
+          refused = nil.as(Array(String)?)
           VerboseError.signatures.each do |(prefilters, pattern, label, shown)|
             next unless error || shown.inline?
             next unless answer.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
-            return label unless refused.any? { |t| pattern.matches?(t) }
+            return label unless (refused ||= yield).any? { |t| pattern.matches?(t) }
           end
           nil
         end
@@ -159,7 +162,7 @@ module Gori
           memo = @memo_body
           unless memo && memo.to_unsafe == body.to_unsafe && memo.size == body.size
             @memo_body = body
-            @memo_clean = signature(views(decoded_text(head, body)), [] of String, true).nil?
+            @memo_clean = signature(views(decoded_text(head, body)), true) { [] of String }.nil?
           end
           @memo_clean
         end

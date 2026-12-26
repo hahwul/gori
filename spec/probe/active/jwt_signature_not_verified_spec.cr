@@ -12,6 +12,11 @@ private def token_in(req : String) : String?
   req.match(/Authorization: Bearer (\S+)/).try(&.[1]) || req.match(/session=([^;\r\n]+)/).try(&.[1])
 end
 
+# Whether the request has a token with the original's claims, whatever its signature.
+private def claims?(req : String) : Bool
+  token_in(req).try(&.split('.')[1]?) == PROBE_JWT.split('.')[1]
+end
+
 # Accepts any token whose claims segment is the original one — it never checks the signature.
 private def trusting_origin
   ProbeSimOrigin.new(->(req : String) {
@@ -139,7 +144,7 @@ describe A::JwtSignatureNotVerified do
       trusting = crashing.call(true)
       probe_run_only(ID, bearer_flow(store), trusting).size.should eq(1)
       trusting.wire.size.should eq(7)
-      token_in(trusting.wire.last).should eq("gori")
+      token_in(trusting.wire.last).should eq("gori-no-jwt")
       # A public page that only happens to split the header.
       probe_run_only(ID, bearer_flow(store), crashing.call(false)).should be_empty
       rule.requests_per_flow.should eq(2..7)
@@ -195,10 +200,60 @@ describe A::JwtSignatureNotVerified do
 
   it "reads a guest page on the baseline status as a rejected control" do
     with_store do |store|
+      guest = ProbeSimOrigin.new(->(req : String) { claims?(req) ? {"200 OK", "", ACCOUNT} : {"200 OK", "", GUEST} })
+      probe_run_only(ID, bearer_flow(store), guest).size.should eq(1)
+      guest.wire.size.should eq(7)
+      # The refusal prints the token that it would not take.
+      printed = ProbeSimOrigin.new(->(req : String) {
+        claims?(req) ? {"200 OK", "", ACCOUNT} : {"200 OK", "", %({"error":"cannot read token","token":"#{token_in(req)}"})}
+      })
+      probe_run_only(ID, bearer_flow(store), printed).size.should eq(1)
+    end
+  end
+
+  # The sign-in page is drawn anew each time: a quote, the `state=` of a link, a CSRF field.
+  it "reads a guest page that is never quite the same" do
+    with_store do |store|
+      quotes = {"Great support, five stars, would buy again from these people", "Shipping took nine days but the kettle is lovely",
+                "My cat approves of every box, more so than of socks"}
+      drawn = 0
       guest = ProbeSimOrigin.new(->(req : String) {
-        token_in(req) ? {"200 OK", "", ACCOUNT} : {"200 OK", "", GUEST}
+        return {"200 OK", "", ACCOUNT} if claims?(req)
+        {"200 OK", "", "<h1>Sign in</h1><q>#{quotes[(drawn += 1) % 3]}</q><a href='/sso?state=#{Random::Secure.hex(16)}'>SSO</a>"}
       })
       probe_run_only(ID, bearer_flow(store), guest).size.should eq(1)
+      # A token that makes no sense gets a page of its own.
+      expired = ProbeSimOrigin.new(->(req : String) {
+        return {"200 OK", "", token_in(req) ? %({"error":"invalid token"}) : "<h1>Sign in</h1><q>#{quotes[(drawn += 1) % 3]}</q>"} unless claims?(req)
+        {"200 OK", "", ACCOUNT}
+      })
+      probe_run_only(ID, bearer_flow(store), expired).size.should eq(1)
+      # A page that chance changes on each leg without a token, and on none with one.
+      chance = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "", claims?(req) ? ACCOUNT : ACCOUNT + quotes[(drawn += 1) % 3]}
+      })
+      probe_run_only(ID, bearer_flow(store), chance).should be_empty
+    end
+  end
+
+  # None of these reads the token. Only the status of the answer without it is that of the others.
+  it "stays silent on a page that anyone gets, whatever it does with the token's value" do
+    with_store do |store|
+      words = (1..60).map { |i| "word#{('a'.ord + i % 26).unsafe_chr}#{i % 7}" }.join(' ')
+      pages = {
+        "prints it"           => ->(token : String?, _n : Int32) { %({"path":"/account","authorization":"#{token}"}) },
+        "greets a cookie"     => ->(token : String?, _n : Int32) { token ? ACCOUNT : GUEST },
+        "varies with chance"  => ->(_t : String?, n : Int32) { n.in?(2, 5) ? GUEST : ACCOUNT },
+        "prints it on a page" => ->(token : String?, _n : Int32) { "<p>#{words}</p><pre>#{token}</pre>" },
+      }
+      pages.each do |what, page|
+        n = -1
+        origin = ProbeSimOrigin.new(->(req : String) {
+          n += 1
+          {"200 OK", "", page.call(token_in(req), n)}
+        })
+        probe_run_only(ID, bearer_flow(store), origin).should be_empty, what
+      end
     end
   end
 
@@ -349,7 +404,7 @@ describe A::JwtSignatureNotVerified do
       n = 0
       seen = ["just now", "a minute ago", "moments ago"]
       dashboard = ProbeSimOrigin.new(->(req : String) {
-        token_in(req) ? {"200 OK", "", "<h1>Hello alice</h1><p>Last login #{seen[(n += 1) % 3]}</p><table>#{rows}</table>"} : {"200 OK", "", login}
+        claims?(req) ? {"200 OK", "", "<h1>Hello alice</h1><p>Last login #{seen[(n += 1) % 3]}</p><table>#{rows}</table>"} : {"200 OK", "", login}
       })
       probe_run_only(ID, bearer_flow(store), dashboard).size.should eq(1)
       verifying = ProbeSimOrigin.new(->(req : String) {
@@ -363,7 +418,7 @@ describe A::JwtSignatureNotVerified do
     with_store do |store|
       json = ->(body : String) { %({#{body},"requestId":"#{Random::Secure.urlsafe_base64(12)}","ts":"#{Time.utc.to_rfc3339(fraction_digits: 3)}"}) }
       origin = ProbeSimOrigin.new(->(req : String) {
-        token_in(req) ? {"200 OK", "", json.call(%("id":7,"name":"Ada"))} : {"200 OK", "", json.call(%("error":"sign in"))}
+        claims?(req) ? {"200 OK", "", json.call(%("id":7,"name":"Ada"))} : {"200 OK", "", json.call(%("error":"sign in"))}
       })
       hit = probe_run_only(ID, bearer_flow(store), origin)
       hit.map(&.evidence).should eq(["Authorization bearer: corrupted signature and alg=none accepted like the original; token removed → 200"])

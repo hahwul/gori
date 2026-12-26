@@ -62,7 +62,7 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          gate(detail).try { |(path, _)| endpoint_key(detail, "GET", path) }
+          gate(detail).try { |(path, _)| endpoint_key(detail, "GET", fold_ids(path)) }
         end
 
         # The captured refusal rides in the one Param: its status as `location`, its Location
@@ -74,7 +74,7 @@ module Gori
           probe = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"])
           control = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])
           # The probe goes first: a site that is not vulnerable refuses it, and that is one request.
-          Plan.new(probe, [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", path),
+          Plan.new(probe, [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", fold_ids(path)),
             [rebuild_with_headers(head, body, DROP, [] of String), control, probe, control])
         end
 

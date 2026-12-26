@@ -33,7 +33,10 @@ module Gori
       # (the ForbiddenBypass / PathNormalizationBypass discipline). A 200 with no body served
       # nothing (a script's `switch` over the methods it knows), unlike a 204, which is how an API
       # answers the DELETE or PUT it carried out, and one that an unknown path gets
-      # too is a catch-all page: each served leg is repeated on a path that does not exist. One
+      # too is a catch-all page: each served leg is repeated on a path that does not exist. The leg
+      # the finding stands on and the control then go out twice more, since a pool with one backend
+      # that lacks the rule serves one of them now and then by itself, unless that would delete or
+      # create once more (`repeatable?`). One
       # grouped Detection per host, naming which legs worked.
       class ForbiddenMethodBypass < Rule
         # Method-override headers a backend may honor over the wire method the front-end ACL saw.
@@ -47,24 +50,85 @@ module Gori
             Category::ACTIVE)
         end
 
-        # case leg (safe); + POST/PUT + override leg (allow_unsafe). The control and each leg on an
-        # unknown path go out only when a leg was served.
+        # case leg (safe); + POST/PUT + override leg (allow_unsafe). The control, each leg on an
+        # unknown path and the two repeats go out only when a leg was served.
         def requests_per_flow : Range(Int32, Int32)
-          1..10
+          1..14
         end
 
         # After the legs when none was served, after the control when the gate is open, and after
         # the unknown path of the last served leg, where a not-found page that answers 2xx is asked
-        # for once more (`steady_soft?`).
+        # for once more (`steady_soft?`). Then at the first repeat that went another way.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          legs = plan.params.size
+          legs, repeats = plan.params.size, repeats_at(plan)
           return false if results.size < legs
-          served = served_legs(plan, results)
-          last = served.last? || return true
+          return true if served_legs(plan, results).empty?
           return false if results.size == legs
           return !denied_status?(probe_status(results[legs])) if results.size == legs + 1
-          return false unless results.size > legs + 1 + plan.params.index! { |p| p.name == last }
-          soft_pages(plan, results).size != 1 || served.all? { |name| catch_all?(plan, results, name) }
+          return false if results.size < repeats
+          return true unless (lead = lead(plan, results)) && repeatable?(plan, lead)
+          at = (results.size - repeats) % (legs + 1)
+          return results.size > repeats && !denied_status?(probe_status(results.last)) if at == 0
+          at == lead + 1 && !(200..299).includes?(probe_status(results.last))
+        end
+
+        # An unknown path is asked for by the first leg and by each that was served, the first of them
+        # once more where that got the one 2xx page there is to compare with, and of the repeats only the
+        # lead is sent.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          at, legs, repeats = results.size, plan.params.size, repeats_at(plan)
+          return false if at <= legs
+          return at > legs + 1 && !served_legs(plan, results).includes?(plan.params[at - legs - 1].name) if at < repeats - 1
+          return soft_pages(plan, results).size != 1 || lead(plan, results).nil? if at == repeats - 1
+          leg = (at - repeats) % (legs + 1)
+          leg < legs && leg != lead(plan, results)
+        end
+
+        # Where the repeats start in `results`: the legs and the control, twice.
+        private def repeats_at(plan : Plan) : Int32
+          2 * plan.params.size + 2
+        end
+
+        # The leg a finding would stand on: only one that asked for the denied operation itself is a
+        # bypass of its gate. nil when there is none.
+        private def lead(plan : Plan, results : Array(Repeater::Result)) : Int32?
+          hits = hits(plan, results)
+          name = hits.find(&.in?("case", "override")) || hits.first? || return
+          plan.params.index! { |p| p.name == name }
+        end
+
+        # The served legs that got no catch-all page.
+        private def hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
+          hits = served_legs(plan, results)
+          return [] of String unless steady_soft?(plan, results)
+          hits.reject! { |name| catch_all?(plan, results, name) }
+          hits.delete("override") unless override_attributable?(plan, results, hits)
+          hits
+        end
+
+        # Whether leg `lead` may go out again: it asks for what a safe captured request asks for. A
+        # second DELETE finds nothing to delete, and a second POST creates.
+        private def repeatable?(plan : Plan, lead : Int32) : Bool
+          plan.params[lead].name.in?("case", "override") && method_allowed?(captured_method(plan), Options::DEFAULT)
+        end
+
+        # As the control has it, which is the captured request.
+        private def captured_method(plan : Plan) : String
+          Proxy::Codec::Http1.parse_request_line(plan.followups[plan.params.size - 1])[0].upcase
+        end
+
+        # Whether both repeats went as the first round did. A limiter that cuts in on the way takes
+        # nothing back.
+        private def repeated?(plan : Plan, results : Array(Repeater::Result), lead : Int32) : Bool
+          {repeats_at(plan), repeats_at(plan) + plan.params.size + 1}.each do |at|
+            leg = results[at + lead]? || return false
+            return true unless Evidence.answered?(leg)
+            return false unless (200..299).includes?(probe_status(leg))
+            control = results[at + plan.params.size]? || return false
+            return true unless Evidence.answered?(control)
+            return false unless denied_status?(probe_status(control))
+          end
+          true
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -86,7 +150,9 @@ module Gori
           # Then each leg on an unknown path, from results[params.size + 1].
           unknown = "#{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]}"
           controls = legs(detail, method_up, unknown, opts).map { |(_, bytes)| bytes }
+          pair = requests.dup
           requests.concat(controls) << controls[0]
+          requests.concat(pair).concat(pair)
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
@@ -107,8 +173,9 @@ module Gori
           legs
         end
 
-        # results = [leg…, control, unknown path per leg…, the first of those again]. Flag when a leg
-        # flipped the denied status to 2xx AND the control (captured request) is still denied.
+        # results = [leg…, control, unknown path per leg…, the first of those again, leg…, control, leg…,
+        # control]. Flag when a leg flipped the denied status to 2xx AND the control (captured request)
+        # is still denied.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status.
@@ -117,18 +184,12 @@ module Gori
           # limited 403 that cleared), and every leg "flip" below is that clearing, not a bypass.
           return [] of Detection unless denied_status?(probe_status(control))
           orig = detail.row.status
-          hits = served_legs(plan, results)
-          return [] of Detection unless steady_soft?(plan, results)
-          hits.reject! { |name| catch_all?(plan, results, name) }
-          hits.delete("override") unless override_attributable?(plan, results, hits, detail)
-          return [] of Detection if hits.empty?
-          # Only a leg that asked for the denied operation itself is a bypass of its gate.
-          bypass = hits.find(&.in?("case", "override"))
-          severity = bypass ? Store::Severity::Medium : Store::Severity::Low
-          proof = plan.params.index { |p| p.name == (bypass || hits.first) } || 0
+          lead = lead(plan, results) || return [] of Detection
+          return [] of Detection if repeatable?(plan, lead) && !repeated?(plan, results, lead)
+          severity = plan.params[lead].name.in?("case", "override") ? Store::Severity::Medium : Store::Severity::Low
           [Detection.new("forbidden_method_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via HTTP method", severity,
-            "#{orig} → 2xx via #{hits.join(", ")}; control still denied"[0, 120], detail.row.id, leg: proof)]
+            "#{orig} → 2xx via #{hits(plan, results).join(", ")}; control still denied"[0, 120], detail.row.id, leg: lead)]
         rescue
           [] of Detection
         end
@@ -171,14 +232,15 @@ module Gori
           i = plan.params.index! { |p| p.name == name }
           unknown = results[plan.params.size + 1 + i]?
           return false unless unknown && Evidence.complete?(unknown)
-          leg = page(results[i])
-          !Evidence.answered?(unknown) || page(unknown).same?(leg) || soft_pages(plan, results).any?(&.same?(leg))
+          leg = page(plan, results[i])
+          !Evidence.answered?(unknown) || page(plan, unknown).same?(leg) || soft_pages(plan, results).any?(&.same?(leg))
         end
 
         # The pages unknown paths got with a 2xx. One that differs from the next (a shop fills its
         # not-found page with random products) differs from the leg's as well, and proves nothing.
         private def soft_pages(plan : Plan, results : Array(Repeater::Result)) : Array(Differential::Page)
-          results[(plan.params.size + 1)..].select { |r| Evidence.complete?(r) && (200..299).includes?(probe_status(r)) }.map { |r| page(r) }
+          (results[(plan.params.size + 1)...repeats_at(plan)]? || [] of Repeater::Result)
+            .select { |r| Evidence.complete?(r) && (200..299).includes?(probe_status(r)) }.map { |r| page(plan, r) }
         end
 
         private def steady_soft?(plan : Plan, results : Array(Repeater::Result)) : Bool
@@ -186,15 +248,14 @@ module Gori
           pages.all?(&.same?(pages[0]))
         end
 
-        private def page(result : Repeater::Result) : Differential::Page
-          Differential.page(probe_status(result), Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
+        # Without the captured path and the unknown one, which a not-found page prints.
+        private def page(plan : Plan, result : Repeater::Result) : Differential::Page
+          page_without(result, {plan.request, plan.followups[plan.params.size]}.map { |request| path_of(request) })
         end
 
         # Was the override leg's wire verb refused when sent without the header?
-        private def override_attributable?(plan : Plan, results : Array(Repeater::Result), hits : Array(String),
-                                           detail : Store::FlowDetail) : Bool
-          method, _, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
-          wire = override_wire(method.upcase)
+        private def override_attributable?(plan : Plan, results : Array(Repeater::Result), hits : Array(String)) : Bool
+          wire = override_wire(captured_method(plan))
           control = plan.params.index { |p| p.name == wire }.try { |i| results[i]? }
           !!control && control.ok? && !hits.includes?(wire)
         end
@@ -232,7 +293,7 @@ module Gori
         # host:PORT + METHOD + path, plus an `|unsafe` tag when allow_unsafe adds legs, so the
         # ACTIVE↔unsafe backfill re-arm does not skip an already-seen surface before the wider set ran.
         private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, opts : Options) : String
-          endpoint_key(detail, method_upcase, path, tag: opts.allow_unsafe ? "unsafe" : nil)
+          endpoint_key(detail, method_upcase, fold_ids(path), tag: opts.allow_unsafe ? "unsafe" : nil)
         end
 
         # Rebuild with a new request-line method and target (headers/body untouched).

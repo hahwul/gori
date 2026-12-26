@@ -30,7 +30,8 @@ module Gori::Probe
     def spec_execute_active(rule : Active::Rule, plan : Active::Plan,
                             detail : Store::FlowDetail) : Int32?
       line = Line.new
-      execute_active(rule, plan, detail, worker_sender(detail, line), Gori::Probe::Active::Answers.new)
+      sender = worker_sender(detail, line)
+      execute_active(rule, plan, detail, sender, @breaker.turn("o", detail, sender), Gori::Probe::Active::Answers.new)
     ensure
       line.try &.close
     end

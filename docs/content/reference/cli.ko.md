@@ -161,7 +161,7 @@ gori run <subcommand> [verb] [options]
 | `126` / `127` | `run shell -- CMD`가 CMD를 실행하지 못함(`126`) 또는 찾지 못함(`127`). CMD가 실행되면 CMD의 종료 코드를 그대로 돌려줍니다 |
 | `4` | 띄운 프로그램이 사라져서 멈춘 `capture`: `--parent-pid` 프로세스가 끝났거나, `--exit-on-stdin-close`에서 STDIN이 닫혔습니다. SIGTERM과 같은 방식으로 정리합니다 |
 | `129` | SIGHUP으로 멈춘 `capture`. SIGTERM과 같은 방식으로 정리하고(상태 파일과 `--ready-file` 삭제) HUP으로 죽었을 때와 같은 상태 코드를 냅니다 |
-| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
+| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `probe`, `cache-deception`, `cache-poisoning`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
 | `141` | STDOUT을 읽던 쪽이 사라져서 멈춘 `capture`(다음 플로에서 파이프가 끊김). SIGTERM과 같은 방식으로 정리하고 SIGPIPE로 죽었을 때와 같은 상태 코드를 냅니다 |
 
 매칭이 없으면서 *동시에* 모든 전송이 실패한 fuzz는 `--fail-if-no-matches`를 주든 안 주든 `1`로 끝나므로, "결과 없음"과 "대상에 닿지도 못함"이 구분됩니다. 정지 조건이 충족된 실행은 두 규칙 모두에서 빠집니다. 시간 초과된 전송은 매칭되지 않은 오류 행으로 남으면서도 `--stop-on 'time:>=5000'`을 충족할 수 있습니다.

@@ -16,7 +16,7 @@ module Gori
           Utf8.tolerant(/(?<![\w$.])([\w$]+)(?:\s*\??\.\s*originalEvent)?\s*\??\.\s*(?:origin|(source))\b|(?<![\w$.])(origin)\b(?!\s*:)/)
         end
         # The statement a block ends with leaves the handler.
-        class_getter leaves : Regex { Utf8.tolerant(/(?<![\w$.])(?:return|throw)\b[^;{}]*;?\s*\z/) }
+        class_getter leaves : Regex { Utf8.tolerant(/(?<![\w$.])(?:return|throw)\b[^;{}]*+;?\s*+\z/) }
         class_getter leaves_at_once : Regex { Utf8.tolerant(/\A(?:return|throw)\b/) }
         # `A.indexOf(e.origin)===-1` and `<0` say that it is not there; `!==-1`, `>-1` and `>=0` that it is.
         class_getter not_found : Regex { Utf8.tolerant(/(?<![!=])==?=?\s*-\s*1\b|<\s*0\b/) }
@@ -25,17 +25,17 @@ module Gori
         # What follows the sender when it is compared: `===A`, `.toLowerCase()===A`.
         class_getter compared : Regex { Utf8.tolerant(/\A(?:\s*\.\s*(?:toLowerCase|trim|replace)\s*\([^()]*\))*\s*[!=]==?\s*(\S[\s\S]*)/) }
         # What stands in front of one: `A===`, and `new URL(` for the host of an origin.
-        class_getter compared_with : Regex { Utf8.tolerant(/(\S[\s\S]*?)\s*[!=]==?\s*\(*\s*\z/) }
-        class_getter url_open : Regex { Utf8.tolerant(/([\s\S]*)(?<![\w$.])new\s+URL\s*\(\s*\z/) }
+        class_getter compared_with : Regex { Utf8.tolerant(/[!=]==?+\s*+\(*+\s*+\z/) }
+        class_getter url_open : Regex { Utf8.tolerant(/\A([\s\S]*)(?<![\w$.])new\s+URL\s*\(\s*\z/) }
         class_getter url_host : Regex { Utf8.tolerant(/\A\s*\)\s*\.\s*(?:origin|host|hostname)\b([\s\S]*)/) }
         # The other side when it is no page's name: one the sender or whoever built the address chooses,
         # and `"null"`, the origin of every sandboxed frame. Asked through `chosen?`.
-        class_getter chosen : Regex { Utf8.tolerant(/\bnull\b|\bundefined\b|\bvoid\b|\btypeof\b|["'`]{2}|["'`]\*["'`]|\breferrer\b|\bancestorOrigins\b|[sS]earch(?:Params)?\b|\bhash\b|\bquery\b|\w*(?:[pP]aram|[qQ]uery)\w*\s*\(|\.\s*get\s*\(|\.data\b|(?:\A|[^\w$.])data\b/) }
+        class_getter chosen : Regex { Utf8.tolerant(/\bnull\b|\bundefined\b|\bvoid\b|\btypeof\b|["'`]{2}|["'`]\*["'`]|\breferrer\b|\bancestorOrigins\b|[sS]earch(?:Params)?\b|\bhash\b|\bquery\b|(?:[pP]aram|[qQ]uery)\w*\s*\(|\.\s*get\s*\(|\.data\b|(?:\A|[^\w$.])data\b/) }
         # A window that whoever framed or opened the page holds.
         class_getter any_window : Regex { Utf8.tolerant(/\A[(\s]*(?:(?:window|self|globalThis)\s*\.\s*)?(?:parent|top|opener|null|undefined)\b(?:\s*\.\s*window\b)?[)\s]*\z/) }
         # A list or a map asked for the origin, `A.includes(`, `A[`, `_.includes(A,`; no string is one.
         class_getter listed : Regex { Utf8.tolerant(/[\w$\])]\s*\??\.\s*(?:includes|indexOf|has)\s*\(\s*\z|[\w$\])]\s*\[\s*\z|(?<![\w$.])(?:_|lodash|R)\s*\.\s*(?:includes|contains)\s*\(\s*[\w$.]+\s*,\s*\z/) }
-        class_getter matched : Regex { Utf8.tolerant(/\A(?:\s*\)?\s*\??\.\s*endsWith\s*\(\s*["'`]\.[\w\-]+\.\w|\s+in\s+[\w$])/) }
+        class_getter matched : Regex { Utf8.tolerant(/\A(?:\s*+\)?\s*+\??\.\s*endsWith\s*\(\s*["'`]\.[\w\-]+\.\w|\s+in\s+[\w$])/) }
         # A pattern that says all of the origin, `/^https:\/\/acme\.com$/.test(`, `.match(/^…$/)`.
         class_getter tested : Regex { Utf8.tolerant(/\/\^((?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*)\$\/i?\s*\.\s*test\s*\(\s*\z/) }
         class_getter match_call : Regex { Utf8.tolerant(/\A\s*\??\.\s*match\s*\(\s*\/\^((?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*)\$\/i?\s*\)/) }
@@ -47,7 +47,7 @@ module Gori
 
         # A function of the script's own that is given the origin, unless its name says that it looks at
         # something else.
-        class_getter called : Regex { Utf8.tolerant(/([\w$.]+)\s*\((?:[^()]*,)?\s*\z/) }
+        class_getter called : Regex { Utf8.tolerant(/(?<![\w$.])([\w$.]++)\s*+\((?:[^()]*,)?\s*+\z/) }
         class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|is(?:Valid|Absolute|WellFormed|Secure)?(?:Ur[il]|Https?)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
 
         # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
@@ -63,20 +63,22 @@ module Gori
         MAX_CHECKS = 16
 
         # `raw` is the script with its strings, at the offsets of `code`.
-        def initialize(@code : Bytes, @raw : Bytes, @from : Int32, @to : Int32, @param : String?)
+        # `limit` is how many checks are still read.
+        def initialize(@code : Bytes, @raw : Bytes, @from : Int32, @to : Int32, @param : String?, @limit : Int32 = MAX_CHECKS)
+          @known = {} of {Int32, Int32} => Bool? # each check of one condition asks for the same terms
         end
 
-        # The guarded spans, in the order of their checks.
-        def spans : Array({Int32, Int32})
+        # The guarded spans, in the order of their checks, and how many checks were read.
+        def spans : {Array({Int32, Int32}), Int32}
           found = [] of {Int32, Int32}
           checks = 0
           Utf8.text(@code[@from, @to - @from]).scan(MessageGuard.sender) do |m|
             next unless events?(m)
-            break if (checks += 1) > MAX_CHECKS
+            break if (checks += 1) > @limit
             span = guarded(@from + m.byte_begin(0)) || next
             found << span if span[0] < span[1]
           end
-          found
+          {found, checks}
         end
 
         private def events?(m : Regex::MatchData) : Bool
@@ -196,6 +198,10 @@ module Gori
         # True when the term holds for a known sender alone, false when for any other, nil when it asks
         # something else.
         private def known?(term : {Int32, Int32}) : Bool?
+          @known.fetch(term) { @known[term] = judge(term) }
+        end
+
+        private def judge(term : {Int32, Int32}) : Bool?
           code = text(*term)
           return if MessageGuard.turned.matches?(code) || !tests_sender?(*term)
           negations = code.lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
@@ -218,12 +224,15 @@ module Gori
         end
 
         private def asks_sender?(from : Int32, to : Int32) : Bool
-          text(from, to).scan(MessageGuard.sender).any? do |m|
-            next false unless events?(m)
+          senders = 0
+          text(from, to).scan(MessageGuard.sender) do |m|
+            next unless events?(m)
+            break if (senders += 1) > MAX_CHECKS
             before = Utf8.text(@raw[from, m.byte_begin(0)])
             after = Utf8.text(@raw[from + m.byte_end(0), to - from - m.byte_end(0)])
-            m[2]? ? known_window?(before, after) : known_origin?(before, after)
+            return true if m[2]? ? known_window?(before, after) : known_origin?(before, after)
           end
+          false
         end
 
         private def known_window?(before : String, after : String) : Bool
@@ -274,7 +283,7 @@ module Gori
 
         # What the sender between `before` and `after` is compared with.
         private def other_side(before : String, after : String) : String?
-          (MessageGuard.compared.match(after) || MessageGuard.compared_with.match(before)).try(&.[1])
+          MessageGuard.compared.match(after).try(&.[1]) || MessageGuard.compared_with.match(before).try(&.pre_match.strip.presence)
         end
 
         # The terms of [from, to) and the operator between them; none when both operators are in it, or a

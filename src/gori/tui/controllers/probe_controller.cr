@@ -641,8 +641,11 @@ module Gori::Tui
       return @host.status("probe: nothing to clear") if @probe.empty?
       @host.confirm("CLEAR FINDINGS", "Delete ALL Probe findings for this project?\nThis can't be undone.",
         confirm_label: "clear", danger: true) do
-        @probe.clear(@host.session.store)
-        @host.session.probe.clear_suppressions
+        if @probe.clear(@host.session.store)
+          @host.session.probe.clear_suppressions
+        else
+          @host.status("clear NOT applied (project busy) — the findings are unchanged")
+        end
       end
     end
 
@@ -677,6 +680,8 @@ module Gori::Tui
       @host.status(showing ? "showing closed findings" : "showing open findings only")
     end
 
+    private TRIAGE_REFUSED = "NOT applied (project busy) — the findings are unchanged"
+
     # Space-menu bulk actions: mute every OPEN issue sharing the targeted issue's code / host
     # (a confirm guards the mass mutation; it's reversible via show-closed + c).
     #
@@ -708,10 +713,10 @@ module Gori::Tui
       of = @probe.site_selected? ? "on #{ProbeRow.site_label(first.host)}" : "of “#{first.code}”"
       @host.confirm("DISMISS GROUP", "#{verb.capitalize} #{Gori.plural(ids.size, "finding")} #{of}?",
         confirm_label: verb, danger: false) do
-        landed = reopen ? Store::Status::Open : Store::Status::FalsePositive
-        n = ids.count { |id| @host.session.store.update_probe_issue_status(id, landed) }
+        landed, was = reopen ? {Store::Status::Open, Store::Status::FalsePositive} : {Store::Status::FalsePositive, Store::Status::Open}
+        n = @host.session.store.update_probe_issue_statuses(ids, landed, from: reopen && dismissed.empty? ? nil : was)
         @probe.reload(@host.session.store)
-        @host.status("#{reopen ? "re-opened" : "dismissed"} #{Gori.plural(n, "finding")} #{of}")
+        @host.status(n ? "#{reopen ? "re-opened" : "dismissed"} #{Gori.plural(n, "finding")} #{of}" : TRIAGE_REFUSED)
       end
     end
 
@@ -721,7 +726,7 @@ module Gori::Tui
       @host.confirm("DISMISS GROUP", "Dismiss all open “#{code}” findings?", confirm_label: "dismiss", danger: false) do
         n = ProbeController.dismiss_open_by_code(@host.session.store, @host.session.scope, code)
         @probe.reload(@host.session.store)
-        @host.status("dismissed #{n} \"#{code}\" finding#{n == 1 ? "" : "s"}")
+        @host.status(n ? "dismissed #{n} \"#{code}\" finding#{n == 1 ? "" : "s"}" : TRIAGE_REFUSED)
       end
     end
 
@@ -732,7 +737,7 @@ module Gori::Tui
       @host.confirm("DISMISS GROUP", "Dismiss all open findings on #{ProbeRow.site_label(host)}?", confirm_label: "dismiss", danger: false) do
         n = ProbeController.dismiss_open_by_host(@host.session.store, host)
         @probe.reload(@host.session.store)
-        @host.status("dismissed #{Gori.plural(n, "finding")} on #{ProbeRow.site_label(host)}")
+        @host.status(n ? "dismissed #{Gori.plural(n, "finding")} on #{ProbeRow.site_label(host)}" : TRIAGE_REFUSED)
       end
     end
 
@@ -743,25 +748,23 @@ module Gori::Tui
     #
     # Class-level and store-only on purpose. It takes the code the confirm was RAISED with, so
     # there is no cursor left for a late answer to re-read — the property this fix turns on —
-    # and a spec can drive it without standing up a Runner. Counts the writes that COMMITTED
-    # (update_probe_issue_status answers that, and store/probe_issues.cr is explicit that
-    # callers must not drop the answer), so a busy or rolled-back store reports "dismissed 0"
-    # rather than a number of rows it merely attempted.
-    def self.dismiss_open_by_code(store : Store, scope : Scope?, code : String) : Int32
+    # and a spec can drive it without standing up a Runner. Counts the rows that CHANGED, nil when
+    # a busy or rolled-back store wrote none.
+    def self.dismiss_open_by_code(store : Store, scope : Scope?, code : String) : Int32?
       lens = scope.try(&.active?) == true ? scope : nil
       targets = store.probe_issue_rows.select do |i|
         i.code == code && i.status.open? && (lens.nil? || lens.host_in_scope?(i.host))
       end
-      targets.count { |i| store.update_probe_issue_status(i.id, Store::Status::FalsePositive) }
+      store.update_probe_issue_statuses(targets.map(&.id), Store::Status::FalsePositive, from: Store::Status::Open)
     end
 
     # Mute every OPEN issue on `host`. One bulk UPDATE rather than a per-id loop: the host is
     # a single visible row, so the scope lens — which filters BY host — already admits every
     # row this touches, and there is no cross-scope leak to guard against. Returns how many
-    # were open beforehand, or 0 when the batch did not commit.
-    def self.dismiss_open_by_host(store : Store, host : String) : Int32
+    # were open beforehand, or nil when the batch did not commit.
+    def self.dismiss_open_by_host(store : Store, host : String) : Int32?
       n = store.open_probe_issue_count(host: host)
-      store.dismiss_probe_by_host(host) ? n : 0
+      n if store.dismiss_probe_by_host(host)
     end
 
     # --- Rules sub-tab actions (ProbeRules verbs + clicks) ---
