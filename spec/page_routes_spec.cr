@@ -173,6 +173,25 @@ describe "Sitemap.attach_page_routes!" do
     hosts[0].children.map(&.label).should eq(["app"])
   end
 
+  it "under a query, adds the origins it left out and calls no path it left out unrequested" do
+    hosts = Gori::Sitemap.build([Gori::Store::SitemapOriginEntry.new("https", "Spa.test", 9443, "GET", "/x")])
+    page = ->(scheme : String, port : Int32, path : String) { PR::Route.new(scheme, "spa.test", port, path, 1_i64) }
+    Gori::Sitemap.attach_page_routes!(hosts, [
+      page.call("http", 80, "/a/b"), page.call("http", 80, "/app/#/orders"), page.call("http", 80, "/app/users/1"),
+      page.call("https", 443, "/y"),
+    ], [Gori::Sitemap::Origin.new("http", "Spa.test", 80), Gori::Sitemap::Origin.new("http", "Spa.test", 81)],
+      Set{ {"http", "spa.test", 80, "/a"}, {"http", "spa.test", 80, "/a/b"}, {"http", "spa.test", 80, "/app"} })
+    hosts.map(&.label).should eq(["http://Spa.test", "https://Spa.test:9443"]) # in the tree's order, and none without a page
+    root = hosts[0]
+    {root.unrequested?, Gori::Sitemap.endpoint_count(root)}.should eq({false, 0})
+    grown = {} of String => Bool
+    Gori::Sitemap.post_order(root) { |n| grown[n.path] = n.unrequested? }
+    grown.reject("").should eq({
+      "/a" => false, "/a/b" => false, "/app" => false, "/app/#" => true, "/app/#/orders" => true,
+      "/app/users" => true, "/app/users/1" => true,
+    })
+  end
+
   it "shares a node with a JavaScript reference to the same path" do
     hosts = tree("/app")
     Gori::Sitemap.attach_page_routes!(hosts, [route("/admin/users")])
@@ -190,4 +209,25 @@ end
 
 private def tree(*targets : String) : Array(Gori::Sitemap::Node)
   Gori::Sitemap.build(targets.map { |t| Gori::Store::SitemapOriginEntry.new("https", "spa.test", 443, "GET", t) }.to_a)
+end
+
+describe "Gori::PageRoutes.filter" do
+  it "takes a query about an address, and none that asks what only an exchange has" do
+    ["", "host:a", "req.host:a -path~^/b", "url:x OR port:80", "scheme:https", "scope:in", "plain words", "GET",
+     "a.test:3000", "nosuch:field"].each { |q| PR.filter(q, nil).should_not be_nil, q }
+    ["status:200", "host:a status:404", "host:a OR -status:404", "method:GET", "method~^P", "body:x", "size:>1",
+     "NOT (host:a AND req.header:x)", "src:proxy", "static:false", "resp.status:200"].each { |q| PR.filter(q, nil).should be_nil, q }
+  end
+
+  # `path:/app status:>=foo` lists the requests under /app, and names the other term as ignored.
+  it "passes over a term QL drops, as the requests do" do
+    filter = PR.filter("path:/app status:>=foo", nil).not_nil!
+    filter.ql.should eq(Gori::QL.parse("path:/app"))
+    PR.filter("path:/app status:>=foo status:200", nil).should be_nil
+  end
+
+  it "names what a page has no answer for" do
+    PR.unanswered_note("host:a status:200 -method:GET status:5xx").should start_with(
+      "nobody requested these pages, so they have no status or method to match; narrow them with host:")
+  end
 end

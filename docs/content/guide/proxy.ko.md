@@ -222,7 +222,11 @@ ID가 한 행으로 접혔고 그 값이 모두 라우트이면 행에 `12 route
 
 직접 연 화면만 나옵니다. gori가 앱을 돌아다니지는 않습니다. 다른 origin에 있는 API에는 기본적으로 origin만 전달되므로, 그 요청으로는 화면을 알 수 없습니다. 브라우저 캐시나 서비스 워커에서 열린 페이지는 라우트와 구별되지 않아 함께 나옵니다. gori가 직접 보낸 요청은 읽지 않으며, 페이지가 실제로 열지 않은 주소를 거짓으로 알릴 수도 있습니다.
 
-`N paths` 개수는 트래픽만 세고, History, QL, OpenAPI 내보내기에는 라우트가 나타나지 않습니다. `history clear`를 하면 함께 지워집니다. `/` 쿼리를 쓰면 이 행은 숨겨지지만, `tag:`만 쓴 쿼리에서는 그대로 보입니다. CLI에서는 `gori run sitemap --routes`, MCP에서는 `include_routes`를 준 `list_sitemap`으로 같은 내용을 봅니다.
+`N paths` 개수는 트래픽만 세고, History, QL, OpenAPI 내보내기에는 라우트가 나타나지 않습니다. `history clear`를 하면 함께 지워집니다.
+
+주소를 묻는 `/` 쿼리(`host:`, `port:`, `path:`, `url:`, `scheme:`, `scope:`, `tag:`, 일반 텍스트)는 이 행에도 적용되어 맞는 행만 남습니다. `status:`나 `method:`처럼 요청에 대한 필드가 하나라도 있으면 모두 숨겨집니다. 해시 라우트는 주소창에 보이는 대로 찾습니다(`path:/app#/orders`). 어떤 호스트에서 페이지만 맞으면 호스트 행에 `0 paths`가 표시됩니다.
+
+CLI에서는 `gori run sitemap --routes`, MCP에서는 `include_routes`를 준 `list_sitemap`으로 같은 내용을 봅니다.
 
 ### OpenAPI 내보내기 {#openapi}
 

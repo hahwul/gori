@@ -8,8 +8,10 @@ require "json"
 # other CLI specs use).
 module Gori::CLI::Run
   def self.collect_sitemap_for_spec(store : Gori::Store, limit : Int32, in_scope : Bool = false,
-                                    untested : Bool = false, js_refs : Bool = false) : {Array(Gori::Sitemap::Node), Bool}
-    collect_sitemap(store, Gori::QL::EMPTY, limit, in_scope, true, true, untested: untested, js_refs: js_refs)
+                                    untested : Bool = false, js_refs : Bool = false,
+                                    routes : Bool = false, query : String = "") : {Array(Gori::Sitemap::Node), Bool}
+    collect_sitemap(store, Gori::QL.parse(query), limit, in_scope, true, true, untested: untested, js_refs: js_refs,
+      routes: routes, query: query)
   end
 
   def self.sitemap_truncation_notice_for_spec(truncated : Bool, limit : Int32) : String?
@@ -498,6 +500,33 @@ describe "gori run sitemap — coverage" do
       paths.should contain("/api/b")
       paths.should contain("/api/c")
       paths.should_not contain("/api/a")
+    end
+  end
+end
+
+describe "gori run sitemap --routes under a query" do
+  it "draws the pages the query matches, on a host with no matching request too" do
+    sitemap_store do |store|
+      {"spa.test" => "/app/users", "other.test" => "/login"}.each do |host, page|
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_000_i64, scheme: "https", host: host, port: 443,
+          method: "GET", target: "/api/me", http_version: "HTTP/1.1",
+          head: "GET /api/me HTTP/1.1\r\nHost: #{host}\r\nReferer: https://#{host}#{page}\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+      end
+      store.flush
+      text = ->(query : String) do
+        Gori::CLI::Output.sitemap_text(Gori::CLI::Run.collect_sitemap_for_spec(store, 100, routes: true, query: query)[0])
+      end
+      login = text.call("path:/login")
+      login.should contain("other.test  (0 paths)")
+      login.should contain("login  (route: no request fetched it)")
+      login.should_not contain("spa.test")
+      spa = text.call("host:spa.test")
+      spa.should contain("spa.test  (1 path)")
+      spa.should contain("users  (route: no request fetched it)")
+      spa.should_not contain("other.test")
+      text.call("method:GET").should_not contain("route")
     end
   end
 end

@@ -249,6 +249,34 @@ describe "MCP list_sitemap include_routes" do
     end
   end
 
+  it "gives the pages the query matches, and says why there are none under one on the response" do
+    with_store do |store|
+      {"spa.test" => "/app/users", "other.test" => "/login"}.each do |host, page|
+        CLOCK[0] += 1000
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: CLOCK[0], scheme: "https", host: host, port: 443,
+          method: "GET", target: "/api/me", http_version: "HTTP/1.1",
+          head: "GET /api/me HTTP/1.1\r\nHost: #{host}\r\nReferer: https://#{host}#{page}\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+      end
+      store.flush
+      store.set_sitemap_tag("spa.test", "/app", "todo")
+      tools = tools_for(store)
+      urls = ->(query : String) do
+        out = je(tools, "list_sitemap", {include_routes: true, query: query}.to_json)
+        {out["routes"].as_a.map(&.["url"].as_s), out["routes_total"].as_i, out["routes_note"]?.try(&.as_s)}
+      end
+      urls.call("host:spa.test").should eq({["https://spa.test/app/users"], 1, nil})
+      urls.call("path:/login").should eq({["https://other.test/login"], 1, nil})
+      urls.call("tag:todo").should eq({["https://spa.test/app/users"], 1, nil})
+      urls.call("-tag:todo").should eq({["https://other.test/login"], 1, nil})
+      urls.call("host:spa.test status:>=foo").should eq({["https://spa.test/app/users"], 1, nil}) # an ignored term
+      none = urls.call("host:spa.test method:GET")
+      {none[0], none[1]}.should eq({[] of String, 0})
+      none[2].not_nil!.should contain("no method to match")
+    end
+  end
+
   it "refuses include_routes with collapse_transport instead of dropping it" do
     with_store do |store|
       res = tools_for(store).call("list_sitemap", JSON.parse(%({"collapse_transport":true,"include_routes":true})))

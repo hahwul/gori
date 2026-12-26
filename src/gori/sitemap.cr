@@ -235,7 +235,7 @@ module Gori
         end
         insert(host_node, normalize_path(e.target), e.method)
       end
-      hosts.sort_by! { |h| {h.host, h.origin.try(&.scheme) || "", h.origin.try(&.port) || 0} }
+      sort_roots!(hosts)
     end
 
     # The HOST-level tree from distinct (host, method, target) triples: one root per bare host,
@@ -401,9 +401,10 @@ module Gori
     end
 
     # The node `segments` lead to under `host_node`, growing `unrequested` ones where the tree has
-    # none. Yields every node on the way, the last included.
+    # none. Yields every node on the way, the last included. `reached` answers whether a request
+    # the tree was built without has this path.
     private def self.grow_path(host_node : Node, segments : Array(String),
-                               variants : Hash(UInt64, Hash(String, Node)), & : Node ->) : Node
+                               variants : Hash(UInt64, Hash(String, Node)), reached : (String -> Bool)? = nil, & : Node ->) : Node
       node = host_node
       acc = ""
       last = segments.size - 1
@@ -416,9 +417,9 @@ module Gori
         else
           # A document captured as `/app?v=1` is a leaf, so what lies below `/app` needs a folder
           # beside it. That one a request did reach.
-          reached = i < last && captured_variant(node, seg, variants)
+          beside = i < last && captured_variant(node, seg, variants)
           node = node.child(seg)
-          node.unrequested = !reached
+          node.unrequested = !beside && !reached.try(&.call("#{acc}/#{seg}"))
         end
         acc = node.path.empty? ? "#{acc}/#{seg}" : node.path
         node.path = acc
@@ -431,19 +432,39 @@ module Gori
     # the root of its own origin. An origin the tree does not hold is hidden by a lens, so its
     # pages stay hidden with it. Runs where `attach_js_refs!` does, and before it, so what a
     # client did comes first among the grown siblings.
-    def self.attach_page_routes!(hosts : Array(Node), routes : Enumerable(PageRoutes::Route)) : Nil
+    #
+    # `left_out` and `reached` are what a query left out of the tree (`PageRoutes::Picked`): origins
+    # to add a root for, with no request below it, and paths that do have one.
+    def self.attach_page_routes!(hosts : Array(Node), routes : Enumerable(PageRoutes::Route),
+                                 left_out : Array(Origin) = [] of Origin, reached = Set(PageRoutes::Key).new) : Nil
       roots = {} of {String, String, Int32} => Node
       hosts.each { |h| h.origin.try { |o| roots[{o.scheme, o.host.downcase, o.port}] ||= h } }
+      added = left_out.to_h { |o| { {o.scheme, o.host.downcase, o.port}, o } }
+      drawn = hosts.size
       variants = {} of UInt64 => Hash(String, Node)
       routes.each do |r|
-        next unless root = roots[{r.scheme, r.host.downcase, r.port}]?
         segments, truncated = segments_of(r.path)
         next if segments.empty?
-        node = grow_path(root, segments, variants) { |n| n.on_route = true if n.unrequested? }
+        origin = {r.scheme, r.host.downcase, r.port}
+        next unless root = roots[origin]? || added[origin]?.try { |o| roots[origin] = empty_root(o).tap { |node| hosts << node } }
+        node = grow_path(root, segments, variants, ->(path : String) { reached.includes?({*origin, path}) }) do |n|
+          n.on_route = true if n.unrequested?
+        end
         next unless node.methods.empty?
         node.truncated = true if truncated
         node.route = r
       end
+      sort_roots!(hosts) if hosts.size > drawn
+    end
+
+    private def self.empty_root(origin : Origin) : Node
+      node = Node.new(origin.label)
+      node.origin = origin
+      node
+    end
+
+    private def self.sort_roots!(hosts : Array(Node)) : Array(Node)
+      hosts.sort_by! { |h| {h.host, h.origin.try(&.scheme) || "", h.origin.try(&.port) || 0} }
     end
 
     # The captured endpoint a templated reference names (`JsRefs.segment_matches?`), or nil — so

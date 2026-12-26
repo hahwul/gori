@@ -70,7 +70,7 @@ module Gori
             emit_cut(j, cut)
             emit_ignored_terms(j, dropped, query)
             emit_tag_capped(j, tag_capped)
-            emit_derived(j, parts.sum(&.bytesize), routes, unrequested)
+            emit_derived(j, parts.sum(&.bytesize), routes ? terms : nil, tags, unrequested)
             # The query as typed, not the tag-stripped residual: `FilterAst.partition` rejoins
             # what is left with spaces, so the words either side of a `tag:` would read as one run.
             emit_query_hint(j, query, {"tag"}) if entries.empty?
@@ -83,19 +83,27 @@ module Gori
       # The blocks beside the entries: pages no request fetched, and endpoints captured JavaScript
       # references and no request reached (#1243). NOT entries: an entry is a captured transport
       # key with counts, and these have none — mixing them in would also make
-      # `has_more`/`offset` page two different things. `used` as `fit_rows` takes it.
-      private def emit_derived(j : JSON::Builder, used : Int32, routes : Bool, unrequested : Bool) : Nil
-        used += emit_routes(j, used) if routes
+      # `has_more`/`offset` page two different things. `used` as `fit_rows` takes it. `routes` is the
+      # query the pages are filtered by, nil when they were not asked for.
+      private def emit_derived(j : JSON::Builder, used : Int32, routes : Sitemap::TagTerms?,
+                               tags : Hash({String, String}, String), unrequested : Bool) : Nil
+        used += emit_routes(j, used, routes, tags) if routes
         emit_unrequested(j, used) if unrequested
       end
 
       # The `routes` block under `include_routes`: pages a client was on that no captured request
-      # fetched (`PageRoutes`). Beside the entries and capped, as `emit_unrequested` is. Answers
-      # the bytes it took, so the block after it fits what is left.
+      # fetched (`PageRoutes`) and the query matches, its `tag:` terms included. Beside the entries
+      # and capped, as `emit_unrequested` is. Answers the bytes it took, so the block after it fits
+      # what is left.
       ROUTES_MAX = 500
 
-      private def emit_routes(j : JSON::Builder, used : Int32) : Int32
-        rows = store.page_routes(raise_on_error: true)[0]
+      private def emit_routes(j : JSON::Builder, used : Int32, terms : Sitemap::TagTerms,
+                              tags : Hash({String, String}, String)) : Int32
+        query = terms.ql || ""
+        filter = PageRoutes.filter(query, Scope.load(store))
+        rows = filter ? store.page_routes(read_control, filter: filter, raise_on_error: true)[0] : [] of PageRoutes::Route
+        rows = Sitemap.select_by_tags(rows, tags, terms) { |r| Store::SitemapOriginEntry.new(r.scheme, r.host, r.port, "GET", r.path) }
+        j.field "routes_note", PageRoutes.unanswered_note(query) unless filter
         parts = fit_rows(rows.first(ROUTES_MAX), used) do |rj, r, _|
           rj.object do
             rj.field "scheme", r.scheme
@@ -863,7 +871,7 @@ module Gori
           s.field "hide_static", boolprop("omit static assets (images, fonts, audio/video; never svg/css/js or status >= 400); = `-static:true`")
           s.field "untested", boolprop("only endpoints with no recorded flow from #{FlowSource::Kind.active.join("/", &.token)} and no saved fuzz run; while testing, re-call from offset 0 instead of paging")
           s.field "include_unrequested", boolprop("add `unrequested`: JS-referenced endpoints no request reached, from scan_js_endpoints (≤#{UNREQUESTED_MAX} within budget; `unrequested_total` = all); not filtered by `query`")
-          s.field "include_routes", boolprop("add `routes`: pages a client was on that no request fetched (SPA navigation, read from Referer and, while the operator has the DOM hooks on, from the page), with `flow_id` = newest request sent from the page and `document` = path it ran in, when known (≤#{ROUTES_MAX} within budget; `routes_total` = all); not filtered by `query`")
+          s.field "include_routes", boolprop("add `routes`: pages a client was on that no request fetched (SPA navigation, read from Referer and, while the operator has the DOM hooks on, from the page), with `flow_id` = newest request sent from the page and `document` = path it ran in, when known (≤#{ROUTES_MAX} within budget; `routes_total` = all); `query` filters them by `url` and `tag:`, one on anything else gives none")
           s.field "strict", boolprop("refuse a query with an invalid term (else it is dropped, BROADENING the result, and named in `ignored_terms`)")
           s.field "lenient", boolprop("free-text an unknown `field:` instead of refusing (a typo then matches nothing, like an empty project)")
         end

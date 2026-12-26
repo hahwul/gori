@@ -1256,7 +1256,7 @@ module Gori
           hosts.each_with_index do |host, i|
             io << '\n' if i > 0
             io << term_safe(host.label)
-            io << "  (" << sitemap_path_count(host.endpoints) << ')' if host.endpoints > 0
+            io << "  (" << sitemap_path_count(host.endpoints) << ')' unless host.unrequested?
             io << "  (js only — never requested)" if host.unrequested?
             io << '\n'
             sitemap_text_children(host, "", io)

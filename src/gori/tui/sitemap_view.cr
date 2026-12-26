@@ -241,10 +241,11 @@ module Gori::Tui
     # `untested` — keep only what no active tool has tested, by the same judgement as
     # `gori run sitemap --untested` (`Sitemap::Coverage`).
     #
-    # `routes` — attach the pages no request fetched (`PageRoutes`): off under a QL residual, as
-    # the references are, and with no toggle, since each is a page a client really was on.
+    # `routes` — which pages no request fetched to attach (`PageRoutes.filter`): the ones the QL
+    # residual matches, or none (nil) when it asks for more than an address. No toggle, since each
+    # is a page a client really was on. `lenses` is `combined` without the residual.
     record ReloadPlan, positives : Array(String), negatives : Array(String), combined : QL::Filter,
-      js_refs : Bool = false, untested : Bool = false, routes : Bool = false
+      js_refs : Bool = false, untested : Bool = false, routes : PageRoutes::Filter? = nil, lenses : QL::Filter = QL::EMPTY
 
     # Whether a worker fetch is in flight — the empty-tree note says so instead of "no
     # endpoints match" while the previous tree stays up.
@@ -278,8 +279,8 @@ module Gori::Tui
         @loaded = true
         return
       end
-      unnarrowed = !residual_has_terms?(residual)
-      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && unnarrowed, @untested, unnarrowed)
+      ReloadPlan.new(terms.positives, terms.negatives, combined, @js_refs && !residual_has_terms?(residual), @untested,
+        PageRoutes.filter(residual, @scope), flow_filter_of("", QL::EMPTY) || QL::EMPTY)
     end
 
     # The flow filter a query's QL half compiles to — the scope lens, the hide-static lens AND the
@@ -296,7 +297,7 @@ module Gori::Tui
     # What `fetch_reload` hands `apply_reload`: the endpoints, the tags, whether the project
     # holds no flows at all, the JavaScript references (empty with the toggle off) and the pages
     # no request fetched.
-    alias Fetched = {Array(Store::SitemapOriginEntry), Hash({String, String}, String), Bool, Array(Store::JsRefNode), Array(PageRoutes::Route)}
+    alias Fetched = {Array(Store::SitemapOriginEntry), Hash({String, String}, String), Bool, Array(Store::JsRefNode), PageRoutes::Picked?}
 
     # Reads only — safe off the main fiber. `control` lets the caller cancel a superseded read.
     #
@@ -306,18 +307,23 @@ module Gori::Tui
     def fetch_reload(store : Store, plan : ReloadPlan,
                      control : Store::QueryControl? = nil) : Fetched
       entries = store.sitemap_origin_entries(plan.combined, control: control)
+      cut = entries.size >= Store::SITEMAP_MAX
       js = plan.js_refs ? store.js_ref_nodes[0] : [] of Store::JsRefNode
       if plan.untested
-        gone = Sitemap::Coverage.load(store).reject_tested!(entries)
+        coverage = Sitemap::Coverage.load(store)
+        gone = coverage.reject_tested!(entries)
         js = Sitemap::Coverage.untested_refs(js, gone)
       end
-      routes = plan.routes ? store.page_routes(control)[0] : [] of PageRoutes::Route
+      routes = plan.routes.try do |filter|
+        PageRoutes.pick(store, filter, entries, plan.lenses, cut: cut, scope: @scope.try { |s| s if s.active? },
+          untested: coverage, control: control)
+      end
       {entries, store.sitemap_tags, entries.empty? && store.recent_flows(1).empty?, js, routes}
     end
 
     def apply_reload(entries : Array(Store::SitemapOriginEntry), tags : Hash({String, String}, String), plan : ReloadPlan,
                      no_flows : Bool = false, js : Array(Store::JsRefNode) = [] of Store::JsRefNode,
-                     routes : Array(PageRoutes::Route) = [] of PageRoutes::Route) : Nil
+                     routes : PageRoutes::Picked? = nil) : Nil
       @no_flows = no_flows
       prev_sel = selection_anchor
       prev_scroll = @scroll
@@ -326,8 +332,8 @@ module Gori::Tui
       # Right after the build, before tags and every fold — the order `collect_sitemap` (the
       # CLI) keeps too. With the scope lens on a reference is filtered by it here: the SQL lens
       # the entries came through never saw it, because a reference is not a flow. A page route is
-      # not one either.
-      PageRoutes.attach!(@hosts, routes, @scope, lens: @scope.try(&.active?) == true) unless routes.empty?
+      # not one either, and `PageRoutes.pick` did it.
+      PageRoutes.attach!(@hosts, routes) if routes
       unless js.empty? # `fetch_reload` reads none with the toggle off
         JsRefs.attach!(@hosts, js, @scope, lens: @scope.try(&.active?) == true)
       end
@@ -1463,21 +1469,20 @@ module Gori::Tui
         w = fold_aside(node).size
         w += methods_width(node.fold_methods) + COL_GAP unless node.fold_methods.empty?
         return rect.right - w - 1
-      elsif host && node.endpoints > 0
-        txt = node.endpoints == 1 ? "1 path" : "#{node.endpoints} paths"
-      elsif !node.methods.empty?
+      elsif !host && !node.methods.empty?
         return rect.right - methods_width(node.methods) - 1
       else
-        txt = derived_aside(node, host) || return nil
+        txt = text_aside(node, host) || return nil
       end
       rect.right - txt.size - 1
     end
 
-    # The aside of a row no captured request put in the tree: a page a client was on, else a path
-    # only JavaScript names, or a host nothing was captured from. `cluster_start` and
-    # `draw_cluster` both ask, so the label is clipped for exactly the aside that is drawn.
-    private def derived_aside(node : Node, host : Bool) : String?
-      return node.unrequested? ? JS_ASIDE : nil if host
+    # The aside of a host, or of a row no captured request put in the tree: a page a client was on,
+    # else a path only JavaScript names. A host counts its paths, and says `0 paths` when a query
+    # matched only pages there; one nothing was captured from is JavaScript's too. `cluster_start`
+    # and `draw_cluster` both ask, so the label is clipped for exactly the aside that is drawn.
+    private def text_aside(node : Node, host : Bool) : String?
+      return node.unrequested? ? JS_ASIDE : Gori.plural(node.endpoints, "path") if host
       return ROUTE_ASIDE if node.route
       node.js_only? ? JS_ASIDE : nil
     end
@@ -1544,11 +1549,9 @@ module Gori::Tui
             methods_width(node.fold_methods) + COL_GAP
           end
         draw_aside(screen, rect, y, bg, fold_aside(node), label_end, shift)
-      elsif host && node.endpoints > 0
-        draw_aside(screen, rect, y, bg, node.endpoints == 1 ? "1 path" : "#{node.endpoints} paths", label_end)
       elsif !host && !node.methods.empty?
         draw_methods(screen, rect, y, bg, node.methods, label_end)
-      elsif aside = derived_aside(node, host)
+      elsif aside = text_aside(node, host)
         draw_aside(screen, rect, y, bg, aside, label_end)
       end
     end

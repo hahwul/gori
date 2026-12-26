@@ -8503,3 +8503,32 @@ way frameworks do. It missed most of what was hidden there and reported fields o
   name is asked by itself.
 - **Left out:** names that only show once a parameter that was found is set. The page with that parameter is
   another request, and mining it reads its names. Fields of a JSON object that refuses unknown ones only there.
+
+### 2026-12-26: A query about the address covers the page routes (#2422)
+
+Refines: 2026-12-25 "A page nobody fetched is a route, and never a flow". No `/` query but one of `tag:`
+terms drew a route, so `path:/orders` hid the one row that was called that. MCP had the opposite fault:
+`include_routes` listed every host's pages whatever the query said.
+
+- **A route has an address and nothing else, so that is what a query may ask.** `PageRoutes::QUERY_FIELDS`
+  are host, port, path, url, scheme and scope, and plain text goes with them. One term about anything else
+  leaves out every route, a negated one too: nobody got an answer other than 404 from a page nobody asked
+  for. The CLI and MCP name the field. The tree does not, since the entries it draws are the answer. A term
+  QL drops is dropped here as well, or the pages would answer another query than the requests beside them.
+- **The SQL the flows are matched by judges them too** (`Store#matching_routes`), on a row made of each
+  address. A second reading of the grammar would drift from the first, and with this the rows of a page and
+  of a request for it come and go together. `scope:` alone is asked of the rules first, because they judge
+  a hash route on its document, as the lens does.
+- **A host with a page that matches and no request that does keeps its row,** and says `0 paths`. The count is
+  of requests and stays so.
+- **A query does not bring back a host that something else hides.** A lens or Untested may hide it, or the read
+  may have stopped short of it, and then a request there may well match. The tree under a query cannot tell
+  why a host is missing, so `PageRoutes.pick` asks. It also asks which folders on the way to a page a request
+  did reach: `/app` is not "never requested" because the query was for `/app/users`. Both are index seeks,
+  because the tree is read again at every poll. Reading those origins whole held the screen for 0.2 s with
+  twenty of 10,000 endpoints. The `routes` of MCP are a list beside the endpoints and no tree, so only the
+  query and its `tag:` terms filter them.
+- **`-tag:` takes the folders and the host it empties with it.** A bare host row now says `0 paths`, and one with
+  nothing below it would say that of a host the filter had excluded.
+- **JavaScript references stay hidden under a query.** A reference is a guess at an address, often with a
+  hole in it (`/users/{expr}`), and a filter that is right about those is another question.
