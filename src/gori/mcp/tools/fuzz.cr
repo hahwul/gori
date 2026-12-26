@@ -282,6 +282,34 @@ module Gori
         fjob.release_ordering # the engine has returned, and a raise below must not skip it
         finish_fuzz_persistence(fjob, fjob.status == :running ? :error : fjob.status)
         finalize_job(fjob)
+        trim_fuzz_rows
+      end
+
+      # Hold the finished jobs' rows to `FUZZ_MAX_RETAINED_BYTES`, the longest-finished first.
+      # A live job is not counted: it ends here itself.
+      private def trim_fuzz_rows(cap : Int64 = FUZZ_MAX_RETAINED_BYTES) : Nil
+        finished = @jobs.values.reject { |job| job.live? || job.results.empty? }
+        held = finished.sum(0_i64, &.retained_bytes)
+        return if held <= cap
+        finished.sort_by! { |job| job.ended_at_ms || 0_i64 }
+        finished.each do |job|
+          break if held <= cap
+          held -= job.retained_bytes
+          job.empty_results
+        end
+      end
+
+      # Whether rows are missing here, and why when they were let go after the run.
+      private def emit_rows_kept(j : JSON::Builder, fjob : FuzzJob) : Nil
+        j.field "results_truncated", fjob.truncated? || fjob.results_emptied?
+        j.field "results_emptied", fuzz_emptied_note(fjob) if fjob.results_emptied?
+      end
+
+      private def fuzz_emptied_note(fjob : FuzzJob) : String
+        where = fjob.persistence.try { |p| "get_fuzz_run{run_id:#{p.run_id}} pages them" if p.run_id > 0 } ||
+                "run it again with save_results:true to keep them"
+        "this job's rows were let go to make room for later jobs' " \
+        "(#{FUZZ_MAX_RETAINED_BYTES // (1024 * 1024)} MB together); its counters and clusters stay, and #{where}"
       end
 
       # Apply one fuzz event to the job, contained: a callback failure records the
@@ -492,7 +520,7 @@ module Gori
         # matches keep the full cap. `results_truncated` is set by either stop, honestly.
         # The stop row rides the match budget too: it arrives LAST, exactly when a failing
         # sweep has already spent the unmatched one, and it is the row the run ended on.
-        if fjob.results.size >= FUZZ_MAX_STORED
+        if fjob.results.size >= FUZZ_MAX_STORED || fjob.stored_bytes >= FUZZ_MAX_STORED_BYTES
           fjob.truncated = true
           return
         end
@@ -504,10 +532,10 @@ module Gori
           fjob.unmatched_stored += 1
         end
         # Metrics only: History and the saved run already took the bytes, and no page returns
-        # them. Kept, they pinned +1 GB per finished 4,000-row job of 256 KB pages. A row cut at
-        # the capture ceiling keeps its body, the one thing its `incomplete_reason` is read from.
-        capped = r.incomplete? && (r.body.try(&.size) || 0) >= Proxy::Codec::Body::CAPTURE_READ_MAX
-        fjob.results << (capped ? r : Fuzz::Clusters.metrics_only(r))
+        # them. Kept, they pinned +1 GB per finished 4,000-row job of 256 KB pages.
+        row = r.without_bytes
+        fjob.stored_bytes += row.held_bytes
+        fjob.results << row
         fjob.result_flow_ids << flow_id
         fjob.result_flow_source_refs << flow_ref
       end
@@ -592,7 +620,7 @@ module Gori
                 "but the transcript may be short of what the origin sent"
             end
             j.field "stored_results", fjob.results.size
-            j.field "results_truncated", fjob.truncated?
+            emit_rows_kept(j, fjob)
             j.field "record_history", fjob.record_history.to_s
             emit_fuzz_save_state(j, fjob)
             j.field("tls_preset", fjob.tls_preset) if fjob.tls_preset
@@ -601,7 +629,7 @@ module Gori
             j.field "history_truncated", fjob.history_truncated?
             j.field "job_complete", fjob.status != :running
             j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
-            j.field("first_error_class", fuzz_first_error_class(fjob)) if fuzz_all_failed?(fjob)
+            j.field("first_error_class", fjob.first_error_class) if fuzz_all_failed?(fjob)
             # Why the run's own `stop_on` ended it (issue #1240) — present only for a
             # :condition_met run, so a non-stop_on job's status object is unchanged.
             j.field("stop_reason", Serialize.text(fjob.stop_reason)) if fjob.stop_reason
@@ -670,7 +698,7 @@ module Gori
             # end of this ordering as it lands, so page on from `next_offset` (offset + returned).
             j.field "rows_pending", pending if pending > 0
             j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
-            j.field "results_truncated", fjob.truncated?
+            emit_rows_kept(j, fjob)
             j.field "history_truncated", fjob.history_truncated?
             emit_fuzz_save_state(j, fjob)
             emit_match_note(j, fjob)
@@ -697,13 +725,6 @@ module Gori
 
       private def fuzz_incomplete_reason(fjob : FuzzJob) : String?
         incomplete_reason(fjob.status) || (fuzz_all_failed?(fjob) ? "all_failed" : nil)
-      end
-
-      # The class of the first failure kept, so an agent can tell a closed port from a TLS
-      # mismatch without paging rows.
-      private def fuzz_first_error_class(fjob : FuzzJob) : String?
-        fjob.results.each { |r| (c = Fuzz::Shape.error_class(r.error)) && return c.label }
-        nil
       end
 
       # Answered, but as a rate limit: those payloads were not tested, and nothing else in
@@ -1865,7 +1886,7 @@ module Gori
         s.field "sni", strprop("TLS SNI override, independent of Host (vhost confusion / domain fronting)")
         s.field "tls_preset", strprop("ClientHello fingerprint for the run: #{Settings::TLS_PRESET_NAMES.join(" | ")}. Approximate, NOT byte-exact JA3; https only")
         s.field "keep_alive", boolprop("reuse connections (default true). false dials per request (connection-scoped rate limits, LB pinning)")
-        s.field "backoff", boolprop("wait out a 429 (or a 503 with Retry-After) and re-send it, up to twice (default true). false keeps the rate-limited answer as the row, for a run that tests the limiter")
+        s.field "backoff", boolprop("wait out a 429 (or a 503 with Retry-After) and re-send it while the origin still lets some requests through (default true). false keeps the rate-limited answer as the row, for a run that tests the limiter")
         s.field "http2", boolprop("use real HTTP/2 (default false; a run seeded from an h2 flow selects it)")
         s.field "http3", boolprop("use HTTP/3 (https only; an h3 seed selects it)")
         s.field "max_requests", intprop("caller cap on total requests")

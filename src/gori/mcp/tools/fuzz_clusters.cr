@@ -99,7 +99,7 @@ module Gori
               j.field "matched_only", matched_only
               # Members this job's row cache holds, against the cluster's whole count.
               j.field "members_retained", rows.count { |r| Fuzz::Clusters.key(r)[0] == id }
-              if cluster.count > picked.size && !matched_only
+              if fjob.results_emptied? ? (matched_only ? cluster.matched : cluster.count) > 0 : cluster.count > picked.size && !matched_only
                 j.field "members_note", fuzz_members_note(fjob)
               end
               j.field "job_complete", fjob.status != :running
@@ -130,7 +130,7 @@ module Gori
             end
             j.field "job_complete", fjob.status != :running
             j.field "incomplete_reason", incomplete_reason(fjob.status)
-            j.field "results_truncated", fjob.truncated?
+            emit_rows_kept(j, fjob)
             emit_fuzz_save_state(j, fjob)
             emit_sent_as_text(j, fjob.engine.unresolved_bind)
           end
@@ -138,6 +138,7 @@ module Gori
       end
 
       private def fuzz_members_note(fjob : FuzzJob) : String
+        return fuzz_emptied_note(fjob) if fjob.results_emptied?
         where = fjob.persistence.try { |p| "get_fuzz_run{run_id:#{p.run_id}, cluster} pages every member" } ||
                 "start the job with save_results:true to keep every member row"
         "this live job keeps only interesting rows (matched, errored, re-sent, truncated); " \
