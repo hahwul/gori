@@ -160,7 +160,7 @@ module Gori
           end
         end
 
-        run = log.runs[0]
+        run = log.runs!.first
         descriptors = run.tool.driver.rules || [] of ::Sarif::ReportingDescriptor
         # Finish each result while its flow is in hand. Retaining all FlowDetails until
         # annotation kept every raw body alive even when none appeared in the report.

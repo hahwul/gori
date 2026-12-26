@@ -19,6 +19,16 @@ describe Gori::Cvss do
     canonical.should start_with("CVSS:4.0/")
   end
 
+  it "keeps scoring unordered v4 metrics without dropping optional or invalid fields" do
+    base = "AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    shuffled = "CVSS:4.0/U:Red/#{base}/E:P"
+    Gori::Cvss.resolve(shuffled).should eq({8.9, Gori::Store::Severity::High, "CVSS:4.0/#{base}/E:P/U:Red"})
+    Gori::Cvss.canonical("cvss:4.0/e:p/#{base.downcase}").should eq("CVSS:4.0/#{base}/E:P")
+    Gori::Cvss.parse("#{shuffled}/AV:L").should be_nil
+    Gori::Cvss.parse("#{shuffled}/XX:N").should be_nil
+    Gori::Cvss.parse("CVSS:4.0/U:Red /#{base}").should be_nil
+  end
+
   it "resolves CVSS v2.0 vector string" do
     res = Gori::Cvss.resolve("AV:N/AC:L/Au:N/C:P/I:P/A:P")
     res.should_not be_nil
