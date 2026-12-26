@@ -67,10 +67,14 @@ describe "the strip's mark keys" do
 
   it "lets esc drop the marks before it leaves the strip" do
     i_clear = table.index { |l| l.includes?("key.escape?") && l.includes?("subtab_marked_count") }
-    i_leave = table.index { |l| l.includes?("key.escape?") && l.includes?("key.up?") }
+    # Up now moves to the previous sidebar row. Esc still clears marks
+    # first, then returns to the top bar in either layout.
+    i_leave = table.index { |l| l.strip == "when key.escape?" }
     i_clear.should_not be_nil, "no esc-clears-marks arm"
     i_leave.should_not be_nil, "no esc-pops-to-menu arm"
     i_clear.not_nil!.should be < i_leave.not_nil!
+    table[i_clear.not_nil! + 1].should contain("subtab_mark_clear")
+    table[i_leave.not_nil! + 1].should contain("focus_pane(:menu)")
   end
 
   it "never gives the mark verbs a chord — they are menu rows, the keys live here" do

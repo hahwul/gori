@@ -70,7 +70,7 @@ module Gori::Tui
     def render_body(screen : Screen, rect : Rect, focus : Symbol) : Nil
       @subtab_start = BodyChrome.framed_body(screen, rect, false, focus == :subtabs,
         subtab_labels, @sub, @subtab_start,
-        find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
+        tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
         view.render(screen, content, focus == :body, hooks.on?, scoped?)
       end
       render_state(screen, rect)
@@ -78,10 +78,15 @@ module Gori::Tui
 
     # The hooks' state at the right end of the strip, dropped where the chips leave no room.
     private def render_state(screen : Screen, rect : Rect) : Nil
-      strip = BodyChrome.strip_rect(rect, strip: true, shell: body_shell?) || return
+      sidebar = SubtabSidebar.layout(tab, rect)
+      strip = if sidebar
+                Rect.new(sidebar.content.x, rect.y, sidebar.content.w, 1)
+              else
+                BodyChrome.strip_rect(rect, strip: true, shell: body_shell?) || return
+              end
       text = state_label
       x = strip.right - 1 - Screen.draw_width(text)
-      return if x < strip.x + SUBS.sum(&.size) + 16
+      return if x < strip.x + (sidebar ? 0 : SUBS.sum(&.size) + 16)
       screen.text(x, strip.y, text, hooks.active? ? Theme.orange : Theme.muted, Theme.bg)
     end
 
@@ -100,7 +105,7 @@ module Gori::Tui
     end
 
     private def content(rect : Rect) : Rect
-      BodyChrome.content_rect(rect, strip: true, shell: body_shell?)
+      BodyChrome.content_rect(rect, tab: tab, strip: true, shell: body_shell?)
     end
 
     def body_badge : Symbol

@@ -1,4 +1,5 @@
 require "./screen"
+require "./subtab_sidebar"
 require "./activity_view"
 require "./theme"
 require "./frame"
@@ -565,10 +566,10 @@ module Gori::Tui
     # Reserve the strip even on the smallest terminals. Only Overview splits the
     # remaining height between the facts band and an editable description.
     # Contract: `spec/tui/contract_render_bounds_spec.cr`.
-    private def overview_h(rect : Rect) : Int32
+    private def overview_h(rect : Rect, strip_h : Int32) : Int32
       return 0 unless @pane == :desc
       plan = overview_plan(rect)
-      {plan.rows + (plan.signpost ? 1 : 0) + 2, overview_budget(rect) + 2, OVERVIEW_CAP, {rect.h - STRIP_H, 0}.max}.min
+      {plan.rows + (plan.signpost ? 1 : 0) + 2, overview_budget(rect) + 2, OVERVIEW_CAP, {rect.h - strip_h, 0}.max}.min
     end
 
     # Width carved off the RIGHT of the OVERVIEW band for the AT A GLANCE viz pane, or 0
@@ -589,9 +590,9 @@ module Gori::Tui
 
     # Leave at least seven rows for the description and keep the strip and
     # facts in place. Omit the entire card when even one event cannot fit.
-    private def recent_card(rect : Rect, facts : Int32) : Rect?
+    private def recent_card(rect : Rect, facts : Int32, strip_h : Int32) : Rect?
       return unless @pane == :desc && rect.w >= 40 && !@recent_events.empty?
-      top = rect.y + STRIP_H + facts
+      top = rect.y + strip_h + facts
       height = {@recent_events.size + 2, rect.bottom - top - 7}.min
       Rect.new(rect.x, top, rect.w, height) if height >= 3
     end
@@ -616,11 +617,14 @@ module Gori::Tui
     # The whole content rect belongs to whichever sub-tab is showing; nil when the body is too
     # small to draw a card at all.
     private def active_card(rect : Rect) : Rect?
-      oh = overview_h(rect)
-      oh += recent_card(rect, oh).try(&.h) || 0
+      sidebar = SubtabSidebar.layout(:project, rect)
+      strip_h = sidebar ? 0 : STRIP_H
+      rect = sidebar.content if sidebar
+      oh = overview_h(rect, strip_h)
+      oh += recent_card(rect, oh, strip_h).try(&.h) || 0
       content = Rect.new(rect.x, rect.y + oh, rect.w, {rect.h - oh, 0}.max)
       return nil if content.h < 3 || content.w < 4
-      Rect.new(content.x, content.y + STRIP_H, content.w, {content.h - STRIP_H, 0}.max)
+      Rect.new(content.x, content.y + strip_h, content.w, {content.h - strip_h, 0}.max)
     end
 
     # The card rect IFF `pane` is the sub-tab currently showing. Every per-pane hit-test goes
@@ -649,6 +653,9 @@ module Gori::Tui
     # body isn't drawing).
     def strip_chip_at(rect : Rect, mx : Int32, my : Int32) : Symbol?
       return nil if rect.empty?
+      if sidebar = SubtabSidebar.layout(:project, rect)
+        return sidebar.index_at(mx, my, PANES.size, pane_index, @strip_start).try { |i| PANES[i] }
+      end
       strip = strip_rect(rect)
       return nil unless strip.contains?(mx, my)
       seg = Chrome.strip_segments(strip, PANE_LABELS, pane_index, @strip_start).find { |(_, r)| r.contains?(mx, my) }
@@ -657,8 +664,13 @@ module Gori::Tui
 
     def pane_at(rect : Rect, mx : Int32, my : Int32) : Symbol?
       return nil if rect.empty? || !rect.contains?(mx, my)
-      return strip_chip_at(rect, mx, my) if strip_rect(rect).contains?(mx, my)
-      return :overview if my < rect.y + STRIP_H + overview_h(rect)
+      if sidebar = SubtabSidebar.layout(:project, rect)
+        return strip_chip_at(rect, mx, my) if sidebar.rect.contains?(mx, my)
+        return :overview if my < rect.y + overview_h(sidebar.content, 0)
+      else
+        return strip_chip_at(rect, mx, my) if strip_rect(rect).contains?(mx, my)
+        return :overview if my < rect.y + STRIP_H + overview_h(rect, STRIP_H)
+      end
       return nil unless card = active_card(rect)
       card.contains?(mx, my) ? @pane : nil
     end
@@ -1575,9 +1587,17 @@ module Gori::Tui
       @capturing = capturing
       @live_bind = live_bind
       @proxy = proxy
-      @strip_start = Chrome.render_tab_strip(screen, strip_rect(rect), PANE_LABELS, pane_index, strip_focused, @strip_start)
-      oh = overview_h(rect)
-      band = Rect.new(rect.x, rect.y + STRIP_H, rect.w, oh)
+      outer = rect
+      sidebar = SubtabSidebar.layout(:project, rect)
+      if sidebar
+        @strip_start = sidebar.render(screen, PANE_LABELS, pane_index, strip_focused, @strip_start)
+        rect = sidebar.content
+      else
+        @strip_start = Chrome.render_tab_strip(screen, strip_rect(rect), PANE_LABELS, pane_index, strip_focused, @strip_start)
+      end
+      strip_h = sidebar ? 0 : STRIP_H
+      oh = overview_h(rect, strip_h)
+      band = Rect.new(rect.x, rect.y + strip_h, rect.w, oh)
       vw = viz_width(band.w)
       ov_rect = vw > 0 ? Rect.new(band.x, band.y, band.w - vw - 1, band.h) : band
       # The plan is derived from the BODY rect (the one `overview_h` sized the band from) and
@@ -1589,8 +1609,8 @@ module Gori::Tui
         render_overview(screen, ov_rect, overview_plan(rect))
         render_analytics(screen, Rect.new(band.right - vw, band.y, vw, band.h)) if vw > 0
       end
-      render_recent(screen, recent_card(rect, oh))
-      return unless card = active_card(rect)
+      render_recent(screen, recent_card(rect, oh, strip_h))
+      return unless card = active_card(outer)
       case @pane
       when :scope     then render_scope_card(screen, card, focused)
       when :overrides then render_overrides_card(screen, card, focused)

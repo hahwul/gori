@@ -214,11 +214,32 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
+  # A prompt can outlive the document it opened on. Check both before
+  # quoting a count and after confirmation, even if the new text also matches.
+  @search_document : (Int64 | UInt64)?
+
+  private def search_document_id : (Int64 | UInt64)?
+    case @search_target
+    when :notes            then notes_controller.view.current_note_id
+    when :repeater_request then repeater_controller.current_view.try(&.object_id)
+    when :fuzz_template    then fuzzer_controller.current_view.try(&.object_id)
+    when :decoder_input    then decoder_controller.input_area.object_id
+    when :intercept        then intercept_controller.view.editor_target_id
+    end
+  end
+
+  private def same_search_document? : Bool
+    return true if @search_document == search_document_id
+    close_search
+    @toast = "document changed — replace cancelled"
+    false
+  end
+
   # ↵ in replace mode: gate the bulk edit behind the standard confirm (the same
   # pattern as the REMOVE MARKER guard). An empty replacement is a legitimate
   # "delete every match", so it's worded that way rather than rejected.
   private def request_replace_confirm : Nil
-    return unless replace_target?
+    return unless replace_target? && same_search_document?
     # With an empty query or zero hits the find row already describes the result.
     return if @search_buffer.empty?
     n = search_match_count
@@ -244,6 +265,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   private def run_replace(query : String, replacement : String) : Nil
+    return unless same_search_document?
     n = case @search_target
         when :repeater_request then repeater_controller.current_view.try(&.request_replace_matches(query, replacement)) || 0
         when :notes            then notes_controller.view.replace_matches(query, replacement)
@@ -307,6 +329,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return refuse_hex_search("repeater.toggle-hex")
     end
     @search_target = target
+    @search_document = search_document_id
     reset_search_prompt
     @search_open = true
     unless last = @search_last

@@ -24,7 +24,8 @@ module Gori::Tui
 
     def initialize(host : Host)
       super(host)
-      @view = RewriterView.new
+      @filter = RowFilter.new
+      @view = RewriterView.new(@filter)
       @sel = 0
       @scroll = 0
       # `rules` writes a value, `extract` reads one, `bindings` says whether the read worked.
@@ -56,7 +57,6 @@ module Gori::Tui
       @preview_host = ""
       # What the OUTPUT pane was last computed from — see `sync_preview_out`.
       @out_key = nil.as({Int32, Store::RuleTarget, UInt32, UInt32, UInt64}?)
-      @filter = RowFilter.new # the RULES list's `/` bar
       @view.on_scroll = ->(pos : Scrollbars::Position) do
         @focus = :list
         if @sub == :rules
@@ -128,17 +128,6 @@ module Gori::Tui
       @sub = :rules
       @focus = :list
       @filter.start
-    end
-
-    # The `/` bar takes the RULES card's top row while it is shown. ONE definition, read by
-    # render and by every hit-test, so a click can never resolve to a row the bar is on.
-    private def filter_row?(inner : Rect) : Bool
-      @sub == :rules && @filter.shown? && inner.h > 1
-    end
-
-    private def rules_list_rect(inner : Rect) : Rect
-      return inner unless filter_row?(inner)
-      Rect.new(inner.x, inner.y + 1, inner.w, inner.h - 1)
     end
 
     private def extract_list : Array(Store::ExtractRule)
@@ -283,8 +272,6 @@ module Gori::Tui
     end
 
     private def render_rules(screen : Screen, inner : Rect, body_focused : Bool) : Nil
-      @filter.render_bar(screen, Rect.new(inner.x + 1, inner.y, inner.w - 2, 1)) if filter_row?(inner)
-      inner = rules_list_rect(inner)
       source = rules_engine.rules
       list = rule_list(source)
       @sel = @sel.clamp(0, {list.size - 1, 0}.max)
@@ -586,7 +573,7 @@ module Gori::Tui
         if @sub != :rules
           @view.sub_row_capacity(@last_body)
         elsif @focus == :list
-          @view.list_row_capacity(rules_list_rect(@last_body))
+          @view.list_row_capacity(@last_body)
         else
           return nil
         end
@@ -701,7 +688,7 @@ module Gori::Tui
 
     private def preview_available? : Bool
       return false if @last_body.empty?
-      @view.preview_shown?(rules_list_rect(@last_body))
+      @view.preview_shown?(@last_body)
     end
 
     private def enter_preview_in : Nil
@@ -713,8 +700,7 @@ module Gori::Tui
       @host.focus_body
       inner = BodyChrome.frame_inner(rect, shell: body_shell?)
       @last_body = inner
-      # The strip rides the RULES card, which the `/` bar pushes down a row: test where it is drawn.
-      if s = @view.sub_at(rules_list_rect(inner), mx, my, @sub)
+      if s = @view.sub_at(inner, mx, my, @sub)
         unless s == @sub
           @sub = s
           @sub_sel = 0
@@ -733,7 +719,6 @@ module Gori::Tui
         return true
       end
       # The RULES list's scroll gauge rides the card's right hairline, which `row_at` excludes.
-      inner = rules_list_rect(inner)
       count = rule_list.size
       if row = @view.rules_gauge_row_at(inner, mx, my, count)
         @focus = :list
@@ -767,7 +752,7 @@ module Gori::Tui
     end
 
     def handle_drag(rect : Rect, mx : Int32, my : Int32) : Nil
-      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
+      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
       case @focus
       when :preview_in
         body = @view.preview_input_body(inner)
@@ -781,7 +766,7 @@ module Gori::Tui
     end
 
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
+      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
       case @focus
       when :preview_in
         body = @view.preview_input_body(inner)
@@ -917,8 +902,11 @@ module Gori::Tui
     # the pane under the pointer (#956); the other sub-tabs are one list and take the plain
     # wheel.
     def handle_wheel_at(step : Int32, mx : Int32, my : Int32, rect : Rect) : Bool
+      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
+      # These three fixed pages share the body's focus. Only a click or Tab
+      # changes pages, never a wheel over the sidebar while typing a sample.
+      return true if SubtabSidebar.layout(tab, inner).try(&.rect.contains?(mx, my))
       return handle_wheel(step) unless @sub == :rules
-      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
       pin = @view.preview_input_body(inner)
       pout = @view.preview_output_body(inner)
       if !pin.empty? && pin.contains?(mx, my)

@@ -32,6 +32,11 @@ private class FindPromptRunner < Runner
   getter search_cx : Int32
   getter search_replace_cx : Int32
   property match_buffer = TextArea.new
+
+  private def search_document_id : UInt64
+    @match_buffer.object_id
+  end
+
   property empty_lists = ""
 
   def prepare(value : String, caret : Int32, *, replace : Bool = false) : Nil
@@ -44,6 +49,7 @@ private class FindPromptRunner < Runner
     @overlay = OverlayKind::None
     @search_open = true
     @search_target = :notes
+    @search_document = search_document_id
     @search_buffer = value
     @search_cx = caret
     @search_replace = replace
@@ -187,6 +193,17 @@ describe "reopening the find prompt" do
 end
 
 describe "find and replace feedback" do
+  it "cancels replacement if a different document now has the same match" do
+    runner = FindPromptRunner.allocate
+    runner.match_buffer = TextArea.new("tag B")
+    runner.prepare("tag", 3, replace: true)
+    runner.match_buffer = TextArea.new("tag A tag")
+    runner.press(Termisu::Input::Key::Enter)
+    runner.@search_open.should be_false
+    runner.@toast.not_nil!.should contain("document changed")
+    runner.match_buffer.text.should eq("tag A tag")
+  end
+
   it "names a replacement refusal inside the visible prompt" do
     {
       {"needle", "needle\xFF", "invalid UTF-8"},
@@ -194,7 +211,7 @@ describe "find and replace feedback" do
     }.each do |(query, text, message)|
       runner = FindPromptRunner.allocate
       runner.prepare(query, 0, replace: true)
-      runner.match_buffer = TextArea.new(text)
+      runner.match_buffer.set_text(text)
       runner.press(Termisu::Input::Key::Enter)
       runner.paint.should contain(message)
 

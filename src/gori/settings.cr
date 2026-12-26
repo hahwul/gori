@@ -473,6 +473,7 @@ module Gori
       parse_retention(root["retention"]?)
       self.listeners = parse_listeners(root["listeners"]?)
       self.tab_prefs = parse_tab_prefs(root["tabs"]?)
+      parse_subtab_sidebars(root["subtab_sidebars"]?)
       self.hostname_overrides = parse_hostname_overrides(root["hostname_overrides"]?)
       parse_env(root["env"]?)
       parse_user_agents(root["user_agents"]?)
@@ -1009,6 +1010,8 @@ module Gori
         merge_entry_list(mine, base, disk, list)
       elsif factory_reset
         mine # what a fresh install would hold — nil drops the key entirely
+      elsif k == "subtab_sidebars"
+        merge_subtab_sidebars(mine, base, disk)
       elsif defaults = PREFERENCE_DEFAULTS[k]?
         merge_preferences(k, mine, base, disk, defaults)
       else
@@ -1393,7 +1396,7 @@ module Gori
     # rename, and catches an addition as soon as any example populates the new section.
     SECTION_KEYS = %w[
       theme mouse mouse_drag pretty_bodies layout statusline display companion notifications general update
-      network upstream_rules outbound_tls retention listeners editor tabs hostname_overrides
+      network upstream_rules outbound_tls retention listeners editor tabs subtab_sidebars hostname_overrides
       env scan_rules oast_providers hotkeys mine fuzzer probe discover decoder rewriter
       hooks colormarker saved_views redaction mcp mcp_permissions mcp_features user_agents
     ]

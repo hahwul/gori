@@ -278,6 +278,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       apply_overlay_outcome(ov, outcome)
       return true
     end
+    return false if subtab_sidebar(layout.body).try(&.rect.contains?(mx, my))
     tab_double_click(layout, mx, my)
   end
 
@@ -301,6 +302,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return
     end
     return unless renameable_subtabs? && @overlay.none? && !@space_menu_open && !copy_as_shown? && !send_to_shown? && !@rename_open && !@tag_edit_open && subtabs_shown?
+    if sidebar = subtab_sidebar(layout.body)
+      sidebar_index_at(sidebar, mx, my).try { |idx| open_rename(idx) }
+      return
+    end
     sub_rect = BodyChrome.strip_rect(layout.body, strip: true, strip_divider: subtab_strip_divider?, shell: body_shell?)
     return unless sub_rect && sub_rect.contains?(mx, my)
     icon, chips = subtab_strip_split(sub_rect)
@@ -422,10 +427,22 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
-  # Click a Repeater/Notes sub-tab chip (carved off the body's top row). Returns true
-  # when the click landed on the strip row (handled), false to fall through to body.
-  # strip_divider must match framed_body (Repeater carves chips only; filter owns hairline).
+  # Click and rename resolve the same filtered row at the current scroll offset.
+  private def sidebar_index_at(sidebar : SubtabSidebar, mx : Int32, my : Int32) : Int32?
+    sidebar.index_at(mx, my, subtab_labels.size, current_subtab_index, current_subtab_start, current_subtab_hidden)
+  end
+
   private def click_subtab_strip(body : Rect, mx : Int32, my : Int32) : Bool
+    if sidebar = subtab_sidebar(body)
+      return false unless sidebar.rect.contains?(mx, my)
+      if sidebar.header.contains?(mx, my) && @tabs[@active_tab]?.try(&.subtab_find_shown?)
+        open_subtab_find_from_click
+      elsif idx = sidebar_index_at(sidebar, mx, my)
+        jump_subtab(idx)
+        focus_pane(:subtabs)
+      end
+      return true
+    end
     sub_rect = BodyChrome.strip_rect(body, strip: subtabs_shown?, strip_divider: subtab_strip_divider?, shell: body_shell?)
     return false unless sub_rect && sub_rect.contains?(mx, my)
     # The strip owns its CHIP row; the hairline under it is the body's top boundary, and
@@ -460,6 +477,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # `click_subtab_strip`, which owns the strip row outright.
   private def subtab_find_pill_hit?(body : Rect, mx : Int32, my : Int32) : Bool
     return false unless subtabs_shown? && !subtab_strip_self_drawn?
+    if sidebar = subtab_sidebar(body)
+      return sidebar.header.contains?(mx, my) && (@tabs[@active_tab]?.try(&.subtab_find_shown?) || false)
+    end
     sub_rect = BodyChrome.strip_rect(body, strip: true, strip_divider: subtab_strip_divider?, shell: body_shell?)
     return false unless sub_rect
     subtab_strip_split(sub_rect)[0].try(&.contains?(mx, my)) || false
@@ -628,6 +648,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     picker = prompt_picker
     return wheel_overlay(step, layout.body, picker) if picker || modal_overlay?
     return unless layout.body.contains?(mx, my)
+    if (sidebar = subtab_sidebar(layout.body)) && sidebar.rect.contains?(mx, my)
+      # A wheel event never transfers focus. Only an already focused list
+      # may switch documents, and a bottom prompt still owns its target.
+      return unless @focus == :subtabs
+      return if pointer_capture_elsewhere? || @tabs[@active_tab]?.try(&.subtab_filter_editing?)
+      move_subtab(dir)
+      return
+    end
     # Pass the pointer + body rect so a multi-pane tab (Project) scrolls the pane
     # under the cursor; single-target tabs ignore the coords (base delegates to handle_wheel).
     @tabs[@active_tab]?.try(&.handle_wheel_at(step, mx, my, layout.body))

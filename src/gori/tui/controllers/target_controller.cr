@@ -118,7 +118,7 @@ module Gori::Tui
       subtabs_focused = focus == :subtabs
       @subtab_start = BodyChrome.framed_body(screen, rect, shell, subtabs_focused,
         subtab_labels, @active_sub, @subtab_start,
-        find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set) do |content|
+        tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set) do |content|
         case @active_sub
         when 0 then @sitemap.render_content(screen, content, focus)
         when 1 then @discover.render_content(screen, content, focus)
@@ -129,7 +129,7 @@ module Gori::Tui
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      content = BodyChrome.content_rect(rect, strip: true)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true)
       case @active_sub
       when 0 then @sitemap.handle_click_content(content, mx, my)
       when 1 then @discover.handle_click_content(content, mx, my)
@@ -142,7 +142,7 @@ module Gori::Tui
     # answers for its own rows: the Sitemap folds/unfolds a folder or opens a leaf, Discover
     # opens a finding's flow, Diff sends a row's pair to the Comparer.
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      content = BodyChrome.content_rect(rect, strip: true)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true)
       case @active_sub
       when 0 then @sitemap.handle_double_click_content(content, mx, my)
       when 1 then @discover.handle_double_click_content(content, mx, my)
@@ -188,7 +188,7 @@ module Gori::Tui
     # raw rect put the panes two rows off: a notch over the strip changed the selected run).
     def handle_wheel_at(step : Int32, mx : Int32, my : Int32, rect : Rect) : Bool
       return active_child.handle_wheel_at(step, mx, my, rect) unless @active_sub == 1
-      @discover.handle_wheel_at_content(step, mx, my, BodyChrome.content_rect(rect, strip: true))
+      @discover.handle_wheel_at_content(step, mx, my, BodyChrome.content_rect(rect, tab: tab, strip: true))
     end
 
     def body_scroll(delta : Int32) : Bool

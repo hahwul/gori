@@ -18,6 +18,7 @@ require "./text_read_state"
 require "./geometry"
 require "./frame"
 require "./chrome"
+require "./subtab_sidebar"
 require "./theme"
 require "./jobs"
 require "./notifications"
@@ -285,7 +286,7 @@ module Gori::Tui
       focus == :body && !multi_pane
     end
 
-    # Frame the tab body, carve the sub-tab strip from the interior top when
+    # Frame the body, carve the sub-tabs from the top or left when
     # `labels` is given, then yield the remaining content rect.
     # `strip_divider: false` carves chips only (height 1), leaving a sibling row to own
     # the hairline underneath instead of splitting chips from that row. All current tabs
@@ -295,10 +296,13 @@ module Gori::Tui
                     prev_start : Int32 = 0, hidden : Set(Int32)? = nil, *,
                     strip_divider : Bool = true, find : Bool = false,
                     find_lit : Bool = false, marked : Set(Int32)? = nil,
-                    shell : Bool = true, & : Rect ->) : Int32
+                    shell : Bool = true, tab : Symbol? = nil, & : Rect ->) : Int32
       new_start = prev_start
       framed(screen, rect, shell_focused, shell: shell) do |inner|
-        if labels
+        if labels && (sidebar = SubtabSidebar.layout(tab, inner))
+          new_start = sidebar.render(screen, labels, active, subtabs_focused, prev_start, hidden, find: find, marked: marked)
+          yield sidebar.content
+        elsif labels
           sub_rect, content = carve_subtab_row(inner, divider: strip_divider)
           new_start = render_subtab_strip(screen, sub_rect, labels, active, subtabs_focused,
             prev_start, hidden, find: find, find_lit: find_lit, marked: marked)
@@ -312,8 +316,11 @@ module Gori::Tui
 
     # Content rect inside a framed body after optional sub-tab carving — keeps
     # render and click geometry aligned.
-    def content_rect(rect : Rect, *, strip : Bool, strip_divider : Bool = true, shell : Bool = true) : Rect
+    def content_rect(rect : Rect, *, strip : Bool, strip_divider : Bool = true, shell : Bool = true, tab : Symbol? = nil) : Rect
       inner = frame_inner(rect, shell: shell)
+      if strip && (sidebar = SubtabSidebar.layout(tab, inner))
+        return sidebar.content
+      end
       strip ? carve_subtab_row(inner, divider: strip_divider)[1] : inner
     end
 
@@ -1566,7 +1573,7 @@ module Gori::Tui
     # The body rect below the sub-tab strip AND the filter bar — shared by render + click
     # hit-tests so body clicks land where the body is actually drawn.
     protected def body_rect_below_filter(rect : Rect) : Rect
-      content = BodyChrome.content_rect(rect, strip: subtab_strip_shown?, strip_divider: subtab_strip_divider?, shell: body_shell?)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: subtab_strip_shown?, strip_divider: subtab_strip_divider?, shell: body_shell?)
       carve_filter_bar(content)[1]
     end
 

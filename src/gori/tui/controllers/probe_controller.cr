@@ -201,7 +201,7 @@ module Gori::Tui
       @probe.step_keys = step_key_labels if @probe.detail_open?
       shell = BodyChrome.shell_focused(focus, multi_pane: false)
       @subtab_start = BodyChrome.framed_body(screen, rect, shell, focus == :subtabs, SUBTABS, @sub_idx, @subtab_start,
-        find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set) do |content|
+        tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set) do |content|
         if rules_tab?
           @rules.render(screen, content, focused)
         else
@@ -222,7 +222,7 @@ module Gori::Tui
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      content = BodyChrome.content_rect(rect, strip: true) # inside the frame, below the sub-tab strip
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true) # inside the frame, below the sub-tab strip
       if rules_tab?
         @host.focus_body
         if row = @rules.gauge_row_at(content, mx, my)
@@ -303,7 +303,7 @@ module Gori::Tui
     # Same `content` rect `handle_click` hit-tests with.
     def handle_wheel_at(step : Int32, mx : Int32, my : Int32, rect : Rect) : Bool
       return handle_wheel(step) if rules_tab? || @probe.detail_open?
-      content = BodyChrome.content_rect(rect, strip: true)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true)
       if @probe.preview_enabled? && @probe.preview_at?(content, mx, my)
         @probe.wheel_preview(step)
       else
@@ -999,7 +999,7 @@ module Gori::Tui
     # once the list rail could sit above it, and every detail hit-test here measures against
     # THIS — a pane drawn under the rail and clicked as though it were not there is dead.
     private def detail_inner(rect : Rect) : Rect
-      @probe.detail_body_rect(BodyChrome.content_rect(rect, strip: true))
+      @probe.detail_body_rect(BodyChrome.content_rect(rect, tab: tab, strip: true))
     end
 
     def handle_drag(rect : Rect, mx : Int32, my : Int32) : Nil
@@ -1012,7 +1012,7 @@ module Gori::Tui
     # can't be edited") rather than two silent selects. Elsewhere the pair selects a word in
     # the detail's AFFECTED URLS, as before. Same `content` rect as `handle_click`.
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      content = BodyChrome.content_rect(rect, strip: true)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true)
       if rules_tab?
         return false unless idx = @rules.row_at(content, mx, my)
         @rules.select_index(idx)

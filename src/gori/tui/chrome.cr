@@ -36,6 +36,13 @@ module Gori::Tui
       {:help, "Help"},
     ]
 
+    # Includes fixed pages as well as session lists. Tabs without sub-tabs
+    # have no layout control in Settings.
+    SUBTAB_TABS = {
+      :project, :target, :repeater, :fuzzer, :steps, :miner, :oast, :sequencer,
+      :decoder, :jwt, :cookie, :comparer, :rewriter, :probe, :dom, :notes, :help,
+    }
+
     # One line per tab, for the `0` picker — the card that lists the WHOLE catalog is the one
     # place an operator meets a tab before using it, so it is where the tab gets to say what it
     # is for. Names alone are a directory you already have to know; twenty-one of them is a
@@ -979,6 +986,26 @@ module Gori::Tui
       screen.cell(rect.x, rect.y, '‹', Theme.muted, bg) if start > 0
       screen.cell(rect.right - 1, rect.y, '›', Theme.muted, bg) if last < vis_last
       start
+    end
+
+    # Use the strip's index, tag, status and selection styling. Reserve the
+    # right edge for a marked answer even when a long tag would push it out.
+    def self.render_sidebar_row(screen : Screen, row : Rect, label : String, active : Bool, focused : Bool, marked : Bool) : Nil
+      num, tags = chip_zones(label)
+      cut = chip_status_start(label)
+      status = label[cut..]
+      prefix = label[0, num]
+      room = row.w - 2 - Screen.display_width(prefix) - Screen.display_width(status)
+      tag = clip_name(label[tags...cut], (room // 3).clamp(1, 12))
+      text = prefix + clip_name(label[num...tags], {room - Screen.display_width(tag), 1}.max) + tag
+      unless status.empty?
+        text += " " * {row.w - 2 - Screen.display_width(text) - Screen.display_width(status), 0}.max + status
+      end
+      if active
+        paint_active_chip(screen, row, text, row.right - 1, focused, marked, Theme.panel)
+      else
+        paint_inactive_chip(screen, row, text, row.right - 1, marked, Theme.panel)
+      end
     end
 
     # The active chip: a filled pill — bright FOCUS_GOLD with auto-contrast ink while the strip

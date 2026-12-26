@@ -24,6 +24,7 @@ private RESET_FIXTURE = <<-JSON
     "listeners": [ { "host": "127.0.0.1", "port": 8099, "mode": "proxy" } ],
     "editor": { "command": "nvim", "markdown": false },
     "tabs": [ { "id": "history", "visible": true } ],
+    "subtab_sidebars": ["notes"],
     "hostname_overrides": [ { "host": "api.corp", "ip": "10.0.0.5" } ],
     "env": { "prefix": "%", "vars": [ { "key": "TOKEN", "value": "v" } ] },
     "scan_rules": [ { "id": "r1", "title": "t", "pattern": "p", "enabled": false } ],
@@ -138,6 +139,7 @@ describe "Settings.reset_to_factory" do
       Gori::Settings.command_modifier.should eq(Gori::Settings::DEFAULT_COMMAND_MODIFIER)
       Gori::Settings.keymap_overrides.should be_empty
       Gori::Settings.tab_prefs.should be_empty
+      Gori::Settings.subtab_sidebars.should be_empty
       Gori::Settings.env_vars.should be_empty
       Gori::Settings.env_prefix.should eq(Gori::Settings::DEFAULT_ENV_PREFIX)
       # …but NOT the token grammar: `reset_env` leaves `env_syntax` alone on purpose (it decides

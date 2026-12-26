@@ -93,6 +93,10 @@ Settings 안에서는 `Ctrl-F`로 모든 그룹을 검색하고 `↵`로 선택�
 | **Tabs** | 구분선 위의 탭에 순서대로 번호가 붙습니다. `⇧K`와 `⇧J`로 탭 순서를 바꾸고 `Space`로 구분선 반대편으로 옮깁니다. **Tab bar slots**가 켜져 있고 9칸이 모두 찼다면 `⇧K`로 마지막 탭을 교체하세요. `0`으로 전체 탭 목록을 열 수 있습니다. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
 
+**Tabs**에서 도구를 선택하고 `→`를 누르면 **Sidebar**, `←`를 누르면 기본값인 **Tabs**가 됩니다. `Enter`로 저장하세요. 상단 탭 순서를 바꾸거나 탭을 구분선 아래로 옮겨도 도구별 설정이 유지됩니다. 창이 작아지면 일시적으로 가로 탭을 표시합니다.
+
+사이드바에 포커스가 있을 때 `↑`/`↓` 또는 `k`/`j`로 서브탭을 전환합니다. `→` 또는 `Enter`로 본문에 들어가고 `←`로 상단 탭에 돌아갑니다. 마우스 휠은 사이드바에 포커스가 있을 때만 서브탭을 전환합니다. 본문 편집 중에는 원하는 항목을 클릭해 전환하세요. Rewriter에서는 기존처럼 `Tab`과 `Shift+Tab`으로 전환합니다.
+
 <figure class="tui-shot">
   <img src="/images/tui/tab-bar.svg" alt="탭 바 편집기에서 아홉 칸이 모두 찬 상태. 9번은 Notes이고 구분선 바로 아래의 Miner가 선택되어 있습니다." width="1206" height="520" loading="lazy" decoding="async">
   <figcaption>번호가 붙는 탭은 구분선 위에 있습니다. 이 상태에서 <code>Shift+K</code>를 누르면 Miner가 9번에 들어가고 Notes는 구분선 아래로 이동합니다.</figcaption>

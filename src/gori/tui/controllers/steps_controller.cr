@@ -163,7 +163,7 @@ module Gori::Tui
     def render_body(screen : Screen, rect : Rect, focus : Symbol) : Nil
       labels = subtab_strip_shown? ? subtab_labels : nil
       @subtab_start = BodyChrome.framed_body(screen, rect, false, focus == :subtabs, labels, @idx, @subtab_start,
-        find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: nil, shell: body_shell?) do |content|
+        tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: nil, shell: body_shell?) do |content|
         if view = current
           view.render(screen, content, focus == :body)
         else
@@ -182,16 +182,21 @@ module Gori::Tui
     # What the results are, at the right end of the strip, dropped where the chips leave no room.
     private def render_state(screen : Screen, rect : Rect) : Nil
       view = current || return
-      strip = BodyChrome.strip_rect(rect, strip: true, shell: body_shell?) || return
+      sidebar = SubtabSidebar.layout(tab, rect)
+      strip = if sidebar
+                Rect.new(sidebar.content.x, rect.y, sidebar.content.w, 1)
+              else
+                BodyChrome.strip_rect(rect, strip: true, shell: body_shell?) || return
+              end
       text, color = view.state_label(@active.try { |a| a.requests if a.view.same?(view) })
       x = strip.right - 1 - Screen.draw_width(text)
-      chips = (subtab_labels || [] of String).sum { |l| Screen.draw_width(l) + 3 }
+      chips = sidebar ? 0 : (subtab_labels || [] of String).sum { |l| Screen.draw_width(l) + 3 }
       return if x < strip.x + chips + 6
       screen.text(x, strip.y, text, color, Theme.bg)
     end
 
     private def content(rect : Rect) : Rect
-      BodyChrome.content_rect(rect, strip: subtab_strip_shown?, shell: body_shell?)
+      BodyChrome.content_rect(rect, tab: tab, strip: subtab_strip_shown?, shell: body_shell?)
     end
 
     def body_badge : Symbol
