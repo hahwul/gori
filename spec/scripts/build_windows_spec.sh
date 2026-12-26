@@ -3,7 +3,8 @@
 # for the native tools let the Linux scope runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
-unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD
+unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD GORI_WINDOWS_COMPILER
+unset GORI_SPEC_COMPILER CRYSTAL_OPTS GC_FREE_SPACE_DIVISOR GC_MARKERS
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The CI memory probe must preserve argument boundaries and build failures.
@@ -14,6 +15,12 @@ if command -v pwsh >/dev/null; then
     > "$tmp/arguments" || status=$?
   [[ $status == 37 ]]
   diff -u <(printf '%s\n' --specs changed 'HEAD^1' 'with spaces') "$tmp/arguments"
+  if [[ $OSTYPE == linux* ]]; then
+    cp "$(command -v sleep)" "$tmp/gori-crystal"
+    pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$BASH" \
+      -c '"$1" 2 & "$1" 2 & wait' bash "$tmp/gori-crystal" 2>"$tmp/metrics"
+    grep -Eq 'sampled combined working set [1-9][0-9]* KiB' "$tmp/metrics"
+  fi
 fi
 
 cd "$tmp"
@@ -116,3 +123,43 @@ diff -u <(printf 'check\nshards\nbuild --no-debug\ncheck\nshards\nbuild --no-deb
 : >steps
 if GORI_VCPKG_CACHE_HIT=true SELECTED_VERSION=wrong bash "$script" dummy.cr bin/dummy.exe; then exit 1; fi
 diff -u <(printf 'check\n') steps
+
+# A cold smoke run and a custom build must keep stock Crystal. With the
+# verified driver, preserve the library overlay and select the large-batch GC.
+export GORI_VCPKG_CACHE_HIT=true
+: >steps
+bash "$script" --smoke bin/dummy.exe
+diff -u <(printf 'check\nshards\nbuild --no-debug\n') steps
+cat >'bin/native driver' <<'DRIVER'
+#!/usr/bin/env bash
+set -eu
+[[ $CRYSTAL_PATH == libs && $GC_MARKERS == 4 ]]
+[[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
+if [[ $1 == --codegen-gc ]]; then
+  [[ $2 == 16 && $GC_FREE_SPACE_DIVISOR == 12 && $3 == */spec.exe ]]
+  [[ $(grep -c '^require ' "$4") == 33 ]]
+  echo specs >> steps
+  exit "${DRIVER_STATUS:-0}"
+fi
+[[ $1 == */gori.exe && $2 == src/main.cr && $GC_FREE_SPACE_DIVISOR == 12 ]]
+echo smoke >> steps
+echo native >"$1"
+DRIVER
+chmod +x 'bin/native driver'
+export GORI_WINDOWS_COMPILER='bin/native driver'
+touch spec/fixture{01..31}_spec.cr
+: >steps
+bash "$script" --smoke bin/dummy.exe
+[[ $(cat bin/dummy.exe) == native ]]
+bash "$script" --specs shard 0 1
+diff -u <(printf 'check\nshards\nsmoke\ncheck\nshards\nspecs\nrun\n') steps
+: >steps
+bash "$script" dummy.cr bin/dummy.exe --release
+GORI_SPEC_COMPILER=0 bash "$script" --specs shard 0 1
+CRYSTAL_OPTS=--error-trace bash "$script" --smoke bin/dummy.exe
+diff -u <(printf 'check\nshards\nbuild --release\ncheck\nshards\nbuild --no-debug\nrun\ncheck\nshards\nbuild --no-debug\n') steps
+: >steps
+status=0
+DRIVER_STATUS=32 bash "$script" --specs shard 0 1 || status=$?
+[[ $status == 32 ]]
+diff -u <(printf 'check\nshards\nspecs\n') steps

@@ -127,7 +127,7 @@ or `just spec-compiler`. Test runs only look for an existing installation.
 Run the setup again after changes to the tool or its dependencies.
 Use `GORI_SPEC_COMPILER=0 just test` to compare against stock Crystal.
 
-Small batches, debug builds, custom `CRYSTAL_OPTS`, Windows and machines
+Small batches, debug builds, custom `CRYSTAL_OPTS` and machines
 without a matching installation use `--single-module --threads 1`. Stock
 builds use `GC_FREE_SPACE_DIVISOR=8` and raise it to `16` above 128 files.
 The prepared compiler uses four GC markers. A lower divisor during type
@@ -152,6 +152,19 @@ prepares native dependencies once per runner and builds one static executable
 per batch. The Windows workflow reuses installed vcpkg libraries on an exact
 cache hit for the runner image, architecture, manifest and build script. A
 partial hit seeds a normal install. Every build checks the OpenSSL version.
+
+Windows CI caches a native version of the same compiler for the smoke
+application and batches over 20 files. Its frontend writes up to four
+bitcode files and exits. Each worker uses the LLVM library shipped with
+Crystal to generate an object file. The parent waits for all workers
+before invoking Crystal's static MSVC link command. Release builds and
+local Windows builds continue to use stock Crystal.
+
+On a cache miss, Windows shard 0 of a full run builds the compiler from
+the pinned toolchain and verifies a static executable with an ECR macro.
+Other runners can start with stock Crystal immediately. The cache contains
+only the compiler executable and requires an exact match for the compiler
+sources, setup action and architecture.
 
 After compilation, Windows uses Python 3 to start up to four file processes
 at a time. The longest recorded files start first, with ties in source order.
@@ -293,9 +306,10 @@ Other runs still stop at the first failed batch. Full Linux builds log the
 compiler wall time and maximum individual process RSS in KiB. On hosted
 Windows runners the build step asks Windows to cap each large Crystal
 process at a 4,352 MiB resident working set. Private memory can be larger
-and Windows may page it out. The step polls twice a second and logs both
-the highest observed peak working set and the largest private allocation
-sample. These figures do not measure total runner RAM.
+and Windows may page it out. Twice a second the step checks individual
+process peaks and samples private bytes and the sum of the current
+compiler working sets. This sum can count shared pages more than once
+and excludes other programs on the runner.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For

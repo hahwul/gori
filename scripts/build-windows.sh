@@ -6,14 +6,16 @@
 # vcpkg leaves out by default.
 #
 # usage: scripts/build-windows.sh SOURCE.cr OUT.exe [crystal build flags...]
+#        scripts/build-windows.sh --smoke OUT.exe
 #        scripts/build-windows.sh --specs (changed BASE | shard INDEX TOTAL)
 #
 # ngtcp2's OpenSSL adapter and Crystal must use one libssl. Crystal's Windows
 # bindings read openssl_VERSION and link ssl.lib/crypto.lib from the first
 # library path; the overlay below makes those names point to vcpkg's OpenSSL.
 set -euo pipefail
-src=${1:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...] | --specs SELECTOR ...}
-out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...] | --specs SELECTOR ...}
+usage='usage: build-windows.sh SOURCE.cr OUT.exe [flags...] | --smoke OUT.exe | --specs SELECTOR ...'
+src=${1:?"$usage"}
+out=${2:?"$usage"}
 
 triplet=x64-windows-static
 # Classic mode cannot pin a port (`sqlite3@3.53.4` is rejected: versioning is
@@ -104,4 +106,19 @@ if [[ -n ${GORI_WINDOWS_SMOKE_SHARD:-} && -n ${GITHUB_OUTPUT:-} ]]; then
 fi
 shift 2
 mkdir -p "$(dirname "$out")"
+if [[ $src == --smoke ]]; then
+  # Only the CI smoke build opts in. Keep release and custom builds on
+  # the stock compiler regardless of the cache or environment.
+  src=src/main.cr
+  if [[ -n ${GORI_WINDOWS_COMPILER:-} && -z ${CRYSTAL_OPTS:-} && ${GORI_SPEC_COMPILER:-1} == 1 ]]; then
+    tmp=$(mktemp -d "$(dirname "$out")/win-smoke.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
+    export CRYSTAL_PATH
+    GC_MARKERS=4 GC_FREE_SPACE_DIVISOR=12 "$GORI_WINDOWS_COMPILER" "$tmp/gori.exe" "$src"
+    mv "$tmp/gori.exe" "$out"
+    exit 0
+  fi
+  set -- --no-debug --single-module --threads 1
+fi
 crystal build "$src" -o "$out" --static "$@"

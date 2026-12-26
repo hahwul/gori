@@ -16,6 +16,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_compiler/**
       - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
@@ -37,6 +38,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_compiler/**
       - scripts/spec_weights.tsv
       - scripts/run_specs.sh
       - packaging/windows/vcpkg.json
@@ -111,7 +113,7 @@ jobs:
         # Keep static linking and use the spec builds' low-memory flags for smoke.
         run: |
           pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
-            scripts/build-windows.sh src/main.cr bin/gori.exe --no-debug --single-module --threads 1
+            scripts/build-windows.sh --smoke bin/gori.exe
       - name: Smoke test
         # Proxy one http and one MITM'd https request, then read them back from the store:
         # sockets, TLS, the CA, SQLite and the writer fiber, end to end.
@@ -285,6 +287,8 @@ jobs:
           fetch-depth: ${{ needs.scope.outputs.mode == 'changed' && 2 || 1 }}
       - uses: ./.github/actions/setup-windows
         id: setup
+        with:
+          prepare-compiler: ${{ needs.scope.outputs.mode == 'full' && matrix.shard == 0 }}
       - name: Build and run selected specs
         env:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}

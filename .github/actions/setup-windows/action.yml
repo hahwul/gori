@@ -1,5 +1,9 @@
 name: Set up the Windows build
 description: Install Crystal and restore static libraries for the hosted Windows toolchain.
+inputs:
+  prepare-compiler:
+    description: Build the native CI compiler on a cache miss on one full-suite runner.
+    default: 'false'
 outputs:
   vcpkg-key:
     description: Cache key for publishing a successful install on a known image.
@@ -13,6 +17,31 @@ runs:
     - uses: crystal-lang/install-crystal@v1
       with:
         crystal: 1.22.3
+    - name: Restore the native CI compiler
+      id: compiler
+      uses: actions/cache/restore@v4
+      with:
+        path: bin/gori-crystal.exe
+        key: win-compiler-${{ runner.arch }}-${{ hashFiles('scripts/spec_compiler/**', '.github/actions/setup-windows/action.yml') }}
+    # Let all other runners start immediately with stock Crystal on a cold
+    # cache. Only a full suite can publish a newly verified driver.
+    - name: Build and verify the native CI compiler
+      if: steps.compiler.outputs.cache-hit != 'true' && inputs.prepare-compiler == 'true'
+      shell: bash
+      run: |
+        pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
+          scripts/spec_compiler/windows.sh
+    - uses: actions/cache/save@v4
+      if: steps.compiler.outputs.cache-hit != 'true' && inputs.prepare-compiler == 'true'
+      with:
+        path: bin/gori-crystal.exe
+        key: ${{ steps.compiler.outputs.cache-primary-key }}
+    - name: Use the native CI compiler
+      if: steps.compiler.outputs.cache-hit == 'true' || inputs.prepare-compiler == 'true'
+      shell: bash
+      run: |
+        test -s bin/gori-crystal.exe
+        echo "GORI_WINDOWS_COMPILER=bin/gori-crystal.exe" >> "$GITHUB_ENV"
     - id: image
       shell: bash
       run: |

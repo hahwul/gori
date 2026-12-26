@@ -27,10 +27,13 @@ foreach ($arg in $args) {
 $build = [System.Diagnostics.Process]::Start($start)
 $peak = 0L
 $privatePeak = 0L
+$combinedPeak = 0L
 $seen = @{}
 while (!$build.WaitForExit(500)) {
-    foreach ($compiler in Get-Process -Name crystal -ErrorAction SilentlyContinue) {
+    $combined = 0L
+    foreach ($compiler in Get-Process -Name crystal,gori-crystal -ErrorAction SilentlyContinue) {
         if ($compiler.StartTime -lt $build.StartTime) { continue }
+        $combined += $compiler.WorkingSet64
         $bytes = $compiler.PeakWorkingSet64
         if ($bytes -gt $peak) { $peak = $bytes }
         $allocated = $compiler.PrivateMemorySize64
@@ -44,9 +47,11 @@ while (!$build.WaitForExit(500)) {
             }
         }
     }
+    if ($combined -gt $combinedPeak) { $combinedPeak = $combined }
 }
 if ($peak) {
     [Console]::Error.WriteLine("Windows compiler: peak working set $([math]::Ceiling($peak / 1KB)) KiB")
     [Console]::Error.WriteLine("Windows compiler: sampled private bytes $([math]::Ceiling($privatePeak / 1KB)) KiB")
+    [Console]::Error.WriteLine("Windows compiler: sampled combined working set $([math]::Ceiling($combinedPeak / 1KB)) KiB")
 }
 exit $build.ExitCode

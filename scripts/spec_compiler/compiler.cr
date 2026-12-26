@@ -153,7 +153,7 @@ class Crystal::Compiler
     # The runner owns a private directory for the executable and objects.
     output = File.expand_path(output_filename)
     paths = units.map_with_index do |unit, i|
-      path = "#{output}.#{i}.o"
+      path = "#{output}.#{i}#{unit.object_extension}"
       raise "Could not write #{path}.bc" unless unit.llvm_mod.write_bitcode_to_file(path + ".bc") == 0
       # No later stage reads this IR. Free it before the next bitcode
       # writer allocates its buffers. The context stays with the other modules.
@@ -162,11 +162,17 @@ class Crystal::Compiler
       path
     end
     linker, command, args = linker_command(program, paths, output, output_dir, expand: true)
-    # Replacing the process gives the OS the entire compiler heap back before
-    # any LLVM workers start. Preserve the compiler's own link flags and argv.
-    executable = Process.executable_path || abort "Cannot locate the spec compiler"
-    abort "Missing linker arguments" unless args
-    Process.exec(executable, ["--emit", linker, command] + args)
+    {% if flag?(:msvc) %}
+      # Windows cannot replace the running process and preserve its exit
+      # status. Return the linker invocation to the waiting parent instead.
+      File.write(@plan.not_nil!, {linker, command, paths}.to_json)
+    {% else %}
+      # Replacing the process gives the OS the entire compiler heap back before
+      # any LLVM workers start. Preserve the compiler's own link flags and argv.
+      executable = Process.executable_path || abort "Cannot locate the spec compiler"
+      abort "Missing linker arguments" unless args
+      Process.exec(executable, ["--emit", linker, command] + args)
+    {% end %}
   end
 
   private def emit_objects(linker, command, paths)
@@ -208,4 +214,9 @@ class Crystal::Compiler
   end
 end
 
-Crystal::Compiler.new.build_target(ARGV)
+{% if flag?(:msvc) %}
+  require "./windows"
+  Crystal::Compiler.new.build_windows(ARGV)
+{% else %}
+  Crystal::Compiler.new.build_target(ARGV)
+{% end %}
