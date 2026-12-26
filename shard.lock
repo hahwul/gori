@@ -2,11 +2,11 @@ version: 2.0
 shards:
   ameba:
     git: https://github.com/crystal-ameba/ameba.git
-    version: 1.7.0
+    version: 1.7.1
 
   cvss:
     git: https://github.com/hahwul/cvss.cr.git
-    version: 0.3.0
+    version: 0.4.0
 
   db:
     git: https://github.com/crystal-lang/crystal-db.git
@@ -14,7 +14,7 @@ shards:
 
   sarif:
     git: https://github.com/hahwul/sarif.cr.git
-    version: 0.2.0
+    version: 0.3.0
 
   sqlite3:
     git: https://github.com/crystal-lang/crystal-sqlite3.git

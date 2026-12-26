@@ -57,10 +57,21 @@ module Gori
       # Every supported version requires key:value metrics, including prefixless
       # v1 and v2. Skip both exception-based parse attempts for bare numbers.
       return nil unless trimmed.includes?(':')
-      # `CVSS.parse?` matches with PCRE, which RAISES on invalid UTF-8 rather than missing,
-      # and a stored `cvss` column comes back through here on every Issues list.
       return nil unless trimmed.valid_encoding?
-      ::CVSS.parse?(trimmed) || ::CVSS.parse?(trimmed.upcase)
+      ::CVSS.parse?(trimmed) || ::CVSS.parse?(trimmed.upcase) || parse_unordered_v4(trimmed)
+    end
+
+    # cvss.cr 0.4 requires v4 metrics in spec order. Keep accepting pastes and
+    # older project rows in other orders. Preserve every segment (including
+    # duplicates) and the case of values like U:Red for the shard to validate.
+    private def self.parse_unordered_v4(input : String) : ::CVSS::Vector?
+      return unless ::CVSS::VectorString.prefix_version(input) == "4.0"
+      order = ::CVSS::V4::Vector::METRIC_ORDER
+      metrics = input.partition('/')[2].split('/', order.size + 1)
+      return if metrics.size > order.size || input.each_char.any?(&.whitespace?)
+      metrics.sort_by! { |metric| order.index(metric.partition(':')[0].upcase) || order.size }
+      sorted = "CVSS:4.0/#{metrics.join('/')}"
+      ::CVSS.parse?(sorted) || ::CVSS.parse?(sorted.upcase)
     end
 
     # Whether this string is something gori can score. THE gate every write path asks before

@@ -87,13 +87,15 @@ describe Gori::Issues::Export do
     end
 
     it "emits an explicit empty results array for a project with no issues" do
-      # `Sarif::Builder` drops an empty array to nil, and a MISSING `results` means "the tool
-      # may not have run" to a consumer, while `[]` means "it ran and found nothing" — the
-      # difference between a red CI gate and a green one.
+      # A missing `results` means the tool may not have run. An empty array
+      # tells a consumer it ran and found nothing.
       with_store do |store|
-        doc = JSON.parse(export(store))
+        report = export(store)
+        doc = JSON.parse(report)
         doc["runs"][0]["results"].as_a.should be_empty
-        Sarif::Validator.new.validate(Sarif.parse!(export(store))).valid?.should be_true
+        log = Sarif.parse!(report)
+        log.runs!.size.should eq(1)
+        Sarif::Validator.new.validate(log).valid?.should be_true
       end
     end
 
