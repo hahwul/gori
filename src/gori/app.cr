@@ -605,6 +605,25 @@ module Gori
       ex.os_error.in?(Errno::EPIPE, WinError::ERROR_BROKEN_PIPE, WinError::ERROR_NO_DATA)
     end
 
+    # Nobody reads what this process writes any more: the pipe's reader left, or the terminal was
+    # closed.
+    def self.reader_gone?(ex : IO::Error) : Bool
+      broken_pipe?(ex) || terminal_gone?(ex)
+    end
+
+    # A closed terminal answers every write with EIO, an empty one too. From a file that is a
+    # failing disk, so the terminal is asked again; on macOS it still says that it is a TTY.
+    def self.terminal_gone?(ex : IO::Error) : Bool
+      {% if flag?(:win32) %}
+        false
+      {% else %}
+        return false unless ex.os_error == Errno::EIO
+        {STDOUT, STDERR}.any? do |io|
+          !io.closed? && LibC.write(io.fd, Bytes.empty, 0) == -1 && Errno.value == Errno::EIO
+        end
+      {% end %}
+    end
+
     # One completed flow on the capture stream: an array element (comma-led after the first),
     # a JSON line, or a text row.
     # A JSON row carries `ttfb_us` and an errored flow's `error`, which the list read leaves out.

@@ -187,7 +187,7 @@ module Gori
           p.on("--race-warmup=FILE", "Race mode: send+read this raw request on each connection before it holds the race request") { |v| race_warmup_file = v }
           p.on("--follow-redirects", "Follow same-origin redirects") { follow = true }
           p.on("--no-keep-alive", "Dial a fresh connection for every request (default: reuse, on HTTP/1.1 and h2 alike)") { keep_alive = false }
-          p.on("--no-backoff", "Keep a rate-limited answer (429, or 503 with Retry-After) as the row instead of waiting and re-sending it (default: wait, up to 30s, and re-send up to twice)") { backoff = false }
+          p.on("--no-backoff", "Keep a rate-limited answer (429, or 503 with Retry-After) as the row instead of waiting and re-sending it (default: wait, up to 30s at a time, and re-send while the origin still lets some requests through)") { backoff = false }
           # The Repeater's `--verbatim`, by the same name and with the same meaning: the template
           # goes out as written (see `Fuzz::PlanOptions#verbatim?`). It used to stop only the
           # Content-Length resync, so a bare-LF head was still promoted to CRLF and `$VAR`s still
@@ -575,10 +575,15 @@ module Gori
             record_store: record_policy == :none ? nil : write_store,
             record_policy: record_policy, http2: http2, http3: http3, websocket: plan.websocket?,
             preserve_field_case: verbatim, saved: saved)
+        rescue ex : IO::Error
+          raise ex unless App.reader_gone?(ex)
+          output_closed = true
         ensure
           outbound.close
           write_store.try(&.close)
         end
+        # What the runtime answers for a reader that went away, when nothing is being kept.
+        exit OUTPUT_CLOSED_EXIT if output_closed
       end
 
       # `--record-history` value → the retention policy symbol.
@@ -991,6 +996,7 @@ module Gori
                                        http2 : Bool = false, http3 : Bool = false, websocket : Bool = false,
                                        preserve_field_case : Bool = false,
                                        saved : Fuzz::Persistence? = nil) : Nil
+        reader = FuzzReader.new(engine)
         matched = 0
         errored = 0
         recorded = 0
@@ -1023,10 +1029,12 @@ module Gori
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
-          if emit_fuzz_result(r, format, json_stream, fid, fold)
-            shown += 1
-            matched += 1 if r.matched?
-            errored += 1 if r.error && !r.matched?
+          reader.tell do
+            if emit_fuzz_result(r, format, json_stream, fid, fold)
+              shown += 1
+              matched += 1 if r.matched?
+              errored += 1 if r.error && !r.matched?
+            end
           end
           nil
         end
@@ -1037,8 +1045,10 @@ module Gori
           Fuzz::HistoryRecord::Batch(Fuzz::Result).new(rs, ->(ex : Exception) do
             unless record_failed
               record_failed = true
-              STDOUT.flush
-              STDERR.puts "gori run fuzz: could not record to History: #{ex.message} (further record errors suppressed)"
+              reader.tell do
+                STDOUT.flush
+                STDERR.puts "gori run fuzz: could not record to History: #{ex.message} (further record errors suppressed)"
+              end
             end
             nil
           end)
@@ -1052,19 +1062,58 @@ module Gori
           end
           nil
         end
+        # A run that is being kept ends in order when its reader goes away (`fuzz save | head`):
+        # by default the runtime exits inside the write, past every ensure, and the saved run
+        # stayed `running` without its last rows.
+        App.quiet_broken_stdio if saved || record_store
+        # Set below, once `interrupted` is there for it to ask.
+        last_words = nil.as(Proc(Nil)?)
         # The flush right after the stop: a second Ctrl-C `exit`s past every ensure below, and
         # the answered rows still in the batch were then neither recorded nor printed. Safe
         # beside the loop's own flush, which takes the batch's arrays before it commits.
         interrupted = Run.install_interrupt_trap("fuzz-interrupt",
-          "interrupted — stopping and emitting what completed…") do
+          "interrupted — stopping and emitting what completed…", -> { last_words.try(&.call); nil }) do
           engine.stop
           flush_records.call
+        end
+        # What the run owes however it ends, by an ensure or by the second Ctrl-C. A broken
+        # stdout pipe must not strand a durable row in `running`: finalize the persistence first,
+        # and close the JSON document in the nested ensure so it still closes when the finish
+        # raises. That order also lets a `fuzz save` envelope carry the status the finish
+        # recorded. Before both, nothing buffered for History is lost on a stop, an interrupt or
+        # a raise: the last chunk commits and its rows print.
+        finalize = -> do
+          begin
+            begin
+              flush_records.call
+            ensure
+              unless saved_terminal
+                saved_terminal = true
+                p = last_progress
+                save_status = interrupted.call || reader.gone ? "stopped" : "error"
+                saved.try(&.finish(p.try(&.sent) || 0_i64, p.try(&.matched) || 0_i64,
+                  p.try(&.errors) || (had_error ? 1_i64 : 0_i64), save_status))
+              end
+              # A finish another fiber is still waiting for has to land too.
+              saved.try(&.close)
+            end
+          ensure
+            reader.tell do
+              json_stream.try(&.close(saved.try { |s| ",#{fuzz_save_trailer(s, save_status, last_progress).lchop('{')}" } || ""))
+            end
+          end
+          nil
+        end
+        last_words = -> do
+          saved.try(&.hurry) # the second Ctrl-C wants out, whoever holds the database
+          record_store.try(&.hurry)
+          finalize.call
         end
         # When the next event is not queued yet: the batch commits once due (it would otherwise
         # wait for the next event to be checked), and the rows printed so far leave the buffer.
         idle = -> do
           wait = record_batch.try(&.idle { flush_records.call })
-          STDOUT.flush
+          reader.tell { STDOUT.flush }
           wait
         end
         # Block-buffered while the rows stream (see `Output.bulk`): a fast sweep into a pipe paid
@@ -1078,7 +1127,7 @@ module Gori
             case ev
             when Fuzz::ProgressEvent
               last_progress = ev.progress
-              fuzz_progress(ev, total)
+              reader.tell { fuzz_progress(ev, total) }
             when Fuzz::ResultEvent
               r = ev.result
               saved.try(&.append(r))
@@ -1104,50 +1153,44 @@ module Gori
               flush_records.call if record_batch.try(&.due?)
             when Fuzz::DoneEvent
               flush_records.call
-              fold.try(&.flush)
-              STDOUT.flush
+              reader.tell do
+                fold.try(&.flush)
+                STDOUT.flush
+              end
               last_progress = ev.progress
               saved_terminal = true
               condition_met = !ev.stop_reason.nil?
               save_status = Fuzz.terminal_status(ev.progress, ev.stopped, max_requests, had_error, ev.stop_reason)
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
-              fuzz_done(ev, shown, pool, max_requests, copies, engine.matcher_constrained?, reframe_grpc,
-                judged: engine.selective?)
-              shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
+              reader.tell do
+                fuzz_done(ev, shown, pool, max_requests, copies, engine.matcher_constrained?, reframe_grpc,
+                  judged: engine.selective?)
+                shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
+              end
             when Fuzz::ErrorEvent
               # The engine follows setup errors with Done. Defer the terminal write to that
               # event so `error` cannot be immediately overwritten by `done`.
               had_error = true
-              STDOUT.flush
-              STDERR.puts "fuzz error: #{CLI::Output.term_line(ev.message)}"
+              reader.tell do
+                STDOUT.flush
+                STDERR.puts "fuzz error: #{CLI::Output.term_line(ev.message)}"
+              end
             end
             now = Time.instant
             if now - flushed_at >= STREAM_FLUSH
-              STDOUT.flush
+              reader.tell { STDOUT.flush }
               flushed_at = now
             end
           end
+        rescue ex : IO::Error
+          reader.lost(ex) # said outside the loop
         ensure
-          # A broken stdout pipe must not strand a durable row in `running`: finalize the
-          # persistence first, and close the JSON document in the nested ensure so it still
-          # closes when the finish raises. That order also lets a `fuzz save` envelope carry the
-          # status the finish recorded. Before both, nothing buffered for History is lost on a
-          # stop, an interrupt or a raise: the last chunk commits and its rows print.
-          begin
-            begin
-              flush_records.call
-            ensure
-              unless saved_terminal
-                p = last_progress
-                save_status = interrupted.call ? "stopped" : "error"
-                saved.try(&.finish(p.try(&.sent) || 0_i64, p.try(&.matched) || 0_i64,
-                  p.try(&.errors) || (had_error ? 1_i64 : 0_i64), save_status))
-              end
-            end
-          ensure
-            json_stream.try(&.close(saved.try { |s| ",#{fuzz_save_trailer(s, save_status, last_progress).lchop('{')}" } || ""))
-          end
+          finalize.call
+        end
+        if gone = reader.gone
+          Run.report_interrupted(shown, "row", "emitted") if interrupted.call # the terminal's HUP
+          raise gone
         end
         if persist = saved
           if persist.failed?
@@ -1265,7 +1308,14 @@ module Gori
       # enforced against), and only claimed when payloads really were left: a sweep that
       # happened to land exactly on its budget with nothing remaining is complete.
       private def self.warn_fuzz_budget(p : Fuzz::Progress, max_requests : Int64?) : Nil
-        return unless (cap = max_requests) && (total = p.total) && p.sent < total
+        return unless cap = max_requests
+        unless total = p.total
+          # A set of unknown size (a wordlist past the count cap, stdin) cannot say what is left,
+          # and a run cut short by its budget then read as a finished one.
+          STDERR.puts "budget exhausted · stopped at --max-requests #{cap}; the payload count is unknown, so some may be untried" if p.requests >= cap
+          return
+        end
+        return unless p.sent < total
         if p.requests < cap
           return unless Fuzz.refused_out?(p.blocked, cap)
           STDERR.puts "stopped after #{p.blocked} refused payloads with #{total - p.sent} of #{total} payloads untried"
@@ -1455,6 +1505,30 @@ module Gori
         err.puts "rarest response shapes (#{list.size} of #{shapes.size}; all of them: " \
                  "`gori run fuzz save`, then `gori run fuzz show RUN --clusters`):"
         list.each { |c| err.puts CLI::Output.fuzz_cluster_text(c, false) }
+      end
+
+      # Whoever reads the rows and notes of a run: a terminal, a pipe. Once they are gone the run
+      # stops and prints nothing more, and what is already on its way to the target is still
+      # answered and kept: raising out of the event loop left those answers out of a saved run.
+      class FuzzReader
+        # The write that found nobody there.
+        getter gone : IO::Error?
+
+        def initialize(@engine : Fuzz::Engine)
+        end
+
+        def tell(& : ->) : Nil
+          return if @gone
+          yield
+        rescue ex : IO::Error
+          lost(ex)
+        end
+
+        def lost(ex : IO::Error) : Nil
+          @engine.stop
+          raise ex unless App.reader_gone?(ex)
+          @gone ||= ex
+        end
       end
 
       # Text mode only. A dead target answers every payload with one error, and 5000 copies of

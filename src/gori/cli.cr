@@ -96,6 +96,7 @@ module Gori
       # once, for every surface — it lived only in `gori run`, so `gori settings | true`,
       # `gori ca --pem | true` and `gori --help | true` backtraced. Anything else re-raises.
       exit 0 if App.broken_pipe?(ex)
+      exit 129 if App.terminal_gone?(ex) # as its HUP would have
       # A disk that refused the write (`gori run fuzz > rows.jsonl` filling it) is the
       # operator's to fix, not a bug: one line and a failure status, not a backtrace.
       abort "gori: could not write output: #{ex.os_error.try(&.message) || ex.message}" if disk_refused?(ex)

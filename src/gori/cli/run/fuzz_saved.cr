@@ -122,9 +122,9 @@ module Gori
             count = store.fuzz_result_count(run_id)
             usage_abort("gori run fuzz delete: refusing to delete run ##{run_id} (#{count} results) without --yes", "CONFIRM_REQUIRED")
           end
-          # Status guard, parent delete and the committed child-row count are one writer
-          # transaction. The typed result keeps a concurrent finisher/deleter from turning a
-          # stale preflight count into a successful-looking message.
+          # Status guard, run delete and the count of its results are one writer transaction. The
+          # typed result keeps a concurrent finisher/deleter from turning a stale preflight count
+          # into a successful-looking message.
           deleted = store.delete_fuzz_run_result(run_id, allow_active: force_stale)
           case deleted.status
           in Store::FuzzRunDeleteStatus::Deleted

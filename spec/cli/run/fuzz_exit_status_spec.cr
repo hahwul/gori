@@ -32,3 +32,44 @@ describe "Gori::CLI::Run.fuzz_exit_code" do
     Gori::CLI::Run.fuzz_exit_code(0, 0, 3_i64, true, fail_if_no_matches: true).should be_nil
   end
 end
+
+private class SilentBackend < Gori::Fuzz::Backend
+  def origin : Gori::Fuzz::Origin
+    Gori::Fuzz::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    raise "nothing is sent here"
+  end
+end
+
+# `gori run fuzz save | head`: raising out of the event loop left the answers still on their way
+# out of the saved run.
+describe Gori::CLI::Run::FuzzReader do
+  engine = -> {
+    config = Gori::Fuzz::Config.new
+    template = Gori::Fuzz::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n")
+    Gori::Fuzz::Engine.new(Gori::Fuzz::Generator.new(template, [] of Gori::Fuzz::PayloadSet, config),
+      Gori::Fuzz::Matcher.new, SilentBackend.new, config)
+  }
+
+  it "stops the run and prints nothing more once its reader is gone" do
+    run = engine.call
+    reader = Gori::CLI::Run::FuzzReader.new(run)
+    told = 0
+    reader.tell { told += 1 }
+    {reader.gone, run.stopped?}.should eq({nil, false})
+    reader.tell { raise IO::Error.from_os_error("write", Errno::EPIPE) }
+    reader.tell { told += 1 }
+    told.should eq(1)
+    reader.gone.should_not be_nil
+    run.stopped?.should be_true
+  end
+
+  it "raises what is not a reader that left" do
+    run = engine.call
+    reader = Gori::CLI::Run::FuzzReader.new(run)
+    expect_raises(IO::Error) { reader.tell { raise IO::Error.from_os_error("write", Errno::ENOSPC) } }
+    {reader.gone, run.stopped?}.should eq({nil, true})
+  end
+end

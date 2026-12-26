@@ -1,3 +1,5 @@
+require "../../hangup"
+
 module Gori
   module CLI
     module Run
@@ -23,10 +25,17 @@ module Gori
       # of a slow stop (a `stop` bounded by in-flight retries against a dead origin) was SIGKILL
       # from another terminal. 130 is the conventional "terminated by SIGINT" status.
       #
+      # `last_words` is what that second signal still owes: `exit` runs no `ensure`, so a run being
+      # saved stayed `running` for ever, short of the rows its last batch held. It gets
+      # `LAST_WORDS`. A database another process holds is waited for inside SQLite, where no timeout
+      # of ours can fire, so what writes to one asks its store to `hurry` first.
+      #
+      # HUP is a stop like the other two (`Hangup`): a closed terminal took the same rows with it.
+      #
       # Returns a proc reading the `interrupted` flag, so the caller can report the run as cut
       # short without threading a second value through its own signature.
       def self.install_interrupt_trap(fiber_name : String, notice : String,
-                                      &stop : -> Nil) : -> Bool
+                                      last_words : Proc(Nil)? = nil, &stop : -> Nil) : -> Bool
         interrupted = false
         seen = false
         shutdown = Channel(Nil).new(1)
@@ -41,7 +50,8 @@ module Gori
             # Every STDERR write here is `rescue nil`: with STDERR closed it raises, and the
             # stop or exit behind it never ran, so the process outlived INT and TERM.
             STDERR.puts "\ninterrupted again — exiting without finishing" rescue nil
-            exit 130
+            last_words.try { |words| Run.say_last_words(words) }
+            exit @@interrupt_exit
           end
           seen = true
           select
@@ -51,6 +61,13 @@ module Gori
         }
         Signal::INT.trap { escalate.call }
         Signal::TERM.trap { escalate.call }
+        # Never the second signal: a terminal that goes away says so once for the shell and once
+        # for the kernel.
+        Hangup.trap do
+          next if seen
+          @@interrupt_exit = 129
+          escalate.call
+        end
         spawn(name: fiber_name) do
           shutdown.receive
           interrupted = true
@@ -59,6 +76,25 @@ module Gori
         end
         -> { interrupted }
       end
+
+      LAST_WORDS = 2.seconds
+
+      # `words`, for as long as `LAST_WORDS`. On a fiber of its own: it may wait for a database.
+      protected def self.say_last_words(words : Proc(Nil)) : Nil
+        said = Channel(Nil).new(1)
+        spawn(name: "interrupt-last-words") do
+          words.call rescue nil
+          said.send(nil)
+        end
+        select
+        when said.receive
+        when timeout(LAST_WORDS)
+        end
+      end
+
+      # The status of a run cut short: 130, or 129 when the terminal went away, which is what the
+      # signals' own default actions answer a script with.
+      @@interrupt_exit = 130
 
       # The other half every interrupted stream needs: say how much survived, and exit
       # non-zero so a scripted `… || die` fires on a run that was cut short.
@@ -69,7 +105,7 @@ module Gori
       # the conventional status for "terminated by SIGINT".
       def self.report_interrupted(count : Int, noun : String, verb : String) : NoReturn
         STDERR.puts "interrupted — #{count} #{noun}#{count == 1 ? "" : "s"} #{verb}" rescue nil
-        exit 130
+        exit @@interrupt_exit
       end
     end
   end
