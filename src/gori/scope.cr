@@ -599,25 +599,39 @@ module Gori
       end
     end
 
-    # `in_scope_url?` for a row that is no flow, so that it shows where a captured one at the same
-    # address does: the SQL lens reads an include without the port and an exclude both ways
-    # (`rule_cond`). Not `excluded?`, whose containment reading refuses more than the lens hides.
+    # `in_scope_url?` for a row that is no flow (a JavaScript reference, a page route), so that it
+    # shows where a captured one at the same address does. True with the lens off.
     def lens_shows?(scheme : String, host : String, port : Int32, target : String) : Bool
+      @mutex.synchronize { !active_unlocked? || row_in_scope_unlocked?(scheme, host, port, target) }
+    end
+
+    # The same REGARDLESS of the `s` display lens: the row-by-row twin of `filter(force: true)`,
+    # for a listing asked for "in scope" explicitly. False with no rules at all — such a caller
+    # refuses an unconfigured scope first.
+    def listed_in_scope?(scheme : String, host : String, port : Int32, target : String) : Bool
+      @mutex.synchronize { row_in_scope_unlocked?(scheme, host, port, target) }
+    end
+
+    # Whether an INCLUDE names this address and no exclude takes it out: what lets a host nothing
+    # was captured from into the Sitemap. The include may spell the port, as the Sandbox lets it.
+    def names?(scheme : String, host : String, port : Int32, target : String) : Bool
+      urls = {Scope.request_url(scheme, host, target), Url.request_url(scheme, host, target, port)}
+      bare = HostPattern.normalize(host)
       @mutex.synchronize do
-        return true unless active_unlocked?
-        url = Scope.request_url(scheme, host, target)
-        return false unless matches_url_unlocked?(url, host)
-        ported = Url.request_url(scheme, host, target, port)
-        ported == url ||
-          exclude_match_unlocked(ported, host, url_down_unlocked(ported), HostPattern.normalize(host)).nil?
+        urls.any? { |u| down = url_down_unlocked(u); @includes.any?(&.matches?(u, host, down, bare)) } &&
+          urls.all? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare).nil? }
       end
     end
 
-    # The Burp rule `in_scope_url?` applies, REGARDLESS of the `s` display lens: the row-by-row
-    # twin of `filter(force: true)`, for a listing asked for "in scope" explicitly. False with no
-    # rules at all — such a caller refuses an unconfigured scope first.
-    def listed_in_scope?(url : String, host : String) : Bool
-      @mutex.synchronize { matches_url_unlocked?(url, host) }
+    # The SQL lens's own reading of one address (`rule_cond`; callers hold @mutex): an include
+    # without the port, an exclude both ways. Not `excluded?`, whose containment reading refuses
+    # more than the lens hides.
+    private def row_in_scope_unlocked?(scheme : String, host : String, port : Int32, target : String) : Bool
+      url = Scope.request_url(scheme, host, target)
+      return false unless matches_url_unlocked?(url, host)
+      ported = Url.request_url(scheme, host, target, port)
+      ported == url ||
+        exclude_match_unlocked(ported, host, url_down_unlocked(ported), HostPattern.normalize(host)).nil?
     end
 
     # Evaluate include/exclude rules against a URL REGARDLESS of the `s` display lens.
