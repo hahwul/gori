@@ -34,7 +34,7 @@ module Gori
       def self.parse_file(path : String, prov : Provenance = Provenance.none, pace : Pace = Pace.new) : ParseResult
         raw = File.read(path).lchop('\u{FEFF}')
         doc = begin
-          pace.json(raw)
+          pace.collection(raw, "item", %w[item name request variable auth], %w[requests variable auth])
         rescue ex : JSON::ParseException
           raise Gori::Error.new("Postman collection is not valid JSON: #{ex.message}")
         end

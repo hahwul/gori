@@ -1302,39 +1302,37 @@ module Gori
                     # and, unlike the `CLI::Output` call this replaced, without MCP depending on
                     # the CLI surface (see `WsMessage#emit_shape_json`).
                     m.emit_shape_json(j)
-                    if m.text?
-                      raw = String.new(m.payload)
-                      s = raw.scrub
-                      cut = s.size > WS_PAYLOAD_MAX
-                      j.field "text", cut ? s[0, WS_PAYLOAD_MAX] : s
-                      j.field "text_truncated", true if cut
-                      # RFC 6455 §8.1/§5.6 UTF-8 validation is a standard WebSocket test, so a
-                      # TEXT frame carrying invalid UTF-8 is the PAYLOAD, not an accident — and
-                      # `scrub` renders two different invalid bytes identically. A clip at
-                      # WS_PAYLOAD_MAX loses the tail the same way, and `get_response_body_chunk`
-                      # covers HTTP bodies, not `ws_messages`. `gori run show --format json` has
-                      # emitted this companion all along; the AGENT surface, the one that cannot
-                      # look at the wire itself, was the one place the bytes were unrecoverable.
-                      if cut || !raw.valid_encoding?
-                        j.field "text_lossy", true
-                        b64cut = m.payload.size > MAX_B64
-                        j.field "base64", Base64.strict_encode(b64cut ? m.payload[0, MAX_B64] : m.payload)
-                        j.field "base64_truncated", true if b64cut
-                      end
-                    else
-                      j.field "binary", true
-                      j.field "size", m.payload.size
-                      cut = m.payload.size > MAX_B64
-                      slice = cut ? m.payload[0, MAX_B64] : m.payload
-                      j.field "base64", Base64.strict_encode(slice)
-                      j.field "base64_truncated", true if cut
-                    end
+                    emit_ws_payload(j, m)
                   end
                 end
               end
             end
           end
         end
+      end
+
+      private def self.emit_ws_payload(j : JSON::Builder, m : Store::WsMessage) : Nil
+        bytes = m.payload
+        if m.text?
+          # Four bytes cover any one character, even when invalid bytes
+          # become replacements. One more byte proves a tail exists.
+          sample = bytes[0, Math.min(bytes.size, WS_PAYLOAD_MAX * 4 + 1)]
+          valid = Utf8.valid?(sample)
+          text = valid ? String.new(sample) : Utf8.scrub(sample)
+          clipped = text.size > WS_PAYLOAD_MAX
+          j.field "text", clipped ? text[0, WS_PAYLOAD_MAX] : text
+          j.field "text_truncated", true if clipped
+          return if valid && !clipped
+          # Scrubbing can hide distinct invalid octets (§8.1). As with a
+          # clipped preview, retain the original bytes up to the raw cap.
+          j.field "text_lossy", true
+        else
+          j.field "binary", true
+          j.field "size", bytes.size
+        end
+        cut = bytes.size > MAX_B64
+        j.field "base64", Base64.strict_encode(cut ? bytes[0, MAX_B64] : bytes)
+        j.field "base64_truncated", true if cut
       end
 
       DECODE_TEXT_MAX = 16384 # cap each decoded text field serialised for an LLM client

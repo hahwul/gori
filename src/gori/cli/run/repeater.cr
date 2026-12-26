@@ -442,8 +442,7 @@ module Gori
             j.field "sensitive_headers_redacted", true if withheld
             j.field "request" do
               j.object do
-                j.field "head", scrub(req_head)
-                emit_lossy_head_json(j, req_head)
+                emit_head_json(j, req_head)
                 emit_body_json(j, "body", req_head, req_body, false, cap, include_sensitive: include_sensitive)
               end
             end
@@ -459,8 +458,7 @@ module Gori
                     j.field "status", resp.status
                     repeater_response_fields(j, resp)
                   end
-                  j.field "head", scrub(head)
-                  emit_lossy_head_json(j, head)
+                  emit_head_json(j, head)
                   emit_body_json(j, "body", head, resp_body, false, cap, include_sensitive: include_sensitive)
                 end
               else

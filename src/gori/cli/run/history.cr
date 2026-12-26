@@ -965,31 +965,34 @@ module Gori
 
         # Close the store before any abort (abort/exit skip ensure blocks); get_flow
         # has already loaded the BLOBs we need. A WebSocket flow also carries a ws_messages
-        # log — fetch it now while the store is open (`show_ws_messages`).
+        # log. Read the transcript or its count while the store is open.
         #
         # The redaction choice is resolved in here too, and for the same reason: it reads this
         # project's own profiles off the settings row, and its refusal ("no profile named …")
         # has to be reported AFTER the close.
-        detail, ws_msgs, choice, interims, ws_total, unchanged = with_store(resolve_read_project(proj.name, proj.db), read_only: true) do |store|
+        detail, transcript, choice, interims, ws_total, unchanged = with_store(resolve_read_project(proj.name, proj.db), read_only: true) do |store|
           d = store.get_flow(id)
           o = original_detail(store, d, original)
-          {o || d, show_ws_messages(store, d, ws_match), redact_choice(store, redaction), d.try { store.interims(id) },
+          choice = redact_choice(store, redaction)
+          ws = read_show_ws(store, d, ws_match, cap, redacting: !choice.matcher.nil?)
+          {o || d, ws, choice, d.try { store.interims(id) },
            ws_match && d ? store.count_ws_messages(id) : 0, original && o.nil?}
         end
         not_found_abort("gori run show", "no flow ##{id}", format) unless detail
         return show_find(detail, find, req_only, format == :json, choice) if find.pattern
         # Off the captured bytes, before redaction: it names inputs and positions, never a value.
         report = show_reflections(detail, reflected)
+        ws_msgs, ws_count = transcript
         detail, ws_msgs, redact_report, previewed = show_redaction(detail, ws_msgs, choice, redaction)
         return if previewed
 
         show_request = !resp_only
         show_response = !req_only
         announce_original(id, original, unchanged, !detail.row.rewritten_by.nil?, format)
-        show_format(format, detail, show_request, show_response, ws_msgs, cap, interims, report)
+        show_format(format, detail, show_request, show_response, ws_msgs, ws_count, cap, interims, report)
         # On STDERR after the document, like the redaction notes, so a narrowed transcript is
         # never read as the whole socket and `--format json > out.json` stays pure.
-        STDERR.puts "gori run show: --ws-match kept #{ws_msgs.size} of #{Gori.plural(ws_total, "WebSocket message")}" if ws_match
+        STDERR.puts "gori run show: --ws-match kept #{ws_count} of #{Gori.plural(ws_total, "WebSocket message")}" if ws_match
         # After the document, like every other caveat this command reports, and on STDERR so
         # `--format har > evidence.har` still writes a pure HAR.
         redact_notes(redact_one(redact_report), choice, "show")
@@ -1201,7 +1204,7 @@ module Gori
       # is what makes sanitizing the detail ONCE, before this call, cover all ten of them.
       private def self.show_format(format : Symbol, detail : Store::FlowDetail,
                                    show_request : Bool, show_response : Bool,
-                                   ws_msgs : Array(Store::WsMessage),
+                                   ws_msgs : Array(Store::WsMessage), ws_count : Int32,
                                    cap : BodyCap = BodyCap.new, interims : Store::Interims? = nil,
                                    reflected : Reflections::Report? = nil) : Nil
         case format
@@ -1210,8 +1213,8 @@ module Gori
         when :curl                                then show_curl(detail, ws_msgs)
         when :python, :fetch, :go, :httpie, :csrf then show_code(detail, ws_msgs, format)
         when :transcript                          then show_transcript(detail)
-        when :json                                then puts show_json(detail, show_request, show_response, ws_msgs, cap, interims, reflected)
-        else                                           show_text(detail, show_request, show_response, ws_msgs, cap, interims, reflected)
+        when :json                                then puts show_json(detail, show_request, show_response, ws_msgs, cap, interims, reflected, ws_count)
+        else                                           show_text(detail, show_request, show_response, ws_msgs, cap, interims, reflected, ws_count)
         end
       end
 
@@ -1433,6 +1436,17 @@ module Gori
       # and all share the socket caveat (see `show_code`).
       REQUEST_CODE_FORMATS = [:curl, :python, :fetch, :go, :httpie, :csrf]
 
+      # Compact views only print the number of matching messages. A redaction
+      # report still needs every selected payload to account for replacements.
+      private def self.read_show_ws(store : Store, detail : Store::FlowDetail?, match : QL::SqlTerm?,
+                                    cap : BodyCap, *, redacting : Bool) : {Array(Store::WsMessage), Int32}
+        if detail && !cap.whole? && !redacting
+          return {[] of Store::WsMessage, store.count_ws_messages(detail.row.id, match)}
+        end
+        messages = show_ws_messages(store, detail, match)
+        {messages, messages.size}
+      end
+
       # The captured WebSocket transcript `show` renders (text, `--format json` and the HAR
       # entry's `_webSocketMessages` all read it), fetched while the store is still open.
       #
@@ -1549,7 +1563,7 @@ module Gori
       private def self.show_text(detail : Store::FlowDetail, req : Bool, resp : Bool,
                                  ws_msgs : Array(Store::WsMessage), cap : BodyCap = BodyCap.new,
                                  interims : Store::Interims? = nil,
-                                 reflected : Reflections::Report? = nil) : Nil
+                                 reflected : Reflections::Report? = nil, ws_count : Int32 = ws_msgs.size) : Nil
         # FIRST, above the bytes it is about: what gori DID to this exchange that the bytes
         # cannot show — a Match&Replace rule it could not run, a request the origin invented.
         # The WebSocket half of this has been readable here since #518 (`[gori] …` rows in the
@@ -1586,13 +1600,13 @@ module Gori
           elsif detail.error.nil?
             puts "(no response captured)"
           end
-          unless ws_msgs.empty?
+          if ws_count > 0
             puts ""
             if cap.whole?
-              puts "=== WEBSOCKET MESSAGES (#{ws_msgs.size}) ==="
+              puts "=== WEBSOCKET MESSAGES (#{ws_count}) ==="
               ws_msgs.each { |m| puts ws_message_text(m) }
             else
-              puts "=== WEBSOCKET MESSAGES (#{ws_msgs.size}) — not printed under #{cap.flag} ==="
+              puts "=== WEBSOCKET MESSAGES (#{ws_count}) — not printed under #{cap.flag} ==="
             end
           end
           window = sse_events_of(detail, cap)
@@ -1792,7 +1806,7 @@ module Gori
       private def self.show_json(detail : Store::FlowDetail, req : Bool, resp : Bool,
                                  ws_msgs : Array(Store::WsMessage), cap : BodyCap = BodyCap.new,
                                  interims : Store::Interims? = nil,
-                                 reflected : Reflections::Report? = nil) : String
+                                 reflected : Reflections::Report? = nil, ws_count : Int32 = ws_msgs.size) : String
         JSON.build do |j|
           j.object do
             j.field "flow" do
@@ -1812,8 +1826,7 @@ module Gori
             if req
               j.field "request" do
                 j.object do
-                  j.field "head", scrub(detail.request_head)
-                  emit_lossy_head_json(j, detail.request_head)
+                  emit_head_json(j, detail.request_head)
                   emit_body_json(j, "body", detail.request_head, detail.request_body, detail.request_body_truncated?, cap,
                     source_size: detail.request_body_truncated? ? detail.request_wire_body_size : nil)
                   if cap.whole?
@@ -1827,8 +1840,7 @@ module Gori
               j.field "response" do
                 j.object do
                   emit_interims_json(j, interims) if interims
-                  j.field "head", scrub(detail.response_head)
-                  emit_lossy_head_json(j, detail.response_head)
+                  emit_head_json(j, detail.response_head)
                   emit_body_json(j, "body", detail.response_head, detail.response_body, detail.response_body_truncated?, cap,
                     source_size: detail.response_body_truncated? ? detail.response_wire_body_size : nil)
                   if cap.whole?
@@ -1837,7 +1849,7 @@ module Gori
                   end
                 end
               end
-              emit_show_ws_json(j, ws_msgs, cap)
+              emit_show_ws_json(j, ws_msgs, cap, ws_count)
               emit_show_sse_json(j, detail, cap)
             end
             reflected.try { |r| Reflections.emit_json(j, r) }
@@ -1866,15 +1878,16 @@ module Gori
       # A WebSocket flow's transcript for `show --format json`. Under `--headers-only` /
       # `--max-body` only its count, with `omitted: true` — the frames are the same bulk the flag
       # exists to keep out, and a missing key would read as "no frames".
-      private def self.emit_show_ws_json(j : JSON::Builder, ws_msgs : Array(Store::WsMessage), cap : BodyCap) : Nil
-        return if ws_msgs.empty?
+      private def self.emit_show_ws_json(j : JSON::Builder, ws_msgs : Array(Store::WsMessage),
+                                         cap : BodyCap, ws_count : Int32) : Nil
+        return if ws_count == 0
         unless cap.whole?
-          j.field("ws_messages") { j.object { j.field "count", ws_msgs.size; j.field "omitted", true } }
+          j.field("ws_messages") { j.object { j.field "count", ws_count; j.field "omitted", true } }
           return
         end
         j.field "ws_messages" do
           j.object do
-            j.field "count", ws_msgs.size
+            j.field "count", ws_count
             j.field "truncated", false
             j.field "messages" do
               j.array do
@@ -1885,10 +1898,9 @@ module Gori
                     j.field "injected", true if m.injected? # present only when gori wrote it (#1630)
                     m.emit_shape_json(j)
                     if m.text?
-                      j.field "text", String.new(m.payload).scrub
-                      # See emit_ws_result: JSON cannot carry a byte that is not valid
-                      # UTF-8, and those bytes are the §8.1/§5.6 test case.
-                      j.field "base64", Base64.strict_encode(m.payload) unless String.new(m.payload).valid_encoding?
+                      emit_captured_bytes(j, "text", m.payload) do
+                        j.field "base64", Base64.strict_encode(m.payload)
+                      end
                     else
                       j.field "binary", true
                       j.field "size", m.payload.size
@@ -1902,13 +1914,23 @@ module Gori
         end
       end
 
-      # A head that is not valid UTF-8 loses its 8-bit octets to `scrub` above, so the exact
-      # bytes ride beside it in the `<field>_lossy` + `<field>_base64` shape `get_flow` and
-      # `gori run repeater --format json` already use.
-      private def self.emit_lossy_head_json(j : JSON::Builder, head : Bytes?) : Nil
-        return if head.nil? || String.new(head).valid_encoding?
-        j.field "head_lossy", true
-        j.field "head_base64", Base64.strict_encode(head)
+      # JSON::Builder escapes valid text directly from the slice. Only a lossy
+      # display needs a repaired string and the caller's byte-exact companion.
+      private def self.emit_captured_bytes(j : JSON::Builder, field : String, bytes : Bytes, &) : Nil
+        if Utf8.valid?(bytes)
+          j.field(field) { j.string(&.write(bytes)) }
+        else
+          j.field field, Utf8.scrub(bytes)
+          yield
+        end
+      end
+
+      private def self.emit_head_json(j : JSON::Builder, head : Bytes?) : Nil
+        return j.field("head", nil) unless head
+        emit_captured_bytes(j, "head", head) do
+          j.field "head_lossy", true
+          j.field "head_base64", Base64.strict_encode(head)
+        end
       end
 
       # An event-stream response's parsed events for `show --format json`; count-only under a
