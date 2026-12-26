@@ -24,7 +24,8 @@ module Gori::Tui
   # + fire: nil = all (in-app); the picker passes a small set (just :theme, which it can
   # host as a card) so tabs/hosts/env/hotkeys stay hidden there.
   class PreferencesView
-    TITLE = SettingsCatalog::TITLE.upcase
+    TITLE        = SettingsCatalog::TITLE.upcase
+    GLOBAL_TITLE = "#{TITLE} · global"
 
     # What a keystroke asks the host to do. :saved / :open / :reset carry the section
     # symbol; :saved also carries the toast the host shows after its own live-apply.
@@ -178,17 +179,14 @@ module Gori::Tui
         return handle_search(search, ev)
       end
       return open_review if review_key?(ev)
-      if search_key?(ev)
-        @search = PreferencesSearch.new(search_hits)
-        return NONE
-      end
+      return open_search if search_key?(ev)
       handle_form_key(ev, confirming)
     end
 
     private def handle_form_key(ev : Termisu::Event::Key, confirming : Bool) : Outcome
       key = ev.key
       c = ev.char || key.to_char
-      return handle_strip_key(key, confirming) if @on_strip
+      return handle_strip_key(ev, confirming) if @on_strip
 
       case
       when key.escape?
@@ -277,7 +275,18 @@ module Gori::Tui
 
     private def search_key?(ev : Termisu::Event::Key) : Bool
       return true if ev.ctrl? && ev.key.lower_f?
-      !ev.ctrl? && !ev.alt? && (ev.char || ev.key.to_char) == '/' && (@on_strip || !focused_form.try(&.text_field?))
+      !ev.ctrl? && !ev.alt? && (ev.char || ev.key.to_char) == '/' && slash_search?
+    end
+
+    private def slash_search? : Bool
+      @on_strip || !focused_form.try(&.text_field?)
+    end
+
+    private def open_search(first_key : Termisu::Event::Key? = nil) : Outcome
+      search = PreferencesSearch.new(search_hits)
+      search.edit(first_key) if first_key
+      @search = search
+      NONE
     end
 
     private def search_hits : Array(PreferencesSearch::Hit)
@@ -288,13 +297,15 @@ module Gori::Tui
           field = SettingsView::SECTIONS[sec.sym][index] if index >= 0
           next if (opener = field.try(&.opener)) && !opener_allowed?(opener)
           label = field.try(&.label) || sec.title
-          path = "#{title} › #{sec.title}"
+          path = title == sec.title ? title : "#{title} › #{sec.title}"
           # Alias-only matches lead to the section's first field. Choice names
           # such as vim and helix lead directly to the corresponding selector.
           aliases = seen.add?(sec.sym) ? sec.keywords.join(' ') : ""
           choices = field.try(&.choices).try(&.join(' '))
-          terms = "#{path} #{label} #{choices}".downcase
-          hits << PreferencesSearch::Hit.new(gi, focus, label, path, terms, aliases)
+          labels = field.try(&.choice_labels).try(&.values.join(' '))
+          terms = "#{path} #{label} #{choices} #{labels}".downcase
+          description = Hotkeys.retag(field.try(&.hint) || sec.desc)
+          hits << PreferencesSearch::Hit.new(gi, focus, label, path, terms, aliases, description)
         end
       end
       hits
@@ -327,13 +338,16 @@ module Gori::Tui
     # ↑ off the top of the strip leaves the card like esc, but it never CONFIRMS a discard:
     # the warning says "esc again discards", and an operator pressing ↑ to climb back to the
     # strip presses it twice without reading anything. Over unsaved edits ↑ only warns.
-    private def handle_strip_key(key : Termisu::Input::Key, confirming : Bool) : Outcome
+    private def handle_strip_key(ev : Termisu::Event::Key, confirming : Bool) : Outcome
+      key = ev.key
       case
       when key.escape?           then return close_or_warn(confirming)
       when key.up?               then return close_or_warn(false)
       when key.left?             then set_group(@group - 1)
       when key.right?            then set_group(@group + 1)
       when key.down?, key.enter? then @on_strip = false
+      when char = LineEdit.typed_char(ev)
+        return open_search(ev) unless char.whitespace?
       end
       NONE
     end
@@ -374,13 +388,19 @@ module Gori::Tui
       sync_focus
     end
 
+    private def click_search(search : PreferencesSearch, box : Rect, mx : Int32, my : Int32) : Outcome
+      if !box.contains?(mx, my) || (!search.reviewing? && search_button(box).first.contains?(mx, my))
+        @search = nil
+      elsif search.reviewing? || !search.query.click_to_cursor(mx, my)
+        search.at(box, mx, my).try { |hit| focus_match(hit) }
+      end
+      NONE
+    end
+
     def click(area : Rect, mx : Int32, my : Int32) : Outcome
       box = overlay_box(area)
       if search = @search
-        @search = nil unless box.contains?(mx, my)
-        return NONE if !search.reviewing? && search.query.click_to_cursor(mx, my)
-        search.at(box, mx, my).try { |hit| focus_match(hit) }
-        return NONE
+        return click_search(search, box, mx, my)
       end
       # Click outside the card → close, through the same unsaved-edits guard as esc (a
       # stray click must not silently drop what was typed; the second click confirms).
@@ -389,6 +409,7 @@ module Gori::Tui
         return close_or_warn(confirming)
       end
       @confirm_discard = false
+      return open_search if search_button(box).first.contains?(mx, my)
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       if strip.contains?(mx, my)
         if seg = Chrome.strip_segments(strip, @group_labels, @group, @strip_start, nil).find { |(_, r)| r.contains?(mx, my) }
@@ -502,12 +523,10 @@ module Gori::Tui
       # Too small for the grouped form. The modal still HOLDS input, so it must not render
       # nothing — that reads as a frozen app. Say why and how to get out instead.
       return render_too_small(screen, area) if box.empty?
+      render_header(screen, box)
       if search = @search
         return search.render(screen, box, standalone)
       end
-      title = "#{TITLE} · global"
-      Frame.card(screen, box, title, border: Theme.border_focus)
-      Frame.border_meta(screen, box, title, "Ctrl+S Review", fg: Theme.focus_gold, bg: Theme.panel) if dirty?
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
       # painted each unselected group label on its own black band.
@@ -522,6 +541,31 @@ module Gori::Tui
       note = note_lines(box)
       render_group(screen, content_rect(box, note.size), !@on_strip)
       render_footer(screen, box, note, standalone)
+    end
+
+    # Keep the global title intact on narrow cards by using the spare row above the strip.
+    private def search_button(box : Rect) : {Rect, String, String}
+      key, label = @search ? {"Esc", "Back"} : {slash_search? ? "/" : "Ctrl+F", "Search"}
+      x = Frame.border_meta_x(box, "#{key} #{label}")
+      y = x > box.x + GLOBAL_TITLE.size + 4 ? box.y : box.y + 1
+      {Rect.new(x, y, box.right - 2 - x, 1), key, label}
+    end
+
+    private def render_header(screen : Screen, box : Rect) : Nil
+      if @search.try(&.reviewing?)
+        return Frame.card(screen, box, "PENDING CHANGES", border: Theme.border_focus)
+      end
+      Frame.card(screen, box, GLOBAL_TITLE, border: Theme.border_focus)
+      button, key, label = search_button(box)
+      if !@search && dirty?
+        review = "Ctrl+S Review"
+        shown = Frame.border_meta(screen, box, GLOBAL_TITLE, review, fg: Theme.focus_gold, bg: Theme.panel, right_edge: button.x - 1)
+        if !shown && button.y == box.y
+          screen.text(box.x + 3, box.y + 1, review, Theme.focus_gold, Theme.panel)
+        end
+      end
+      x = screen.text(button.x, button.y, " #{key} ", Theme.focus_gold, Theme.panel, Attribute::Bold)
+      screen.text(x, button.y, "#{label} ", Theme.text_bright, Theme.panel)
     end
 
     private def render_too_small(screen : Screen, area : Rect) : Nil

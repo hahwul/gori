@@ -481,6 +481,98 @@ private def type_setting(v : PreferencesView, text : String) : Nil
 end
 
 describe Gori::Tui::PreferencesView, "search" do
+  it "starts with the first typed character on the group strip and returns there on Escape" do
+    v = PreferencesView.new
+    v.open_default
+    v.handle_key(pkey(RIGHT))
+    area = Rect.new(0, 0, 80, 24)
+    backend = MemoryBackend.new(area.w, area.h)
+    v.render(Screen.new(backend), area, standalone: false)
+    box = v.overlay_box(area)
+    backend.row(box.y).should contain("/ Search")
+    backend.row(box.y + 1).strip.should match(/^│ +│$/)
+
+    type_setting(v, "BiNd port")
+    v.@search.not_nil!.query.value.should eq("BiNd port")
+    v.@search.not_nil!.selected.not_nil!.label.should eq("Bind Port")
+    v.handle_key(pkey(ESC)).kind.should eq(:none)
+    v.@on_strip.should be_true
+    v.@group_labels[v.@group].should eq("Appearance")
+    v.dirty?.should be_false
+  end
+
+  it "opens search from the compact button without changing the focused text field" do
+    v = PreferencesView.new(Set{:theme})
+    v.open(:editor)
+    type_setting(v, "/tmp/editor")
+    area = Rect.new(0, 0, 28, 12)
+    box = v.overlay_box(area)
+    backend = MemoryBackend.new(area.w, area.h)
+    v.render(Screen.new(backend), area)
+    row = backend.row(box.y + 1)
+    row.should contain("Search")
+    row.should contain("Ctrl+F")
+    row[box.right - 1].should eq('│')
+    v.click(area, row.index!("Search"), box.y + 1).kind.should eq(:none)
+    type_setting(v, "gutter")
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).kind.should eq(:none)
+    v.@forms[:display].@focused.should eq(SettingsView::DISPLAY_GUTTER)
+    v.@forms[:editor].@values.first.should end_with("/tmp/editor")
+    v.dirty?.should be_true
+  end
+
+  it "keeps Review and Search separate and lets the Back button restore the form" do
+    v = PreferencesView.new
+    v.open(:general)
+    v.handle_key(pkey(RIGHT))
+    area = Rect.new(0, 0, 84, 20)
+    backend = MemoryBackend.new(area.w, area.h)
+    screen = Screen.new(backend)
+    y = v.overlay_box(area).y
+    v.render(screen, area)
+    header = backend.row(y)
+    header.should contain("Ctrl+S Review")
+    header.should contain("/ Search")
+    v.click(area, header.index!("Search"), y)
+    v.render(screen, area)
+    backend.row(y).should contain("Esc Back")
+    v.click(area, backend.row(y).index!("Back"), y)
+    v.@search.should be_nil
+    v.dirty?.should be_true
+    v.@on_strip.should be_false
+  end
+
+  it "shows one result per row, highlights the query and previews the selection" do
+    v = PreferencesView.new
+    v.open_default
+    type_setting(v, "TiMeOut")
+    area = Rect.new(0, 0, 84, 14)
+    box = v.overlay_box(area)
+    backend = MemoryBackend.new(area.w, area.h)
+    screen = Screen.new(backend)
+    v.handle_key(pkey(DOWN))
+    v.render(screen, area, standalone: false)
+    backend.row(box.y + 2).should contain("2 / 3")
+    backend.row(box.y + 4).should contain("General › Statusline")
+    y = box.y + 5
+    row = backend.row(y)
+    row.should contain("Connect timeout (s)")
+    row.should contain("Network")
+    row.should_not contain("Network › Network")
+    backend.fg_at(row.index!("timeout"), y).should eq(Theme.focus_gold)
+    backend.fg_at(row.index!("Connect"), y).should eq(Theme.text_bright)
+    backend.row(box.bottom - 3).should contain("TCP/proxy connect")
+    backend.row(box.bottom - 2).should contain("Go to setting")
+    v.wheel(1)
+    v.render(screen, area, standalone: false)
+    backend.row(box.bottom - 3).should contain("initial read/write")
+    v.click(area, box.x + 5, box.bottom - 3)
+    v.@search.should_not be_nil
+    v.click(area, box.x + 5, y)
+    v.@search.should be_nil
+    v.@forms[:network].@focused.should eq(SettingsView::NETWORK_CONNECT_TIMEOUT)
+  end
+
   it "focuses an exact field across groups and keeps edits when jumping and cancelling" do
     v = PreferencesView.new
     v.open(:editor)
@@ -542,8 +634,9 @@ describe Gori::Tui::PreferencesView, "search" do
     box = v.overlay_box(area)
     backend = MemoryBackend.new(32, 12)
     v.render(Screen.new(backend), area)
-    backend.contains?("Appearance › Theme").should be_true
-    v.click(area, box.x + 3, box.y + 5).kind.should eq(:none)
+    backend.row(box.y + 4).should contain("Theme")
+    backend.row(box.y + 4).should contain("Appearance")
+    v.click(area, box.x + 3, box.y + 4).kind.should eq(:none)
     v.handle_key(pkey(Termisu::Input::Key::Enter)).section.should eq(:theme)
   end
 end
