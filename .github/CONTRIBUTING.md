@@ -160,11 +160,18 @@ Crystal to generate an object file. The parent waits for all workers
 before invoking Crystal's static MSVC link command. Release builds and
 local Windows builds continue to use stock Crystal.
 
-On a cache miss, Windows shard 0 of a full run builds the compiler from
-the pinned toolchain and verifies a static executable with an ECR macro.
-Other runners can start with stock Crystal immediately. The cache contains
-only the compiler executable and requires an exact match for the compiler
-sources, setup action and architecture.
+On a cache miss, Windows shard 0 of a full run builds the compiler with
+four threads using the pinned toolchain. It runs a static executable with
+an ECR macro and checks that a compile error propagates before saving the
+compiler executable. Other runners start with stock Crystal immediately.
+The first push to `main` can repeat this setup because caches created on a
+pull request are scoped to its merge ref.
+
+The Windows cache key covers the architecture, setup action and Windows
+compiler inputs. Changes to the shared frontend invalidate both platforms'
+caches. Each platform ignores the other platform's setup scripts.
+When comparing CI runs, check the `Restore the native CI compiler` step on
+each Windows runner. A full cache hit lets all seven use the same driver.
 
 After compilation, Windows uses Python 3 to start up to four file processes
 at a time. The longest recorded files start first, with ties in source order.
