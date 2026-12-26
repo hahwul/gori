@@ -322,6 +322,13 @@ module Gori
       # before the first match lands, and `fuzz_results{matched_only:true}` then reports zero
       # findings for a run that had them. Matches are never displaced; see `store_fuzz_result`.
       FUZZ_MAX_STORED_UNMATCHED = 1_000
+      # …and at most this much text: a row's payloads, error and extracted values, any of which
+      # can be a page long.
+      FUZZ_MAX_STORED_BYTES = 64_i64 * 1024 * 1024
+      # What the rows of every FINISHED fuzz job may hold together: `MAX_JOBS_RETAINED` jobs of
+      # the size above would be 6 GB. Past it the longest-finished jobs lose their rows and keep
+      # their counters and clusters (`trim_fuzz_rows`).
+      FUZZ_MAX_RETAINED_BYTES = 256_i64 * 1024 * 1024
       # Ceiling on History flows recorded per run (record_history), so `all` on a
       # huge run can't unboundedly grow the project database. An ALIAS of the engine constant,
       # not a second 5_000: `gori run fuzz --record-history` reads the same one, and two copies
@@ -1340,6 +1347,34 @@ module Gori
         # buffer. Kept as a count rather than derived with `results.count(&.matched?)`, which
         # would walk up to 10,000 rows on every stored result.
         property unmatched_stored = 0
+        # What `results` holds of `FUZZ_MAX_STORED_BYTES`.
+        property stored_bytes = 0_i64
+        # The rows were let go to keep `FUZZ_MAX_RETAINED_BYTES`.
+        getter? results_emptied = false
+        @first_error_class : String? = nil
+
+        # What `results` holds of `FUZZ_MAX_RETAINED_BYTES`: the rows themselves count beside
+        # their text, which most rows have next to none of.
+        def retained_bytes : Int64
+          stored_bytes + results.size.to_i64 * sizeof(Fuzz::Result)
+        end
+
+        # The class of the first failure kept, so an agent can tell a closed port from a TLS
+        # mismatch without paging rows.
+        def first_error_class : String?
+          @first_error_class ||= results.each { |r| (c = Fuzz::Shape.error_class(r.error)) && break c.label }
+        end
+
+        # Reassigned, not `clear`ed, which would keep the buffers.
+        def empty_results : Nil
+          first_error_class
+          @results = [] of Fuzz::Result
+          @result_flow_ids = [] of Int64?
+          @result_flow_source_refs = [] of String?
+          @stored_bytes = 0_i64
+          @results_emptied = true
+        end
+
         # History flow ids for the stored results, index-aligned with `results`; nil when
         # record_history was off, the record failed, or the row was not one it records.
         getter result_flow_ids = [] of Int64?

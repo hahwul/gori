@@ -1,6 +1,7 @@
 require "json"
 require "log"
 require "../store"
+require "../hangup"
 require "./protocol"
 require "./tools"
 require "./courier"
@@ -91,22 +92,23 @@ module Gori
         @channel_declared = false
       end
 
-      # SIGINT / SIGTERM end the session as stdin EOF does: closing `input` ends `run`'s read
+      # SIGINT / SIGTERM / SIGHUP end the session as stdin EOF does: closing `input` ends `run`'s read
       # loop, so its ensure stops live jobs and closes their saves before the store is closed.
       # Killed outright instead, a `save_results` run stayed `running` forever. A second signal
       # exits at once, so a stop stuck on in-flight requests never needs SIGKILL.
       def trap_shutdown_signals : Nil
-        {Signal::INT, Signal::TERM}.each do |sig|
-          sig.trap do |s|
-            exit 128 + s.value if @signalled
-            @signalled = s
-            # A signal is the supervisor ending us, not a piped client still owed answers:
-            # every request we hold is cancelled, so the one in flight stops at its next poll
-            # (a retest, a probe scan, a send) and the queued ones never start.
-            @cancelled.concat(@pending)
-            @input.close rescue nil
-          end
-        end
+        {Signal::INT, Signal::TERM}.each(&.trap { |sig| shut_down(sig) })
+        Hangup.trap { |sig| shut_down(sig) }
+      end
+
+      private def shut_down(sig : Signal) : Nil
+        exit 128 + sig.value if @signalled
+        @signalled = sig
+        # A signal is the supervisor ending us, not a piped client still owed answers:
+        # every request we hold is cancelled, so the one in flight stops at its next poll
+        # (a retest, a probe scan, a send) and the queued ones never start.
+        @cancelled.concat(@pending)
+        @input.close rescue nil
       end
 
       # The signal that ended the session, for the caller's exit status (128 + signo, which a

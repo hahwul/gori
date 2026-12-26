@@ -77,7 +77,7 @@ module Gori
         getter? approximate : Bool
 
         def initialize(@id : Int64, r : Result, @approximate : Bool)
-          @representative = Clusters.metrics_only(r)
+          @representative = r.without_bytes
           @length_min = @length_max = r.length
           @words_min = @words_max = r.words
           @lines_min = @lines_max = r.lines
@@ -94,10 +94,10 @@ module Gori
             first = @first_matched_index
             if first.nil? || r.index < first
               @first_matched_index = r.index
-              @matched_representative = Clusters.metrics_only(r)
+              @matched_representative = r.without_bytes
             end
           end
-          @representative = Clusters.metrics_only(r) if r.index < @representative.index
+          @representative = r.without_bytes if r.index < @representative.index
           widen(r)
           sample(r.index)
         end
@@ -205,17 +205,6 @@ module Gori
         in Order::First  then list.sort_by!(&.representative.index)
         end
         list
-      end
-
-      # The row as a cluster holds it: every metric and flag, no captured bytes.
-      def self.metrics_only(r : Result) : Result
-        return r if r.head.nil? && r.body.nil? && r.request.nil? && r.wire.nil?
-        Result.new(r.index, r.payloads, r.position, r.status, r.length, r.words, r.lines,
-          r.duration_us, r.error, r.matched?, r.incomplete?, r.extracted, nil, nil, nil,
-          r.retried?, r.chain_error, r.grpc_status, r.grpc_message, r.timed_out?,
-          r.resent_count, nil, ws_close_code: r.ws_close_code, ws_frames_in: r.ws_frames_in,
-          stop_hit: r.stop_hit?, shape: r.shape, extracts: r.extracts, extractors: r.extractors,
-          bounded: r.bounded, group: r.group)
       end
 
       # One cluster's fields — the one spelling MCP and the CLI emit. `text` is the surface's

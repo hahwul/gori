@@ -695,11 +695,9 @@ module Gori
         # gori hit its capture ceiling — so `length`/`words`/`lines` above describe a fragment,
         # not the whole response. Emitted only when it happened (like `chain_error`), with the
         # SAME three-way sentence `CLI::Run.incomplete_reason` gives the Repeater, so an agent
-        # never reads one flow's truncation worded two different ways. That classifier keys off
-        # the raw captured body, which a metrics-only fuzz row keeps only under keep_bodies: an
-        # unmatched, body-dropped row still names the closed/timeout cause correctly, just not
-        # the ceiling one — the body itself is the only evidence for the ceiling, per the
-        # classifier's own doc. A synthetic Repeater::Result carries the body + timing across.
+        # never reads one flow's truncation worded two different ways. A live row says itself
+        # that the ceiling cut it (`Fuzz::Result#bounded`); a saved one only while it has its
+        # body, whose size is then the evidence. A synthetic Repeater::Result carries both across.
         if r.incomplete?
           j.field "incomplete", true
           j.field "incomplete_reason",

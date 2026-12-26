@@ -2194,9 +2194,9 @@ describe "MCP fuzz — a stored row keeps its metrics, not its captured bytes" d
       # Short, and gori kept reading until the origin closed.
       Gori::Fuzz::Result.new(1_i64, ["b"], nil, 200, 3_i64, 1, 0, 10_i64, nil, true, true, nil,
         head: head, body: "<p>".to_slice, request: req, wire: req),
-      # Cut at the capture ceiling: the one reason read off the body itself.
+      # Cut at the capture ceiling, which the matcher marks on the row.
       Gori::Fuzz::Result.new(2_i64, ["c"], nil, 200, cap_body.size.to_i64, 1, 0, 10_i64, nil, true, true, nil,
-        head: head, body: cap_body, request: req, wire: req),
+        head: head, body: cap_body, request: req, wire: req, bounded: Gori::Fuzz::Result::CAPPED),
     ]
   }
 
@@ -2231,10 +2231,7 @@ describe "MCP fuzz — a stored row keeps its metrics, not its captured bytes" d
         got[2]["incomplete_reason"].as_s.should contain("capture ceiling")
 
         kept = fjob.results.sort_by(&.index)
-        kept[0..1].each do |r|
-          {r.head, r.body, r.request, r.wire}.should eq({nil, nil, nil, nil})
-        end
-        kept[2].body.try(&.size).should eq(Gori::Proxy::Codec::Body::CAPTURE_READ_MAX)
+        kept.each { |r| {r.head, r.body, r.request, r.wire}.should eq({nil, nil, nil, nil}) }
       end
     end
   end
@@ -2354,6 +2351,93 @@ describe "MCP fuzz — what the counts do not say" do
               "allow_unscoped" => true, "payloads" => [{"list" => ["a", "b", "c", "d", "e", "f"]}]}
       st = wait_fuzz_done(tools, call_json(tools, "fuzz_start", args.to_json)["job_id"].as_s)
       ["calibrated_out", "raw_echoes_kept", "calibration_note", "slowest"].each { |k| st[k]?.should be_nil, k }
+    end
+  end
+end
+
+module Gori::MCP
+  class Tools
+    def __trim_fuzz_rows(cap : Int64) : Nil
+      trim_fuzz_rows(cap)
+    end
+  end
+end
+
+# A hundred finished jobs are kept, and each may hold 64 MB of payloads and extracted values.
+describe "MCP fuzz — what the finished jobs' rows hold together" do
+  finished = ->(store : Gori::Store, tools : Gori::MCP::Tools, id : String, ended : Int64?, saved : Bool) {
+    cfg = Gori::Fuzz::Config.new
+    gen = Gori::Fuzz::Generator.new(Gori::Fuzz::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), [] of Gori::Fuzz::PayloadSet, cfg)
+    engine = Gori::Fuzz::Engine.new(gen, Gori::Fuzz::Matcher.new, NullFuzzBackend.new, cfg)
+    audit = Gori::MCP::Tools::JobAudit.new("http://h:80", nil, 1, nil, 0_i64)
+    job = Gori::MCP::Tools::FuzzJob.new(id, 2_i64, engine, :none,
+      Gori::Fuzz::Origin.new("http", "h", 80), false, audit, tools.__db_path)
+    job.persistence = Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://h:80", "sniper", 2_i64)) if saved
+    tools.__register_fuzz_job(job)
+    2.times do |i|
+      row = Gori::Fuzz::Result.new(i.to_i64, ["p" * 5000], nil, 200, 1_i64, 1, 1, 1_i64, i == 0 ? "Connection refused" : nil, i == 1, false, nil)
+      job.clusters.add(row)
+      tools.__store_fuzz_result(job, row)
+    end
+    if ended
+      job.status = :done
+      job.ended_at_ms = ended
+      job.finalized = true
+      job.sent = 2
+      job.matched = 1
+    end
+    job
+  }
+
+  it "lets go of the longest-finished rows first, and says so" do
+    with_store do |store|
+      tools = tools_for(store)
+      late = finished.call(store, tools, "late", 300_i64, false)
+      live = finished.call(store, tools, "live", nil, false)
+      early = finished.call(store, tools, "early", 100_i64, true)
+      middle = finished.call(store, tools, "middle", 200_i64, false)
+      tools.__trim_fuzz_rows(late.retained_bytes * 3)
+      [late, live, early, middle].none?(&.results_emptied?).should be_true
+      tools.__trim_fuzz_rows(late.retained_bytes * 2)
+      [late, live, early, middle].map(&.results_emptied?).should eq([false, false, true, false])
+
+      status = call_json(tools, "fuzz_status", %({"job_id":"early"}))
+      {status["sent"].as_i, status["matched"].as_i, status["stored_results"].as_i, status["results_truncated"].as_bool}
+        .should eq({2, 1, 0, true})
+      note = "get_fuzz_run{run_id:#{early.persistence.not_nil!.run_id}} pages them"
+      status["results_emptied"].as_s.should contain(note)
+      page = call_json(tools, "fuzz_results", %({"job_id":"early"}))
+      page["results"].as_a.should be_empty
+      page["results_emptied"].as_s.should contain(note)
+      # The clusters were counted as the run went, and stay.
+      clusters = call_json(tools, "fuzz_results", %({"job_id":"early","clusters":true}))
+      clusters["clusters"].as_a.sum(&.["count"].as_i).should eq(2)
+      clusters["results_emptied"].as_s.should contain(note)
+      id = clusters["clusters"].as_a.first["id"].as_s
+      matched = clusters["clusters"].as_a.find!(&.["matched"].as_i.>(0))["id"].as_s
+      call_json(tools, "fuzz_results", %({"job_id":"early","cluster":"#{id}"}))["members_note"].as_s.should contain(note)
+      # An empty page of a cluster that has matches read as "no matches".
+      call_json(tools, "fuzz_results", %({"job_id":"early","cluster":"#{matched}","matched_only":true}))["members_note"]
+        .as_s.should contain(note)
+      early.first_error_class.should_not be_nil
+
+      call_json(tools, "fuzz_results", %({"job_id":"middle"})).as_h.has_key?("results_emptied").should be_false
+      tools.__trim_fuzz_rows(late.retained_bytes)
+      call_json(tools, "fuzz_status", %({"job_id":"middle"}))["results_emptied"].as_s.should contain("save_results:true")
+      live.results.size.should eq(2)
+    end
+  end
+
+  it "stops storing a job's rows at its own share, long values included" do
+    with_store do |store|
+      tools = tools_for(store)
+      job = finished.call(store, tools, "wide", nil, false)
+      page = "x" * (16 * 1024 * 1024)
+      8.times do |i|
+        tools.__store_fuzz_result(job, Gori::Fuzz::Result.new(i.to_i64 + 2, [page], nil, 200, 1_i64, 1, 1, 1_i64, nil, true, false, nil))
+      end
+      job.truncated?.should be_true
+      job.results.size.should eq(6)
     end
   end
 end
