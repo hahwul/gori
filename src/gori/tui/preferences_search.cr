@@ -2,16 +2,19 @@ require "./empty_guidance"
 require "./text_field"
 require "./viewport"
 require "./frame"
+require "./hint_row"
 
 module Gori::Tui
   # Search and pending changes share a field list and its mouse geometry.
   # Reviews hold display strings only. Edits stay in the underlying forms.
   class PreferencesSearch
-    record Hit, group : Int32, focus : Int32, label : String, path : String, terms : String = "", aliases : String = "", change : {String, String}? = nil
+    record Hit, group : Int32, focus : Int32, label : String, path : String,
+      terms : String = "", aliases : String = "", description : String = "", change : {String, String}? = nil
 
     getter? reviewing : Bool
     getter query = TextField.new
     getter matches : Array(Hit)
+    @words = [] of String
     @selected = 0
     @scroll = 0
 
@@ -31,46 +34,118 @@ module Gori::Tui
       before = @query.value
       @query.handle_edit_key(ev)
       return if before == @query.value
-      words = @query.value.downcase.split
-      direct, others = @all.partition { |hit| words.all? { |word| hit.terms.includes?(word) } }
-      # A field or option match outranks a broad section alias.
+      @words = @query.value.downcase.split
+      direct, others = @all.partition { |hit| @words.all? { |word| hit.terms.includes?(word) } }
+      # Prefer names and choices, then descriptions, then broad section aliases.
+      descriptions, others = others.partition do |hit|
+        description = hit.description.downcase
+        @words.all? { |word| hit.terms.includes?(word) || description.includes?(word) }
+      end
+      direct.concat(descriptions)
       paths = direct.map(&.path).to_set
       others.each do |hit|
         next if hit.aliases.empty? || paths.includes?(hit.path)
-        direct << hit if words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
+        direct << hit if @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
       end
       @matches = direct
       @scroll = @selected = 0
     end
 
-    # Two lines keep the field name visible even when the path is long.
+    # Pending changes still need a second line for the old and new values.
+    private def row_height : Int32
+      @reviewing ? 2 : 1
+    end
+
     private def results(box : Rect) : Rect
-      Rect.new(box.x + 2, box.y + 4, box.w - 4, (box.h - 6) // 2 * 2)
+      footer = @reviewing || @matches.empty? ? 2 : 4
+      height = (box.h - 4 - footer) // row_height * row_height
+      Rect.new(box.x + 2, box.y + 4, box.w - 4, height)
     end
 
     def at(box : Rect, mx : Int32, my : Int32) : Hit?
       rows = results(box)
       return unless rows.contains?(mx, my)
-      top = Viewport.scroll_to_show(@selected, @scroll, rows.h // 2, @matches.size)
-      @matches[top + (my - rows.y) // 2]?
+      size = rows.h // row_height
+      offset = (my - rows.y) // row_height
+      top = Viewport.scroll_to_show(@selected, @scroll, size, @matches.size)
+      @matches[top + offset]?
     end
 
     def render(screen : Screen, box : Rect, standalone : Bool) : Nil
-      Frame.card(screen, box, @reviewing ? "PENDING CHANGES" : "FIND SETTING", border: Theme.border_focus)
       rows = results(box)
-      count = @matches.empty? ? "0" : "#{@selected + 1}/#{@matches.size}"
+      separator = @reviewing ? "/" : " / "
+      count = @matches.empty? ? "0" : "#{@selected + 1}#{separator}#{@matches.size}"
       if @reviewing
         screen.text(rows.x, box.y + 2, "Ctrl+S Save all", Theme.focus_gold, Theme.panel, width: rows.w - count.size - 1)
       else
-        screen.text(rows.x, box.y + 2, "/", Theme.accent, Theme.panel)
-        @query.render(screen, rows.x + 2, box.y + 2, rows.w - count.size - 3, true, Theme.text_bright, Theme.panel)
+        screen.text(rows.x + 1, box.y + 2, "/", Theme.focus_gold, Theme.panel, Attribute::Bold)
+        @query.render(screen, rows.x + 3, box.y + 2, rows.w - count.size - 5, true, Theme.text_bright, Theme.panel)
       end
       screen.text(rows.right - count.size, box.y + 2, count, Theme.muted, Theme.panel)
-      Frame.tee_divider(screen, box, box.y + 3, Theme.panel, Theme.border)
+      Frame.tee_divider(screen, box, box.y + 3, Theme.panel, @reviewing ? Theme.border : Theme.focus_gold)
       render_matches(screen, rows)
-      if standalone && !@matches.empty?
-        screen.text(rows.x, box.bottom - 2, @reviewing ? "↵ edit · esc back" : "↵ focus · esc back", Theme.muted, Theme.panel, width: rows.w)
+      return unless hit = selected
+      if @reviewing
+        screen.text(rows.x, box.bottom - 2, "↵ edit · esc back", Theme.muted, Theme.panel, width: rows.w) if standalone
+      else
+        render_preview(screen, rows, hit)
       end
+    end
+
+    private def render_preview(screen : Screen, rows : Rect, hit : Hit) : Nil
+      screen.hline(rows.x + 1, rows.bottom, rows.w - 2, bg: Theme.panel)
+      width = rows.w - 4
+      draw_match(screen, rows.x + 2, rows.bottom + 1, preview(hit, width), width, Theme.text, Theme.panel)
+      hints = HintRow.new
+      hints.arrows("Select")
+      hints.add("Enter", "Go to setting", :essential, compact: "↵", compact_action: "Go")
+      hints.draw(screen, rows.x + 2, rows.bottom + 2, width)
+    end
+
+    # A description-only hit can be well past the first line. Keep the matching
+    # word in view, with a little context and room for the ellipses.
+    private def preview(hit : Hit, width : Int32) : String
+      text = hit.description
+      return text if Screen.draw_width(text) <= width
+      lead = text.partition(" — ").first
+      visible = Screen.fit(lead, width)
+      if word = @words.find { |term| !hit.terms.includes?(term) && !visible.downcase.includes?(term) }
+        if index = text.downcase.index(word)
+          room = (width - Screen.draw_width(word) - 2).clamp(0, width // 4)
+          start = Screen.input_start(text, index, "", room + 1)
+          return start.zero? ? text : "…#{text[start..]}"
+        end
+      end
+      visible
+    end
+
+    private def draw_match(screen, x, y, text, width, fg, bg) : Nil
+      visible = Screen.fit(text, width)
+      colors = nil
+      unless @words.empty?
+        lower = visible.downcase
+        @words.each do |word|
+          start = 0
+          while index = lower.index(word, start)
+            colors ||= Array.new(visible.size, fg)
+            colors.fill(Theme.focus_gold, index, word.size)
+            start = index + 1
+          end
+        end
+      end
+      screen.styled_text(x, y, visible, colors, fg, bg, width: width)
+    end
+
+    # Preserve the label first, falling back to the group alone on narrow cards.
+    private def draw_result(screen, rows, y, hit, fg, bg) : Nil
+      width = rows.w - 4
+      room = width - Screen.draw_width(hit.label) - 2
+      path = hit.path
+      path = path.partition(" › ").first if Screen.draw_width(path) > room
+      if (size = Screen.draw_width(path)) <= room
+        draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg)
+      end
+      draw_match(screen, rows.x + 2, y, hit.label, width, fg, bg)
     end
 
     # Reserve room for each side, even if a path is longer than the card.
@@ -93,20 +168,21 @@ module Gori::Tui
           Shortcut.new("Esc", "esc")).render(screen, rows, bg: Theme.panel)
         return
       end
-      size = rows.h // 2
+      size = rows.h // row_height
       @scroll = Viewport.scroll_to_show(@selected, @scroll, size, @matches.size)
       size.times do |i|
         hit = @matches[@scroll + i]? || break
         active = @scroll + i == @selected
-        y = rows.y + 2 * i
+        y = rows.y + row_height * i
         bg = active ? Theme.accent_bg : Theme.panel
-        screen.fill(Rect.new(rows.x, y, rows.w, 2), bg)
-        screen.text(rows.x, y, "▎", Theme.accent, bg) if active
-        screen.text(rows.x + 2, y, hit.label, active ? Theme.text_bright : Theme.text, bg, width: rows.w - 2)
+        screen.fill(Rect.new(rows.x, y, rows.w, row_height), bg)
+        screen.text(rows.x, y, "▎", @reviewing ? Theme.accent : Theme.focus_gold, bg) if active
+        fg = active ? Theme.text_bright : Theme.text
         if change = hit.change
+          screen.text(rows.x + 2, y, hit.label, fg, bg, width: rows.w - 2)
           draw_change(screen, Rect.new(rows.x + 2, y + 1, rows.w - 2, 1), change, bg)
         else
-          screen.text(rows.x + 2, y + 1, hit.path, Theme.muted, bg, width: rows.w - 2)
+          draw_result(screen, rows, y, hit, fg, bg)
         end
       end
     end

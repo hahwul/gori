@@ -20,7 +20,9 @@ Open **Settings** from the project picker or while working in a project to chang
 
 In an open project, search the command palette for **Settings** or its previous name, `Preferences`. Search for `keys` to open **Settings: Key Behavior** or `hotkeys` to open **Settings: Key Bindings**. Both sections are under **Editor & Keys**.
 
-Inside Settings, press `Ctrl-F` to search all groups. Press `↵` to focus the result. Outside a text field, `/` also starts a search.
+When you open Settings with `Ctrl-,`, start typing to search all groups. From a field, click **Search** at the top right or press `Ctrl-F`. Outside a text field, `/` also starts a search.
+
+Search matches setting names, groups, options and descriptions. For example, `gutter` finds **Line numbers**. Use `↑` and `↓` to preview each result’s description below the list. Press `↵` to jump to it or `Esc` to return. Both keep your unsaved edits.
 
 ## Moving Around
 
