@@ -7,7 +7,7 @@ private alias Coverage = Gori::Probe::Active::Coverage
 private HTML = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
 
 private def lines(coverage : Coverage) : String
-  coverage.lines(unsafe: "--unsafe", enable: "ENABLE", unscoped: "UNSCOPED").join("\n")
+  coverage.lines(unsafe: "--unsafe", aggressive: "--aggressive", enable: "ENABLE", unscoped: "UNSCOPED").join("\n")
 end
 
 private def reply(body = "ok", error : String? = nil, timed_out = false) : Gori::Repeater::Result
@@ -43,6 +43,25 @@ describe Coverage do
     end
   end
 
+  it "says a write needs an aggressive scan where the unsafe option alone leaves a check out" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML, target: "/p?q=mug", method: "PUT", body: "x")
+      gap = {Coverage::Gap::NeedsAggressive, "nosql_operator_injection"}
+      {Active::Options::DEFAULT, Active::Options.new(allow_unsafe: true)}.each do |opts|
+        coverage = Coverage.new
+        coverage.consider(flow, opts, Set(String).new)
+        coverage.not_run[gap]?.should eq(1)
+        coverage.not_run.keys.count(&.[0].needs_aggressive?).should eq(1)
+        lines(coverage).should contain("add --aggressive to include: nosql_operator_injection (1 endpoint)")
+        coverage.summary.should contain("not run (needs an aggressive scan): nosql_operator_injection")
+      end
+
+      coverage = Coverage.new
+      coverage.consider(flow, Active::Options.new(allow_unsafe: true, aggressive: true), Set(String).new)
+      coverage.not_run.has_key?(gap).should be_false
+    end
+  end
+
   # The one-line verdict is cut at the edge of the status bar.
   it "leads the short form with what this request lost, not with what every scan leaves out" do
     with_store do |store|
@@ -75,7 +94,7 @@ describe Coverage do
       coverage.out_of_scope.should eq(2)
       coverage.empty?.should be_false
       lines(coverage).should match(/outside the project scope — .*UNSCOPED: 2 endpoints, first: .*\/p\?q=1/)
-      coverage.lines(unsafe: "--unsafe", enable: "ENABLE", unscoped: nil).should be_empty
+      coverage.lines(unsafe: "--unsafe", aggressive: "--aggressive", enable: "ENABLE", unscoped: nil).should be_empty
       JSON.parse(JSON.build { |j| coverage.to_json(j) })["out_of_scope"]["endpoints"].as_i.should eq(2)
     end
   end
