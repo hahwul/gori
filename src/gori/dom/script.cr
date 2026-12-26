@@ -156,8 +156,8 @@ module Gori
         function route(){
           try{
             var p=L.pathname,h=L.hash.slice(1),g,i,k;
-            i=h.indexOf("?");if(i>=0)h=h.slice(0,i);
-            i=h.indexOf("#");if(i>=0)h=h.slice(0,i);
+            g=["?","#","%3f","%23"];
+            for(k=0;k<g.length;k++){i=h.toLowerCase().indexOf(g[k]);if(i>=0)h=h.slice(0,i);}
             i=h.indexOf("&");if(i>=0&&h.lastIndexOf("=")>i)h=h.slice(0,i);
             g=h.split("/");h=g[0];
             if(g.length>1&&(h===""||h==="!")){
@@ -166,7 +166,7 @@ module Gori
                 h+="/"+(i>=0&&g[k].indexOf("=",i)>=0?g[k].slice(0,i):g[k]);
               }
               g=h.toLowerCase().split("%3d").join("=").split("=");
-              for(k=1;k<g.length;k++)if(g[k]&&g[k].charAt(0)!=="/")h="";
+              for(k=1;k<g.length;k++)if(g[k]&&g[k].charAt(0)!=="/"||g[0].split("/").length<3)h="";
               if(h.length>1&&h!=="!/")p+="#"+h;
             }
             if(p===rd||rs[p]||rn>=200||p.length>2048)return;

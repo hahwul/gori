@@ -218,6 +218,8 @@ A hash route sits under its document: `#/orders` below `/app` is `https://app.te
 | Show in History | `Space` `f` | Lists the requests sent from that page |
 | Send to Repeater | `r` | A bare `GET` for the page in a new Repeater tab. Nothing is sent until `^R`, and no cookie or `Authorization` is copied. The server never sees a hash route, so there is none for one |
 
+When ids fold into one row and all of them are routes, the row says how many, such as `12 routes`. `o` and `r` on it act on the first, and `Space` `f` lists the requests sent from any page at that level. No request names a hash route, so a row of those has none to list.
+
 Only the screens you open are listed: gori does not walk the app. An API on another origin is told only the origin by default, so its requests name no screen. A page the browser took from its cache or a service worker looks the same as a route, so it is listed too. Requests gori itself sent are not read, and a page can report addresses it never showed.
 
 `N paths` counts traffic only, and History, QL and the OpenAPI export never see a route. `history clear` clears them. A `/` query hides the rows, except one of `tag:` terms alone. The same rows are `gori run sitemap --routes` on the CLI and `list_sitemap` with `include_routes` over MCP.

@@ -11,9 +11,10 @@ module Gori
 
     # What `page_routes` last answered, and for which rows. `sent` holds the pages requests were
     # sent from, each with the newest; `shown` the ones hooked pages reported, each with its
-    # address and document. Neither holds a page a captured request fetched.
+    # address and document. Neither holds a page a captured request fetched. `cut` is how many
+    # origins the project held when pages of others were left out, or nil when none were.
     private record PageRouteMemo, sent : Hash(PageRoutes::Key, Int64), shown : Hash(PageRoutes::Key, {String, String}),
-      flows : {Int64, Int64}, reports : {Int64, Int64, Int64}, list : Array(PageRoutes::Route), capped : Bool
+      flows : {Int64, Int64}, reports : {Int64, Int64, Int64}, list : Array(PageRoutes::Route), capped : Bool, cut : Int32?
 
     @page_routes_memo : PageRouteMemo? = nil
 
@@ -75,24 +76,29 @@ module Gori
     end
 
     # The captured request that loaded `route`'s document, the newest a client sent, or nil when
-    # none is known. A GET before anything else sent to that path.
+    # none is known. One answered with HTML before what the page's scripts fetched from the same
+    # path (`/app?_rsc=…`), and a GET before anything else sent there.
     def page_route_document(route : PageRoutes::Route) : Int64?
       path = route.document || return nil
       flows = @db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM flows", as: {Int64, Int64})
-      found = [] of {Int32, Int64}
+      found = [] of {Int32, Int32, Int64}
       each_page_query({route.scheme, route.host, route.port, path}, host_spellings(flow_origins(flows)), flows[0]) do |rows, args|
-        @db.query_one?("SELECT method = 'GET' AS get, id FROM flows INDEXED BY idx_flows_list WHERE id IN (#{rows}) " \
-                       "AND #{CLIENT_FLOWS} ORDER BY get DESC, id DESC LIMIT 1", args: args + client_sources, as: {Int32, Int64})
+        @db.query_one?("SELECT #{HTML_ANSWER} AS html, method = 'GET' AS get, id FROM flows INDEXED BY idx_flows_list " \
+                       "WHERE id IN (#{rows}) AND #{CLIENT_FLOWS} ORDER BY html DESC, get DESC, id DESC LIMIT 1",
+          args: args + client_sources, as: {Int32, Int32, Int64})
           .try { |hit| found << hit }
       end
-      found.max?.try(&.[1])
+      found.max?.try(&.[2])
     end
+
+    # Whether a flow was answered with a page.
+    private HTML_ANSWER = "COALESCE(content_type LIKE 'text/html%' OR content_type LIKE 'application/xhtml+xml%', 0)"
 
     private def read_page_routes(memo : PageRouteMemo?, flows : {Int64, Int64}, reports : {Int64, Int64, Int64},
                                  control : QueryControl) : PageRouteMemo
-      memo = nil if memo && flows_deleted?(memo.flows, flows)
-      after = memo ? memo.flows[0] : 0_i64
       hosts = host_spellings(flow_origins(flows))
+      memo = nil if memo && page_routes_stale?(memo, flows, hosts)
+      after = memo ? memo.flows[0] : 0_i64
       # A page can be fetched after it was navigated to. Asked of the added flows, not of every
       # route: thousands of them would cost tens of milliseconds a tick.
       fetched = memo ? fetched_pages(after, flows[0], control) : Set(PageRoutes::Key).new
@@ -103,12 +109,28 @@ module Gori
         # Read whole: the table is small, and an eviction takes rows from the old end of it.
         shown = uncaptured(reported_pages, shown, hosts, flows[0], control, replace: true)
       end
-      capped = memo.try(&.capped) || false
-      if sent.size > PAGE_ROUTES_MAX
-        capped = true
-        sent = sent.to_a.sort_by! { |(_, id)| -id }.first(PAGE_ROUTES_MAX).to_h
-      end
-      PageRouteMemo.new(sent, shown, flows, reports, page_route_list(sent, shown, hosts), capped)
+      sent, capped, cut = newest_sent(sent, hosts, memo)
+      PageRouteMemo.new(sent, shown, flows, reports, page_route_list(sent, shown, hosts), capped, cut)
+    end
+
+    # Whether the added flows are not enough to bring `memo` up to date. A page that was cut may be
+    # on the origin that joined since.
+    private def page_routes_stale?(memo : PageRouteMemo, flows : {Int64, Int64}, hosts : HostSpellings) : Bool
+      flows_deleted?(memo.flows, flows) || (!memo.cut.nil? && memo.cut != hosts.size)
+    end
+
+    # `sent` within its cap, with what `memo` holds as `capped` (a page of the project's own origins
+    # was left out) and `cut` (one of another was). Every site that links here is a referrer too.
+    # Those are kept, since their origin may be captured later, but they never take a page's place.
+    private def newest_sent(sent : Hash(PageRoutes::Key, Int64), hosts : HostSpellings,
+                            memo : PageRouteMemo?) : {Hash(PageRoutes::Key, Int64), Bool, Int32?}
+      capped, cut = memo ? {memo.capped, memo.cut} : {false, nil}
+      return {sent, capped, cut} if sent.size <= PAGE_ROUTES_MAX
+      ours, others = sent.partition { |key, _| hosts.has_key?({key[0], key[1], key[2]}) }
+      capped ||= ours.size > PAGE_ROUTES_MAX
+      cut = hosts.size if others.size > PAGE_ROUTES_MAX
+      return {sent, capped, cut} if {ours.size, others.size}.max <= PAGE_ROUTES_MAX
+      {[ours, others].flat_map(&.sort_by! { |(_, id)| -id }.first(PAGE_ROUTES_MAX)).to_h, capped, cut}
     end
 
     private def host_spellings(origins : Set({String, String, Int32})) : HostSpellings
@@ -202,8 +224,8 @@ module Gori
     end
 
     # The query for the flows up to `upto` that requested this page: any method and any query, with
-    # or without the trailing slash the tree drops, and in the absolute form a plain-http proxy
-    # client sends, its port spelled or not. Bounded by the reading the answer is memoized on, for
+    # or without the trailing slash the tree drops, and in the absolute form a proxy client sends,
+    # its port spelled or not. Bounded by the reading the answer is memoized on, for
     # the reason `captured_origins` gives. One query for each spelling of the host, since a client
     # that varies the case would otherwise pass SQLite's limit on the terms of one.
     private def each_page_query(key : PageRoutes::Key, hosts : HostSpellings, upto : Int64, & : String, Array(DB::Any) ->) : Nil
@@ -211,11 +233,9 @@ module Gori
       path = "" if path == "/" # its other form below is the root itself
       hosts[{scheme, host, port}]?.try &.each do |spelled|
         forms = [path, "#{path}/"]
-        if scheme == "http"
-          authority = Url.authority(scheme, spelled, port)
-          authorities = port == 80 ? [authority, "#{authority}:80"] : [authority]
-          forms.concat(authorities.flat_map { |a| ["http://#{a}#{path}", "http://#{a}#{path}/"] })
-        end
+        authority = Url.authority(scheme, spelled, port)
+        authorities = authority.ends_with?(":#{port}") ? [authority] : [authority, "#{authority}:#{port}"]
+        forms.concat(authorities.flat_map { |a| ["#{scheme}://#{a}#{path}", "#{scheme}://#{a}#{path}/"] })
         from = "SELECT id FROM flows WHERE host = ? AND scheme = ? AND port = ? AND id <= ? AND"
         origin = [spelled, scheme, port, upto] of DB::Any
         args = origin + forms

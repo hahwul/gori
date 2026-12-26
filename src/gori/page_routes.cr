@@ -85,14 +85,15 @@ module Gori
     # An OAuth answer comes back in the fragment, and a hash router rewrites it to
     # `#/access_token=…` or finds it behind its own callback route. So a route ends at a query, at a
     # second fragment and at a `&` that starts a parameter, it loses its `;name=value`, and one that
-    # still gives a value to a name is no route. The padding of a base64 id gives none.
+    # still gives a value to a name is no route. The padding of a base64 id gives none, but no
+    # router's first segment is an id: `#/state=` is what is left of an answer.
     private def hash_route(fragment : String) : String?
       route = fragment.partition(/[?#]|%3f|%23/i)[0]
       if (amp = route.index('&')) && (eq = route.rindex('=')) && eq > amp
         route = route[0, amp]
       end
       route = route.gsub(/;[^\/=]*=[^\/]*/, "").rstrip('/')
-      route if route.matches?(/\A!?\/./) && !route.matches?(/(?:=|%3d)(?!=|%3d|\/|$)/i)
+      route if route.matches?(/\A!?\/./) && !route.matches?(/\A!?\/[^\/]*(?:=|%3d)|(?:=|%3d)(?!=|%3d|\/|$)/i)
     end
 
     # Whether a node path is a page of its own. The root is every application's document. One cut

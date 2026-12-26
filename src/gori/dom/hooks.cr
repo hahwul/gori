@@ -72,8 +72,7 @@ module Gori
         return nil if Proxy::Codec::Http1.obfuscated_header?(head)
         request = Proxy::Codec::Http1.parse_request_head(head)
         return nil if request.malformed? || !request.method.in?("GET", "POST") || !navigation?(request)
-        target = Url.origin_path(request.target)
-        return nil unless @scope.matches_url?(Url.gate_url(scheme, host, target), host)
+        return nil unless @scope.names?(scheme, host, port, Url.origin_path(request.target))
         Page.new(@script, Hooks.report_source(request.headers.get?("Host"), @script.path))
       end
 

@@ -5,7 +5,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # host root as start-target choices in the config popup.
   def sitemap_discover : Nil
     view = sitemap_controller.view
-    ep = view.selected_endpoint
+    # A fold of pages no request fetched has no captured path to stand for it, only its container.
+    ep = view.selected_endpoint || view.selected_endpoint(:container)
     unless ep
       @toast = "select a host or path to discover"
       return

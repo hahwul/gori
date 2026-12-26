@@ -97,7 +97,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return sitemap_repeater_marked
     end
     if route = sitemap_controller.view.selected_route
-      return sitemap_repeater_route(route)
+      sitemap_repeater_route(route)
+      return
     end
     if ref = sitemap_controller.view.selected_js_ref
       return sitemap_repeater_js(ref[:host], ref[:path], ref[:origin])
@@ -180,7 +181,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # editing. It takes the place of the filter that was there, so the toast says which one.
   def sitemap_show_history : Nil
     unless query = sitemap_controller.view.selected_history_query
-      @toast = if sitemap_controller.view.selected_route
+      route = sitemap_controller.view.selected_route
+      @toast = if route.try(&.hash?)
+                 "a request never names the # part of the page it came from"
+               elsif route
                  "no captured request says it came from this page"
                else
                  "no captured request for this path — capture it, or use Discover"
@@ -256,16 +260,18 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   # `r` on a page no request fetched. Bare for `sitemap_repeater_js`'s reason. What the server
   # answers here is the question: the application's shell, or something it was not meant to serve.
-  # It is never asked for a hash route, so there is nothing to write for one.
-  private def sitemap_repeater_route(route : PageRoutes::Route) : Nil
+  # It is never asked for a hash route, so there is nothing to write for one. Whether a tab opened.
+  private def sitemap_repeater_route(route : PageRoutes::Route) : Bool
     if route.hash?
       @toast = "the server never sees what follows #, so there is no request"
-      return
+      return false
     end
     sitemap_bare_get(route.url, "route")
     @toast = "a bare GET for a page no request fetched — nothing sent; #{shortcut_label("repeater.send")} sends it"
+    true
   rescue ex : Gori::Error
     @toast = "can't build a request for that page: #{ex.message}"
+    false
   end
 
   private def sitemap_bare_get(url : String, name : String) : Nil
@@ -282,38 +288,54 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # Resolution order matters: every target becomes a flow id FIRST, then the ids are
   # deduplicated. A marked folder and a marked endpoint under it can resolve to the same
   # representative flow, and without the dedup that opens the identical request twice.
+  #
+  # A marked page no request fetched has no flow, and gets the bare GET it gets from the cursor.
   private def sitemap_repeater_marked : Nil
     view = sitemap_controller.view
     wanted = view.target_keys.size
-    found = view.target_endpoints.compact_map do |ep|
-      sitemap_flow_id(ep)
-    end
-    ids = found.uniq
-    if ids.empty?
+    found = [] of Int64 | PageRoutes::Route
+    view.target_endpoints.each { |ep| sitemap_flow_id(ep).try { |id| found << id } }
+    routes = view.marked_routes
+    routes.each { |route| found << route unless route.hash? }
+    rows = found.uniq
+    if rows.empty?
+      # Every mark a hash route: the cursor's own answer, which says why there is none.
+      if routes.size == wanted
+        sitemap_repeater_route(routes.first)
+        return
+      end
       @toast = "no captured requests for the #{Gori.plural(wanted, "marked path")} — capture them, or use Discover"
       return
     end
     # One flow behind the whole set — a single mark, or N marks that share a representative
     # request — is not a batch: open it straight away, like the cursor row and History's ^R.
     # A mark that found no request is still said.
-    if ids.size == 1
-      repeater_flow(ids.first)
+    if rows.size == 1
+      case row = rows.first
+      in PageRoutes::Route then return unless sitemap_repeater_route(row) # its own toast says why
+      in Int64             then repeater_flow(row)
+      end
       missing = wanted - found.size
       @toast = "opened 1 of #{wanted} marked paths — #{missing} #{missing == 1 ? "has" : "have"} no captured request" if missing > 0
       return
     end
-    return unless targets = batch_within_cap(ids, "Repeater", subject: "endpoints")
+    return unless targets = batch_within_cap(rows, "Repeater", subject: "endpoints")
     confirm("SEND TO REPEATER", "Open #{targets.size} endpoints as #{targets.size} Repeater sub-tabs?",
       confirm_label: "open", danger: false) do
       opened = 0
-      targets.each do |id|
-        next unless @session.store.flow_row(id) # pruned since the resolve: skip, report below
-        repeater_flow(id)
-        opened += 1
-      end
+      targets.each { |target| opened += 1 if sitemap_repeater_open(target) }
       # `wanted`, not targets.size, is the denominator: a marked path with no captured request
-      # never became an id, and a batch that silently drops it reads as "sent everything".
+      # never became a target, and a batch that silently drops it reads as "sent everything".
       @toast = "opened #{opened} of #{Gori.plural(wanted, "marked path")}"
     end
+  end
+
+  # One marked row's tab. False when its request was pruned since the resolve, or none can be
+  # written for the page: the batch reports it.
+  private def sitemap_repeater_open(target : Int64 | PageRoutes::Route) : Bool
+    return sitemap_repeater_route(target) if target.is_a?(PageRoutes::Route)
+    return false unless @session.store.flow_row(target)
+    repeater_flow(target)
+    true
   end
 end

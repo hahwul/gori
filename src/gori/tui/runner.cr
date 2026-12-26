@@ -6094,7 +6094,7 @@ module Gori::Tui
     # Guard for the capped verbs: nil when the batch is refused (toast already set), else
     # the ids to loop. `noun` names what each id would create, for the refusal message;
     # `subject` names what was marked (the Sitemap marks endpoints, not flows).
-    private def batch_within_cap(ids : Array(Int64), noun : String, subject : String = "flows") : Array(Int64)?
+    private def batch_within_cap(ids : Array(T), noun : String, subject : String = "flows") : Array(T)? forall T
       return ids if ids.size <= BATCH_SUBTAB_CAP
       @toast = "#{ids.size} #{subject} marked — #{noun} is capped at #{BATCH_SUBTAB_CAP}"
       nil

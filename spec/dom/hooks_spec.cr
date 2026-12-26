@@ -50,6 +50,29 @@ describe Gori::Dom::Hooks do
     end
   end
 
+  # The page is changed on the wire, so a rule that spells the port has to be read as one.
+  it "keeps to a rule that names a port" do
+    hooked = ->(rules : Array({String, String})) do
+      taken = nil
+      with_store do |store|
+        scope = Gori::Scope.load(store)
+        rules.each { |(kind, pattern)| scope.add(kind, "string", pattern) }
+        hooks = Gori::Dom::Hooks.new(scope, store)
+        hooks.enable
+        taken = {443, 8443}.map { |port| !hooks.page(PAGE_HEAD.to_slice, "https", "app.test", port).nil? }
+      end
+      taken
+    end
+    hooked.call([{"include", "app.test/"}]).should eq({true, true})
+    hooked.call([{"include", "app.test/"}, {"exclude", "app.test:8443/p"}]).should eq({true, false})
+    hooked.call([{"include", "https://app.test:8443/"}]).should eq({false, true})
+    hooked.call([{"include", "https://app.test:8443/"}, {"exclude", "app.test/p"}]).should eq({false, false})
+    # The default port too, which the address a rule is judged on never spells. In an exclude it
+    # reads as no port at all, as it does to the Sandbox.
+    hooked.call([{"include", "https://app.test:443/"}]).should eq({true, false})
+    hooked.call([{"include", "app.test/"}, {"exclude", "https://app.test:443/p"}]).should eq({false, false})
+  end
+
   it "takes an HTML response and says why it left another alone" do
     with_hooks do |hooks, _|
       hooks.enable
