@@ -1268,7 +1268,7 @@ module Gori::Fuzz
     @answered : Bool = false
     @unanswered : Int32 = 0
     @probing : Bool = false
-    @limit_streak : Int32 = 0
+    @limits : LimitGate
     # Rate-limited answers that were re-sent after a run-wide pause (`Config#limit_backoff?`).
     @backed_off : Int64 = 0_i64
     @timing = Timing.new
@@ -1303,10 +1303,13 @@ module Gori::Fuzz
       # Same deepest-point clamp as @concurrency above (see MAX_RACE_SIZE).
       @race_count = @config.race_count.try(&.clamp(1, MAX_RACE_SIZE))
       @grouped = !@race_count.nil? && @generator.payload_sets?
+      @limits = LimitGate.new(@config.limit_pause, patience: @config.limit_pause * LIMIT_PATIENCE, waits: @config.limit_backoff?)
+      @limits.stopped = -> { @stopped }
+      @limits.slot = -> { pace(pace_interval) }
       # The macro's steps are this run's traffic: charged to its budget, held to its rate, and
-      # stopped when it is. The pacer re-reads the interval each time, so a rate the operator
+      # stopped when it is. The slot re-reads the interval each time, so a rate the operator
       # changes is the rate the steps keep too.
-      @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
+      @request_macro.try(&.attach(@backend, @limits, -> { @stopped }))
     end
 
     # The `$BIND` references this run's requests carried as text (`Backend#unresolved_bind`).
@@ -1499,19 +1502,17 @@ module Gori::Fuzz
 
     private def calibration_sample(job : Job, payload_len : Int32, wanted : Int32) : BaselineSample?
       return nil if @stopped
-      tries = 0
+      turn = LimitGate::Turn.new
       # Through the macro's gate like any candidate (#1350): a sample carries the same template,
       # so a baseline taken with a stale token would be a baseline of 403s, and every real
       # response would then differ from it.
-      while raw = attempt(job)
+      while raw = attempt(job, turn)
         # A limiter's answer is not the page: with six of them for a baseline, every answer the
         # sweep got once it had waited the limiter out was a hit. Re-sent within what the budget
         # can spare, and kept as it stands after that, since the sweep's rows may be that answer.
-        break unless calibration_room?(wanted) && resend_limited?(raw, tries)
-        tries += 1
+        break unless resend_limited?(raw, turn) { calibration_room?(wanted) }
       end
       return nil unless raw
-      note_limit_streak(raw, tries)
       note_macro_abort
       return nil unless raw.error.nil?
       raw = reported_answer(raw, job)
@@ -1776,6 +1777,7 @@ module Gori::Fuzz
           @blocked += 1
           @blocked_reason ||= raw.error
         end
+        note_answered(raw)
         result = @matcher.build(jobs[i], raw)
         result.sent_at_us = released
         result.group = Fuzz.group_of(result.index, @race_count || 1) if @grouped
@@ -1876,7 +1878,7 @@ module Gori::Fuzz
     # ── per-request ──────────────────────────────────────────────────────────────
 
     # One attempt at `job`, or nil when nothing left gori:
-    #   * the run was stopped while every worker waited out a rate limit (`wait_backoff`), or
+    #   * the run was stopped while every worker waited out a rate limit (`LimitGate#enter`), or
     #     while the candidate waited at a gate (`candidate_send`);
     #   * the budget refused it. Returning the cap marker as a retry's row read a dead origin
     #     as "the budget ran out", as in Discover/Miner/Sequencer's `send_with_retries`.
@@ -1884,31 +1886,30 @@ module Gori::Fuzz
     # case from the template it was spliced into (see `Backend#send`). Through the
     # request-time macro's gate when the run has one (#1350), and per ATTEMPT: a retry is a
     # request, so a `request` cadence gives it a value of its own.
-    private def attempt(job : Job) : Repeater::Result?
-      # Every worker held by a rate limit is released at the same instant, with the jobs the
-      # dispatcher kept pacing into the queue behind them. Each takes a rate slot of its own,
-      # or the burst trips the limiter the run has just waited out.
-      held = @backoff_until.try { |till| Time.instant < till }
-      return nil unless wait_backoff
-      return nil if held && !pace(pace_interval)
-      raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
-      raw unless raw.try(&.error) == CappedBackend::CAP_ERROR
+    #
+    # The rate limit is waited out inside that gate: a candidate can queue at it for a while,
+    # and one that waited before it left into a limit that began in the meantime.
+    private def attempt(job : Job, turn : LimitGate::Turn) : Repeater::Result?
+      raw = candidate_send do
+        next unless @limits.enter(turn)
+        @backend.send(job.bytes, job.payload_spans)
+      end
+      raw unless raw.nil? || raw.error == CappedBackend::CAP_ERROR
     end
 
     private def run_one(job : Job) : Result?
       if frames = job.ws_frames
         return run_one_ws(job, frames)
       end
-      attempts = 0
       resent_count = 0
-      limit_tries = 0
+      turn = LimitGate::Turn.new
       failed = nil.as(Repeater::Result?)
       sent = nil.as(Int64?)
       loop do
         # nil: this attempt was never sent (`attempt`). A RETRY's earlier attempt was, so its
         # failure is still the row; a first attempt has no row at all, or `sent` and `errors`
         # counted a payload that never left.
-        raw = attempt(job)
+        raw = attempt(job, turn)
         return failed.try { |f| answered_row(job, f, {resent_count - 1, 0}.max, sent) } unless raw
         sent = sent_at(raw.duration_us)
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
@@ -1935,38 +1936,40 @@ module Gori::Fuzz
           @blocked_reason ||= raw.error
           return @matcher.build(job, raw, resent_count: resent_count)
         end
-        # Don't burn retries/sleep on a permanent max-requests stop — further send()s
-        # are also refused. Real network errors still retry as configured; each retry means the
-        # previous attempt was a failed send, tallied via `resent_count` (see `worker_loop`).
-        #
-        # And not after a STOP. `worker_loop` drains the queue without sending once the
-        # operator stops the run, and the documented promise is "in-flight requests finish" —
-        # a retry is a NEW request, so with `--retries 5 --retry-pause 1s` each busy worker kept
-        # the origin under fire for five more sends and five more seconds after the stop (P5:
-        # a stop stops). The attempt that already failed is reported as it stands.
-        if retryable?(raw) && attempts < @config.retries && !@stopped
-          sleep @config.retry_pause
-          # Re-read AFTER the pause: that is where a stop lands on a run whose retries are
-          # paced. Counted only when the re-send actually happens, so `resent_count` stays
-          # "attempts that were superseded" and not "pauses that were slept".
-          unless @stopped
-            attempts += 1
-            resent_count += 1
-            failed = raw
-            next
-          end
-        end
-        if resend_limited?(raw, limit_tries)
-          # Not a `resent_count`: that one is failed sends, and it is added to `errors`.
-          limit_tries += 1
+        # Counted only when the re-send actually happens, so `resent_count` stays "attempts that
+        # were superseded" and not "pauses that were slept". Each was a failed send, which
+        # `worker_loop` adds to `errors`.
+        if retry?(raw, job, resent_count)
+          resent_count += 1
           failed = raw
           next
         end
-        note_limit_streak(raw, limit_tries)
+        if resend_limited?(raw, turn)
+          # Not a `resent_count`: that one is failed sends, and it is added to `errors`.
+          failed = raw
+          next
+        end
         hops = 0
         raw, hops = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
         return answered_row(job, raw, resent_count, sent, hops)
       end
+    end
+
+    # Whether a failed send is sent once more, after the pause and the rate slot it waits for here.
+    # Not on a permanent max-requests stop: further send()s are refused too.
+    #
+    # And not after a STOP. `worker_loop` drains the queue without sending once the
+    # operator stops the run, and the documented promise is "in-flight requests finish" —
+    # a retry is a NEW request, so with `--retries 5 --retry-pause 1s` each busy worker kept
+    # the origin under fire for five more sends and five more seconds after the stop (P5:
+    # a stop stops). The attempt that already failed is reported as it stands.
+    private def retry?(raw : Repeater::Result, job : Job, retried : Int32) : Bool
+      return false unless retried < @config.retries && !@stopped && retryable?(raw) && !acted_on?(raw, job)
+      sleep @config.retry_pause
+      # A retry is a request, so it takes a rate slot like any other: spaced by the pause
+      # alone, `--rate 5 --retries 4` put 25 a second on a target that had begun to drop
+      # them. False is a stop that landed in either wait.
+      pace(pace_interval)
     end
 
     # The row of a payload that went out, with the two things its answer does not carry.
@@ -1978,36 +1981,30 @@ module Gori::Fuzz
       result
     end
 
-    # Re-sends of one payload after a rate-limited answer. Two: the wait the origin asked
-    # for, then one more, after which the answer stands as the row and is counted `limited`.
-    LIMIT_RESENDS = 2
+    # How many of `Config#limit_pause` the target must have been shut for before the run takes
+    # it for a lockout: a minute, which is the quota most limiters count in. The refusals after
+    # that stand as the rows of their payloads.
+    LIMIT_PATIENCE = 120
 
-    # Whether `raw` is a rate-limited answer to wait out and send again. Starts the run-wide
-    # pause when it is: `Retry-After` when the origin names one, else 1 s and then 2 s.
-    private def resend_limited?(raw : Repeater::Result, tries : Int32) : Bool
-      return false unless @config.limit_backoff? && tries < LIMIT_RESENDS && !@stopped
-      return false if @limit_streak >= LIMIT_GIVE_UP
+    # Whether `raw` is a rate-limited answer to wait out and send again (`LimitGate`). Every
+    # answer is reported to the gate, limited or not. The block says whether there is room for one
+    # more send at all.
+    private def resend_limited?(raw : Repeater::Result, turn : LimitGate::Turn, & : -> Bool) : Bool
+      unless raw.rate_limited?
+        @limits.answered(turn) if raw.error.nil?
+        return false
+      end
       # The run's own rule asks for this answer (`--mc 429`, `--stop-on status:429`): it is the
       # row, as a timeout is under `--mt` (`retryable?`).
       return false if raw.response.try { |r| @matcher.names_status?(r.status) }
-      return false unless wait = limited_wait(raw, (1 << tries).seconds)
-      back_off(wait)
+      @limits.limited(Pacing.asked_wait(raw), turn)
+      return false unless !@stopped && @limits.patient?(turn) && yield
       @backed_off += 1
       true
     end
 
-    # Payloads in a row still rate-limited after their re-sends before the run stops waiting.
-    # A locked-out client is not let back in by waiting: 5,000 payloads behind two 30 s pauses
-    # each is hours, so the rest keep the answer as their row and are counted `limited`.
-    LIMIT_GIVE_UP = 3
-
-    private def note_limit_streak(raw : Repeater::Result, tries : Int32) : Nil
-      return if @limit_streak >= LIMIT_GIVE_UP
-      if !raw.rate_limited?
-        @limit_streak = 0
-      elsif tries >= LIMIT_RESENDS
-        @limit_streak += 1
-      end
+    private def resend_limited?(raw : Repeater::Result, turn : LimitGate::Turn) : Bool
+      resend_limited?(raw, turn) { true }
     end
 
     # One WebSocket variation. The retry loop and the gate-refusal branch are `run_one`'s,
@@ -2045,15 +2042,22 @@ module Gori::Fuzz
         # in-flight one, and a stop must not open five more.
         if retryable?(raw) && attempts < @config.retries && !@stopped
           sleep @config.retry_pause
-          unless @stopped
+          if pace(pace_interval)
             attempts += 1
             resent_count += 1
             failed = pair
             next
           end
         end
+        note_answered(raw)
         return @matcher.build(job, raw, resent_count: resent_count).with_ws(ws)
       end
+    end
+
+    # A group's member and a WebSocket session are not sent again for a rate limit, but the steps
+    # of their macro wait at the gate, for as long as the target lets the run through.
+    private def note_answered(raw : Repeater::Result) : Nil
+      @limits.answered if raw.error.nil? && !raw.rate_limited?
     end
 
     # Whether a failed send is worth sending again. A permanent max-requests stop never is
@@ -2064,6 +2068,15 @@ module Gori::Fuzz
     private def retryable?(raw : Repeater::Result) : Bool
       return false if raw.error.nil? || raw.error == CappedBackend::CAP_ERROR
       !(raw.timed_out? && @matcher.timeout_matchable?)
+    end
+
+    # Whether a send that failed part-way through its answer must not go out again: the origin
+    # answered it, so it acted on it, and a second POST is a second order. Those of a method that
+    # may be repeated do go again, for the rest of the body. Over HTTP/3 `delivered?` is also true
+    # of a request that was sent and heard nothing, which is what `--retries` is for.
+    private def acted_on?(raw : Repeater::Result, job : Job) : Bool
+      return false unless raw.delivered? && (raw.response || !@backend.http3?)
+      !Repeater::ConnPool.replayable?(Repeater::Engine.request_method(job.bytes))
     end
 
     # ── request-time macro (#1350) ───────────────────────────────────────────────
@@ -2078,7 +2091,7 @@ module Gori::Fuzz
     # so it flows through the matcher, the counters and every surface's row as an error and can
     # never be mistaken for the target's answer. The gate holds the candidate for the whole send
     # (see `RequestMacro::Lane` for the epochs that makes true), so the block runs INSIDE it.
-    private def candidate_send(& : -> Repeater::Result) : Repeater::Result?
+    private def candidate_send(& : -> Repeater::Result?) : Repeater::Result?
       r = if lane = @request_macro
             lane.around do |entry|
               if entry.send?
@@ -2288,10 +2301,8 @@ module Gori::Fuzz
         # A hop is a REQUEST, so it owes the operator's rate the same as any other. Only the
         # first request of a payload goes through the dispatch loop's `pace`, so an unpaced
         # chain ran at up to (max_redirects + 1)x the configured rate — 6x at defaults, on
-        # every 3xx, which is the ordinary shape of an auth-gated target. `pace` claims its
-        # slot without yielding, so calling it from this worker fiber is safe.
-        break unless pace(pace_interval)
-        hop = @backend.send(nxt, Backend.all_verbatim(nxt))
+        # every 3xx, which is the ordinary shape of an auth-gated target.
+        break unless hop = send_hop(nxt)
         retried ||= hop.retried?
         total_us += hop.duration_us
         hops += 1
@@ -2318,6 +2329,20 @@ module Gori::Fuzz
         hop_error || current.error, current.incomplete?,
         delivered: current.delivered?, timed_out: current.timed_out?, retried: retried,
         wire: raw.wire), answered}
+    end
+
+    # One hop, sent again while a rate limit holds it (`resend_limited?`): only the hop, for the
+    # payload was answered. nil when the run stopped before it left.
+    private def send_hop(request : Bytes) : Repeater::Result?
+      turn = LimitGate::Turn.new
+      limited = nil.as(Repeater::Result?)
+      while @limits.enter(turn, slot: true)
+        hop = @backend.send(request, Backend.all_verbatim(request))
+        return limited || hop if hop.error == CappedBackend::CAP_ERROR
+        return hop unless resend_limited?(hop, turn)
+        limited = hop
+      end
+      limited
     end
 
     # The authority the request ADDRESSED: its own single `Host:` value when it has one gori

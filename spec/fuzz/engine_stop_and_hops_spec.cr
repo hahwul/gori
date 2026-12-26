@@ -330,3 +330,52 @@ describe "Fuzz redirect hops and the template Host" do
     hop_host_of(sent[1]).should eq("10.0.0.5")
   end
 end
+
+# Fails every send part-way through its answer, and notes when each one came.
+private class CutBackend < F::Backend
+  getter times = [] of Time::Instant
+  # As HTTP/3 reports a request that was sent and heard nothing.
+  property? silent = false
+
+  def http3? : Bool
+    silent?
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @times << Time.instant
+    head = silent? ? Bytes.empty : "HTTP/1.1 200 OK\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, nil, nil, 1_i64, "Connection reset by peer", delivered: true)
+  end
+end
+
+describe "Fuzz::Engine — --retries" do
+  # The origin had begun its answer, so it had acted on the request.
+  it "does not send a POST again once the origin has answered part of it" do
+    {"POST" => 1, "GET" => 3}.each do |method, sends|
+      cfg = F::Config.new(concurrency: 1, retries: 2, retry_pause: 0.seconds)
+      cut = CutBackend.new
+      F::Engine.new(one_payload("#{method} /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n", cfg), F::Matcher.new, cut, cfg).run { }
+      cut.times.size.should eq(sends), method
+    end
+  end
+
+  it "sends a POST again over HTTP/3 when nothing at all came back" do
+    cfg = F::Config.new(concurrency: 1, retries: 2, retry_pause: 0.seconds)
+    silent = CutBackend.new
+    silent.silent = true
+    F::Engine.new(one_payload("POST /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n", cfg), F::Matcher.new, silent, cfg).run { }
+    silent.times.size.should eq(3)
+  end
+
+  it "takes a rate slot for each re-send" do
+    cfg = F::Config.new(concurrency: 1, retries: 4, retry_pause: 0.seconds, rps: 50.0)
+    cut = CutBackend.new
+    F::Engine.new(one_payload("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n", cfg), F::Matcher.new, cut, cfg).run { }
+    cut.times.size.should eq(5)
+    (cut.times.last - cut.times.first).should be >= 70.milliseconds
+  end
+end

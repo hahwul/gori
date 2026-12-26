@@ -104,7 +104,7 @@ describe Gori::Miner::LimitBackend do
     c.retry_pause = 30.seconds
     limiter = M::LimitBackend.new(inner, c)
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should eq("rate limited (HTTP 429)")
-    limiter.stopped = -> { true }
+    limiter.gate.stopped = -> { true }
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should eq(M::LimitBackend::STOPPED_ERROR)
     inner.sent.should eq(1)
   end
@@ -175,11 +175,11 @@ describe Gori::Miner::LimitBackend do
   end
 
   it "stops being patient after a run of back-offs with no answer, and starts over on one" do
-    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..M::LimitBackend::PATIENCE), M::Config.new(retry_pause: 1.millisecond))
-    patient = (1..M::LimitBackend::PATIENCE).map do
+    limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..Gori::LimitGate::PATIENCE), M::Config.new(retry_pause: 1.millisecond))
+    patient = (1..Gori::LimitGate::PATIENCE).map do
       limiter.patient?(limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error, 0)
     end
-    patient.should eq([true] * (M::LimitBackend::PATIENCE - 1) + [false])
+    patient.should eq([true] * (Gori::LimitGate::PATIENCE - 1) + [false])
     limiter.patient?("connection reset", 0).should be_false
   end
 
@@ -206,7 +206,7 @@ describe Gori::Miner::LimitBackend do
       names: (1..400).map { |i| "p#{i}" }, backend: inner, config: c).run do |ev|
       done = ev.progress if ev.is_a?(M::DoneEvent)
     end
-    inner.refused.should be <= M::LimitBackend::REFUSALS + 1
+    inner.refused.should be <= Gori::LimitGate::REFUSALS + 1
     done.not_nil!.names_untested.should eq(4)
   end
 
@@ -214,7 +214,7 @@ describe Gori::Miner::LimitBackend do
   it "takes a new rate slot after a back-off it was held by" do
     limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..1, retry_after: ""), M::Config.new(retry_pause: 1.millisecond))
     slots = 0
-    limiter.pace = -> { slots += 1; true }
+    limiter.gate.slot = -> { slots += 1; true }
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should_not be_nil
     slots.should eq(0)
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil
@@ -225,7 +225,7 @@ describe Gori::Miner::LimitBackend do
   it "waits, and takes a rate slot, when the answer asks for no wait at all" do
     limiter = M::LimitBackend.new(LimiterBackend.new(origin, 1..1), M::Config.new(retry_pause: 20.milliseconds))
     slots = 0
-    limiter.pace = -> { slots += 1; true }
+    limiter.gate.slot = -> { slots += 1; true }
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice)
     began = Time.instant
     limiter.send("GET / HTTP/1.1\r\n\r\n".to_slice).error.should be_nil

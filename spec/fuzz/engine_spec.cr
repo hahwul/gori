@@ -447,12 +447,63 @@ describe "Fuzz::Progress#limited" do
   end
 end
 
+private def limited_config(concurrency : Int32 = 1) : F::Config
+  cfg = F::Config.new(concurrency: concurrency, retries: 0)
+  cfg.limit_pause = 1.millisecond
+  cfg
+end
+
+# Lets `burst` requests through in every `window`, and answers the rest 429.
+private class WindowBackend < F::Backend
+  getter sent = 0
+  # The path that is limited, nil for every one; any other path is redirected to it.
+  property limited_path : String? = nil
+  # What a request the limiter never lets through holds.
+  property refused : String? = nil
+
+  def initialize(@burst : Int32, @window : Time::Span)
+    @opened = Time.instant
+    @taken = 0
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    sleep 100.microseconds # the answer takes a moment, so every worker has one out
+    if (path = @limited_path) && !String.new(bytes).starts_with?("GET #{path} ")
+      return raw_status(302, "Location: #{path}\r\n")
+    end
+    return raw_status(429) if @refused.try { |text| String.new(bytes).includes?(text) }
+    if Time.instant - @opened > @window
+      @opened = Time.instant
+      @taken = 0
+    end
+    @taken += 1
+    raw_status(@taken > @burst ? 429 : 200)
+  end
+end
+
+private def sweep(backend : F::Backend, cfg : F::Config, words : Int32) : {Array(Int32?), F::Progress}
+  gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+    [F::PayloadSet.new(F::InlineList.new((1..words).map(&.to_s)))], cfg)
+  statuses = [] of Int32?
+  done = nil.as(F::Progress?)
+  F::Engine.new(gen, F::Matcher.new, backend, cfg).run do |ev|
+    statuses << ev.result.status if ev.is_a?(F::ResultEvent)
+    done = ev.progress if ev.is_a?(F::DoneEvent)
+  end
+  {statuses, done.not_nil!}
+end
+
 # A 429 was a row like any other: the payload behind it was never tested, and the sweep went on
 # at the rate that had tripped the limiter.
 describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
   it "re-sends after the wait the origin names, and the row is the real answer" do
     calls = 0
-    results, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 3) do |n|
+    results, _, done = raw_run(limited_config, F::Matcher.new, 3) do |n|
       calls = n + 1
       n == 1 ? raw_status(429, "Retry-After: 0\r\n") : raw_status(200)
     end
@@ -461,15 +512,47 @@ describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
     {p.sent, p.limited, p.backed_off, p.errors}.should eq({3_i64, 0_i64, 1_i64, 0_i64})
   end
 
-  # A locked-out client is not let back in by waiting, and each payload cost two pauses.
-  it "stops waiting once three payloads in a row stay limited" do
+  # Two re-sends a payload and three such payloads in a row ended the waiting: of 300 payloads
+  # behind a limiter that takes ten a second, 50 were tested.
+  it "tests every payload behind a limiter that keeps letting some through" do
+    statuses, done = sweep(WindowBackend.new(2, 5.milliseconds), limited_config(10), 100)
+    statuses.should eq([200] * 100)
+    {done.limited, done.errors}.should eq({0_i64, 0_i64})
+    done.backed_off.should be > 0
+  end
+
+  # A locked-out client is not let back in by waiting.
+  it "stops waiting once a run of back-offs brought no answer" do
     calls = 0
-    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 5) do |n|
+    _, _, done = raw_run(limited_config, F::Matcher.new, 5) do |n|
       calls = n + 1
       raw_status(429, "Retry-After: 0\r\n")
     end
     p = done.not_nil!
-    {calls, p.limited, p.backed_off}.should eq({11, 5_i64, 6_i64})
+    p.limited.should eq(5)
+    calls.should eq(5 + p.backed_off)
+    p.backed_off.should be_close(7, 2) # 1, 2, 4 … 64 ms is 120 times the first
+  end
+
+  it "keeps the answer of the one payload that is always turned away, and tests the rest" do
+    backend = WindowBackend.new(Int32::MAX, 1.hour)
+    backend.refused = "q=4 "
+    statuses, done = sweep(backend, limited_config(3), 200)
+    statuses.count(200).should eq(199)
+    done.limited.should eq(1)
+    done.backed_off.should be < 100 # eight, and those of moments when nobody else was answered
+  end
+
+  # Every refusal halved the rate of the whole run: with one payload in twenty refused for what it
+  # says, one request a second was left.
+  it "does not slow down for payloads that are refused for what they say" do
+    backend = WindowBackend.new(Int32::MAX, 1.hour)
+    backend.refused = "0 "
+    began = Time.instant
+    statuses, done = sweep(backend, limited_config(20), 1000)
+    (Time.instant - began).should be < 5.seconds
+    {statuses.count(200), done.limited}.should eq({900, 100_i64})
+    done.backed_off.should be < 100 * Gori::LimitGate::REFUSALS
   end
 
   # `--mc 429` finds what trips a limiter and `--stop-on status:429` is a safety stop: the
@@ -478,24 +561,33 @@ describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
     answer = ->(n : Int32) { n == 1 ? raw_status(429, "Retry-After: 0\r\n") : raw_status(200) }
     matcher = F::Matcher.new
     matcher.match_status = "429"
-    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), matcher, 3, &answer)
+    _, _, done = raw_run(limited_config, matcher, 3, &answer)
     {done.not_nil!.matched, done.not_nil!.backed_off}.should eq({1_i64, 0_i64})
     stop = F::Matcher.new
     stop.match_status = "429"
     matcher = F::Matcher.new
     matcher.stop_condition = stop
-    results, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), matcher, 3, &answer)
+    results, _, done = raw_run(limited_config, matcher, 3, &answer)
     {results, done.not_nil!.backed_off}.should eq({2, 0_i64})
   end
 
-  it "gives up after two re-sends and counts the row as limited" do
-    calls = 0
-    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 1) do |n|
-      calls = n + 1
-      raw_status(503, "Retry-After: 0\r\n")
-    end
-    p = done.not_nil!
-    {calls, p.limited, p.backed_off}.should eq({3, 1_i64, 2_i64})
+  # The hop's 429 replaced the payload's own answer, and nothing waited.
+  it "waits out a limit on a redirect hop, and sends only the hop again" do
+    backend = WindowBackend.new(2, 5.milliseconds)
+    backend.limited_path = "/next"
+    cfg = limited_config(5)
+    cfg.follow_redirects = true
+    statuses, done = sweep(backend, cfg, 40)
+    statuses.should eq([200] * 40)
+    backend.sent.should eq(80 + done.backed_off)
+    done.limited.should eq(0)
+  end
+
+  it "waits for nothing when the run keeps the limiter's answers" do
+    cfg = limited_config
+    cfg.limit_backoff = false
+    _, _, done = raw_run(cfg, F::Matcher.new, 5) { raw_status(429) }
+    {done.not_nil!.limited, done.not_nil!.backed_off}.should eq({5_i64, 0_i64})
   end
 end
 
@@ -548,11 +640,15 @@ describe "Fuzz::Engine#calibrate_baseline lanes" do
   # Six 429s for a baseline made a hit of every answer that came once the limiter let go.
   it "re-sends a sample the origin rate-limited, within what the budget can spare" do
     backend = LaneBackend.new(limited: 2)
-    calibrated_statuses(backend, F::Config.new(concurrency: 1, auto_calibrate: true)).should eq([200] * 6)
+    cfg = F::Config.new(concurrency: 1, auto_calibrate: true)
+    cfg.limit_pause = 1.millisecond
+    calibrated_statuses(backend, cfg).should eq([200] * 6)
     backend.sent.should eq(8)
 
     backend = LaneBackend.new(limited: 2)
-    statuses = calibrated_statuses(backend, F::Config.new(concurrency: 1, auto_calibrate: true, max_requests: 7_i64))
+    cfg = F::Config.new(concurrency: 1, auto_calibrate: true, max_requests: 7_i64)
+    cfg.limit_pause = 1.millisecond
+    statuses = calibrated_statuses(backend, cfg)
     backend.sent.should eq(6)
     statuses.count(429).should eq(2)
   end
