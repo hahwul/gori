@@ -20,8 +20,8 @@ license: Apache-2.0
 
 dependencies:
   termisu:
-    github: hahwul/termisu
-    branch: main
+    github: omarluq/termisu
+    version: 0.9.0
   db:
     github: crystal-lang/crystal-db
     version: ~> 0.14

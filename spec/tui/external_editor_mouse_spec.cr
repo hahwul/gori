@@ -16,10 +16,8 @@ include Gori::Tui
 # `Runner.suspend_without_mouse` brackets the suspend. `term` is unrestricted there precisely
 # so this recorder can drive it — the Runner needs a live tty and cannot be instantiated.
 #
-# The pinned fork now does this in `with_mode` itself, so what this pins is a belt-and-braces
-# ordering rather than the only thing standing between an editor and stray SGR bytes. It stays
-# until omarluq/termisu#167 merges and shard.yml goes back to upstream — see the comment at
-# `Runner.suspend_without_mouse` for why deleting it early is the risky direction.
+# Upstream now suspends its own tracking. Keep checking the ordering
+# around gori's separate mode 1002 and the child's access to the tty.
 
 private class TermSpy
   getter log = [] of Symbol
