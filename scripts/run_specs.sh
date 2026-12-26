@@ -11,12 +11,15 @@ cd "$(dirname "$0")/.."
 mode=${1:?expected a spec runner mode}
 shift
 
-# Locate the optional Linux compiler without ever building it on a test run.
+# Locate the prepared compiler without ever building it on a test run.
 # The small-batch commands promise a single compiler thread.
 spec_compiler() {
-  if (( $1 > 20 )) && [[ -d bin/spec-compiler && ${GORI_SPEC_COMPILER:-1} == 1 &&
-                        -z ${CRYSTAL_OPTS:-} && $mode != debug && $mode != windows ]]; then
-    scripts/spec_compiler/build.sh --path
+  if (( $1 > 20 )) && [[ ${GORI_SPEC_COMPILER:-1} == 1 && -z ${CRYSTAL_OPTS:-} && $mode != debug ]]; then
+    if [[ $mode == windows ]]; then
+      printf '%s' "${GORI_WINDOWS_COMPILER:-}"
+    elif [[ -d bin/spec-compiler ]]; then
+      scripts/spec_compiler/build.sh --path
+    fi
   fi
 }
 
@@ -63,10 +66,15 @@ compile_specs() (
     fi
     export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
     export GC_MARKERS=${GC_MARKERS:-4}
-    export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}
     CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
+    export CRYSTAL_PATH
+    if [[ $mode == windows ]]; then
+      # The setup script already selected and verified the static library path.
+      exec "$driver" "${driver_flags[@]}" "$output" "$tmp/main.cr"
+    fi
+    export MALLOC_CONF=${MALLOC_CONF:-dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1}
     CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
-    export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
+    export CRYSTAL_LIBRARY_PATH
     exec_compiler "$driver" "${driver_flags[@]}" "$output"
   fi
   if (( count > 128 )); then divisor=16; fi

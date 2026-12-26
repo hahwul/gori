@@ -325,7 +325,7 @@ jobs:
           bash .github/actions/setup-build/packages.sh prepare
           versions=$(LC_ALL=C apt-cache policy llvm-19 libjemalloc2 |
             awk '$1 == "Candidate:" { print $2 }' | sha256sum | cut -d' ' -f1)
-          echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$versions-${{ hashFiles('scripts/spec_compiler/**') }}" >> "$GITHUB_OUTPUT"
+          echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$versions-${{ hashFiles('scripts/spec_compiler/**', '!scripts/spec_compiler/windows.*') }}" >> "$GITHUB_OUTPUT"
       - name: Share build packages
         if: steps.toolchain.outputs.packages-key != ''
         uses: actions/cache@v4

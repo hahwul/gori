@@ -27,26 +27,36 @@ foreach ($arg in $args) {
 $build = [System.Diagnostics.Process]::Start($start)
 $peak = 0L
 $privatePeak = 0L
+$combinedPeak = 0L
 $seen = @{}
 while (!$build.WaitForExit(500)) {
-    foreach ($compiler in Get-Process -Name crystal -ErrorAction SilentlyContinue) {
-        if ($compiler.StartTime -lt $build.StartTime) { continue }
+    $combined = 0L
+    foreach ($compiler in Get-Process -Name crystal,gori-crystal -ErrorAction SilentlyContinue) {
+        $started = $compiler.StartTime
+        if ($null -eq $started -or $started -lt $build.StartTime) { continue }
+        $combined += $compiler.WorkingSet64
         $bytes = $compiler.PeakWorkingSet64
         if ($bytes -gt $peak) { $peak = $bytes }
         $allocated = $compiler.PrivateMemorySize64
         if ($allocated -gt $privatePeak) { $privatePeak = $allocated }
         # Exclude short toolchain probes and leave room below 4.5 GiB.
-        if ($hosted -and $bytes -ge 512MB -and !$seen[$compiler.Id]) {
-            $seen[$compiler.Id] = $true
-            if (![CompilerMemory]::SetProcessWorkingSetSizeEx(
-                $compiler.Handle, 1MB, 4352MB, [CompilerMemory]::HardMaxEnable)) {
-                Write-Warning "Could not limit compiler working set (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
-            }
+        if (!$hosted -or $bytes -lt 512MB -or $seen[$compiler.Id] -eq $started) { continue }
+        # A worker can finish after enumeration. Read the handle once and
+        # distinguish a later compiler that happens to reuse the same PID.
+        $handle = $compiler.Handle
+        if ($null -eq $handle -or $handle -eq [IntPtr]::Zero -or $compiler.HasExited) { continue }
+        $seen[$compiler.Id] = $started
+        if (![CompilerMemory]::SetProcessWorkingSetSizeEx(
+            $handle, 1MB, 4352MB, [CompilerMemory]::HardMaxEnable)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            if (!$compiler.HasExited) { Write-Warning "Could not limit compiler working set (Win32 error $code)" }
         }
     }
+    if ($combined -gt $combinedPeak) { $combinedPeak = $combined }
 }
 if ($peak) {
     [Console]::Error.WriteLine("Windows compiler: peak working set $([math]::Ceiling($peak / 1KB)) KiB")
     [Console]::Error.WriteLine("Windows compiler: sampled private bytes $([math]::Ceiling($privatePeak / 1KB)) KiB")
+    [Console]::Error.WriteLine("Windows compiler: sampled combined working set $([math]::Ceiling($combinedPeak / 1KB)) KiB")
 }
 exit $build.ExitCode
