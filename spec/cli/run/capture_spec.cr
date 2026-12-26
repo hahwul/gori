@@ -102,6 +102,13 @@ describe "gori run capture for a host" do
     Gori::App.output_gone?(IO::Error.from_os_error("write", Errno::ENOSPC)).should be_false
   end
 
+  # A closed terminal answers EIO, and so does a failing disk under a redirected STDOUT.
+  it "does not take a failing disk for a closed terminal" do
+    Gori::App.terminal_gone?(IO::Error.from_os_error("write", Errno::EIO)).should be_false
+    Gori::App.reader_gone?(IO::Error.from_os_error("write", Errno::EIO)).should be_false
+    Gori::App.reader_gone?(IO::Error.from_os_error("write", Errno::EPIPE)).should be_true
+  end
+
   # `CLI.run`'s top-level rescue exits 0 on this. It knew EPIPE alone, so on a stream whose
   # runtime exit gori turned off, Windows' closed reader re-raised where POSIX's exited quietly.
   it "reads Windows' closed-pipe write errors as a broken pipe, as EPIPE is" do

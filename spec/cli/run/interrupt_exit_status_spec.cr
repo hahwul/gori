@@ -1,4 +1,5 @@
 require "../../support/unit"
+require "../../../src/gori/cli/run/interrupt"
 
 # The two halves of an interrupted sweep, as a CLASS.
 #
@@ -73,5 +74,26 @@ describe "gori run — every engine-driven sweep installs the interrupt trap" do
     end
     matched.map { |p| File.basename(p, ".cr") }.should eq(
       ["authorize", "discover", "fuzz", "mine", "probe", "repeater_minimize", "sequence"])
+  end
+end
+
+module Gori::CLI::Run
+  def self.__say_last_words(words : Proc(Nil)) : Nil
+    say_last_words(words)
+  end
+end
+
+describe "gori run — what a second Ctrl-C still owes" do
+  it "waits for it, and is not held by one that raises" do
+    said = false
+    Gori::CLI::Run.__say_last_words(-> { sleep 10.milliseconds; said = true; nil })
+    said.should be_true
+    Gori::CLI::Run.__say_last_words(-> { raise "locked" if said; nil })
+  end
+
+  it "gives up on one that does not end" do
+    started = Time.instant
+    Gori::CLI::Run.__say_last_words(-> { sleep 1.minute; nil })
+    (Time.instant - started).should be < Gori::CLI::Run::LAST_WORDS * 3
   end
 end
