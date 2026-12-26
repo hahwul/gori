@@ -55,6 +55,23 @@ describe Gori::Miner::Content do
     counting.moved?(read(counting, PAGE.sub("48210", "48213"))).should be_false
   end
 
+  it "tells a name that would come back as a word it knows, cut short at either end" do
+    content = of([PAGE, PAGE + " a"], [PAGE]).not_nil!
+    content.said_piece?("sort_order", "sort_filter").should be_false
+    content.said_piece?("sort_bylaw", "sort_filter").should be_true # "by", which the page says
+    content.said_piece?("sort_oldest", "sort_filter").should be_false
+    content.said_piece?("sort_xdate", "sort_filter").should be_true # "date", from behind
+    content.said_piece?("sort_maybe", "sort_filter").should be_true # "may", as a clock writes it
+    # What the other name would come back as too, and a number, which is no word.
+    content.said_piece?("by_orderx", "by_filter").should be_false
+    content.said_piece?("sort_48210x", "sort_filter").should be_false
+    # One letter is a word as well on a page as short as this, and one sample says "a".
+    content.said_piece?("sort_akqz", "sort_filter").should be_true
+    content.learn(read(content, PAGE + " authorizatim"))
+    content.said_piece?("authorizatimx", "authorization").should be_true
+    content.said_piece?("authorizatipx", "authorization").should be_false
+  end
+
   it "takes what the control lost for the location's own answer to unknown names" do
     content = of([PAGE, PAGE + " a"], [PAGE.sub("newest first", "")]).not_nil!
     content.moved?(read(content, PAGE.sub("newest first", ""))).should be_false

@@ -2463,7 +2463,9 @@ module Gori::Miner
     # `probe` did: one that cuts long names, or writes them in its own way, says something new for
     # each. What moved with the first only is the page's own doing, and learned.
     private def moved_by_any?(name : String, probe : Probe, location : Location) : Bool | String
-      twins_of(name).each do |twin|
+      twin = nil
+      2.times do
+        twin = twin_of(name, location, twin)
         answer = send_control(location, [{twin, Canary.fresh}])
         return answer if answer.is_a?(String)
         alike = Miner.content_moved?(report, answer, location) && probe.moved.beside?(answer.moved)
@@ -2474,13 +2476,21 @@ module Gori::Miner
       true
     end
 
-    # Two that differ: what the page said of the first is known by the time the other is sent.
-    private def twins_of(name : String) : Set(String)
-      twins = Set(String).new
-      while twins.size < 2
-        twins << lent(Canary.near(name), name)
+    # How many made-up names are looked at for one the page has said no piece of.
+    TWIN_TRIES = 16
+
+    # A made-up name for `name`, another one than `before`. What the page said of that one is known by
+    # now, so this has to give a page that cuts names something new to say wherever it cuts:
+    # `authorizatimq` and `authorizatimx` are one name to a page that prints twelve letters.
+    private def twin_of(name : String, location : Location, before : String?) : String
+      content = report.contents[location]?
+      tries = 0
+      loop do
+        twin = Canary.near(name)
+        next if twin == before
+        tries += 1
+        return lent(twin, name) if tries == TWIN_TRIES || !content.try(&.said_piece?(twin, name))
       end
-      twins
     end
 
     # Fewest rounds in which the page has to leave a name out.

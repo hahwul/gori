@@ -492,6 +492,38 @@ module Gori::Miner
       @reads_words && size >= @least && !Fuzz::AnswerFacts.clock_word?(run) && !Content.random?(body, from, size)
     end
 
+    # Pieces longer than this are no words a page has said.
+    PIECE_MAX = 32
+
+    # Whether a page that cuts `name` short, at either end, would be left with a word that is not new
+    # to it. One that `like` would leave it with as well does not count: both are asked about because
+    # of what it says to that one.
+    def said_piece?(name : String, like : String) : Bool
+      bytes, other = name.to_slice, like.to_slice
+      Fuzz::AnswerFacts.each_run(bytes, bytes.size) do |_, from, size, _|
+        (1..{size, PIECE_MAX}.min).each do |length|
+          return true if new_piece?(bytes, other, from, length, from) && said?(bytes[from, length])
+          at = from + size - length
+          return true if new_piece?(bytes, other, at, length, at + other.size - bytes.size) && said?(bytes[at, length])
+        end
+      end
+      false
+    end
+
+    # Whether `other` has something else at `there` than `bytes` at `at`.
+    private def new_piece?(bytes : Bytes, other : Bytes, at : Int32, length : Int32, there : Int32) : Bool
+      there < 0 || there + length > other.size || bytes[at, length] != other[there, length]
+    end
+
+    # Whether `read` finds nothing new in this word.
+    private def said?(word : Bytes) : Bool
+      return false if word.size < @least
+      Fuzz::AnswerFacts.each_run(word, word.size) do |run, _, _, value|
+        return !value && (Fuzz::AnswerFacts.clock_word?(run) || !find(Content.token(run, false)).nil?)
+      end
+      false
+    end
+
     # The words the page at hand says more often than every page did, but for the candidates' own.
     private def repeated(own : Set(UInt64)) : Array(UInt64)
       list = [] of UInt64

@@ -279,4 +279,14 @@ describe "Gori::Miner::Engine: a page that names what it ignored" do
     backend = SchemaBackend.new { |_, sent| {200, "#{OK} ignored: #{sent.keys.map(&.[0, 12]).join(", ")}"} }
     mine(backend, names + %w[authorization client_assertion_type code_challenge_method]).found.should be_empty
   end
+
+  # Two made-up names are asked about each. Cut off, they can be one and the same, or a word the page
+  # says anyway: then the second one seems to change nothing, and the real name to be a parameter.
+  it "does not report one wherever the page cuts it, whatever made-up names are drawn" do
+    long = %w[authorization client_assertion_type code_challenge_method]
+    [12, 13, 15].each do |cut|
+      backend = SchemaBackend.new { |_, sent| {200, "#{OK} ignored: #{sent.keys.map(&.[0, cut]).join(", ")}"} }
+      6.times { mine(backend, names + long).found.should be_empty }
+    end
+  end
 end
