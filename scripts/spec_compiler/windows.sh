@@ -15,8 +15,9 @@ CRYSTAL_PATH=$(crystal env CRYSTAL_PATH)
 CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH)
 export CRYSTAL_PATH CRYSTAL_LIBRARY_PATH
 export GC_FREE_SPACE_DIVISOR=8 GC_MARKERS=4
+# Keep the stock compiler's modules so LLVM can optimize them in parallel.
 CRYSTAL_PATH="$(cygpath -aw "$tmp/src");$CRYSTAL_PATH" \
-  crystal build scripts/spec_compiler/compiler.cr --no-debug --single-module -O2 \
+  crystal build scripts/spec_compiler/compiler.cr --no-debug --threads 4 -O2 \
     -Dwithout_playground -Dwithout_interpreter -o "$tmp/gori-crystal.exe"
 
 # Cache only the executable. Verify it without the DLLs copied into the

@@ -22,7 +22,7 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: bin/gori-crystal.exe
-        key: win-compiler-${{ runner.arch }}-${{ hashFiles('scripts/spec_compiler/**', '.github/actions/setup-windows/action.yml') }}
+        key: win-compiler-${{ runner.arch }}-${{ hashFiles('scripts/spec_compiler/*.cr', 'scripts/spec_compiler/bindings.patch', 'scripts/spec_compiler/windows.sh', '.github/actions/setup-windows/action.yml') }}
     # Let all other runners start immediately with stock Crystal on a cold
     # cache. Only a full suite can publish a newly verified driver.
     - name: Build and verify the native CI compiler
