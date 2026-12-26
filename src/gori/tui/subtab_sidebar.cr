@@ -61,7 +61,14 @@ module Gori::Tui
       screen.text(rect.x + 1, rect.y, title, focused ? Theme.focus_gold : Theme.muted, Theme.panel, Attribute::Bold)
       last = {start + rect.h - 1, total}.min
       rows = Rect.new(rect.x, rect.y + 1, rect.w - 1, rect.h - 1)
-      Frame.scroll_gauge(screen, rows, total, start, focused)
+      if seek = screen.on_subtab_seek
+        Frame.scroll_gauge(screen, rows, total, start, focused) do |position|
+          # The track counts visible rows. Its target is an absolute tab.
+          seek.call(indices ? indices[position.row] : position.row, position.top)
+        end
+      else
+        Frame.scroll_gauge(screen, rows, total, start, focused)
+      end
       (start...last).each do |pos|
         i = indices ? indices[pos] : pos
         row = Rect.new(rows.x, rows.y + pos - start, rows.w, 1)

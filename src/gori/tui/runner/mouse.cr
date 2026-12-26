@@ -18,7 +18,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return unless Layout.usable?(w, h)
     layout = Layout.compute(w, h, statusline_active?)
     mx, my = ev.x - 1, ev.y - 1
-    if @overlay.none? && !@space_menu_open && !prompt_picker && layout.body.contains?(mx, my) && no_matching_subtabs?
+    # The filter owns the keyboard even when a click would put an editor in
+    # INS. Keep the body (including its scrollbars) inert until Enter or Esc.
+    if filter_captures_pointer?(layout, mx, my, ev)
       @quit_armed = false
       cancel_pointer_gesture
       return
@@ -43,6 +45,20 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @quit_armed = false
       press_left(layout, mx, my) if ev.button.left?
     end
+  end
+
+  private def filter_captures_pointer?(layout : Layout, mx : Int32, my : Int32, ev : Termisu::Event::Mouse) : Bool
+    return false unless @overlay.none? && !pointer_capture_elsewhere?
+    return false unless ctl = @tabs[@active_tab]?
+    if layout.body.contains?(mx, my)
+      return ctl.subtab_filter_editing? || ctl.subtab_no_match?
+    end
+    # An explicit return to the top bar cancels an unfinished query like Esc.
+    # Otherwise the next digit would be typed into the filter under TABS.
+    if ctl.subtab_filter_editing? && ev.press? && ev.button.left? && layout.menu.contains?(mx, my)
+      ctl.clear_subtab_filter
+    end
+    false
   end
 
   # --- press / drag / double-click ----------------------------------------
@@ -425,6 +441,18 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     else
       focus_pane(:menu) # empty menu area: land on the tab bar like the keyboard (clears a stale overlay, saves repeater edits)
     end
+  end
+
+  # A deliberate rail click or drag selects a row just like a chip click.
+  private def seek_subtab(index : Int32, top : Int32) : Nil
+    return unless @overlay.none? && !pointer_capture_elsewhere?
+    return unless ctl = @tabs[@active_tab]?
+    return if ctl.subtab_filter_editing? || ctl.subtab_hidden.try(&.includes?(index))
+    jump_subtab(index)
+    return unless current_subtab_index == index
+    # Use the thumb's viewport even if the selected row was already visible.
+    ctl.subtab_start = top
+    focus_pane(:subtabs)
   end
 
   # Click and rename resolve the same filtered row at the current scroll offset.

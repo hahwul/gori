@@ -151,26 +151,37 @@ module Gori::Tui
 
     def move_subtab(dir : Int32) : Nil
       return unless @project_view.pane_can_advance?(dir)
-      settle_subtab
+      return unless settle_subtab
       @project_view.pane_advance(dir) # clamps at both ends, like the chips read
     end
 
     def jump_subtab(idx : Int32) : Nil
       return unless pane = ProjectView::PANES[idx]?
       return if pane == @project_view.pane
-      settle_subtab
+      return unless settle_subtab
       @project_view.focus_pane(pane)
     end
 
+    # A sub-tab switch must never apply a partial value or discard it.
+    # This also protects a draft after a round trip through the top bar.
+    private def keep_inline_draft? : Bool
+      return false unless @project_view.inline_edit_dirty?
+      @host.focus_body
+      @host.status("finish the row first — Enter saves, Esc cancels")
+      true
+    end
+
     # Everything a sub-tab change has to settle, wherever it came from (strip ←/→, ^1-9, a
-    # chip click). Persist the description + any pending network edit, drop half-composed
+    # chip click). Persist the description + any pending network edit, close untouched
     # inline rows, and — the invariant that keeps the reported bug fixed — return the
     # DESCRIPTION editor to READ mode. @desc_mode is sticky, so without this you'd only have
     # to enter INS once for every later visit to that chip to land in the editor again.
-    private def settle_subtab : Nil
+    private def settle_subtab : Bool
+      return false if keep_inline_draft?
       settle_pane_modes
       @project_view.cancel_ov_add
       @project_view.cancel_env_add
+      true
     end
 
     # Persist settings and leave Description INS mode before focusing the sub-tab strip.
@@ -221,9 +232,14 @@ module Gori::Tui
       # in the card — clicking "Overview" selects the sub-tab, it doesn't open the editor.
       if chip = @project_view.strip_chip_at(rect, mx, my)
         if chip == @project_view.pane
+          if scope_adding?
+            @host.focus_body
+            return true
+          end
           settle_pane_modes
         else
-          jump_subtab(ProjectView::PANES.index(chip) || 0)
+          jump_subtab(ProjectView::PANES.index!(chip))
+          return true unless chip == @project_view.pane
         end
         @host.request_focus(:subtabs)
         return true
@@ -275,7 +291,7 @@ module Gori::Tui
         @project_view.focus_pane(:desc)
         # READ/INS chip on the DESCRIPTION card border toggles insert (same as ↵ / esc).
         if desc = @project_view.desc_card_rect(rect)
-          if Frame.mode_badge_hit(mx, my, desc.y, desc.right - 1, desc.x + 2,
+          if desc.h >= 3 && Frame.mode_badge_hit(mx, my, desc.y, desc.right - 1, desc.x + 2,
                @project_view.desc_insert_mode?)
             if @project_view.desc_insert_mode?
               @project_view.exit_desc_insert!
@@ -289,7 +305,7 @@ module Gori::Tui
           # `desc_click_to_cursor` clamps rather than refusing — so without this a press on
           # the bottom hairline placed the caret on the last visible line and armed a drag
           # there. `IssuesController#handle_detail_click` carries the same test.
-          if desc.inset(1, 1).contains?(mx, my)
+          if @project_view.desc_inner(desc).contains?(mx, my)
             @press_on_desc = true # the motion that continues this press belongs to the editor
             @project_view.desc_click_to_cursor(rect, mx, my)
           end
@@ -377,7 +393,7 @@ module Gori::Tui
     # observable. The press half carries the same test.
     private def desc_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
       return false unless card = @project_view.desc_card_rect(rect)
-      return false unless card.inset(1, 1).contains?(mx, my)
+      return false unless @project_view.desc_inner(card).contains?(mx, my)
       @project_view.desc_select_word(rect, mx, my)
     end
 
@@ -536,8 +552,7 @@ module Gori::Tui
     # the shell calls them on every :body focus, and re-picking a pane there would override
     # the chip the user just selected on the strip.)
     def pane_advance(_dir : Int32) : Bool
-      settle_subtab
-      false
+      !settle_subtab
     end
 
     def on_enter : Nil
@@ -563,6 +578,7 @@ module Gori::Tui
     end
 
     def focus_scope : Nil
+      return if keep_inline_draft?
       @project_view.focus_scope
     end
 

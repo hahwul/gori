@@ -1651,6 +1651,7 @@ module Gori::Tui
         # backend's grids in lockstep off the SAME event dims (never a racing live ioctl),
         # and flag the next frame to full-repaint since the diff would leave stale cells.
         @backend.resize(ev.width, ev.height)
+        @subtab_find_focus = false if @subtab_find_focus && !subtab_find_icon_rect
         @resized = true
         cancel_pointer_gesture
         suspend_hidden_input unless terminal_usable?
@@ -3969,6 +3970,10 @@ module Gori::Tui
       TrafficEmptyState.suppressed = !@overlay.none?
       # Every catalog tab has a controller that owns its body render; the `?` guard is
       # defensive (a blank body beats a crash if the active tab ever lacks one).
+      if subtab_sidebar(rect)
+        @subtab_find_focus = false
+        screen.on_subtab_seek = ->seek_subtab(Int32, Int32)
+      end
       @tabs[@active_tab]?.try(&.render_body(screen, rect, @focus))
     end
 
@@ -6424,7 +6429,10 @@ module Gori::Tui
     # subtab_search_open). Each opt-in controller owns the bar; a no-op on tabs that
     # don't support filtering (start_subtab_filter guards on subtab_filter_enabled?).
     def subtab_filter_open : Nil
-      @tabs[@active_tab]?.try(&.start_subtab_filter)
+      return unless ctl = @tabs[@active_tab]?
+      return unless ctl.subtab_filter_shown?
+      focus_pane(:subtabs)
+      ctl.start_subtab_filter
     end
 
     # --- Miner ExecContext / cross-tab mediators ---

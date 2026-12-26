@@ -447,7 +447,7 @@ module Gori::Tui
 
     def desc_select_word(rect : Rect, mx : Int32, my : Int32) : Bool
       return false unless card = card_rect(rect, :desc)
-      inner = card.inset(1, 1)
+      inner = desc_inner(card)
       desc_insert_mode? ? @desc_area.select_word_at(inner, mx, my) : @desc_read.select_word(@desc_area, inner, mx, my)
     end
 
@@ -567,7 +567,9 @@ module Gori::Tui
     # remaining height between the facts band and an editable description.
     # Contract: `spec/tui/contract_render_bounds_spec.cr`.
     private def overview_h(rect : Rect, strip_h : Int32) : Int32
-      return 0 unless @pane == :desc
+      # Both cards need two borders and a content row. Give the editor
+      # priority when the facts band would leave the caret off screen.
+      return 0 unless @pane == :desc && rect.h - strip_h >= 6
       plan = overview_plan(rect)
       {plan.rows + (plan.signpost ? 1 : 0) + 2, overview_budget(rect) + 2, OVERVIEW_CAP, {rect.h - strip_h, 0}.max}.min
     end
@@ -618,12 +620,13 @@ module Gori::Tui
     # small to draw a card at all.
     private def active_card(rect : Rect) : Rect?
       sidebar = SubtabSidebar.layout(:project, rect)
-      strip_h = sidebar ? 0 : STRIP_H
+      strip_h = sidebar ? 0 : strip_rect(rect).h
       rect = sidebar.content if sidebar
       oh = overview_h(rect, strip_h)
       oh += recent_card(rect, oh, strip_h).try(&.h) || 0
       content = Rect.new(rect.x, rect.y + oh, rect.w, {rect.h - oh, 0}.max)
-      return nil if content.h < 3 || content.w < 4
+      return nil if content.w < 4 || content.h <= strip_h
+      return nil if @pane != :desc && content.h < 3
       Rect.new(content.x, content.y + strip_h, content.w, {content.h - strip_h, 0}.max)
     end
 
@@ -638,7 +641,9 @@ module Gori::Tui
 
     # The one-row chip strip above the active card.
     private def strip_rect(rect : Rect) : Rect
-      Rect.new(rect.x, rect.y, rect.w, STRIP_H)
+      # With the optional status line, the smallest usable body is one row.
+      height = rect.h == 1 && @pane == :desc && desc_insert_mode? ? 0 : STRIP_H
+      Rect.new(rect.x, rect.y, rect.w, height)
     end
 
     def pane_index : Int32
@@ -669,7 +674,8 @@ module Gori::Tui
         return :overview if my < rect.y + overview_h(sidebar.content, 0)
       else
         return strip_chip_at(rect, mx, my) if strip_rect(rect).contains?(mx, my)
-        return :overview if my < rect.y + STRIP_H + overview_h(rect, STRIP_H)
+        strip_h = strip_rect(rect).h
+        return :overview if my < rect.y + strip_h + overview_h(rect, strip_h)
       end
       return nil unless card = active_card(rect)
       card.contains?(mx, my) ? @pane : nil
@@ -775,6 +781,11 @@ module Gori::Tui
       put_ov_sel(idx)
     end
 
+    # With one or two rows the description uses the border rows for text.
+    def desc_inner(card : Rect) : Rect
+      card.inset(1, card.h < 3 ? 0 : 1)
+    end
+
     # DESCRIPTION card outer rect (for border chrome hit-tests). Nil unless it's showing.
     def desc_card_rect(rect : Rect) : Rect?
       card_rect(rect, :desc)
@@ -791,7 +802,7 @@ module Gori::Tui
     # this card draws on its own border. `NotesView#click_to_cursor` is the twin of this.
     def desc_click_to_cursor(rect : Rect, mx : Int32, my : Int32, selecting : Bool = false) : Nil
       return unless card = card_rect(rect, :desc)
-      inner = card.inset(1, 1)
+      inner = desc_inner(card)
       if desc_insert_mode?
         @desc_area.click_to_cursor(inner, mx, my, selecting: selecting)
       else
@@ -1595,7 +1606,7 @@ module Gori::Tui
       else
         @strip_start = Chrome.render_tab_strip(screen, strip_rect(rect), PANE_LABELS, pane_index, strip_focused, @strip_start)
       end
-      strip_h = sidebar ? 0 : STRIP_H
+      strip_h = sidebar ? 0 : strip_rect(rect).h
       oh = overview_h(rect, strip_h)
       band = Rect.new(rect.x, rect.y + strip_h, rect.w, oh)
       vw = viz_width(band.w)
@@ -2351,15 +2362,12 @@ module Gori::Tui
     end
 
     private def render_desc_card(screen : Screen, rect : Rect, focused : Bool) : Nil
-      return if rect.w < 2 || rect.h < 2
       ins = focused && desc_insert_mode?
-      border = Frame.pane_border(focused)
-      Frame.card(screen, rect, bg: Theme.bg, border: border)
-      # The REAL mode, always drawn — `Frame.mode_badge`'s contract. `project_controller`
-      # hit-tests the bare `desc_insert_mode?`, so gating the draw on focus left a live
-      # target on a border with nothing on it. Focus is carried by the border colour above.
-      Frame.mode_badge(screen, rect.right - 1, rect.y, rect.x + 2, desc_insert_mode?)
-      inner = rect.inset(1, 1)
+      if rect.h >= 3
+        Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
+        Frame.mode_badge(screen, rect.right - 1, rect.y, rect.x + 2, desc_insert_mode?)
+      end
+      inner = desc_inner(rect)
       # Nothing written yet: the shared onboarding card instead of the void an empty TextArea
       # paints. Not in INSERT — the operator came here to type, and a "no description yet"
       # sitting under the caret reads as text they just deleted.
