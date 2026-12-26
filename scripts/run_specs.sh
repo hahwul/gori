@@ -48,19 +48,26 @@ compile_specs() (
     # Save the tightest GC budget for when LLVM starts growing its IR.
     # An explicit user setting applies to the whole build.
     if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
-      if (( count > 128 )); then
-        # Full application batches need headroom before LLVM starts.
-        if [[ $mode != windows ]]; then divisor=10; fi
-        driver_flags=(--codegen-gc 22)
-      elif (( count > 88 || (count >= 24 && count <= 28) )); then
-        # Dense UI builds can retain as much memory as the controllers.
-        # Hosted Windows caps the working set separately, so it can use
-        # the regular large-batch policy for both.
-        if [[ $mode == windows && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-          driver_flags=(--codegen-gc 22)
+      if (( count > 88 || (count >= 24 && count <= 28) )); then
+        if [[ $mode == windows ]]; then
+          # Hosted Windows caps the working set separately.
+          if (( count > 128 )) || [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            driver_flags=(--codegen-gc 22)
+          else
+            divisor=20
+            driver_flags=(--codegen-gc 30)
+          fi
         else
-          divisor=20
-          driver_flags=(--codegen-gc 30)
+          # Return free pages sooner as LLVM grows alongside the typed AST.
+          export GC_UNMAP_THRESHOLD=${GC_UNMAP_THRESHOLD:-1}
+          if (( count > 128 )); then
+            divisor=10
+            driver_flags=(--codegen-gc 32)
+          else
+            # Dense UI builds retain as much memory as the controllers.
+            divisor=20
+            driver_flags=(--codegen-gc 46)
+          fi
         fi
       elif (( count > 28 )); then
         # UI integration batches retain more of the inference heap.

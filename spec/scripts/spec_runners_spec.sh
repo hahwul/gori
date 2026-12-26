@@ -11,7 +11,7 @@ mkdir -p "$tmp"/typecheck/{bench,eval,scripts}
 cp scripts/{bench,script}_check.sh "$tmp/typecheck/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
-unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD
+unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD GC_UNMAP_THRESHOLD
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -602,12 +602,13 @@ if [[ $1 == --codegen-gc ]]; then
 fi
 [[ $# == 1 && -n $MALLOC_CONF && $GC_MARKERS == 4 ]]
 count=$(awk 'END { print NR }')
-echo "driver $count $GC_FREE_SPACE_DIVISOR $codegen" >> steps
+echo "driver $count $GC_FREE_SPACE_DIVISOR $codegen${GC_UNMAP_THRESHOLD:+ unmap=$GC_UNMAP_THRESHOLD}" >> steps
 [[ -z ${BUILD_FAIL:-} ]]
 cat > "$1" <<'RUN'
 #!/usr/bin/env bash
 set -eu
 [[ -z ${GC_FREE_SPACE_DIVISOR:-} && -z ${MALLOC_CONF:-} && -z ${GC_MARKERS:-} ]]
+[[ -z ${GC_UNMAP_THRESHOLD:-} ]]
 echo run >> steps
 RUN
 chmod +x "$1"
@@ -622,6 +623,7 @@ grep -q 'Spec compiler changed' lookup-error
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
 for count in 23 24 25 28 29 88 89 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
+printf '%s\n' "${many[@]:0:129}" | GC_UNMAP_THRESHOLD=3 scripts/run_specs.sh compile 129 "$tmp/overridden"
 printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
 printf '%s\n' "${many[@]:0:24}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 24 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -631,25 +633,26 @@ if BUILD_FAIL=1 scripts/run_specs.sh ci "${many[@]:0:21}"; then exit 1; fi
 diff -u - steps <<'EXPECTED'
 build
 run
-driver 129 10 22
+driver 129 10 32 unmap=1
 run
 run
 driver 23 8 unchanged
 run
-driver 24 20 30
+driver 24 20 46 unmap=1
 run
-driver 25 20 30
+driver 25 20 46 unmap=1
 run
-driver 28 20 30
+driver 28 20 46 unmap=1
 run
 driver 29 12 16
 run
 driver 88 12 16
 run
-driver 89 20 30
+driver 89 20 46 unmap=1
 run
-driver 128 20 30
+driver 128 20 46 unmap=1
 run
+driver 129 10 32 unmap=3
 driver 125 13 unchanged
 driver 24 8 unchanged
 driver 21 8 unchanged

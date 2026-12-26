@@ -140,14 +140,19 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
 | 21–23 | 8 | 8 |
-| 24–28 (reserved for controllers) | 20 | 30 |
+| 24–28 (reserved for controllers) | 20 | 46 |
 | 29–88 | 12 | 16 |
-| 89–128 | 20 | 30 |
-| 129 or more | 10 | 22 |
+| 89–128 | 20 | 46 |
+| 129 or more | 10 | 32 |
 
-The native Windows compiler uses 8 for inference and 22 for code generation
-above 128 files. GitHub-hosted Windows runners use those settings for
-the 24–28 and 89–128 ranges as well. These runners separately cap the
+For the controller range and batches above 88 files the prepared compiler
+also defaults to `GC_UNMAP_THRESHOLD=1` to return free pages sooner.
+An explicit `GC_FREE_SPACE_DIVISOR` bypasses this default too.
+
+The native Windows compiler leaves the unmap threshold alone. It uses 8
+for inference and 22 for code generation above 128 files. For the 24–28
+and 89–128 ranges it uses 20 and 30, except on GitHub-hosted Windows
+runners where it uses 8 and 22. These runners separately cap the
 compiler working set at 4.25 GiB. The logged private bytes can exceed this
 limit. The native Windows smoke build uses 8 for inference and 12 for
 code generation.
