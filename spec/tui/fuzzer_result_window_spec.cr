@@ -35,7 +35,7 @@ describe Gori::Tui::FuzzerResultWindow do
   it "keeps an individually oversized result as metrics only" do
     row = window_result(9_i64, 500, matched: true)
     metadata = Gori::Tui::FuzzerResultWindow.result_bytes(
-      Gori::Tui::FuzzerResultWindow.metrics_only(row))
+      row.without_bytes)
     window = Gori::Tui::FuzzerResultWindow.new(10, metadata + 1_i64)
     window.append(row).should eq(0)
 

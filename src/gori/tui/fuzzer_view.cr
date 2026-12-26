@@ -235,7 +235,8 @@ module Gori::Tui
       # Memoized "Run · N requests" count, recomputed only when the config signature
       # (mode + sets + marker count) changes, so the summary row never rebuilds sources each frame.
       @run_count_cache = nil.as(Int64?)
-      @run_count_sig = ""
+      @run_count_sig = nil.as({Fuzz::Mode, Int32, String}?)
+      @run_count_sets = [] of SetSpec
       @results = @result_window.rows
       @results_rev = 0_i64 # bumped on every @results mutation — the DIST cache key
       @run_result_count = 0_i64
@@ -309,6 +310,7 @@ module Gori::Tui
       # Header rows drawn from a cluster's metrics-only representative (no member left in the
       # window), by result index — see `outside_window?`.
       @outside_reps = Set(Int64).new
+      @opened = nil.as(OpenedRow?)
       # §-region offsets, recomputed only when the buffer changes (keyed on @editor.edits).
       # Backs BOTH the template tint colours and the Sets→marker chips, so they can't disagree.
       @prepared_count_key = ""
@@ -747,6 +749,7 @@ module Gori::Tui
       sync_host_to_target_once if @focus == :target && pane != :target
       @target_mode = InputMode::Read if pane != :target # INS is per visit, as RepeaterView#set_focus
       @focus = pane
+      @opened = nil # up to a window's worth of bytes
       @target_field = :url
     end
 
@@ -1382,12 +1385,29 @@ module Gori::Tui
     # (#1351) — the window no longer holds that row, so neither pane has its bytes to show and
     # no Repeater/Comparer seed may be cut from it.
     def result_display_truncated?(result : Fuzz::Result) : Bool
+      if row = opened_row(result)
+        return row.projected || row.outside
+      end
       @result_window.projected?(result.index) || outside_window?(result)
     end
 
     # A grouped header whose representative has left the display window (#1351).
     def outside_window?(result : Fuzz::Result) : Bool
+      if row = opened_row(result)
+        return row.outside
+      end
       @grouped && @outside_reps.includes?(result.index)
+    end
+
+    # The row the detail shows, and what the window said of it when it was opened. A live run
+    # evicts the oldest rows, so the row under the cursor could leave the window while it was
+    # being read: the detail then drew another answer, and Send to Repeater took that one.
+    private record OpenedRow, result : Fuzz::Result, projected : Bool, outside : Bool
+
+    # The opened row, when the detail is up (and shows `result`, when one is given).
+    private def opened_row(result : Fuzz::Result? = nil) : OpenedRow?
+      return nil unless @focus == :detail && (row = @opened)
+      row if result.nil? || result.index == row.result.index
     end
 
     def results_windowed? : Bool
@@ -1804,9 +1824,13 @@ module Gori::Tui
       # The RAW field row, not the parsed list: this runs on the render fiber every frame and
       # `grpc_field_specs` allocates, while the string it splits is the thing that actually
       # changes. (`position_count` is memoized on the editor revision for the same reason.)
-      sig = "#{@config.mode}|#{run_position_count}|#{@s_grpc_fields}|#{@sets.map { |s| "#{s.kind}:#{s.display}" }.join("~")}"
-      return @run_count_cache if sig == @run_count_sig
+      #
+      # The sets are compared as they are: an unedited one is the same String, so a list of
+      # 100,000 values costs a pointer comparison and not the text of all of them.
+      sig = {@config.mode, run_position_count, @s_grpc_fields}
+      return @run_count_cache if sig == @run_count_sig && @sets == @run_count_sets
       @run_count_sig = sig
+      @run_count_sets = @sets.dup
       @run_count_cache = compute_run_count
     end
 
@@ -2545,6 +2569,7 @@ module Gori::Tui
     # Empty the results: the window, the clusters and the run counters.
     private def reset_results : Nil
       @filed_flows = {} of Int64 => Int64
+      @opened = nil
       @result_window.clear
       reset_clusters
       @run_result_count = 0_i64
@@ -2585,7 +2610,9 @@ module Gori::Tui
     end
 
     def open_detail : Nil
-      return if sorted_results.empty?
+      return unless row = sorted_results[@sel]?
+      @opened = nil # `outside_window?` below asks the window, not the row opened before
+      @opened = OpenedRow.new(row, @result_window.projected?(row.index), outside_window?(row))
       @focus = :detail
       @detail_pane = :response
       @detail_read.reset
@@ -2599,12 +2626,24 @@ module Gori::Tui
     def detail_step_result(d : Int32) : String?
       return nil unless @focus == :detail
       before = @sel
-      results_move(d)
-      return nil if @sel == before
+      # An opened row the window let go of left the cursor on the one that took its place: that
+      # is the next row.
+      gone = opened_row.try { |row| !cursor_on?(row.result) }
+      results_move(d) unless gone && d > 0
+      return nil if @sel == before && !(gone && d > 0)
       pane = @detail_pane
       open_detail
       @detail_pane = pane if detail_panes.includes?(pane)
       "result #{@sel + 1} of #{sorted_results.size}"
+    end
+
+    # Whether the cursor is still on the line `row` was opened from. A cluster's header shows
+    # whichever of its members the window holds, so there it is the cluster that counts.
+    private def cursor_on?(row : Fuzz::Result) : Bool
+      return false unless here = sorted_results[@sel]?
+      return true if here.index == row.index
+      line = @grouped ? @group_lines[@sel]? : nil
+      !!line && line.header && line.cluster.id == Fuzz::Clusters.key(row)[0]
     end
 
     # The opened row's own payload, banded in its request and response the way a ^F match is:
@@ -2889,7 +2928,8 @@ module Gori::Tui
     end
 
     def selected_result : Fuzz::Result?
-      sorted_results[@sel]?
+      rows = sorted_results # asked for an opened row too: it keeps the cursor on that row
+      opened_row.try(&.result) || rows[@sel]?
     end
 
     # How often the sorted view may be rebuilt WHILE A RUN IS STREAMING. See `sorted_results`.
@@ -3813,7 +3853,7 @@ module Gori::Tui
       bg = sel ? (focused ? Theme.accent_bg : Theme.selection_dim) : Theme.bg
       screen.fill(Rect.new(inner.x, y, inner.w, 1), bg) if sel
       fg = sel ? Theme.text_bright : Theme.text
-      label = "#{i + 1} #{s.kind} #{s.display}"
+      label = "#{i + 1} #{s.kind} #{s.display(inner.w)}"
       unless pp
         screen.text(inner.x + 2, y, label, fg, bg, width: {inner.w - 3, 1}.max)
         return

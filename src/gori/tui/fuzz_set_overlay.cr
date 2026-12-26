@@ -561,6 +561,19 @@ module Gori::Tui
       @values.text.split('\n').map(&.strip).reject(&.empty?)
     end
 
+    @list_count = 0
+    @list_count_rev = -1
+
+    # What the title counts, per edit: split anew for every frame, a pasted 500,000-line list
+    # cost 30 ms a key.
+    private def list_count : Int32
+      if @list_count_rev != @values.edits
+        @list_count = list_values.size
+        @list_count_rev = @values.edits
+      end
+      @list_count
+    end
+
     # Every exit applies, so a numeric field that does not parse would apply as the
     # fallback `num`/`num64` give it (`To: ten` became `1-0`, 0 requests) without a word.
     # Such a field blocks the exit instead: focus moves to it and the hint row says why.
@@ -682,7 +695,7 @@ module Gori::Tui
     # and `Frame.border_meta` keeps the count clear of whichever one was drawn.
     private def render_meta(screen : Screen, box : Rect, title : String) : Nil
       return unless list_editor?
-      n = list_values.size
+      n = list_count
       Frame.border_meta(screen, box, title, Gori.plural(n, "value"))
     end
 

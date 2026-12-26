@@ -30,6 +30,16 @@ describe Gori::Tui::FuzzSetOverlay do
     spec.display.should eq("admin,root")
   end
 
+  it "List: the count in the title follows every edit" do
+    ov = FuzzSetOverlay.for_list
+    harness = OverlayHarness.new(ov)
+    otype(ov, "admin")
+    harness.rendered?(" 1 value ").should be_true
+    ov.handle_key(okey(Termisu::Input::Key::Enter))
+    otype(ov, "root")
+    harness.rendered?(" 2 values ").should be_true
+  end
+
   it "List: a comma inside a value is payload text, not a separator" do
     ov = FuzzSetOverlay.for_list
     otype(ov, %({"id":1,"role":"admin"}))
