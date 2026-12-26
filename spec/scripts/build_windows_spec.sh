@@ -152,7 +152,7 @@ if GORI_VCPKG_CACHE_HIT=true SELECTED_VERSION=wrong bash "$script" dummy.cr bin/
 diff -u <(printf 'check\n') steps
 
 # A cold smoke run and a custom build must keep stock Crystal. With the
-# verified driver, preserve the library overlay and select the large-batch GC.
+# verified driver, preserve the library overlay and set GC by phase.
 export GORI_VCPKG_CACHE_HIT=true
 : >steps
 bash "$script" --smoke bin/dummy.exe
@@ -162,15 +162,24 @@ cat >'bin/native driver' <<'DRIVER'
 set -eu
 [[ $CRYSTAL_PATH == libs && $GC_MARKERS == 4 ]]
 [[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
-if [[ $1 == --codegen-gc ]]; then
-  [[ $2 == 16 && $GC_FREE_SPACE_DIVISOR == 12 && $3 == */spec.exe ]]
-  [[ $(grep -c '^require ' "$4") == 33 ]]
+[[ $1 == --codegen-gc ]]
+if [[ $3 == */spec.exe ]]; then
+  case $(grep -c '^require ' "$4") in
+    33) [[ $2 == 16 && $GC_FREE_SPACE_DIVISOR == 12 ]] ;;
+    25|108)
+      if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
+        [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]]
+      else
+        [[ $2 == 30 && $GC_FREE_SPACE_DIVISOR == 20 ]]
+      fi ;;
+    *) exit 1 ;;
+  esac
   echo specs >> steps
   exit "${DRIVER_STATUS:-0}"
 fi
-[[ $1 == */gori.exe && $2 == src/main.cr && $GC_FREE_SPACE_DIVISOR == 12 ]]
+[[ $2 == 12 && $3 == */gori.exe && $4 == src/main.cr && $GC_FREE_SPACE_DIVISOR == 8 ]]
 echo smoke >> steps
-echo native >"$1"
+echo native >"$3"
 DRIVER
 chmod +x 'bin/native driver'
 export GORI_WINDOWS_COMPILER='bin/native driver'
@@ -180,6 +189,14 @@ bash "$script" --smoke bin/dummy.exe
 [[ $(cat bin/dummy.exe) == native ]]
 bash "$script" --specs shard 0 1
 diff -u <(printf 'check\nshards\nsmoke\ncheck\nshards\nspecs\nrun\n') steps
+mkdir ui
+touch ui/{001..108}_spec.cr
+for runner in github-hosted self-hosted; do
+  : >steps
+  RUNNER_ENVIRONMENT=$runner bash "$script" --specs ui/{001..025}_spec.cr
+  RUNNER_ENVIRONMENT=$runner bash "$script" --specs ui
+  diff -u <(printf 'check\nshards\nspecs\nrun\ncheck\nshards\nspecs\nrun\n') steps
+done
 : >steps
 bash "$script" dummy.cr bin/dummy.exe --release
 GORI_SPEC_COMPILER=0 bash "$script" --specs shard 0 1

@@ -256,8 +256,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           # Approximate compiler seconds from full runs on each platform.
           # Dense UI and controller builds cost more even at smaller sizes.
           if (full) {
-            if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 125 : 145)
-            else if (dense[g]) cost[last] += (windows ? 115 : 120)
+            if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 165 : 160)
+            else if (dense[g]) cost[last] += (windows ? 115 : 140)
             else cost[last] += (windows ? 100 : 90)
           }
         }
