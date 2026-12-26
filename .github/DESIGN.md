@@ -8452,6 +8452,9 @@ page: every page had a new word, so new words said nothing any more, wherever th
   `accetxKvqzr`: the same row in a sorted list, the same first letters where a page cuts names or groups them.
   They part from it within its first word, or its second after a separator, since a target may take any
   `x-forwarded-…`. And they have to move the page where the name did: a label that came with them does not count.
+  Each is one the page has said no cut piece of (`Content#said_piece?`). Two that differ only behind the cut
+  come back as one word, so the second seemed to change nothing, and a page that cuts names at 12 characters
+  had `authorization` reported in one run of four.
 - **A gap that holds a printed name says nothing, once the page is known to print names.** Taking the name
   out of the sum was not enough. A page that lists what it was sent in alphabetical order puts the markup
   around each name in another place, so no control was in the same gap and single names were confirmed.
