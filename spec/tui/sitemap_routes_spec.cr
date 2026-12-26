@@ -317,6 +317,54 @@ describe "SitemapView — page routes" do
     end
   end
 
+  it "says on its host that an application needs the DOM hooks, until they are on or a page is known" do
+    with_store do |store|
+      CLOCK[0] += 1000
+      page = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: CLOCK[0], scheme: "https", host: "app.test", port: 443, method: "GET", target: "/", http_version: "HTTP/1.1",
+        head: "GET / HTTP/1.1\r\nHost: app.test\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: page, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, content_type: "text/html"))
+      5.times do |i|
+        CLOCK[0] += 1000
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: CLOCK[0], scheme: "https", host: "api.test", port: 443, method: "GET", target: "/v#{i}", http_version: "HTTP/1.1",
+          head: "GET /v#{i} HTTP/1.1\r\nHost: api.test\r\nReferer: https://app.test/\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice, content_type: "application/json"))
+      end
+      store.flush
+      view = SitemapView.new
+      view.reload(store)
+      row_with(draw(view), "app.test").should end_with(" screens need DOM hooks · 1 path ")
+      row_with(draw(view), "api.test").should_not contain("hooks")
+      # Never at the cost of the host's name, its tag or its count.
+      row_with(draw(view, w: 54), "app.test").should end_with(" screens need DOM hooks · 1 path ")
+      narrow = row_with(draw(view, w: 52), "app.test")
+      narrow.should contain("https://app.test")
+      narrow.should end_with(" 1 path ")
+      narrow.should_not contain("hooks")
+      store.set_sitemap_tag("app.test", "", "todo")
+      view.reload(store)
+      {70, 100, 160}.each do |w|
+        tagged = row_with(draw(view, w: w), "app.test")
+        tagged.should match(/https:\/\/app\.test .*# todo .*1 path/)
+        tagged.should_not contain("hooks")
+      end
+      store.set_sitemap_tag("app.test", "", "")
+      view.reload(store)
+      # Hooks that are on for another host list nothing here.
+      view.hooked = ->(host : String) { host == "shop.test" }
+      row_with(draw(view), "app.test").should contain("hooks")
+      view.hooked = ->(host : String) { host == "app.test" }
+      row_with(draw(view), "app.test").should_not contain("hooks")
+      view.hooked = nil
+      store.record_page_routes("https", "app.test", 443, ["/orders"], "/")
+      view.reload(store)
+      row_with(draw(view), "app.test").should_not contain("hooks")
+    end
+  end
+
   it "draws a hash route on one row under its document, and copies the address it had" do
     with_store do |store|
       doc = rt_flow(store, "/app", ctype: "text/html")
@@ -338,6 +386,22 @@ describe "SitemapView — page routes" do
       b = draw(view)
       b.contains?("▾ #").should be_true
       row_with(b, "orders").should end_with(" route ")
+    end
+  end
+
+  it "draws a hash route without the slash in front under the name it starts with" do
+    with_store do |store|
+      rt_flow(store, "/app", ctype: "text/html")
+      store.record_page_routes("https", "spa.test", 443, ["/app#users/5"], "/app")
+      view = SitemapView.new
+      view.reload(store)
+      b = draw(view)
+      b.contains?("▾ #users").should be_true
+      row_with(b, " 5 ").should end_with(" route ")
+      select_route(view, "/app/#users/5")
+      view.selected_url.should eq("https://spa.test/app#users/5")
+      view.selected_scope_seed.should eq({match_type: "string", pattern: "spa.test/app"})
+      view.selected_route.not_nil!.hash?.should be_true
     end
   end
 

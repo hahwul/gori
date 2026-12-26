@@ -18,6 +18,12 @@ module Gori::CLI::Run
     sitemap_truncation_notice(truncated, limit)
   end
 
+  # As `collect_sitemap` ends: `hosts` are the ones its filters left.
+  def self.sitemap_unseen_notice_for_spec(store : Gori::Store, hosts : Array(Gori::Sitemap::Node)) : String?
+    picked = Gori::PageRoutes.pick(store, Gori::PageRoutes.filter("", nil).not_nil!, Array(Gori::Store::SitemapOriginEntry).new, Gori::QL::EMPTY, cut: false)
+    sitemap_unseen_notice(hosts, picked)
+  end
+
   def self.sitemap_tag_row_for_spec(host : String, path : String, tag : String) : String
     sitemap_tag_row(host, path, tag)
   end
@@ -527,6 +533,31 @@ describe "gori run sitemap --routes under a query" do
       spa.should contain("users  (route: no request fetched it)")
       spa.should_not contain("other.test")
       text.call("method:GET").should_not contain("route")
+    end
+  end
+end
+
+describe "gori run sitemap --routes on an application whose API is on another origin" do
+  it "says the DOM hooks list its screens, when it is in the tree" do
+    sitemap_store do |store|
+      sent = [{"app.test", "/", "", "text/html"}] + Array.new(5) { |i| {"api.test", "/v#{i}", "Referer: https://app.test/\r\n", "application/json"} }
+      sent.each do |host, target, referer, type|
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_000_i64, scheme: "https", host: host, port: 443, method: "GET", target: target, http_version: "HTTP/1.1",
+          head: "GET #{target} HTTP/1.1\r\nHost: #{host}\r\n#{referer}\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n".to_slice, content_type: type))
+      end
+      store.flush
+      notice = -> do
+        hosts, _ = Gori::CLI::Run.collect_sitemap_for_spec(store, 100, routes: true)
+        {hosts, hosts.reject { |h| h.host == "app.test" }}.map { |left| Gori::CLI::Run.sitemap_unseen_notice_for_spec(store, left) }
+      end
+      drawn, left_out = notice.call
+      drawn.not_nil!.should match(/https:\/\/app\.test: .*Capture with --dom-hooks/)
+      left_out.should be_nil
+      store.record_page_routes("https", "app.test", 443, ["/orders"], "/")
+      notice.call[0].should be_nil
     end
   end
 end

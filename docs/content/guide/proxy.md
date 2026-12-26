@@ -212,6 +212,8 @@ A single-page app changes the address bar without asking the server for anything
 
 A hash route sits under its document: `#/orders` below `/app` is `https://app.test/app#/orders`. Queries are never kept, and neither are the parameters of a hash route (`;id=7`) or a fragment that is not a route, such as `#access_token=…`. A hash route with a `name=value` in its path is left out, because a sign-in token can look like one.
 
+`#users/5`, without the slash in front, is a route too when the page has no element of that name. One word, such as `#users`, is not: it reads as a place on the page.
+
 | Action | Key | On a `route` row |
 | --- | --- | --- |
 | Open flow | `o` | Opens the newest request sent from that page, or the document it ran in when it sent none |
@@ -220,7 +222,12 @@ A hash route sits under its document: `#/orders` below `/app` is `https://app.te
 
 When ids fold into one row and all of them are routes, the row says how many, such as `12 routes`. `o` and `r` on it act on the first, and `Space` `f` lists the requests sent from any page at that level. No request names a hash route, so a row of those has none to list.
 
-Only the screens you open are listed: gori does not walk the app. An API on another origin is told only the origin by default, so its requests name no screen. A page the browser took from its cache or a service worker looks the same as a route, so it is listed too. Requests gori itself sent are not read, and a page can report addresses it never showed.
+Only the screens you open are listed: gori does not walk the app. A page the browser took from its cache or a service worker looks the same as a route, so it is listed too. Requests gori itself sent are not read, and a page can report addresses it never showed.
+
+Two kinds of app need more from you:
+
+- **The API is on another origin.** Its requests name only the origin, so no screen is known without the DOM hooks. Add the app to the scope, press `m` in the DOM tab and reload the page. The host row says `screens need DOM hooks` until the hooks are on for it or a screen is known. gori goes by the JSON the page read with `GET`, so an app that reads with `POST` only, as with GraphQL, gets no such note. A host with a tag, or a narrow pane, has no room for it.
+- **A service worker answers the pages.** They never pass through gori, so the hooks are not in them, and a screen that makes no request is missed. In Chrome, open DevTools, turn on **Application → Service workers → Bypass for network** and reload. It works while DevTools is open. In another browser, unregister the worker.
 
 `N paths` counts traffic only, and History, QL and the OpenAPI export never see a route. `history clear` clears them.
 

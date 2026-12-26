@@ -277,6 +277,27 @@ describe "MCP list_sitemap include_routes" do
     end
   end
 
+  it "says which application only the DOM hooks can list the screens of, on the page of entries that has it" do
+    with_store do |store|
+      sent = [{"app.test", "/", nil, "text/html"}] + Array.new(5) { |i| {"api.test", "/v1/#{i}", "https://app.test/", "application/json"} }
+      sent.each do |host, target, referer, type|
+        CLOCK[0] += 1000
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: CLOCK[0], scheme: "https", host: host, port: 443, method: "GET", target: target, http_version: "HTTP/1.1",
+          head: "GET #{target} HTTP/1.1\r\nHost: #{host}\r\n#{referer.try { |r| "Referer: #{r}\r\n" }}\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n".to_slice, content_type: type))
+      end
+      store.flush
+      tools = tools_for(store)
+      note = ->(args : String) { je(tools, "list_sitemap", args)["routes_note"]?.try(&.as_s) }
+      note.call(%({"include_routes":true})).not_nil!.should match(/https:\/\/app\.test: .*the operator can turn on the DOM hooks/)
+      note.call(%({"include_routes":true,"query":"host:api.test"})).should be_nil
+      note.call("{}").should be_nil
+    end
+  end
+
   it "refuses include_routes with collapse_transport instead of dropping it" do
     with_store do |store|
       res = tools_for(store).call("list_sitemap", JSON.parse(%({"collapse_transport":true,"include_routes":true})))

@@ -18,6 +18,7 @@ module Gori::Tui
       @sitemap = SitemapView.new
       @sitemap.set_scope(@host.session.scope) # honour the lens + show its chip on the bar
       @sitemap.set_registry(@host.session.registry)
+      @sitemap.hooked = ->(name : String) { @host.session.dom.active_for_host?(name) }
       @sitemap.set_hide_static(StaticAsset.hidden?(@host.session.store))
       @query_reload_at = nil.as(Time::Instant?)
       # The `/` bar's reload off the main fiber (the History #967 shape): one running read

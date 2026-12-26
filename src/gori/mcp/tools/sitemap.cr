@@ -70,7 +70,7 @@ module Gori
             emit_cut(j, cut)
             emit_ignored_terms(j, dropped, query)
             emit_tag_capped(j, tag_capped)
-            emit_derived(j, parts.sum(&.bytesize), routes ? terms : nil, tags, unrequested)
+            emit_derived(j, parts.sum(&.bytesize), routes ? terms : nil, tags, unrequested, rows)
             # The query as typed, not the tag-stripped residual: `FilterAst.partition` rejoins
             # what is left with spaces, so the words either side of a `tag:` would read as one run.
             emit_query_hint(j, query, {"tag"}) if entries.empty?
@@ -86,8 +86,9 @@ module Gori
       # `has_more`/`offset` page two different things. `used` as `fit_rows` takes it. `routes` is the
       # query the pages are filtered by, nil when they were not asked for.
       private def emit_derived(j : JSON::Builder, used : Int32, routes : Sitemap::TagTerms?,
-                               tags : Hash({String, String}, String), unrequested : Bool) : Nil
-        used += emit_routes(j, used, routes, tags) if routes
+                               tags : Hash({String, String}, String), unrequested : Bool,
+                               entries : Array(Store::SitemapEntry)) : Nil
+        used += emit_routes(j, used, routes, tags, entries) if routes
         emit_unrequested(j, used) if unrequested
       end
 
@@ -98,12 +99,13 @@ module Gori
       ROUTES_MAX = 500
 
       private def emit_routes(j : JSON::Builder, used : Int32, terms : Sitemap::TagTerms,
-                              tags : Hash({String, String}, String)) : Int32
+                              tags : Hash({String, String}, String), entries : Array(Store::SitemapEntry)) : Int32
         query = terms.ql || ""
         filter = PageRoutes.filter(query, Scope.load(store))
         rows = filter ? store.page_routes(read_control, filter: filter, raise_on_error: true)[0] : [] of PageRoutes::Route
         rows = Sitemap.select_by_tags(rows, tags, terms) { |r| Store::SitemapOriginEntry.new(r.scheme, r.host, r.port, "GET", r.path) }
-        j.field "routes_note", PageRoutes.unanswered_note(query) unless filter
+        note = filter ? unseen_screens_note(entries) : PageRoutes.unanswered_note(query)
+        j.field "routes_note", Serialize.text(note) if note
         parts = fit_rows(rows.first(ROUTES_MAX), used) do |rj, r, _|
           rj.object do
             rj.field "scheme", r.scheme
@@ -119,6 +121,13 @@ module Gori
         j.field "routes_total", rows.size
         j.field "routes_truncated", rows.size > parts.size
         parts.sum(&.bytesize)
+      end
+
+      # The applications on this page of entries that only the DOM hooks can list the screens of.
+      private def unseen_screens_note(entries : Array(Store::SitemapEntry)) : String?
+        unseen = store.unseen_screens(read_control)
+        origins = entries.map { |e| Sitemap::Origin.new(e.scheme, e.host, e.port) }.uniq!(&.key).select { |o| unseen.includes?(o.key) }
+        PageRoutes.unseen_note(origins).try { |note| "#{note}; the operator can turn on the DOM hooks to list them" }
       end
 
       # The `collapse_transport` refusals, or nil.

@@ -74,9 +74,11 @@ module Gori
 
     # Pages to draw on a tree. The rest is empty unless a query picked them, and says what it left
     # out: `roots`, the origins that would be drawn without it, and `reached`, which of the paths on
-    # the way to these pages captured requests have. `capped` as `Store#page_routes` answers it.
+    # the way to these pages captured requests have. `capped` as `Store#page_routes` answers it, and
+    # `unseen` as `Store#unseen_screens` does.
     record Picked, routes : Array(Route), roots : Array(Sitemap::Origin) = [] of Sitemap::Origin,
-      reached : Set(Key) = Set(Key).new, capped : Bool = false
+      reached : Set(Key) = Set(Key).new, capped : Bool = false,
+      unseen : Set({String, String, Int32}) = Set({String, String, Int32}).new
 
     # The pages `filter` matches, for the tree built from `entries`. `lens` is the filter those were
     # read through without the query, and `untested` what then dropped the tested ones: a query may
@@ -96,13 +98,14 @@ module Gori
              raise_on_error : Bool = false) : Picked
       routes, capped = store.page_routes(control, filter: filter, raise_on_error: raise_on_error)
       routes = routes.select { |r| scope.lens_shows?(r.scheme, r.host, r.port, r.request_address) } if scope
-      return Picked.new(routes, capped: capped) if filter.all? || routes.empty?
+      unseen = store.unseen_screens(control)
+      return Picked.new(routes, capped: capped, unseen: unseen) if filter.all? || routes.empty?
       drawn = entries.map { |e| {e.scheme, e.host.downcase, e.port} }.to_set
       missing = routes.map(&.origin).uniq!.reject { |o| drawn.includes?(o) }
       roots = cut ? [] of Sitemap::Origin : store.origins_drawn(missing, lens, untested, control)
-      roots.each { |o| drawn << {o.scheme, o.host.downcase, o.port} }
+      roots.each { |o| drawn << o.key }
       routes = routes.select { |r| drawn.includes?(r.origin) }
-      Picked.new(routes, roots, store.captured_paths(routes.flat_map { |r| way_to(r) }.uniq!, control), capped)
+      Picked.new(routes, roots, store.captured_paths(routes.flat_map { |r| way_to(r) }.uniq!, control), capped, unseen)
     rescue ex
       # As the reads above: the live tree goes without the pages, the one-shot CLI says it failed.
       raise ex if raise_on_error || ex.is_a?(Store::QueryCancelled)
@@ -139,22 +142,55 @@ module Gori
     # cross-origin request carries by default), a stylesheet or script, or bytes no browser sends.
     # The path is kept as the client spelled it, so it meets the captured request for that page.
     def resolve(referer : String) : Key?
+      key = named(referer) || return nil
+      path = key[3]
+      return nil if !page?(path) || StaticAsset.extension(path).try { |ext| NOT_PAGES.includes?(ext) }
+      key
+    end
+
+    # The origin of the page `referer` names, or nil when it names more. A browser tells another
+    # origin no more than this by default.
+    def origin_only(referer : String) : {String, String, Int32}?
+      key = named(referer)
+      {key[0], key[1], key[2]} if key && key[3] == "/"
+    end
+
+    # Data calls to another origin, for each page the origin itself answered, that make an
+    # application of it. Whoever loads a few numbers from elsewhere into every page has fewer.
+    CALLS_PER_PAGE = 5
+    # Pages at this many addresses are the screens themselves. An application is opened at one, and
+    # at another one or two when it signs somebody in or is reloaded.
+    SERVED_PAGES = 4
+
+    # Whether an origin is an application whose screens go unnamed: it answered `pages` at `paths`
+    # different addresses, and they read data from another origin `calls` times.
+    def unseen?(pages : Int32, paths : Int32, calls : Int32) : Bool
+      pages > 0 && paths < SERVED_PAGES && calls >= pages * CALLS_PER_PAGE
+    end
+
+    # Why `origins` have no routes, for the surfaces that write sentences. nil for none.
+    def unseen_note(origins : Array(Sitemap::Origin)) : String?
+      return nil if origins.empty?
+      named = origins.first(3).map(&.label).join(", ")
+      named += " and #{origins.size - 3} more" if origins.size > 3
+      "no screens are listed for #{named}: the API is on another origin, and a request there names no page"
+    end
+
+    private def named(referer : String) : Key?
       return nil unless Url.absolute_form?(referer) && referer.valid_encoding?
       return nil unless Proxy::Codec::Http1.request_token_safe?(referer)
       origin = Discover::Url.parse(referer) || return nil
-      path = Sitemap.node_path(Url.origin_path(referer))
-      return nil if !page?(path) || StaticAsset.extension(path).try { |ext| NOT_PAGES.includes?(ext) }
       # A flow stores an IPv6 literal bare.
       host = origin.host.starts_with?('[') ? origin.host[1...-1] : origin.host
-      {origin.scheme, host, origin.port, path}
+      {origin.scheme, host, origin.port, Sitemap.node_path(Url.origin_path(referer))}
     end
 
     # The page a hooked page says it shows at `address` (a path, with a hash route when it has one):
     # {node path, address without a query}. nil for the origin's root and for anything no address
     # bar holds. The text is page-authored, so nothing in it is taken on trust.
     #
-    # A fragment is a route only when it reads as a path (`#/orders`, `#!/orders`). Any other is a
-    # place on the page, or an OAuth answer such as `#access_token=…`.
+    # A fragment is a route only when it reads as a path (`#/orders`, `#!/orders`, `#users/5`). Any
+    # other is a place on the page, or an OAuth answer such as `#access_token=…`.
     def reported(address : String) : {String, String}?
       return nil unless address.starts_with?('/') && address.valid_encoding?
       return nil unless Proxy::Codec::Http1.request_token_safe?(address)
@@ -180,8 +216,18 @@ module Gori
       if (amp = route.index('&')) && (eq = route.rindex('=')) && eq > amp
         route = route[0, amp]
       end
+      return bare_route(route.rstrip('/')) unless route.matches?(/\A!?\//)
       route = route.gsub(/;[^\/=]*=[^\/]*/, "").rstrip('/')
       route if route.matches?(/\A!?\/./) && !route.matches?(/\A!?\/[^\/]*(?:=|%3d)|(?:=|%3d)(?!=|%3d|\/|$)/i)
+    end
+
+    # `users/5`, as Backbone and Ext JS write a route. Without the slash in front there is less to
+    # tell it by, so it has to start with a name and hold no `=` at all. That leaves out a URL, an
+    # answer to a sign-in, and the `#12/37.56/126.97` of a map, which is another one at each move.
+    # One word is a place on the page. So is `Input/output` where the page has an element of that
+    # name, which only the page can tell (`Dom::Script`).
+    private def bare_route(route : String) : String?
+      route if route.matches?(/\A!?[A-Za-z][A-Za-z0-9_.~-]*\/./) && !route.matches?(/=|%3d/i)
     end
 
     # Whether a node path is a page of its own. The root is every application's document. One cut
