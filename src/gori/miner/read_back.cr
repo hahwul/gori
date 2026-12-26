@@ -35,16 +35,17 @@ module Gori::Miner
   # probe's names. Reading back after every bucket would cost a request per bucket and race the
   # other workers' writes.
   class ReadBack
-    record Hit, name : String, location : Location, canary : String
+    # `depth` is the pass it was sent in (`Engine#go_to`).
+    record Hit, name : String, location : Location, canary : String, depth : Int32
 
     # canary => where it was sent; nil for a made-up control or padding name.
-    @sent = Hash(String, {Location, String}?).new
+    @sent = Hash(String, {Location, String, Int32}?).new
 
     # The outcome, once the read went out, in the words every surface prints. nil until then.
     property note : String?
 
-    def record(location : Location, pairs : Array({String, String})) : Nil
-      pairs.each { |(name, canary)| @sent[canary] = {location, name} }
+    def record(location : Location, pairs : Array({String, String}), depth : Int32 = 0) : Nil
+      pairs.each { |(name, canary)| @sent[canary] = {location, name, depth} }
     end
 
     def record_control(pairs : Array({String, String})) : Nil
@@ -61,7 +62,7 @@ module Gori::Miner
     def hits(seen : Set(String)) : Array(Hit)
       seen.compact_map do |canary|
         next unless found = @sent[canary]?
-        Hit.new(found[1], found[0], canary)
+        Hit.new(found[1], found[0], canary, found[2])
       end.uniq! { |hit| {hit.location, hit.name} }
     end
 

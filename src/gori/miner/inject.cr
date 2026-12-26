@@ -102,6 +102,9 @@ module Gori::Miner
       in LikelyValues then params = params.map_with_index { |(name, _), i| {name, value.for(name, i)} }
       in Nil
       end
+      seed.inside[location]?.try do |container|
+        params = params.map { |(name, sent)| {container.field(name), sent} }
+      end
       case location
       in Location::Query     then inject_query(seed.request, params)
       in Location::Form      then inject_form(seed, params, add_cl_when_missing)
@@ -110,6 +113,67 @@ module Gori::Miner
       in Location::Headers   then inject_headers(seed, params)
       in Location::Cookies   then inject_cookies(seed, params)
       end
+    end
+
+    # Where a request keeps fields inside another: `user[` and `]` of `user[name]=bob`, `Input.` of
+    # `Input.Email=x`.
+    record Container, lead : String, tail : String do
+      def field(name : String) : String
+        "#{lead}#{name}#{tail}"
+      end
+
+      # What `field` is called in here: `role` for `user[role]`. nil for one that belongs elsewhere.
+      def name_of(field : String) : String?
+        return unless field.starts_with?(lead) && field.ends_with?(tail)
+        name = field[lead.size...field.size - tail.size]? || ""
+        name unless name.empty? || name.includes?('[') || name.includes?(']')
+      end
+    end
+
+    # Each costs as many requests as the whole list does beside the parameters.
+    CONTAINERS_MAX = 2
+
+    # The containers `request` uses at `location`, the ones with the most fields first. A JSON body has
+    # none here: a name goes into each of its objects as it is (`json_slots`).
+    def self.containers(request : Bytes, location : Location) : Array(Container)
+      return [] of Container unless nests?(location)
+      fields = {} of Container => Set(String)
+      # `items[0][id]` and `items[1][id]`: one item stands for the others.
+      alike = {} of String => Container
+      own_names(request, location, valued: true).each do |name|
+        next unless found = container_of(name)
+        container = alike[found[0].lead.gsub(/\d+/, "0")] ||= found[0]
+        (fields[container] ||= Set(String).new) << found[1]
+      end
+      fields.keys.sort_by! { |container| -fields[container].size }.first(CONTAINERS_MAX)
+    end
+
+    # What a field inside another is called. A whole JSON body sent as a form is one name too, and so
+    # is a URL behind a `?`: those hold dots and brackets that hold no fields.
+    private HOLDS     = /\A[A-Za-z_][\w.\-\[\]:$]*[\[.]/
+    private HOLDS_MAX = 128
+
+    # What a framework reads for itself (`javax.faces.ViewState`).
+    private RESERVED = /\A(?:javax?|jakarta|org|com|net)\./
+
+    private def self.nests?(location : Location) : Bool
+      location.query? || location.form? || location.multipart?
+    end
+
+    private def self.holds?(name : String) : Bool
+      name.bytesize <= HOLDS_MAX && name.valid_encoding? && name.matches?(HOLDS)
+    end
+
+    # The container of the field `name`, and what the field is called in it. nil for a plain name, and
+    # for the numbered or nameless one of a list (`ids[]`, `ids[0]`).
+    private def self.container_of(name : String) : {Container, String}?
+      return if !holds?(name) || name.matches?(RESERVED)
+      name = name.rchop("[]")
+      bracketed = name.ends_with?(']')
+      return unless at = bracketed ? name.rindex('[') : name.rindex('.')
+      field = bracketed ? name[at + 1...-1] : name[at + 1..]
+      return if at == 0 || !field.matches?(/\A[A-Za-z_]/)
+      {Container.new(name[0..at], bracketed ? "]" : ""), field}
     end
 
     # Where a BODY candidate goes: `lead` + the candidate text + `tail`, written at `at` (an
@@ -131,17 +195,24 @@ module Gori::Miner
       # What the parameters added to it are sent with, whatever their pairs say: the one value a run
       # tries on all names (`Config#values`), or what each name suggests. nil: each its own.
       getter value : (String | LikelyValues)?
+      # The container the parameters go into, by location. None: beside the ones the request has.
+      getter inside = {} of Location => Container
 
       def initialize(@request : Bytes)
         @head, @body, @eol, @sep = Inject.split_sep(@request)
       end
 
       # The same request, whose added parameters carry `value`.
-      def carrying(value : String | LikelyValues) : Seed
+      def carrying(value : (String | LikelyValues)?) : Seed
         dup.tap(&.value=(value))
       end
 
-      protected setter value
+      # The same request, whose added parameters go into these.
+      def within(inside : Hash(Location, Container)) : Seed
+        dup.tap(&.inside=(inside))
+      end
+
+      protected setter value, inside
 
       # The Content-Type as written: a multipart boundary is case-sensitive.
       getter content_type : String { Inject.header_value(@request, "content-type") || "" }
@@ -591,10 +662,24 @@ module Gori::Miner
     # multipart/json/cookie names are byte-exact, because those namespaces are case-sensitive.
     # Best-effort by design: a body this cannot parse yields an empty set, which only means the
     # miner tests a name it might have skipped — never that it skips one it should have tested.
+    #
+    # `user[name]=bob` carries `user` as well: `user=x` beside it takes the place of what is in it.
     def self.existing_names(request : Bytes, location : Location) : Set(String)
+      names = own_names(request, location)
+      return names unless nests?(location)
+      own_names(request, location, valued: true).each do |name|
+        next unless holds?(name)
+        name.each_char_with_index { |char, i| names << name[0...i] if i > 0 && (char == '[' || char == '.') }
+      end
+      names
+    end
+
+    # The names as `request` spells them; `valued`, only those with a `=` behind them: `?jquery.min.js`
+    # is no field.
+    private def self.own_names(request : Bytes, location : Location, valued : Bool = false) : Set(String)
       case location
-      in Location::Query     then query_names(request)
-      in Location::Form      then form_names(request)
+      in Location::Query     then query_names(request, valued)
+      in Location::Form      then form_names(request, valued)
       in Location::Multipart then multipart_names(request)
       in Location::Json      then json_names(request)
       in Location::Headers   then header_names(request)
@@ -602,33 +687,33 @@ module Gori::Miner
       end
     end
 
-    private def self.query_names(request : Bytes) : Set(String)
+    private def self.query_names(request : Bytes, valued : Bool) : Set(String)
       nl = request.index(0x0a_u8)
       return Set(String).new unless nl
       target = String.new(request[0, nl]).rstrip('\r').split(' ')[1]? || ""
       qi = target.index('?')
       return Set(String).new unless qi
-      form_pair_names(target[(qi + 1)..])
+      form_pair_names(target[(qi + 1)..], valued)
     end
 
-    private def self.form_names(request : Bytes) : Set(String)
+    private def self.form_names(request : Bytes, valued : Bool) : Set(String)
       _, body, _ = split(request)
       return Set(String).new if body.empty?
       ct = (header_value(request, "content-type") || "").downcase
       return Set(String).new unless ct.includes?("x-www-form-urlencoded")
       text = String.new(body)
       return Set(String).new unless text.valid_encoding?
-      form_pair_names(text)
+      form_pair_names(text, valued)
     end
 
     # `a=1&b=2` → {"a", "b"}, each key URL-DECODED so it is comparable to a raw wordlist name
     # (the injector encodes on the way out, so `v%2Fx` in the request IS the candidate `v/x`).
-    private def self.form_pair_names(query : String) : Set(String)
+    private def self.form_pair_names(query : String, valued : Bool) : Set(String)
       found = Set(String).new
       query.split('&') do |pair|
         next if pair.empty?
-        key = pair.partition('=')[0]
-        next if key.empty?
+        key, equals, _ = pair.partition('=')
+        next if key.empty? || (valued && equals.empty?)
         found << (URI.decode_www_form(key) rescue key)
       end
       found
@@ -783,8 +868,9 @@ module Gori::Miner
     end
 
     # A value that goes on a line as it is: the operator's own (`Seed#value`) with every byte of it.
+    # One that a name suggests can come from the target.
     private def self.line_value(seed : Seed, v : String) : String
-      seed.value ? v : sanitize_value(v)
+      seed.value.is_a?(String) ? v : sanitize_value(v)
     end
 
     # Strip CR/LF from an injected header/cookie value (header smuggling guard). Public so

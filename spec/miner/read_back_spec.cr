@@ -39,6 +39,29 @@ private class StoringBackend < F::Backend
   end
 end
 
+# A form with `me[mail]` and `team[name]`, which keeps `me[role]` and answers the same whatever it is sent.
+private class FormBackend < F::Backend
+  getter origin : F::Origin
+  getter last_write = ""
+
+  def initialize
+    @origin = F::Origin.new("http", "h", 80)
+    @role = "member"
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    text = String.new(bytes)
+    body = %({"role":"#{@role}"})
+    unless text.starts_with?("GET ")
+      @last_write = text.partition("\r\n\r\n")[2]
+      URI::Params.parse(@last_write)["me[role]"]?.try { |role| @role = role }
+      body = %({"ok":true})
+    end
+    head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
+  end
+end
+
 private def request(method = "PUT") : Bytes
   body = %({"email":"a@h"})
   ("#{method} /me HTTP/1.1\r\nHost: h\r\nCookie: s=1\r\nContent-Type: application/json\r\n" \
@@ -108,6 +131,23 @@ describe Gori::Miner::ReadBack do
     engine.stop
     engine.run { }
     engine.read_back_note.should be_nil
+  end
+
+  # The made-up field is written where the stored one is: beside it a target may keep anything.
+  it "reports a field stored inside another, by its whole name" do
+    backend = FormBackend.new
+    body = "me[mail]=a%40h&team[name]=x"
+    base = ("PUT /me HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+            "Content-Length: #{body.bytesize}\r\n\r\n#{body}").to_slice
+    config = M::Config.new
+    config.locations = [M::Location::Form]
+    engine = M::Engine.new(base, http2: false, names: ["role", "credit", "nick"], backend: backend, config: config)
+    found = [] of M::Finding
+    engine.run { |ev| found << ev.finding if ev.is_a?(M::FindingEvent) }
+    found.map { |f| {f.name, f.evidence, f.confidence} }.should eq([{"me[role]", M::Evidence::Stored, M::Confidence::Confirmed}])
+    engine.read_back_note.not_nil!.should contain("restore me[role]")
+    backend.last_write.should contain("me%5B")
+    backend.last_write.should_not contain("team%5B")
   end
 
   it "sends no read-back and no note for a request that writes nothing" do

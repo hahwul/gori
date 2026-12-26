@@ -452,7 +452,7 @@ module Gori::Miner
       @trail.clear
       @owned.clear
       own = own_words(names)
-      expect(own, true)
+      usual = expect(own, true)
       sum = 0_u64
       short = @total
       runs = 0
@@ -478,7 +478,13 @@ module Gori::Miner
       more = over ? repeated(own) : [] of UInt64
       expect(own, false)
       Moved.new(missing(short), fresh.to_a, !@exact.nil?,
-        runs - (@runs || runs), more, turned, gaps, !@owned.empty?)
+        longer(runs, prints: own.size > names.size && @owned.size > usual), more, turned, gaps, !@owned.empty?)
+    end
+
+    # How many more words and values the page at hand has than always. A name of several words
+    # (`user_id`) makes a page that prints it longer than one of a single word does: not counted then.
+    private def longer(runs : Int32, prints : Bool) : Int32
+      prints ? 0 : runs - (@runs || runs)
     end
 
     # Whether a run nobody has said before is a word at all, and not a token or a part of a date.
@@ -505,8 +511,13 @@ module Gori::Miner
       own
     end
 
-    private def expect(own : Set(UInt64), here : Bool) : Nil
-      own.each { |key| find(key).try { |at| @own[at] = here } }
+    # …and how often every page says them without that.
+    private def expect(own : Set(UInt64), here : Bool) : Int32
+      own.sum do |key|
+        next 0 unless at = find(key)
+        @own[at] = here
+        @wanted[at].to_i
+      end
     end
 
     private def add_words(own : Set(UInt64), text : Bytes) : Nil
@@ -596,6 +607,13 @@ module Gori::Miner
         @rank.fill(0) if @order_lessons >= LESSONS_MAX
       end
       varied || turned
+    end
+
+    # Whether this counts on all that `before` does.
+    def covers?(before : Content) : Bool
+      before.@agreed > 0 && before.@keys.each_with_index.all? do |key, at|
+        key == 0 || before.@wanted[at] == 0 || !(mine = find(key)).nil? && @wanted[mine] > 0
+      end
     end
 
     # Take over what `before`, of the same page, has learned: each token it does not count on, and

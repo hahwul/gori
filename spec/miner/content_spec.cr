@@ -371,4 +371,25 @@ describe Gori::Miner::Content do
       calibrated.call.recall(content)
     end
   end
+
+  # A refusal that prints the name: `user_id` is two words where `kqzx` was one.
+  it "does not count the words of a name that the page prints" do
+    page = ->(name : String, rest : String) { %({"title":"Invalid field","detail":"#{name} is not allowed.#{rest}"}) }
+    content = of([page.call("kqzxkq", ""), page.call("vwzkjx", "")]).not_nil!
+    read(content, page.call("user_id", ""), [{"user_id", "gq0ba4b8ff"}]).longer.should eq(0)
+    read(content, page.call("other", " 7 8"), [{"other", "gq0ba4b8ff"}]).longer.should eq(2)
+    # Not printed, so it is not the name.
+    read(content, page.call("kqzxkq", " 7 8"), [{"user_id", "gq0ba4b8ff"}]).longer.should eq(2)
+    # A word of the name that the page has anyway does not make it one that is printed.
+    usual = of([PAGE, PAGE + " a", PAGE.sub("48210", "48211")], [PAGE.sub("48210", "48212")]).not_nil!
+    names = [{"orders_id", "gq0ba4b8ff"}]
+    read(usual, PAGE + " 7 8", names).longer.should eq(read(usual, PAGE + " 7 8", [{"kqzx", "gq0ba4b8ff"}]).longer)
+  end
+
+  it "covers a page that it counts on all of" do
+    page, other = of([PAGE, PAGE + " a"], [PAGE]).not_nil!, of([PAGE, PAGE + " a"], [PAGE.sub("newest first", "")]).not_nil!
+    page.covers?(page).should be_true
+    page.covers?(other).should be_true
+    other.covers?(page).should be_false
+  end
 end

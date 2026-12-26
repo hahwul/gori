@@ -280,6 +280,8 @@ module Gori::Miner
                   Fuzz::ContentLength.resync_expanded(options.request.to_slice, Env.expand_wire(options.request))
                 end
       request = frame_unframed_body(request)
+      # A cached page is no page to compare with: `304` whatever is added to the request.
+      captured, request = request, Repeater::FlowRequest.unconditional(request)
       request_target = Gori::Outbound.request_target(request)
       origin = resolve_origin(options)
       refuse_http3(options, origin.scheme)
@@ -355,6 +357,7 @@ module Gori::Miner
       backend = CachebusterBackend.new(backend) if config.cachebuster?
       engine = Engine.new(request, field_framed?(options), names, backend, config, inapplicable, request_macro)
       engine.asked = (names & (config.seed_names + project_names)).size
+      engine.note = "asked without the headers that check a cached copy (If-None-Match)" if request.size < captured.size
       outbound.halt = ->engine.stopped?
       new(engine: engine,
         sender: sender,
