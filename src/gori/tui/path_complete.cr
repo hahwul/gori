@@ -12,10 +12,12 @@ module Gori::Tui
   # Decoder tab's ChainComplete (scroll-window dropdown) but with path-aware accept:
   # it keeps the typed directory prefix, replaces only the basename, and appends the
   # prefix's separator to directories so the user can keep drilling. Bare names (no separator) complete from
-  # BOTH the current working dir and ~/.gori/wordlists. Per-directory child caching
-  # keeps steady-state keystrokes off the filesystem.
+  # BOTH the current working dir and ~/.gori/wordlists. Cache names per directory,
+  # but check the filesystem type of each selected match on every refresh.
   class PathComplete
     CAP = 60
+
+    private PREFIX_RANK = 1_000_000
 
     # `header` rows (section labels "★ Favorites" / "🕒 Recent" / "📚 Wordlists") are unselectable —
     # `move` steps over them and `refresh`/`accept` never land the cursor on one.
@@ -25,7 +27,28 @@ module Gori::Tui
     getter entries : Array(Entry) = [] of Entry
     getter selected : Int32 = 0
     @scroll = 0
-    @cache = {} of String => Array(String) # dir → sorted children
+    @cache = {} of String => Children
+
+    # A search always walks the same sorted names from the beginning. Fold
+    # only the part it reaches, reusing the original string when possible.
+    private class Children
+      getter names : Array(String)
+      @folded = [] of String
+
+      def initialize(dir : String)
+        @names = Dir.children(dir).sort! rescue [] of String
+      end
+
+      def each_folded(&) : Nil
+        @names.each_with_index do |name, i|
+          if i == @folded.size
+            lower = name.downcase
+            @folded << (lower == name ? name : lower)
+          end
+          yield name, @folded[i]
+        end
+      end
+    end
 
     # PathComplete is shared by every path-picking field in the TUI (the Fuzzer
     # wordlist Path, the Import overlay's source path, the CA Import cert/key
@@ -83,10 +106,9 @@ module Gori::Tui
         prefix, partial = split # prefix kept verbatim, incl. its trailing separator
         read_dir = Path[prefix].expand(home: true).to_s
         sep = prefix[-1] # a directory pick drills on with the separator the operator typed
-        merged = ranked(read_dir, partial).map do |name, is_dir, rank|
-          {Entry.new(name, "#{prefix}#{name}#{is_dir ? sep : ""}", is_dir), rank}
+        ranked(read_dir, partial).map do |name, is_dir, _|
+          Entry.new(name, "#{prefix}#{name}#{is_dir ? sep : ""}", is_dir)
         end
-        merge_cap(merged)
       else
         # bare name → cwd (bare insert) + ~/.gori/wordlists (the catalog: see `catalog_insert`
         # for what a pick inserts). Both sources are ranked TOGETHER so a prefix/wordlist hit
@@ -184,19 +206,32 @@ module Gori::Tui
     # ranked prefix-first then by score then name. Returns [{name, dir?, rank}],
     # capped; only the survivors are stat'd for directory-ness.
     private def ranked(dir : String, partial : String) : Array({String, Bool, Int32})
-      pl = partial.downcase
-      scored = children_of(dir).compact_map do |name|
-        dn = name.downcase
-        if partial.empty?
-          {name, 1}
-        elsif dn.starts_with?(pl)
-          {name, 1_000_000}
-        elsif s = Gori::Fuzzy.score(pl, dn)
-          {name, s}
-        end
+      best_matches(children_of(dir), partial).map do |name, rank|
+        {name, dir?(File.join(dir, name)), rank}
       end
-      scored.sort_by! { |(name, rank)| {-rank, name} }
-      scored.first(CAP).map { |(name, rank)| {name, dir?(File.join(dir, name)), rank} }
+    end
+
+    # Names arrive in tie-break order. Insert after equal scores and keep
+    # only the best CAP, so later ties can never displace an earlier name.
+    private def best_matches(children : Children, partial : String) : Array({String, Int32})
+      return children.names.first(CAP).map { |name| {name, 1} } if partial.empty?
+
+      needle = partial.downcase
+      # A fuzzy match can do no better than a contiguous run at position one.
+      ceiling = {PREFIX_RANK, Gori::Fuzzy.score(needle, needle) || 0}.max
+      best = [] of {String, Int32}
+      children.each_folded do |name, lower|
+        rank = lower.starts_with?(needle) ? PREFIX_RANK : Gori::Fuzzy.score(needle, lower)
+        next unless rank
+        if best.size == CAP
+          next if rank <= best.last[1]
+          best.pop
+        end
+        at = best.bsearch_index { |(_, score)| score < rank } || best.size
+        best.insert(at, {name, rank})
+        break if best.size == CAP && best.last[1] == ceiling
+      end
+      best
     end
 
     # `File.directory?` raises rather than answering false for a path it cannot stat: on
@@ -209,9 +244,9 @@ module Gori::Tui
     end
 
     # Per-directory children cache (bounded): re-read only when a dir is first seen.
-    private def children_of(dir : String) : Array(String)
+    private def children_of(dir : String) : Children
       @cache.clear if @cache.size > 8
-      @cache[dir] ||= (Dir.children(dir).sort rescue [] of String)
+      @cache[dir] ||= Children.new(dir)
     end
 
     # Frame-less dropdown anchored at (x, y), clamped within `inner`. Same scroll +
