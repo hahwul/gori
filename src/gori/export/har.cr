@@ -5,6 +5,7 @@ require "../store/models"
 require "../proxy/codec/http1"
 require "../plural"
 require "../local_time"
+require "../utf8"
 
 module Gori
   # Write captured flows OUT in an interchange format — the inverse direction of
@@ -411,8 +412,7 @@ module Gori
       # per-entry rescue then dropped the whole flow. See SCRUBBED_MARK for why U+FFFD is the
       # lesser loss here and base64 (the BODY's escape hatch, `emit_body`) is not on offer.
       #
-      # `valid_encoding?` before `scrub`, the same order and for the same measured reason as
-      # `emit_body`: scrub costs ~130µs on a valid 40 KB string against ~9µs for the check, so
+      # `scrub` costs ~130µs on a valid 40 KB string against ~9µs for `valid_encoding?`, so
       # the overwhelmingly common clean head pays only the check.
       private def self.text(s : String) : String
         s.valid_encoding? ? s : s.scrub
@@ -486,11 +486,8 @@ module Gori
         end
       end
 
-      # A message payload as `data`, base64 when the bytes are not valid UTF-8 — the same
-      # escape hatch, the same spelling and the same measured `valid_encoding?`-before-scrub
-      # ordering as `emit_body`, and for a stronger reason: an invalid-UTF-8 TEXT frame is a
-      # standard RFC 6455 §8.1/§5.6 test case, so those bytes ARE the payload (P7) and a
-      # U+FFFD substitution would rewrite the operator's evidence into a different message.
+      # Keep even a zero-length frame's `data`. A TEXT frame with invalid UTF-8
+      # (RFC 6455 §8.1/§5.6) needs the same lossless base64 fallback as a body (P7).
       #
       # `encoding` beside `data` is a gori extension — Chrome base64s a binary frame's data
       # with no marker at all, which is not a thing a reader can invert, so gori says which
@@ -499,13 +496,7 @@ module Gori
       # would corrupt a text frame that happens to look like base64. gori's own round trip is
       # exact; a foreign one is exact for text and marked-binary only.
       private def self.emit_ws_data(j : JSON::Builder, payload : Bytes) : Nil
-        s = String.new(payload)
-        if s.valid_encoding?
-          j.field "data", s
-        else
-          j.field "data", Base64.strict_encode(payload)
-          j.field "encoding", "base64"
-        end
+        emit_payload(j, "data", payload)
       end
 
       # Wire order, duplicates kept, original casing kept. HAR's `headers` field carries all
@@ -632,14 +623,16 @@ module Gori
       # not be written at all.
       private def self.emit_body(j : JSON::Builder, body : Bytes?) : Nil
         return if body.nil? || body.empty?
-        s = String.new(body)
-        # `valid_encoding?` rather than `scrub`: scrub costs ~130µs on a valid 40 KB body
-        # against ~9µs for the check, and it would silently replace the operator's bytes
-        # with U+FFFD — the base64 branch keeps them.
-        if s.valid_encoding?
-          j.field "text", s
+        emit_payload(j, "text", body)
+      end
+
+      # Validate the slice in place. The IO yielded by JSON::Builder#string
+      # escapes quotes and controls without an intermediate payload-sized String.
+      private def self.emit_payload(j : JSON::Builder, key : String, bytes : Bytes) : Nil
+        if Utf8.valid?(bytes)
+          j.field(key) { j.string(&.write(bytes)) }
         else
-          j.field "text", Base64.strict_encode(body)
+          j.field key, Base64.strict_encode(bytes)
           j.field "encoding", "base64"
         end
       end

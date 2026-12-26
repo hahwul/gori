@@ -469,6 +469,31 @@ describe Gori::Export::Har do
     end
   end
 
+  it "escapes UTF-8 as JSON and preserves a partial character in the other body" do
+    with_store do |store|
+      # The same multibyte character crosses the first 64 bytes in both bodies.
+      text = "a" * 63 + "한글 🎵 \"quoted\"\\\r\n\t\0\u007f"
+      partial = text.to_slice[0, 65]
+      detail = capture_flow(store, method: "POST", target: "/notes",
+        req_head: "POST /notes HTTP/1.1\r\nHost: shop.test\r\nContent-Length: #{text.bytesize}\r\n\r\n",
+        req_body: text.to_slice,
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Length: #{partial.size}\r\n\r\n",
+        resp_body: partial, content_type: nil)
+      har, _ = export([detail])
+      entry = JSON.parse(har)["log"]["entries"][0]
+      post = entry["request"]["postData"]
+      post["text"].as_s.should eq(text)
+      post["encoding"]?.should be_nil
+      content = entry["response"]["content"]
+      content["encoding"].as_s.should eq("base64")
+      content["text"].as_s.should eq(Base64.strict_encode(partial))
+
+      back = reimport(har)
+      back.request_body.should eq(text.to_slice)
+      back.response_body.should eq(partial)
+    end
+  end
+
   it "base64-encodes a body that is not valid UTF-8 and round-trips it byte-exact" do
     with_store do |store|
       body = Bytes[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x00, 0xff, 0xfe]
