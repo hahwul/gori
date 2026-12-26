@@ -3,6 +3,7 @@ require "levenshtein"
 require "json"
 require "base64"
 require "../config"
+require "../utf8"
 require "../paths"
 require "../wordlist_catalog"
 require "../payload_from"
@@ -2815,10 +2816,10 @@ module Gori
         bytes = decoded || body
         shown = (max = cap.max) ? body_prefix(bytes, max) : bytes
         cut = shown.size < bytes.size
-        s = String.new(shown)
+        valid = Utf8.valid?(shown)
         j.field field_name do
           j.object do
-            if s.valid_encoding?
+            if valid
               j.field "encoding", "text"
             else
               j.field "encoding", "base64"
@@ -2828,7 +2829,7 @@ module Gori
             # The whole body's wire size when the capture cap cut it — `size` is only what was
             # stored. Same field, same rule as MCP `get_flow`'s body object.
             j.field "source_size", source_size if source_size
-            emit_body_payload_json(j, s, shown, cut, wire_truncated, cap.omit)
+            emit_body_payload_json(j, shown, valid, cut, wire_truncated, cap.omit)
             j.field "wire_truncated", true if wire_truncated
             j.field "note", note if note
             # A coding that stopped mid-stream. Distinct from `truncated`/`wire_truncated`,
@@ -2846,7 +2847,7 @@ module Gori
 
       # The bytes half of a body object: the text or base64 (with `shown_size` when `--max-body`
       # cut it), or — `--headers-only` — nothing but `omitted`, MCP's `body_mode: none` shape.
-      private def self.emit_body_payload_json(j : JSON::Builder, s : String, shown : Bytes, cut : Bool,
+      private def self.emit_body_payload_json(j : JSON::Builder, shown : Bytes, valid : Bool, cut : Bool,
                                               wire_truncated : Bool, omit : Bool) : Nil
         if omit
           j.field "omitted", true
@@ -2855,7 +2856,11 @@ module Gori
         end
         j.field "shown_size", shown.size if cut
         j.field "truncated", wire_truncated || cut
-        s.valid_encoding? ? j.field("text", s) : j.field("base64", Base64.strict_encode(shown))
+        if valid
+          j.field("text") { j.string(&.write(shown)) }
+        else
+          j.field "base64", Base64.strict_encode(shown)
+        end
       end
 
       # `body` is the DECODED body (de-chunked/inflated) that the operator reads; `wire_body`

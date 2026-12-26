@@ -69,7 +69,8 @@ module Gori
 
       private def self.resources_of(raw : String, pace : Pace) : Array(JSON::Any)
         doc = begin
-          pace.json(raw)
+          pace.collection(raw, "resources", %w[_type _id parentId name data environment
+            method url headers body parameters authentication])
         rescue ex : JSON::ParseException
           raise Gori::Error.new("Insomnia export is not valid JSON: #{ex.message}")
         end

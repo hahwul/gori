@@ -28,6 +28,18 @@ module Gori::Import::Postman
 end
 
 describe Gori::Import::Postman do
+  it "keeps late defaults and validates skipped response examples" do
+    json = <<-JSON
+      {"item":[{"item":[{"response":[{"body":"ignored","request":"ignored"}],
+        "request":"https://{{host}}/{{path}}"}],
+        "variable":[{"key":"path","value":"folder"}]}],
+       "variable":[{"key":"host","value":"a.test"}]}
+      JSON
+    request = parse("\u{FEFF}" + json).flows.first.request
+    {request.host, request.target}.should eq({"a.test", "/folder"})
+    expect_raises(Gori::Error, /not valid JSON/) { parse(json.sub(%("body":"ignored"), %("body":[1,]))) }
+  end
+
   it "walks nested folders, not just the top-level item array" do
     # A flat read of `collection.item` imports almost nothing from a real export: every
     # request lives inside at least one folder.

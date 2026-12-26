@@ -760,6 +760,28 @@ describe "MCP WebSocket and gRPC projections in get_flow" do
     Base64.decode(m2["base64"].as_s).size.should eq(long.payload.size)
   end
 
+  it "clips by character, keeping the original byte limit independent of the preview" do
+    max = Gori::MCP::Serialize::WS_PAYLOAD_MAX
+    raw_max = Gori::MCP::Serialize::MAX_B64
+    exact = "🌍" * max
+    damaged = ("한" * (max - 1)).to_slice + Bytes[0xff] + ("a" * raw_max).to_slice
+    frames = [exact.to_slice, (exact + "🌱").to_slice, damaged].map do |bytes|
+      Gori::Store::WsMessage.new(1_i64, 1_i64, nil, 0_i64, "out", 1, bytes)
+    end
+    json = JSON.build { |j| j.object { Gori::MCP::Serialize.emit_ws_messages(j, frames) } }
+    whole, cut, lossy = JSON.parse(json)["ws_messages"]["messages"].as_a
+    whole["text"].as_s.should eq(exact)
+    whole["text_truncated"]?.should be_nil
+    whole["base64"]?.should be_nil
+    cut["text"].as_s.should eq(exact)
+    cut["text_truncated"].as_bool.should be_true
+    Base64.decode(cut["base64"].as_s).should eq(frames[1].payload)
+    lossy["text"].as_s.should eq("한" * (max - 1) + "�")
+    lossy["text_lossy"].as_bool.should be_true
+    lossy["base64_truncated"].as_bool.should be_true
+    Base64.decode(lossy["base64"].as_s).should eq(damaged[0, raw_max])
+  end
+
   it "leaves an ordinary text frame alone" do
     plain = Gori::Store::WsMessage.new(1_i64, 1_i64, nil, 0_i64, "out", 1, "hi".to_slice)
     json = JSON.build { |j| j.object { Gori::MCP::Serialize.emit_ws_messages(j, [plain]) } }

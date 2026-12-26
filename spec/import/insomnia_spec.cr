@@ -21,6 +21,17 @@ private def heads(result : Gori::Import::ParseResult) : Array(String)
 end
 
 describe Gori::Import::Insomnia do
+  it "keeps arbitrary keys in a later environment and validates skipped metadata" do
+    json = <<-JSON
+      {"resources":[{"url":"https://{{ _.meta.host }}/{{ _.settings }}","_type":"request",
+        "meta":{"settings":["ignored"]}},
+        {"data":{"meta":{"host":"a.test"},"settings":"path"},"_type":"environment"}]}
+      JSON
+    request = parse("\u{FEFF}" + json).flows.first.request
+    {request.host, request.target}.should eq({"a.test", "/path"})
+    expect_raises(Gori::Error, /not valid JSON/) { parse(json.sub(%(["ignored"]), %([1,]))) }
+  end
+
   it "imports request resources and ignores workspaces, folders and non-HTTP requests" do
     result = parse(<<-JSON)
       {"_type": "export", "__export_format": 4, "resources": [

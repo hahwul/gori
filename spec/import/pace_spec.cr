@@ -47,6 +47,23 @@ describe Pace do
     expect_raises(JSON::ParseException) { Pace.new.json(%({"a":)) }
   end
 
+  it "validates the entire collection even where fields are discarded" do
+    deep = "[" * 512 + "]" * 512
+    invalid = ["[1,:2]", "[1}", %({"bad":}), "9223372036854775808", deep]
+    invalid.each do |value|
+      %w[request response].each do |key|
+        doc = %({"item":[{"#{key}":#{value}}]})
+        expect_raises(JSON::ParseException) { Pace.new.collection(doc, "item", %w[request]) }
+      end
+    end
+    expect_raises(JSON::ParseException) { Pace.new.collection("{}{}", "item", %w[request]) }
+  end
+
+  it "retains only the requested fields and honors the last duplicate" do
+    doc = %({"item":[],"item":[{"ignored":"x","request":"old","request":{"ignored":1}}]})
+    Pace.new.collection(doc, "item", %w[request]).should eq(JSON.parse(%({"item":[{"request":{"ignored":1}}]})))
+  end
+
   it "gives other fibers a turn in the middle of one JSON document" do
     turns = 0
     done = false
