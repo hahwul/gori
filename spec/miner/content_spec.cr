@@ -158,4 +158,217 @@ describe Gori::Miner::Content do
       content.read("#{rows.call(4)} paid".to_slice, [] of {String, String}).more.should be_empty
     end
   end
+
+  describe "a word the page says more often" do
+    more = ->(word : String) { PAGE.sub(word, "#{word} #{word}") }
+
+    it "is seen when one calibration page did that with another" do
+      content = of([PAGE, PAGE + " 1", more.call("Orders")], [PAGE + " 2"]).not_nil!
+      content.moved?(read(content, more.call("newest"))).should be_true
+      content.moved?(read(content, more.call("Orders"))).should be_false
+    end
+
+    it "says nothing where every other calibration page did that, each with another" do
+      content = of([PAGE, more.call("Orders"), PAGE + " 1"], [more.call("Sorted")]).not_nil!
+      content.moved?(read(content, more.call("newest"))).should be_false
+      content.moved?(read(content, PAGE.sub("newest", ""))).should be_true
+    end
+
+    it "is nothing to go by beside a control that says another one more often" do
+      content = of([PAGE, PAGE + " 1"], [PAGE + " 2"]).not_nil!
+      moved = read(content, more.call("newest")).copy_with(gaps: [] of C::Gap)
+      content.moved?(moved.beside(read(content, more.call("first")))).should be_false
+      content.moved?(moved.beside(read(content, PAGE + " 3"))).should be_true
+    end
+  end
+
+  # What a made-up name in the place of another one did, and whether that explains the other.
+  it "tells an answer that moved the page in the same place from one that did not" do
+    content = of([PAGE, PAGE + " 1"], [PAGE + " 2"]).not_nil!
+    said = ->(from : String, to : String) { read(content, PAGE.sub(from, to)) }
+    said.call("newest", "newest kqzxr").beside?(said.call("Total", "Total wvtpl")).should be_true
+    said.call("newest", "newest 7").beside?(said.call("newest", "newest 8")).should be_true
+    said.call("newest", "newest 7").beside?(said.call("Total", "Total 8")).should be_false
+    said.call("newest", "").beside?(said.call("Total", "Total wvtpl")).should be_false
+  end
+
+  # A list under a heading with an advertisement in it, and what is new on every page.
+  describe "what is between two landmarks" do
+    rows = %w[amber basket candle dolphin engine forest garden harbor]
+    # `ad` is put in front of row `at`, once or twice, and `tail` after the list.
+    page = ->(ad : String, at : Int32, list : Array(String), tail : String) do
+      lines = list.map { |row| "<li>#{row} pie</li>" }
+      lines.insert(at, "<div>#{ad}</div>")
+      "<h1>Orders</h1> #{lines.join(' ')} <p>Total 48210</p>#{tail}"
+    end
+    ads = ["alpine", "burgundy burgundy", "cobalt", "dandelion", "emerald", "fuchsia"]
+    calibrated = -> { of([page.call(ads[0], 3, rows, ""), page.call(ads[1], 3, rows, "")], [page.call(ads[2], 3, rows, "")]).not_nil! }
+
+    it "is seen beside an advertisement that is another one each time" do
+      content = calibrated.call
+      content.moved?(read(content, page.call(ads[3], 3, rows, ""))).should be_false
+      added = read(content, page.call(ads[3], 3, rows, " no rows left out"))
+      added.fresh.should be_empty # this page writes new words each time
+      added.gaps.size.should eq(1)
+      content.moved?(added).should be_true
+    end
+
+    it "is seen when it is a number, or a word the page says elsewhere" do
+      content = calibrated.call
+      [" 7", " pie"].each do |tail|
+        content.moved?(read(content, page.call(ads[3], 3, rows, tail))).should be_true
+      end
+    end
+
+    it "is seen when a landmark went with it" do
+      content = calibrated.call
+      moved = read(content, page.call(ads[3], 3, rows - ["harbor"], ""))
+      moved.gaps.size.should eq(1)
+      content.moved?(moved.copy_with(missing: [] of UInt64)).should be_true
+    end
+
+    it "is learned from a control" do
+      content = calibrated.call
+      probe = read(content, page.call(ads[3], 3, rows, " 7"))
+      content.learn(read(content, page.call(ads[4], 3, rows, " 8"))).should be_true
+      content.moved?(probe).should be_false
+      content.moved?(read(content, page.call(ads[4], 3, rows, " 9"))).should be_false
+      content.moved?(read(content, page.call(ads[4], 3, rows, "").sub("amber", "amber 9"))).should be_true
+    end
+
+    it "is not read on a page that puts something new anywhere" do
+      pages = [0, 3, 5, 7].map_with_index { |at, i| page.call(ads[i], at, rows, "") }
+      content = of(pages.first(3), [pages.last]).not_nil!
+      content.moved?(read(content, page.call(ads[4], 6, rows, ""))).should be_false
+      content.moved?(read(content, page.call(ads[4], 6, rows - ["candle"], ""))).should be_true
+    end
+
+    it "is not read any more when each control moves another gap" do
+      content = calibrated.call
+      moved = ->(row : String) { read(content, page.call(ads[3], 3, rows, "").sub(row, "#{row} 7")) }
+      content.moved?(moved.call("harbor")).should be_true
+      rows.first(6).each { |row| content.learn(moved.call(row)).should be_true }
+      content.moved?(moved.call("harbor")).should be_false
+    end
+
+    it "is not a name the page prints, wherever it puts it" do
+      content = calibrated.call
+      names = [{"order_total", "gq12ab34cd"}]
+      last = read(content, page.call(ads[3], 3, rows, " <i>order total</i>"), names)
+      # `total` is on the page as well, and here the printed one is the first.
+      first = read(content, "<i>total</i> " + page.call(ads[3], 3, rows, ""), names)
+      elsewhere = read(content, page.call(ads[3], 3, rows, " <i>order total</i>").sub("amber", "amber 7"), names)
+      # Nothing says yet that the page does it for any name.
+      [last, first, elsewhere].each { |moved| content.moved?(moved).should be_true }
+
+      content.learn(read(content, page.call(ads[3], 3, rows, "").sub("basket", "basket <i>kqzx</i>"), [{"kqzx", "gq12ab34cd"}]))
+      [last, first].each { |moved| content.moved?(moved).should be_false }
+      content.moved?(elsewhere).should be_true
+    end
+
+    it "is not a name the page printed when it was calibrated" do
+      content = of([page.call(ads[0], 3, rows, ""), page.call(ads[1], 3, rows, "")],
+        [page.call(ads[2], 3, ["gq12ab34cd"] + rows, "")]).not_nil!
+      content.moved?(read(content, page.call(ads[3], 3, rows, " <i>debug</i>"), [{"debug", "gq12ab34cd"}])).should be_false
+      content.moved?(read(content, page.call(ads[3], 3, rows, " <i>7</i>"), [{"debug", "gq12ab34cd"}])).should be_true
+    end
+
+    it "is held against its landmarks, also when another page has been calibrated since" do
+      content = calibrated.call
+      moved = read(content, page.call(ads[3], 3, rows, " 7"))
+      row = read(content, page.call(ads[3], 3, rows, "").sub("garden", "garden 7"))
+      small = of(["<h1>Orders</h1>", "<h1>Orders</h1> 1"], ["<h1>Orders</h1> 2"]).not_nil!
+      [moved, row].each do |stale|
+        small.moved?(stale).should be_false
+        small.learn(stale).should be_false
+      end
+      again = calibrated.call
+      [moved, row].each { |stale| again.moved?(stale).should be_true }
+      again.learn(row)
+      again.moved?(row).should be_false
+      again.moved?(moved).should be_true
+    end
+
+    it "is nothing to go by beside a control that moved one too" do
+      content = calibrated.call
+      probe = read(content, page.call(ads[3], 3, rows, " 7"))
+      control = read(content, page.call(ads[3], 3, ["8"] + rows, ""))
+      content.moved?(probe.beside(control)).should be_false
+      content.moved?(probe.beside(read(content, page.call(ads[4], 3, rows, "")))).should be_true
+    end
+  end
+
+  describe "the order of what the page says" do
+    rows = %w[amber basket candle dolphin engine forest garden harbor]
+    page = ->(list : Array(String), visits : Int32) { "<h1>Orders</h1> #{list.join(' ')} <p>visits #{visits}</p>" }
+    calibrated = -> { of([page.call(rows, 1), page.call(rows, 2)], [page.call(rows, 3)]).not_nil! }
+
+    it "is seen to change" do
+      content = calibrated.call
+      moved = read(content, page.call(rows.reverse, 4))
+      {moved.missing, moved.fresh, moved.more, moved.longer}.should eq({[] of UInt64, [] of UInt64, [] of UInt64, 0})
+      moved.turned.size.should eq(rows.size - 1)
+      content.moved?(moved).should be_true
+      moved.like?(read(content, page.call(rows.reverse, 5))).should be_true
+      content.moved?(read(content, page.call(rows, 6))).should be_false
+    end
+
+    it "is nothing to go by beside a control in another order" do
+      content = calibrated.call
+      moved = read(content, page.call(rows.reverse, 4))
+      content.moved?(moved.beside(read(content, page.call(rows.rotate(3), 5)))).should be_false
+      content.moved?(moved.beside(read(content, page.call(rows, 5)))).should be_true
+    end
+
+    it "is seen where the rows say the same words around it" do
+      priced = rows.map { |row| "#{row} price 5" }
+      content = of([page.call(priced, 1), page.call(priced, 2)], [page.call(priced, 3)]).not_nil!
+      content.moved?(read(content, page.call(priced.reverse, 4))).should be_true
+    end
+
+    it "is the page's own where the calibration pages differ in it" do
+      content = of([page.call(rows, 1), page.call(rows.rotate(3), 2)], [page.call(rows, 3)]).not_nil!
+      content.moved?(read(content, page.call(rows.reverse, 4))).should be_false
+      content.moved?(read(content, page.call(rows - ["candle"], 4))).should be_true
+    end
+
+    it "is learned from a control, for the stretch that moved" do
+      content = calibrated.call
+      swapped = ->(at : Int32) { rows.dup.tap(&.swap(at, at + 1)) }
+      probe = read(content, page.call(swapped.call(1), 4))
+      content.learn(probe).should be_true
+      content.moved?(probe).should be_false
+      content.learn(probe).should be_false
+      content.moved?(read(content, page.call(swapped.call(5), 5))).should be_true
+    end
+
+    it "is taken over from the calibration before" do
+      before = calibrated.call
+      before.learn(read(before, page.call(rows.reverse, 4)))
+      after = calibrated.call
+      after.moved?(read(after, page.call(rows.rotate(2), 4))).should be_true
+      after.recall(before)
+      after.moved?(read(after, page.call(rows.rotate(2), 4))).should be_false
+      after.moved?(read(after, page.call(rows + ["7"], 4).sub("<h1>", "<h1>7 "))).should be_true
+    end
+
+    it "costs no more on a long page in another order each time" do
+      long = Array.new(30_000) { |i| "row#{i}" }
+      text = ->(seed : Int32) { long.shuffle(Random.new(seed)).join(' ') }
+      content = of([text.call(0), text.call(0) + " a"], [text.call(0)]).not_nil!
+      names = Array.new(128) { |i| {"row#{i}", "gq00000000"} }
+      moved = C::NONE
+      Time.measure { moved = read(content, text.call(1), names) }.should be < 100.milliseconds
+      Time.measure { content.learn(moved) }.should be < 100.milliseconds
+      content.moved?(moved).should be_false
+    end
+
+    it "is left alone on a page as long as what is read of one" do
+      huge = Array.new(100_000) { |i| "row#{i % 30_000}" }.join(' ') + " tail" * 80_000
+      content = of([huge, huge.sub("row7 ", "row8 ")], [huge]).not_nil!
+      read(content, huge).turned.should be_empty
+      content.recall(calibrated.call)
+      calibrated.call.recall(content)
+    end
+  end
 end

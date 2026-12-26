@@ -304,7 +304,10 @@ module Gori
       # `len` is the name's total byte length, because the control has to be able to say what
       # a page does about the LENGTH of the names it is handed as distinct from how many of
       # them there were (`Baseline::Reference#echo`). Odd lengths get one extra hex digit and
-      # are then trimmed, so the name is always exactly `len` bytes of `zz` + lower hex.
+      # are then trimmed, so the name is always exactly `len` bytes of two letters + lower hex.
+      # The letters are any two, because a page that lists what it was sent in alphabetical order
+      # has to put these names where it would put real ones: all behind the last row, they would
+      # not show that a name moves every row below it. Not `g` first, which a canary begins with.
       #
       # `n` of them, GUARANTEED DISTINCT, from one CSPRNG draw. The names must be distinct: a
       # control bucket that carries the same name twice is one parameter NARROWER than the
@@ -320,13 +323,16 @@ module Gori
       # is unique only by chance — no caller asks for one.
       INDEX_DIGITS = 3
 
+      BOGUS_LEAD = "abcdefhijklmnopqrstuvwxyz"
+
       def self.bogus_batch(n : Int32, len : Int32) : Array(String)
         return [] of String if n <= 0
         size = len.clamp(3, 128)
         hex = (size - 1) // 2
         raw = Random::Secure.random_bytes(hex * n)
+        lead = Random::Secure.random_bytes(2 * n)
         Array(String).new(n) do |i|
-          name = "zz#{raw[i * hex, hex].hexstring}"[0, size]
+          name = "#{BOGUS_LEAD[lead[2 * i] % BOGUS_LEAD.size]}#{BOGUS_LEAD[lead[2 * i + 1] % BOGUS_LEAD.size]}#{raw[i * hex, hex].hexstring}"[0, size]
           next name if size < 2 + INDEX_DIGITS + 1
           "#{name[0, size - INDEX_DIGITS]}#{(i % 4096).to_s(16).rjust(INDEX_DIGITS, '0')}"
         end
@@ -344,24 +350,93 @@ module Gori
       # page does to names of that length and make-up it does to both. What stands before the first
       # separator is kept: a target that takes any `x-…` takes this one too.
       def self.like(name : String) : String
-        bytes = name.to_slice
-        from = bytes.index { |b| b === '-' || b === '_' || b === '.' || b === ':' }.try(&.succ) || 0
-        from = 0 if from == bytes.size
+        made_up(name.to_slice, family(name.to_slice))
+      end
+
+      # `bytes` with everything from `from` on made up.
+      private def self.made_up(bytes : Bytes, from : Int32) : String
         shape = bytes[from..]
         short = {LIKE_MIN - shape.count(&.unsafe_chr.ascii_alphanumeric?), 0}.max
         raw = Random::Secure.random_bytes(short + shape.size)
         String.build(bytes.size + short) do |io|
           io.write(bytes[0, from])
           short.times { |i| io.write_byte(0x61_u8 + raw[i] % 26) }
-          shape.each_with_index do |b, i|
-            drawn = raw[short + i]
-            case b
-            when 0x61..0x7a then io.write_byte(0x61_u8 + drawn % 26)
-            when 0x41..0x5a then io.write_byte(0x41_u8 + drawn % 26)
-            when 0x30..0x39 then io.write_byte(0x30_u8 + drawn % 10)
-            else                 io.write_byte(b)
-            end
+          shape.each_with_index { |b, i| io.write_byte(redrawn(b, raw[short + i])) }
+        end
+      end
+
+      # What `near` ends a word with, behind another letter than the word has there: few do.
+      RARE = "jkqvxz"
+
+      # One that also stands beside `name` in alphabetical order, begins with the same letters and is as
+      # long (`pageSize` as `patxRtwm`): a page that sorts what it was sent, cuts it or groups it does the
+      # same to both. It parts from `name` in the first word that `like` would make up, for a target
+      # that takes any `x-forwarded-…`. Of a name as short as `id` it keeps the first letter, and
+      # nothing of one with a `[`: what stands before that is a parameter by itself.
+      def self.near(name : String) : String
+        bytes = name.to_slice
+        from = family(bytes)
+        return made_up(bytes, from) if name.includes?('[') || !letter?(bytes[from]? || 0_u8)
+        cut, last = word_tail(bytes, from)
+        return made_up(bytes, from + 1) if cut == from
+        raw = Random::Secure.random_bytes(bytes.size)
+        String.build(bytes.size) do |io|
+          bytes.each_with_index do |b, i|
+            io.write_byte(
+              case i
+              when .<(cut) then b
+              when cut     then beside(b, raw[i])
+              when last    then RARE.byte_at(raw[i] % RARE.bytesize) & (b | 0xdf_u8)
+              else              redrawn(b, raw[i])
+              end)
           end
+        end
+      end
+
+      # How much of `name` says what family it is of: up to its first separator.
+      private def self.family(name : Bytes) : Int32
+        from = name.index { |b| separator?(b) }.try(&.succ) || 0
+        from == name.size ? 0 : from
+      end
+
+      # Where the last two letters are of the word at `from`, and of those behind it while it has fewer
+      # than three. The same place twice when there are none.
+      private def self.word_tail(name : Bytes, from : Int32) : {Int32, Int32}
+        cut = last = from
+        letters = 0
+        (from...name.size).each do |i|
+          b = name[i]
+          break if letters > 2 && (separator?(b) || (0x41 <= b <= 0x5a && !(0x41 <= name[i - 1] <= 0x5a)))
+          next unless letter?(b)
+          cut, last = last, i
+          letters += 1
+        end
+        letters > 2 ? {cut, last} : {from, from}
+      end
+
+      # One of the letters up to two places from `letter` in the alphabet.
+      private def self.beside(letter : UInt8, drawn : UInt8) : UInt8
+        step = {-2, -1, 1, 2}[drawn % 4]
+        place = (letter & 0x1f).to_i
+        place += (1..26).includes?(place + step) ? step : -2 * step
+        (letter & 0xe0) | place.to_u8
+      end
+
+      private def self.letter?(b : UInt8) : Bool
+        0x61 <= (b | 0x20) <= 0x7a
+      end
+
+      private def self.separator?(b : UInt8) : Bool
+        b === '-' || b === '_' || b === '.' || b === ':'
+      end
+
+      # Another letter for a letter and another digit for a digit.
+      private def self.redrawn(b : UInt8, drawn : UInt8) : UInt8
+        case b
+        when 0x61..0x7a then 0x61_u8 + drawn % 26
+        when 0x41..0x5a then 0x41_u8 + drawn % 26
+        when 0x30..0x39 then 0x30_u8 + drawn % 10
+        else                 b
         end
       end
     end
