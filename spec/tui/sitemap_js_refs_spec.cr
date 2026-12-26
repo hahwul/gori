@@ -9,10 +9,10 @@ include Gori::Tui
 
 private CLOCK = [1_700_000_000_000_000_i64]
 
-private def sj_flow(store, target, body = "", *, host = "shop.test", ctype = "application/json") : Int64
+private def sj_flow(store, target, body = "", *, host = "shop.test", port = 443, ctype = "application/json") : Int64
   CLOCK[0] += 1000
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
-    created_at: CLOCK[0], scheme: "https", host: host, port: 443,
+    created_at: CLOCK[0], scheme: "https", host: host, port: port,
     method: "GET", target: target, http_version: "HTTP/1.1",
     head: "GET #{target} HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice,
     source: Gori::FlowSource::Kind::Proxy))
@@ -151,6 +151,29 @@ describe "SitemapView — JavaScript references" do
       b = draw(view)
       b.contains?(" in ").should be_true
       b.contains?("private").should be_false
+    end
+  end
+end
+
+describe "SitemapView — JavaScript references on another port" do
+  it "keeps one in scope wherever a captured request at its path is" do
+    with_store do |store|
+      sj_flow(store, "/api/seen", port: 8443)
+      sj_flow(store, "/app.js", %(a("https://shop.test:8443/api/users");a("https://shop.test:8443/api/admin");a("https://shop.test:8443/x")),
+        ctype: "application/javascript")
+      Gori::JsRefs.scan(store)
+      store.add_scope_rule("include", "string", "shop.test/api")
+      store.add_scope_rule("exclude", "string", "shop.test:8443/api/admin")
+      scope = Gori::Scope.load(store)
+      scope.toggle unless scope.active?
+      view = SitemapView.new
+      view.set_scope(scope)
+      view.reload(store)
+      b = draw(view)
+      row_with(b, "seen").should contain("GET")
+      row_with(b, "users").should end_with(" js ")
+      b.contains?("admin").should be_false
+      b.contains?("▪ x").should be_false
     end
   end
 end

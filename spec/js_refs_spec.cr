@@ -658,6 +658,39 @@ describe Gori::JsRefs do
       end
     end
 
+    # An include names no port (`QL::URL_EXPR_NO_PORT`), so the captured rows of an origin on 8443
+    # are in scope under `shop.test/api`, and a reference beside them is too. An exclude may.
+    it "reads the scope on a non-default port as it reads it for a captured request" do
+      with_store do |store|
+        jr_flow(store, "/app.js", %(a("https://shop.test:8443/api/one");a("https://shop.test:8443/api/two");a("https://shop.test:8443/x")))
+        JR.scan(store)
+        listed = -> { JR.list(store, JR::ListOptions.new(in_scope: true), Gori::Scope.load(store)).endpoints.map(&.path) }
+        store.add_scope_rule("include", "string", "shop.test/api")
+        listed.call.should eq(["/api/one", "/api/two"])
+        store.add_scope_rule("exclude", "string", "shop.test:8443/api/two")
+        listed.call.should eq(["/api/one"])
+        store.add_scope_rule("exclude", "string", "shop.test/api/one")
+        listed.call.should be_empty
+      end
+    end
+
+    it "shows a never-captured origin on a non-default port that an include names, with the port or without" do
+      {"api.x.test/v1", "api.x.test:8443/v1", "https://api.x.test/v1"}.each do |pattern|
+        with_store do |store|
+          jr_flow(store, "/app.js", %(a("https://api.x.test:8443/v1/me");a("https://api.x.test:8443/v2/me")))
+          JR.scan(store)
+          store.add_scope_rule("include", "string", pattern)
+          scope = Gori::Scope.load(store)
+          JR.list(store, JR::ListOptions.new, scope).endpoints.map(&.path).should eq(["/v1/me"]), pattern
+          hosts = Gori::Sitemap.build(store.sitemap_origin_entries)
+          JR.attach!(hosts, store.js_ref_nodes[0], scope, lens: false)
+          hosts.map(&.label).should eq(["https://shop.test", "https://api.x.test:8443"]), pattern
+          store.add_scope_rule("exclude", "string", "api.x.test/v1/me")
+          JR.list(store, JR::ListOptions.new, Gori::Scope.load(store)).endpoints.should be_empty, pattern
+        end
+      end
+    end
+
     # `in_scope` is the Burp rule the scan's own read and `list_params in_scope` use: under an
     # exclude-only scope everything not excluded is in scope. It used the outbound allowlist,
     # which needs an include rule, and listed nothing.

@@ -536,7 +536,7 @@ module Gori
       sightings.chunk_while { |a, b| {a.host, a.path, a.scheme, a.port} == {b.host, b.path, b.scheme, b.port} }.each do |group|
         ep = endpoint(group, captured, unknown)
         next unless wanted?(ep, opts, scope)
-        unless opts.all_hosts || visible_host?(ep.host, ep.url, hosts, scope)
+        unless opts.all_hosts || visible_host?(ep, hosts, scope)
           hidden += 1
           next
         end
@@ -552,7 +552,7 @@ module Gori
       return false if ep.in_comment && !opts.include_comments
       # The Burp rule, like the scan's own `in_scope` read (`scope.filter(force: true)`) and the
       # Params listing: `matches_url?` is the outbound allowlist, false under an exclude-only scope.
-      !opts.in_scope || (!scope.nil? && scope.listed_in_scope?(ep.url, ep.host))
+      !opts.in_scope || (!scope.nil? && scope.listed_in_scope?(ep.scheme, ep.host, ep.port, ep.target))
     end
 
     # The host rule, shared with the tree (`Sitemap.attach_js_refs!` takes it as `new_host`): a
@@ -560,8 +560,8 @@ module Gori
     # never seen is shown only when a scope INCLUDE names it. A bundle names hosts nobody would
     # map — `www.w3.org` namespaces, framework docs, license URLs — and an operator who wants a
     # never-captured API host (`api.target.test`) in the picture says so by scoping it.
-    def visible_host?(host : String, url : String, known : Set(String), scope : Scope?) : Bool
-      known.includes?(host.downcase) || (scope ? scope.matches_url?(url, host) : false)
+    def visible_host?(ep : Endpoint, known : Set(String), scope : Scope?) : Bool
+      known.includes?(ep.host.downcase) || (scope ? scope.names?(ep.scheme, ep.host, ep.port, ep.target) : false)
     end
 
     # Attach the stored references to a built Sitemap tree under the two rules both trees share
@@ -579,10 +579,10 @@ module Gori
     def attach!(hosts : Array(Sitemap::Node), nodes : Array(Store::JsRefNode), scope : Scope?, *,
                 lens : Bool) : Nil
       if lens && scope
-        nodes = nodes.select { |r| scope.in_scope_url?(node_url(r), r.host) }
+        nodes = nodes.select { |r| scope.lens_shows?(r.scheme, r.host, r.port, r.path) }
       end
       Sitemap.attach_js_refs!(hosts, nodes) do |r|
-        !r.host_captured && !scope.nil? && scope.matches_url?(node_url(r), r.host)
+        !r.host_captured && !scope.nil? && scope.names?(r.scheme, r.host, r.port, r.path)
       end
     end
 
@@ -599,11 +599,6 @@ module Gori
       captured, _, _ = captured_paths(store)
       h = host.downcase
       captured.none? { |(_, ch, _, cp)| ch == h && path_matches?(path, cp) }
-    end
-
-    # A tree reference's URL, for a scope question.
-    def node_url(r : Store::JsRefNode) : String
-      Store::FlowRow.url_of(r.scheme, r.host, r.port, r.path)
     end
 
     private def endpoint(group : Array(Store::JsRefSighting), captured : Set(OriginPath),
