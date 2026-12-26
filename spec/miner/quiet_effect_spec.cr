@@ -88,4 +88,81 @@ describe "Gori::Miner::Engine: an effect no count shows" do
     end
     mine(backend, names).map { |f| {f[0], f[1]} }.should eq([{"p77", M::Evidence::Reflection}])
   end
+
+  it "finds a parameter that sorts the list the other way round" do
+    backend = PageBackend.new(origin) do |line, page|
+      {"", value_of(line, "p77") ? page.sub(PageBackend::ROWS, PageBackend::ROWS.lines.reverse!.join('\n')) : page}
+    end
+    mine(backend, names).should eq([{"p77", M::Evidence::Content, confirmed}])
+  end
+
+  # Another row in front each time: no two pages say the same words in the same places.
+  it "asks little of a page that puts an advertisement anywhere, and still finds what goes missing" do
+    ads = %w[alpine burgundy cobalt dandelion emerald fuchsia]
+    served = 0
+    advertise = ->(page : String) do
+      served += 1
+      page.sub("Order #{served * 211 % 700 + 1} ", "Order #{served * 211 % 700 + 1} #{ads[served % 6]} #{ads[served * 5 % 6]} ")
+    end
+    calm = PageBackend.new(origin, wander: false) { |_, page| {"", advertise.call(page)} }
+    mine(calm, names).should be_empty
+    calm.sent.should be < 60
+
+    backend = PageBackend.new(origin, wander: false) do |line, page|
+      {"", advertise.call(value_of(line, "p77") ? page.sub("newest first", "") : page)}
+    end
+    mine(backend, names).map(&.first).should eq(["p77"])
+  end
+
+  # A label that comes and goes, in another row each time: the made-up name that is asked to vouch for
+  # `p77` meets it as often as not.
+  it "finds a parameter also when made-up names move the page elsewhere" do
+    served = 0
+    backend = PageBackend.new(origin, wander: false) do |line, page|
+      served += 1
+      page = page.sub("Order #{served * 211 % 700 + 1} ", "Order #{served * 211 % 700 + 1} new ") if served.even?
+      {"", value_of(line, "p77") ? page.sub("newest first", "") : page}
+    end
+    mine(backend, names).map(&.first).should eq(["p77"])
+  end
+
+  # A header list in alphabetical order: each name stands in another place.
+  it "does not take the names a page lists for what they do" do
+    backend = PageBackend.new(origin, wander: false) do |line, page|
+      keys = line.scan(/[?&]([^=& ]+)=/).map(&.[1])
+      {"", page.sub("</h1>", "</h1> #{(%w[accept host m7 q99 user] + keys).sort!.join("</i> <i>")}")}
+    end
+    mine(backend, names.map_with_index { |name, i| "#{(97 + i * 7 % 26).unsafe_chr}#{name}" }).should be_empty
+    backend.sent.should be < 40
+  end
+
+  # As a proxy takes `x-forwarded-…`: a made-up name that begins like that does the same.
+  it "finds each name of a family the target takes by its first words" do
+    backend = PageBackend.new(origin) do |line, page|
+      {"", line.includes?("x-shown-") ? page.sub("newest first", "") : page}
+    end
+    family = %w[x-shown-for x-shown-by x-shown-host]
+    mine(backend, names + family).map(&.first).sort!.should eq(family.sort)
+  end
+
+  it "asks little of a page that says something more every other time, with nothing hidden" do
+    served = 0
+    backend = PageBackend.new(origin, wander: false) do |_, page|
+      served += 1
+      at = "Order #{served * 211 % 700 + 1} "
+      {"", served.even? ? page.sub(at, "#{at}7 ") : page}
+    end
+    mine(backend, names).should be_empty
+    backend.sent.should be < 60
+  end
+
+  it "does not take the row a name moves down for what the name does" do
+    backend = PageBackend.new(origin, wander: false) do |line, page|
+      keys = line.scan(/[?&]([^=& ]+)=/).map(&.[1])
+      rows = (%w[accept host m7 q99 user] + keys).sort!.map_with_index(1) { |key, i| "<tr><td>#{i}</td><td>#{key}</td></tr>" }
+      {"", page.sub("</h1>", "</h1> #{rows.join}")}
+    end
+    mine(backend, names.map_with_index { |name, i| "#{(97 + i * 7 % 26).unsafe_chr}#{name}" }).should be_empty
+    backend.sent.should be < 40
+  end
 end

@@ -530,11 +530,20 @@ describe "Gori::Miner::Canary.bogus_batch name shape" do
     (3..40).each do |n|
       name = M::Canary.bogus_batch(1, n).first
       name.bytesize.should eq(n)
-      name.should start_with("zz")
+      name.should match(/\A[a-fh-z]{2}[0-9a-f]+\z/)
       # A control name has to survive every location's encoding unchanged, and be a legal
-      # header/cookie/multipart token — `zz` plus lower hex is all three.
+      # header/cookie/multipart token — two letters plus lower hex are all three.
       M::Inject.valid_header_name?(name).should be_true
     end
+  end
+end
+
+describe "Gori::Miner::Canary.bogus_batch order" do
+  # A page that lists what it was sent in alphabetical order moves every row behind a name.
+  it "puts the names where real ones would be, not all behind the last" do
+    names = M::Canary.bogus_batch(500, 24)
+    names.uniq.size.should eq(500)
+    names.map(&.[0]).uniq!.size.should be > 15
   end
 end
 

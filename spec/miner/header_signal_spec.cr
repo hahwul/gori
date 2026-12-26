@@ -27,9 +27,9 @@ private class HeaderBackend < F::Backend
     query.split('&').reject(&.starts_with?("q=")).join { |pair| "#{pair.partition('=')[0]}: 1\r\n" }
   end
 
-  # A control is the request that carries a made-up name.
+  # A control is the request that carries made-up names: neither the secret nor `p1`, `p2` ...
   private def drops?(line : String) : Bool
-    @sent == @fail_at || (@sent >= @fail_controls_from && line.includes?("zz"))
+    @sent == @fail_at || (@sent >= @fail_controls_from && line.matches?(/[?&](?!q=|p\d+=|#{@secret}=)[^=& ]+=/))
   end
 
   # What the secret, when it is in the request line, adds to the response head.

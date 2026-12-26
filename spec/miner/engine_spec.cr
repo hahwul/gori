@@ -271,7 +271,7 @@ end
 
 # Records, per send, how many of the run's CANDIDATE names the query carried — the size of
 # the bucket that request tested. Baseline's raw probe carries none and its control probe
-# carries only bogus `zz…` names, so neither pollutes the count. Grows the body for `magic`,
+# carries only made-up names, so neither pollutes the count. Grows the body for `magic`,
 # so exactly one name is positive and the bisection follows a single, deterministic path
 # whose bucket sizes reveal the branch factor. Used to pin `Engine#split`.
 private class RecordingBucketBackend < F::Backend
@@ -320,7 +320,7 @@ end
 # control probe carries canary values too, so the raise landed in calibration, came out as an
 # `ErrorEvent`, and never exercised the worker path at all — the run still "finished", which is
 # exactly the false green this spec exists to avoid. Baseline's probes carry no candidate name
-# (raw carries none, control carries bogus `zz…`), so this cannot fire before the workers run.
+# (raw carries none, control carries made-up ones), so this cannot fire before the workers run.
 private class RaisingBackend < F::Backend
   getter origin : F::Origin
   getter sent : Int32 = 0

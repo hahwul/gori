@@ -8423,3 +8423,47 @@ send.
 Against made-up servers of which each waits for the value in the table, such names went from 0% found to
 86%, for 6 requests more when nothing is hidden (52 to 57 on average) and no more false finds in 4,800
 runs. How often a real service waits for just that value was not measured.
+
+### 2026-12-26: The Miner compares a page piece by piece (#2430)
+
+A page was read as a bag of words. A parameter that sorts the list the other way round changes no word and
+no count, so it was never found. And one advertisement that is another one each time spoiled the whole
+page: every page had a new word, so new words said nothing any more, wherever they stood.
+
+- **Landmarks take the page apart** (`Miner::Content`). They are the words and values every calibration page
+  says equally often and in the same order. Two of them the wrong way round are a list in another order. What
+  is between two neighbours is a sum of its words and values, and a sum that no page had is a change there,
+  also where the word itself says nothing: a number, a word the page says elsewhere, or any word at all on a
+  page that writes new ones.
+- **It only nominates, like the rest of `Content`.** What a control moves is the page's own from then on. A gap
+  that varied is not read again, and landmarks that moved are none. A control that moved the page by itself is
+  followed by another one before the find is dropped, twice a pass at most: where a label comes and goes, the
+  next is likely calm.
+- **A page that puts something new anywhere is told by its calibration.** When each page changed a gap that
+  the ones before had not, the next request will too, so gaps are not read there. Nor are repeated words when
+  every other page repeated yet another one. Such a page used to be bisected down to single names with nothing
+  hidden, 140 requests instead of 50.
+- **A gap is known by its two landmarks, never by their numbers.** An answer can be judged after the target has
+  turned and another page has been calibrated, where the numbers mean other places or none at all.
+- **Made-up names stand where real ones would.** They all began with `zz`. In a list in alphabetical order that
+  is behind the last row, so no control ever moved a row, and each real name moved every row below it. Now they
+  begin with any two letters.
+- **The two that vouch for a single name stand right beside it** (`Canary.near`). `accessToken` becomes
+  `accetxKvqzr`: the same row in a sorted list, the same first letters where a page cuts names or groups them.
+  They part from it within its first word, or its second after a separator, since a target may take any
+  `x-forwarded-…`. And they have to move the page where the name did: a label that came with them does not count.
+- **A gap that holds a printed name says nothing, once the page is known to print names.** Taking the name
+  out of the sum was not enough. A page that lists what it was sent in alphabetical order puts the markup
+  around each name in another place, so no control was in the same gap and single names were confirmed.
+- **The work grows with the page and not with its square.** `Content#changed?` compares two running totals,
+  since a shuffled page has thousands of gaps that each span most of it, and the scan must not hold up the
+  proxy (P6). Pages near the 1 MiB window have no landmarks: what the window cuts off is another tail for
+  each request.
+- **The built-in list has both spellings of a name** (`user_role` and `userRole`) and more names for access,
+  plans, storage and listings: 1,018 instead of 816, one or two requests more per pass.
+- **The run's own `__gcb` is not a name the page uses,** though a page that writes its query down shows it.
+
+On 60,000 made-up runs, each page with up to three kinds of noise, finds went from 65-86% to 83-99% on the
+noisy pages, with 55 false finds instead of 82. Reading a 20 KB page takes about 50 microseconds instead of 18
+to 40. **Known limit:** on a page with something new in another place each time, a parameter that only adds words
+the page never said is still missed, and a number often is where a label comes and goes.

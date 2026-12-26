@@ -559,7 +559,10 @@ module Gori::Miner
 
     # A made-up name in the place of `name`, sent with the value that `name` is sent with.
     private def like(name : String) : String
-      made_up = Canary.like(name)
+      lent(Canary.like(name), name)
+    end
+
+    private def lent(made_up : String, name : String) : String
       @value.as?(LikelyValues).try(&.lend(made_up, name))
       made_up
     end
@@ -615,6 +618,7 @@ module Gori::Miner
       @header_churn.clear
       @controls.clear
       @control_count.clear
+      @doubted.clear
       @turned_down.clear
       @epoch += 1
     end
@@ -1717,11 +1721,28 @@ module Gori::Miner
     # the location's first: something on every other response is in the probe and not in the
     # control right after it, and only the next one shows it.
     private def believed?(probe : Probe, location : Location, control : Probe) : Bool | String
+      control = settled([probe], location, control)
+      return control if control.is_a?(String)
       return false unless stands?(probe, location, control)
       return true if @control_count[location] >= QUIET_CONTROLS
       second = control_after(location, moment)
       second.is_a?(String) ? second : stands?(probe, location, second)
     end
+
+    # `control`, or another one when it moved by itself what these answers did: on a page where
+    # something comes and goes now and then, that says little of them, and the next is likely calm.
+    private def settled(probes : Array(Probe), location : Location, control : Probe) : Probe | String
+      return control if probes.all? { |probe| stands?(probe, location, control) }
+      return control unless probes.all? { |probe| Miner.quietly_moved?(report, probe, location) }
+      return control if @doubted[location] >= DOUBTS_MAX
+      @doubted[location] += 1
+      control_after(location, moment)
+    end
+
+    # Such controls a location is asked for in one pass before something is found there: on a page
+    # that moves often, each may let the page's own doing through to be bisected.
+    DOUBTS_MAX = 2
+    @doubted = Hash(Location, Int32).new(0)
 
     private def metric?(kind : DiffKind) : Bool
       kind.length? || kind.words? || kind.lines?
@@ -1954,12 +1975,7 @@ module Gori::Miner
     # whatever moved in the CONTROL is the target's doing, and the sets are widened by exactly
     # that (never by the rest of the control, which would undo the per-location scoping).
     private def stands?(probe : Probe, location : Location, control : Probe) : Bool
-      # A control that said something new as well: this page writes new words for anything it is
-      # sent, so the probe's are no sign.
-      unless control.moved.fresh.empty?
-        probe = probe.copy_with(moved: probe.moved.copy_with(fresh: [] of UInt64))
-      end
-      Miner.quietly_moved?(report, probe, location)
+      Miner.quietly_moved?(report, probe.copy_with(moved: probe.moved.beside(control.moved)), location)
     end
 
     # ── the target itself changing under the run ────────────────────────────────────
@@ -2258,6 +2274,8 @@ module Gori::Miner
       # After the last of them, so it shows whatever changed in the meantime.
       control = control_after(location, seen.last.asked)
       return unconfirmed(TURNED_ERROR) if @epoch != epoch
+      control = settled(seen.map(&.probe), location, control) if control.is_a?(Probe)
+      return unconfirmed(TURNED_ERROR) if @epoch != epoch
       return unconfirmed(control) if control.is_a?(String)
       return Confirmation.new(nil, 1, 0) unless same_each_time?(seen, control, location)
       quiet_finding(name, seen.last.probe, location, epoch)
@@ -2268,24 +2286,36 @@ module Gori::Miner
       finding = Finding.new(name, location, Evidence::ResponseHeaders, confidence_for(true, location), nil,
         probe.metrics.status, 0_i64)
       return Confirmation.new(finding, 1, 0) if Miner.headers_moved?(report, probe, location)
-      alike = moved_by_any?(name, location)
+      alike = moved_by_any?(name, probe, location)
       return unconfirmed(alike) if alike.is_a?(String)
       return unconfirmed(TURNED_ERROR) if @epoch != epoch
       return Confirmation.new(nil, 1, 0) if alike || !Miner.quietly_moved?(report, probe, location)
+      @doubted.delete(location)
       Confirmation.new(finding.copy_with(evidence: Evidence::Content, delta: probe.metrics.length - anchor_at(location)), 1, 0)
     end
 
-    # Whether made-up names of the shape of `name` move the page as well, two in a row: one that
-    # cuts long names, or writes them in its own way, says something new for each. What moved with
-    # the first only is the page's own doing, and learned.
-    private def moved_by_any?(name : String, location : Location) : Bool | String
-      2.times do
-        answer = send_control(location, [{like(name), Canary.fresh}])
+    # Whether made-up names of the shape of `name` move the page as well, two in a row, and where
+    # `probe` did: one that cuts long names, or writes them in its own way, says something new for
+    # each. What moved with the first only is the page's own doing, and learned.
+    private def moved_by_any?(name : String, probe : Probe, location : Location) : Bool | String
+      twins_of(name).each do |twin|
+        answer = send_control(location, [{twin, Canary.fresh}])
         return answer if answer.is_a?(String)
-        return false unless Miner.content_moved?(report, answer, location)
+        alike = Miner.content_moved?(report, answer, location) && probe.moved.beside?(answer.moved)
+        # Also when it did not move: that the page printed this name tells what to make of the other.
         report.contents[location]?.try(&.learn(answer.moved))
+        return false unless alike
       end
       true
+    end
+
+    # Two that differ: what the page said of the first is known by the time the other is sent.
+    private def twins_of(name : String) : Set(String)
+      twins = Set(String).new
+      while twins.size < 2
+        twins << lent(Canary.near(name), name)
+      end
+      twins
     end
 
     # Fewest rounds in which the page has to leave a name out.
