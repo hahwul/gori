@@ -11,7 +11,7 @@ module Gori::Miner
     WORDS = {
       "json"       => %w[format fmt output contenttype datatype filetype mimetype responsetype],
       "csv"        => %w[export],
-      "admin"      => %w[role roles usertype accounttype group privilege privileges permission permissions perm perms priv access scope user username uname login account],
+      "admin"      => %w[role roles usertype accounttype group privilege privileges permission permissions perm perms priv access scope user username uname login account userlevel accesslevel],
       "debug"      => %w[mode level loglevel],
       "dev"        => %w[env environment stage],
       "fr"         => %w[lang language languagecode locale lng hl culture],
