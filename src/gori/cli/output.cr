@@ -1313,6 +1313,7 @@ module Gori
           io << "  (" << sitemap_fold_count(node) << ')'
           # The verbs the fold stands in for, so a collapsed row still reads as an endpoint.
           io << "  [" << term_safe(node.fold_methods.join(' ')) << ']' unless node.fold_methods.empty?
+          sitemap_fold_routes(node, io)
         elsif !node.methods.empty?
           io << "  [" << term_safe(node.methods.join(' ')) << ']'
         end
@@ -1326,6 +1327,16 @@ module Gori
         end
         if t = node.tag
           io << "  # " << term_safe(t)
+        end
+      end
+
+      # A fold's values that are pages no request fetched: the collapsed row is all this output
+      # shows of them.
+      private def self.sitemap_fold_routes(node : Sitemap::Node, io : IO) : Nil
+        case count = node.children.count(&.route)
+        when 0 # captured, or named by JavaScript
+        when 1 then io << "  (1 route: no request fetched it)"
+        else        io << "  (" << count << " routes: no request fetched them)"
         end
       end
 

@@ -572,9 +572,13 @@ module Gori::Tui
 
     # The page under the cursor when a client was on it and no captured request fetched it: `o`
     # opens the newest request it sent, `r` writes a bare GET for it. It answers before
-    # `selected_js_ref`, since being there says more than being named.
+    # `selected_js_ref`, since being there says more than being named. A fold answers with the first
+    # page it holds, as `selected_endpoint` does with a captured request, which it prefers unless
+    # every value of the fold is such a page.
     def selected_route : PageRoutes::Route?
-      visible_rows[@selected]?.try(&.node.route)
+      return nil unless node = selected_node
+      return node.route unless node.grouped
+      first_route(node) if route_fold?(node) || !first_endpoint(node)
     end
 
     def fold_query? : Bool
@@ -942,15 +946,12 @@ module Gori::Tui
     # The History filter that lists the captured requests under the cursor row: the host, plus
     # the path below depth 0 (a fold: its container, as `selected_url` reads it). The port joins
     # only when the tree holds the host on another one. nil on an empty tree, on a fold with no
-    # container path, and on a row no request reached — except a page a client was on, which
-    # lists the requests that page sent. `header:` is a substring as `path:` is below.
+    # container path, and on a row no request reached — except a page a client was on, or a fold
+    # of them, which lists the requests sent from there.
     def selected_history_query : String?
       return nil unless row = visible_rows[@selected]?
       node, root = row.node, row.root
-      if route = node.route
-        return sent_from_query(route)
-      end
-      return nil if node.unrequested?
+      return sent_query(node, root) if derived?(node) || of_routes?(node)
       path = node.grouped && !node.query_fold ? node.fold_parent : node.path
       return nil unless path
       terms = ["host:#{FilterAst.quote(root.host)}"]
@@ -965,9 +966,46 @@ module Gori::Tui
       terms.join(' ')
     end
 
-    # The filter for the requests sent from `route`, or nil when gori captured none.
+    # A fold whose every value is a page no request fetched. The label, `o`, `r` and Show in
+    # History all ask here, so the row acts as what it says it is. A request below one of its
+    # values does not change that: the value itself was still never fetched.
+    private def route_fold?(node : Node) : Bool
+      node.grouped && !node.query_fold && node.children.all?(&.route)
+    end
+
+    private def of_routes?(node : Node) : Bool
+      !node.route.nil? || route_fold?(node)
+    end
+
+    # The filter for a row no request reached.
+    private def sent_query(node : Node, root : Node) : String?
+      if route = node.route
+        return sent_from_query(route)
+      end
+      sent_from_fold_query(node, root) if node.grouped
+    end
+
+    # The filter for the requests sent from `route`, or nil when gori captured none. The value has
+    # to end where the page does: as a substring `/users/1` is `/users/12` too.
     private def sent_from_query(route : PageRoutes::Route) : String?
-      "req.header:#{FilterAst.quote("referer: #{route.referer}")}" if route.flow_id
+      referer_query(route.referer, "/?[?#\\s]") if route.flow_id
+    end
+
+    # The filter for the requests sent from the pages beside and in a fold of them, as `path:` on
+    # its container is for a fold of captured paths.
+    private def sent_from_fold_query(fold : Node, root : Node) : String?
+      return nil unless (parent = fold.fold_parent) && (origin = root.origin)
+      return nil unless sent_below?(fold)
+      referer_query(Url.request_url(origin.scheme, origin.host, "#{parent}/", origin.port), "[^?#\\s]")
+    end
+
+    private def sent_below?(node : Node) : Bool
+      node.children.any? { |c| c.route.try(&.flow_id) || sent_below?(c) }
+    end
+
+    private def referer_query(url : String, tail : String) : String
+      literal = url.gsub(QL::REGEX_META) { |c| "\\#{c}" }
+      "req.header~#{FilterAst.quote("(?im)^referer:\\s*#{literal}#{tail}")}"
     end
 
     # One node's {host, method, target}, GET-preferred. A node with no captured method of
@@ -989,6 +1027,15 @@ module Gori::Tui
         if found = first_endpoint(c)
           return found
         end
+      end
+      nil
+    end
+
+    # DFS for the first page below `node` that no request fetched.
+    private def first_route(node : Node) : PageRoutes::Route?
+      node.children.each do |c|
+        found = c.route || first_route(c)
+        return found if found
       end
       nil
     end
@@ -1043,6 +1090,13 @@ module Gori::Tui
       end
     end
 
+    # The marked rows that are a page no request fetched, in tree order: `r` writes a request for
+    # one, so `target_endpoints` leaves it out.
+    def marked_routes : Array(PageRoutes::Route)
+      index = node_index
+      marked_keys.compact_map { |key| index[key]?.try(&.route) }
+    end
+
     # The effective target set every batch verb acts on: the marks if any are set, else the
     # cursor row. One rule, so a verb needs no notion of "batch mode". Empty when the cursor
     # sits on a fold with nothing marked — the same refusal `t` and the tag editor give.
@@ -1062,7 +1116,7 @@ module Gori::Tui
       index = node_index
       keys.compact_map do |key|
         next unless (node = index[key]?) && (root = roots[key[0]]?)
-        endpoint_of(node, root)
+        endpoint_of(node, root) unless node.route
       end
     end
 
@@ -1430,10 +1484,11 @@ module Gori::Tui
 
     # A fold row's right-hand count. A QUERY fold counts the query strings it stands for
     # (its absorbed query-less sibling is the path itself, not a variant), an id fold its
-    # collapsed values. ONE home: `cluster_start` measures this string and `draw_cluster`
-    # draws it, and a disagreement between the two silently shifts the method chips.
+    # collapsed values, or routes when each is one. ONE home: `cluster_start` measures this
+    # string and `draw_cluster` draws it, and a disagreement between the two silently shifts the
+    # method chips.
     private def fold_aside(node : Node) : String
-      return "#{node.children.size} values" unless node.query_fold
+      return "#{node.children.size} #{route_fold?(node) ? "routes" : "values"}" unless node.query_fold
       n = Sitemap.query_variants(node)
       n == 1 ? "1 query" : "#{n} queries"
     end

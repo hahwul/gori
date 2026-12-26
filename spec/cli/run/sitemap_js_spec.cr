@@ -176,6 +176,23 @@ describe "gori run sitemap --routes — tree output" do
   end
 end
 
+describe "gori run sitemap --routes — a fold" do
+  it "says how many of its values are pages no request fetched" do
+    entry = ->(target : String) { Gori::Store::SitemapOriginEntry.new("https", "spa.test", 443, "GET", target) }
+    route = ->(path : String) { Gori::PageRoutes::Route.new("https", "spa.test", 443, path, 9_i64) }
+    ids = (1..3).map { |i| "6f9619ff-8b86-4d01-b42d-00cf4fc964f#{i}" }
+    hosts = Gori::Sitemap.build([entry.call("/orders/#{ids[0]}")])
+    Gori::Sitemap.attach_page_routes!(hosts,
+      [route.call("/orders/#{ids[1]}"), route.call("/users/#{ids[0]}"), route.call("/users/#{ids[1]}")])
+    hosts.each { |h| Gori::Sitemap.fold_templates!(h) }
+    lines = Gori::CLI::Output.sitemap_text(hosts).lines.select(&.includes?("{uuid}"))
+    lines.map(&.gsub(/^[^{]*/, "")).should eq([
+      "{uuid}  (2 values)  [GET]  (1 route: no request fetched it)",
+      "{uuid}  (2 values)  (2 routes: no request fetched them)",
+    ])
+  end
+end
+
 describe "gori run sitemap — the js verb" do
   # Same reason as the params verb: `sitemap --project x js` must not become a QL term.
   it "is on the tree's reserved-verb list" do

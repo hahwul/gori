@@ -61,6 +61,43 @@ describe "Store#page_routes" do
     end
   end
 
+  it "knows an https page fetched in absolute form, followed along or read afresh" do
+    with_store do |store|
+      pr_flow(store, "/api/a", "https://spa.test/orders")
+      pr_flow(store, "/api/b", "https://spa.test/users")
+      paths(store).should eq(["/orders", "/users"])
+      pr_flow(store, "https://spa.test/orders?x=1")
+      pr_flow(store, "https://spa.test:443/users/")
+      paths(store).should be_empty
+      path = store.@db.query_one("SELECT file FROM pragma_database_list WHERE name = 'main'", as: String)
+      fresh = Gori::Store.open(path, background_index: false)
+      read = paths(fresh)
+      fresh.close
+      read.should be_empty
+    end
+  end
+
+  # Every page that links here is a Referer too, and none of them is a page of this project.
+  it "does not let the referrers of other sites push a page out" do
+    with_store do |store|
+      pr_flow(store, "/api/a", "https://spa.test/orders")
+      store.@db.exec(<<-SQL, Gori::Store::PAGE_ROUTES_MAX + 5)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+        INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, request_head, state, source)
+        SELECT i, 'https', 'spa.test', 443, 'GET', '/landing', 'HTTP/1.1',
+               CAST('GET /landing HTTP/1.1' || char(13, 10) || 'Referer: https://s' || i || '.test/x' ||
+                    char(13, 10) || char(13, 10) AS BLOB), 1, 'proxy' FROM n
+        SQL
+      routes, capped = store.page_routes
+      {routes.map(&.path), capped}.should eq({["/orders"], false})
+
+      # `s1` was the oldest of them, so it was left out until the project holds its traffic.
+      store.@db.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, request_head, state, source) " \
+                     "VALUES (1, 'https', 's1.test', 443, 'GET', '/', 'HTTP/1.1', CAST('GET / HTTP/1.1' AS BLOB), 1, 'proxy')")
+      store.page_routes[0].map { |r| {r.host, r.path} }.should eq([{"s1.test", "/x"}, {"spa.test", "/orders"}])
+    end
+  end
+
   it "knows a page fetched under another spelling of its host or its port" do
     {"/p", "http://Spa.Test/p?x=1", "http://Spa.Test:80/p", "http://Spa.Test:80/p/?x=1"}.each do |target|
       with_store do |store|
@@ -223,6 +260,24 @@ describe "Store#page_routes" do
       store.page_route_document(route).should eq(page)
       store.delete_flow(page).should be_true
       store.page_route_document(route).should_not be_nil # the POST may have answered with the page
+    end
+  end
+
+  # The application asks for its own address again, for data and not for the page.
+  it "opens the page and not what its script fetched from the same path" do
+    with_store do |store|
+      answer = ->(id : Int64, type : String) do
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n".to_slice, body: "x".to_slice, content_type: type))
+        store.flush
+        id
+      end
+      answer.call(pr_flow(store, "/app"), "text/html")
+      page = answer.call(pr_flow(store, "/app"), "Text/HTML; charset=utf-8")
+      answer.call(pr_flow(store, "/app?_rsc=1x2y"), "text/x-component")
+      pr_flow(store, "/app") # still waiting for its answer
+      store.record_page_routes("https", "spa.test", 443, ["/app#/orders"], "/app")
+      store.page_route_document(store.page_routes[0].first).should eq(page)
     end
   end
 

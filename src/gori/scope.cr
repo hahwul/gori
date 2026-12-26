@@ -613,13 +613,14 @@ module Gori
     end
 
     # Whether an INCLUDE names this address and no exclude takes it out: what lets a host nothing
-    # was captured from into the Sitemap. The include may spell the port, as the Sandbox lets it.
+    # was captured from into the Sitemap, and the DOM hooks into a page. A gate, so either rule may
+    # spell the port, a default one included, and the target never runs into the host (`gate_url`).
     def names?(scheme : String, host : String, port : Int32, target : String) : Bool
-      urls = {Scope.request_url(scheme, host, target), Url.request_url(scheme, host, target, port)}
+      urls = {Url.gate_url(scheme, host, target), Url.gate_url(scheme, host, target, port)}
       bare = HostPattern.normalize(host)
       @mutex.synchronize do
-        urls.any? { |u| down = url_down_unlocked(u); @includes.any?(&.matches?(u, host, down, bare)) } &&
-          urls.all? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare).nil? }
+        urls.any? { |u| down = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, down, bare, port)) } &&
+          urls.all? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare, gate: true).nil? }
       end
     end
 

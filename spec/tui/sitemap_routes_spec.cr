@@ -44,6 +44,16 @@ private def select_route(view : SitemapView, path : String) : Nil
   raise "no route #{path}"
 end
 
+# Put the cursor on the `nth` `{uuid}` row.
+private def select_fold(view : SitemapView, nth = 0) : Nil
+  folds = (0...view.row_count).select do |i|
+    view.select_index(i)
+    b = draw(view)
+    (0...20).any? { |y| b.row(y).includes?('▎') && b.row(y).includes?("{uuid}") }
+  end
+  view.select_index(folds[nth])
+end
+
 private def query(view : SitemapView, text : String) : Nil
   view.start_query
   text.each_char { |c| view.query_insert(c) }
@@ -100,6 +110,102 @@ describe "SitemapView — page routes" do
       view.selected_route.should eq(Gori::PageRoutes::Route.new("https", "spa.test", 443, "/app/users/42", newest))
       filter = view.selected_history_query.not_nil!
       store.search(Gori::QL.parse(filter), 10).map(&.target).sort!.should eq(["/api/a", "/api/b"])
+    end
+  end
+
+  it "lists what one page sent, and nothing a page with a longer address did" do
+    with_store do |store|
+      {"/users/1" => "/api/a", "/users/1/" => "/api/b", "/users/1?tab=x" => "/api/c", "/users/12" => "/api/d",
+       "/users/1/edit" => "/api/e", "/items(5)/a.b" => "/api/f", "/items(5)/axb" => "/api/g"}.each { |from, to| rt_flow(store, to, from) }
+      rt_flow(store, "/api/h?next=https://spa.test/users/1")
+      rt_flow(store, "/api/i", "/users/1#top") # no browser sends the fragment, but a client can
+      view = SitemapView.new
+      view.reload(store)
+      sent = ->(path : String) do
+        select_route(view, path)
+        store.search(Gori::QL.parse(view.selected_history_query.not_nil!), 10).map(&.target).sort!
+      end
+      sent.call("/users/1").should eq(["/api/a", "/api/b", "/api/c", "/api/i"])
+      sent.call("/users/12").should eq(["/api/d"])
+      sent.call("/items(5)/a.b").should eq(["/api/f"])
+    end
+  end
+
+  it "leads from a fold of pages to one of them, and to what they all sent" do
+    with_store do |store|
+      ids = {"6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "7f9619ff-8b86-4d01-b42d-00cf4fc964ff"}
+      doc = rt_flow(store, "/app", ctype: "text/html")
+      ids.each_with_index { |id, i| rt_flow(store, "/api/#{i}", "/users/#{id}") }
+      rt_flow(store, "/api/list", "/users")
+      store.record_page_routes("https", "spa.test", 443, ids.map { |id| "/app#/u/#{id}" }.to_a, "/app")
+      view = SitemapView.new
+      view.reload(store)
+      b = draw(view)
+      (0...20).count { |y| b.row(y).includes?("{uuid}") && b.row(y).includes?(" 2 routes ") }.should eq(2)
+
+      select_fold(view, 0) # below /app#/u
+      route = view.selected_route.not_nil!
+      {route.path, store.page_route_document(route)}.should eq({"/app/#/u/#{ids[0]}", doc})
+      view.selected_history_query.should be_nil # their requests name /app
+      view.selected_endpoint.should be_nil
+      view.selected_endpoint(:container).try(&.[:target]).should eq("/app/#/u")
+
+      select_fold(view, 1) # below /users
+      view.selected_route.try(&.path).should eq("/users/#{ids[0]}")
+      store.search(Gori::QL.parse(view.selected_history_query.not_nil!), 10).map(&.target).sort!.should eq(["/api/0", "/api/1"])
+    end
+  end
+
+  it "finds the pages below the values of a fold" do
+    with_store do |store|
+      {"6", "7"}.each { |c| rt_flow(store, "/api/#{c}", "/users/#{c}f9619ff-8b86-4d01-b42d-00cf4fc964ff/edit") }
+      view = SitemapView.new
+      view.reload(store)
+      select_fold(view)
+      view.selected_route.try(&.path).should eq("/users/6f9619ff-8b86-4d01-b42d-00cf4fc964ff/edit")
+      store.search(Gori::QL.parse(view.selected_history_query.not_nil!), 10).map(&.target).sort!.should eq(["/api/6", "/api/7"])
+    end
+  end
+
+  it "leaves a fold that holds a captured request to that request" do
+    with_store do |store|
+      ids = {"6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "7f9619ff-8b86-4d01-b42d-00cf4fc964ff"}
+      rt_flow(store, "/users/#{ids[1]}")
+      rt_flow(store, "/api/a", "/users/#{ids[0]}")
+      view = SitemapView.new
+      view.reload(store)
+      row_with(draw(view), "{uuid}").should contain("2 values GET")
+      select_fold(view)
+      view.selected_route.should be_nil
+      view.selected_endpoint.try(&.[:target]).should eq("/users/#{ids[1]}")
+      view.selected_history_query.should eq("host:spa.test path:/users")
+    end
+  end
+
+  it "treats a fold of pages as one when something below a page was captured" do
+    with_store do |store|
+      ids = {"6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "7f9619ff-8b86-4d01-b42d-00cf4fc964ff"}
+      ids.each_with_index { |id, i| rt_flow(store, "/api/#{i}", "/users/#{id}") }
+      rt_flow(store, "/users/#{ids[0]}/avatar")
+      view = SitemapView.new
+      view.reload(store)
+      row_with(draw(view), "{uuid}").should contain("2 routes")
+      select_fold(view)
+      view.selected_route.try(&.path).should eq("/users/#{ids[0]}")
+      store.search(Gori::QL.parse(view.selected_history_query.not_nil!), 10).map(&.target).sort!.should eq(["/api/0", "/api/1"])
+    end
+  end
+
+  it "keeps the pages among the marks" do
+    with_store do |store|
+      rt_flow(store, "/app", ctype: "text/html")
+      rt_flow(store, "/api/a", "/orders")
+      view = SitemapView.new
+      view.reload(store)
+      view.marked_routes.should be_empty
+      view.row_count.times { |i| view.select_index(i); view.toggle_mark }
+      view.marked_routes.map(&.path).should eq(["/orders"])
+      view.target_endpoints.map(&.[:target]).should_not contain("/orders") # or `r` opens it twice
     end
   end
 
@@ -169,7 +275,7 @@ describe "SitemapView — page routes" do
       b = draw(view)
       row_with(b, "app").should contain("GET")
       row_with(b, "spa.test").should contain("1 path")
-      row_with(b, "{uuid}").should contain("2 values")
+      row_with(b, "{uuid}").should contain("2 routes")
       view.row_count.times { |i| view.select_index(i); break if view.selected_scope_seed.try(&.[:pattern]) == "spa.test/app" }
       view.selected_scope_seed.should eq({match_type: "string", pattern: "spa.test/app"})
       patterns = (0...view.row_count).map { |i| view.select_index(i); view.selected_scope_seed.not_nil![:pattern] }
@@ -278,5 +384,12 @@ describe "Runner — `o`/`r` on a page route" do
       order = {"selected_route", "selected_js_ref", "selected_endpoint"}.map { |n| body.index(n).not_nil! }
       order.to_a.should eq(order.to_a.sort), m
     end
+  end
+
+  it "takes the marked pages into the batch, and starts Discover from a fold of pages" do
+    dir = File.join(__DIR__, "..", "..", "src", "gori", "tui", "runner")
+    File.read(File.join(dir, "sitemap.cr"))[/def sitemap_repeater_marked\b.*?\n  end/m].should contain("view.marked_routes")
+    File.read(File.join(dir, "discover.cr"))[/def sitemap_discover\b.*?\n  end/m]
+      .should contain("view.selected_endpoint || view.selected_endpoint(:container)")
   end
 end

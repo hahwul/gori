@@ -414,8 +414,11 @@ module Gori
         if existing = node.child?(seg) || (i == last ? captured_variant(node, seg, variants) : nil)
           node = existing
         else
+          # A document captured as `/app?v=1` is a leaf, so what lies below `/app` needs a folder
+          # beside it. That one a request did reach.
+          reached = i < last && captured_variant(node, seg, variants)
           node = node.child(seg)
-          node.unrequested = true
+          node.unrequested = !reached
         end
         acc = node.path.empty? ? "#{acc}/#{seg}" : node.path
         node.path = acc

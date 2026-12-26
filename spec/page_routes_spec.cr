@@ -89,6 +89,12 @@ describe Gori::PageRoutes do
       end
     end
 
+    # The rest of the answer went with the `&`, and what is left names a parameter and no page.
+    it "takes a parameter without a value for no route" do
+      {"/app#/state=", "/app#!/state=", "/app#/state%3D", "/app#/error_description=&access_token=s3cret",
+       "/app#/state=/x"}.each { |address| PR.reported(address).should eq({"/app", "/app"}), address }
+    end
+
     it "keeps a route whose punctuation is no parameter" do
       {"/r&d/team", "/a;b/c", "/item/YWJj==", "/item/YWJj%3D%3D/edit", "/list:all"}.each do |route|
         PR.reported("/app##{route}").should eq({"/app/##{route}", "/app##{route}"})
@@ -146,6 +152,15 @@ describe "Sitemap.attach_page_routes!" do
     hosts[0].children.map(&.label).should eq(["search?q=shoes", "shop"])
     hosts[0].children.map(&.route.try(&.flow_id)).should eq([nil, 1])
     hosts[0].child?("shop").not_nil!.unrequested?.should be_false
+  end
+
+  # `/app?v=1` is a leaf of its own, so what the app shows below `/app` needs a folder beside it.
+  # A request did reach that path.
+  it "does not call the folder of a document fetched with a query unrequested" do
+    hosts = tree("/app?v=1")
+    Gori::Sitemap.attach_page_routes!(hosts, [route("/app/orders"), route("/new/orders")])
+    hosts[0].children.map { |c| {c.label, c.unrequested?} }.should eq([{"app?v=1", false}, {"app", false}, {"new", true}])
+    hosts[0].child?("app").not_nil!.child?("orders").not_nil!.unrequested?.should be_true
   end
 
   it "adds no root: an origin the tree lacks was hidden by a lens" do
