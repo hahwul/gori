@@ -14,6 +14,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def handle_strip_filter_key(ev : Termisu::Event::Key) : Bool
     return false unless @overlay.none? && (ctl = @tabs[@active_tab]?)
     if ctl.subtab_filter_editing?
+      # Enter can re-anchor the selection directly in the controller.
+      @subtab_find_focus = false
       ctl.handle_subtab_filter_key(ev)
       return true
     end
@@ -113,7 +115,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when mark_chord?(ev)
       toggle_subtab_mark # `t` — mark this chip and step right, so `t t t` marks a run
     when !ev.ctrl? && !ev.alt? && c == '/' && @tabs[@active_tab]?.try(&.subtab_filter_shown?)
-      @tabs[@active_tab]?.try(&.start_subtab_filter) # open the `/` sub-tab filter bar
+      subtab_filter_open
     when find_subtab_chord?(ev)
       subtab_search_open # `f` — the ⌕ picker, reachable from any chip (see the note above)
     when find_affordance_key?(ev) && subtab_find_focused?

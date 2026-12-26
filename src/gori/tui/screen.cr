@@ -292,6 +292,7 @@ module Gori::Tui
   # grow-as-needed widgets"). All writes are bounds-checked.
   class Screen
     property scrollbars : Scrollbars?
+    property on_subtab_seek : Proc(Int32, Int32, Nil)?
 
     record PointerHit, caret : Int32, character : Int32?
     getter width : Int32

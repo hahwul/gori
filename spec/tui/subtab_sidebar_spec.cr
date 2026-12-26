@@ -188,6 +188,35 @@ private class SidebarRunner < Runner
     handle_wheel(Layout.compute(120, 32), 6, 8, dir)
   end
 
+  def mouse(x : Int32, y : Int32) : Nil
+    handle_mouse(Termisu::Event::Mouse.new(x + 1, y + 1, :left))
+  end
+
+  # Exercise the shell's capture gate with the real Notes badge as the target.
+  # Avoid opening unrelated overlays through the fake host.
+  private def press_left(layout : Layout, mx : Int32, my : Int32) : Nil
+    return if layout.menu.contains?(mx, my)
+    @tabs[@active_tab].as(NotesController).handle_click(layout.body, mx, my)
+  end
+
+  private def handle_right_click(layout : Layout, mx : Int32, my : Int32) : Nil
+    raise "unexpected right click"
+  end
+
+  def filter_key(key : Termisu::Event::Key) : Nil
+    handle_strip_filter_key(key).should be_true
+  end
+
+  def draw(width : Int32, height : Int32) : MemoryBackend
+    backend = MemoryBackend.new(width, height)
+    @backend = backend
+    screen = Screen.new(backend)
+    screen.scrollbars = @scrollbars = Scrollbars.new
+    render_body(screen, Layout.compute(width, height).body)
+    @scroll_layer = scroll_layer
+    backend
+  end
+
   def find_stop : Nil
     step_left_or_find
   end
@@ -248,6 +277,135 @@ describe "sidebar input ownership" do
         notes.subtab_index.should eq(1)
         runner.resize(68)
         runner.subtab_find_focused?.should be_false
+      end
+    end
+  end
+
+  it "keeps filter input out of Notes INS and ignores body clicks until Enter" do
+    {false, true}.each do |sidebar|
+      with_sidebars(sidebar ? "notes" : "project") do
+        TuiContract.with_session do |session|
+          notes = NotesController.new(FakeHost.new(session))
+          notes.view.set_current_text("Alpha")
+          notes.view.new_note
+          notes.view.set_current_text("Beta")
+          runner = SidebarRunner.allocate
+          runner.attach(notes, :subtabs)
+          runner.subtab_filter_open
+          runner.filter_key(TuiContract.plain('A'))
+          runner.filter_key(TuiContract.plain('l'))
+          backend = runner.draw(120, 32)
+          row = (0...32).find! { |y| backend.row(y).includes?("READ") }
+          x = backend.row(row).index!("READ") + 1
+          runner.mouse(x, row)
+          runner.focus.should eq(:subtabs)
+          notes.view.insert_mode?.should be_false
+          runner.filter_key(TuiContract.key(:enter))
+          notes.view.current_text.should eq("Alpha")
+          notes.view.insert_mode?.should be_false
+          editor = runner.draw(120, 32)
+          text_y = (0...32).find! { |y| editor.row(y).includes?("READ") }
+          runner.mouse(x, text_y)
+          notes.view.insert_mode?.should be_true
+          runner.subtab_filter_open
+          runner.filter_key(TuiContract.plain('a'))
+          runner.mouse(5, Layout.compute(120, 32).menu.y)
+          notes.subtab_filter_editing?.should be_false
+          notes.subtab_hidden.should be_nil
+        end
+      end
+    end
+  end
+
+  it "clears the old find stop when a sidebar filter selects another note" do
+    with_sidebars("notes") do
+      TuiContract.with_session do |session|
+        notes = NotesController.new(FakeHost.new(session))
+        notes.view.set_current_text("Alpha")
+        notes.view.new_note
+        notes.view.set_current_text("Beta")
+        notes.jump_subtab(0)
+        runner = SidebarRunner.allocate
+        runner.attach(notes, :subtabs)
+        runner.resize(68)
+        runner.find_stop
+        runner.subtab_find_focused?.should be_true
+        runner.draw(120, 32)
+        runner.subtab_filter_open
+        runner.filter_key(TuiContract.plain('B'))
+        runner.filter_key(TuiContract.key(:enter))
+        notes.subtab_index.should eq(1)
+        runner.resize(68)
+        runner.subtab_find_focused?.should be_false
+      end
+    end
+  end
+
+  it "maps rail clicks and thumb drags across hidden rows" do
+    with_sidebars("notes") do
+      bar = SubtabSidebar.layout(:notes, Rect.new(2, 3, 120, 5)).not_nil!
+      screen = Screen.new(MemoryBackend.new(128, 10))
+      bars = Scrollbars.new
+      screen.scrollbars = bars
+      picked = [] of {Int32, Int32}
+      screen.on_subtab_seek = ->(idx : Int32, top : Int32) { picked << {idx, top}; nil }
+      bar.render(screen, Array.new(12, "note"), 11, true, 0, Set{0, 2, 6, 10})
+      x = bar.rect.right - 1
+      bars.press(x, 4) { fail "unexpected native click" }.should be_true
+      picked.should eq([{1, 0}])
+      bars.press(x, 7) { fail "unexpected native click" }.should be_true
+      bars.drag(4).should be_true
+      bars.drag(6).should be_true
+      bars.drag(7).should be_true
+      picked.should eq([{1, 0}, {1, 0}, {7, 2}, {11, 4}])
+    end
+  end
+
+  it "keeps dirty Env and Hosts rows focused through reselect, jump, wheel and Scope" do
+    with_sidebars("project") do
+      TuiContract.with_session do |session|
+        host = FakeHost.new(session)
+        ctl = ProjectController.new(host)
+        area = Rect.new(2, 4, 116, 26)
+        {:env, :overrides}.each do |pane|
+          ctl.view.focus_pane(pane)
+          pane == :env ? ctl.view.env_add_start : ctl.view.ov_add_start
+          ctl.handle_body_key(TuiContract.plain('a'))
+          ctl.handle_click(area, 5, area.y + ctl.subtab_index + 1)
+          host.focus_requests.should be_empty
+          ctl.handle_click(area, 5, area.y + 1)
+          ctl.move_subtab(-1)
+          ctl.focus_scope
+          ctl.view.pane.should eq(pane)
+          ctl.view.inline_edit_dirty?.should be_true
+          ctl.handle_body_key(TuiContract.key(:escape))
+          ctl.move_subtab(-1)
+          ctl.view.pane.should_not eq(pane)
+        end
+      end
+    end
+  end
+
+  it "shows Project description edits down to one row and hit-tests the same text" do
+    with_sidebars("project") do
+      TuiContract.with_session do |session|
+        ctl = ProjectController.new(FakeHost.new(session))
+        ctl.view.enter_desc_insert!
+        ctl.view.insert('z')
+        {60, 120}.each do |width|
+          (1..10).each do |height|
+            rect = Rect.new(0, 0, width, height)
+            backend = MemoryBackend.new(width, height)
+            ctl.render_body(Screen.new(backend), rect, :body)
+            card = ctl.view.desc_card_rect(rect).not_nil!
+            inner = ctl.view.desc_inner(card)
+            inner.h.should be > 0
+            backend.row(inner.y).should contain("z")
+            ctl.view.pane_at(rect, inner.x, inner.y).should eq(:desc)
+            ctl.handle_click(rect, inner.x, inner.y)
+            ctl.view.desc_insert_mode?.should be_true
+          end
+        end
       end
     end
   end

@@ -151,7 +151,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   def repeater_filter_subtabs : Nil
-    repeater_controller.start_subtab_filter
+    subtab_filter_open
   end
 
   def repeater_close_subtab : Nil
