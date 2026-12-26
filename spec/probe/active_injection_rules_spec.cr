@@ -1107,9 +1107,9 @@ describe "Gori::Probe::Active::OpenRedirect" do
       host = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: https://app.test/cb\r\n\r\n",
         target: "/login?next=https%3A%2F%2Fapp.test%2Fcb", status: 302)
       {
-        {path, ->(v : String) { v.starts_with?('/') && !v.starts_with?("//") }, "gori-redir-probe.example"},
-        {host, ->(v : String) { v.starts_with?("https://app.test") }, "app.test.gori-redir-app.test"},
-        {host, ->(v : String) { v.ends_with?("app.test") }, "app.test.gori-redir-app.test"},
+        {path, ->(v : String) { v.starts_with?('/') && !v.starts_with?("//") }, "gori-redir-probe.example (backslash)"},
+        {host, ->(v : String) { v.starts_with?("https://app.test") }, "app.test.gori-redir-app.test (look-alike)"},
+        {host, ->(v : String) { v.ends_with?("app.test") }, "app.test.gori-redir-app.test (look-alike)"},
       }.each do |detail, allowed, to|
         server = SimBackend.new do |req|
           v = query_value(req, "next")
@@ -1117,7 +1117,7 @@ describe "Gori::Probe::Active::OpenRedirect" do
         end
         dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
           disabled: only_rule("open_redirect"))
-        dets.map(&.evidence).should eq(["param `next` redirected to #{to} (look-alike)"])
+        dets.map(&.evidence).should eq(["param `next` redirected to #{to}"])
         server.sent.size.should eq(3)
       end
       # A guard that compares the whole host holds.
@@ -1514,6 +1514,40 @@ describe "Gori::Probe::Active::Ssti" do
       dets.first.code.should eq("ssti")
       dets.first.severity.should eq(Gori::Store::Severity::High)
       dets.first.evidence.not_nil!.should eq("q")
+    end
+  end
+
+  # Django and Go's `text/template` have no arithmetic, so no product comes back.
+  it "flags an engine that says it cannot parse the expression" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      plan = probe.plan(detail).not_nil!
+      ["Could not parse the remainder: &#x27;*N&#x27; from &#x27;7*N&#x27;", "Could not parse the remainder: '*N' from '7*N'",
+       %(template: m:1: unexpected "*" in operand), %({"error":"template: m:1: unexpected \\"*\\" in operand"})].each do |page|
+        dets = probe.detections_all(plan, [resp.call(page.gsub('N', '7')), resp.call(page.gsub('N', '8'))], detail)
+        dets.map { |d| {d.severity, d.evidence} }.should eq([{Gori::Store::Severity::High, "q"}]), page
+      end
+      probe.detections_all(plan, [resp.call("Could not parse the remainder of your order")] * 2, detail).should be_empty
+      # A search that finds a post on the message prints the operand of the post, whatever was asked.
+      post = "Could not parse the remainder: '*7' from '7*7'"
+      probe.detections_all(plan, [resp.call(post)] * 2, detail).should be_empty
+      # A forum thread about Go's message has it without being asked.
+      go = %(template: m:1: unexpected "*" in operand)
+      thread = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", body: go)
+      probe.detections_all(plan, [resp.call(go)] * 2, thread).should be_empty
+    end
+  end
+
+  it "names the one parameter that an engine refused, and the request that shows it" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?msg=hi&page=1")
+      django = ProbeSimOrigin.new(->(req : String) {
+        operand = query_value(req, "msg")[/\{\{7(\*\d)\}\}/, 1]?
+        operand ? {"500 Internal Server Error", "", "Could not parse the remainder: '#{operand}'"} : {"200 OK", "", "Hello"}
+      })
+      found = probe_run_only("ssti", detail, django)
+      found.map(&.evidence).should eq(["msg"])
+      django.wire[found.first.leg].should contain("page=1 ")
     end
   end
 

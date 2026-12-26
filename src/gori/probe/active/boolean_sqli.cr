@@ -63,9 +63,20 @@ module Gori
         # A parameter that names the column to sort by, and a value that is one.
         SORT_PARAMS = Set{"sort", "order", "orderby", "order_by", "sortby", "sort_by", "sortfield", "sort_field",
                           "ordering", "sidx", "sort_column", "order_column"}
-        COLUMN    = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
-        DIRECTION = /\A(?:asc|desc)\z/i
-        SORTED    = /\A[a-z_][\w.]{0,60}(?: |\+|%20)(?:asc|desc)\z/i # `name desc`
+        # And those that hold a list of columns.
+        COLUMN_PARAMS = Set{"fields", "columns", "cols", "select", "group_by", "groupby"}
+        DIRECTION     = /\A(?:asc|desc)\z/i
+        COLUMN        = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
+        # `name desc`, `name:desc`, and the first of them alone
+        SORTED      = /\A[a-z_][\w.]{0,60}(?:[^\w]|%[0-9a-f]{2})+(?:asc|desc)\z/i
+        WORDS_APART = /\A[a-z_][\w.]{0,60}(?: |\+|%20)(?:asc|desc)\z/i
+        # A parameter whose number goes behind LIMIT or OFFSET, where `AND 1=1` fits nowhere, and those
+        # that name a column as often.
+        PAGING_PARAMS = Set{"limit", "offset", "per_page", "perpage", "page_size", "pagesize", "rows", "skip", "take"} +
+                        SIZE_PARAMS
+        SIZE_PARAMS = Set{"size", "start", "top", "length"}
+        # `{"price":1}`, `["name","asc"]`: a JSON parser skips a comment as well (Ruby's, Json.NET).
+        DOCUMENT = /\A(?:[\[{]|%5B|%7B)/i
 
         # `1,2,3`, as it stands between the parentheses of an IN.
         NUMBERS = /\A\d+(?:(?:,|%2C)\d+)+\z/i
@@ -75,19 +86,19 @@ module Gori
         # compared: one digit in the true leg, two in the false one, others for each repeat. So a
         # reflected pair moves the body by a single token in BOTH legs, which the
         # TRUE-leg-matches-baseline guard rejects before the legs are ever compared to each other.
-        # `echo` matches the decoded payload with any of the digits, as a page may print it, and
-        # keeps as `\\1` what was the value.
-        record Breakout, label : String, prefix : String, suffix : String, echo : Regex do
+        # `echo` matches the decoded payload with any of the digits, as a page may print it. `broken`
+        # is the false leg of a true one that compares nothing.
+        record Breakout, label : String, prefix : String, suffix : String, echo : Regex, broken : String = "" do
           def truthy(round : Int32) : InsertionPoints::Change
-            change(2 * round + 1, 2 * round + 1)
+            change(2 * round + 1, 2 * round + (broken.empty? ? 1 : 2))
           end
 
           def falsy(round : Int32) : InsertionPoints::Change
-            change(2 * round + 1, 2 * round + 2)
+            change(2 * round + 1, 2 * round + 2, broken.presence)
           end
 
-          private def change(a : Int32, b : Int32) : InsertionPoints::Change
-            wire = {prefix, suffix}.map(&.sub("{a}", a).sub("{b}", b))
+          private def change(a : Int32, b : Int32, instead : String? = nil) : InsertionPoints::Change
+            wire = {prefix, suffix}.map { |part| part.empty? ? part : (instead || part).sub("{a}", a).sub("{b}", b) }
             InsertionPoints::Change.new(prefix: wire[0], suffix: wire[1])
           end
         end
@@ -98,6 +109,8 @@ module Gori
         private EQUAL = %q((?:=|%3D|&#0?61;|&#x3D;|\\u003d))
         private OPEN  = "(?:\\(|%28|&#0?40;|&#x28;)"
         private CLOSE = "(?:\\)|%29|&#0?41;|&#x29;)"
+        private SLASH = %q((?:\\?/|%2F|&#0?47;|&#x2F;))
+        private STAR  = %q((?:\*|%2A|&#0?42;|&#x2A;))
 
         # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Asked of every parameter,
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
@@ -105,38 +118,51 @@ module Gori
         # not a parser error, so the loud rule stays silent. A numeric-context value wrapped in this
         # breakout errors out (`42' AND '1'='1`), so the TRUE leg diverges from the baseline and the
         # pair declines — no false positive, just no coverage, which NUMERIC_CTX fills.
-        STRING_CTX = Breakout.new("string", "", "%27%20AND%20%27{a}%27%3D%27{b}",
-          Utf8.tolerant(/#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135]#{QUOTE}#{EQUAL}#{QUOTE}[1-6]()/i))
+        STRING_CTX = Breakout.new("string", "", "%27%20and%20%27{a}%27%3D%27{b}",
+          Utf8.tolerant(/#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135]#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
 
         # LIKE '%…%' context: `%' AND '1%'='1` / `%' AND '1%'='2`. The usual shape of a search box,
         # where STRING_CTX cannot land: the `%'` the query itself appends closes the last literal,
         # so `'1'='1%'` is false and its TRUE leg returns nothing. By default a search box gets it, and
         # any other text.
-        LIKE_CTX = Breakout.new("like", "", "%25%27%20AND%20%27{a}%25%27%3D%27{b}",
-          Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]()/i))
+        LIKE_CTX = Breakout.new("like", "", "%25%27%20and%20%27{a}%25%27%3D%27{b}",
+          Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
 
         # NUMERIC context: ` AND 1=1` / ` AND 1=2`, for `id=42`-style parameters where the string
         # breakout above cannot land. By default only a value that is a number gets this second
         # pair: `WHERE id = alice` is no query an application runs. A number can sit in quotes too
         # (`WHERE zip = '42'`), so it adds to the string pair rather than replacing it.
-        NUMERIC_CTX = Breakout.new("numeric", "", "%20AND%20{a}%3D{b}",
-          Utf8.tolerant(/#{GAP}AND#{GAP}[135]#{EQUAL}[1-6]()/i))
+        NUMERIC_CTX = Breakout.new("numeric", "", "%20and%20{a}%3D{b}",
+          Utf8.tolerant(/#{GAP}AND#{GAP}[135]#{EQUAL}[1-6]/i))
+
+        # A list inside IN (…): `1,2,3) AND (1=1`.
+        LIST_CTX = Breakout.new("list", "", ")%20and%20({a}%3D{b}",
+          Utf8.tolerant(/#{CLOSE}#{GAP}AND#{GAP}#{OPEN}[135]#{EQUAL}[1-6]/i))
 
         # ORDER BY context: `CASE WHEN 1=1 THEN name ELSE NULL END`, which sorts like `name` itself,
         # and with `1=2` like nothing. A column cannot be a bound parameter, so it is concatenated
         # more often than most, and no predicate can follow it.
         ORDER_CTX = Breakout.new("sort", "CASE%20WHEN%20{a}%3D{b}%20THEN%20", "%20ELSE%20NULL%20END",
-          Utf8.tolerant(/CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}([\w.]{1,64})#{GAP}ELSE#{GAP}NULL#{GAP}END/i))
+          Utf8.tolerant(/CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}|#{GAP}ELSE#{GAP}NULL#{GAP}END/i))
 
         # A sort DIRECTION, which is no value a bound parameter can hold either: `desc,(CASE WHEN 1=1 THEN 1
         # ELSE (SELECT 1 UNION SELECT 2) END)` sorts by a constant as well, and with `1=2` fails with
         # more rows than a value may have (SQLite alone takes the first).
         DIRECTION_CTX = Breakout.new("direction", "", "%2C(CASE%20WHEN%20{a}%3D{b}%20THEN%201%20ELSE%20(SELECT%201%20UNION%20SELECT%202)%20END)",
-          Utf8.tolerant(/(?:,|%2C|&#0?44;)#{OPEN}CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}1#{GAP}ELSE#{GAP}#{OPEN}SELECT#{GAP}1#{GAP}UNION#{GAP}SELECT#{GAP}2#{CLOSE}#{GAP}END#{CLOSE}()/i))
+          Utf8.tolerant(/(?:,|%2C|&#0?44;)#{OPEN}CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}1#{GAP}ELSE#{GAP}#{OPEN}SELECT#{GAP}1#{GAP}UNION#{GAP}SELECT#{GAP}2#{CLOSE}#{GAP}END#{CLOSE}/i))
 
-        # A list inside IN (…): `1,2,3) AND (1=1`.
-        LIST_CTX = Breakout.new("list", "", ")%20AND%20({a}%3D{b}",
-          Utf8.tolerant(/#{CLOSE}#{GAP}AND#{GAP}#{OPEN}[135]#{EQUAL}[1-6]()/i))
+        # Either leg, and what a minifier leaves of the false one.
+        COMMENT_ECHO = Utf8.tolerant(/#{SLASH}#{STAR}[135](?:#{SLASH}[246]#{STAR}#{STAR}#{SLASH}|#{STAR}#{SLASH}#{STAR}#{SLASH}[246])|#{STAR}#{SLASH}[246]/i)
+
+        # Any place outside quotes that no predicate fits (`LIMIT 5`, `ORDER BY name DESC`, a list of
+        # columns): `/*1/2**/` is nothing to a SQL parser, and `/*1*/*/2` parses nowhere. Both begin
+        # alike and are made of the same characters, so what reads a value up to its first odd one, splits
+        # it at a slash, takes only its digits, or minds its length takes the two for one. It goes with the two pairs above and does not replace them: a block list may name `/*`,
+        # and a handler may answer an error with the very order that was asked for.
+        COMMENT_CTX = Breakout.new("comment", "", "%2F%2A{a}%2F{b}%2A%2A%2F", COMMENT_ECHO, broken: BROKEN_COMMENT)
+        # In front of `name:desc`, whose direction the server mostly picks itself.
+        COMMENT_BEFORE_CTX = Breakout.new("comment before", "%2F%2A{a}%2F{b}%2A%2A%2F", "", COMMENT_ECHO, broken: BROKEN_COMMENT)
+        BROKEN_COMMENT     = "%2F%2A{a}%2A%2F%2A%2F{b}"
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
@@ -146,12 +172,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # One request for the captured page and one per parameter that reaches no query, or two for a
-        # number and for text; `PairedRule` has what a candidate adds. Two breakouts at most by default. AGGRESSIVE
+        # One request for the captured page and one per parameter that reaches no query, two for a
+        # number and for text, or three for a column; `PairedRule` has what a candidate adds. AGGRESSIVE
         # sends more (every breakout, ≤10 params) but the sub-tab annotation reports the default
         # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(2 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
+          2..PairedRule.most(3 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -181,16 +207,18 @@ module Gori
         end
 
         # One gate per parameter, the quotes of `error_based_sqli`: behind them no query parses. They
-        # speak for the LIKE pair of a parameter that is no search field, which few need. The other
+        # speak for the LIKE pair of a parameter that is no search field, which few need, and for the
+        # comment behind a number, since every list has one and few concatenate it. The other
         # pairs are asked in any case, since a handler that catches the error may answer with the very
-        # page that was captured (`{"available":false}`).
+        # page that was captured (`{"available":false}`), or takes the quotes out.
         private def gates(plan : Plan) : Int32
           plan.params.size
         end
 
         private def gate(plan : Plan, index : Int32) : Int32?
           owner, breakout = asked(plan)[index]? || return nil
-          owner if breakout.label == LIKE_CTX.label && !search?(plan.params[owner].name)
+          param = plan.params[owner]
+          owner if (!breakout.broken.empty? && numeric?(param.canary)) || (breakout.label == LIKE_CTX.label && !search?(param.name))
         end
 
         # Nor is the LIKE pair asked of a validator, which refuses the string pair's false leg as it
@@ -198,6 +226,7 @@ module Gori
         private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           return true if super
           owner = gate(plan, index) || return false
+          return false unless asked(plan)[index][1].label == LIKE_CTX.label
           string = asked(plan).index { |(param, _)| param == owner } || return false
           quotes, leg = results[1 + owner]?, results[unlike_leg(plan, string)]?
           return false unless quotes && leg && Evidence.complete?(quotes) && Evidence.complete?(leg)
@@ -244,17 +273,17 @@ module Gori
         private def without_echo(text : String) : String
           text = text.gsub(GATE_ECHO, "") if GATE_ECHO.matches?(text)
           return text unless ECHO.matches?(text)
-          BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "\\1") }
+          BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "") }
         end
 
         # What AGGRESSIVE asks of every parameter, and those that need a value of their kind (`fitted`).
         GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
-        FITTED    = {"sort" => ORDER_CTX, "dir" => DIRECTION_CTX, "list" => LIST_CTX}
+        FITTED    = {"sort" => ORDER_CTX, "dir" => DIRECTION_CTX, "list" => LIST_CTX, "comment" => COMMENT_CTX, "before" => COMMENT_BEFORE_CTX}
         BREAKOUTS = GENERAL + FITTED.values
 
         # What every `echo` holds. PCRE looks for its first letters far faster than for the many
         # spellings of a quote that the patterns themselves start with.
-        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{OPEN})?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|CASE#{GAP}WHEN#{GAP}[135]/i)
+        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{OPEN})?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|#{STAR}#{SLASH}|CASE#{GAP}WHEN#{GAP}[135]/i)
 
         # The quotes of a gate, as a page prints them behind the value.
         GATE_ECHO = Utf8.tolerant(/#{QUOTE}(?:\\?"|&#0?34;|&#x22;|&quot;|%22|\\u0022)/i)
@@ -278,18 +307,35 @@ module Gori
         # The breakouts one param gets, by its name and its captured value as spelled.
         private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool = false) : Array(Breakout)
           fitted = fitted(field(name), raw_value.scrub)
-          return fitted ? GENERAL + [fitted] : GENERAL if aggressive
-          return [STRING_CTX, fitted] if fitted
-          return [STRING_CTX, LIKE_CTX] if search?(name)
-          return [STRING_CTX, NUMERIC_CTX] if numeric?(raw_value)
+          return GENERAL + fitted if aggressive
+          # No query compares anything with `desc`.
+          return fitted if fitted.includes?(DIRECTION_CTX)
+          return [STRING_CTX, LIKE_CTX] if fitted.empty? && search?(name)
+          return [STRING_CTX, NUMERIC_CTX] + fitted if numeric?(raw_value) && !paging?(field(name))
+          return [STRING_CTX] + fitted unless fitted.empty?
           # A filter by a part of a name goes by the name of its column (`?title=lamp`).
           login || raw_value.empty? || TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX] : [STRING_CTX, LIKE_CTX]
         end
 
-        private def fitted(key : String, value : String) : Breakout?
-          return DIRECTION_CTX if DIRECTION.matches?(value) || (SORT_PARAMS.includes?(key) && SORTED.matches?(value))
-          return LIST_CTX if NUMBERS.matches?(value)
-          ORDER_CTX if SORT_PARAMS.includes?(key) && COLUMN.matches?(value)
+        private def fitted(key : String, value : String) : Array(Breakout)
+          return [DIRECTION_CTX, COMMENT_CTX] if DIRECTION.matches?(value)
+          return [LIST_CTX] if NUMBERS.matches?(value)
+          return PAGING_PARAMS.includes?(key) ? [COMMENT_CTX] : [] of Breakout if NUMERIC_VALUE.matches?(value)
+          return [] of Breakout if value.empty? || DOCUMENT.matches?(value)
+          sort = SORT_PARAMS.includes?(key)
+          sort || COLUMN_PARAMS.includes?(key) ? columns(value, sort) : [] of Breakout
+        end
+
+        # The breakouts of a value that names a column or more, in a sort field or a list.
+        private def columns(value : String, sort : Bool) : Array(Breakout)
+          return [DIRECTION_CTX, COMMENT_BEFORE_CTX] if sort && WORDS_APART.matches?(value)
+          return [COMMENT_BEFORE_CTX] if SORTED.matches?(value)
+          sort && COLUMN.matches?(value) ? [ORDER_CTX, COMMENT_CTX] : [COMMENT_CTX]
+        end
+
+        # Whether its number stands behind LIMIT or OFFSET and nowhere else.
+        private def paging?(key : String) : Bool
+          PAGING_PARAMS.includes?(key) && !SIZE_PARAMS.includes?(key)
         end
 
         private def numeric?(raw_value : String) : Bool
@@ -298,7 +344,7 @@ module Gori
 
         # Suffix with |aggr under aggressive opts: aggressive adds breakouts, so the
         # ACTIVE↔AGGRESSIVE backfill re-arm must not suppress an already-seen surface before the
-        # wider breakouts run. By default `|num`, `|sort` and the like name the params that get a pair for their
+        # wider breakouts run. By default `|num`, `|list` and the like name the params that get a pair for their
         # value, so an earlier `?id=alice` does not stand for a later `?id=42`.
         private def key_string(detail : Store::FlowDetail, method : String, path : String,
                                slots : Array(InsertionPoints::Slot), opts : Options) : String

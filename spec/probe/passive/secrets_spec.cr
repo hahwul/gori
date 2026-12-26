@@ -1,16 +1,21 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
 
+# `n` letters and digits with no run in them, as a real token has.
+private def token(n : Int32) : String
+  ("k7Qx2Rv9Tz4Wm" * (n // 13 + 1))[0, n]
+end
+
 describe Gori::Probe::Passive::Secrets do
   it "recognizes classic and routable GitLab tokens and both pipeline trigger lengths" do
     with_store do |store|
       {
-        {"glpat-" + "a" * 20, "GitLab token"},
-        {"glpat-" + "a" * 19 + "-", "GitLab token"},
-        {"glpat-" + "a" * 27 + ".0r03gxo7s", "GitLab token"},
-        {"acme-glpat-" + "a" * 300 + ".01.0r03gxo7s", "GitLab token"},
-        {"glptt-" + "a" * 19 + "-", "GitLab pipeline trigger token"},
-        {"glptt-" + "a" * 40, "GitLab pipeline trigger token"},
+        {"glpat-" + token(20), "GitLab token"},
+        {"glpat-" + token(19) + "-", "GitLab token"},
+        {"glpat-" + token(27) + ".0r03gxo7s", "GitLab token"},
+        {"acme-glpat-" + token(300) + ".01.0r03gxo7s", "GitLab token"},
+        {"glptt-" + token(19) + "-", "GitLab pipeline trigger token"},
+        {"glptt-" + token(40), "GitLab pipeline trigger token"},
       }.each do |token, label|
         findings = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
           content_type: "application/json", body: %({"credential":"#{token}"}))
@@ -21,15 +26,15 @@ describe Gori::Probe::Passive::Secrets do
 
   it "rejects near misses at the GitLab token boundaries" do
     [
-      "glpat-" + "a" * 20 + "-",
-      "glpat-" + "a" * 26 + ".0r03gxo7s",
-      "glpat-" + "a" * 301 + ".01.0r03gxo7s",
-      "glpat-" + "a" * 27 + ".01.0r03gxo7ss",
-      "glpat-" + "a" * 27 + ".1.0r03gxo7s",
-      "glptt-" + "a" * 19,
-      "glptt-" + "a" * 20 + "-",
-      "glptt-" + "a" * 40 + "_",
-      "pre_glptt-" + "a" * 40,
+      "glpat-" + token(20) + "-",
+      "glpat-" + token(26) + ".0r03gxo7s",
+      "glpat-" + token(301) + ".01.0r03gxo7s",
+      "glpat-" + token(27) + ".01.0r03gxo7ss",
+      "glpat-" + token(27) + ".1.0r03gxo7s",
+      "glptt-" + token(19),
+      "glptt-" + token(20) + "-",
+      "glptt-" + token(40) + "_",
+      "pre_glptt-" + token(40),
     ].each do |text|
       Gori::Probe::Passive::Secrets.patterns.none? { |pattern, _| pattern.matches?(text) }.should be_true
     end
@@ -107,7 +112,7 @@ describe Gori::Probe::Passive::Secrets do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
         target: "/ws", status: 101, content_type: nil, req_headers: "Upgrade: websocket\r\nConnection: Upgrade\r\n")
-      payload = "glptt-" + "a" * 40
+      payload = "glptt-" + token(40)
       messages = [Gori::Store::WsMessage.new(1_i64, detail.row.id, nil, 1_i64, "in", 1, payload.to_slice)]
       findings = Gori::Probe::Passive.analyze(detail, messages)
       findings.select(&.code.==("secret_in_ws")).map(&.evidence).should eq(["GitLab pipeline trigger token"])
@@ -224,16 +229,16 @@ describe Gori::Probe::Passive::Secrets do
     alnum, hex = "a1B2c3D4", "0a1b2c3d"
     telegram = ":AA" + alnum * 4 + "x"
     {
-      "https://api.telegram.org/bot1234567890#{telegram}/sendMessage"            => "Telegram bot token",
-      "1234567890#{telegram}"                                                    => "Telegram bot token",
-      "https://hooks.slack.com/workflows/T0ABC/A0ABC/123456789/#{alnum * 3}"     => "Slack webhook url",
-      "https://hooks.slack.com/triggers/T0ABC/123456789/#{hex * 4}"              => "Slack webhook url",
-      "https://discord.com/api/v10/webhooks/123456789012345678/#{alnum * 8}abcd" => "Discord webhook url",
+      "https://api.telegram.org/bot4802173659#{telegram}/sendMessage"            => "Telegram bot token",
+      "4802173659#{telegram}"                                                    => "Telegram bot token",
+      "https://hooks.slack.com/workflows/T0ABC/A0ABC/480217365/#{alnum * 3}"     => "Slack webhook url",
+      "https://hooks.slack.com/triggers/T0ABC/480217365/#{hex * 4}"              => "Slack webhook url",
+      "https://discord.com/api/v10/webhooks/480217365902718364/#{alnum * 8}abcd" => "Discord webhook url",
       "hvs.#{alnum * 3}"                                                         => "HashiCorp Vault token",
       "#{alnum}a1B2c3.atlasv1.#{alnum * 8}abc"                                   => "Terraform Cloud token",
       "pat#{alnum}a1B2c3.#{hex * 8}"                                             => "Airtable access token",
       "pat-na1-#{hex}-1234-1234-1234-#{hex}0a1b"                                 => "HubSpot access token",
-      "ntn_12345678901#{alnum * 4}abc"                                           => "Notion token",
+      "ntn_48021736590#{alnum * 4}abc"                                           => "Notion token",
       "lin_api_#{alnum * 5}"                                                     => "Linear API key",
       "NRAK-#{"A1B2C3D4E" * 3}"                                                  => "New Relic user key",
       "PMAK-#{hex * 3}-#{hex * 4}0a"                                             => "Postman API key",
@@ -245,8 +250,47 @@ describe Gori::Probe::Passive::Secrets do
       {text, label.call(text)}.should eq({text, [name]})
       {text, label.call("x#{text}")}.should eq({text, [] of String}) unless text.starts_with?("https")
     end
-    ["x1234567890#{telegram}", "12345678901#{telegram}", "x.atlasv1.#{alnum * 8}abc", "hvs.#{"abcdefgh" * 3}"]
+    ["x4802173659#{telegram}", "48021736590#{telegram}", "x.atlasv1.#{alnum * 8}abc", "hvs.#{"abcdefgh" * 3}"]
       .each { |text| {text, label.call(text)}.should eq({text, [] of String}) }
+  end
+
+  it "passes over a key that documentation made up" do
+    matched = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.any? { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) } }
+    ["sk_live_yourSecretKeyHere1234", "ghp" + "_1234567890abcdefghijklmnopqrstuvwxyz", "ghp" + "_#{"a" * 36}",
+     "github_pat_YOUR_TOKEN_GOES_RIGHT_HERE", "AKIAABCDEFGHIJKLMNOP", "npm_#{"A" * 36}", "xoxb-your-token-123"]
+      .each { |text| {text, matched.call(text)}.should eq({text, false}) }
+    # A database password may be any of it, and so may its host.
+    ["postgres://app:kX12345678Lq@db.example-app.io/x", "Server=db.your-corp.net;Database=app;User Id=sa;Password=Tr0ub4dor&3"]
+      .each { |text| {text, matched.call(text)}.should eq({text, true}) }
+  end
+
+  it "knows the connection string and the machine key of a .NET configuration" do
+    label = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.select { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) }.map(&.[1]) }
+    string = "database connection string with a password"
+    {
+      %(connectionString="Data Source=SQL01;Initial Catalog=App;User ID=sa;Password=Tr0ub4dor3" providerName) => [string],
+      %({"Default":"Host=db1;Port=5432;Database=app;Username=app;Password=Tr0ub4dor3"})                       => [string],
+      %(<machineKey validationKey="#{"9F3A" * 16}" decryptionKey="AutoGenerate" />)                           => ["ASP.NET machineKey"],
+      "Server=localhost;Database=app;User Id=sa;Password=Tr0ub4dor3"                                          => [] of String,
+      "Server=db1;Database=app;User Id=sa;Password=<password>"                                                => [] of String,
+      "Server=db1;Database=app;Integrated Security=true"                                                      => [] of String,
+      "server=r;user=o.user;password=o.password;connect()"                                                    => [] of String,
+    }.each { |text, labels| {text, label.call(text)}.should eq({text, labels}) }
+    # What a script puts there, and the words of a README when they are all there is.
+    ["getPass(a);", "arguments[3];", "null;", "r+o;", "a.b.c;", "postgres", "P@ssw0rd;", "admin", "change-me;", "tiger;", "12345678;", "REDACTED", "UserPassword", "Str0ngP@ssword!;", "enter_password_here"]
+      .each { |value| {value, label.call("Server=db1;User Id=sa;Password=#{value}")}.should eq({value, [] of String}) }
+    ["dec(get(a));", "t[k].v;", "atob(e.getItem(", "f()", "x[0];"]
+      .each { |value| {value, label.call("Server=db1;User Id=sa;Password=#{value}")}.should eq({value, [] of String}) }
+    # The user's name again is a compose file's, on a host with no dot.
+    label.call("Host=rabbitmq;Username=guest;Password=guest;").should be_empty
+    label.call("Host=mq.acme.test;Username=guest;Password=guest;").should eq([string])
+    label.call("Host=rabbitmq;Username=guest;Password=guest7Yq;").should eq([string])
+    ["k7Qz(m2!Lp9;", "Zt[84kfLq1;", "k9$Lm2!x;", "Summer2024!;", "app_7Yq2", "admin@2023corp;", "testing-Blue42;", "Abc+def12/==;"]
+      .each { |value| {value, label.call("Server=db1;User Id=sa;Password=#{value}")}.should eq({value, [string]}) }
+    ["Server=a;User=x;" * 16_000 + ";Password=", "Server=a;user=b;password=o.p;" * 9_000, "password=" + "user=Host=a;" * 20_000,
+     ("Host=a;" * 6 + "user=b;" * 6 + "password=" + "_" * 100 + ";") * 1_500].each do |dense|
+      Time.measure { label.call(dense) }.should be < 250.milliseconds
+    end
   end
 
   it "is through a script of nothing but token beginnings at once" do

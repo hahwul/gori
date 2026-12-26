@@ -54,6 +54,17 @@ describe Gori::Probe::Passive::SourceMap do
     end
   end
 
+  it "leaves the map of a public library alone" do
+    with_store do |store|
+      body = "x\n//# sourceMappingURL=a.map\n".to_slice
+      ["/js/bootstrap.bundle.min.js", "/js/jquery-3.7.1.min.js?v=2", "/js/purify.min.js", "/js/vue.global.prod.js", "/js/chart.umd.js", "/js/jquery-3.4.1.55e7cbb9ba48.js", "/js/d3.v7.min.js",
+       "/js/jquery-3.7.1.min.f9c7afd05729.js", "/js/jquery-3.7.1-#{"0f" * 32}.js"]
+        .each { |target| {target, maps(store, target: target, body: body).size}.should eq({target, 0}) }
+      ["/js/app.js", "/js/jquery.checkout.js", "/js/reactor.js", "/js/vue-shop.min.js", "/js/chart.js", "/js/vue.8ab412cd.js", "/js/bootstrap.4f2a9c1b.js", "/js/bootstrap.min.8ab412cd.js", "/js/jquery#{".1" * 24}_.js"]
+        .each { |target| {target, maps(store, target: target, body: body).size}.should eq({target, 1}) }
+    end
+  end
+
   it "flags the legacy //@ and block-comment forms" do
     with_store do |store|
       maps(store, body: "x\n//@ sourceMappingURL=a.map\n".to_slice).size.should eq(1)

@@ -64,7 +64,17 @@ module Gori
         # truncated bodies only, and only after the free prefix scan has already missed.
         TAIL_WINDOW = 8 * 1024
 
+        # A library that everyone can read already: its map tells nothing about the site, and one that
+        # is met first would stand in the issue for the application's own. A hash with no version in front
+        # is a bundler's, which names a chunk of the application so (`vue.8ab412cd.js`).
+        class_getter public_library : Regex { /\A(?:jquery|bootstrap|popper|swiper|slick|select2|moment|d3|leaflet|lodash|underscore|angular|vue|react(?:-dom)?|axios|purify|chart(?=[.\-](?:v?\d|min|umd))|htmx|alpine|sweetalert2?|fullcalendar)(?:[.\-](?:(v?\d{1,3}(?:\.\d+(?=[.\-]))*+(?=[.\-]))|core|min|slim|bundle|umd|esm|module|global|prod|production|runtime|ui|migrate|with-locales|all))*(?(1)(?:[.\-][0-9a-f]{8,64})?(?:[.\-]min)?)\.m?js\z/i }
+
+        def self.public_library?(path : String) : Bool
+          SourceMap.public_library.matches?(path.partition('?')[0].rpartition('/')[2].scrub)
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
+          return if SourceMap.public_library?(ctx.req.target)
           if ref = SourceMap.reference(ctx)
             emit(ctx, acc, ref)
           end

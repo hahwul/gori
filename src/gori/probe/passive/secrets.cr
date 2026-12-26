@@ -36,8 +36,21 @@ module Gori
         # Does `text` hold a real match of one `patterns` entry, a placeholder not being one?
         def self.leaked?(pattern : Regex, prefilter : Regex?, text : String) : Bool
           return false unless (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
-          text.scan(pattern) { |m| return true unless masked.matches?(m[0]) }
+          text.scan(pattern) { |m| return true unless placeholder?(m[0]) }
           false
+        end
+
+        # The same written another way: the digits, the alphabet, one letter over and over, or words
+        # (`sk_live_yourSecretKeyHere`, `ghp_1234567890abcdefghij…`). One random key in 100,000 holds
+        # one of these.
+        class_getter sample : Regex { Utf8.tolerant(/([A-Za-z0-9])\1{7}|12345678|(?i:abcdefgh)|[Yy]our|YOUR|(?i:example|placeholder|replace|redacted)/) }
+
+        # Asked of a vendor's key only: a database password may be `12345678` and its host
+        # `db.example-app.io`, and those match with the `@` or the `;` between them, a PEM block with
+        # its dashes.
+        def self.placeholder?(match : String) : Bool
+          return true if masked.matches?(match)
+          !match.includes?('@') && !match.includes?(';') && !match.starts_with?('-') && sample.matches?(match)
         end
 
         # The third field is an optional prefilter, true of every text the pattern matches. A
@@ -189,6 +202,13 @@ module Gori
             # is `root:rootpassword`. JDBC's `sqlserver://host:1433;user=a@b` has a port there.
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net|mongodb\.net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
+            # The same as .NET writes it (`Server=db1;Database=app;User Id=sa;Password=…`), which takes a
+            # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
+            # `null`. The words of a README are none either, when they are all there is, nor is the user's
+            # name again on a host with no dot, as above.
+            {/\b(?:[Dd]ata [Ss]ource|[Ss]erver|[Aa]ddress|[Hh]ost)\s?=\s?(?!localhost|127\.|\(|\.[;\\]|\[|<|\{)(?>([^;"'<>\r\n=.]{1,200});|[^;"'<>\r\n=]{1,200};)(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Uu]ser(?:\s?I[Dd]|\s?id|[Nn]ame)?|UID|[Uu]id)\s?=\s?([^;"'<>\r\n]{1,128});(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Pp]assword|PWD|[Pp]wd)\s?=\s?(?![\w$]{1,20}\.[A-Za-z_$][\w$.]{0,60}+[;,)|]|[A-Za-z_$][\w$.]{0,60}+(?:[(\[](?:["'\])]|[\w$.]{1,60}+[(\[\]),+])|\+["'])|(?(1)\2(?![^;"'<>\s\\&])|(?!))|(?:null|undefined|void|this|new|await)\b|[*<{$%#\[(]|1234\d{0,6}+(?![^;"'<>\s\\&])|(?i:my|your|pass|pwd|secret|change|xxx)|(?i:p[a@4]ssw[0o]rd|passwd|pass|pwd|secret|new|enter|str[0o]ng|username|user|database|db|root|admin|super|the|app|some|random|test|example|string|here|redacted|postgres|mysql|mongo|tiger|sa|[_\-]){1,12}+[\d!]{0,4}+(?![^;"'<>\s\\&]))[^;"'<>\s\\&]{4,128}/,
+             "database connection string with a password", /(?:[Pp]assword|PWD|[Pp]wd)\s?=/},
+            {/<machineKey [^>]{0,400}?(?:validation|decryption)Key="[0-9A-Fa-f]{32,}"/, "ASP.NET machineKey", /<machineKey /},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?)} }
         end
 

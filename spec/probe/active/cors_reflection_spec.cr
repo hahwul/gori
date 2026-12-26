@@ -310,6 +310,19 @@ describe A::CorsNullOrigin do
     end
   end
 
+  it "asks once for paths that differ in an id" do
+    with_store do |store|
+      key = ->(target : String) {
+        A::CorsReflection.new.dedup_key(probe_capture_flow(store, CAPTURED, host: "api.acme.com", target: target, content_type: "application/json"))
+      }
+      one = key.call("/v1/orders/42/items").should_not be_nil
+      key.call("/v1/orders/43/items").should eq(one)
+      uuid = key.call("/v1/users/7c9e6679-7425-40de-944b-e07fc1f90ae7")
+      key.call("/v1/users/0f8fad5b-d9cb-469f-a165-70867728950e").should eq(uuid)
+      key.call("/v1/users/settings").should_not eq(uuid)
+    end
+  end
+
   it "does not plan an endpoint that does no CORS" do
     with_store do |store|
       rule.plan(cors_flow(store, "HTTP/1.1 200 OK\r\n\r\n")).should be_nil

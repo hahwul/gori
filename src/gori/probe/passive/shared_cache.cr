@@ -1,3 +1,4 @@
+require "../../cache_status"
 require "./rule"
 require "./cache_control"
 require "./cacheable_api"
@@ -21,7 +22,8 @@ module Gori
       # Both gate on the server having said so EXPLICITLY, never on the heuristic "no directives,
       # so a cache may guess". That guess is true of most of the web and would make this rule fire
       # everywhere. `cacheable_set_cookie` requires `public` / `s-maxage` (a shared cache was
-      # invited); `cors_no_vary_origin` also fires on a positive `max-age` (RFC 9111 lets a shared
+      # invited), or a session cookie on an answer whose headers say it came out of a shared cache,
+      # whatever it had been told; `cors_no_vary_origin` also fires on a positive `max-age` (RFC 9111 lets a shared
       # cache honour that) but not on `private`, which is the server telling shared caches to keep
       # out — a `private, max-age=60` API response is a browser cache, not a CDN.
       #
@@ -31,7 +33,7 @@ module Gori
       class SharedCache < Rule
         def info : RuleInfo
           RuleInfo.new("shared_cache", "Shared-cache exposure",
-            "Flags a Set-Cookie on a publicly cacheable response, and a reflected CORS origin cached without Vary: Origin.",
+            "Flags a Set-Cookie on a publicly cacheable response, a session cookie on one served from a shared cache, and a reflected CORS origin cached without Vary: Origin.",
             Category::HEADERS)
         end
 
@@ -54,21 +56,42 @@ module Gori
           cookies = resp.headers.get_all("Set-Cookie")
           return if cookies.empty?
           return unless ctx.req.method.in?("GET", "HEAD") # an answer to POST is not reused
-          return unless CacheControl.shared_storeable?(parts)
           return if withholds_set_cookie?(parts)
-          return if always_revalidated?(parts)
-          # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
-          # after its own cache, on every static file of the site.
-          # Nor is a cookie that is being taken away anyone's session.
-          names = cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c) }
+          storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
+          why = storeable ? directive_evidence(parts) : served_from_cache(resp)
+          return unless why
+          names = kept_cookies(cookies)
           return if names.empty?
-          session = names.any? { |n| SharedCache.session_ish.matches?(n) }
+          severity = names.any? { |n| SharedCache.session_ish.matches?(n) } ? Store::Severity::High : Store::Severity::Medium
+          title = "Set-Cookie on a response #{storeable ? "a shared cache may store" : "served from a shared cache"}"
+          return unless storeable || severity.high?
+          acc << Detection.new("cacheable_set_cookie", Category::HEADERS, ctx.host, ctx.url, title, severity, "#{named(names)} (#{why})", ctx.fid)
+        end
+
+        # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
+        # after its own cache, on every static file of the site.
+        # Nor is a cookie that is being taken away anyone's session.
+        private def kept_cookies(cookies : Array(String)) : Array(String)
+          cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c) }
+        end
+
+        private def named(names : Array(String)) : String
           shown = names.first(MAX_COOKIE_NAMES).join(" ")
-          shown = "#{shown} …" if names.size > MAX_COOKIE_NAMES
-          acc << Detection.new("cacheable_set_cookie", Category::HEADERS, ctx.host, ctx.url,
-            "Set-Cookie on a response a shared cache may store",
-            session ? Store::Severity::High : Store::Severity::Medium,
-            "#{shown} (#{directive_evidence(parts)})", ctx.fid)
+          names.size > MAX_COOKIE_NAMES ? "#{shown} …" : shown
+        end
+
+        # What these add to an answer: Cloudflare, Vercel and Netlify. None of them stores an answer
+        # with a cookie, nor does Fastly (`X-Served-By: cache-icn1450023-ICN`) unless told to, and all
+        # of them run code at the edge that sets one behind the cache.
+        EDGE_HEADERS = {"CF-Cache-Status", "X-Vercel-Cache", "X-NF-Request-ID"}
+
+        # A cache that kept the answer against what its headers ask says so itself.
+        private def served_from_cache(resp : Proxy::Codec::RawResponse) : String?
+          age = resp.headers.get?("Age").try(&.strip.to_i?) || return nil
+          return nil unless age > 0 && CacheStatus.classify(resp.headers).hit?
+          return nil if EDGE_HEADERS.any? { |name| resp.headers.get?(name) }
+          return nil if resp.headers.get?("X-Served-By").try(&.starts_with?("cache-"))
+          "served from cache, Age: #{age}"
         end
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,

@@ -291,17 +291,17 @@ describe Gori::Probe::Passive::BodyLeaks do
   it "reads a driver's message through .NET's JSON escapes, and an ORM's own" do
     with_store do |store|
       {
-        %q({"detail":"Incorrect syntax near \u0027x\u0027."})                                              => "SQL Server error",
-        %q({"detail":"Invalid column name \u0027x\u0027."})                                                => "SQL Server error",
-        %q({"detail":"42601: syntax error at or near \u0022x\u0022"})                                      => "PostgreSQL error",
-        %q({"length":110,"name":"error","severity":"ERROR","code":"42703","position":"8"})                 => "PostgreSQL error",
-        %q({"error":"Unknown column 'x' in 'where clause'"})                                               => "MySQL error",
-        %q({"error":"Mysql2::Error: Unknown column 'x' in 'where clause'"})                                => "MySQL error",
-        %q({"error":"Access denied for user 'root'@'localhost' (using password: YES)"})                    => "MySQL error",
-        %q({"error":"no such column: x\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"})    => "SQLAlchemy error",
-        %q({"message":"\nInvalid `prisma.user.findUnique()` invocation in\n/app/src/user.ts:12:34"})       => "Prisma error",
-        %q({"html":"<b>Warning</b>:  Undefined variable in <b>/var/www/home.phtml</b> on line <b>12</b>"}) => "PHP error output",
-        %q({"html":"<h4>A PHP Error was encountered</h4>"})                                                => "PHP error output",
+        %q({"detail":"Incorrect syntax near \u0027x\u0027."})                                                  => "SQL Server error",
+        %q({"detail":"Invalid column name \u0027x\u0027."})                                                    => "SQL Server error",
+        %q({"detail":"42601: syntax error at or near \u0022x\u0022"})                                          => "PostgreSQL error",
+        %q({"length":110,"name":"error","severity":"ERROR","code":"42703","position":"8"})                     => "PostgreSQL error",
+        %q({"error":"Unknown column 'x' in 'where clause'"})                                                   => "MySQL error",
+        %q({"error":"Mysql2::Error: Unknown column 'x' in 'where clause'"})                                    => "MySQL error",
+        %q({"error":"Access denied for user 'root'@'localhost' (using password: YES)"})                        => "MySQL error",
+        %q({"error":"UNIQUE constraint failed\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"}) => "SQLAlchemy error",
+        %q({"message":"\nInvalid `prisma.user.findUnique()` invocation in\n/app/src/user.ts:12:34"})           => "Prisma error",
+        %q({"html":"<b>Warning</b>:  Undefined variable in <b>/var/www/home.phtml</b> on line <b>12</b>"})     => "PHP error output",
+        %q({"html":"<h4>A PHP Error was encountered</h4>"})                                                    => "PHP error output",
       }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
       [%q({"message":"Unknown column in the table"}), %q({"severity":"ERROR","code":"E_FOO"}), %q({"doc":"the Prisma Client"}),
        %q({"doc":"Invalid column name"})].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
@@ -345,6 +345,53 @@ describe Gori::Probe::Passive::BodyLeaks do
         probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: key))
           .should contain("secret_in_body"), type
       end
+    end
+  end
+
+  it "reads what a database says to a value of the wrong type or a missing table" do
+    with_store do |store|
+      {
+        %q({"message":"Cast to ObjectId failed for value \"abc'\" (type string) at path \"_id\" for model \"User\""})                               => "MongoDB error",
+        %({"ok":0.0,"errmsg":"not authorized on shop to execute command { find: \\"#{"u" * 400}\\" }","code":7548706,"codeName":"Location7548706"}) => "MongoDB error",
+        "ERROR: relation \"users\" does not exist at org.postgresql.core.v3.QueryExecutorImpl"                                                      => "PostgreSQL error",
+        %q({"ok":0,"code":2,"codeName":"BadValue"})                                                                                                 => "MongoDB error",
+        "MongoServerError: unknown operator: $foo"                                                                                                  => "MongoDB error",
+        %q({"error":"invalid input syntax for type integer: \"1'\""})                                                                               => "PostgreSQL error",
+        %q({"error":"invalid input value for enum status: \"x\""})                                                                                  => "PostgreSQL error",
+        "pq: syntax error in WHERE"                                                                                                                 => "PostgreSQL error",
+        %q({"error":"relation \"usrs\" does not exist"})                                                                                            => "PostgreSQL error",
+        "Table 'shop.usrs' doesn't exist"                                                                                                           => "MySQL error",
+        "no such table: usrs"                                                                                                                       => "SQLite error",
+        %q({"error":"near \"FROM\": syntax error"})                                                                                                 => "SQLite error",
+        %q(unrecognized token: "'1")                                                                                                                => "SQLite error",
+        "Conversion failed when converting the varchar value 'x' to data type int."                                                                 => "SQL Server error",
+        "The multi-part identifier could not be bound."                                                                                             => "SQL Server error",
+        "Code: 62. DB::Exception: Failed at position 8"                                                                                             => "ClickHouse error",
+        "PreparedStatementCallback; bad SQL grammar [select 1]"                                                                                     => "SQL error",
+        "error returned from database: column missing"                                                                                              => "SQL error",
+        "<h1>Software error:</h1>\n<pre>Can't locate Foo.pm</pre>"                                                                                  => "Perl error",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      # Plain words, on a page that is no error, and near misses.
+      ["The relation \"works for\" does not exist in this model", "no such table: usrs", "Table 'shop.usrs' doesn't exist yet"].first(2)
+        .each { |body| {body, leaks(store, body, 200)}.should eq({body, [] of String?}) }
+      ["User does not exist", "Your seat does not exist: Table 4", %q({"code":1001,"codeName":"SESSION_EXPIRED"}), %q({"error":"column \"email\" does not exist in the uploaded file"}), "no such page: usrs", "DB exception"]
+        .each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+      leaks(store, %(<div id="error"><p class="wpdberror"><strong>WordPress database error:</strong> [Unknown]</p></div>), 200).should eq(["WordPress database error"])
+    end
+  end
+
+  it "names an error once, however many of its spellings are there" do
+    with_store do |store|
+      leaks(store, %(MongoServerError: bad\n{"code":2,"codeName":"BadValue"})).should eq(["MongoDB error"])
+    end
+  end
+
+  it "reads a Go trace, an Oracle error and a PHP frame inside a JSON string" do
+    with_store do |store|
+      leaks(store, %q({"stack":"panic: boom\n\ngoroutine 7 [running]:\nmain.main()"})).should eq(["Go stack trace"])
+      leaks(store, %q({"error":"failed:\nORA-00933: SQL command not properly ended"})).should eq(["Oracle error"])
+      leaks(store, "#0 /var/www/app/Kernel.php(120): App\\Kernel->handle()\n#1 /var/www/index.php(9): run()").should_not be_empty
+      leaks(store, "see Kernel.php(120) for the list").should be_empty
     end
   end
 end

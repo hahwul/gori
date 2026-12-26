@@ -1,7 +1,9 @@
 require "socket"
 require "../../url"
 require "../../proxy/ws/handshake"
+require "../active/look_alike"
 require "./rule"
+require "./cacheable_api"
 
 module Gori
   module Probe
@@ -18,19 +20,33 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless unmodified_socket?(ctx)
           headers = ctx.req.headers
-          # Fetch Metadata supplies the same-site calculation, including public suffixes.
-          return unless headers.get_all("Sec-Fetch-Site") == ["cross-site"]
-          return unless headers.get_all("Sec-Fetch-Mode") == ["websocket"]
           origins = headers.get_all("Origin")
           return unless origins.size == 1 && origin_differs?(origins.first, ctx)
-          return unless headers.get_all("Cookie").any? { |value| WebSocketOrigin.cookie_present?(value) }
+          return unless seen_by = cross_site(headers, origins.first, ctx)
+          # An analytics cookie or a load balancer's opens nothing.
+          return unless headers.get_all("Cookie").any? { |value| WebSocketOrigin.cookie_present?(value) && CacheableApi.app_cookie?(value.to_slice) }
           return if ctx.row.status == 101 && !accepted_upgrade?(ctx, headers)
 
           path = Url.origin_path(ctx.row.target).partition('?')[0].partition('#')[0]
           url = Url.request_url(ctx.scheme, ctx.host, path, ctx.row.port)
           acc << Detection.new("ws_cross_site_cookie", Category::HEADERS, ctx.host, url,
             "Cross-site WebSocket handshake accepted with cookies", Store::Severity::Info,
-            "Sec-Fetch-Site: cross-site; Cookie header present", ctx.fid)
+            "#{seen_by}; Cookie header present", ctx.fid)
+        end
+
+        # What says that the page is of another site, nil when nothing does. Firefox sends Fetch
+        # Metadata with a handshake, whose same-site calculation knows the public suffixes. Chrome
+        # and Safari send none, so there the two names decide.
+        private def cross_site(headers : Proxy::Codec::HeaderList, origin : String, ctx : Context) : String?
+          site, mode = headers.get_all("Sec-Fetch-Site"), headers.get_all("Sec-Fetch-Mode")
+          unless site.empty? && mode.empty?
+            return site == ["cross-site"] && mode == ["websocket"] ? "Sec-Fetch-Site: cross-site" : nil
+          end
+          host = WebSocketOrigin.origin.match(origin).try(&.[2].downcase.rchop('.')) || return nil
+          own = ctx.host.downcase.rchop('.')
+          return nil if {host, own}.any? { |name| name.starts_with?('[') || Socket::IPAddress.valid?(name) || !name.includes?('.') }
+          return nil if Active::LookAlike.base_domain(host) == Active::LookAlike.base_domain(own)
+          "Origin: #{origin[0, 80]}"
         end
 
         private def unmodified_socket?(ctx : Context) : Bool

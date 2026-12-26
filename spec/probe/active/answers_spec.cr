@@ -53,7 +53,7 @@ describe A::Answers do
       # `WHERE name = '…'` over two rows, so that the boolean rule goes through all of its legs.
       table = ProbeSimOrigin.new(->(req : String) {
         v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["q"]
-        m = v.match(/\Alamp' AND '(\d)'='(\d)\z/)
+        m = v.match(/\Alamp' and '(\d)'='(\d)\z/)
         if m.nil? && v.count('\'').odd?
           {"500 Internal Server Error", "", "oops"}
         else

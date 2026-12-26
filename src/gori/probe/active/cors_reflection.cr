@@ -213,10 +213,10 @@ module Gori
         end
 
         # The single key expression both `plan` and `dedup_key` use, so they can't drift.
-        # Dedup path: origin-form target with the query stripped (a CORS policy is per-endpoint,
-        # not per-query-value), so one probe per (host, method, path).
+        # Dedup path: origin-form target with the query stripped and the ids folded (a CORS policy is
+        # per-endpoint, not per-query-value or per-record), so one probe per (host, method, route).
         protected def key_string(detail : Store::FlowDetail, method_upcase : String, target : String) : String
-          endpoint_key(detail, method_upcase, path_only(Active.origin_form(target)))
+          endpoint_key(detail, method_upcase, fold_ids(path_only(Active.origin_form(target))))
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)

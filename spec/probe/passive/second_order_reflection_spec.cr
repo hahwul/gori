@@ -47,6 +47,27 @@ describe Gori::Probe::Passive::SecondOrderReflection do
       end
     end
 
+    # `reflected_param` sends the token with these four behind it.
+    it "is Medium where the page prints it as markup" do
+      with_store do |store|
+        source = plant(store)
+        raw = check(store, target: "/admin/users", body: %(<td>#{TOKEN}"'<></td>)).first
+        raw.severity.should eq(Gori::Store::Severity::Medium)
+        raw.evidence.should eq(%(query name planted by reflected_param (acme.test flow ##{source}): "'<> came back unescaped))
+        json = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        check(store, json, target: "/api/users", content_type: "application/json", body: %(["#{TOKEN}"'<>"])).first.severity.should eq(Gori::Store::Severity::Low)
+      end
+    end
+
+    it "is found in capitals, unless the request had it that way" do
+      with_store do |store|
+        plant(store)
+        check(store, target: "/admin", body: "<td>#{TOKEN.upcase}</td>").size.should eq(1)
+        check(store, target: "/admin", body: "<td>#{TOKEN.capitalize}</td>").size.should eq(1)
+        check(store, target: "/admin?q=#{TOKEN.upcase}", body: "<td>#{TOKEN.upcase}</td>").should be_empty
+      end
+    end
+
     it "is found in a gzip body" do
       with_store do |store|
         plant(store)

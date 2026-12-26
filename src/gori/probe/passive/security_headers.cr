@@ -42,24 +42,30 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
+          check_hsts(ctx, resp, acc)
+          return unless ctx.html? && rendered_document?(resp.status)
+          check_doc_headers(ctx, resp.headers, acc) unless unseen_error?(ctx, resp.status) || no_page?(ctx, resp)
+        end
+
+        private def check_hsts(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection)) : Nil
           # RFC 6797 §8.1: a UA never notes an IP-literal host as a Known HSTS Host, so on
           # `https://10.0.0.5` the header can do nothing and its absence is no finding.
           # Nor is it one on a 304: some servers send only the validators there (Apache drops the
-          # rest), and the browser goes on using the headers of the 200 it has.
-          if ctx.scheme == "https" && resp.status != 304 && !Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
-            hsts = resp.headers.get_all("Strict-Transport-Security").first? # RFC 6797 §8.1: UA honours the FIRST STS header
-            # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
-            # to call hsts_max_age up to three times for the same value, and each call scrubs,
-            # downcases, and runs a PCRE match. Every HTTPS response with HSTS reaches this.
-            age = hsts.try { |v| SecurityHeaders.hsts_max_age(v) }
-            if hsts.nil? || age.nil? || age == 0
-              acc << hdr(ctx, "missing_hsts", "Missing or disabled HSTS header", Store::Severity::Medium)
-            elsif age < SHORT_HSTS_MAX_AGE
-              acc << hdr(ctx, "short_hsts", "HSTS max-age is under 1 day", Store::Severity::Low,
-                "max-age=#{age}")
-            end
+          # rest), and the browser goes on using the headers of the 200 it has. An error says nothing
+          # about the host either: nginx leaves `add_header` out of a 4xx or 5xx unless it says `always`.
+          hsts = resp.headers.get_all("Strict-Transport-Security").first? # RFC 6797 §8.1: UA honours the FIRST STS header
+          return unless ctx.scheme == "https" && resp.status != 304 && (hsts || resp.status < 400)
+          return if Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
+          # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
+          # to call hsts_max_age up to three times for the same value, and each call scrubs,
+          # downcases, and runs a PCRE match. Every HTTPS response with HSTS reaches this.
+          age = hsts.try { |v| SecurityHeaders.hsts_max_age(v) }
+          if hsts.nil? || age.nil? || age == 0
+            acc << hdr(ctx, "missing_hsts", "Missing or disabled HSTS header", Store::Severity::Medium)
+          elsif age < SHORT_HSTS_MAX_AGE
+            acc << hdr(ctx, "short_hsts", "HSTS max-age is under 1 day", Store::Severity::Low,
+              "max-age=#{age}")
           end
-          check_doc_headers(ctx, resp.headers, acc) if ctx.html? && rendered_document?(resp.status) && !no_page?(ctx, resp)
         end
 
         # CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy / Permissions-Policy all
@@ -70,6 +76,14 @@ module Gori
         # HSTS is unaffected: it applies to any HTTPS response, redirects included, and is checked above.
         private def rendered_document?(status : Int32) : Bool
           !((300..399).includes?(status) || status == 204)
+        end
+
+        # An error page that answers an image, a script or an XHR: the browser says what it wanted it
+        # for, and no one sees the page.
+        private def unseen_error?(ctx : Context, status : Int32) : Bool
+          return false if status < 400
+          wanted = ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) || return false
+          !wanted.in?("document", "iframe", "frame", "embed", "object")
         end
 
         # Labelled HTML by a framework's default, with no page in it: the answer to a preflight
@@ -231,8 +245,11 @@ module Gori
           # is the lever for tabnabbing and the browsing-context XS-Leaks. PRESENCE is the whole
           # test — any value counts, `unsafe-none` included: it is the browser default, so
           # flagging it would just re-report every unset document under a second code. Info, not
-          # Low: broad hardening, not a directly exploitable defect.
-          acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info) if h.get?("Cross-Origin-Opener-Policy").nil?
+          # Low: broad hardening, not a directly exploitable defect. A browser ignores the header on
+          # a page that came over plain http.
+          if ctx.scheme == "https" && h.get?("Cross-Origin-Opener-Policy").nil?
+            acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info)
+          end
           check_referrer_policy(ctx, h, acc)
           check_permissions_policy(ctx, h, acc)
         end

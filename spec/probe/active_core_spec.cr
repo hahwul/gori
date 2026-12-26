@@ -669,8 +669,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # sqli_boolean_based and nosql_operator_injection ask their pairs twice more after three
       # controls (the time-based rules repeat theirs),
       # path_normalization_bypass and forbidden_method_bypass add their controls and two repeats.
-      cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 44,
-             "nosql_operator_injection" => 23, "path_normalization_bypass" => 23, "forbidden_method_bypass" => 14,
+      cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 62,
+             "nosql_operator_injection" => 23, "path_normalization_bypass" => 25, "forbidden_method_bypass" => 14,
              "sqli_error_based" => 20, "ssti" => 12, "cmd_injection" => 12, "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
              "api_docs_active" => 9}[rule.info.id]? || 8
@@ -679,17 +679,17 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
     # The three paired rules: the captured request and one leg per pair (`PairedRule`); only a page
     # that moved costs the second baseline, the other legs, three controls and two repeats a pair.
-    # A param has one pair, or two for sqli_boolean_based; 3 params at most.
+    # A param has one pair, or up to three for sqli_boolean_based; 3 params at most.
     by_id["backslash_powered"].should eq(2..23)
     # TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2 params, and those
     # again to confirm → 6..18.
-    by_id["sqli_boolean_based"].should eq(2..44)
+    by_id["sqli_boolean_based"].should eq(2..62)
     by_id["nosql_operator_injection"].should eq(2..23)
     by_id["sqli_time_based"].should eq(4..18)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, both again and each on an unknown path, url_rewrite_bypass probe+control+control2 and two more
     # rounds (each goes out only while the ones before it show another page),
-    # path_normalization_bypass 7-9 variants, + their controls once a variant is served.
+    # path_normalization_bypass 8-10 variants, + their controls once a variant is served.
     by_id["forbidden_bypass"].should eq(1..6)
     by_id["url_rewrite_bypass"].should eq(1..8)
     by_id["forbidden_method_bypass"].should eq(1..14)
@@ -697,7 +697,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["lfi_param_traversal"].should eq(2..7)
     by_id["ssti"].should eq(1..12)
     by_id["cmd_injection"].should eq(1..12)
-    by_id["path_normalization_bypass"].should eq(6..23)
+    by_id["path_normalization_bypass"].should eq(5..25)
+    by_id["ratelimit_bypass"].should eq(1..6)
     # The off-by-default request-smuggling detector: two baselines that do not answer alike are the
     # floor, and an h1 aggressive flow where everything hangs is the ceiling (2 baselines + 5 variants ×
     # 2 timing probes + 3 controls + the differential's 2 controls and 4 members = 21).
@@ -729,8 +730,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤44) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) = 175
-      est.sum(&.requests.end).should eq(175)
+      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤62) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) = 193
+      est.sum(&.requests.end).should eq(193)
     end
   end
 

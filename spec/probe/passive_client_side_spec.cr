@@ -87,6 +87,8 @@ describe Gori::Probe::Passive::DomClobbering do
       webforms = "var theForm = document.forms['aspnetForm'];"
       probe_codes_of(probe_analyze_html(store, html_with_script(webforms))).should_not contain("dom_clobbering")
       probe_codes_of(probe_analyze_html(store, html_with_script(webforms + "document.forms['login'].submit();"))).should contain("dom_clobbering")
+      own_id = "var theForm = document.forms['form1'];if (!theForm) {theForm = document.form1;}"
+      probe_codes_of(probe_analyze_html(store, html_with_script(own_id))).should_not contain("dom_clobbering")
     end
   end
 

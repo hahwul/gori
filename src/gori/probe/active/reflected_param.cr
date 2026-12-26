@@ -155,11 +155,32 @@ module Gori
         COMMENT_OPEN = Utf8.tolerant(/<!--(?:(?!-->).)*\z/m)
         COMMENT_LINE = Utf8.tolerant(/^[ \t]*(?:\/\/|\/?\*)[^\n]*\z/m)
 
+        # `STRING_OPEN` for a script that opened further back than `BEFORE`.
+        STRING_LINE  = Utf8.tolerant(/[=(,:\[+?]\s*(["'])[^"'\\\n]*\z/)
+        SCRIPT_REACH = 64 * 1024
+
+        # Whether `from` stands in a script, which did not close in the `BEFORE` bytes behind it either.
+        private def in_script?(bytes : Bytes, from : Int32) : Bool
+          return false if AsciiBytes.index_ci(bytes[from, BEFORE], "</script".to_slice)
+          (from - 1).downto({from - SCRIPT_REACH, 0}.max) do |i|
+            next unless bytes[i] == '<'.ord
+            rest = bytes[i, {1024, bytes.size - i}.min]
+            return false if AsciiBytes.starts_with_ci?(rest, "</script".to_slice)
+            next unless AsciiBytes.starts_with_ci?(rest, "<script".to_slice)
+            tag = rest.index('>'.ord.to_u8) || return false
+            return !DATA_BLOCK.matches?(Utf8.text(rest[0..tag]))
+          end
+          false
+        end
+
         private def enclosing_quote(bytes : Bytes, at : Int32) : Char?
           start = {at - BEFORE, 0}.max
           before = Utf8.text(bytes[start, at - start])
           found = ATTRIBUTE_OPEN.match(before)
           found ||= STRING_OPEN.match(before) unless DATA_BLOCK.matches?(before) || COMMENT_LINE.matches?(before)
+          if found.nil? && start > 0 && (line = STRING_LINE.match(before)) && !COMMENT_LINE.matches?(before)
+            found = line if in_script?(bytes, start)
+          end
           found[1][0] if found && !COMMENT_OPEN.matches?(before)
         end
 

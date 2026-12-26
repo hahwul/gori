@@ -113,6 +113,15 @@ describe Gori::Probe::Passive::Sri do
     end
   end
 
+  it "takes a host that a script or a template puts together for no host" do
+    with_store do |store|
+      [%q(<script>document.write('<script src="https://'+cdn+'/a.js"><\/script>')</script>),
+       %q(<script src="https://{{ cdn }}/a.js"></script>), %q(<script src="//${host}/a.js"></script>),
+       %q(<script src="https://<%= cdn %>/a.js"></script>),
+      ].each { |body| {body, sri(store, body).map(&.evidence)}.should eq({body, [] of String?}) }
+    end
+  end
+
   it "flags a cross-origin script with no integrity, naming the host" do
     with_store do |store|
       dets = sri(store, %(<script src="https://cdn.example.com/lib/v1.js"></script>))

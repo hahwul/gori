@@ -51,6 +51,46 @@ describe Gori::Probe::Passive::SecretInUrl do
     end
   end
 
+  it "knows the token of a mail link, a feed and a job, when it is long enough to be one" do
+    with_store do |store|
+      token = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+      %w[email_token magic_token verification_token login_token auth_key session_key sso_token feed_token
+        job_token token_auth].each { |name| {name, rate(store, "/x?#{name}=#{token}")}.should eq({name, Severity::Medium}) }
+      {"/x?auth_key=on", "/x?feed_token=12", "/x?user_token=#{token}"}.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+    end
+  end
+
+  it "passes over what a page shows to everyone" do
+    with_store do |store|
+      gigya = "3_Uw8oSXzTlQxwqVZ1h0v7g9y4b5n6m7k8l9p0q1r2s3t4u5v6w7x8y9z0a1b2c3d4"
+      rate(store, "/js/gigya.js?apikey=#{gigya}").should be_nil
+      rate(store, "/x?token=#{gigya}").should eq(Severity::High)
+      rate(store, "/tweet-result?id=1629307668568633344&token=4c2mmul6mnh", "cdn.syndication.twimg.com").should be_nil
+      rate(store, "/tweet-result?id=1629307668568633344&token=4c2mmul6mnh").should eq(Severity::High)
+      rate(store, "/saml/sso?SAMLRequest=fZJN&SigAlg=http%3A%2F%2Fx&Signature=abc%3D").should be_nil
+      rate(store, "/file?Signature=abc%3D").should eq(Severity::Low)
+    end
+  end
+
+  it "reads the URL inside a parameter as it would read that URL" do
+    with_store do |store|
+      evidence = ->(target : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, host: "shop.test")).map { |d| {d.severity, d.evidence} }
+      end
+      reset = "https%3A%2F%2Fapp.test%2Freset%3Freset_password_token%3Dabcdef0123456789"
+      evidence.call("/g/collect?v=2&dl=#{reset}&dt=Reset").should eq([{Severity::Medium, "reset_password_token in dl"}])
+      evidence.call("/r?url=https%3A%2F%2Fapp.test%2Fcb%3Faccess_token%3D#{PROBE_JWT}").should eq([{Severity::Medium, "access_token in url"}])
+      evidence.call("/r?next=/cb%23access_token%3D9f8e7d6c5b4a3928").should eq([{Severity::Medium, "access_token in next"}])
+      {
+        # A public download link, and the login's own state.
+        "/_next/image?url=https%3A%2F%2Ffirebasestorage.googleapis.com%2Fv0%2Fb%2Fa%2Fo%2Fb.png%3Falt%3Dmedia%26token%3D1b2c3d4e&w=64",
+        "/login?continue=https%3A%2F%2Fidp.test%2Fauthorize%3Fclient_id%3Dweb%26state%3D#{PROBE_JWT}",
+        "/img?u=https%3A%2F%2Fcdn.test%2Fa.png%3FSignature%3Dabc", "/search?q=what%3Ftoken%3Dabc123def",
+      }.each { |target| {target, evidence.call(target)}.should eq({target, [] of {Severity, String?}}) }
+    end
+  end
+
   it "knows a vendor's key by its shape, whatever the parameter is called" do
     with_store do |store|
       rate(store, "/x?k=ghp_#{"a1B2" * 9}").should eq(Severity::High)
@@ -64,6 +104,16 @@ describe Gori::Probe::Passive::SecretInUrl do
         # A presigned URL names the key that signed it.
         "/f.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAQWERTYUIOPASDFGH%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=ab",
       }.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+    end
+  end
+
+  # `<expires>-<random>-<uid>-<md5>`, on every media file of a site behind Alibaba's CDN.
+  it "rates the signature a CDN takes under auth_key like any other" do
+    with_store do |store|
+      rate(store, "/video/a.mp4?auth_key=1444435200-0-0-23bf85053008f5c0e791667a313e28ce").should eq(Severity::Low)
+      rate(store, "/video/a.mp4?auth_key=23bf85053008f5c0e791667a313e28ce").should eq(Severity::Medium)
+      # A session of the same shape under another name.
+      rate(store, "/me?access_token=1735200000-184223-9f3a-23bf85053008f5c0e791667a313e28ce").should eq(Severity::High)
     end
   end
 

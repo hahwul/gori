@@ -1,6 +1,7 @@
 require "../issue"
 require "../out_of_band"
 require "../secret_params"
+require "../../sitemap"
 require "../../store"
 require "../../repeater/engine"
 require "../../repeater/flow_request"
@@ -245,10 +246,26 @@ module Gori
           cap = opts.aggressive ? max_params_aggressive : max_params
           slots = single_slots(s, detail, opts)
           # Stable, so the enumeration order still decides among the rest.
-          slots = (0..2).flat_map { |rank| slots.select { |slot| probe_rank(slot.key) == rank } } if slots.size > cap
+          slots = by_rank(slots) if slots.size > cap
           return nil if slots.empty?
           {s, slots.first(cap)}
         end
+
+        # A field sent empty, a boolean and the further values of a repeated name (`ids[]=1&ids[]=2`,
+        # `items[1].id`) give way as well: a filter form submits every one it has.
+        private def by_rank(slots : Array(InsertionPoints::Slot)) : Array(InsertionPoints::Slot)
+          seen = Set(String).new
+          ranks = slots.map do |slot|
+            first = seen.add?("#{slot.loc} #{slot.name.scrub.gsub(/\[\d*\]/, "[]")}")
+            rank = probe_rank(slot.key)
+            idle = !first || BOOLEAN.matches?(slot.value.scrub) ||
+                   (slot.value.empty? && !LfiParamTraversal::SEARCH_PARAMS.includes?(slot.key.downcase))
+            rank == 0 && idle ? 1 : rank
+          end
+          (0..2).flat_map { |rank| slots.each_with_index.select { |(_, i)| ranks[i] == rank }.map(&.[0]).to_a }
+        end
+
+        BOOLEAN = /\A(?:true|false|on|off)\z/i
 
         # Every slot a rule that sends one request per parameter may use: JSON numbers as well, and
         # the values below the root after the root's own.
@@ -392,7 +409,7 @@ module Gori
         # concatenated more often than most.
         DISPLAY_NAMES = Set{"page", "page_no", "pageno", "pagenumber", "page_number", "pageindex", "page_index",
                             "per_page", "perpage", "page_size", "pagesize", "size", "limit", "offset", "start",
-                            "rows", "lang", "language", "locale", "hl", "tz", "timezone", "format", "theme", "currency"}
+                            "rows", "draw", "length", "lang", "language", "locale", "hl", "tz", "timezone", "format", "theme", "currency"}
 
         # Names the application itself never reads: campaign tags, click ids and cache busters.
         # Probed last, so three of them in front of `id` no longer use up the per-flow cap.
@@ -404,16 +421,26 @@ module Gori
           n.starts_with?("utm_") || INERT_NAMES.includes?(n)
         end
 
+        protected def split_target(target : String) : {String, String}
+          qi = target.index('?')
+          return {target, ""} unless qi
+          {target[0...qi], target[(qi + 1)..]}
+        end
+
         protected def path_only(origin_target : String) : String
           qi = origin_target.index('?')
           qi ? origin_target[0...qi] : origin_target
         end
 
-        # `path` with each all-digit segment as `{n}`, for the key of a rule that asks how the route
-        # is guarded, not what one record holds: `/users/1` and `/users/2` reach the same check, and
-        # a list page puts hundreds of them in History.
+        # `path` with each segment that is an id (a number, a UUID, 12 or more hex digits, a date) as
+        # its kind, for the key of a rule that asks how the route is guarded, not what one record
+        # holds: `/users/1` and `/users/2` reach the same check, and a list page puts hundreds of them
+        # in History.
         protected def fold_ids(path : String) : String
-          path.split('/').join('/') { |seg| !seg.empty? && seg.each_char.all?(&.ascii_number?) ? "{n}" : seg }
+          path.split('/').join('/') do |seg|
+            next "{n}" if !seg.empty? && seg.each_char.all?(&.ascii_number?)
+            Sitemap.template_class(seg) || seg
+          end
         end
 
         # `result`'s page without the paths that were asked for, as sent and as the server decoded them:

@@ -23,7 +23,10 @@ module Gori
       #   * the leading banner comment of a JavaScript response, in its first KiB: a line that
       #     opens with the library's banner and ends the way that library's banner does
       #     (`/*! jQuery v1.12.4 |`, `/*! jQuery v1.8.3 jquery.com |`, a slim build's excluded
-      #     module list, ` * Bootstrap v3.3.7 (`).
+      #     module list, ` * Bootstrap v3.3.7 (`);
+      #   * the assignment that holds the version in the library's own code, wherever it is in a
+      #     JavaScript response (`from_bundle`). A bundler drops the banner and keeps this one.
+      # `pkg@4.3` on a package CDN is a range, so it counts as the newest version in it.
       # A version is digits and dots that end the token: `3.5.0-rc1` and `3.4.1+build` are
       # refused, since a suffix can mean a fix the number does not show.
       #
@@ -42,13 +45,13 @@ module Gori
       #
       # Known FNs: WordPress's `1.12.4-wp` (a vendor backport nobody here can say the contents
       # of), a self-hosted script fetched with no `Sec-Fetch-Site` and no `Referer`, a library
-      # inside a concatenated bundle under another name, a minified build with no banner version
-      # and no version in its URL (lodash prints none), and a CDN that percent-encodes the
-      # version.
+      # other than jQuery, DOMPurify and PDF.js inside a bundle under another name, a minified
+      # build with no banner version and no version in its URL (lodash prints none), a Swagger UI
+      # served under a URL without its version, and a CDN that percent-encodes the version.
       class VulnerableJsLibrary < Rule
         def info : RuleInfo
           RuleInfo.new("vulnerable_js_library", "Outdated JavaScript library",
-            "Flags a page that loads a jQuery, jQuery UI, AngularJS, Bootstrap, lodash, PDF.js or DOMPurify version with a published advisory, read from its script URL or banner.",
+            "Flags a page that loads a jQuery, jQuery UI, AngularJS, Bootstrap, lodash, PDF.js, DOMPurify or Swagger UI version with a published advisory, read from its script URL, its banner or its code in a bundle.",
             Category::CLIENT)
         end
 
@@ -57,7 +60,7 @@ module Gori
         # `from` is inclusive and `fixed` exclusive; `note` names the advisory and its fix.
         record Advisory, from : Version, fixed : Version, note : String
 
-        record Library, name : String, aliases : Array(String), file : Regex, banner : Regex,
+        record Library, name : String, aliases : Array(String), file : Regex, banner : Regex?,
           advisories : Array(Advisory) do
           def advisory(v : Version) : Advisory?
             advisories.find { |a| v >= a.from && v < a.fixed }
@@ -106,12 +109,15 @@ module Gori
               banner("lodash v?", PAREN_END),
               [Advisory.new(ANY, {4, 17, 21}, "prototype pollution (CVE-2020-8203) and template command injection (CVE-2021-23337) fixed by 4.17.21")]),
             Library.new("PDF.js", ["pdf.js", "pdfjs-dist"], file("pdf"),
-              banner("pdf\\.js v", LINE_END),
+              banner("pdfjsVersion = ", LINE_END),
               [Advisory.new(ANY, {4, 2, 67}, "script execution from a crafted PDF (CVE-2024-4367) fixed in 4.2.67")]),
             Library.new("DOMPurify", ["dompurify", "purify"], file("purify"),
               banner("DOMPurify ", PIPE_END),
               [Advisory.new(ANY, {2, 5, 4}, "mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 2.5.4"),
                Advisory.new({3, 0, 0}, {3, 1, 3}, "mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 3.1.3")]),
+            # 3.x prints no banner; the one of 2.x is not one this list has an advisory for.
+            Library.new("Swagger UI", ["swagger-ui-dist", "swagger-ui"], file("swagger-ui", "bundle"), nil,
+              [Advisory.new({3, 14, 1}, {3, 38, 0}, "DOM XSS through the page's url and configUrl parameters fixed in 3.38.0")]),
           ]
         end
 
@@ -138,6 +144,7 @@ module Gori
             return unless own_site_script?(ctx)
             from_url(ctx, acc, ctx.req.target)
             from_banner(ctx, acc)
+            from_bundle(ctx, acc)
           elsif ctx.html?
             from_page(ctx, acc)
           end
@@ -198,9 +205,44 @@ module Gori
           return unless (text = ctx.client_body_text) && leading_comment?(text.to_slice)
           head = text.byte_slice(0, {text.bytesize, BANNER_WINDOW}.min)
           VulnerableJsLibrary.libraries.each do |library|
-            next unless (m = library.banner.match(head)) && (advisory = advisory_for(library, m[1]))
+            next unless (m = library.banner.try(&.match(head))) && (advisory = advisory_for(library, m[1]))
             report(ctx, acc, library, m[1], advisory)
           end
+        end
+
+        # What a library says of its own version in its code, which a bundler keeps when it drops the
+        # banner and the file name. Read with what stands beside it in that library's source: a lone
+        # `version:"1.2.3"` is anybody's. A minified jQuery keeps it in a `variable`.
+        class_getter embedded : Array({String, Regex}) do
+          [
+            {"jQuery", /\bjquery\s*+:\s*+"#{VER}[^"]{0,400}"\s*+,\s*+(?:constructor|length)\s*+:/},
+            {"jQuery", /\.fn=[\w$]{1,20}\.prototype=\{jquery:(?<variable>[\w$]{1,20}),constructor:/},
+            {"DOMPurify", /\.version\s*=\s*["']#{VER}["']\s*[,;]\s*[\w$]+\.removed\s*=/},
+            {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'](?=\d+\.\d+\.)#{VER}["']/},
+          ].map { |(name, re)| {name, Utf8.tolerant(re)} }
+        end
+        class_getter version_variable : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,20})\s*=\s*"#{VER}[^"]{0,400}"/) }
+        VARIABLE_WINDOW = 2000
+
+        private def from_bundle(ctx : Context, acc : Array(Detection)) : Nil
+          return unless text = ctx.long_script_text || ctx.client_body_text
+          VulnerableJsLibrary.embedded.each do |(name, re)|
+            next unless m = re.match(text)
+            version = (variable = m["variable"]?) ? variable_version(text, m.byte_begin(0), variable) : m[1]
+            next unless version
+            library = VulnerableJsLibrary.libraries.find!(&.name.== name)
+            if advisory = advisory_for(library, version)
+              report(ctx, acc, library, version, advisory)
+            end
+          end
+        end
+
+        # `var f="3.4.1",…;k.fn=k.prototype={jquery:f,`
+        private def variable_version(text : String, at : Int32, name : String) : String?
+          from = {at - VARIABLE_WINDOW, 0}.max
+          found = nil
+          Utf8.text(text.to_slice[from, at - from]).scan(VulnerableJsLibrary.version_variable) { |m| found = m[2] if m[1] == name }
+          found
         end
 
         # The body opens, after a BOM and whitespace, with a `/*` or `//` comment. Read from the
@@ -224,7 +266,7 @@ module Gori
             m = VulnerableJsLibrary.path_versions[i].match(path) || version_elsewhere(library, url, path, query)
             # `/ui/1.0.3/` anywhere else is that site's own version.
             return if m && m[0].starts_with?("/ui/") && !url.downcase.includes?("//code.jquery.com/")
-            return unless m && (advisory = advisory_for(library, m[1]))
+            return unless m && (advisory = advisory_for(library, m[1], newest: m[0].includes?('@')))
             return {library, m[1], advisory}
           end
           nil
@@ -258,9 +300,10 @@ module Gori
           {path, q.empty? ? nil : query}
         end
 
-        private def advisory_for(library : Library, version : String) : Advisory?
+        # `bootstrap@4.3` on a package CDN is a range, which serves the newest 4.3.x (`newest`).
+        private def advisory_for(library : Library, version : String, newest : Bool = false) : Advisory?
           parts = version.split('.').map(&.to_i)
-          library.advisory({parts[0], parts[1], parts[2]? || 0})
+          library.advisory({parts[0], parts[1], parts[2]? || (newest ? Int32::MAX : 0)})
         end
 
         private def report(ctx : Context, acc : Array(Detection), library : Library, version : String,

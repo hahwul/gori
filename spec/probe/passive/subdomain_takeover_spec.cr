@@ -3,15 +3,16 @@ require "../../spec_helper"
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
 private def capture_flow(store, *, host = "assets.acme.test", status = 404,
-                         content_type : String? = "text/html", body : String = "") : Gori::Store::FlowDetail
-  head = "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n"
+                         content_type : String? = "text/html", body : String = "", asked : String = host,
+                         resp_headers : String = "") : Gori::Store::FlowDetail
+  head = "GET / HTTP/1.1\r\nHost: #{asked}\r\n\r\n"
   req = Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "https", host: host, port: 443,
     method: "GET", target: "/", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
     source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
   store.update_response(Gori::Store::CapturedResponse.new(
-    flow_id: id, status: status, head: "HTTP/1.1 #{status} Not Found\r\nContent-Type: #{content_type}\r\n\r\n".to_slice,
+    flow_id: id, status: status, head: "HTTP/1.1 #{status} Not Found\r\nContent-Type: #{content_type}\r\n#{resp_headers}\r\n".to_slice,
     body: body.to_slice, reason: "Not Found", content_type: content_type, duration_us: 1_i64))
   store.get_flow(id).not_nil!
 end
@@ -116,6 +117,26 @@ describe Gori::Probe::Passive::SubdomainTakeover do
         takeovers(store, host: host, content_type: "application/xml", body: error).should be_empty, host
       end
       takeovers(store, host: "static.acme.test", content_type: "application/xml", body: error).size.should eq(1)
+    end
+  end
+
+  it "says nothing of a host that was asked for another name" do
+    with_store do |store|
+      page = "<title>Site not found · GitHub Pages</title><p>There isn't a GitHub Pages site here.</p>"
+      takeovers(store, body: page).size.should eq(1)
+      takeovers(store, body: page, asked: "assets.acme.test:443").size.should eq(1)
+      takeovers(store, body: page, asked: "ASSETS.acme.test.").size.should eq(1)
+      takeovers(store, body: page, asked: "nothing-here.example").should be_empty
+      takeovers(store, body: page, host: "52.216.1.2", asked: "assets.acme.test").size.should eq(1)
+    end
+  end
+
+  # Google gives a bucket named after a domain to whoever proved to own the domain.
+  it "rates a missing bucket at Google Medium" do
+    with_store do |store|
+      body = "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist.</Message></Error>"
+      takeovers(store, content_type: "application/xml", body: body, resp_headers: "X-GUploader-UploadID: ABgVH8\r\n")
+        .map(&.severity).should eq([Gori::Store::Severity::Medium])
     end
   end
 end

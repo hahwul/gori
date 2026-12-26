@@ -451,4 +451,70 @@ describe A::JwtSignatureNotVerified do
       either.wire.each(&.should_not(contain(PROBE_JWT)))
     end
   end
+
+  # `EventSource` and a download link cannot send a header.
+  describe "a token in the query" do
+    json = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+    account = %({"user":"alice","orders":["notebook","pencil case","desk lamp"]})
+    query_flow = ->(store : Gori::Store, target : String, type : String) {
+      probe_capture_flow(store, json, target: target, content_type: type, body: "x")
+    }
+    # `knows` judges the parameter, nil when it is missing.
+    asked = ->(knows : String? -> Bool) {
+      ProbeSimOrigin.new(->(req : String) {
+        token = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["token"]?
+        knows.call(token) ? {"200 OK", "Content-Type: application/json\r\n", account} : {"401 Unauthorized", "", "no"}
+      })
+    }
+
+    it "is asked about like one in a header" do
+      with_store do |store|
+        flow = query_flow.call(store, "/api/me?x=1&token=#{PROBE_JWT}&y=2", "application/json")
+        trusting = asked.call(->(t : String?) { t.try(&.split('.')[1]?) == PROBE_JWT.split('.')[1] })
+        dets = probe_run_only(ID, flow, trusting)
+        dets.map(&.evidence).should eq(["query token: corrupted signature and alg=none accepted like the original; token removed → 401"])
+        trusting.wire.size.should eq(7)
+        trusting.wire[2].should start_with("GET /api/me?x=1&y=2 HTTP/1.1\r\n")
+        trusting.wire[6].should start_with("GET /api/me?x=1&token=gori-no-jwt&y=2 HTTP/1.1\r\n")
+        rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key)
+        rule.dedup_key(flow).not_nil!.should_not contain("eyJ")
+        verifying = asked.call(->(t : String?) { t == PROBE_JWT })
+        probe_run_only(ID, flow, verifying).should be_empty
+        verifying.wire.size.should eq(2)
+      end
+    end
+
+    it "is nothing where the parameter only has to be there" do
+      with_store do |store|
+        flow = query_flow.call(store, "/api/me?token=#{PROBE_JWT}", "application/json")
+        required = asked.call(->(t : String?) { !t.nil? })
+        probe_run_only(ID, flow, required).should be_empty
+        required.wire.size.should eq(7)
+      end
+    end
+
+    it "is left alone on a page, a stream, a file, twice, and under the name of another token" do
+      with_store do |store|
+        [{"/reset?token=#{PROBE_JWT}", "text/html; charset=utf-8"}, {"/events?token=#{PROBE_JWT}", "text/event-stream"},
+         {"/a.png?token=#{PROBE_JWT}", "image/png"}, {"/api?token=#{PROBE_JWT}&token=#{PROBE_JWT}", "application/json"},
+         {"/api?refresh_token=#{PROBE_JWT}", "application/json"}, {"/api?id_token=#{PROBE_JWT}", "application/json"}].each do |(target, type)|
+          rule.dedup_key(query_flow.call(store, target, type)).should be_nil, target
+        end
+      end
+    end
+
+    it "changes together with the same token in a header" do
+      with_store do |store|
+        both = probe_capture_flow(store, json, target: "/api/me?token=#{PROBE_JWT}&x=1", content_type: "application/json",
+          req_headers: "Authorization: Bearer #{PROBE_JWT}\r\n")
+        plan = rule.plan(both).not_nil!
+        String.new(plan.request).should_not contain(PROBE_JWT)
+        String.new(plan.followups[1]).should start_with("GET /api/me?x=1 HTTP/1.1\r\n")
+        # One in the path stays, and brings no empty query along.
+        path = probe_capture_flow(store, json, target: "/files/#{PROBE_JWT}/a", content_type: "application/json",
+          req_headers: "Authorization: Bearer #{PROBE_JWT}\r\n")
+        String.new(rule.plan(path).not_nil!.request).should start_with("GET /files/#{PROBE_JWT}/a HTTP/1.1\r\n")
+      end
+    end
+  end
 end

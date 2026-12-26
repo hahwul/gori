@@ -40,11 +40,22 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           rows = planted(ctx)
           return if rows.empty?
-          rows.map { |row| evidence(row) }.uniq!.first(MAX_FINDINGS).each do |label|
+          raw = {} of String => Bool
+          rows.each { |row| (label = evidence(row)).tap { raw[label] = raw[label]? || markup?(ctx, row.token) } }
+          raw.first(MAX_FINDINGS).each do |(label, markup)|
             acc << Detection.new(CODE, Category::ACTIVE, ctx.host, ctx.url, TITLE,
-              Store::Severity::Low, label, ctx.fid)
+              markup ? Store::Severity::Medium : Store::Severity::Low, markup ? "#{label}: \"'<> came back unescaped" : label, ctx.fid)
           end
         end
+
+        # `reflected_param` sends its token with `"'<>` behind it. When a page has all four as they were
+        # sent, the value was stored and printed as markup.
+        private def markup?(ctx : Context, token : String) : Bool
+          return false unless ctx.html?
+          (ctx.client_body_text || ctx.body_text).try(&.includes?("#{token}#{MARKUP}")) || false
+        end
+
+        private MARKUP = "\"'<>"
 
         # The ledger rows whose markers this response renders for a request that did not carry
         # them, oldest plant first. `NONE` is shared: read only.
@@ -73,14 +84,27 @@ module Gori
             return seen if seen.size >= MAX_SEEN
             seen << bytes[at, Miner::Canary::LEN]
           end
+          # A page that prints the value in capitals.
+          Miner::Canary.each_recased_token(bytes) do |at|
+            seen ||= Set(Bytes).new
+            return seen if seen.size >= MAX_SEEN
+            seen << SecondOrderReflection.lower(bytes, at)
+          end
           seen
+        end
+
+        protected def self.lower(bytes : Bytes, at : Int32) : Bytes
+          String.new(bytes[at, Miner::Canary::LEN]).downcase.to_slice
         end
 
         # Every ledger-shaped token the request holds: head, body, and the body decoded when it
         # is content-encoded.
         private def request_tokens(detail : Store::FlowDetail) : Set(Bytes)
           sent = Set(Bytes).new
-          add = ->(bytes : Bytes) { Miner::Canary.each_token(bytes) { |at| sent << bytes[at, Miner::Canary::LEN] } }
+          add = ->(bytes : Bytes) do
+            Miner::Canary.each_token(bytes) { |at| sent << bytes[at, Miner::Canary::LEN] }
+            Miner::Canary.each_recased_token(bytes) { |at| sent << SecondOrderReflection.lower(bytes, at) }
+          end
           add.call(detail.request_head)
           if body = detail.request_body
             add.call(body)

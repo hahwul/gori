@@ -270,4 +270,39 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       page_hits(store, html).size.should eq(32)
     end
   end
+
+  it "takes a range on a package CDN for the newest version in it" do
+    with_store do |store|
+      page_hits(store, tag("https://cdn.jsdelivr.net/npm/bootstrap@4.3/dist/js/bootstrap.min.js")).should be_empty
+      page_hits(store, tag("https://unpkg.com/lodash@4.17/lodash.min.js")).should be_empty
+      page_hits(store, tag("https://cdn.jsdelivr.net/npm/bootstrap@4.2/dist/js/bootstrap.min.js")).size.should eq(1)
+      page_hits(store, tag("/ajax/libs/twitter-bootstrap/4.3/js/bootstrap.min.js")).size.should eq(1)
+    end
+  end
+
+  it "knows Swagger UI by its URL, from the version whose pages take a script from theirs" do
+    with_store do |store|
+      hit = "Swagger UI 3.25.0: DOM XSS through the page's url and configUrl parameters fixed in 3.38.0"
+      page_hits(store, tag("https://unpkg.com/swagger-ui-dist@3.25.0/swagger-ui-bundle.js")).should eq([hit])
+      page_hits(store, tag("https://unpkg.com/swagger-ui-dist@3.38.0/swagger-ui-bundle.js")).should be_empty
+      page_hits(store, tag("https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js")).should be_empty
+    end
+  end
+
+  it "reads the version a library keeps in its own code, when a bundler dropped the rest" do
+    with_store do |store|
+      {
+        %q(!function(){var f="3.4.1",E=function(e,t){return new E.fn.init(e,t)};E.fn=E.prototype={jquery:f,constructor:E,length:0}}()) => JQ341,
+        %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})                                                                  => JQ,
+        %q(function t(){}return t.version="2.0.12",t.removed=[],t)                                                                     => DP,
+        %q(send("GetDocRequest",{docId:n._docId,apiVersion:"2.16.105",data:r}))                                                        => PDF,
+        %q(var f="3.7.1";E.fn=E.prototype={jquery:f,constructor:E,})                                                                   => nil,
+        %q(save({docId,apiVersion:"2.0"}))                                                                                             => nil,
+        %q(getDocument({docId:n,apiVersion:"4.2.67",data:r}))                                                                          => nil,
+        %q(var app={version:"1.12.4",jquery:!0,removed:[]})                                                                            => nil,
+      }.each { |body, hit| {body, script_hits(store, "/static/app.3f2a.js", body)}.should eq({body, hit ? [hit] : [] of String?}) }
+      far = "x();" * 60_000 + %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})
+      script_hits(store, "/static/app.3f2a.js", far).should eq([JQ])
+    end
+  end
 end

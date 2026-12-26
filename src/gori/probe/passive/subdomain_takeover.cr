@@ -48,6 +48,8 @@ module Gori
           [
             # S3 and GCS both answer a missing bucket with this XML error code. The S3 website
             # endpoint, which a static site's CNAME points at, answers with an HTML list instead.
+            # Google's own answer is Medium (`check`): a bucket that is named after a domain takes proof
+            # of owning it.
             {/<Code>NoSuchBucket<\/Code>|<li>Code: NoSuchBucket<\/li>/, "unclaimed S3/GCS bucket",
              ["amazonaws.com", "amazonaws.com.cn", "googleapis.com", "r2.cloudflarestorage.com", "digitaloceanspaces.com",
               "backblazeb2.com", "wasabisys.com", "linodeobjects.com", "aliyuncs.com", "myqcloud.com",
@@ -80,16 +82,28 @@ module Gori
           return unless resp.status >= 400
           return unless text = ctx.body_text
           host = ctx.host.downcase
+          return if other_name?(ctx, host)
           # Ten anchored scans, with no alternation gate in front: the miss is every ordinary 404,
           # and one eleven-way alternation cost three times what the ten cost (23µs against 7µs
           # over an 18 KB page).
           SubdomainTakeover.signatures.each do |(marker, service, own, sev)|
             next unless marker.matches?(text)
             next if provider_host?(host, own) || bucket_in_path?(ctx, text)
+            sev = Store::Severity::Medium if own.includes?("googleapis.com") && resp.headers.get?("X-GUploader-UploadID")
             acc << Detection.new("subdomain_takeover", Category::INFOLEAK, ctx.host, ctx.url,
               "Possible subdomain takeover (#{service})", sev, service, ctx.fid)
             return # one provider per response; a page cannot be two providers' error pages
           end
+        end
+
+        # A request sent to this host with another name in `Host:`, as a routing test does, gets the page
+        # for that name. An address has no name of its own, and one asked for by address says it there.
+        private def other_name?(ctx : Context, host : String) : Bool
+          return false if Socket::IPAddress.valid?(host.strip("[]"))
+          asked = ctx.req.headers.get?("Host").try(&.strip.downcase) || return false
+          name, colon, port = asked.rpartition(':')
+          asked = name if !colon.empty? && port.to_i?
+          !asked.empty? && asked.strip("[]").rchop('.') != host.strip("[]").rchop('.')
         end
 
         class_getter bucket_name : Regex { Utf8.tolerant(/<BucketName>([^<]{3,63})<\/BucketName>/) }

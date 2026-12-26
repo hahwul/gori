@@ -71,6 +71,24 @@ describe Gori::Probe::Passive::WebSocketOrigin do
     end
   end
 
+  # Chrome and Safari send no Fetch Metadata with a handshake.
+  it "tells another site by its name where the browser does not say" do
+    with_store do |store|
+      evidence = ->(origin : String, cookie : String) do
+        fields = [{"origin", origin}, {"cookie", cookie}]
+        Gori::Probe::Passive.analyze(browser_ws_flow(store, fields)).find(&.code.==(WS_CROSS_SITE_CODE)).try(&.evidence)
+      end
+      evidence.call("https://partner.example", "session=x").should eq("Origin: https://partner.example; Cookie header present")
+      # A sibling, an address and a name without a dot say nothing about the site.
+      ["https://app.acme.test", "http://acme.test", "http://10.0.0.5", "http://localhost:3000"].each do |origin|
+        {origin, evidence.call(origin, "session=x")}.should eq({origin, nil})
+      end
+      # Neither does a cookie every visitor gets.
+      evidence.call("https://partner.example", "__cf_bm=x; _ga=GA1.1.1.1").should be_nil
+      evidence.call("https://partner.example", "_ga=GA1.1.1.1; sid=x").should_not be_nil
+    end
+  end
+
   it "skips manually edited and gori-originated handshakes" do
     with_store do |store|
       [browser_ws_flow(store, edited: true), browser_ws_flow(store, source: Gori::FlowSource::Kind::Repeater)].each do |detail|

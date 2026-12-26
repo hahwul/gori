@@ -13,7 +13,7 @@ module Gori
       # a verifying server from one that merely base64-decodes.
       #
       # For a request that authenticated with a JWT (an `Authorization: Bearer` value, a token header
-      # such as `X-Access-Token`, or one Cookie crumb) this sends, in order:
+      # such as `X-Access-Token`, one Cookie crumb, or a query parameter) this sends, in order:
       #   [0] the request as captured        — the live baseline, which must be 2xx
       #   [1] the same request again         — stability: an endpoint that answers itself
       #                                         differently cannot support a difference test
@@ -42,6 +42,11 @@ module Gori
       # on a page that is public otherwise. Only when the non-token fails too did the server read the
       # token.
       #
+      # A token in the query (`/ws/poll?token=eyJ…`, a download link) is asked about where no page came
+      # back: a reset or a verify link draws its form for any token and says so later. And whatever
+      # refuses it missing has to refuse the non-token as well, since a parameter may be required and
+      # never read.
+      #
       # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
       # under allow_unsafe (`diff_method_allowed?`).
       class JwtSignatureNotVerified < Rule
@@ -55,8 +60,9 @@ module Gori
         # Some apps store the header value in the cookie: `"Bearer eyJ…"`, `Bearer%20eyJ…`.
         COOKIE_PREFIX = /\A"?(?:Bearer(?:\s|%20|\+))?/i
 
-        # Where the token rides: the header's lower-case name, and for a cookie its crumb's name.
-        record Slot, token : String, header : String, cookie : String? = nil
+        # Where the token rides: the header's lower-case name, and for a cookie its crumb's name, or
+        # the parameter's name as it is spelled in the query.
+        record Slot, token : String, header : String, cookie : String? = nil, query : String? = nil
 
         def info : RuleInfo
           RuleInfo.new("jwt_signature_not_verified", "JWT signature not verified",
@@ -78,7 +84,8 @@ module Gori
         NOT_A_TOKEN = "gori-no-jwt"
 
         # The two tampered tokens, the token-less control, two baselines, and the control again and a
-        # non-token when its page alone told it apart, or the server crashed on it.
+        # non-token when its page alone told it apart, the server crashed on it, or the token is a
+        # parameter.
         def requests_per_flow : Range(Int32, Int32)
           2..7
         end
@@ -96,12 +103,19 @@ module Gori
           when 5
             base = stable_baseline(results)
             return true if base.nil? || !turned_away?(results[CONTROL], base) || accepted(plan, results, base).empty?
-            probe_status(results[CONTROL]) != base.page.status && !crashed?(results[CONTROL])
+            !told_twice?(plan, results[CONTROL], base.page.status)
           when 6
-            crashed?(results[CONTROL]) ? !crashed?(results[CONTROL_AGAIN]) : !told_by_page?(plan, results)
+            return !crashed?(results[CONTROL_AGAIN]) if crashed?(results[CONTROL])
+            probe_status(results[CONTROL]) == probe_status(results[ORIGINAL]) && !told_by_page?(plan, results)
           else
             false
           end
+        end
+
+        # Whether the control without a token is asked for again: its status alone does not say that it
+        # was turned away, or the parameter may only have to be there.
+        private def told_twice?(plan : Plan, control : Repeater::Result, status : Int32?) : Bool
+          probe_status(control) == status || crashed?(control) || in_query?(plan)
         end
 
         private def served?(result : Repeater::Result) : Bool
@@ -196,7 +210,9 @@ module Gori
           return nil unless diff_method_allowed?(method_up, opts)
           # A browser attaches the session cookie to every script and image, and none of those checks
           # it. A bearer on a file was put there by the page, so that one is probed.
-          slot = bearer_slot(req) || header_slot(req) || (cookie_slot(req) unless static_file?(detail)) || return nil
+          slot = bearer_slot(req) || header_slot(req)
+          slot ||= cookie_slot(req) || query_slot(req, detail) unless static_file?(detail)
+          return nil unless slot
           alg = Jwt.token_alg(slot.token) || return nil
           return nil if alg.downcase == "none"
           {method_up, path_only(Active.origin_form(req.target)), slot}
@@ -252,24 +268,52 @@ module Gori
           token if JWS.matches?(token)
         end
 
+        # The one parameter of a data answer whose value is a JWS.
+        private def query_slot(req : Proxy::Codec::RawRequest, detail : Store::FlowDetail) : Slot?
+          query = split_target(req.target)[1]
+          return nil unless query.includes?("eyJ") && query.valid_encoding? && data_answer?(detail.row)
+          pairs = query.split('&').map(&.partition('='))
+          name, _, token = pairs.find { |(key, _, value)| JWS.matches?(value) && cookie_rank(key) < LAST_RANK } || return nil
+          Slot.new(token, "", query: name) if pairs.one?(&.[0].==(name))
+        end
+
+        # A 2xx that is neither a page nor a stream, which would hold each request until it times out.
+        private def data_answer?(row : Store::FlowRow) : Bool
+          return false unless (status = row.status) && (200..299).includes?(status)
+          type = row.content_type.try(&.downcase) || return false
+          !type.includes?("html") && !type.starts_with?("text/event-stream")
+        end
+
         # An app often sets several JWTs. The page is served by the access token; removing the id,
         # refresh or CSRF one changes nothing, so the control would not be rejected and the rule
         # would stay silent about the token that matters.
         private def cookie_rank(name : String) : Int32
           n = name.downcase
-          return 3 if {"refresh", "csrf", "xsrf", "state", "nonce", "id_token", "idtoken", "id-token"}.any? { |w| n.includes?(w) }
+          return LAST_RANK if {"refresh", "csrf", "xsrf", "state", "nonce", "id_token", "idtoken", "id-token"}.any? { |w| n.includes?(w) }
           return 0 if n.includes?("access")
           {"auth", "session", "token", "jwt"}.any? { |w| n.includes?(w) } ? 1 : 2
         end
 
+        LAST_RANK = 3
+
+        # `Param#location` of a token in the query starts with this.
+        IN_QUERY = "query "
+
+        private def in_query?(plan : Plan) : Bool
+          plan.params.first?.try(&.location.starts_with?(IN_QUERY)) || false
+        end
+
         private def location(slot : Slot) : String
           return "cookie #{slot.cookie}" if slot.cookie
+          return "#{IN_QUERY}#{slot.query}" if slot.query
           slot.header == "authorization" ? "Authorization bearer" : "header #{slot.header}"
         end
 
         private def key_string(detail : Store::FlowDetail, method_up : String, path : String, slot : Slot) : String
           tag = if crumb = slot.cookie
                   "cookie:#{crumb}"
+                elsif name = slot.query
+                  "query:#{name}"
                 else
                   slot.header == "authorization" ? "bearer" : "header:#{slot.header}"
                 end
@@ -286,11 +330,12 @@ module Gori
         # The request with the token replaced by `token`, or removed when nil: a header drops its
         # line, a cookie drops its crumb (and the Cookie line if nothing is left). Another header or
         # cookie that holds the same token goes with it: left valid, it would answer for the tampered
-        # one, and an app that sets the cookie and sends the bearer has both.
+        # one, and an app that sets the cookie and sends the bearer has both. So does a parameter.
         # Every other byte is the captured one; the body is untouched, so no Content-Length resync.
         private def with_token(head : Bytes, body : Bytes?, slot : Slot, token : String?) : Bytes
           rebuild(head, body) do |lines|
             origin_form_request_line!(lines)
+            lines[0] = with_query_token(lines[0], slot, token) if lines[0].includes?(slot.token)
             (1...lines.size).reverse_each { |i| lines.delete_at(i) if VALIDATORS.includes?(header_name(lines[i])) }
             (1...lines.size).reverse_each do |i|
               next unless lines[i].includes?(slot.token)
@@ -304,6 +349,19 @@ module Gori
               end
             end
           end
+        end
+
+        # The request line with the token of its query replaced, or its parameters removed.
+        private def with_query_token(line : String, slot : Slot, token : String?) : String
+          method, _, rest = line.partition(' ')
+          target, _, version = rest.rpartition(' ')
+          path, query = split_target(target)
+          return line unless query.includes?(slot.token)
+          kept = query.split('&').compact_map do |pair|
+            next pair unless pair.includes?(slot.token)
+            pair.gsub(slot.token, token) if token
+          end
+          "#{method} #{path}#{"?#{kept.join('&')}" unless kept.empty?} #{version}"
         end
 
         # The Cookie line without the crumbs that hold the token, nil when none is left.
@@ -343,7 +401,9 @@ module Gori
             no_token = results[NO_TOKEN]?
             return !!(again && no_token && crashed?(again) && turned_away?(no_token, base))
           end
-          return true unless probe_status(control) == base.page.status
+          if probe_status(control) != base.page.status
+            return !in_query?(plan) || (results[NO_TOKEN]?.try { |r| turned_away?(r, base) } || false)
+          end
           results.size > NO_TOKEN && told_by_page?(plan, results)
         end
 

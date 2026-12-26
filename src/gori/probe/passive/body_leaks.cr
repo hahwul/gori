@@ -98,9 +98,11 @@ module Gori
             # newline a `<br>` and each indent `&nbsp;`, which the line-anchored frame above
             # cannot see. The markup plus a `path:line:col` is that page and nothing else.
             {/<br> &nbsp; &nbsp;at \S[^<]*?:\d+:\d+/, "Node.js stack frame", Shown::OnError},
-            {/\bORA-\d{5}\b/, "Oracle error", Shown::Inline},
+            # In a JSON string the letter of an escaped newline may stand right before the word, here and
+            # in the next one, where `\b` never holds.
+            {/ORA-(?<=\bORA-|\\nORA-)\d{5}\b/, "Oracle error", Shown::Inline},
             # PDO's bracket, and the suffix Go's pgx puts on every PostgreSQL error.
-            {/\bSQLSTATE(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
+            {/SQLSTATE(?<=\bSQLSTATE|\\nSQLSTATE)(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
             # What the drivers of the other databases say, in the server's own words: MySQL and
             # MariaDB, PostgreSQL, SQL Server, SQLite (Node and Python), MongoDB, and the member
             # node's mysql2 adds to an error that was sent whole. .NET's JSON writers escape quotes.
@@ -134,7 +136,7 @@ module Gori
             {/"exception"\s*:\s*"(?:[a-z_]\w{0,40}\.){1,8}[A-Z][\w$]{0,80}(?:Exception|Error)"/, "Java exception", Shown::ErrorOnly},
             # Require a real stack-frame shape (start-of-line `at …(` call site) like the sibling
             # Java/Node frames — a bare "…at org.springframework.Foo…" in prose must NOT match.
-            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError, /org\.springframework\./},
+            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError, /springframework/},
             # Any namespace depth under System or Microsoft (`System.Collections.Generic.
             # KeyNotFoundException`, `Microsoft.AspNetCore.Http.BadHttpRequestException`), with the
             # same error-shaped tail, so a type merely named in prose still does not match. The
@@ -175,12 +177,36 @@ module Gori
             {/\.php(?:<\/b>)? on line (?:<b>)?\d+/, "PHP error output", Shown::Inline},
             {/<\/b> on line <b>\d+<\/b>|<h4>A PHP Error was encountered<\/h4>/, "PHP error output", Shown::Inline},
             # A real PHP stack/trace frame ("… /var/www/app.php(42): …") — the paren+line form
-            # a path reference lacks; keeps the FP-prone bare "app.php:42" colon form out.
-            {/\.php\(\d+\)/, "PHP stack frame", Shown::Inline},
+            # a path reference lacks; keeps the FP-prone bare "app.php:42" colon form out. The call, or
+            # `eval()'d code`, comes after a colon, which prose about `foo.php(12)` has not.
+            {/\.php\(\d+\)(?= ?:)/, "PHP stack frame", Shown::Inline},
             # A Go panic dump: the `goroutine N [state]:` header is the runtime's exact shape,
-            # so a prose mention of "goroutine" does not match.
-            {/\bgoroutine \d+ \[[\w ]+\]:/, "Go stack trace", Shown::OnError},
+            # so a prose mention of "goroutine" does not match. No `\b`, for the escaped newline again.
+            {/goroutine \d+ \[[\w ,]+\]:/, "Go stack trace", Shown::OnError},
             {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::Inline},
+            # What a database says to a value of the wrong type, which is the first answer an id that is
+            # no id gets, and to a query on a table that is not there. The plain words among them count
+            # on an error answer only.
+            {/\bCast to \w{1,20} failed for value /, "MongoDB error", Shown::OnError},
+            {/"ok"\s*:\s*0(?:\.0)?\s*,\s*(?:"errmsg"\s*:\s*"(?:[^"\\]++|\\.){0,200}+"\s*,\s*)?"code"\s*:\s*\d{1,7}\s*,\s*"codeName"\s*:\s*"/, "MongoDB error", Shown::OnError, /"codeName"/},
+            {/\bMongoServerError: /, "MongoDB error", Shown::OnError},
+            {/\binvalid input (?:syntax for (?:type )?[a-z]|value for enum )/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bpq: [a-z]/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\b(?:relation|column) (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)[^"\\&]{1,120}(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);) does not exist(?! (?!at (?:character|[a-z]+\.))[a-z])/, "PostgreSQL error", Shown::ErrorOnly, %r{ does not exist}},
+            {/\bTable (?<!\d Table )(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)[\w$\-]{1,64}\.[\w$\-]{1,64}(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);) doesn(?:\\?'|\\u002[27]|&(?:quot|#0?3[49]);)t exist/, "MySQL error", Shown::OnError, /t exist/},
+            {/\bno such (?:table|column): \w/, "SQLite error", Shown::ErrorOnly, /such (?:table|column): /},
+            {/\bunrecognized token: (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)/, "SQLite error", Shown::ErrorOnly},
+            {/near (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);).{1,80}?(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);): syntax error/, "SQLite error", Shown::ErrorOnly, /: syntax error/},
+            {/\bConversion failed when converting /, "SQL Server error", Shown::ErrorOnly},
+            {/\bThe multi-part identifier /, "SQL Server error", Shown::ErrorOnly},
+            {/\bDB::Exception: /, "ClickHouse error", Shown::OnError},
+            # The same through a library: Spring's JDBC template and Hibernate, Rust's sqlx, WordPress.
+            {/\bbad SQL grammar \[/, "SQL error", Shown::OnError},
+            {/\bJDBC exception executing SQL \[/, "SQL error", Shown::OnError},
+            {/\berror returned from database: /, "SQL error", Shown::OnError, %r{ from database: }},
+            {/<p class="wpdberror">/, "WordPress database error", Shown::Inline, /wpdberror/},
+            # CGI::Carp's `fatalsToBrowser`.
+            {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
             {Utf8.tolerant(entry[0]), entry[1], entry[2], Utf8.tolerant(entry[3]?)}
           end
@@ -264,19 +290,7 @@ module Gori
           return check_served_file(ctx, acc, content_type) unless texty?(content_type)
           text = ctx.body_text.presence || return
           check_private_ip(ctx, acc, text) unless scripty?(content_type)
-          # Report EVERY distinct error-signature / secret TYPE present, not just the
-          # first: a body leaking both a Java exception and a Go panic (or an AWS key
-          # AND a GitHub token) previously surfaced only the earliest array entry, so
-          # every other distinct disclosure in the same body was silently missed.
-          # NOTE: each pattern is scanned individually on purpose — every one carries a
-          # distinctive literal anchor (AKIA / -----BEGIN / Traceback / ORA- / goroutine …)
-          # that PCRE's first-byte optimization uses to skip a clean body in ~memchr time.
-          # A single `Regex.union` alternation is ~5× SLOWER (measured, bench/probe_bench):
-          # it defeats that per-pattern prefilter, so the loop stays.
-          BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
-            next if shown.error_only? && resp.status < 400
-            acc << error_leak(ctx, shown, resp.status, label) if disclosed?(pat, gate, text)
-          end
+          check_errors(ctx, acc, text, resp.status)
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
           # its second 64 KiB as in its first, and past the client cap in a long one.
           client = ctx.client_body_text || text
@@ -286,6 +300,26 @@ module Gori
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        private def check_errors(ctx : Context, acc : Array(Detection), text : String, status : Int32) : Nil
+          # Report EVERY distinct error-signature / secret TYPE present, not just the
+          # first: a body leaking both a Java exception and a Go panic (or an AWS key
+          # AND a GitHub token) previously surfaced only the earliest array entry, so
+          # every other distinct disclosure in the same body was silently missed.
+          # NOTE: each pattern is scanned individually on purpose — every one carries a
+          # distinctive literal anchor (AKIA / -----BEGIN / Traceback / ORA- / goroutine …)
+          # that PCRE's first-byte optimization uses to skip a clean body in ~memchr time.
+          # A single `Regex.union` alternation is ~5× SLOWER (measured, bench/probe_bench):
+          # it defeats that per-pattern prefilter, so the loop stays.
+          # One kind of error once, though two of its spellings are there.
+          seen = nil.as(Array(String)?)
+          BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
+            next if (shown.error_only? && status < 400) || seen.try(&.includes?(label))
+            next unless disclosed?(pat, gate, text)
+            (seen ||= [] of String) << label
+            acc << error_leak(ctx, shown, status, label)
+          end
         end
 
         private def check_public_tokens(ctx : Context, acc : Array(Detection), text : String) : Nil

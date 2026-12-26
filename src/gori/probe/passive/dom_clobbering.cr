@@ -29,7 +29,7 @@ module Gori
         class_getter named_collection : Regex { Utf8.tolerant(/\bdocument\.(?:forms|images|embeds|links|anchors|scripts|applets|all)\s*(?:\[\s*["'`]|\.namedItem\b)/) }
         # The same, over the script with its strings: every ASP.NET WebForms page opens with
         # `document.forms['aspnetForm']`, which is the framework's own form.
-        class_getter named_by_app : Regex { Utf8.tolerant(/\bdocument\.(?:forms|images|embeds|links|anchors|scripts|applets|all)\s*(?:\[\s*["'`](?!aspnetForm["'`])|\.namedItem\b)/) }
+        class_getter named_by_app : Regex { Utf8.tolerant(/(?<!\btheForm = )(?<!\btheForm=)\bdocument\.(?:forms|images|embeds|links|anchors|scripts|applets|all)\s*(?:\[\s*["'`](?!aspnetForm["'`])|\.namedItem\b)/) }
         # `window.foo = window.foo || "…"` — reads a global back before defining it; a clobbering
         # element with that id/name can have already set it. Backreference pins both sides.
         #

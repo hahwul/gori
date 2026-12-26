@@ -18,8 +18,9 @@ module Gori
       # arithmetic marker between a unique per-parameter canary pair, and sends TWO requests:
       #   A: <open>{{7*7}}${7*7}#{7*7}<%= 7*7 %>@(7*7)<close>   (product 49)
       #   B: <open>{{7*8}}${7*8}#{7*8}<%= 7*8 %>@(7*8)<close>   (product 56)
-      # It flags High for a parameter ONLY when a region from that parameter's opening canary to its
-      # closing one contains `49` in A AND `56` in B. Three FP guards stack:
+      # It flags High for a parameter when a region from that parameter's opening canary to its
+      # closing one contains `49` in A AND `56` in B, or when both answers are the parse error of an
+      # engine without arithmetic, each with its own operand (`REFUSED`). Three FP guards stack:
       #   * canary-region anchoring — the product is read only between our fresh per-request canaries,
       #     never elsewhere on the page, so a stray `49` in unrelated content can't trigger it. The
       #     two canaries DIFFER because a page often prints a value more than once and cuts it short:
@@ -31,10 +32,11 @@ module Gori
       #     the same canary region, which distinct fresh canaries make impossible.
       #
       # Engines covered: `{{}}` Jinja2, Twig, Tornado, Pebble, Nunjucks; `${}` FreeMarker, JSP EL;
-      # `#{}` Pug, Spring EL templates; `<%= %>` ERB, EJS; `@()` Razor. Known misses:
+      # `#{}` Pug, Spring EL templates; `<%= %>` ERB, EJS; `@()` Razor; Django and Go templates by
+      # their error, where the page prints it. Known misses:
       # Mako evaluates `${}` but rejects the whole template at the `<%=` python block, so it never
-      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Go templates, Django and
-      # Handlebars have no inline arithmetic; Smarty, Velocity and Liquid spell arithmetic in forms
+      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Handlebars has no inline
+      # arithmetic; Smarty, Velocity and Liquid spell arithmetic in forms
       # this polyglot does not carry. Each would need its own expression.
       #
       # Gated to body-comparable methods (GET by default, HEAD out; Options#allow_unsafe widens), since
@@ -62,19 +64,20 @@ module Gori
         # half of a plan asks for the first product, one request per group of parameters.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           groups = (plan.followups.size + 1) // 2
-          results.size == groups && results.none? { |r| first_product?(plan, r) }
+          results.size == groups && results.none? { |r| parsed_first?(plan, r) }
         end
 
         # Nor has the second product anything to confirm in a group that did not show the first.
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           group = results.size - (plan.followups.size + 1) // 2
-          group >= 0 && !first_product?(plan, results[group])
+          group >= 0 && !parsed_first?(plan, results[group])
         end
 
-        private def first_product?(plan : Plan, result : Repeater::Result) : Bool
+        # Whether an engine evaluated the first expression, or refused it.
+        private def parsed_first?(plan : Plan, result : Repeater::Result) : Bool
           return false unless result.ok?
           body = decoded_text(result)
-          plan.params.any? { |p| evaluated?(p.canary, body, PRODUCT_A) }
+          REFUSED[EXPR_A].matches?(body) || plan.params.any? { |p| evaluated?(p.canary, body, PRODUCT_A) }
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -103,6 +106,9 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           groups = (plan.followups.size + 1) // 2
           return [] of Detection if groups == 0 || results.size <= groups
+          if refusal = refusal(plan, results, detail)
+            return [refusal]
+          end
           a_bodies = answers(results.first(groups))
           b_bodies = answers(results[groups..])
           # Any copy of the value counts: a page may print it raw in an attribute and render it elsewhere.
@@ -116,6 +122,38 @@ module Gori
             hits.map(&.[0]).uniq!.join(", ")[0, 120], detail.row.id, leg: hits.first[1])]
         rescue
           [] of Detection
+        end
+
+        # What Django and Go's `text/template` say of either expression: they have no arithmetic, so no
+        # product ever comes back. Django quotes the operand, which a page about the message (a search
+        # that finds it) has for one expression at most.
+        REFUSED = {EXPR_A, EXPR_B}.to_a.to_h do |expr|
+          {expr, Utf8.tolerant(/Could not parse the remainder: (?:'|&#x27;|&#0?39;)\*#{expr[-1]}|unexpected (?:"|&#0?34;|&quot;|\\"|\\u0022)\*(?:"|&#0?34;|&quot;|\\"|\\u0022) in operand/)}
+        end
+
+        # The finding for an engine that refused both expressions of a group, of several the group with
+        # the fewest parameters, since the message does not say which of them it read.
+        private def refusal(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Detection?
+          groups = (plan.followups.size + 1) // 2
+          refused = (0...groups).select { |i| refused?(results[i]?, EXPR_A) && refused?(results[groups + i]?, EXPR_B) }
+          return nil if refused.empty?
+          head = detail.response_head
+          return nil if head && REFUSED[EXPR_A].matches?(decoded_text(head, detail.response_body))
+          names = refused.to_h { |i| {i, names_in(plan, i)} }
+          leg = refused.min_by { |i| names[i].size }
+          Detection.new("ssti", Category::ACTIVE, detail.row.host, detail.row.url,
+            "Server-side template injection (the template engine parsed the value)", Store::Severity::High,
+            "#{"one of " if names[leg].size > 1}#{names[leg].join(", ")}"[0, 120], detail.row.id, leg: leg)
+        end
+
+        private def refused?(result : Repeater::Result?, expr : String) : Bool
+          !!result && result.ok? && REFUSED[expr].matches?(decoded_text(result))
+        end
+
+        # The parameters that request `leg` carries an expression in.
+        private def names_in(plan : Plan, leg : Int32) : Array(String)
+          text = (leg == 0 ? plan.request : plan.followups[leg - 1])
+          plan.params.select { |p| AsciiBytes.index_ci(text, p.canary.to_slice) }.map(&.name).uniq!
         end
 
         # The answers' text, "" for one that failed so an index still names its request.
