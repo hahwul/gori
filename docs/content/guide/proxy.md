@@ -222,7 +222,11 @@ When ids fold into one row and all of them are routes, the row says how many, su
 
 Only the screens you open are listed: gori does not walk the app. An API on another origin is told only the origin by default, so its requests name no screen. A page the browser took from its cache or a service worker looks the same as a route, so it is listed too. Requests gori itself sent are not read, and a page can report addresses it never showed.
 
-`N paths` counts traffic only, and History, QL and the OpenAPI export never see a route. `history clear` clears them. A `/` query hides the rows, except one of `tag:` terms alone. The same rows are `gori run sitemap --routes` on the CLI and `list_sitemap` with `include_routes` over MCP.
+`N paths` counts traffic only, and History, QL and the OpenAPI export never see a route. `history clear` clears them.
+
+A `/` query about the address (`host:`, `port:`, `path:`, `url:`, `scheme:`, `scope:`, `tag:` or plain text) keeps the rows it matches. Any other field, such as `status:` or `method:`, asks about a request, so it hides them all. A hash route is matched as the address bar has it: `path:/app#/orders`. When only a page matches on a host, the host row says `0 paths`.
+
+The same rows are `gori run sitemap --routes` on the CLI and `list_sitemap` with `include_routes` over MCP.
 
 ### OpenAPI export {#openapi}
 

@@ -21,6 +21,15 @@ module Gori
         Url.request_url(scheme, host, address, port)
       end
 
+      def origin : {String, String, Int32}
+        {scheme, host, port}
+      end
+
+      # What a scope rule is judged on. It never sees a fragment, which no request carries.
+      def request_address : String
+        address.partition('#')[0]
+      end
+
       # What the `Referer` of a request sent from the page starts with. By `path`, whose trailing
       # slash is gone: the page may have been left with one and without.
       def referer : String

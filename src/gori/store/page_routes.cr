@@ -50,8 +50,9 @@ module Gori
     # flow starts over: it can take a route's only evidence, or the request that fetched a page.
     #
     # `control` as in `sitemap_origin_entries`. The read always has one, because the first covers
-    # every flow and the capture shares this thread (P6).
-    def page_routes(control : QueryControl? = nil, *, raise_on_error : Bool = false) : {Array(PageRoutes::Route), Bool}
+    # every flow and the capture shares this thread (P6). `filter` keeps the pages a query matches.
+    def page_routes(control : QueryControl? = nil, *, filter : PageRoutes::Filter? = nil,
+                    raise_on_error : Bool = false) : {Array(PageRoutes::Route), Bool}
       flows = @db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM flows", as: {Int64, Int64})
       # A page reported again keeps its row and may have moved to another document, so the times
       # count too, as in `dom_events_fingerprint`.
@@ -67,12 +68,111 @@ module Gori
           release_control(held)
         end
       end
-      {memo.list, memo.capped}
+      {filter && !filter.all? ? matching_routes(memo.list, filter, control) : memo.list, memo.capped}
     rescue ex
       # A caller that brought no control asked for no cancelling: only `close` can have.
       raise ex if raise_on_error || (control && ex.is_a?(QueryCancelled))
       ::Log.warn { "page routes not read: #{ex.message}" }
       {[] of PageRoutes::Route, false}
+    end
+
+    # Pages judged by one statement: seven values each, and an old SQLite takes 999.
+    private ROUTE_BATCH = 100
+
+    # The ones of `routes` that `filter` matches. SQLite judges a row made of each address by the
+    # SQL the query compiles to for `flows`, so a page shows exactly where a request for it would.
+    # Its `method` is empty, for a bare word reads that column too.
+    private def matching_routes(routes : Array(PageRoutes::Route), filter : PageRoutes::Filter,
+                                control : QueryControl?) : Array(PageRoutes::Route)
+      kept = [] of PageRoutes::Route
+      routes.each_slice(ROUTE_BATCH) do |batch|
+        args = [] of DB::Any
+        batch.each_with_index do |r, i|
+          in_scope = filter.scope.try(&.listed_in_scope?(r.scheme, r.host, r.port, r.request_address)) || false
+          args << i << r.scheme << r.host << r.port << "" << r.address << in_scope
+        end
+        rows = "SELECT column1 AS n, column2 AS scheme, column3 AS host, column4 AS port, column5 AS method, " \
+               "column6 AS target, column7 AS in_scope FROM (VALUES #{Array.new(batch.size, "(?,?,?,?,?,?,?)").join(',')})"
+        controlled_query("SELECT n FROM (#{rows}) WHERE #{filter.ql.sql} ORDER BY n", args + filter.ql.args, control) do |rs|
+          rs.each { kept << batch[rs.read(Int32)] }
+        end
+      end
+      kept
+    end
+
+    # Which of `origins` the Sitemap draws with nothing in its bar (`PageRoutes.pick`): the ones
+    # with an endpoint that `lens` leaves, and that `untested` does not drop as tested. Spelled as
+    # captured.
+    def origins_drawn(origins : Array({String, String, Int32}), lens : QL::Filter, untested : Sitemap::Coverage?,
+                      control : QueryControl? = nil) : Array(Sitemap::Origin)
+      return [] of Sitemap::Origin if origins.empty?
+      hosts = captured_hosts
+      origins.compact_map do |origin|
+        scheme, _, port = origin
+        spelled = (hosts[origin]? || [] of String).sort.find do |host|
+          endpoint_drawn?(QL::Filter.new("host = ? AND scheme = ? AND port = ?", [host, scheme, port] of DB::Any), lens, untested, control)
+        end
+        Sitemap::Origin.new(scheme, spelled, port) if spelled
+      end
+    end
+
+    # One endpoint answers, unless some are dropped as tested. Then the first few most often do.
+    private def endpoint_drawn?(here : QL::Filter, lens : QL::Filter, untested : Sitemap::Coverage?, control : QueryControl?) : Bool
+      here = QL.and(here, lens)
+      return !sitemap_origin_entries(here, 1, raise_on_error: true, control: control).empty? unless untested
+      {100, SITEMAP_MAX}.any? do |limit|
+        entries = sitemap_origin_entries(here, limit, raise_on_error: true, control: control)
+        untested.reject_tested!(entries)
+        !entries.empty?
+      end
+    end
+
+    # The ones of `paths` that captured requests have, at the path or below it, in any spelling of
+    # the host and in the absolute form a proxy client sends. Seeks on `idx_flows_sitemap`.
+    def captured_paths(paths : Array(PageRoutes::Key), control : QueryControl? = nil) : Set(PageRoutes::Key)
+      found = Set(PageRoutes::Key).new
+      return found if paths.empty?
+      hosts = captured_hosts
+      starts = {} of {String, String, Int32} => Array({String, String})
+      asked = paths.each_with_index.flat_map do |(key, i)|
+        origin = {key[0], key[1], key[2]}
+        (starts[origin] ||= target_starts(origin, hosts)).map { |(spelled, start)| {i, spelled, key[0], key[2], start + key[3]} }
+      end
+      asked.each_slice(ROUTE_BATCH) do |batch|
+        args = [] of DB::Any
+        batch.each { |row| row.each { |value| args << value } }
+        flow = "EXISTS (SELECT 1 FROM flows INDEXED BY idx_flows_sitemap WHERE host = column2 AND scheme = column3 AND port = column4 AND"
+        # '0' is the byte after '/', and '@' the one after '?'.
+        controlled_query("SELECT column1 FROM (VALUES #{Array.new(batch.size, "(?,?,?,?,?)").join(',')}) WHERE " \
+                         "#{flow} target = column5) OR #{flow} target >= column5 || '/' AND target < column5 || '0') " \
+                         "OR #{flow} target >= column5 || '?' AND target < column5 || '@')", args, control) do |rs|
+          rs.each { found << paths[rs.read(Int32)] }
+        end
+      end
+      found
+    end
+
+    # {host as captured, what a target on `origin` has before its path}. The absolute form is asked
+    # about only where a request used it.
+    private def target_starts(origin : {String, String, Int32}, hosts : HostSpellings) : Array({String, String})
+      scheme, _, port = origin
+      (hosts[origin]? || [] of String).flat_map do |spelled|
+        starts = [{spelled, ""}]
+        absolute = @db.query_one?("SELECT 1 FROM flows WHERE host = ? AND scheme = ? AND port = ? AND target >= ? AND target < ? LIMIT 1",
+          spelled, scheme, port, "#{scheme}://", "#{scheme}:/0", as: Int64)
+        absolute ? starts.concat(absolute_forms(scheme, spelled, port).map { |form| {spelled, form} }) : starts
+      end
+    end
+
+    # Its port spelled or not.
+    private def absolute_forms(scheme : String, spelled : String, port : Int32) : Array(String)
+      authority = Url.authority(scheme, spelled, port)
+      authorities = authority.ends_with?(":#{port}") ? [authority] : [authority, "#{authority}:#{port}"]
+      authorities.map { |a| "#{scheme}://#{a}" }
+    end
+
+    private def captured_hosts : HostSpellings
+      host_spellings(flow_origins(@db.query_one("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM flows", as: {Int64, Int64})))
     end
 
     # The captured request that loaded `route`'s document, the newest a client sent, or nil when
@@ -233,9 +333,7 @@ module Gori
       path = "" if path == "/" # its other form below is the root itself
       hosts[{scheme, host, port}]?.try &.each do |spelled|
         forms = [path, "#{path}/"]
-        authority = Url.authority(scheme, spelled, port)
-        authorities = authority.ends_with?(":#{port}") ? [authority] : [authority, "#{authority}:#{port}"]
-        forms.concat(authorities.flat_map { |a| ["#{scheme}://#{a}#{path}", "#{scheme}://#{a}#{path}/"] })
+        forms.concat(absolute_forms(scheme, spelled, port).flat_map { |form| ["#{form}#{path}", "#{form}#{path}/"] })
         from = "SELECT id FROM flows WHERE host = ? AND scheme = ? AND port = ? AND id <= ? AND"
         origin = [spelled, scheme, port, upto] of DB::Any
         args = origin + forms

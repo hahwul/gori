@@ -209,18 +209,94 @@ describe "SitemapView — page routes" do
     end
   end
 
-  it "draws none under a `/` query, which cannot judge one, and does under a tag" do
+  it "keeps the pages a `/` query on the address matches, and none under one on the response" do
     with_store do |store|
       rt_flow(store, "/api/me", "/app/users")
+      rt_flow(store, "/api/all", "/app/orders")
       store.set_sitemap_tag("spa.test", "/app/users", "todo")
+      drawn = ->(text : String) do
+        view = SitemapView.new
+        query(view, text)
+        view.reload(store)
+        b = draw(view)
+        {"users", "orders", "/api"}.map { |w| b.contains?(w == "/api" ? "api" : "\u{25aa} #{w}") }
+      end
+      drawn.call("host:spa").should eq({true, true, true})
+      drawn.call("path:/api").should eq({false, false, true})
+      drawn.call("path:/app -path:orders").should eq({true, false, false})
+      drawn.call("status:200").should eq({false, false, true})
+      drawn.call("host:spa status:200").should eq({false, false, true})
+      drawn.call("tag:todo").should eq({true, false, false})
+      drawn.call("tag:todo path:orders").should eq({false, false, false})
+    end
+  end
+
+  it "lists the requests of a folder the query left out of the tree, in History" do
+    with_store do |store|
+      rt_flow(store, "/app")
+      rt_flow(store, "/api/me", "/app/users")
       view = SitemapView.new
-      query(view, "path:/api")
+      query(view, "path:/app/users")
       view.reload(store)
-      draw(view).contains?("users").should be_false
-      tagged = SitemapView.new
-      query(tagged, "tag:todo")
-      tagged.reload(store)
-      row_with(draw(tagged), "users").should contain("# todo")
+      view.row_count.should eq(3)
+      view.select_index(1)
+      view.selected_history_query.should eq("host:spa.test path:/app")
+    end
+  end
+
+  it "does not bring back a host that a lens hides" do
+    with_store do |store|
+      rt_flow(store, "/logo.png", "/gallery", ctype: "image/png")
+      shown = ->(text : String, hide : Bool) do
+        view = SitemapView.new
+        view.set_hide_static(hide)
+        query(view, text)
+        view.reload(store)
+        view.row_count > 0
+      end
+      {shown.call("", false), shown.call("path:/gallery", false)}.should eq({true, true})
+      {shown.call("", true), shown.call("path:/gallery", true)}.should eq({false, false})
+      scope = Gori::Scope.load(store)
+      scope.add("include", "string", "spa.test/gallery")
+      scope.enable
+      lensed = ->(text : String) do
+        view = SitemapView.new
+        view.set_scope(scope)
+        query(view, text)
+        view.reload(store)
+        view.row_count > 0
+      end
+      {lensed.call(""), lensed.call("path:/gallery")}.should eq({false, false})
+    end
+  end
+
+  it "keeps the host of a page when no request there matches, in its place, with no path to count" do
+    with_store do |store|
+      {"b.test", "a.test", "c.test"}.each do |host|
+        store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: host, port: 443,
+          method: "GET", target: host == "b.test" ? "/api/x" : "/orders", http_version: "HTTP/1.1",
+          head: "GET / HTTP/1.1\r\nHost: #{host}\r\nReferer: https://#{host}/orders/new\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+      end
+      store.flush
+      view = SitemapView.new
+      query(view, "path:/orders")
+      view.reload(store)
+      b = draw(view)
+      hosts = (0...20).map { |y| b.row(y) }.select(&.includes?("https://"))
+      hosts.map { |r| r[/\w\.test/] }.should eq(["a.test", "b.test", "c.test"])
+      hosts.map { |r| r[/\d paths?/] }.should eq(["1 path", "0 paths", "1 path"])
+      select_route(view, "/orders/new")
+      # The page is not narrowed to nothing by the scope lens either, which judges it on its own.
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "b.test")
+      scope.enable
+      lensed = SitemapView.new
+      lensed.set_scope(scope)
+      query(lensed, "path:/orders")
+      lensed.reload(store)
+      b = draw(lensed)
+      {b.contains?("a.test"), b.contains?("b.test")}.should eq({false, true})
     end
   end
 

@@ -68,10 +68,11 @@ module Gori
     # Prune a STAMPED tree (`stamp_tags!` first) to tag matches: a node survives a positive
     # term if it (or an ancestor) carries a tag containing every positive keyword, or any
     # descendant does (so a tagged folder shows its subtree + the path to it). A negative term
-    # drops the matched subtree. A synthetic fold carries no tag, so run this before folding.
+    # drops the matched subtree, and the folders and the host it leaves empty: nothing there
+    # matches. A synthetic fold carries no tag, so run this before folding.
     def self.filter_by_tags!(hosts : Array(Node), positives : Array(String), negatives : Array(String)) : Nil
       hosts.select! { |h| keep_for_tags?(h, positives, false) } unless positives.empty?
-      hosts.select! { |h| !exclude_for_tags?(h, negatives) } unless negatives.empty?
+      hosts.reject! { |h| exclude_for_tags?(h, negatives) } unless negatives.empty?
     end
 
     # The FLAT twin of `filter_by_tags!`, for a surface that lists endpoint rows rather than
@@ -148,20 +149,27 @@ module Gori
       verdict[root]
     end
 
-    # Returns true if `node`'s subtree should be dropped (it carries a negative tag);
-    # otherwise prunes any dropped descendants in place.
+    # Returns true if `node`'s subtree should be dropped: it carries a negative tag, or what it
+    # held did. Otherwise prunes the dropped descendants in place.
     #
-    # Iterative for the same reason as `keep_for_tags?`. A node that matches is dropped
-    # whole and never descended into, so this is just "reject matching children, then
-    # descend into the survivors" — no verdict has to travel back up.
+    # Iterative for the same reason as `keep_for_tags?`, and in the same two passes. A node that
+    # matches is dropped whole and never descended into. The second pass takes the folders the
+    # first one emptied, the deepest first: a row that stands for nothing matches nothing.
     private def self.exclude_for_tags?(root : Node, negatives : Array(String)) : Bool
       return true if tag_has_any?(root, negatives)
-      stack = [root]
-      while node = stack.pop?
-        node.children.reject! { |c| tag_has_any?(c, negatives) }
-        node.children.each { |c| stack << c }
+      order = [root]
+      i = 0
+      while i < order.size
+        order[i].children.reject! { |c| tag_has_any?(c, negatives) }
+        order.concat(order[i].children)
+        i += 1
       end
-      false
+      order.reverse_each { |node| node.children.reject! { |c| bare_folder?(c) } }
+      bare_folder?(root)
+    end
+
+    private def self.bare_folder?(node : Node) : Bool
+      node.children.empty? && node.methods.empty? && node.route.nil? && node.js_refs == 0
     end
 
     private def self.tag_has_all?(node : Node, keywords : Array(String)) : Bool

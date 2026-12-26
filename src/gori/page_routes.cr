@@ -3,6 +3,7 @@ require "./discover/url"
 require "./flow_source"
 require "./page_routes/route"
 require "./proxy/codec/http1"
+require "./ql"
 require "./scope"
 require "./sitemap"
 require "./static_asset"
@@ -34,6 +35,93 @@ module Gori
     NOT_PAGES = StaticAsset::MEDIA_EXT | Set{"css", "js", "mjs"}
 
     private REFERER = "referer".to_slice
+
+    # What a query can ask of a page: its address, and whether that is in scope. Every other field
+    # is about an exchange, and nobody had one with a page no request fetched.
+    QUERY_FIELDS = %w[host port path url scheme scope]
+
+    # A query a page can answer, compiled for `Store#page_routes`. `scope` is set when a `scope:`
+    # term asks for it.
+    record Filter, ql : QL::Filter, scope : Scope? do
+      def all? : Bool
+        ql == QL::EMPTY
+      end
+    end
+
+    # `query` for the pages, or nil when one of its terms asks what no page can answer. All of them
+    # are left out then: `-status:404` is no more true of a page than `status:404` is.
+    #
+    # A `scope:` term reads a column `Store#page_routes` fills in, not the SQL lens, which would
+    # judge a hash route on its fragment.
+    def filter(query : String, scope : Scope?) : Filter?
+      return nil unless unanswered(query).empty?
+      lens = scope.try { |s| QL::ScopeLens.new(s.configured? ? QL::Filter.new("in_scope", [] of DB::Any) : nil) }
+      Filter.new(QL.parse(query, scope: lens), QL.uses_scope?(query) ? scope : nil)
+    end
+
+    # Why `filter` answered nil, for a surface that says so.
+    def unanswered_note(query : String) : String
+      "nobody requested these pages, so they have no #{unanswered(query).join(" or ")} to match; " \
+      "narrow them with host:, port:, path:, url:, scheme:, scope: or plain text"
+    end
+
+    # Asked of the terms that compile: one QL drops, such as `status:>=foo`, narrows no request
+    # either, and the surfaces name it as ignored.
+    private def unanswered(query : String) : Array(String)
+      QL.analyze(query, scope: QL::SCOPE_SHAPE_ONLY).applied.flat_map { |term| QL.fields_used(term) }.map(&.name).uniq!
+        .select { |name| QL.known_field?(name) && !QUERY_FIELDS.includes?(QL.canonical_field(name)) }
+    end
+
+    # Pages to draw on a tree. The rest is empty unless a query picked them, and says what it left
+    # out: `roots`, the origins that would be drawn without it, and `reached`, which of the paths on
+    # the way to these pages captured requests have. `capped` as `Store#page_routes` answers it.
+    record Picked, routes : Array(Route), roots : Array(Sitemap::Origin) = [] of Sitemap::Origin,
+      reached : Set(Key) = Set(Key).new, capped : Bool = false
+
+    # The pages `filter` matches, for the tree built from `entries`. `lens` is the filter those were
+    # read through without the query, and `untested` what then dropped the tested ones: a query may
+    # not bring back a host either of them hides.
+    #
+    # `cut` says the read of `entries` stopped at its limit. An origin it did not get to can have a
+    # request that matches, so no root is added, as none is without a query.
+    #
+    # `scope` is given while the scope lens is on: a route is not a flow, so the SQL of the lens never
+    # saw it.
+    #
+    # The tree asks at every poll while traffic comes in, so this looks up only what it needs and
+    # never reads an origin whole. The scope goes first, for an origin outside it has no endpoint
+    # the lens leaves, and it takes every flow there to say so.
+    def pick(store : Store, filter : Filter, entries : Array(Store::SitemapOriginEntry), lens : QL::Filter, *,
+             cut : Bool, scope : Scope? = nil, untested : Sitemap::Coverage? = nil, control : Store::QueryControl? = nil,
+             raise_on_error : Bool = false) : Picked
+      routes, capped = store.page_routes(control, filter: filter, raise_on_error: raise_on_error)
+      routes = routes.select { |r| scope.lens_shows?(r.scheme, r.host, r.port, r.request_address) } if scope
+      return Picked.new(routes, capped: capped) if filter.all? || routes.empty?
+      drawn = entries.map { |e| {e.scheme, e.host.downcase, e.port} }.to_set
+      missing = routes.map(&.origin).uniq!.reject { |o| drawn.includes?(o) }
+      roots = cut ? [] of Sitemap::Origin : store.origins_drawn(missing, lens, untested, control)
+      roots.each { |o| drawn << {o.scheme, o.host.downcase, o.port} }
+      routes = routes.select { |r| drawn.includes?(r.origin) }
+      Picked.new(routes, roots, store.captured_paths(routes.flat_map { |r| way_to(r) }.uniq!, control), capped)
+    rescue ex
+      # As the reads above: the live tree goes without the pages, the one-shot CLI says it failed.
+      raise ex if raise_on_error || ex.is_a?(Store::QueryCancelled)
+      ::Log.warn { "page routes not read: #{ex.message}" }
+      Picked.new([] of Route)
+    end
+
+    # The node paths from the root down to `route`, itself included. A hash route stops at its
+    # document: no request is sent for what is below.
+    private def way_to(route : Route) : Array(Key)
+      path = route.path.partition("/#")[0]
+      keys = [] of Key
+      at = 0
+      while at = path.byte_index('/'.ord, at + 1)
+        keys << {*route.origin, path.byte_slice(0, at)}
+      end
+      keys << {*route.origin, path} unless path.empty?
+      keys
+    end
 
     # The Referer value in a request head, without its query and fragment, or nil. Two values
     # that differ only in a query are one page, and the caller remembers what each one was.
@@ -122,15 +210,9 @@ module Gori
       routes.any? { |r| r.path == path && r.host.compare(host, case_insensitive: true).zero? }
     end
 
-    # Draw the routes on a built Sitemap tree, for the TUI and the CLI alike. With `lens` on, only
-    # the ones in scope: a route is not a flow, so the SQL lens the tree came through never saw it.
-    # A rule never sees a fragment, which no request carries.
-    # The callers draw none under a `/` query, for the reason `JsRefs.attach!` gives.
-    def attach!(hosts : Array(Sitemap::Node), routes : Array(Route), scope : Scope?, *, lens : Bool) : Nil
-      if lens && scope
-        routes = routes.select { |r| scope.lens_shows?(r.scheme, r.host, r.port, r.address.partition('#')[0]) }
-      end
-      Sitemap.attach_page_routes!(hosts, routes)
+    # Draw the routes on a built Sitemap tree, for the TUI and the CLI alike.
+    def attach!(hosts : Array(Sitemap::Node), picked : Picked) : Nil
+      Sitemap.attach_page_routes!(hosts, picked.routes, picked.roots, picked.reached)
     end
   end
 end

@@ -72,6 +72,20 @@ describe "Gori::Sitemap.filter_by_tags!" do
     filtered(targets, tags, "-tag:done").should eq(["/api", "/login", "/static/app.js"])
   end
 
+  it "drops the folders and the host that hold nothing any more" do
+    left = ->(captured : Array(String)) do
+      hosts = Gori::Sitemap.build(captured.map { |t| origin_entry(t) })
+      Gori::Sitemap.stamp_tags!(hosts, { {"acme.test", "/app/v1/users"} => "done" })
+      Gori::Sitemap.filter_by_tags!(hosts, [] of String, ["done"])
+      paths = [] of String
+      hosts.each { |h| Gori::Sitemap.post_order(h) { |n| paths << n.path } }
+      paths
+    end
+    left.call(["/app/v1/users", "/app/v1/users/7"]).should be_empty
+    left.call(["/app/v1/users", "/app/x"]).should eq(["/app/x", "/app", ""])
+    left.call(["/app/v1/users", "/app"]).should eq(["/app", ""]) # an endpoint of its own
+  end
+
   it "keys a tag on the bare host, so it matches under every origin of that host" do
     hosts = Gori::Sitemap.build([
       Gori::Store::SitemapOriginEntry.new("https", "acme.test", 443, "GET", "/admin"),

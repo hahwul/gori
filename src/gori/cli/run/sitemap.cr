@@ -235,10 +235,11 @@ module Gori
         # `--hide-static` is per-FLOW, unlike `--in-scope` here: it joins the flow filter the tree is
         # built from, exactly as the TUI's lens joins `flow_filter_of`, so a host survives it with
         # only its non-static endpoints. Explicit, never read from the TUI's persisted toggle.
-        filter = QL.and(filter, QL.hide_static) if hide_static
+        lens = hide_static ? QL.hide_static : QL::EMPTY
+        filter = QL.and(filter, lens)
         hosts, truncated = begin
           collect_sitemap(store, filter, limit, in_scope, group, fold_query,
-            js_refs: js_refs, routes: routes, narrowed: !query.to_s.strip.empty?, tags: tags, untested: untested)
+            js_refs: js_refs, routes: routes, query: query.to_s, lens: lens, tags: tags, untested: untested)
         rescue ex
           failed_abort("gori run sitemap: query #{query.inspect} failed: #{ex.message}")
         ensure
@@ -284,7 +285,7 @@ module Gori
       # the TUI lens's per-flow SQL filter and conservative on url-level includes.
       private def self.collect_sitemap(store : Store, filter : QL::Filter, limit : Int32,
                                        in_scope : Bool, group : Bool, fold_query : Bool, *,
-                                       js_refs : Bool = false, routes : Bool = false, narrowed : Bool = false,
+                                       js_refs : Bool = false, routes : Bool = false, query : String = "", lens : QL::Filter = QL::EMPTY,
                                        tags : Sitemap::TagTerms? = nil, untested : Bool = false) : {Array(Sitemap::Node), Bool}
         entries = store.sitemap_origin_entries(filter, limit, raise_on_error: true)
         # Measured HERE, on the raw read, and not after the folds: every step below collapses
@@ -295,12 +296,12 @@ module Gori
         coverage = Sitemap::Coverage.load(store)
         tested = untested ? coverage.reject_tested!(entries) : Set(Sitemap::Coverage::PathKey).new
         hosts = Sitemap.build(entries)
-        # Right after the build, before tags, as SitemapView#apply_reload does, and not under a
-        # query (a reference is not a flow the query can judge — `JsRefs.attach!`). --in-scope
+        # Right after the build, before tags, as SitemapView#apply_reload does. References not
+        # under a query (one is not a flow the query can judge — `JsRefs.attach!`). --in-scope
         # below then drops a host's references with the host.
         scope = Scope.load(store) if js_refs || in_scope
-        attach_sitemap_routes(store, hosts, narrowed) if routes
-        attach_sitemap_js_refs(store, hosts, scope, narrowed, tested) if js_refs
+        attach_sitemap_routes(store, hosts, query, entries, lens, truncated, untested ? coverage : nil) if routes
+        attach_sitemap_js_refs(store, hosts, scope, !query.blank?, tested) if js_refs
         Sitemap.stamp_tags!(hosts, store.sitemap_tags)
         Sitemap.filter_by_tags!(hosts, tags.positives, tags.negatives) if tags
         if in_scope && scope
@@ -309,6 +310,14 @@ module Gori
           # carries no scheme or port (#1371).
           hosts.select! { |h| scope.host_in_scope?(h.host) }
         end
+        fold_sitemap!(hosts, group, fold_query)
+        # After every fold, so a query fold carries its path's coverage.
+        coverage.stamp!(hosts)
+        hosts.each { |h| h.endpoints = Sitemap.endpoint_count(h) }
+        {hosts, truncated}
+      end
+
+      private def self.fold_sitemap!(hosts : Array(Sitemap::Node), group : Bool, fold_query : Bool) : Nil
         if group
           # Opaque ids first, then numeric runs — mirrors SitemapView#reload.
           hosts.each { |h| Sitemap.fold_templates!(h) }
@@ -317,21 +326,20 @@ module Gori
         # Queries LAST and on their own switch, so the id passes above see the literal
         # children they always did (/items/7?ref=home still joins the /items/7 numeric run).
         hosts.each { |h| Sitemap.fold_queries!(h) } if fold_query
-        # After every fold, so a query fold carries its path's coverage.
-        coverage.stamp!(hosts)
-        hosts.each { |h| h.endpoints = Sitemap.endpoint_count(h) }
-        {hosts, truncated}
       end
 
-      # `--routes`: the pages no request fetched onto the built tree, or a note saying why none are.
-      private def self.attach_sitemap_routes(store : Store, hosts : Array(Sitemap::Node), narrowed : Bool) : Nil
-        if narrowed
-          STDERR.puts "gori run sitemap: --routes draws nothing under a query — a page route is not a flow the query can match"
+      # `--routes`: the pages no request fetched and `query` matches onto the tree built from
+      # `entries`, or a note saying why none are. The rest is `PageRoutes.pick`'s.
+      private def self.attach_sitemap_routes(store : Store, hosts : Array(Sitemap::Node), query : String,
+                                             entries : Array(Store::SitemapOriginEntry), lens : QL::Filter,
+                                             cut : Bool, untested : Sitemap::Coverage?) : Nil
+        unless filter = PageRoutes.filter(query, Scope.load(store))
+          STDERR.puts "gori run sitemap: --routes draws nothing under this query: #{PageRoutes.unanswered_note(query)}"
           return
         end
-        routes, capped = store.page_routes(raise_on_error: true)
-        STDERR.puts "gori run sitemap: --routes kept the newest #{Store::PAGE_ROUTES_MAX} pages read from Referer only" if capped
-        PageRoutes.attach!(hosts, routes, nil, lens: false)
+        picked = PageRoutes.pick(store, filter, entries, lens, cut: cut, untested: untested, raise_on_error: true)
+        STDERR.puts "gori run sitemap: --routes kept the newest #{Store::PAGE_ROUTES_MAX} pages read from Referer only" if picked.capped
+        PageRoutes.attach!(hosts, picked)
       end
 
       # `--js-refs`: the stored references onto the built tree, or a note saying why none are —
@@ -372,17 +380,16 @@ module Gori
         if note = sitemap_truncation_notice(truncated, limit)
           STDERR.puts "gori run sitemap: #{note}"
         end
-        if format == :json
-          puts CLI::Output.sitemap_json(hosts)
-        elsif hosts.empty?
+        return puts CLI::Output.sitemap_json(hosts) if format == :json
+        # Pages and JavaScript references are no endpoints, so a tree of nothing else has no `paths`.
+        text = format == :paths ? CLI::Output.sitemap_paths(hosts) : CLI::Output.sitemap_text(hosts)
+        if text.empty?
           STDERR.puts "no endpoints (capture some traffic, or relax --in-scope / --hide-static#{untested ? " / --untested" : ""} / the query)"
           if hint = query.try { |q| QL.searched_as_text_hint(q) }
             STDERR.puts "gori run sitemap: #{hint}"
           end
-        elsif format == :paths
-          print CLI::Output.sitemap_paths(hosts)
         else
-          print CLI::Output.sitemap_text(hosts)
+          print text
         end
       end
     end
