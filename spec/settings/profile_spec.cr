@@ -58,6 +58,7 @@ private MAXIMAL_PROFILE = <<-JSON
     "listeners": [ { "host": "127.0.0.1", "port": 8099, "mode": "proxy" } ],
     "editor": { "command": "nvim" },
     "tabs": [ { "id": "history", "visible": true } ],
+    "subtab_sidebars": ["notes"],
     "hostname_overrides": [ { "host": "api.corp", "ip": "10.0.0.5" } ],
     "env": { "vars": [ { "key": "TOKEN", "value": "v" } ] },
     "scan_rules": [ { "id": "r1", "title": "t", "pattern": "p", "enabled": false } ],
@@ -106,6 +107,7 @@ private def with_every_section_populated(&)
   listeners = Gori::Settings.listeners
   editor = Gori::Settings.editor
   tabs = Gori::Settings.tab_prefs
+  sidebars = Gori::Settings.subtab_sidebars
   overrides = Gori::Settings.hostname_overrides
   scan_rules = Gori::Settings.scan_rules
   oast = Gori::Settings.oast_providers
@@ -159,6 +161,7 @@ private def with_every_section_populated(&)
     Gori::Settings.listeners = listeners
     Gori::Settings.editor = editor
     Gori::Settings.tab_prefs = tabs
+    Gori::Settings.subtab_sidebars = sidebars
     Gori::Settings.hostname_overrides = overrides
     Gori::Settings.user_agents = user_agents
     Gori::Settings.scan_rules = scan_rules
@@ -896,6 +899,66 @@ describe "Settings.import_document — absent mine/discover leave overlay prefs 
       Gori::Settings.discover_prefs_saved?.should be_true
       Gori::Settings.discover_max_depth.should eq(3)
       Gori::Settings.discover_concurrency.should eq(8)
+    end
+  end
+end
+
+describe "sub-tab layout preferences" do
+  it "merges additions and removals by tool across windows, including an omitted empty list" do
+    previous = Gori::Settings.subtab_sidebars
+    begin
+      with_config_home do
+        path = Gori::Settings.path
+        File.write(path, %({"subtab_sidebars":[]}))
+        Gori::Settings.load
+        File.write(path, %({"subtab_sidebars":["notes"]}))
+        Gori::Settings.subtab_sidebars.add("decoder")
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(path))["subtab_sidebars"].as_a.map(&.as_s).should eq(["decoder", "notes"])
+
+        # A peer removes Notes while we add Project.
+        Gori::Settings.load
+        File.write(path, %({"subtab_sidebars":["decoder"]}))
+        Gori::Settings.subtab_sidebars.add("project")
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(path))["subtab_sidebars"].as_a.map(&.as_s).should eq(["decoder", "project"])
+
+        # Clearing our last two choices must not erase the peer's new one.
+        Gori::Settings.load
+        File.write(path, %({"subtab_sidebars":["decoder","project","help"]}))
+        Gori::Settings.subtab_sidebars.clear
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(path))["subtab_sidebars"].as_a.map(&.as_s).should eq(["help"])
+
+        Gori::Settings.load
+        File.write(path, "{}")
+        Gori::Settings.subtab_sidebars.add("notes")
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(path))["subtab_sidebars"].as_a.map(&.as_s).should eq(["notes"])
+      end
+    ensure
+      Gori::Settings.subtab_sidebars = previous
+    end
+  end
+
+  it "round-trips sidebar choices independently of the tab order and omits the default" do
+    previous = Gori::Settings.subtab_sidebars
+    begin
+      with_config_home do
+        File.write(Gori::Settings.path, %({"subtab_sidebars":["notes","repeater","notes","",false]}))
+        Gori::Settings.load
+        Gori::Settings.subtab_sidebars.should eq(Set{"notes", "repeater"})
+        Gori::Settings.subtab_sidebars = Set{"decoder"}
+        Gori::Settings.save.should be_true
+        Gori::Settings.subtab_sidebars = Set(String).new
+        Gori::Settings.load
+        Gori::Settings.subtab_sidebars.should eq(Set{"decoder"})
+        Gori::Settings.subtab_sidebars.clear
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(Gori::Settings.path))["subtab_sidebars"]?.should be_nil
+      end
+    ensure
+      Gori::Settings.subtab_sidebars = previous
     end
   end
 end

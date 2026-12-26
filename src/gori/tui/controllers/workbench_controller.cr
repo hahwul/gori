@@ -247,7 +247,7 @@ module Gori::Tui
       labels = subtab_labels
       s = cur
       subtabs_focused = focus == :subtabs
-      @subtab_start = BodyChrome.framed_body(screen, rect, false, subtabs_focused, labels, @idx, @subtab_start, subtab_hidden, strip_divider: subtab_strip_divider?, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
+      @subtab_start = BodyChrome.framed_body(screen, rect, false, subtabs_focused, labels, @idx, @subtab_start, subtab_hidden, strip_divider: subtab_strip_divider?, tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
         render_with_filter(screen, content, subtabs_focused) do |body|
           render_lens(screen, body, s, body_focused)
         end

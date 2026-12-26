@@ -54,10 +54,15 @@ module Gori::Tui
 
     def self.strip(registry : Verb::Registry, *, fixed : Bool, create : Bool, close : Bool,
                    find : Bool, mark : Bool, rename : Bool, marked : Int32, hidden : Int32 = 0, notes_menu : HintRow::Menu? = nil,
-                   ascii : Bool = ConsoleGlyphs.ascii?) : HintRow
+                   ascii : Bool = ConsoleGlyphs.ascii?, sidebar : Bool = false) : HintRow
       row = HintRow.new(registry, ascii, menu: notes_menu)
-      row.arrows("Switch", :secondary, horizontal: true)
-      row.enter("Open")
+      row.arrows("Switch", :secondary, horizontal: !sidebar)
+      if sidebar
+        row.add(ascii ? "Right/Enter" : "→/↵", "Open")
+        row.add(ascii ? "Left" : "←", "Tabs", :secondary)
+      else
+        row.enter("Open")
+      end
       row.add(ascii ? "Shift+1-9" : "Shift+1–9", "Jump", :extra, compact: "⇧1–9")
       unless fixed
         row.add("f", "Find", :secondary) if find

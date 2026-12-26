@@ -93,6 +93,10 @@ Two things survive a reset. The key behind redaction tags is kept, because disca
 | **Tabs** | Tabs above the divider are numbered in order. Use `⇧K` and `⇧J` to reorder tabs or `Space` to move a tab across the divider. With **Tab bar slots** on and all nine slots full, use `⇧K` to replace the last tab. Press `0` to see all tabs. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
 
+In **Tabs**, select a tool and press `→` for **Sidebar** or `←` for **Tabs** (the default). Press `Enter` to save. Each tool keeps its own layout when you reorder it or move it off the bar. Small windows temporarily use horizontal tabs.
+
+With the sidebar focused, use `↑`/`↓` or `k`/`j` to switch, `→` or `Enter` to enter the pane, and `←` to return to the top bar. The mouse wheel switches sub-tabs only when the sidebar has focus. While editing, click a row to switch. Rewriter keeps its own `Tab` and `Shift+Tab` cycle.
+
 <figure class="tui-shot">
   <img src="/images/tui/tab-bar.svg" alt="Tab bar editor with all nine slots filled, Notes in slot 9 and Miner selected below the divider" width="1206" height="520" loading="lazy" decoding="async">
   <figcaption>The divider marks the end of the numbered slots. Press <code>Shift+K</code> here to put Miner in slot 9 and move Notes below the divider.</figcaption>

@@ -47,6 +47,9 @@ module Gori::Tui
     property on_toast : Proc(String, Nil)?
 
     getter selected : Int32
+    getter sidebars = Set(String).new
+    @saved_sidebars = Set(String).new
+    @reset_requested = false
 
     def initialize(@evidence_available : Bool = true)
       @items = [] of {Symbol, String, Bool}
@@ -69,6 +72,7 @@ module Gori::Tui
       return HintRow.discard if @discard_armed
       row = HintRow.new
       row.arrows("Select")
+      row.arrows("Sub-tabs", :context, horizontal: true) if layout_tab
       row.add("Shift+K/Shift+J", "Move", compact: "⇧K/⇧J")
       if (item = @items[@selected]?) && can_toggle?(item[2])
         row.add("Space", item[2] ? "Hide" : "Show", :context)
@@ -96,7 +100,13 @@ module Gori::Tui
 
     # Whether the working copy differs from the arrangement the card opened on.
     def unsaved? : Bool
-      to_prefs != @saved
+      to_prefs != @saved || @sidebars != @saved_sidebars
+    end
+
+    # The displayed bar may include a temporary fallback in a project without
+    # Evidence. Only an explicit reset or a real bar edit should persist it.
+    def save_bar? : Bool
+      @reset_requested || to_prefs != @saved
     end
 
     # ↵ saves; esc discards the working copy. At 80 columns the hint loses its tail, and the
@@ -136,7 +146,7 @@ module Gori::Tui
       elsif key.enter?
         return :commit
       elsif nav_key(ev)
-        # ↑/↓ (⇧ reorders), PgUp/PgDn/Home/End
+        # ↑/↓ (⇧ reorders), ←/→ layout, PgUp/PgDn/Home/End
       elsif (c = ev.char) && !ev.ctrl? && !ev.alt?
         # Guarded, and not for tidiness: `Event::Key#char` is `@char || key.to_char`, so ^R
         # reports 'r' and lands on the reset arm below — the shell's pre-filter claims only
@@ -155,6 +165,8 @@ module Gori::Tui
     private def handle_char(c : Char) : Nil
       case c
       when ' '      then on_toast.try(&.call(toggle_refusal)) unless toggle_selected
+      when 'h'      then set_sidebar(false)
+      when 'l'      then set_sidebar(true)
       when 'k'      then move(-1)
       when 'K'      then move_selected(-1)
       when 'j'      then move(1)
@@ -163,8 +175,22 @@ module Gori::Tui
       end
     end
 
+    private def layout_tab : Symbol?
+      sym = @items[@selected][0]
+      sym if Chrome::SUBTAB_TABS.includes?(sym)
+    end
+
+    private def set_sidebar(enabled : Bool) : Nil
+      return unless sym = layout_tab
+      enabled ? @sidebars.add(sym.to_s) : @sidebars.delete(sym.to_s)
+    end
+
+    private def layout_x(box : Rect) : Int32
+      box.right - 10
+    end
+
     # A click outside dismisses, which discards like esc and so asks like esc; a row click
-    # selects it (toggle/reorder stay keyboard-driven).
+    # selects it. The layout column also toggles that tab’s sub-tab placement.
     def handle_click(area : Rect, mx : Int32, my : Int32) : Symbol
       box = overlay_box(area)
       armed = @discard_armed
@@ -172,6 +198,9 @@ module Gori::Tui
       return escape_or_warn(armed) if box.nil? || !box.contains?(mx, my)
       if idx = row_at(box, mx, my)
         set_selected(idx)
+        if layout_x(box) <= mx < box.right - 1 && (sym = layout_tab)
+          set_sidebar(!@sidebars.includes?(sym.to_s))
+        end
       end
       :stay
     end
@@ -185,6 +214,8 @@ module Gori::Tui
         ev.shift? ? move_selected(-1) : move(-1)
       elsif key.down?
         ev.shift? ? move_selected(1) : move(1)
+      elsif !ev.ctrl? && !ev.alt? && !ev.shift? && (key.left? || key.right?)
+        set_sidebar(key.right?)
       else
         return page_key(ev)
       end
@@ -194,10 +225,13 @@ module Gori::Tui
     # Rebuild the working copy from persisted config (called when the overlay opens),
     # so any uncommitted edits from a prior esc-cancelled session are discarded.
     def reset : Nil
+      @reset_requested = false
       @items = Chrome.bar_partition(Chrome.reconcile(Settings.tab_prefs))
       remove_unavailable_evidence
       @selected = 0
       @saved = to_prefs
+      @saved_sidebars = Settings.subtab_sidebars.dup
+      @sidebars = @saved_sidebars.dup
       @discard_armed = false
     end
 
@@ -205,6 +239,8 @@ module Gori::Tui
     # catalog with only DEFAULT_HIDDEN hidden, ignoring persisted prefs. Edits the
     # working copy only (like every other key here); the live bar reverts on ↵.
     def reset_to_defaults : Nil
+      @reset_requested = true
+      @sidebars.clear
       @items = Chrome.bar_partition(Chrome.reconcile([] of {String, Bool}))
       remove_unavailable_evidence
       @selected = @selected.clamp(0, {@items.size - 1, 0}.max)
@@ -363,6 +399,8 @@ module Gori::Tui
       meta = Settings.tab_slots? ? "#{visible_count}/#{Chrome::MAX_SLOTS} slots" : "#{visible_count} on the bar"
       Frame.border_meta(screen, box, "TAB BAR", meta, bg: Theme.panel)
 
+      header = box.w >= 32 ? "← Sub-tabs →" : "Sub-tabs"
+      screen.text(box.right - header.size - 2, box.y + 1, header, Theme.muted, Theme.panel)
       list_top = box.y + 2
       cap = list_capacity(box)
       @list_last_h = cap
@@ -394,7 +432,7 @@ module Gori::Tui
     end
 
     private def draw_row(screen : Screen, box : Rect, i : Int32, py : Int32) : Nil
-      _, label, vis = @items[i]
+      sym, label, vis = @items[i]
       sel = i == @selected
       bg = Frame.row_band(screen, box, py, sel)
       # `1  Project` — the slot number IS the state, because the number is what the operator
@@ -408,7 +446,12 @@ module Gori::Tui
         screen.cell(box.x + 3, py, '✓', Theme.accent, bg)
       end
       screen.text(box.x + 6, py, label, sel ? Theme.text_bright : Theme.text, bg,
-        width: {box.w - 8, 1}.max)
+        width: {box.w - 17, 1}.max)
+      if Chrome::SUBTAB_TABS.includes?(sym)
+        sidebar = @sidebars.includes?(sym.to_s)
+        screen.text(layout_x(box), py, sidebar ? "Sidebar" : "Tabs",
+          sidebar ? Theme.accent : (sel ? Theme.text_bright : Theme.muted), bg)
+      end
     end
 
     # Row index under (mx,my) — inverts render's windowed layout (list at box.y+2, scrolled

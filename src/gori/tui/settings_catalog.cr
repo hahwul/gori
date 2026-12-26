@@ -75,7 +75,8 @@ module Gori::Tui
         "List order, time and previews, message-pane rendering, tab bar and window chrome", :appearance, :form,
         keywords: %w[layout preview gutter wrap sitemap tab title meter wallpaper background picker]),
       Section.new(:tabs, "settings.tabs", "Tabs",
-        "Customize the top tab bar — one ordered list, the top nine are the slots", :appearance, :opener),
+        "Set tab order, visibility and each tab’s sub-tab layout (tabs or sidebar)", :appearance, :opener,
+        keywords: %w[sidebar sub-tabs layout vertical horizontal slots]),
       Section.new(:companion, "settings.companion", "Companion",
         "Miss Ring — the mascot in the body's bottom-right corner, her motion, and her notices", :appearance, :form),
       # Editor & Keys

@@ -1,4 +1,5 @@
 require "./screen"
+require "./subtab_sidebar"
 require "./fmt"
 require "./theme"
 require "./row_filter"
@@ -41,8 +42,21 @@ module Gori::Tui
       rect.w >= MIN_WIDTH && rect.h >= 2
     end
 
-    # The strip row and what is left for the sub-tab's own body.
-    def sub_layout(rect : Rect) : {Rect, Rect}
+    def initialize(@filter : RowFilter = RowFilter.new)
+    end
+
+    # The horizontal filter precedes the strip. In sidebar mode it only
+    # takes space from Rules, so opening it cannot move the page targets.
+    private def below_filter(rect : Rect, rules : Bool) : Rect
+      return rect unless rules && @filter.shown? && rect.h > 1
+      Rect.new(rect.x, rect.y + 1, rect.w, rect.h - 1)
+    end
+
+    def sub_layout(rect : Rect, *, rules : Bool = true) : {Rect, Rect}
+      if sidebar = SubtabSidebar.layout(:rewriter, rect)
+        return {sidebar.rect, below_filter(sidebar.content, rules)}
+      end
+      rect = below_filter(rect, rules)
       empty = Rect.new(rect.x, rect.y, 0, 0)
       return {empty, empty} if rect.w < MIN_WIDTH
       return {empty, rect} if rect.h <= SUB_H + 1
@@ -93,6 +107,10 @@ module Gori::Tui
                empty_hint : String = "no rules — a add · p preset") : Nil
       @meta_x = nil
       return unless drawable?(rect)
+      if @filter.shown?
+        area = SubtabSidebar.layout(:rewriter, rect).try(&.content) || rect
+        @filter.render_bar(screen, Rect.new(area.x + 1, area.y, area.w - 2, 1))
+      end
       render_sub_strip(screen, rect, :rules)
       list_r, pin_r, pout_r = layout(rect)
       render_list(screen, list_r, rules, sel, scroll, total,
@@ -112,7 +130,7 @@ module Gori::Tui
       @meta_x = nil
       return unless drawable?(rect)
       render_sub_strip(screen, rect, :extract)
-      _, body = sub_layout(rect)
+      _, body = sub_layout(rect, rules: false)
       # No border TITLE: the sub-strip immediately above reads `Extract`. The `Rules` pane keeps
       # its `MATCH & REPLACE` title because that names what the rules DO — it is not the chip
       # said twice, which is the only thing being dropped here.
@@ -140,7 +158,7 @@ module Gori::Tui
       @meta_x = nil
       return unless drawable?(rect)
       render_sub_strip(screen, rect, :bindings)
-      _, body = sub_layout(rect)
+      _, body = sub_layout(rect, rules: false)
       # No border TITLE — the sub-strip above already reads `Bindings`. See render_extract.
       Frame.card(screen, body, bg: Theme.bg, border: Frame.pane_border(body_focused))
       inner = body.inset(1, 1)
@@ -163,7 +181,12 @@ module Gori::Tui
     # sub-tab ring rides the shell's focus-ring hook (`RewriterController#pane_advance`), which
     # is what the `↹ switch` at the row's far end says.
     private def render_sub_strip(screen : Screen, rect : Rect, active : Symbol) : Nil
-      strip, _ = sub_layout(rect)
+      if sidebar = SubtabSidebar.layout(:rewriter, rect)
+        sidebar.render(screen, SUB_LABELS, SUBS.index(active) || 0, false, 0)
+        screen.text(sidebar.rect.x + 1, sidebar.rect.bottom - 1, "↹ switch", Theme.muted, Theme.panel)
+        return
+      end
+      strip, _ = sub_layout(rect, rules: active == :rules)
       return if strip.empty?
       screen.fill(strip, Theme.bg)
       Chrome.render_tab_strip(screen, strip, SUB_LABELS, SUBS.index(active) || 0, false)
@@ -253,12 +276,12 @@ module Gori::Tui
 
     # Visible rows in the extract / bindings list card.
     def sub_row_capacity(rect : Rect) : Int32
-      _, body = sub_layout(rect)
+      _, body = sub_layout(rect, rules: false)
       {body.inset(1, 1).h, 0}.max
     end
 
     def sub_row_at(rect : Rect, mx : Int32, my : Int32, scroll : Int32, count : Int32) : Int32?
-      _, body = sub_layout(rect)
+      _, body = sub_layout(rect, rules: false)
       inner = body.inset(1, 1)
       return nil if inner.empty? || !inner.contains?(mx, my)
       idx = scroll + (my - inner.y)
@@ -269,7 +292,7 @@ module Gori::Tui
     # (its own `layout` card, note-aware) and the two flat sub-tab lists — all with a scroll
     # DERIVED from their selection, so all three answer with a selection.
     def gauge_row_at(rect : Rect, mx : Int32, my : Int32, count : Int32) : Int32?
-      _, body = sub_layout(rect)
+      _, body = sub_layout(rect, rules: false)
       Frame.scroll_gauge_row(body.inset(1, 1), count, mx, my)
     end
 
@@ -284,7 +307,10 @@ module Gori::Tui
     # The sub-tab whose strip label contains (mx,my), or nil.
     # `active` is the sub-tab the strip was drawn for: the chips are laid out around it.
     def sub_at(rect : Rect, mx : Int32, my : Int32, active : Symbol) : Symbol?
-      strip, _ = sub_layout(rect)
+      if sidebar = SubtabSidebar.layout(:rewriter, rect)
+        return sidebar.index_at(mx, my, SUBS.size, SUBS.index(active) || 0, 0).try { |i| SUBS[i] }
+      end
+      strip, _ = sub_layout(rect, rules: active == :rules)
       return nil if strip.empty?
       Chrome.strip_segments(strip, SUB_LABELS, SUBS.index(active) || 0).find { |(_, r)| r.contains?(mx, my) }.try { |(i, _)| SUBS[i] }
     end

@@ -50,6 +50,31 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     (t = @tabs[@active_tab]?) ? t.body_shell? : true
   end
 
+  private def subtab_sidebar(body : Rect) : SubtabSidebar?
+    return unless Settings.subtab_sidebars.includes?(@active_tab.to_s) && subtabs_shown?
+    inner = BodyChrome.frame_inner(body, shell: !subtab_strip_self_drawn? && body_shell?)
+    SubtabSidebar.layout(@active_tab, inner)
+  end
+
+  private def sidebar_shown? : Bool
+    return false unless Settings.subtab_sidebars.includes?(@active_tab.to_s)
+    w, h = @backend.size
+    !subtab_sidebar(Layout.compute(w, h, statusline_active?).body).nil?
+  end
+
+  # Rotate the four unmodified directions only while the list has focus.
+  # Modified letters belong to the keymap (notably Ctrl/Alt+H/J/K/L).
+  def self.subtab_motion(ev : Termisu::Event::Key, sidebar : Bool) : Symbol?
+    return if ev.ctrl? || ev.alt? || ev.shift?
+    key = ev.key
+    case
+    when key.left?, key.lower_h?  then sidebar ? :menu : :previous_or_find
+    when key.right?, key.lower_l? then sidebar ? :body : :next
+    when key.down?, key.lower_j?  then sidebar ? :next : :body
+    when key.up?, key.lower_k?    then sidebar ? :previous : :menu
+    end
+  end
+
   # The focusable sub-tab strip for Repeater/Fuzzer/Notes/Decoder (@focus == :subtabs). Mirrors the
   # tab bar's idiom one level down: ←/→ switch sub-tabs, ↓/↵/Tab enter the editor,
   # ↑/esc pop to the tab bar. ^1-9 jumps and stays on the strip; ^N/^W create/close.
@@ -93,18 +118,22 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       subtab_search_open # `f` — the ⌕ picker, reachable from any chip (see the note above)
     when find_affordance_key?(ev) && subtab_find_focused?
       handle_find_affordance_key(key)
-    when key.left?, key.lower_h?
-      step_left_or_find
-    when key.right?, key.lower_l?
-      move_subtab(1)
-    when key.down?, key.lower_j?, key.enter?, key.tab?
+    when motion = Runner.subtab_motion(ev, sidebar_shown?)
+      case motion
+      when :previous_or_find then step_left_or_find
+      when :previous         then move_subtab(-1)
+      when :next             then move_subtab(1)
+      when :body             then focus_pane(:body)
+      when :menu             then focus_pane(:menu)
+      end
+    when key.enter?, key.tab?
       focus_pane(:body) # drop into the editor
     when key.escape? && subtab_marked_count > 0
       # esc unwinds one layer at a time, the way it does over History's and the Sitemap's
       # marks: drop the selection first, leave the strip only on the second press. `↑`/`k`
-      # are navigation and keep going straight to the tab bar with the marks intact.
+      # (←/h in a sidebar) go straight to the tab bar with marks intact.
       subtab_mark_clear
-    when key.up?, key.lower_k?, key.escape?
+    when key.escape?
       focus_pane(:menu) # pop to the tab bar
     when key.space?
       open_space_menu # the active tab's command menu, reachable from the strip
@@ -121,7 +150,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return unless @active_tab == :fuzzer && ev.ctrl? && !ev.alt?
     chord = Keybind.from_event(ev)
     return unless ev.key.lower_o? || (chord && resolve_verb_id(chord, Verb::Scope::Fuzzer))
-    status("that key works inside the session — ↓ enters it")
+    status(sidebar_shown? ? "that key works inside the session — → enters it" : "that key works inside the session — ↓ enters it")
   end
 
   # Sub-tab new/close/commit dispatched across the multi-session tabs. The active
@@ -193,6 +222,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # Move the active sub-tab by ±1 (clamped, no wrap — matches the chips), saving
   # the outgoing tab first so a cross-session reconcile can't clobber its edits.
   private def move_subtab(dir : Int32) : Nil
+    # A horizontal find stop may be hidden by a resize into sidebar mode.
+    @subtab_find_focus = false
     @tabs[@active_tab]?.try(&.move_subtab(dir))
   end
 

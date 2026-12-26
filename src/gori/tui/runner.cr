@@ -2838,8 +2838,15 @@ module Gori::Tui
     # Project desc / Repeater request must not be silently dropped), mirroring focus_tab.
     # Always true: the shell closes the editor on ↵ whether or not the disk write landed.
     private def save_tabs(ov : TabsOverlay) : Bool
-      ok = apply_tab_prefs(tab_prefs_of(ov))
-      settle_hidden_active_tab
+      Settings.subtab_sidebars = ov.sidebars.dup
+      if ov.save_bar?
+        ok = apply_tab_prefs(tab_prefs_of(ov))
+        settle_hidden_active_tab
+      else
+        # Keep an off-bar tool opened via 0 active on a layout-only save.
+        @resized = true
+        ok = Settings.save
+      end
       # The layout is applied to the live session regardless (like theme/network); only the
       # disk write can fail, so say so honestly rather than implying nothing happened.
       @toast = ok ? "tabs saved" : "tabs applied — could not save to #{Settings.path}"
@@ -3945,7 +3952,7 @@ module Gori::Tui
       return NavigationHints.filter if controller.try(&.subtab_filter_editing?)
       return NavigationHints.find_stop if subtab_find_focused?
       NavigationHints.strip(@session.registry,
-        fixed: controller.try(&.subtabs_fixed?) || false,
+        sidebar: sidebar_shown?, fixed: controller.try(&.subtabs_fixed?) || false,
         find: controller.try(&.subtab_find_shown?) || false,
         create: subtab_new_supported?, close: subtab_close_supported?,
         mark: subtab_marks_shown?, rename: renameable_subtabs?,
@@ -4652,6 +4659,7 @@ module Gori::Tui
       return nil unless subtabs_shown? && !subtab_strip_self_drawn?
       w, h = @backend.size
       body = Layout.compute(w, h, statusline_active?).body
+      return nil if subtab_sidebar(body) # the sidebar header is clickable, f opens it directly
       strip = BodyChrome.strip_rect(body, strip: true, strip_divider: subtab_strip_divider?, shell: body_shell?)
       return nil unless strip
       BodyChrome.find_icon_split(BodyChrome.tab_row(strip), subtab_labels,
@@ -7781,8 +7789,8 @@ module Gori::Tui
       when :reset_all then confirm_factory_reset(prefs)
       when :tabs
         confirm("RESET TAB BAR",
-          "Reset the tab bar to its default order and\n" \
-          "visibility? This is saved immediately.",
+          "Reset tab order, visibility and sub-tab\n" \
+          "layouts? This is saved immediately.",
           confirm_label: "reset", danger: true, return_to: :preferences) do
           ov = TabsOverlay.new(@evidence_available) # reconciled from the persisted prefs, then reverted
           ov.reset_to_defaults
@@ -7922,8 +7930,8 @@ module Gori::Tui
 
     private def confirm_tabs_reset(ov : TabsOverlay) : Nil
       confirm("RESET TAB BAR",
-        "Reset the tab bar to its default order and\n" \
-        "visibility? Your current arrangement is replaced.",
+        "Reset tab order, visibility and sub-tab\n" \
+        "layouts? Your current arrangement is replaced.",
         confirm_label: "reset", danger: true, return_to: :tabs) do
         ov.reset_to_defaults
         @toast = "tabs reset to defaults — ↵ to save"

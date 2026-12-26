@@ -1002,7 +1002,7 @@ module Gori::Tui
       body_focused = focus == :body
       @subtab_start = BodyChrome.framed_body(screen, rect, false, subtabs_focused,
         subtab_labels, @active_sub, @subtab_start,
-        find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
+        tab: tab, find: subtab_find_shown?, find_lit: @host.subtab_find_focused?, marked: marked_chip_set, shell: body_shell?) do |content|
         if callbacks_sub?
           render_callbacks(screen, content, body_focused)
         else
@@ -1608,7 +1608,7 @@ module Gori::Tui
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
       @host.focus_body
-      content = BodyChrome.content_rect(rect, strip: true, shell: body_shell?)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true, shell: body_shell?)
       if callbacks_sub?
         click_callbacks(content, mx, my)
       else
@@ -1655,7 +1655,7 @@ module Gori::Tui
     # detail in one gesture, where the click's select-then-open needs two.
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
       return false unless callbacks_sub? && !@cb_detail
-      content = BodyChrome.content_rect(rect, strip: true, shell: body_shell?)
+      content = BodyChrome.content_rect(rect, tab: tab, strip: true, shell: body_shell?)
       return false unless (table = callbacks_table(content)) && (idx = callback_row_at(table, mx, my))
       @host.focus_body
       @filter_editing = false

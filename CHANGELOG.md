@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In **Settings → Tabs**, choose a left sidebar for each tool or keep the default horizontal sub-tabs. Use ↑/↓ to switch in the sidebar and → to enter the pane (#2432).
+
 - Authorize calls fewer requests a bypass that are not one, and misses fewer that are. An expired baseline session, a single-page app's empty shell, an answer without data and a static file no longer read `same`, and a page that only carries a fresh token no longer reads `review`. A refusal at `200` now reads `different`: an error or an empty list in JSON, a denial page, a script that sends the browser to sign in, a gRPC status. A busy server's `429`, a bot check, a CSRF failure or a refusal that still holds some of the baseline's data no longer counts as `enforced` (#2390, #2405).
 - Authorize runs several times faster. It replays up to four requests at once and reuses each identity's own connections, and it holds far less memory when responses are large. It asks nobody else when the baseline gets no answer, replays a request that `--query` finds several times only once, and judges large responses in about half the CPU time (#2394, #2405).
 - Authorize waits when a server says to slow down, then sends the refused request again. It stops asking a host that no longer answers, and says when an identity was only ever asked to sign in, because its session may have expired (#2405).
