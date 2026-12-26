@@ -97,7 +97,7 @@ limits still builds once.
 | Spec paths | Maximum files per build | Maximum spec source per build |
 | --- | ---: | ---: |
 | Batches with TUI controller integration specs | 44 | 1.75 MiB |
-| TUI integration specs after reserving controllers | 106 | 1.75 MiB |
+| TUI integration specs after reserving controllers | 108 | 1.75 MiB |
 | Isolated specs in separate TUI builds | 176 | 1.75 MiB |
 | Other `spec/tui/` batches | 88 | 1.75 MiB |
 | Other specs | 176 | 3.5 MiB |
@@ -105,8 +105,9 @@ limits still builds once.
 Batches with integration specs under `spec/tui/controllers/` use the smaller
 cap before shard assignment so CI can build the two halves in parallel.
 When separating isolated tests leaves multiple integration batches and up
-to 32 controllers, the planner can reserve one 32-file build for them.
-It fills spare slots with the smallest remaining UI integration specs by
+to 28 controllers, the planner reserves 24 files for them. It can grow
+this batch to 28 files to fit more controllers or avoid an extra
+integration build. It fills spare slots with the smallest remaining UI integration specs by
 source size and checks the byte limit before reserving the build. It tries
 the higher integration cap only if it saves a build, still fits the byte
 budget and leaves enough work for the requested runners.
@@ -138,9 +139,9 @@ collections because LLVM IR shares memory with the typed program. An explicit
 
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
-| 21–31 | 8 | 8 |
-| 32 (reserved for controllers) | 20 | 30 |
-| 33–88 | 12 | 16 |
+| 21–23 | 8 | 8 |
+| 24–28 (reserved for controllers) | 20 | 30 |
+| 29–88 | 12 | 16 |
 | 89–128 | 14 | 22 |
 | 129 or more | 8 | 22 |
 
@@ -194,7 +195,7 @@ enough batches for all requested runners.
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
 For TUI integration batches above 88 files it uses 120 seconds on Linux
-and 115 on Windows. A reserved 32-file controller batch costs 140 seconds
+and 115 on Windows. A reserved controller batch costs 145 seconds
 on Linux and 125 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count

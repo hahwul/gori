@@ -621,9 +621,9 @@ grep -q 'Spec compiler changed' lookup-error
 [[ ! -s steps ]]
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
-for count in 31 32 33 88 89 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
+for count in 23 24 25 28 29 88 89 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
 printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
-printf '%s\n' "${many[@]:0:32}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 32 "$tmp/overridden"
+printf '%s\n' "${many[@]:0:24}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 24 "$tmp/overridden"
 scripts/run_specs.sh ci "${many[@]:0:21}"
 scripts/run_specs.sh ci "${many[@]:0:20}"
 CRYSTAL_OPTS=--error-trace scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -634,11 +634,15 @@ run
 driver 129 8 22
 run
 run
-driver 31 8 unchanged
+driver 23 8 unchanged
 run
-driver 32 20 30
+driver 24 20 30
 run
-driver 33 12 16
+driver 25 20 30
+run
+driver 28 20 30
+run
+driver 29 12 16
 run
 driver 88 12 16
 run
@@ -647,7 +651,7 @@ run
 driver 128 14 22
 run
 driver 125 13 unchanged
-driver 32 8 unchanged
+driver 24 8 unchanged
 driver 21 8 unchanged
 run
 build
@@ -830,13 +834,13 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   mkdir -p compact/{scripts,spec/tui/controllers}
   cp scripts/spec_shard.sh compact/scripts/
   cd compact
-  touch spec/tui/controllers/{00..19}_spec.cr spec/tui/{a..l}_spec.cr
+  touch spec/tui/controllers/{00..19}_spec.cr spec/tui/{a..d}_spec.cr
   touch spec/tui/light-{00..87}_spec.cr
   for i in {000..095}; do echo larger > "spec/tui/${i}_spec.cr"; done
   printf '%s\t1\t0\n' spec/tui/light-* > scripts/spec_weights.tsv
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
-  diff -u <(printf '%s\n' spec/tui/controllers/* spec/tui/{a..l}_spec.cr | sort) \
+  diff -u <(printf '%s\n' spec/tui/controllers/* spec/tui/{a..d}_spec.cr | sort) \
     <(awk -F '\t' '$1 == 1 { print $2 }' plan)
   diff -u <(printf '0\t%s\n' spec/tui/[0-9]*) <(head -96 plan)
   for i in 0 1 2; do
@@ -868,18 +872,30 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     diff -u <(echo spec/app_spec.cr) linux-2
   )
 
-  # A 107th integration or 177th isolated spec needs another build.
-  for i in {096..106}; do echo larger > "spec/tui/${i}_spec.cr"; done
+  # Use at most four extra controller slots to avoid another UI build.
+  for i in {096..107}; do echo larger > "spec/tui/${i}_spec.cr"; done
+  for i in {108..111}; do
+    echo larger > "spec/tui/${i}_spec.cr"
+    scripts/spec_shard.sh --batches spec > plan
+    diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+    awk -v extra="$((i - 107))" '
+      { n[$1]++ }
+      END { if (n[0] != 108 || n[1] != 24 + extra || n[2] != 88) exit 1 }
+    ' plan
+  done
+
+  # Beyond the cap, split the remaining integrations evenly.
+  echo larger > spec/tui/112_spec.cr
   touch spec/tui/light-extra-{000..088}_spec.cr
   printf '%s\t1\t0\n' spec/tui/light-extra-* >> scripts/spec_weights.tsv
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk -F '\t' '
     { n[$1]++ }
-    END { if (n[0] != 54 || n[1] != 53 || n[2] != 32 || n[3] != 89 || n[4] != 88) exit 1 }
+    END { if (n[0] != 57 || n[1] != 56 || n[2] != 24 || n[3] != 89 || n[4] != 88) exit 1 }
   ' plan
   mkdir extra
-  mv spec/tui/{096..106}_spec.cr spec/tui/light-extra-* extra/
+  mv spec/tui/{096..112}_spec.cr spec/tui/light-extra-* extra/
 
   # Keep the old cuts when the denser build exceeds the byte budget.
   for i in 000 048; do
@@ -890,7 +906,7 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   awk -F '\t' '
     /\/(000|048)_spec/ { if (++big[$1] > 1) exit 1 }
     { n[$1]++ }
-    END { if (n[0] != 48 || n[1] != 48 || n[2] != 32 || n[3] != 88) exit 1 }
+    END { if (n[0] != 48 || n[1] != 48 || n[2] != 24 || n[3] != 88) exit 1 }
   ' plan
 )
 
