@@ -30,6 +30,18 @@ describe Gori::Fuzzy do
     Gori::Fuzzy.score("z", text).should be_nil
   end
 
+  it "distinguishes an embedded NUL from the end of the query" do
+    Gori::Fuzzy.score("a\0", "a").should be_nil
+    Gori::Fuzzy.score("a\0", "a\0").should eq(32)
+    Gori::Fuzzy.score("\0b", "a\0b").should eq(30)
+  end
+
+  it "scores malformed input as replacement characters without losing the suffix" do
+    Gori::Fuzzy.score("\xff글", "x�글").should eq(30)
+    Gori::Fuzzy.score("�글", "x\xff글").should eq(30)
+    Gori::Fuzzy.score("\xff글", "x�").should be_nil
+  end
+
   it "does not overflow Int32 on a very long contiguous match (regression)" do
     # ~70k contiguous matches: the per-char `run * 5` bonus summed over the run
     # length exceeds Int32::MAX, which used to raise OverflowError mid-scan.
