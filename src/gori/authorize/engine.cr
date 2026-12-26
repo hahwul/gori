@@ -34,8 +34,7 @@ module Gori
     #
     # Either way the run's verdict is decided by a PRECONDITION rather than by access control,
     # which is precisely what `drop_conditional_headers` says it exists to prevent.
-    CONDITIONAL_HEADERS = ["If-None-Match", "If-Modified-Since", "If-Match",
-                           "If-Unmodified-Since", "If-Range"]
+    CONDITIONAL_HEADERS = Repeater::FlowRequest::CONDITIONAL_HEADERS
 
     # One (request × identity) outcome: the metrics a row shows, the verdict against the
     # baseline, and the bytes that let the detail pane diff this response against the

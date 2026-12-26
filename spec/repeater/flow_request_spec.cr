@@ -372,6 +372,19 @@ describe Gori::Repeater::FlowRequest do
     end
   end
 
+  describe ".unconditional" do
+    it "drops the headers that ask about a cached copy from a request that reads" do
+      head = "GET /a HTTP/1.1\r\nHost: h\r\nif-none-match: \"v1\"\r\nIf-Modified-Since: x\r\n y\r\nIf-Range: z\r\nRange: bytes=0-9\r\n\r\n"
+      String.new(Gori::Repeater::FlowRequest.unconditional(head.to_slice)).should eq("GET /a HTTP/1.1\r\nHost: h\r\nRange: bytes=0-9\r\n\r\n")
+    end
+
+    it "leaves every other request as it is" do
+      ["PUT /a HTTP/1.1\r\nHost: h\r\nIf-Match: \"v1\"\r\n\r\nIf-Match: x", "GET /a HTTP/1.1\r\nHost: h\r\n\r\n", "junk", ""].each do |wire|
+        String.new(Gori::Repeater::FlowRequest.unconditional(wire.to_slice)).should eq(wire)
+      end
+    end
+  end
+
   describe ".replace_method" do
     it "swaps the method and keeps the target, spacing, headers and body byte-exact" do
       wire = "GET  /a b\tHTTP/1.1\nHost: h\n\n".to_slice + Bytes[0xff]
