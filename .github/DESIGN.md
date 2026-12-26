@@ -8560,3 +8560,77 @@ hooks, and an empty tree looked like an application without screens.
 - **`pushState` is still not wrapped,** for a browser without `navigation` either. The page could see it, and
   Chrome 102, Firefox 147 and Safari 26.2 all have `navigation`. **A service worker** that answers the page keeps
   the script out of it, and nothing gori does can change that. Both are in the guide.
+
+### 2026-12-26: A rate-limited run settles at the rate it is allowed (#2444)
+
+Against a server that took ten requests a second, a Fuzzer run of 300 payloads tested 40 and called the rest
+"rate-limited". Each payload was sent again twice and then kept its 429, and the run gave up for good after five
+refusals in a row. The Miner had learned to wait for as long as something got through (#2362), but only for itself.
+
+- **One gate for every sender of a run** (`LimitGate`). The Fuzzer, the Miner and the steps of a request-time macro
+  wait on the same clock. A step answered 429 is one more thing the target said about its rate, so it is waited out
+  and sent again. This refines 2026-09-29 (#1350), where a failed macro was never retried: any other failure still is not.
+- **A learned gap, not only a wait.** Twenty workers released at once spend a small allowance at once, and most of
+  what they sent is wasted. So the run remembers how many answers came in the time since it was last told off, sends
+  no faster than that, and speeds up while it is left alone. A named `Retry-After` is a floor for the wait.
+- **Out of patience is five waits and a full minute, both in a row without one answer.** Five waits alone were
+  7.5 seconds, less than one window of a per-minute quota that names no `Retry-After`. The Miner keeps five waits:
+  it splits a refused group, so a target that stays shut costs it more.
+- **A payload refused for what it says does not slow the run.** A locked account gets 429 at any rate, and holding
+  the run for each of those left less than one request a second when one payload in twenty was refused. So a request
+  refused a second time waits by itself, and the next new request tells: a limiter refuses that one as well, for it
+  came even later. After three such payloads, with none sent again and answered, the run takes every 429 for one of
+  them (six on a target that was seen to limit the rate too), until a payload that was refused is answered after all or
+  ten new ones in a row are refused. When such a stretch turns out to be about the payloads, the run waits for one
+  twice as long before it stops again.
+- **One payload is sent again up to eight times, counting only the refusals that came while others were answered**,
+  and three times once the run knows that refusals are about the payloads. When everything is refused it says nothing
+  about this one.
+- **In doubt, one payload is given up after a quarter of the minute.** With one connection, or at the end of a list,
+  nobody else is asked while a refused payload waits, so a locked account and a locked-out client look the same. The
+  run gives up that one and asks the next. It does this once until the target answers again, and on a target that was
+  seen to limit the rate only for a payload that was found to be the matter before.
+- **A race never waits**, and `--no-backoff` keeps every 429 as its row, as before.
+
+Known limits: a WebSocket handshake answered 429 is not waited out. A single payload refused for its content costs about
+15 seconds when nobody else is answered meanwhile, and a stretch of ten or more in a row costs about a minute, once or
+twice in a run. A target that refuses payloads and limits the rate as well is slow to tell apart: 1,000 payloads against
+50 a second took one to four minutes. `--no-backoff` or `--mc 429` avoids the waits. A limiter that lets very little
+through (one request in two seconds, or a window of 20 seconds with a single connection) can still leave a payload or
+two untested, and the run counts them as such.
+
+### 2026-12-26: What a Fuzzer run holds, and what it leaves (#2444)
+
+- **A random token is one value, whatever its pieces look like.** A base64 or JWT value holds `+ / - _`, and the
+  response shape judged each piece between them alone, so a login page with a fresh nonce was a new cluster in every
+  second row. A run of 20 to 2,048 such characters that reads as random is now one placeholder (`Shape#find_blob`).
+  A path of plain names stays as it is, and the words beside a token stay readable. A labelled id (`requestId-<hex>`)
+  and a code made of names (`Auth2-Errors-UserNotFound`) are not random text, though on some draws they change between
+  cases and digits as often: the first keeps one case for 8 characters or more, and in the second near half of the
+  letters stand in a row, or its pieces are shorter than five characters on average. A piece of 12 characters or more
+  with a digit, or of 24, is judged by itself, whatever label it has.
+  `Shape::VERSION` is 2, so a cluster id from an older run does not match a new one.
+  **Accepted:** some codes made of names are folded too (`IsAdminTrue_CanWrite1`, or `E1001-UserNotFound-V2-Api` with
+  `E1002-BadPassword-V2-Api`), and a short token with a label is still a cluster of its own in about one row of ten.
+- **A deleted run is gone at once, and its rows follow in batches.** One statement for 500,000 rows held the writer,
+  and capture behind it, for half a second. The run's row and the count of its results are one transaction, and
+  `reap_fuzz_results` then deletes at most 1,024 rows or 8 MB at a time. Nothing lists rows without a run, and
+  `fuzz_runs.id` is never used again. A store that closes finishes the job first. What a killed process leaves goes
+  with the next delete, or when a session that captures opens the project. An archive leaves such rows out of
+  its copy: deleted responses must not reach whoever it is handed to. An index for matched rows was considered and
+  left out: it needs a migration of every project.
+- **MCP keeps 256 MB of rows for all finished fuzz jobs together.** Each job may hold 64 MB and a hundred are kept.
+  Past the total, the jobs that ended first lose their rows and keep their counters and clusters, and `results_emptied`
+  says where the rows are.
+- **Four GC markers at most** (`gc_markers.cr`). The collector starts one per core, and on a heap of a few MB fourteen
+  of them spent their time waiting for each other: a collection took 2.2 ms with fourteen and 0.4 ms with four. A
+  number the operator set in `GC_MARKERS` stands. This is for the whole program.
+- **The open-file limit is raised at start** to 10,240 or the hard limit. A program that launchd starts gets 256, and
+  300 connections against a healthy target failed. When the limit is still met, the error says so instead of calling
+  the target unreachable.
+- **`gori run fuzz save` ends in order.** A closed terminal, a second `Ctrl-C` and a reader that went away
+  (`| head`) used to leave the saved run at `running` without its last rows. Now the run stops, prints nothing more
+  and keeps every answer to what it had sent (`FuzzReader`). A closed terminal answers a write with EIO, as a failing
+  disk does, so the terminal is asked again. `nohup` still keeps a run going.
+- **A POST that got part of an answer is not sent again by `--retries`.** The target had acted on it. A retry also
+  takes a rate slot like any other request.
