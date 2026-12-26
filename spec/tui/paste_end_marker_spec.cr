@@ -3,35 +3,12 @@
 {% skip_file if flag?(:win32) %}
 
 require "../support/unit"
+require "yaml"
 require "../../src/gori/tui/paste_end_marker_patch"
 
-# Guards the carried patch in `src/gori/tui/paste_end_marker_patch.cr` by asserting the
-# BEHAVIOUR, not the patch: a bracketed paste driven through the real `Termisu::Input::Parser`
-# the way `Event::Source::Input#run_loop` drives it must end with `Key::PasteEnd`.
-#
-# Why behaviour and not the method: the patch reopens a PRIVATE method of a shard class. If
-# upstream renames or restructures it, the reopen would quietly become a dead method here and
-# the freeze would come back with nothing failing. This spec fails instead. It also keeps
-# passing once shard.lock ships a fixed termisu — at which point the patch is redundant and can
-# be deleted without touching this file.
-#
-# The freeze it stands for: no `PasteEnd` means `PasteNewline#pasting?` never clears, so
-# `Runner` swallows every subsequent keystroke into a bulk insert it will never flush — the
-# text never appears and the keyboard is dead while the frame keeps repainting.
-
-# Drives the parser over a pipe with the ZERO timeout the input source uses, optionally writing a
-# SECOND chunk once the end-marker window has closed.
-#
-# One helper rather than two near-identical ones: the only difference between the single-paste and
-# the truncated-then-later-paste cases is that deferred write, and two copies of the pipe setup,
-# poll loop and teardown would drift the moment either is fixed.
-#
-# Polls until *count* events arrive rather than *count* times — a probe that is still open yields
-# nil, exactly as it does in the real loop.
-#
-# `later` is written after `PASTE_END_WINDOW`, read off the parser's own constant rather than
-# hard-coded: the deferred write only has to outlast that window, so naming the coupling keeps the
-# spec honest and lets it shrink if upstream lowers it.
+# Use the same nonblocking reader as Event::Source::Input. A partial probe
+# can yield nil for several polls before it completes or times out.
+# Write the optional second chunk after the parser's own marker window.
 PASTE_END_WINDOW = Termisu::Input::Parser::PASTE_END_TIMEOUT_MS.milliseconds + 200.milliseconds
 
 private def paste_keys(bytes : Bytes, count : Int32, later : Bytes? = nil) : Array(Termisu::Input::Key?)
@@ -48,14 +25,14 @@ private def paste_keys(bytes : Bytes, count : Int32, later : Bytes? = nil) : Arr
     wrote_later = later.nil?
     deadline = started + PASTE_END_WINDOW + 5.seconds
     while keys.size < count && Time.instant < deadline
-      if ev = parser.poll_event(0)
+      if ev = parser.poll_ready_event
         keys << (ev.is_a?(Termisu::Event::Key) ? ev.key : nil)
       else
         if !wrote_later && Time.instant - started > PASTE_END_WINDOW
           write_all(write_fd, later.not_nil!)
           wrote_later = true
         end
-        sleep 1.millisecond # mirrors run_loop's idle sleep
+        sleep 1.millisecond
       end
     end
   ensure
@@ -72,31 +49,17 @@ private def write_all(fd : Int32, bytes : Bytes) : Nil
   raise "short write: #{written} of #{bytes.size}" unless written == bytes.size
 end
 
-# The trigger to DELETE the carried patch.
-#
-# The behavioural examples below cannot supply one: they pass whether the fix comes from the patch
-# or from the shard, which is what makes them safe but also means an upstream fix would never be
-# noticed. gori would keep running its own frozen copy of two private methods forever, silently
-# diverging from the dependency it is overriding.
-#
-# So pin the lock. When termisu moves, this fails and someone re-reads the patch — which is exactly
-# the moment to check whether it is still needed. Assert the LOCK rather than `Termisu::VERSION`,
-# which would not change for a fix on the same version number.
+# Termisu::VERSION comes from shard.yml, which still says 0.7.1 in v0.9.0.
+# Check the resolved source and tag before relying on private parser state.
 describe "the termisu pin the carried paste patch is written against" do
-  it "has not moved (if it has, re-check whether paste_end_marker_patch.cr is still needed)" do
-    lock = File.read(File.join(__DIR__, "..", "..", "shard.lock"))
-    pinned = lock[/termisu:.*?commit\.([0-9a-f]{40})/m, 1]?
-
-    pinned.should eq("379dff95441c791b8b62c421e37405d0b222ced1")
+  it "requires reviewing paste_end_marker_patch.cr when termisu changes" do
+    lock = YAML.parse(File.read(File.join(__DIR__, "..", "..", "shard.lock")))
+    termisu = lock["shards"]["termisu"]
+    termisu["git"].as_s.should eq("https://github.com/omarluq/termisu.git")
+    termisu["version"].as_s.should eq("0.9.0")
   end
 end
 
-# The behavioural examples below cannot see a drifted override. The patch defines both
-# `parse_paste_escape` and its callee, so the pair stays self-consistent whatever upstream does
-# and every example passes over a frozen copy that has diverged. #1125 is what that looks like:
-# upstream rewrote `read_paste_end_tail` in the same bump, this file's pin fired, and the
-# re-read still concluded "pin moved only". So compare each surviving override's signature
-# against the installed shard.
 describe "the carried paste patch's overrides" do
   it "still match the signatures termisu defines" do
     upstream = File.read(File.join(__DIR__, "..", "..", "lib", "termisu",
@@ -122,14 +85,15 @@ describe "the carried paste patch's overrides" do
 end
 
 describe "bracketed paste end marker (termisu, as the input source drives it)" do
-  it "delivers PasteEnd for a paste polled with a zero budget" do
-    keys = paste_keys("\e[200~hi\e[201~".to_slice, 4)
+  it "delivers the next real key immediately after PasteEnd" do
+    keys = paste_keys("\e[200~hi\e[201~x".to_slice, 5)
 
     keys.should eq([
       Termisu::Input::Key::PasteStart,
       Termisu::Input::Key::LowerH,
       Termisu::Input::Key::LowerI,
       Termisu::Input::Key::PasteEnd,
+      Termisu::Input::Key::LowerX,
     ])
   end
 
@@ -152,11 +116,11 @@ describe "bracketed paste end marker (termisu, as the input source drives it)" d
 
   # Exercise both kinds of truncation over independent pipes during the same
   # real timeout window. Neither parser may consume part of the next paste.
-  it "recognises the next paste after truncation with or without a dangling escape" do
+  it "recognises the next paste after truncation with or without a partial end marker" do
     later = "\e[200~b\e[201~".to_slice
     result = Channel(Array(Termisu::Input::Key?) | Exception).new(1)
     spawn do
-      result.send(paste_keys("\e[200~a\e".to_slice, 6, later: later))
+      result.send(paste_keys("\e[200~a\e[20".to_slice, 6, later: later))
     rescue ex
       result.send(ex)
     end

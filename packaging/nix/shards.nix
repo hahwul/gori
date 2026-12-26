@@ -25,8 +25,8 @@
     sha256 = "0kzaxdszkbv5z5fl1zgiamiwjxk3p2v0rhg8w2b1q7wm0sh3b0xh";
   };
   "termisu" = {
-    url = "https://github.com/hahwul/termisu.git";
-    rev = "379dff95441c791b8b62c421e37405d0b222ced1";
-    sha256 = "0427d3rrbg4fq66g3qaj5y461kq52lmrjh2m481jfa2plfyb3bxk";
+    url = "https://github.com/omarluq/termisu.git";
+    rev = "v0.9.0";
+    sha256 = "0j599wyi85004q6qcgx5qjy6sll3kmszkmcsp97kwjfv7gajc4vf";
   };
 }
